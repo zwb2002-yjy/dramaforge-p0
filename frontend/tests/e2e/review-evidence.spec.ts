@@ -33,6 +33,12 @@ async function installMock(
     // Explicit background surfaces the Review workspace reads. They stay
     // explicit so the catch-all below really means "unexpected request".
     if (path === `/api/v1/projects/${PROJECT_ID}`) return json(route, { id: PROJECT_ID });
+    if (path === "/api/v1/status" && method === "GET") {
+      return json(route, { runtime_admission_mode: "normal" });
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/director/threads` && method === "GET") {
+      return json(route, null);
+    }
     if (path === "/api/v1/events/stream") {
       return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     }

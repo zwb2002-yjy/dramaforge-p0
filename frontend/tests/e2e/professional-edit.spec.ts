@@ -155,6 +155,15 @@ test("professional edit: formal manifest → persisted session → proposal-only
   page,
 }) => {
   const state = await installProfessionalMock(page);
+  await page.route(`**${EDIT_SESSIONS_PATH}`, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const session = state.editing.session;
+    return route.fulfill({
+      json: state.editing.created
+        ? [{ ...session, clip_count: session.timeline.clips.length }]
+        : [],
+    });
+  });
   const initialProductionFacts = {
     shotVersion: state.shotVersion,
     visual: state.visual,
@@ -177,7 +186,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
   await expect(inventory.getByRole("table")).toBeHidden();
   await inventory.getByRole("button", { name: /^正式素材清单/ }).click();
   await expect(inventory.getByRole("table")).toBeVisible();
-  await expect(page.getByText("选择已有剪辑，或用正式镜头创建时间线。")).toBeVisible();
+  await expect(page.getByRole("region", { name: "已有剪辑会话" })).toContainText("暂无剪辑会话");
   const formalPreviewClip = page.getByTestId("editing-clip").first();
   await expect(formalPreviewClip.getByRole("cell")).toHaveText([
     "正式视频",

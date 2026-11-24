@@ -193,8 +193,11 @@ test("manual professional production: Scene Workbench design → candidate previ
   // Canvas keeps visual weight next to one inspector column.
   const canvasBox = await page.getByTestId("cinematic-canvas").boundingBox();
   const inspectorBox = await inspector.boundingBox();
-  expect(canvasBox?.width ?? 0).toBeGreaterThan(inspectorBox?.width ?? 0);
-  expect((inspectorBox?.x ?? 0) > (canvasBox?.x ?? 0)).toBe(true);
+  expect(canvasBox).not.toBeNull();
+  expect(inspectorBox).not.toBeNull();
+  expect(canvasBox!.width).toBeGreaterThan(inspectorBox!.width);
+  expect(canvasBox!.x + canvasBox!.width).toBeLessThanOrEqual(inspectorBox!.x);
+  await expect(inspector.getByRole("button", { name: "生成画面" })).toBeVisible();
 
   await inspector.getByTestId("shot-design-prompts").getByRole("button").first().click();
   await inspector.getByLabel("视频提示词").fill("slow push-in, locked frame");
@@ -345,7 +348,9 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
   await page.goto(`/projects/${PROJECT_ID}/production`);
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
   await expect(page.locator(".qc-project-mode")).toHaveText("制作进度");
-  await expect(page.locator(".qc-content-grid")).toHaveClass(/no-inspector/);
+  await expect(page.getByTestId("production-monitor")).toBeVisible();
+  await expect(page.getByTestId("shot-inspector")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(910);
 
   // Keep the Asset page's own data requests isolated while asserting that the
   // shared project shell stays focused on the active workspace at narrow width.

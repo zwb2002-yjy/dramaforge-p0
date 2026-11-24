@@ -4,7 +4,7 @@
 
 .df-scene-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--df-inspector-w);
+  grid-template-columns: minmax(0, 1fr) min(var(--df-inspector-w), 44%);
   gap: var(--df-space-5);
   align-items: start;
   min-width: 0;

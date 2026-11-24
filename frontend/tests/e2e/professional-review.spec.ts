@@ -9,6 +9,12 @@ test("review workspace persists time and image-region annotations without changi
   state.formalKeyframeArtifactId = "artifact-keyframe";
   state.formalVideoArtifactId = "artifact-video";
   const version = state.shotVersion;
+  await page.route(`**/artifacts/${state.formalKeyframeArtifactId}/content**`, (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450"><rect width="800" height="450" fill="gray"/></svg>',
+    }),
+  );
   await page.route(`**/shots/${SHOT_ID}/workbench`, (route) =>
     route.fulfill({
       json: {
@@ -52,11 +58,6 @@ test("review workspace persists time and image-region annotations without changi
   });
   await expect(page.getByLabel("批注说明")).toHaveValue("");
   await page.getByLabel("批注说明").fill("右手区域曝光过曝");
-  await page.getByRole("img", { name: "review target" }).evaluate((element) => {
-    const svg =
-      '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450"><rect width="800" height="450" fill="gray"/></svg>';
-    (element as HTMLImageElement).src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-  });
   await expect
     .poll(() =>
       page
@@ -67,15 +68,21 @@ test("review workspace persists time and image-region annotations without changi
   const canvas = page.getByTestId("media-review-canvas");
   await canvas.scrollIntoViewIfNeeded();
   const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+  await canvas.hover({ position: { x: box.width * 0.2, y: box.height * 0.2 } });
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.6);
+  await canvas.hover({ position: { x: box.width * 0.5, y: box.height * 0.6 } });
   await page.mouse.up();
   await expect.poll(() => state.annotations.length).toBe(2);
   expect(state.annotations[1].target_kind).toBe("image_region");
   expect(Number(state.annotations[1].width)).toBeCloseTo(0.3, 1);
   await expect(page.getByTestId("review-annotation-list")).toContainText("右手区域曝光过曝");
   expect(state.shotVersion).toBe(version);
+  expect(
+    state.editing.requests.filter(
+      ({ method, path }) =>
+        method === "POST" && /\/(executions|formal-keyframe|formal-video)$/.test(path),
+    ),
+  ).toEqual([]);
 });
 
 test("repair preview requires explicit execution and explicit completion", async ({ page }) => {
