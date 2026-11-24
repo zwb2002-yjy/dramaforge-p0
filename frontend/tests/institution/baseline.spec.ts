@@ -172,12 +172,17 @@ test("real research revision, exact citation and explicit knowledge publication"
   expect(downloaded.status()).toBe(200);
   expect((await downloaded.body()).toString("utf8")).toBe(sourceText);
   const revised = "合成资料记载，古城每年都举办灯会。";
+  async function reopenResearchVersion(content: string) {
+    await page.reload();
+    const results = page.getByRole("list", { name: "研究结果列表" });
+    await results.getByRole("button", { name: new RegExp(content) }).click();
+    await expect(page.getByRole("heading", { name: content })).toBeVisible();
+    await expect(page.getByLabel("引用来源")).toContainText(sourceText);
+  }
   await page.getByLabel("修正内容").fill(revised);
   await page.getByRole("button", { name: "保存修正为新版本" }).click();
   await expect(page.getByRole("heading", { name: revised })).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole("heading", { name: revised })).toBeVisible();
-  await expect(page.getByLabel("引用来源")).toContainText(sourceText);
+  await reopenResearchVersion(revised);
   await expect(page.getByRole("button", { name: "分析预览" })).toBeEnabled();
   await page.getByRole("button", { name: "查看版本 1", exact: true }).click();
   await expect(page.getByLabel("历史版本对照")).toContainText(note);
@@ -185,8 +190,7 @@ test("real research revision, exact citation and explicit knowledge publication"
   await expect(page.getByLabel("历史版本对照").getByLabel("引用来源")).toHaveCount(2);
   await page.getByRole("button", { name: "恢复此版本为新版本" }).click();
   await expect(page.getByRole("heading", { name: note })).toBeVisible();
-  await page.reload();
-  await expect(page.getByLabel("引用来源")).toContainText(sourceText);
+  await reopenResearchVersion(note);
   await expect(page.getByText("版本 3", { exact: false }).first()).toBeVisible();
 
   const publications: unknown[] = [];
