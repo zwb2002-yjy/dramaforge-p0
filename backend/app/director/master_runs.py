@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -38,9 +38,11 @@ from app.contracts.domain_events import (
     MasterRunPlanApplied,
     MasterRunPlanProposed,
 )
+from app.director.business_flow_models import FLOW_TERMINAL_STATUSES
 from app.director.business_flows import (
     BusinessFlowDefinitionRegistry,
     BusinessFlowService,
+    content_hash,
     normalize_dispositions,
     series_flow,
     slot_definition,
@@ -78,6 +80,7 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
 }
 
 CONTROL_OPERATIONS = frozenset({"pause", "resume", "cancel"})
+DELIVERY_LIMITS = {"max_model_calls": 0, "max_tool_calls": 0, "max_provider_calls": 0}
 
 
 class PlanConfirmation(BaseModel):
@@ -284,7 +287,14 @@ class MasterRunService:
             )
         )
         if existing is not None:
-            if existing.goal != text:
+            request = turn.request_summary.get("request")
+            original = request.get("content") if isinstance(request, dict) else None
+            if (
+                not isinstance(request, dict)
+                or request.get("intent") != "create_goal"
+                or not isinstance(original, str)
+                or original.strip() != text
+            ):
                 raise ConflictError(
                     "该轮次已经绑定了另一个持续目标",
                     details={"code": "MASTER_RUN_ORIGIN_REBOUND", "run_id": str(existing.id)},
@@ -317,6 +327,29 @@ class MasterRunService:
         return run
 
     # ----- plans -----------------------------------------------------------
+    @staticmethod
+    def _delivery_plan_scope(plan: DirectorMasterRunPlan | None) -> ProjectDeliveryGoal | None:
+        if (
+            plan is None or plan.schema_version != PLAN_SCHEMA_VERSION
+            or plan.plan_data.get("limits") != DELIVERY_LIMITS
+        ):
+            return None
+        try:
+            goals = COMPLETION_RULES.validate_python(plan.plan_data.get("completion"))
+        except ValidationError:
+            return None
+        if len(goals) != 1 or not isinstance(goals[0], ProjectDeliveryGoal):
+            return None
+        return goals[0]
+
+    def replaceable_delivery_scope(
+        self, plan: DirectorMasterRunPlan | None,
+    ) -> ProjectDeliveryGoal | None:
+        scope = self._delivery_plan_scope(plan)
+        if scope is None:
+            return None
+        return scope if scope.work_type == self._project.work_type else None
+
     async def propose_delivery_check(
         self, turn: DirectorTurn, *, story_arrangement: bool = False
     ) -> tuple[DirectorMasterRunPlan, UUID]:
@@ -333,6 +366,129 @@ class MasterRunService:
             or run.desired_state != "run"
         ):
             raise ConflictError("只有当前目标的首次规划轮次可以提出初始交付计划")
+        completion, flows = await self._delivery_scope(story_arrangement=story_arrangement)
+        data: dict[str, object] = {
+            "goal": run.goal,
+            "flows": flows,
+            "dependencies": [],
+            "completion": [completion],
+            "input_versions": dict(turn.input_versions),
+            "limits": dict(DELIVERY_LIMITS),
+            "decision_basis": {
+                "expected_run_revision": run.revision,
+                "expected_control_epoch": run.control_epoch,
+                "current_plan_id": None,
+                "current_plan_revision": None,
+            },
+        }
+        return await self._propose_delivery_plan(run, data, turn_id=turn.id)
+
+    async def propose_delivery_replacement(
+        self, *, run_id: UUID, expected_revision: int, current_plan_id: UUID, goal: str,
+        change_reason: str, scope: Literal["keep", "current_delivery"],
+    ) -> DirectorMasterRunPlan:
+        """Freeze an explicit change to a paused delivery goal in its project conversation."""
+        run = await self._locked(run_id)
+        if run.revision != expected_revision or run.current_plan_id != current_plan_id:
+            raise _state_conflict(
+                "MASTER_RUN_PLAN_STALE", "原计划或目标状态已变化，请刷新后重新调整",
+            )
+        if run.status != "paused" or run.actor_id != self._actor.id:
+            raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "请暂停当前目标后再拟新计划")
+        current = await self.current_plan(run)
+        original_scope = self.replaceable_delivery_scope(current)
+        if current is None or original_scope is None or not await self._plan_confirmed(current):
+            raise ValidationAppError(
+                "当前计划不支持使用交付范围重新规划",
+                details={"code": "MASTER_RUN_REPLACEMENT_UNSUPPORTED"},
+            )
+        goal = goal.strip()
+        if not goal:
+            raise ValidationAppError("请输入调整后的目标")
+        if scope == "current_delivery":
+            current_scope, updated_flows = await self._delivery_scope(
+                story_arrangement=isinstance(original_scope.output_slot, EpisodeArrangementSlot),
+            )
+            completion: object = [current_scope]
+            plan_flows: object = updated_flows
+        else:
+            completion = current.plan_data["completion"]
+            plan_flows = current.plan_data["flows"]
+        try:
+            goals = COMPLETION_RULES.validate_python(completion)
+        except ValidationError as exc:
+            raise ValidationAppError(
+                "当前作品的交付范围尚未齐备",
+                details={"code": "MASTER_RUN_COMPLETION_SHAPE"},
+            ) from exc
+        target_scope = goals[0]
+        assert isinstance(target_scope, ProjectDeliveryGoal)
+        input_versions = {f"project:{self._project.id}": self._project.version}
+        episodes = {
+            target.episode_id: target.episode_number
+            for target in target_scope.targets if target.episode_id is not None
+        }
+        if episodes:
+            rows = (await self._session.execute(
+                select(Episode.id, Episode.episode_number, Episode.version)
+                .where(Episode.project_id == self._project.id, Episode.id.in_(episodes))
+                .with_for_update(read=True)
+            )).all()
+            if len(rows) != len(episodes) or any(
+                episodes[episode_id] not in (None, number) for episode_id, number, _ in rows
+            ):
+                raise _state_conflict(
+                    "MASTER_RUN_PLAN_STALE", "原分集范围已变化，请按当前作品的交付范围重新拟计划",
+                )
+            input_versions.update({
+                f"episode:{episode_id}": version for episode_id, _, version in rows
+            })
+
+        specs = {
+            spec.flow_key: spec for spec in validate_plan_flows(plan_flows, allow_empty=True)
+        }
+        dispositions: dict[str, str] = {}
+        for instance in await self._flows().list_for_run(run.id):
+            if instance.status in FLOW_TERMINAL_STATUSES:
+                continue
+            spec = specs.get(instance.flow_key)
+            if spec is None:
+                disposition = "cancel"
+            elif (
+                instance.definition_key not in {"episode_arrangement", "episode_delivery"}
+                and instance.definition_key == spec.definition_key
+                and instance.definition_version == spec.definition_version
+                and instance.scope_type == spec.scope_type
+                and instance.scope_entity_id == spec.scope_entity_id
+                and instance.input_hash == content_hash(spec.input)
+            ):
+                disposition = "retain"
+            else:
+                disposition = "supersede"
+            dispositions[str(instance.id)] = disposition
+        data: dict[str, object] = {
+            "goal": goal,
+            "flows": plan_flows,
+            "dependencies": current.plan_data["dependencies"],
+            "completion": completion,
+            "input_versions": input_versions,
+            "limits": dict(DELIVERY_LIMITS),
+            "decision_basis": {
+                "expected_run_revision": run.revision,
+                "expected_control_epoch": run.control_epoch,
+                "current_plan_id": str(current.id),
+                "current_plan_revision": current.revision,
+            },
+            "supersedes_plan_id": str(current.id),
+            "change_reason": change_reason.strip(),
+            "flow_dispositions": dispositions,
+        }
+        plan, _ = await self._propose_delivery_plan(run, data)
+        return plan
+
+    async def _delivery_scope(
+        self, *, story_arrangement: bool,
+    ) -> tuple[dict[str, object], list[dict[str, object]]]:
         work_type = self._project.work_type
         flows: list[dict[str, object]] = []
         future_count: int | None = None
@@ -389,23 +545,14 @@ class MasterRunService:
             )
         else:
             completion["targets"] = targets
-        data: dict[str, object] = {
-            "goal": run.goal,
-            "flows": flows,
-            "dependencies": [],
-            "completion": [completion],
-            "input_versions": dict(turn.input_versions),
-            "limits": {"max_model_calls": 0, "max_tool_calls": 0, "max_provider_calls": 0},
-            "decision_basis": {
-                "expected_run_revision": run.revision,
-                "expected_control_epoch": run.control_epoch,
-                "current_plan_id": None,
-                "current_plan_revision": None,
-            },
-        }
+        return completion, flows
+
+    async def _propose_delivery_plan(
+        self, run: DirectorMasterRun, data: dict[str, object], *, turn_id: UUID | None = None,
+    ) -> tuple[DirectorMasterRunPlan, UUID]:
         proposal = DirectorProposal(
             project_id=run.project_id,
-            thread_id=turn.thread_id,
+            thread_id=run.source_thread_id,
             scope_type="project",
             scope_entity_id=run.project_id,
             created_by=self._actor.id,
@@ -416,7 +563,7 @@ class MasterRunService:
             run_id=run.id,
             proposal_id=proposal.id,
             plan_data=data,
-            created_by_turn_id=turn.id,
+            created_by_turn_id=turn_id,
         )
         item = await self._session.get(DirectorProposalItem, plan.decision_ref)
         assert item is not None
@@ -633,6 +780,14 @@ class MasterRunService:
         basis = plan.plan_data.get("decision_basis")
         if not isinstance(basis, dict) or not await self._basis_matches(run, basis):
             raise _state_conflict("MASTER_RUN_PLAN_STALE", "计划的原始确认依据已变化，请重新预览")
+        if (
+            plan.plan_data.get("supersedes_plan_id") is not None
+            and self._delivery_plan_scope(plan) is not None
+            and not await self._delivery_inputs_match(plan.plan_data.get("input_versions"))
+        ):
+            raise _state_conflict(
+                "MASTER_RUN_PLAN_STALE", "交付范围所依据的作品已变化，请重新拟计划",
+            )
         # A command rejection is returned per item. Roll back all changes made by
         # this item even when validation of a later flow fails after a flush.
         async with self._session.begin_nested():
@@ -641,6 +796,8 @@ class MasterRunService:
 
     async def _activate_plan(self, run: DirectorMasterRun, plan: DirectorMasterRunPlan) -> None:
         run.current_plan_id = plan.id
+        if plan.plan_data.get("supersedes_plan_id") is not None:
+            run.goal = str(plan.plan_data["goal"])
         run.control_epoch += 1
         run.revision += 1
         if run.status == "planning":

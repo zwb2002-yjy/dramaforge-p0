@@ -1,15 +1,52 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { ActionLink, Alert, Badge, Button, Disclosure } from "../../components/ui";
+import { useRef, useState } from "react";
+import {
+  ActionLink,
+  Alert,
+  Badge,
+  Button,
+  Dialog,
+  Disclosure,
+  Field,
+  Select,
+  Textarea,
+} from "../../components/ui";
 import { apiGet } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
-import { applyDirectorAgentProposal } from "./api";
+import {
+  applyDirectorAgentProposal,
+  controlMasterRun,
+  proposeReplacementPlan,
+  type MasterRunControl,
+} from "./api";
 import { BusinessFlowPanel } from "./BusinessFlowPanel";
 
 type Goal = components["schemas"]["RunRead"];
 type Plan = components["schemas"]["PlanRead"];
 type Page = components["schemas"]["RunPage"];
+
+type RequestedControl = {
+  operation: MasterRunControl;
+  revision: number;
+  epoch: number;
+};
+type ReplacementBasis = { currentPlanId: string; revision: number; goal: string };
+
+const controls = {
+  pause: {
+    label: "暂停目标",
+  },
+  resume: {
+    label: "恢复目标",
+  },
+  cancel: {
+    label: "取消目标",
+    confirm: "确认取消目标",
+    effect:
+      "目标与未完成的流程将停止推进。已完成的成果和回执会保留，已经提交的远端执行仍可能完成。",
+  },
+} as const;
 
 const statuses: Record<string, string> = {
   planning: "等待计划",
@@ -45,8 +82,200 @@ const reasons: Record<string, string> = {
 };
 const base = (projectId: string) => `/api/v1/projects/${projectId}/director/master-runs`;
 
-function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
+function replacementDetails(plan: Plan, goal: Goal) {
+  const baseId = plan.plan_data?.supersedes_plan_id;
+  if (typeof baseId !== "string") return null;
+  const data = plan.plan_data;
+  const basis = data.decision_basis as Record<string, unknown> | undefined;
+  const dispositions = data.flow_dispositions;
+  const effects = Array.isArray(dispositions)
+    ? dispositions.map((item) => (item as { disposition?: string } | null)?.disposition)
+    : dispositions && typeof dispositions === "object"
+      ? Object.values(dispositions)
+      : [];
+  return {
+    applicable:
+      baseId === goal.current_plan_id &&
+      basis?.current_plan_id === goal.current_plan_id &&
+      basis?.current_plan_revision === goal.current_plan_revision &&
+      basis?.expected_run_revision === goal.revision &&
+      basis?.expected_control_epoch === goal.control_epoch,
+    reason: typeof data.change_reason === "string" ? data.change_reason : null,
+    objective: typeof data.goal === "string" ? data.goal : null,
+    retain: effects.filter((effect) => effect === "retain").length,
+    supersede: effects.filter((effect) => effect === "supersede").length,
+    cancel: effects.filter((effect) => effect === "cancel").length,
+  };
+}
+
+function deliveryRange(check: NonNullable<Plan["delivery_check"]>) {
+  if (check.output_slot?.field === "episode_ids") {
+    return `交付剧本中实际采纳的第 1 至 ${check.planned_episode_count} 集`;
+  }
+  if (check.output_slot) {
+    return `依次交付第 1 至 ${check.planned_episode_count} 集，逐集关联本计划导出`;
+  }
+  return (check.targets ?? [])
+    .map((target) => {
+      if (target.episode_id === null) return "项目成片";
+      return target.episode_number ? `第 ${target.episode_number} 集` : target.episode_id;
+    })
+    .join("、");
+}
+
+function ReplacementPlanEditor({
+  projectId,
+  goal,
+  basis,
+  onClosed,
+}: {
+  projectId: string;
+  goal: Goal;
+  basis: ReplacementBasis;
+  onClosed: () => void;
+}) {
   const client = useQueryClient();
+  const [open, setOpen] = useState(true);
+  const [objective, setObjective] = useState(basis.goal);
+  const [reason, setReason] = useState("");
+  const [scope, setScope] =
+    useState<components["schemas"]["DeliveryReplacementRequest"]["scope"]>("keep");
+  const submitting = useRef(false);
+  const current =
+    goal.current_plan_id === basis.currentPlanId &&
+    goal.revision === basis.revision &&
+    goal.available_actions?.includes("replan");
+  const draft = useMutation({
+    mutationFn: () =>
+      proposeReplacementPlan(projectId, goal.id, {
+        expected_revision: basis.revision,
+        current_plan_id: basis.currentPlanId,
+        goal: objective.trim(),
+        change_reason: reason.trim(),
+        scope,
+      }),
+    retry: false,
+    onSuccess: () => setOpen(false),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
+      submitting.current = false;
+    },
+  });
+  return (
+    <Dialog
+      open={open}
+      title="拟定新计划"
+      afterClose={onClosed}
+      onClose={() => {
+        if (!submitting.current) setOpen(false);
+      }}
+      actions={
+        <>
+          <Button disabled={draft.isPending} onClick={() => setOpen(false)}>
+            返回
+          </Button>
+          <Button
+            tone="primary"
+            disabled={!current || !objective.trim() || draft.isPending}
+            onClick={() => {
+              if (!current || !objective.trim() || submitting.current) return;
+              submitting.current = true;
+              draft.mutate();
+            }}
+          >
+            拟定交付计划
+          </Button>
+        </>
+      }
+    >
+      <p>从已确认计划继续调整。新计划待你确认，目标保持暂停。</p>
+      <Field>
+        新目标
+        <Textarea
+          aria-label="新目标"
+          maxLength={16000}
+          rows={3}
+          value={objective}
+          disabled={draft.isPending}
+          onChange={(event) => setObjective(event.target.value)}
+        />
+      </Field>
+      <Field>
+        新计划的交付范围
+        <Select
+          aria-label="新计划的交付范围"
+          value={scope}
+          disabled={draft.isPending}
+          onChange={(value) => setScope(value === "current_delivery" ? "current_delivery" : "keep")}
+        >
+          <option value="keep">保留原范围</option>
+          <option value="current_delivery">按当前作品安排更新范围</option>
+        </Select>
+      </Field>
+      <Field>
+        调整说明（可选）
+        <Textarea
+          aria-label="调整说明"
+          maxLength={1000}
+          rows={2}
+          value={reason}
+          disabled={draft.isPending}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </Field>
+      {!current && <p role="alert">目标或计划已变化。请返回后重新调整。</p>}
+      {draft.isError && (
+        <p role="alert">
+          未能拟定新计划。{draft.error instanceof Error ? draft.error.message : "请查看当前目标。"}
+        </p>
+      )}
+    </Dialog>
+  );
+}
+
+function GoalDetail({
+  projectId,
+  goal,
+  unread,
+}: {
+  projectId: string;
+  goal: Goal;
+  unread: boolean;
+}) {
+  const client = useQueryClient();
+  const [requested, setRequested] = useState<RequestedControl | null>(null);
+  const [controlOpen, setControlOpen] = useState(false);
+  const [replacementBasis, setReplacementBasis] = useState<ReplacementBasis | null>(null);
+  const submitting = useRef(false);
+  const actions = (Object.keys(controls) as MasterRunControl[]).filter((operation) =>
+    goal.available_actions?.includes(operation),
+  );
+  const canReplan = goal.current_plan_id !== null && goal.available_actions?.includes("replan");
+  const control = useMutation({
+    mutationFn: async (request: RequestedControl) => {
+      const receipt = await controlMasterRun(
+        projectId,
+        goal.id,
+        request.operation,
+        request.revision,
+      );
+      if (
+        receipt.master_run_id !== goal.id ||
+        receipt.operation !== request.operation ||
+        receipt.expected_revision !== request.revision ||
+        receipt.result_revision !== request.revision + 1 ||
+        receipt.control_epoch !== request.epoch + 1
+      )
+        throw new Error("目标状态与所选操作不一致");
+      return receipt;
+    },
+    retry: false,
+    onSettled: async () => {
+      setControlOpen(false);
+      await client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
+      submitting.current = false;
+    },
+  });
   const plans = useQuery({
     queryKey: [...queryKeys.director.goals(projectId), goal.id, "plans"],
     queryFn: ({ signal }) =>
@@ -55,9 +284,24 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
   });
   const plan = plans.data?.[0];
   const check = plan?.delivery_check;
+  const currentPlanId = goal.current_plan_id;
+  const currentPlanQuery = useQuery({
+    queryKey: [...queryKeys.director.goals(projectId), goal.id, "plans", currentPlanId],
+    queryFn: ({ signal }) =>
+      apiGet<Plan>(`${base(projectId)}/${goal.id}/plans/${currentPlanId}`, undefined, signal),
+    enabled: currentPlanId !== null && !plans.isPending && plan?.id !== currentPlanId,
+    retry: false,
+  });
+  const currentPlan = plan?.id === currentPlanId ? plan : currentPlanQuery.data;
+  const currentCheck = currentPlan?.delivery_check;
+  const replacement = plan?.decision_status === "pending" ? replacementDetails(plan, goal) : null;
+  const canDecidePlan =
+    plan?.decision_status === "pending" &&
+    !["cancelled", "succeeded", "failed", "stopping"].includes(goal.status) &&
+    (replacement !== null || (check && !goal.current_plan_id));
   const activePlan =
-    plan?.decision_status === "accepted" &&
-    goal.current_plan_id === plan.id &&
+    currentPlan?.decision_status === "accepted" &&
+    currentPlanId === currentPlan.id &&
     goal.desired_state === "run" &&
     ["waiting", "running"].includes(goal.status);
   const verification = goal.last_verification;
@@ -71,62 +315,167 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
         throw new Error(String(result.failed?.[0]?.error ?? "计划已变化，请重新查看"));
       return null;
     },
+    retry: false,
     onSettled: () => client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
   });
+  const busy = unread || decide.isPending || control.isPending;
+  const requestIsCurrent =
+    requested &&
+    actions.includes(requested.operation) &&
+    requested.revision === goal.revision &&
+    requested.epoch === goal.control_epoch;
+  function startControl(operation: MasterRunControl) {
+    if (busy || submitting.current) return;
+    control.reset();
+    const request = { operation, revision: goal.revision, epoch: goal.control_epoch };
+    if (operation === "cancel") {
+      setRequested(request);
+      setControlOpen(true);
+      return;
+    }
+    submitting.current = true;
+    control.mutate(request);
+  }
   return (
     <article aria-label={goal.goal}>
       <strong>{goal.goal}</strong> <Badge>{statuses[goal.status] ?? goal.status}</Badge>
-      {plans.isError && <p role="alert">无法读取计划</p>}
-      {check && (
+      {actions.length > 0 && (
+        <div>
+          <p>
+            暂停会让后续步骤等待，恢复时系统重新核对当前计划和许可。已经提交的执行仍按原身份核对。
+          </p>
+          <div className="df-section-actions" role="group" aria-label="持续目标操作">
+            {actions.map((operation) => (
+              <Button key={operation} disabled={busy} onClick={() => startControl(operation)}>
+                {controls[operation].label}
+              </Button>
+            ))}
+            {canReplan && goal.current_plan_id && (
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  if (!goal.current_plan_id) return;
+                  setReplacementBasis({
+                    currentPlanId: goal.current_plan_id,
+                    revision: goal.revision,
+                    goal: goal.goal,
+                  });
+                }}
+              >
+                调整目标或范围
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {control.isPending && <p role="status">正在更新目标状态…</p>}
+      {control.isError && <p role="alert">未能确认控制结果，请核对最新目标状态后再决定。</p>}
+      {replacementBasis && (
+        <ReplacementPlanEditor
+          projectId={projectId}
+          goal={goal}
+          basis={replacementBasis}
+          onClosed={() => setReplacementBasis(null)}
+        />
+      )}
+      {requested && (
+        <Dialog
+          open={controlOpen}
+          title={controls.cancel.label}
+          onClose={() => {
+            if (!submitting.current) setControlOpen(false);
+          }}
+          afterClose={() => setRequested((value) => (value === requested ? null : value))}
+          actions={
+            <>
+              <Button disabled={control.isPending} onClick={() => setControlOpen(false)}>
+                返回
+              </Button>
+              <Button
+                tone="danger"
+                disabled={!requestIsCurrent || busy}
+                onClick={() => {
+                  if (!requestIsCurrent || submitting.current) return;
+                  submitting.current = true;
+                  control.mutate(requested);
+                }}
+              >
+                {controls.cancel.confirm}
+              </Button>
+            </>
+          }
+        >
+          <p>「{goal.goal}」</p>
+          <p>{controls.cancel.effect}</p>
+          {typeof goal.unresolved_external_count === "number" &&
+            goal.unresolved_external_count > 0 && (
+              <p>还有 {goal.unresolved_external_count} 项外部执行待核对。</p>
+            )}
+          {!requestIsCurrent && <p role="alert">目标已变化。请返回后重新选择操作。</p>}
+        </Dialog>
+      )}
+      {(plans.isError || currentPlanQuery.isError) && <p role="alert">无法读取计划</p>}
+      {currentCheck && currentPlan?.id !== plan?.id && (
         <p>
-          计划 v{plan.revision} · 交付范围 ·{" "}
-          {check.output_slot?.field === "episode_ids"
-            ? `交付剧本中实际采纳的第 1 至 ${check.planned_episode_count} 集`
-            : check.output_slot
-              ? `依次交付第 1 至 ${check.planned_episode_count} 集，逐集关联本计划导出`
-              : (check.targets ?? [])
-                  .map((t) =>
-                    t.episode_id === null
-                      ? "项目成片"
-                      : t.episode_number
-                        ? `第 ${t.episode_number} 集`
-                        : t.episode_id,
-                  )
-                  .join("、")}
+          当前计划 v{currentPlan?.revision} · 交付范围 · {deliveryRange(currentCheck)}
         </p>
       )}
-      {check &&
-        plan.decision_status === "pending" &&
-        !["cancelled", "succeeded", "failed"].includes(goal.status) && (
-          <>
-            <Button disabled={decide.isPending} onClick={() => decide.mutate("accepted")}>
-              确认交付范围
-            </Button>
-            <Button disabled={decide.isPending} onClick={() => decide.mutate("rejected")}>
-              拒绝计划
-            </Button>
-          </>
-        )}
+      {check && (
+        <p>
+          计划 v{plan.revision} · 交付范围 · {deliveryRange(check)}
+        </p>
+      )}
+      {plan && canDecidePlan && (
+        <div aria-label={replacement ? "计划变更" : "交付计划决定"}>
+          {replacement && (
+            <>
+              <p>
+                当前计划 v{goal.current_plan_revision}，待确认 v{plan.revision}。
+              </p>
+              {replacement.objective && <p>新目标 · {replacement.objective}</p>}
+              {replacement.reason && <p>{replacement.reason}</p>}
+              <p>
+                确认后保留 {replacement.retain} 个流程、替换 {replacement.supersede} 个流程、取消{" "}
+                {replacement.cancel} 个流程。已完成的成果和回执保留。
+              </p>
+              {goal.status === "paused" && <p>更换计划后，目标保持暂停。你可以在核对后恢复。</p>}
+              {!replacement.applicable && (
+                <p role="alert">这个替换计划的依据已变化，请重新制定。</p>
+              )}
+            </>
+          )}
+          <Button
+            disabled={busy || replacement?.applicable === false}
+            onClick={() => decide.mutate("accepted")}
+          >
+            {replacement ? "确认更换计划" : "确认交付范围"}
+          </Button>
+          <Button disabled={busy} onClick={() => decide.mutate("rejected")}>
+            拒绝计划
+          </Button>
+        </div>
+      )}
       {plan?.decision_status === "rejected" && <p>此计划已拒绝</p>}
-      {plan && check?.output_slot?.field === "episode_exports" && activePlan && (
+      {currentPlan && currentCheck?.output_slot?.field === "episode_exports" && activePlan && (
         <ActionLink
           tone="ghost"
           to="/projects/$projectId/edit"
           params={{ projectId }}
-          search={{ sessionId: undefined, goalId: goal.id, planId: plan.id }}
+          search={{ sessionId: undefined, goalId: goal.id, planId: currentPlan.id }}
         >
           按此计划导出分集
         </ActionLink>
       )}
-      {plan &&
-        check?.output_slot?.field === "episode_ids" &&
+      {currentPlan &&
+        currentCheck?.output_slot?.field === "episode_ids" &&
+        goal.progress &&
         goal.progress.completed_steps < goal.progress.required_steps &&
         activePlan && (
           <ActionLink
             tone="ghost"
             to="/projects/$projectId/script"
             params={{ projectId }}
-            search={{ goalId: goal.id, planId: plan.id, goalEpoch: goal.control_epoch }}
+            search={{ goalId: goal.id, planId: currentPlan.id, goalEpoch: goal.control_epoch }}
           >
             按此计划采纳分集
           </ActionLink>
@@ -169,7 +518,7 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
         </div>
       )}
       <Disclosure title="查看流程与执行记录" lazy compact>
-        <BusinessFlowPanel projectId={projectId} runId={goal.id} />
+        <BusinessFlowPanel key={goal.control_epoch} projectId={projectId} runId={goal.id} />
       </Disclosure>
     </article>
   );
@@ -200,7 +549,9 @@ export function DeliveryGoals({ projectId }: { projectId: string }) {
             {item.goal}
           </Button>
         ))}
-      {current && <GoalDetail key={current.id} goal={current} projectId={projectId} />}
+      {current && (
+        <GoalDetail key={current.id} goal={current} projectId={projectId} unread={goals.isError} />
+      )}
       {offset > 0 && (
         <Button onClick={() => setOffset(Math.max(0, offset - 10))}>上一页目标</Button>
       )}

@@ -1187,6 +1187,7 @@ unresolved_external_count:int,available_actions:(pause|resume|cancel)[],last_ver
 | GET /master-runs/{r} | 无 | MasterRunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
 | GET /master-runs/{r}/plans | limit/cursor | PlanSummary[]分页，保留所有历史计划 |
 | GET /master-runs/{r}/plans/{plan} | 无 | MasterRunPlanRead，客户端不能提交任意Graph/函数/完成表达式 |
+| POST /master-runs/{r}/plans | {expected_revision:int>=1,current_plan_id:uuid,goal:string,change_reason?:string,scope:"keep"\|"current_delivery"} | 201 PlanRead。项目所有者在暂停的技术交付目标中拟定待确认替换计划 |
 | POST /master-runs/{r}/pause | {expected_revision:int>=1,reason?:string<=1000} | ControlReceipt，停止新推进并封锁旧epoch，已发远端任务仍需核对 |
 | POST /master-runs/{r}/resume | 同上 | 重新核对当前计划/授权，未知任务不重新Create |
 | POST /master-runs/{r}/cancel | 同上 | 持久取消意图，cancelled不表示远端已取消或成功产物被删除 |
@@ -1207,6 +1208,9 @@ limits仅模型/工具/步骤/时间/并发/生产次数，不新增金额预算
 其已冻结参数绑定expected Run revision/epoch、Plan hash和全部旧Flow disposition；用户不能只发accepted=true绕过版本。
 decision_basis严格取DATA_MODEL的真实观察版本并入hash；创建候选不先改变该Run业务revision。
 控制变化后需要新候选时重验全部依据，不通过更换expected_revision在原Plan上“修好”过期确认。
+技术交付目标拟定替换计划时，可保留已确认范围，或沿用当前计划的交付方式按项目最新安排重算范围。
+服务冻结新的作品与分集依据，列出既有未完成流程的处置，确认时重新校验依据和计划身份。
+只有显式采用才更新目标文字和有效计划。目标保持暂停，恢复需要独立控制命令。
 PartialApplyResult继续accepted/rejected/failed，但failed目标收敛为`{item_id,code,message,current_versions?}`，
 不让任意dict/异常正文流出。失败项不写目标事实，成功项的实际回执可单独重读；整体HTTP成功不等于每项采用成功。
 查看/展开/选择候选、Director聊天中的“看起来不错”不触发此正式Apply。

@@ -25,6 +25,10 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   agentActivity: "/api/v1/projects/{project_id}/director/turns/{turn_id}/tools",
   agentProposal: "/api/v1/projects/{project_id}/director/proposals/{proposal_id}",
   agentApply: "/api/v1/projects/{project_id}/director/proposals/{proposal_id}/apply",
+  masterRunPlans: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/plans",
+  masterRunPause: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/pause",
+  masterRunResume: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/resume",
+  masterRunCancel: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/cancel",
   businessFlows: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/business-flows",
   businessFlow: "/api/v1/projects/{project_id}/director/business-flows/{flow_id}",
   businessFlowAttempts:
@@ -33,6 +37,42 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
 } as const;
 
 export type DirectorRouteKey = keyof typeof DIRECTOR_ROUTE_TEMPLATES;
+
+const masterRunControls = {
+  pause: "masterRunPause",
+  resume: "masterRunResume",
+  cancel: "masterRunCancel",
+} as const;
+
+export type MasterRunControl = keyof typeof masterRunControls;
+
+export async function controlMasterRun(
+  projectId: string,
+  runId: string,
+  operation: MasterRunControl,
+  revision: number,
+): Promise<components["schemas"]["ControlReceipt"]> {
+  const csrf = await fetchCsrf();
+  const input: components["schemas"]["ControlRequest"] = {
+    expected_revision: revision,
+    reason: "",
+  };
+  return apiSend(
+    "POST",
+    directorPath(projectId, masterRunControls[operation], { run_id: runId }),
+    input,
+    csrf,
+  );
+}
+
+export async function proposeReplacementPlan(
+  projectId: string,
+  runId: string,
+  input: components["schemas"]["DeliveryReplacementRequest"],
+): Promise<components["schemas"]["PlanRead"]> {
+  const csrf = await fetchCsrf();
+  return apiSend("POST", directorPath(projectId, "masterRunPlans", { run_id: runId }), input, csrf);
+}
 
 /** Fill every `{placeholder}` with the identifier supplied for it. */
 function withIdentifiers(template: string, identifiers: Record<string, string | number>): string {

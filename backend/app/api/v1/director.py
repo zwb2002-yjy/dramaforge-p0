@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.access.projects import ProjectService
@@ -32,6 +32,8 @@ from app.director.agent_service import (
     AgentUIContext,
     DirectorAgentService,
 )
+from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+from app.director.master_runs import PLAN_COMMAND
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, PartialApplyResult, ProposalService
 from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
@@ -277,20 +279,38 @@ class DirectorAgentProposalRead(BaseModel):
     items: list[DirectorAgentProposalItemRead]
 
 
-async def _agent_proposal(
+async def _director_proposal(
     session: SessionDep, *, project_id: UUID, proposal_id: UUID,
 ) -> DirectorProposal:
-    proposal = await session.scalar(select(DirectorProposal).join(
-        DirectorTurn, DirectorTurn.proposal_id == DirectorProposal.id,
-    ).where(
-        DirectorProposal.id == proposal_id,
-        DirectorProposal.project_id == project_id,
+    from_agent = select(DirectorTurn.id).where(
+        DirectorTurn.proposal_id == DirectorProposal.id,
         DirectorTurn.project_id == project_id,
         DirectorTurn.thread_id == DirectorProposal.thread_id,
         DirectorTurn.turn_kind == "agent",
+    ).exists()
+    from_plan = (
+        select(DirectorMasterRunPlan.id)
+        .join(DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref)
+        .join(DirectorMasterRun, DirectorMasterRun.id == DirectorMasterRunPlan.master_run_id)
+        .where(
+            DirectorMasterRunPlan.project_id == project_id,
+            DirectorMasterRunPlan.created_by_turn_id.is_(None),
+            DirectorMasterRunPlan.plan_data["supersedes_plan_id"].as_string().is_not(None),
+            DirectorMasterRun.project_id == project_id,
+            DirectorMasterRun.source_thread_id == DirectorProposal.thread_id,
+            DirectorMasterRun.actor_id == DirectorProposal.created_by,
+            DirectorProposalItem.project_id == project_id,
+            DirectorProposalItem.proposal_id == DirectorProposal.id,
+            DirectorProposalItem.command == PLAN_COMMAND,
+        ).exists()
+    )
+    proposal = await session.scalar(select(DirectorProposal).where(
+        DirectorProposal.id == proposal_id,
+        DirectorProposal.project_id == project_id,
+        or_(from_agent, from_plan),
     ))
     if proposal is None:
-        raise NotFoundError("Agent proposal not found")
+        raise NotFoundError("Director proposal not found")
     return proposal
 
 
@@ -302,7 +322,7 @@ async def read_director_agent_proposal(
     project_id: UUID, proposal_id: UUID, user: CurrentUser, session: SessionDep,
 ) -> DirectorAgentProposalRead:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    proposal = await _agent_proposal(session, project_id=project_id, proposal_id=proposal_id)
+    proposal = await _director_proposal(session, project_id=project_id, proposal_id=proposal_id)
     items = list(await session.scalars(select(DirectorProposalItem).where(
         DirectorProposalItem.proposal_id == proposal.id,
         DirectorProposalItem.project_id == project_id,
@@ -324,7 +344,7 @@ async def apply_director_agent_proposal(
     user: CurrentUser, session: SessionDep, _csrf: CsrfDep,
 ) -> PartialApplyResult:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    proposal = await _agent_proposal(session, project_id=project_id, proposal_id=proposal_id)
+    proposal = await _director_proposal(session, project_id=project_id, proposal_id=proposal_id)
     result = await ProposalService(session, actor=user).partial_apply(
         project=project, proposal_id=proposal.id, apply_input=body,
     )

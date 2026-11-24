@@ -279,3 +279,185 @@ test("用户确认交付范围后查看系统核对结果和缺集原因", async
   await panel.getByRole("button", { name: "持续目标" }).click();
   await expect(panel.getByText("第 2 集 · 当前剪辑尚无对应成片")).toBeVisible();
 });
+
+test("在项目导演中控制同一目标并显式采用变更后的交付计划", async ({ page }) => {
+  await installProfessionalMock(page);
+  const prefix = `/api/v1/projects/${PROJECT_ID}/director`;
+  const writes: string[] = [];
+  const originalGoal = "核对原定两集";
+  const newGoal = "核对三集成片";
+  const currentCheck = {
+    rule_id: "project_delivery_ready_v1",
+    work_type: "serial_comic",
+    targets: [1, 2].map((n) => ({ episode_id: `e${n}`, episode_number: n })),
+  };
+  const original = {
+    id: "p1",
+    revision: 1,
+    decision_status: "accepted",
+    delivery_check: currentCheck,
+  };
+  const replacement = {
+    id: "p2",
+    revision: 2,
+    proposal_id: "replacement",
+    decision_ref: "item",
+    decision_status: "pending",
+    delivery_check: {
+      rule_id: "project_delivery_ready_v1",
+      work_type: "serial_comic",
+      planned_episode_count: 3,
+      output_slot: { field: "episode_exports" },
+    },
+    plan_data: {
+      goal: newGoal,
+      supersedes_plan_id: original.id,
+      change_reason: "节目增加一集",
+      flow_dispositions: {},
+      decision_basis: {
+        current_plan_id: original.id,
+        current_plan_revision: original.revision,
+        expected_run_revision: 5,
+        expected_control_epoch: 3,
+      },
+    },
+  };
+  let status = "waiting";
+  let epoch = 2;
+  let revision = 4;
+  let prepared = false;
+  let adopted = false;
+  await page.route(
+    (url) => url.pathname.startsWith(prefix + "/master-runs"),
+    (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "POST") {
+        const action = path.split("/").at(-1);
+        if (!action) throw new Error("目标操作路径缺失");
+        writes.push(action);
+        if (action === "plans") {
+          expect(req.postDataJSON()).toEqual({
+            expected_revision: 5,
+            current_plan_id: "p1",
+            goal: newGoal,
+            change_reason: "节目增加一集",
+            scope: "current_delivery",
+          });
+          prepared = true;
+          return route.fulfill({ status: 201, json: replacement });
+        }
+        expect(req.postDataJSON()).toEqual({ expected_revision: revision, reason: "" });
+        const expected = revision++;
+        epoch++;
+        status = action === "pause" ? "paused" : action === "resume" ? "waiting" : "cancelled";
+        return route.fulfill({
+          json: {
+            master_run_id: "run",
+            operation: action,
+            expected_revision: expected,
+            result_revision: revision,
+            control_epoch: epoch,
+            status,
+          },
+        });
+      }
+      if (path.endsWith("/plans")) {
+        return route.fulfill({
+          json: [
+            prepared
+              ? {
+                  ...replacement,
+                  decision_status: adopted ? "accepted" : "pending",
+                }
+              : original,
+          ],
+        });
+      }
+      if (path.endsWith("/plans/p1")) return route.fulfill({ json: original });
+      return route.fulfill({
+        json: {
+          next_offset: null,
+          items: [
+            {
+              id: "run",
+              goal: adopted ? newGoal : originalGoal,
+              status,
+              revision,
+              control_epoch: epoch,
+              current_plan_id: adopted ? "p2" : "p1",
+              current_plan_revision: adopted ? 2 : 1,
+              desired_state:
+                status === "paused" ? "pause" : status === "cancelled" ? "cancel" : "run",
+              available_actions:
+                status === "paused"
+                  ? ["resume", "cancel", "replan"]
+                  : status === "cancelled"
+                    ? []
+                    : ["pause", "cancel"],
+            },
+          ],
+        },
+      });
+    },
+  );
+  await page.route(prefix + "/proposals/replacement/apply", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      decisions: [{ item_id: "item", decision: "accepted" }],
+    });
+    writes.push("apply");
+    adopted = true;
+    revision++;
+    epoch++;
+    return route.fulfill({ json: { accepted: ["item"], rejected: [], failed: [] } });
+  });
+
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const director = page.getByRole("complementary", { name: "项目导演对话" });
+  await director.getByRole("button", { name: "持续目标" }).click();
+  const goal = director.getByRole("article");
+  await expect(goal.getByText(/计划 v1.*第 1 集、第 2 集/)).toBeVisible();
+  expect(writes).toEqual([]);
+  await goal.getByRole("button", { name: "暂停目标" }).click();
+  await expect(goal.getByText("已暂停")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(writes).toEqual(["pause"]);
+
+  await goal.getByRole("button", { name: "调整目标或范围" }).click();
+  const editor = page.getByRole("dialog", { name: "拟定新计划" });
+  await expect(editor.getByRole("textbox", { name: "新目标" })).toHaveValue(originalGoal);
+  await editor.getByRole("textbox", { name: "新目标" }).fill(newGoal);
+  await editor.getByRole("combobox", { name: "新计划的交付范围" }).click();
+  await page.getByText("按当前作品安排更新范围", { exact: true }).last().click();
+  await editor.getByRole("textbox", { name: "调整说明" }).fill("节目增加一集");
+  expect(writes).toEqual(["pause"]);
+  await editor.getByRole("button", { name: "拟定交付计划" }).click();
+  await expect(editor).toBeHidden();
+  await expect(goal.getByText(originalGoal, { exact: true })).toBeVisible();
+  await expect(goal.getByText(/当前计划 v1.*第 1 集、第 2 集/)).toBeVisible();
+  await expect(goal.getByText(/计划 v2.*第 1 至 3 集/)).toBeVisible();
+  expect(writes).toEqual(["pause", "plans"]);
+
+  await goal.getByRole("button", { name: "确认更换计划" }).click();
+  await expect(goal.getByText(newGoal, { exact: true })).toBeVisible();
+  await expect(goal.getByText("已暂停")).toBeVisible();
+  await expect(goal.getByRole("link", { name: "按此计划导出分集" })).toHaveCount(0);
+  await goal.getByRole("button", { name: "恢复目标" }).click();
+  await expect(goal.getByRole("link", { name: "按此计划导出分集" })).toHaveAttribute(
+    "href",
+    /planId=p2/,
+  );
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(writes).toEqual(["pause", "plans", "apply", "resume"]);
+
+  await goal.getByRole("button", { name: "取消目标" }).click();
+  const cancel = page.getByRole("dialog", { name: "取消目标" });
+  await expect(cancel.getByText(/已完成的成果和回执会保留/)).toBeVisible();
+  await cancel.getByRole("button", { name: "返回" }).click();
+  await expect(cancel).toBeHidden();
+  expect(writes).toEqual(["pause", "plans", "apply", "resume"]);
+  await goal.getByRole("button", { name: "取消目标" }).click();
+  await cancel.getByRole("button", { name: "确认取消目标" }).click();
+  await expect(goal.getByText("已取消")).toBeVisible();
+  expect(writes).toEqual(["pause", "plans", "apply", "resume", "cancel"]);
+});

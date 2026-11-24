@@ -548,7 +548,8 @@ export interface paths {
         /** List Plans */
         get: operations["list_plans_api_v1_projects__project_id__director_master_runs__run_id__plans_get"];
         put?: never;
-        post?: never;
+        /** Propose Replacement Plan */
+        post: operations["propose_replacement_plan_api_v1_projects__project_id__director_master_runs__run_id__plans_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6356,6 +6357,28 @@ export interface components {
             plan_id: string;
             /** Control Epoch */
             control_epoch: number;
+        };
+        /** DeliveryReplacementRequest */
+        DeliveryReplacementRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Current Plan Id
+             * Format: uuid
+             */
+            current_plan_id: string;
+            /** Goal */
+            goal: string;
+            /**
+             * Change Reason
+             * @default
+             */
+            change_reason: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "keep" | "current_delivery";
         };
         /** DeliveryTarget */
         DeliveryTarget: {
@@ -15336,6 +15359,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_replacement_plan_api_v1_projects__project_id__director_master_runs__run_id__plans_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryReplacementRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanRead"];
                 };
             };
             /** @description Validation Error */

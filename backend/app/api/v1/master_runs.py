@@ -128,6 +128,15 @@ class ControlRequest(BaseModel):
     reason: str = Field(default="", max_length=1000)
 
 
+class DeliveryReplacementRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(strict=True, ge=1)
+    current_plan_id: UUID
+    goal: str = Field(min_length=1, max_length=16000)
+    change_reason: str = Field(default="", max_length=1000)
+    scope: Literal["keep", "current_delivery"]
+
+
 class ControlReceipt(BaseModel):
     master_run_id: UUID
     operation: str
@@ -158,6 +167,8 @@ async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRea
         "running": ["pause", "cancel"],
         "paused": ["resume", "cancel"],
     }.get(run.status, [])
+    if run.status == "paused" and service.replaceable_delivery_scope(plan) is not None:
+        actions.append("replan")
     return RunRead.model_validate(
         {
             **{
@@ -239,6 +250,24 @@ async def list_plans(
 @router.get("/{run_id}/plans/{plan_id}", response_model=PlanRead)
 async def read_plan(run_id: UUID, plan_id: UUID, service: Service, session: SessionDep) -> PlanRead:
     return await _plan_read(await service.get_plan(run_id, plan_id), session)
+
+
+@router.post("/{run_id}/plans", response_model=PlanRead, status_code=201)
+async def propose_replacement_plan(
+    run_id: UUID, body: DeliveryReplacementRequest, service: Service, session: SessionDep,
+    _: CsrfDep,
+) -> PlanRead:
+    plan = await service.propose_delivery_replacement(
+        run_id=run_id,
+        expected_revision=body.expected_revision,
+        current_plan_id=body.current_plan_id,
+        goal=body.goal,
+        change_reason=body.change_reason,
+        scope=body.scope,
+    )
+    result = await _plan_read(plan, session)
+    await session.commit()
+    return result
 
 
 async def _control(

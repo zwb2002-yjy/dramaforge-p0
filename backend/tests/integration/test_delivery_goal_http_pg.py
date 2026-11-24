@@ -11,6 +11,7 @@ from app.director.event_consumer import DirectorEventConsumer
 from app.director.inbox import DIRECTOR_CONSUMER_ID
 from app.director.inbox_models import DirectorInbox
 from app.director.master_run_models import DirectorMasterRunControlReceipt
+from app.director.proposal_models import DirectorProposal
 from app.director.wakeup import process_director_wakeup
 from app.events.models import EventLog
 from sqlalchemy import select
@@ -43,6 +44,72 @@ async def process_delivery_notices(agent):
     for event_id in events:
         assert await consume_delivery_notice(agent, event_id), event_id
     return events
+
+
+async def replace_delivery_plan(agent, path, paused, plan):
+    proposal_path = f"/api/v1/projects/{agent.project_id}/director/proposals"
+    assert "replan" in paused["available_actions"]
+    request = {
+        "expected_revision": paused["revision"],
+        "current_plan_id": plan["id"],
+        "goal": "核对修订后的交付",
+        "change_reason": "作品安排已变为三集",
+        "scope": "keep",
+    }
+
+    async def propose(body):
+        return await agent.client.post(path + "/plans", headers=agent.headers, json=body)
+
+    stale = await propose({**request, "expected_revision": paused["revision"] - 1})
+    assert stale.status_code == 409, stale.text
+    preserved = await propose(request)
+    assert preserved.status_code == 201, preserved.text
+    preserved_plan = preserved.json()
+    assert preserved_plan["delivery_check"] == plan["delivery_check"]
+    assert (await propose(request)).json() == preserved_plan
+    assert (await agent.client.get(path)).json() == paused
+    with Session(agent.database.engine) as db:
+        proposals = list(db.scalars(select(DirectorProposal).where(
+            DirectorProposal.project_id == agent.project_id,
+        )))
+        assert {str(proposal.id) for proposal in proposals} == {
+            plan["proposal_id"], preserved_plan["proposal_id"],
+        }
+        project = db.get(Project, agent.project_id)
+        project.planned_episode_count = 3
+        project.version += 1
+        db.commit()
+
+    async def accept(candidate):
+        return await agent.client.post(
+            f"{proposal_path}/{candidate['proposal_id']}/apply",
+            headers=agent.headers,
+            json={"decisions": [{"item_id": candidate["decision_ref"], "decision": "accepted"}]},
+        )
+
+    stale_result = await accept(preserved_plan)
+    assert stale_result.status_code == 200, stale_result.text
+    assert stale_result.json()["failed"] and not stale_result.json()["accepted"], stale_result.text
+    assert (await agent.client.get(path)).json() == paused
+    refreshed = await propose({**request, "scope": "current_delivery"})
+    assert refreshed.status_code == 201, refreshed.text
+    replacement = refreshed.json()
+    assert replacement["decision_status"] == "pending"
+    assert replacement["plan_data"]["supersedes_plan_id"] == plan["id"]
+    assert replacement["delivery_check"]["planned_episode_count"] == 3
+    assert replacement["delivery_check"]["output_slot"]["field"] == "episode_exports"
+    assert (await agent.client.get(path)).json() == paused
+    applied = await accept(replacement)
+    assert applied.json()["accepted"] == [replacement["decision_ref"]], applied.text
+    after = (await agent.client.get(path)).json()
+    assert after["status"] == "paused" and after["desired_state"] == "pause"
+    assert after["current_plan_id"] == replacement["id"] and after["goal"] == request["goal"]
+    assert after["revision"] == paused["revision"] + 1
+    assert after["control_epoch"] == paused["control_epoch"] + 1
+    assert (await agent.client.get(path + "/plans/" + plan["id"])).json() == {
+        **plan, "decision_status": "accepted",
+    }
+    return after["revision"]
 
 
 @pytest.mark.parametrize("mode", ["existing", "future", "story_apply"])
@@ -102,11 +169,10 @@ async def test_delivery_goal_via_project_conversation(http_agent, monkeypatch, m
         },
     )
     tid = thread.json()["id"]
-    accepted = await _accept(
-        agent,
-        tid,
-        {"intent": "create_goal", "content": "核对两集成片交付", "request_key": "delivery"},
-    )
+    original_request = {
+        "intent": "create_goal", "content": "核对两集成片交付", "request_key": "delivery",
+    }
+    accepted = await _accept(agent, tid, original_request)
     result = await _execute(agent, accepted["turn_id"])
     assert result["status"] == "completed", result
     root = f"/api/v1/projects/{agent.project_id}/director/master-runs"
@@ -158,6 +224,15 @@ async def test_delivery_goal_via_project_conversation(http_agent, monkeypatch, m
             DirectorMasterRunControlReceipt.project_id == agent.project_id,
         )) is None
     assert len(calls) == 1
+    assert "replan" not in observed["available_actions"]
+    while_running = await agent.client.post(
+        path + "/plans", headers=agent.headers,
+        json={
+            "expected_revision": observed["revision"], "current_plan_id": plan["id"],
+            "goal": "错误时机", "scope": "keep",
+        },
+    )
+    assert while_running.status_code == 409, while_running.text
     revision = observed["revision"]
     for operation, status in (("pause", "paused"), ("resume", "waiting"), ("cancel", "cancelled")):
         command = {"expected_revision": revision, "reason": "Synthetic control"}
@@ -176,6 +251,14 @@ async def test_delivery_goal_via_project_conversation(http_agent, monkeypatch, m
         else:
             assert revision == receipt["result_revision"]
             assert after["last_verification"] is None
+        if operation == "pause" and mode == "existing":
+            revision = await replace_delivery_plan(agent, path, after, plan)
+            replayed = await _accept(agent, tid, original_request, expected_status=200)
+            assert replayed["turn_id"] == accepted["turn_id"]
+            await _accept(
+                agent, tid, {**original_request, "content": "核对修订后的交付"},
+                expected_status=409,
+            )
     archived = await agent.client.patch(
         path,
         headers=agent.headers,

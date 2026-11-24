@@ -180,6 +180,7 @@ async def test_only_a_thread_bound_agent_turn_can_originate_one_goal(session: As
     assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 0
 
     turn = await _turn(session, project, user, thread)
+    turn.request_summary = {"request": {"intent": "create_goal", "content": "整理古城灯会资料"}}
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="  整理古城灯会资料  ")
     assert run.goal == "整理古城灯会资料"
     assert run.status == "planning" and run.revision == 1 and run.control_epoch == 0
@@ -187,11 +188,12 @@ async def test_only_a_thread_bound_agent_turn_can_originate_one_goal(session: As
     assert run.origin_turn_kind == "agent"
     assert (await session.get(DirectorTurn, turn.id)).master_run_id == run.id
     # Replaying the same origin returns the binding; a different goal cannot rebind.
+    run.goal = "调整后的古城任务"
     assert (await service.create_for_origin_turn(
         turn_id=turn.id, goal="整理古城灯会资料"
-    )).id == run.id
+    )).goal == "调整后的古城任务"
     with pytest.raises(ConflictError) as rebound:
-        await service.create_for_origin_turn(turn_id=turn.id, goal="另一个目标")
+        await service.create_for_origin_turn(turn_id=turn.id, goal="调整后的古城任务")
     assert rebound.value.details["code"] == "MASTER_RUN_ORIGIN_REBOUND"
     # Ordinary conversation (a turn without create_goal) never creates a run.
     await _turn(session, project, user, thread)
