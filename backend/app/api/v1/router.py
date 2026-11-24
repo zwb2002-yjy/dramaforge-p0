@@ -9,10 +9,8 @@ from app.api.v1 import (
     business_flows,
     creative_capabilities,
     director,
-    director_board,
     editing,
     events,
-    experiments,
     final_film,
     generations,
     knowledge,
@@ -52,7 +50,6 @@ api_router.include_router(projects.router)
 api_router.include_router(project_egress.router)
 api_router.include_router(project_files.router)
 api_router.include_router(director.router)
-api_router.include_router(director_board.router)
 api_router.include_router(editing.router)
 api_router.include_router(production.router)
 api_router.include_router(review.router)
@@ -73,7 +70,6 @@ api_router.include_router(model_profiles.router)
 api_router.include_router(opencut.router)
 api_router.include_router(worker.router)
 api_router.include_router(events.router)
-api_router.include_router(experiments.router)
 api_router.include_router(final_film.router)
 api_router.include_router(maintenance.router)
 api_router.include_router(workflow_planning.router)

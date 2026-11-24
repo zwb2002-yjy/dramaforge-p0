@@ -6,7 +6,6 @@ from uuid import uuid4
 import pytest
 from app.access.models import User
 from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
-from app.production.experiment_service import ExperimentCreateBody, create_experiment_branch
 from app.production.review_gate import record_human_decision
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -16,7 +15,7 @@ from tests.unit.test_review_gate import _artifact, _env, _review_run
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["asset", "experiment", "review"])
+@pytest.mark.parametrize("kind", ["asset", "review"])
 async def test_same_key_creations_converge_pg(pg_session, kind):
     user, project, shot = await _env(pg_session)
     artifact = await _artifact(pg_session, project_id=project.id)
@@ -43,10 +42,6 @@ async def test_same_key_creations_converge_pg(pg_session, kind):
                     request=AssetFromArtifactRequest(kind="character", name="Lead",
                         artifact_id=artifact_id, reference_role="front_face"),
                 )
-            elif kind == "experiment":
-                row = await create_experiment_branch(session, project_id=project_id,
-                    actor_id=user_id, body=ExperimentCreateBody(name="Experiment",
-                        source_shot_id=shot_id, idempotency_key=key))
             else:
                 row = await record_human_decision(session, project_id=project_id, shot_id=shot_id,
                     artifact_id=artifact_id, review_node_run_id=run_id, review_kind="identity",

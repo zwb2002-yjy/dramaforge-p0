@@ -11,10 +11,15 @@ from sqlalchemy import SQLColumnExpression, String, and_, case, cast, func, lite
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement, Select
 
-from app.execution.models import Artifact, GraphNode, NodeRun
+from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.shot_pipeline import SHOT_NODES
+from app.production.models import ExperimentBranch
 from app.production.read_models import (
     ArtifactRead,
+    CandidateBranchHistoryPage,
+    CandidateBranchHistoryRead,
+    CandidateBranchOperationRead,
+    CandidateBranchRunRead,
     ProductionArtifactPage,
     ProductionRunHistoryRead,
     ProductionRunPage,
@@ -23,6 +28,110 @@ from app.production.read_models import (
     ProductionSummaryRead,
 )
 from app.shared.errors import NotFoundError, ValidationAppError
+
+_SUCCESSFUL = frozenset({"completed", "cached", "completed_after_cancel"})
+
+
+def _stored_uuid(value: object) -> UUID | None:
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None
+
+
+def _stored_ids(value: object) -> list[UUID]:
+    if not isinstance(value, list):
+        return []
+    return [key for item in value if (key := _stored_uuid(item)) is not None]
+
+
+def _branch_artifact_summary(value: str, artifacts: dict[UUID, Artifact]) -> dict[str, object]:
+    key = _stored_uuid(value)
+    artifact = artifacts.get(key) if key is not None else None
+    if artifact is None:
+        return {"artifact_id": value, "missing": True}
+    return {
+        "artifact_id": value,
+        "artifact_type": artifact.artifact_type,
+        "mime_type": artifact.mime_type,
+        "content_hash": artifact.content_hash,
+        "storage_state": artifact.storage_state,
+        "width": artifact.width,
+        "height": artifact.height,
+        "duration_seconds": (
+            str(artifact.duration_seconds) if artifact.duration_seconds is not None else None
+        ),
+    }
+
+
+def _read_candidate_branch(
+    branch: ExperimentBranch,
+    linked_run_ids: list[UUID],
+    runs: dict[UUID, CandidateBranchRunRead],
+    artifacts: dict[UUID, Artifact],
+) -> CandidateBranchHistoryRead:
+    comparison = dict(branch.comparison)
+    downstream = _stored_ids(comparison.get("downstream_run_ids"))
+    promoted_run_id = _stored_uuid(comparison.get("promoted_run_id"))
+    related_ids = linked_run_ids + downstream
+    if promoted_run_id is not None:
+        related_ids.append(promoted_run_id)
+    related_runs = [runs[key] for key in dict.fromkeys(related_ids) if key in runs]
+    submitted = [run for run in related_runs if run.experiment_id == str(branch.id)]
+    candidate_ids = list(dict.fromkeys([
+        *branch.candidate_artifact_ids,
+        *(str(run.result_artifact_id) for run in submitted
+          if run.status in _SUCCESSFUL and run.result_artifact_id is not None),
+    ]))
+
+    # Preserve the original decision record. Older branches may have only the
+    # live run/artifact links, so supply those summaries when no comparison was saved.
+    comparison.setdefault("target_node_key", branch.parameters.get("target_node_key") or "video")
+    comparison.setdefault("formal_artifacts", [
+        _branch_artifact_summary(value, artifacts) for value in branch.source_artifact_ids
+    ])
+    comparison.setdefault("candidate_artifacts", [
+        _branch_artifact_summary(value, artifacts) for value in candidate_ids
+    ])
+    comparison.setdefault("run_states", [
+        {
+            "run_id": str(run.id),
+            "node_key": run.node_key,
+            "status": run.status,
+            "artifact_id": str(run.result_artifact_id) if run.result_artifact_id else None,
+            "error_code": run.error_code,
+        }
+        for run in submitted
+    ])
+    comparison.setdefault("all_runs_terminal", bool(submitted) and all(
+        run.status in {*_SUCCESSFUL, "failed", "cancelled"} for run in submitted
+    ))
+    run_ids = list(dict.fromkeys([
+        *_stored_ids(branch.parameters.get("run_ids")), *(run.id for run in submitted),
+    ]))
+    return CandidateBranchHistoryRead(
+        id=branch.id,
+        project_id=branch.project_id,
+        source_shot_id=branch.source_shot_id,
+        created_by=branch.created_by,
+        idempotency_key=branch.idempotency_key,
+        name=branch.name,
+        branch_type=branch.branch_type,
+        status=branch.status,
+        source_artifact_ids=branch.source_artifact_ids,
+        candidate_artifact_ids=candidate_ids,
+        comparison=comparison,
+        adopted_shot_ids=branch.adopted_shot_ids,
+        parameters=branch.parameters,
+        selected_model=branch.selected_model,
+        created_at=branch.created_at,
+        decided_at=branch.decided_at,
+        run_ids=run_ids,
+        promoted_run_id=promoted_run_id,
+        promoted_artifact_id=_stored_uuid(comparison.get("promoted_artifact_id")),
+        downstream_run_ids=downstream,
+        runs=related_runs,
+    )
 
 
 def _encode_cursor(created_at: str, identity: UUID) -> str:
@@ -269,6 +378,92 @@ class ProductionReadService:
                 if len(rows) > limit
                 else None
             ),
+        )
+
+    async def candidate_branches(
+        self,
+        *,
+        project_id: UUID,
+        shot_id: UUID | None = None,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> CandidateBranchHistoryPage:
+        if not 1 <= limit <= 100:
+            raise ValidationAppError("History page size must be between 1 and 100")
+        query = select(
+            ExperimentBranch, cast(ExperimentBranch.created_at, String).label("cursor_created_at"),
+        ).where(
+            ExperimentBranch.project_id == project_id,
+        )
+        if shot_id is not None:
+            query = query.where(ExperimentBranch.source_shot_id == shot_id)
+        if cursor is not None:
+            query = query.where(_before(
+                ExperimentBranch.created_at, ExperimentBranch.id, cursor, sqlite=self._sqlite,
+            ))
+        rows = list(await self._session.execute(query.order_by(
+            ExperimentBranch.created_at.desc(), ExperimentBranch.id.desc(),
+        ).limit(limit + 1)))
+        page = rows[:limit]
+        if not page:
+            return CandidateBranchHistoryPage(items=[], next_cursor=None)
+
+        branch_ids = [str(branch.id) for branch, _ in page]
+        branch_link = NodeRun.input_snapshot["experiment_id"].as_string()
+        promotion_link = NodeRun.input_snapshot["adopted_from_experiment_id"].as_string()
+        decision_run_ids = {
+            run_id for branch, _ in page
+            for run_id in _stored_ids(branch.comparison.get("downstream_run_ids"))
+        }
+        decision_run_ids.update(
+            run_id for branch, _ in page
+            if (run_id := _stored_uuid(branch.comparison.get("promoted_run_id"))) is not None
+        )
+        run_rows = (await self._session.execute(_run_columns().add_columns(
+            NodeRun.idempotency_key, promotion_link.label("adopted_from_experiment_id"),
+        ).where(
+            NodeRun.project_id == project_id,
+            or_(branch_link.in_(branch_ids), promotion_link.in_(branch_ids),
+                NodeRun.id.in_(decision_run_ids)),
+        ).order_by(NodeRun.attempt_no, NodeRun.created_at, NodeRun.id))).mappings().all()
+        operations: dict[UUID, list[CandidateBranchOperationRead]] = {}
+        for op in (await self._session.execute(select(
+            ProviderOperation.node_run_id, ProviderOperation.id,
+            ProviderOperation.status,
+            ProviderOperation.provider_operation_id.label("provider_request_id"),
+        ).where(ProviderOperation.node_run_id.in_([run["id"] for run in run_rows]))
+            .order_by(ProviderOperation.attempt_no, ProviderOperation.created_at,
+                      ProviderOperation.id))).mappings():
+            operations.setdefault(op["node_run_id"], []).append(
+                CandidateBranchOperationRead.model_validate(dict(op))
+            )
+        runs: dict[UUID, CandidateBranchRunRead] = {}
+        lineage: dict[str, list[UUID]] = {}
+        for run in run_rows:
+            entry = CandidateBranchRunRead.model_validate({
+                **dict(run), "provider_operations": operations.get(run["id"], []),
+            })
+            runs[entry.id] = entry
+            if branch_id := entry.experiment_id or run["adopted_from_experiment_id"]:
+                lineage.setdefault(branch_id, []).append(entry.id)
+
+        artifact_ids = {
+            key for branch, _ in page
+            for key in _stored_ids(branch.source_artifact_ids + branch.candidate_artifact_ids)
+        }
+        artifact_ids.update(run.result_artifact_id for run in runs.values()
+                            if run.result_artifact_id is not None)
+        artifacts = {
+            row.id: row for row in await self._session.scalars(select(Artifact).where(
+                Artifact.project_id == project_id, Artifact.id.in_(artifact_ids),
+            ))
+        }
+        return CandidateBranchHistoryPage(
+            items=[
+                _read_candidate_branch(branch, lineage.get(str(branch.id), []), runs, artifacts)
+                for branch, _ in page
+            ],
+            next_cursor=_encode_cursor(page[-1][1], page[-1][0].id) if len(rows) > limit else None,
         )
 
     async def artifacts(

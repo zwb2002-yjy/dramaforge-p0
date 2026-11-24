@@ -145,3 +145,45 @@ class ProductionRunPage(BaseModel):
 class ProductionArtifactPage(BaseModel):
     items: list[ArtifactRead]
     next_cursor: str | None
+
+
+class CandidateBranchOperationRead(BaseModel):
+    id: UUID
+    status: str
+    provider_request_id: str | None
+
+
+class CandidateBranchRunRead(ProductionRunHistoryRead):
+    idempotency_key: str
+    provider_operations: list[CandidateBranchOperationRead]
+
+
+class CandidateBranchHistoryRead(BaseModel):
+    """Persisted candidate branch and its recorded production lineage."""
+
+    id: UUID
+    project_id: UUID
+    source_shot_id: UUID | None
+    created_by: UUID
+    idempotency_key: str
+    name: str
+    branch_type: str
+    status: str
+    source_artifact_ids: list[str]
+    candidate_artifact_ids: list[str]
+    comparison: dict[str, object]
+    adopted_shot_ids: list[str]
+    parameters: dict[str, object]
+    selected_model: str | None
+    created_at: datetime
+    decided_at: datetime | None
+    run_ids: list[UUID]
+    promoted_run_id: UUID | None
+    promoted_artifact_id: UUID | None
+    downstream_run_ids: list[UUID]
+    runs: list[CandidateBranchRunRead]
+
+
+class CandidateBranchHistoryPage(BaseModel):
+    items: list[CandidateBranchHistoryRead]
+    next_cursor: str | None

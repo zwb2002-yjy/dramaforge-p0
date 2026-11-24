@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +31,6 @@ from app.production.models import (
     SHOT_REFERENCE_PURPOSES,
     SHOT_REFERENCE_RESOLUTION_MODES,
     SHOT_REFERENCE_STAGES,
-    ExperimentBranch,
     ShotReferenceBinding,
 )
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -40,11 +39,12 @@ router = APIRouter(tags=["references"], dependencies=[Depends(require_selected_w
 
 
 class BindingCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     source: str = Field(default="private", pattern="^(private|public)$")
     public_asset_link_id: UUID | None = None
     publication_item_id: UUID | None = None
     stage: str = Field(default="both", pattern="^(image|video|both)$")
-    experiment_branch_id: UUID | None = None
     asset_id: UUID | None = None
     asset_version_id: UUID | None = None
     artifact_id: UUID | None = None
@@ -59,9 +59,10 @@ class BindingCreate(BaseModel):
 
 
 class BindingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     expected_version: int = Field(ge=1)
     stage: str | None = Field(default=None, pattern="^(image|video|both)$")
-    experiment_branch_id: UUID | None = None
     asset_id: UUID | None = None
     asset_version_id: UUID | None = None
     artifact_id: UUID | None = None
@@ -79,7 +80,6 @@ class BindingRead(BaseModel):
     id: UUID
     project_id: UUID
     shot_id: UUID
-    experiment_branch_id: UUID | None
     public_asset_link_id: UUID | None
     publication_item_id: UUID | None
     stage: str
@@ -115,7 +115,6 @@ def _binding_read(binding: ShotReferenceBinding) -> BindingRead:
         id=binding.id,
         project_id=binding.project_id,
         shot_id=binding.shot_id,
-        experiment_branch_id=binding.experiment_branch_id,
         stage=binding.stage,
         public_asset_link_id=binding.public_asset_link_id,
         publication_item_id=binding.publication_item_id,
@@ -199,7 +198,6 @@ async def _validate_binding_source_ownership(
     asset_id: UUID | None,
     asset_version_id: UUID | None,
     artifact_id: UUID | None,
-    experiment_branch_id: UUID | None = None,
 ) -> None:
     """Keep persisted bindings inside the project they claim to reference.
 
@@ -209,14 +207,6 @@ async def _validate_binding_source_ownership(
     foreign execution input.
     """
 
-    if experiment_branch_id is not None and await session.scalar(
-        select(ExperimentBranch.id).where(ExperimentBranch.id == experiment_branch_id,
-                                          ExperimentBranch.project_id == project_id)
-    ) is None:
-        raise ValidationAppError(
-            "reference experiment does not belong to the current project",
-            details={"code": "REFERENCE_PROJECT_MISMATCH"},
-        )
     if asset_id is not None:
         asset_status = await session.scalar(
             select(Asset.status).where(Asset.id == asset_id, Asset.project_id == project_id)
@@ -289,6 +279,7 @@ class ShotReferenceService:
                 ShotReferenceBinding.project_id == project_id,
                 ShotReferenceBinding.shot_id == shot_id,
                 ShotReferenceBinding.label == label,
+                ShotReferenceBinding.experiment_branch_id.is_(None),
                 *([ShotReferenceBinding.id != binding_id] if binding_id else []),
             )
         )
@@ -321,6 +312,7 @@ class ShotReferenceService:
         query = select(ShotReferenceBinding).where(
             ShotReferenceBinding.id == binding_id,
             ShotReferenceBinding.project_id == project_id,
+            ShotReferenceBinding.experiment_branch_id.is_(None),
         )
         if for_update:
             query = query.with_for_update()
@@ -390,13 +382,11 @@ class ShotReferenceService:
                 asset_id=body.asset_id,
                 asset_version_id=body.asset_version_id,
                 artifact_id=body.artifact_id,
-                experiment_branch_id=body.experiment_branch_id,
             )
             resolution_mode = body.resolution_mode
         binding = ShotReferenceBinding(
             project_id=project_id,
             shot_id=shot_id,
-            experiment_branch_id=body.experiment_branch_id,
             stage=body.stage,
             public_asset_link_id=body.public_asset_link_id,
             publication_item_id=body.publication_item_id,
@@ -426,6 +416,7 @@ class ShotReferenceService:
                     .where(
                         ShotReferenceBinding.project_id == project_id,
                         ShotReferenceBinding.shot_id == shot_id,
+                        ShotReferenceBinding.experiment_branch_id.is_(None),
                     )
                     .order_by(
                         ShotReferenceBinding.sort_order,
@@ -477,16 +468,12 @@ class ShotReferenceService:
             artifact_id=new_artifact_id,
             resolution_mode=new_mode,
         )
-        new_branch_id = (body.experiment_branch_id
-                         if "experiment_branch_id" in body.model_fields_set
-                         else binding.experiment_branch_id)
         await _validate_binding_source_ownership(
             self._session,
             project_id=project_id,
             asset_id=new_asset_id,
             asset_version_id=new_version_id,
             artifact_id=new_artifact_id,
-            experiment_branch_id=new_branch_id,
         )
         if new_purpose not in SHOT_REFERENCE_PURPOSES:
             raise ValidationAppError("unknown reference purpose")
@@ -498,7 +485,6 @@ class ShotReferenceService:
         binding.resolution_mode = new_mode
         binding.stage = new_stage
         binding.purpose = new_purpose
-        binding.experiment_branch_id = new_branch_id
         if body.label is not None:
             await self._validate_mention_label(
                 project_id=project_id,

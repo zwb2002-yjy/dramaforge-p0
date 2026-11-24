@@ -87,7 +87,6 @@ async def test_confirm_frozen_master_plan_via_authenticated_apply(http_agent, ca
                 project_id=project.id,
                 command=PLAN_COMMAND,
                 payload=item.payload,
-                command_key=f"proposal-item-{item.id}",
             )
         assert unconfirmed.value.details["code"] == "MASTER_RUN_PLAN_DECISION"
         selected = item

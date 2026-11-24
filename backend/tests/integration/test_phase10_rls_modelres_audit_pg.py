@@ -927,20 +927,21 @@ async def test_terminal_execution_changed_is_emitted_by_database_pg(
 
 
 @pytest.mark.asyncio
-async def test_experiment_replay_keeps_run_states_before_rls_commit_pg(
+async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
     pg_session: AsyncSession,
 ) -> None:
-    from app.api.v1.experiments import create_experiment
+    from app.api.v1.production import production_candidate_branch_history
     from app.execution.models import GraphNode
-    from app.production.experiment_service import ExperimentCreateBody, create_experiment_branch
     from app.production.models import GraphVersion, ProductionGraph
 
     seeded = await _seed_user_workspace_projects(pg_session, uuid4().hex[:8])
     project, shot, user = seeded["project_b"], seeded["shot"], seeded["user"]
-    body = ExperimentCreateBody(name="Replay", idempotency_key=f"replay-{uuid4()}",
-                                source_shot_id=shot.id)
-    branch = await create_experiment_branch(pg_session, project_id=project.id,
-                                             actor_id=user.id, body=body)
+    branch = ExperimentBranch(
+        id=uuid4(), name="Archived branch", idempotency_key=f"history-{uuid4()}",
+        project_id=project.id, created_by=user.id, source_shot_id=shot.id,
+    )
+    pg_session.add(branch)
+    await pg_session.flush()
     graph = ProductionGraph(project_id=project.id, scope_type="shot", scope_entity_id=shot.id,
                             template_key="shot-p0-v1", created_by=user.id)
     pg_session.add(graph)
@@ -966,13 +967,18 @@ async def test_experiment_replay_keeps_run_states_before_rls_commit_pg(
     try:
         await set_rls_context(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
                               project_id=project.id)
-        replay = await create_experiment(project_id=project.id, body=body, user=user,
-                                          session=pg_session, _csrf=None)
-        assert replay.id == branch.id
-        assert replay.comparison["run_states"][0]["run_id"] == str(run.id)
-        assert replay.comparison["run_states"][0]["status"] == "failed"
-        # An unscoped read after commit would have hidden precisely this run.
-        assert await pg_session.scalar(select(NodeRun).where(NodeRun.id == run.id)) is None
+        history = await production_candidate_branch_history(
+            project_id=project.id, user=user, session=pg_session, shot_id=shot.id,
+        )
+        archived = next(item for item in history.items if item.id == branch.id)
+        assert archived.idempotency_key == branch.idempotency_key
+        run_id = run.id
+        assert archived.runs[0].id == run_id and archived.runs[0].status == "failed"
+        assert await pg_session.scalar(select(NodeRun.id).where(NodeRun.id == run_id)) == run_id
+        # Stay in the runtime role while checking that the other project cannot read it.
+        await set_rls_context(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
+                              project_id=seeded["project_a"].id)
+        assert await pg_session.scalar(select(NodeRun.id).where(NodeRun.id == run_id)) is None
     finally:
         await pg_session.rollback()
         await pg_session.execute(text("RESET ROLE"))

@@ -64,12 +64,10 @@ def test_whitelist_contains_required_commands() -> None:
         "shot.update_director_state",
         "shot.update_image_prompt",
         "shot.update_video_prompt",
-        "shot.set_model_override",
         "shot_reference.add",
         "shot_reference.remove",
         "asset_version.promote",
         "scene.update_design",
-        "experiment.create",
     }
     assert required.issubset(COMMAND_WHITELIST)
 

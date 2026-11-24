@@ -45,6 +45,7 @@ async def http_env():
         "node-runs/status",
         "production-history/runs",
         "production-history/artifacts",
+        "production-history/candidate-branches",
     ],
 )
 async def test_read_routes_require_auth_and_exact_workspace_project(http_env, suffix):

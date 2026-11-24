@@ -195,24 +195,14 @@ async def test_panel_close_semantics_unconfirmed_not_executed(session: AsyncSess
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "invalid",
-    [
-        {"parameters": 1},
-        {"parameters": "bad"},
-        {"parameters": ["bad"]},
-        {"source_artifact_ids": ["not-a-uuid"]},
-        {"source_shot_id": str(uuid4()), "shot_id": None},
-        {"parameters": {"target_node_key": "unsupported"}, "model_overrides": {}},
-    ],
-)
-async def test_invalid_experiment_is_an_item_failure_not_a_partial_apply_abort(
+@pytest.mark.parametrize("command", ["experiment.create", "shot.set_model_override"])
+async def test_retired_branch_command_fails_only_its_own_item(
     session: AsyncSession,
-    invalid: dict,
+    command: str,
 ) -> None:
     project, shot, user = await _seed(session)
     proposal, items = await _proposal_with_items(session, project=project, shot=shot, user=user)
-    items["model"].payload = {**items["model"].payload, **invalid}
+    items["model"].command = command
     await session.flush()
     result = await ProposalService(session, actor=user).partial_apply(
         project=project,
@@ -228,32 +218,3 @@ async def test_invalid_experiment_is_an_item_failure_not_a_partial_apply_abort(
     assert result.accepted == [items["camera"].id]
     assert (await session.scalars(select(ExperimentBranch))).all() == []
     assert shot.director_state == {"camera": "low"}
-
-
-@pytest.mark.asyncio
-async def test_identical_proposal_items_create_distinct_drafts_but_retries_do_not(
-    session: AsyncSession,
-) -> None:
-    project, shot, user = await _seed(session)
-    service = ProposalService(session, actor=user)
-    for _index in range(2):
-        proposal, items = await _proposal_with_items(session, project=project, shot=shot, user=user)
-        # The model cannot use a repeated self-selected key to collapse two user decisions.
-        items["model"].payload = {**items["model"].payload, "idempotency_key": "model-chosen"}
-        await session.flush()
-        command = PartialApplyInput(
-            decisions=[ProposalDecision(item_id=items["model"].id, decision="accepted")]
-        )
-        result = await service.partial_apply(
-            project=project, proposal_id=proposal.id, apply_input=command
-        )
-        assert result.accepted == [items["model"].id]
-        replay = await service.partial_apply(
-            project=project, proposal_id=proposal.id, apply_input=command
-        )
-        assert replay.accepted == result.accepted
-    branches = (await session.scalars(select(ExperimentBranch))).all()
-    assert len(branches) == 2
-    assert all(branch.status == "draft" for branch in branches)
-    assert len({branch.idempotency_key for branch in branches}) == 2
-    assert shot.formal_video_artifact_id is None

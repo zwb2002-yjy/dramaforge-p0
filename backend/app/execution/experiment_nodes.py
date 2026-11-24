@@ -1,9 +1,5 @@
-"""Canonical preparation of experimental NodeRuns.
+"""Prepare the formal Shot prerequisites used by Final Film."""
 
-Experiments reuse the same graph, frozen model identity and Worker runtime as
-the formal Workbench path. This module only prepares an isolated experiment
-branch; it does not expose review, lock, upload, or direct-shot operations.
-"""
 
 from __future__ import annotations
 
@@ -50,16 +46,11 @@ def _shot_runs(runs: list[NodeRun], shot_id: UUID) -> list[NodeRun]:
     ]
 
 
-def _latest_by_node_key(
-    runs: list[NodeRun],
-    *,
-    target_snapshot: dict[str, object] | None = None,
-) -> dict[str, NodeRun]:
-    """Map node_key → latest eligible NodeRun for one execution branch."""
+def _latest_by_node_key(runs: list[NodeRun]) -> dict[str, NodeRun]:
+    """Map each node key to its latest formal NodeRun."""
     by_key: dict[str, NodeRun] = {}
     for r in runs:
-        priority = branch_priority(r.input_snapshot, target_snapshot)
-        if priority is None:
+        if branch_priority(r.input_snapshot, None) is None:
             continue
         key = str((r.input_snapshot or {}).get("node_key") or "")
         if not key:
@@ -68,9 +59,7 @@ def _latest_by_node_key(
         if prev is None:
             by_key[key] = r
             continue
-        previous_priority = branch_priority(prev.input_snapshot, target_snapshot) or 0
-        if (priority, int(r.attempt_no or 0), r.created_at, str(r.id)) >= (
-            previous_priority,
+        if (int(r.attempt_no or 0), r.created_at, str(r.id)) >= (
             int(prev.attempt_no or 0),
             prev.created_at,
             str(prev.id),
@@ -127,7 +116,6 @@ async def _freeze_execution_model_resolution(
     *,
     project: Project,
     node_key: str,
-    requested_binding_id: UUID | None = None,
 ) -> dict[str, object]:
     """Freeze the concrete ProviderModelBinding for unified media nodes at dispatch.
 
@@ -162,7 +150,6 @@ async def _freeze_execution_model_resolution(
             capability=capability,
             purpose=purpose,
             mode_id="explicit_binding",
-            requested_binding_id=requested_binding_id,
         )
     except Exception as exc:  # noqa: BLE001 - audit path, never block dispatch
         return {
@@ -207,36 +194,14 @@ async def queue_branch_nodes(
     voice_silent: bool = False,
     voice_selection: VoiceCommandSelection | None = None,
     formal_video_artifact_id: UUID | None = None,
-    experiment_id: UUID | None = None,
-    model_binding_id: UUID | None = None,
-    model_binding_node_key: str | None = None,
-    prompt_override: str | None = None,
 ) -> list[UUID]:
-    """Queue branch NodeRuns with persisted Workbench context.
-
-    This helper is used only by the explicit Experiment API and adoption flow.
-    The formal user-facing path is WorkbenchExecutionService; it never calls a
-    Provider directly and does not expose a direct Shot operation.
-    """
+    """Queue the requested formal prerequisites with frozen Workbench context."""
     if await is_shot_locked(session, project_id=project_id, shot_id=shot_id):
         raise ValidationAppError("shot is human-locked")
     keys = node_keys or list(SHOT_NODES)
     for k in keys:
         if k not in SHOT_NODES:
             raise ValidationAppError(f"unknown node key: {k}")
-    if experiment_id is None and (model_binding_id is not None or model_binding_node_key):
-        raise ValidationAppError("model override requires an experiment branch")
-    if experiment_id is not None and formal_video_artifact_id is not None:
-        raise ValidationAppError("formal video pin is unavailable for an experiment branch")
-    if model_binding_node_key is not None and model_binding_node_key not in {
-        "keyframe",
-        "video",
-        "voice",
-    }:
-        raise ValidationAppError("model override node must be keyframe, video, or voice")
-    if prompt_override is not None and (not prompt_override.strip() or len(prompt_override) > 8000):
-        raise ValidationAppError("experiment prompt override must be 1 to 8000 characters")
-
     from app.access.models import Project
     from app.production.models import GraphVersion, ProductionGraph
     from app.production.service import GraphService
@@ -305,13 +270,7 @@ async def queue_branch_nodes(
         .scalars()
         .all()
     )
-    target_snapshot: dict[str, object] = {}
-    if experiment_id is not None:
-        target_snapshot["experiment_id"] = str(experiment_id)
-    latest_by_key = _latest_by_node_key(
-        _shot_runs(existing_runs, shot_id),
-        target_snapshot=target_snapshot,
-    )
+    latest_by_key = _latest_by_node_key(_shot_runs(existing_runs, shot_id))
     if include_missing_dependencies:
         keys = [
             *keys,
@@ -372,10 +331,6 @@ async def queue_branch_nodes(
         ih = hashlib.sha256(f"{shot_id}:{key}:{uuid4()}".encode()).hexdigest()
         attempt = len(prior_for_node) + 1
         prompt = (
-            (prompt_override.strip() if prompt_override else None)
-            if key == model_binding_node_key
-            else None
-        ) or (
             (shot.image_prompt or keyframe_prompt)
             if key == "keyframe"
             else (shot.video_prompt or f"{key}: {visual}\nDialogue: {dialogue}\nShot: {shot_id}")
@@ -404,7 +359,6 @@ async def queue_branch_nodes(
                 session,
                 project=project,
                 node_key=key,
-                requested_binding_id=(model_binding_id if key == model_binding_node_key else None),
             )
         if key == "voice":
             execution_freeze["voice_execution"] = (
@@ -420,7 +374,7 @@ async def queue_branch_nodes(
         snapshot: dict[str, object] = {
             "shot_id": str(shot_id),
             "node_key": key,
-            "execution_branch": "experiment" if experiment_id is not None else "formal",
+            "execution_branch": "formal",
             "source_commit": get_settings().source_commit,
             "plan_id": definition.get("plan_id"),
             "prompt": prompt,
@@ -437,10 +391,6 @@ async def queue_branch_nodes(
             "identity_evidence_policy": identity_evidence_policy_snapshot(),
             **execution_freeze,
         }
-        if experiment_id is not None:
-            snapshot["experiment_id"] = str(experiment_id)
-            if prompt_override and key == model_binding_node_key:
-                snapshot["experiment_prompt_override"] = prompt_override.strip()
         if key == "composite" and formal_video_artifact_id is not None:
             snapshot["formal_video_artifact_id"] = str(formal_video_artifact_id)
         snapshot.update(canonical_binding)

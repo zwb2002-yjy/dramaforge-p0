@@ -18,6 +18,7 @@ from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.batch_plan import ProductionBatchPlanRead, ProductionBatchPlanService
 from app.production.read_models import (
     ArtifactRead,
+    CandidateBranchHistoryPage,
     NodeRunRead,
     ProductionArtifactPage,
     ProductionRunCancelRead,
@@ -586,6 +587,24 @@ async def production_artifact_history(
         limit=limit,
         cursor=cursor,
         usable_audio=usable_audio,
+    )
+
+
+@router.get(
+    "/projects/{project_id}/production-history/candidate-branches",
+    response_model=CandidateBranchHistoryPage,
+)
+async def production_candidate_branch_history(
+    project_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    shot_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+) -> CandidateBranchHistoryPage:
+    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    return await ProductionReadService(session).candidate_branches(
+        project_id=project_id, shot_id=shot_id, limit=limit, cursor=cursor,
     )
 
 

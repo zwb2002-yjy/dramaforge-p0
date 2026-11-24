@@ -44,11 +44,6 @@
     },
     {
       "from": "app.director.proposal_commands",
-      "to": "app.production.experiment_service",
-      "reason": "ARCHITECTURE_MAPPING §4.12: Explicit proposal Apply invokes production mutation/validation or notices. Remove through the canonical application boundary preserving user gates, atomicity, deletion safeguards and unique ExperimentBranch semantics."
-    },
-    {
-      "from": "app.director.proposal_commands",
       "to": "app.production.models",
       "reason": "ARCHITECTURE_MAPPING §4.12: Explicit proposal Apply invokes production mutation/validation or notices. Remove through the canonical application boundary preserving user gates, atomicity, deletion safeguards and unique ExperimentBranch semantics."
     },

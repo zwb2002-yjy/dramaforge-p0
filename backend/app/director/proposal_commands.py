@@ -29,10 +29,6 @@ from app.editing.proposal_plan import (
     SetClipDurationOperation,
     SetClipSubtitleOperation,
 )
-from app.production.experiment_service import (
-    ExperimentCreateBody,
-    create_experiment_branch,
-)
 from app.production.models import ShotReferenceBinding
 from app.shared.errors import AppError, ConflictError, ValidationAppError
 
@@ -48,12 +44,10 @@ COMMAND_WHITELIST = frozenset(
         "shot.update_director_state",
         "shot.update_image_prompt",
         "shot.update_video_prompt",
-        "shot.set_model_override",
         "shot_reference.add",
         "shot_reference.remove",
         "asset_version.promote",
         "scene.update_design",
-        "experiment.create",
         "edit_session.apply_timeline_plan",
         "editing.repair_proposal",
         "director.master_run_plan_apply",
@@ -771,7 +765,8 @@ async def _apply_reference(
             raise ProposalCommandError("payload requires binding_id")
         existing_binding = await session.get(ShotReferenceBinding, UUID(str(binding_id)))
         if (existing_binding is None or existing_binding.project_id != project_id
-                or existing_binding.shot_id != shot.id):
+                or existing_binding.shot_id != shot.id
+                or existing_binding.experiment_branch_id is not None):
             raise ProposalCommandError("binding not found")
         await session.delete(existing_binding)
     await session.flush()
@@ -825,74 +820,6 @@ async def _apply_asset_promote(
         version_id=UUID(str(version_id)),
         actor=actor,
     )
-
-
-async def _apply_experiment_create(
-    session: AsyncSession,
-    *,
-    project_id: UUID,
-    payload: dict[str, Any],
-    actor_id: UUID,
-    command_key: str | None = None,
-) -> None:
-    from app.access.models import Project
-
-    project = await session.get(Project, project_id)
-    if project is None:
-        raise ProposalCommandError("project not found")
-    actor = await session.get(User, actor_id)
-    if actor is None:
-        raise ProposalCommandError("actor not found")
-    # One command creates one isolated Shot branch, never a production run.
-    data = dict(payload)
-    shot_id = data.pop("shot_id", None)
-    shot_ids = data.pop("shot_ids", None)
-    if shot_ids is not None:
-        if not isinstance(shot_ids, list) or len(shot_ids) != 1:
-            raise ProposalCommandError("experiment requires exactly one source shot")
-        if shot_id is not None and str(shot_id) != str(shot_ids[0]):
-            raise ProposalCommandError("conflicting source shots")
-        shot_id = shot_ids[0]
-    if shot_id is not None:
-        if data.get("source_shot_id") is not None and str(data["source_shot_id"]) != str(shot_id):
-            raise ProposalCommandError("conflicting source shots")
-        data["source_shot_id"] = shot_id
-    if not data.get("source_shot_id"):
-        raise ProposalCommandError("experiment requires source_shot_id")
-    overrides = data.pop("model_overrides", {})
-    if not isinstance(overrides, dict):
-        raise ProposalCommandError("model_overrides must be an object")
-    if overrides:
-        if len(overrides) != 1:
-            raise ProposalCommandError("experiment requires one model override")
-        slot, model = next(iter(overrides.items()))
-        targets = {"video.shot": "video", "visual.keyframe": "keyframe"}
-        if slot not in targets:
-            raise ProposalCommandError("unsupported experiment model slot")
-        raw_parameters = data.get("parameters", {})
-        if not isinstance(raw_parameters, dict):
-            raise ProposalCommandError("experiment parameters must be an object")
-        parameters = dict(raw_parameters)
-        if parameters.get("target_node_key", targets[slot]) != targets[slot]:
-            raise ProposalCommandError("conflicting experiment target")
-        if data.get("selected_model", model) != model:
-            raise ProposalCommandError("conflicting experiment model")
-        data["selected_model"] = model
-        data["parameters"] = {**parameters, "target_node_key": targets[slot]}
-    data.setdefault("name", "assistant experiment")
-    # Item identity separates a replay from a new, identical user intention.
-    if command_key is not None:
-        data["idempotency_key"] = command_key
-    elif not data.get("idempotency_key"):
-        raise ProposalCommandError("experiment requires a stable command key")
-    try:
-        body = ExperimentCreateBody.model_validate(data)
-    except ValidationError as exc:
-        raise ProposalCommandError("invalid experiment branch payload") from exc
-    try:
-        await create_experiment_branch(session, project_id=project_id, actor_id=actor_id, body=body)
-    except AppError as exc:
-        raise ProposalCommandError(str(exc), details={"code": exc.code}) from exc
 
 
 async def _apply_master_run_plan(
@@ -957,7 +884,6 @@ class ProposalCommandRegistry:
         command: str,
         payload: dict[str, Any],
         expected_target_version: int | None = None,
-        command_key: str | None = None,
         selected_item_id: UUID | None = None,
     ) -> Episode | None:
         if not self.is_known(command):
@@ -1048,27 +974,6 @@ class ProposalCommandRegistry:
                 project_id=project_id,
                 payload=payload,
                 actor_id=self._actor_id,
-            )
-        elif command == "shot.set_model_override":
-            # Model changes remain isolated until the branch decision gate.
-            await _apply_experiment_create(
-                self._session,
-                project_id=project_id,
-                payload={
-                    **payload,
-                    "model_overrides": payload.get("model_overrides", {}),
-                    "name": "assistant model override",
-                },
-                actor_id=self._actor_id,
-                command_key=command_key,
-            )
-        elif command == "experiment.create":
-            await _apply_experiment_create(
-                self._session,
-                project_id=project_id,
-                payload=payload,
-                actor_id=self._actor_id,
-                command_key=command_key,
             )
         elif command in _EDIT_SESSION_VERSIONED:
             await _apply_edit_session_timeline_plan(

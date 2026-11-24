@@ -13,7 +13,7 @@ from app.assets.from_artifact_service import scene_dialogue_tracks
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
 from app.execution.models import Artifact
 from app.production.formal_selection import list_formal_candidates
-from app.production.models import ExperimentBranch, ShotReferenceBinding
+from app.production.models import ShotReferenceBinding
 from app.production.shot_overview import load_shot_overview
 from app.production.trace_query import (
     load_scene_execution_traces,
@@ -91,6 +91,7 @@ class SceneWorkspaceService:
                         .where(
                             ShotReferenceBinding.project_id == project_id,
                             ShotReferenceBinding.shot_id.in_(shot_ids),
+                            ShotReferenceBinding.experiment_branch_id.is_(None),
                         )
                         .order_by(ShotReferenceBinding.sort_order)
                     )
@@ -101,42 +102,11 @@ class SceneWorkspaceService:
             for binding in binding_rows:
                 bindings.setdefault(binding.shot_id, []).append(binding)
 
-        # Concrete formal candidates come from the existing NodeRun ->
-        # Artifact lineage.  Experiment branches remain in this opaque
-        # collection for backwards-compatible workspace consumers, but never
-        # substitute for an Artifact candidate in the formal action.
         candidates: dict[UUID, list[dict[str, object]]] = await list_formal_candidates(
             self._session,
             project_id=project_id,
             shot_ids=shot_ids,
         )
-        if shot_ids:
-            exp_rows = (
-                (
-                    await self._session.execute(
-                        select(ExperimentBranch)
-                        .where(
-                            ExperimentBranch.project_id == project_id,
-                            ExperimentBranch.source_shot_id.in_(shot_ids),
-                        )
-                        .order_by(ExperimentBranch.created_at.desc())
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            for branch in exp_rows:
-                if branch.source_shot_id is not None:
-                    candidates.setdefault(branch.source_shot_id, []).append(
-                        {
-                            "id": branch.id,
-                            "name": branch.name,
-                            "branch_type": branch.branch_type,
-                            "status": branch.status,
-                            "selected_model": branch.selected_model,
-                        }
-                    )
-
         trace = await self._load_trace(project_id=project_id, shot_ids=shot_ids)
         overview = await load_shot_overview(
             self._session, project_id=project_id, shots=list(shots), candidate_admissions=candidates
@@ -221,6 +191,7 @@ class ShotWorkbenchService:
                     .where(
                         ShotReferenceBinding.project_id == project_id,
                         ShotReferenceBinding.shot_id == shot.id,
+                        ShotReferenceBinding.experiment_branch_id.is_(None),
                     )
                     .order_by(ShotReferenceBinding.sort_order)
                 )
@@ -228,24 +199,6 @@ class ShotWorkbenchService:
             .scalars()
             .all()
         )
-        branch_candidates = (
-            (
-                await self._session.execute(
-                    select(ExperimentBranch)
-                    .where(
-                        ExperimentBranch.project_id == project_id,
-                        ExperimentBranch.source_shot_id == shot.id,
-                    )
-                    .order_by(ExperimentBranch.created_at.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
-        # Keep the shot workbench aligned with the scene workspace: concrete
-        # NodeRun -> Artifact candidates are the only exact media targets.
-        # Experiment branches remain opaque and are appended below, never
-        # substituted for a media candidate.
         candidates = list(
             (
                 await list_formal_candidates(
@@ -363,17 +316,7 @@ class ShotWorkbenchService:
                     else None
                 ),
             },
-            "candidates": candidates
-            + [
-                {
-                    "id": branch.id,
-                    "name": branch.name,
-                    "branch_type": branch.branch_type,
-                    "status": branch.status,
-                    "selected_model": branch.selected_model,
-                }
-                for branch in branch_candidates
-            ],
+            "candidates": candidates,
             "trace": shot_trace,
             "old_version_warnings": old_version_warnings,
         }
