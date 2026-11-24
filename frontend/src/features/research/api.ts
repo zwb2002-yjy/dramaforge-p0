@@ -202,12 +202,11 @@ export function listKnowledgeRevisions(entryId: string): Promise<KnowledgeRevisi
   return apiGet<KnowledgeRevisionPage>(`/api/v1/knowledge/entries/${entryId}/revisions`);
 }
 
-export type KnowledgeContent = {
-  title: string;
-  body: Record<string, unknown>;
-  allowedUses: string[];
-  publicSourceNotes?: Record<string, unknown>[];
-  sourceLinks?: components["schemas"]["SourceLinkWrite"][];
+type KnowledgeCreate = components["schemas"]["KnowledgeCreate"];
+export type KnowledgeContent = Pick<KnowledgeCreate, "title" | "body"> & {
+  allowedUses: NonNullable<KnowledgeCreate["allowed_uses"]>;
+  publicSourceNotes?: components["schemas"]["KnowledgeRevisionRead"]["public_source_notes"];
+  sourceLinks?: KnowledgeCreate["source_links"];
 };
 
 function knowledgeContent(input: KnowledgeContent) {
