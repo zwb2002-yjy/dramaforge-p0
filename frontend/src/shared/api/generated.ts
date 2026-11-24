@@ -2205,6 +2205,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/shots/{shot_id}/dialogue-track": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Animatic Dialogue Track
+         * @description Recheck only the current shot before or during audio preview.
+         */
+        get: operations["read_animatic_dialogue_track_api_v1_projects__project_id__shots__shot_id__dialogue_track_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/episodes/{episode_id}/scene-merge-history": {
         parameters: {
             query?: never;
@@ -4517,6 +4537,24 @@ export interface components {
              * Format: date-time
              */
             completed_at: string;
+        };
+        /** AnimaticDialogueTrackRead */
+        AnimaticDialogueTrackRead: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "available" | "no_dialogue" | "not_pinned" | "unavailable";
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /** Content Hash */
+            content_hash?: string | null;
+            /** Video Artifact Id */
+            video_artifact_id?: string | null;
+            /** Composite Artifact Id */
+            composite_artifact_id?: string | null;
+            /** Voice Run Id */
+            voice_run_id?: string | null;
         };
         /** AnnotationCreateBody */
         AnnotationCreateBody: {
@@ -12168,6 +12206,10 @@ export interface components {
             scene: components["schemas"]["SceneCoreRead"];
             /** Shots */
             shots: components["schemas"]["ShotLiteRead"][];
+            /** Dialogue Tracks */
+            dialogue_tracks?: {
+                [key: string]: components["schemas"]["AnimaticDialogueTrackRead"];
+            };
             /** References */
             references: {
                 [key: string]: components["schemas"]["app__api__v1__schemas__workbench__BindingRead"][];
@@ -19813,6 +19855,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewEvidenceRequestRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_animatic_dialogue_track_api_v1_projects__project_id__shots__shot_id__dialogue_track_get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+                shot_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnimaticDialogueTrackRead"];
                 };
             };
             /** @description Validation Error */

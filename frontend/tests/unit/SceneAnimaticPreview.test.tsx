@@ -1,6 +1,6 @@
 import { sliderValue } from "./sliderValue";
 import { selectValue, expectSelectValue } from "./selectValue";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ShotLite } from "../../src/features/shots/api";
 import { SceneAnimaticPreview } from "../../src/features/scenes/SceneAnimaticPreview";
@@ -19,6 +19,7 @@ const makeShot = (n: number, media: "frame" | "video" | "missing"): ShotLite =>
 beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 });
 
 function fakePlaybackClock() {
@@ -242,16 +243,34 @@ it("does not carry a local candidate choice into another project", async () => {
 
 it("supports independent dialogue audio synchronization and displays status when no audio exists", async () => {
   const shotWithAudio: ShotLite = {
-    ...makeShot(1, "frame"),
+    ...makeShot(1, "video"),
+    formal_composite_artifact_id: "composite-001",
     director_state: {
       voice: {
-        audio_artifact_id: "audio-art-001",
+        audio_artifact_id: "stale-voice-id",
       },
     },
   };
   const shotWithoutAudio: ShotLite = makeShot(2, "frame");
 
-  const { rerender } = render(<SceneAnimaticPreview projectId="p1" shots={[shotWithAudio]} />);
+  const tracks = {
+    [shotWithAudio.id]: {
+      status: "available" as const,
+      artifact_id: "audio-art-001",
+      content_hash: "a".repeat(64),
+      video_artifact_id: "video-1",
+      composite_artifact_id: "composite-001",
+      voice_run_id: "voice-run",
+    },
+  };
+  const { rerender } = render(
+    <SceneAnimaticPreview
+      projectId="p1"
+      shots={[shotWithAudio]}
+      dialogueTracks={tracks}
+      candidates={previewCandidates}
+    />,
+  );
 
   // Switch audio source to dialogue_audio
   const audioSourceSelect = screen.getByLabelText("音频来源");
@@ -262,12 +281,58 @@ it("supports independent dialogue audio synchronization and displays status when
   expect(audioElement).toBeInTheDocument();
   expect(audioElement.src).toContain("/api/v1/projects/p1/artifacts/audio-art-001/content");
 
+  await selectValue(
+    screen.getByLabelText("镜头 1 预览素材"),
+    "candidate/image_keyframe:candidate-frame",
+  );
+  expect(screen.queryByLabelText("动态分镜对白音频")).not.toBeInTheDocument();
+  expect(audioElement.hasAttribute("src")).toBe(false);
+  await selectValue(screen.getByLabelText("镜头 1 预览素材"), "formal");
+  const restored = screen.getByLabelText("动态分镜对白音频");
+  rerender(
+    <SceneAnimaticPreview
+      projectId="p1"
+      shots={[shotWithAudio]}
+      dialogueTracks={{ [shotWithAudio.id]: { status: "unavailable" } }}
+    />,
+  );
+  expect(restored.hasAttribute("src")).toBe(false);
+  await selectValue(screen.getByLabelText("音频来源"), "dialogue_audio");
+  expect(screen.getByTestId("animatic-no-dialogue-audio")).toHaveTextContent("依据失效");
+
   // Rerender with shot lacking audio
   rerender(<SceneAnimaticPreview projectId="p1" shots={[shotWithoutAudio]} />);
   await selectValue(screen.getByLabelText("音频来源"), "dialogue_audio");
 
   expect(screen.getByTestId("animatic-no-dialogue-audio")).toHaveTextContent("尚无对白音频");
   expect(screen.queryByLabelText("动态分镜对白音频")).not.toBeInTheDocument();
+});
+
+it("rechecks the pinned voice before playback and drops buffered audio on revocation", async () => {
+  const shot = { ...makeShot(1, "video"), formal_composite_artifact_id: "composite" };
+  const track = {
+    status: "available" as const,
+    artifact_id: "voice",
+    content_hash: "d".repeat(64),
+    video_artifact_id: "video-1",
+    composite_artifact_id: "composite",
+    voice_run_id: "run",
+  };
+  const transport = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(JSON.stringify(track)))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ status: "unavailable" })));
+  render(
+    <SceneAnimaticPreview projectId="p1" shots={[shot]} dialogueTracks={{ "shot-1": track }} />,
+  );
+  await selectValue(screen.getByLabelText("音频来源"), "dialogue_audio");
+  const audio = screen.getByLabelText("动态分镜对白音频");
+  fireEvent.click(screen.getByTestId("animatic-play-toggle"));
+  await waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+  expect(String(transport.mock.calls[0][0])).toContain("/shots/shot-1/dialogue-track");
+  await waitFor(() => expect(audio.hasAttribute("src")).toBe(false), { timeout: 6000 });
+  expect(screen.getByRole("alert")).toHaveTextContent("当前对白音轨无法核对");
+  expect(screen.getByTestId("animatic-play-toggle")).toHaveTextContent("播放");
 });
 
 it("supports interactive time ruler seek across shots and pauses during seek", async () => {

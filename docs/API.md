@@ -415,8 +415,10 @@ Editing 继续使用既有 EditSession timeline 和乐观版本。预览和导�
 
 连续性看板通过既有批注/修复接口流转，定位精确 Shot、Artifact/NodeRun 和时间点；
 人工清单不等于审批。连续性四区证据通过镜头详情或上下文读取投影一次性获取相邻首末帧与参考资产，
-避免多重并发散装请求竞态。动态分镜试听所需关联对白音频由镜头只读投影字段（如 `dialogue_audio_url`
-与 `voice_artifact_id`）随镜头直接返回，不发起额外反查，不增加试听生成入口。
+避免多重并发散装请求竞态。场景工作区的 `dialogue_tracks` 按镜头一次性返回正式视频、正式合成、
+配音任务和音频内容哈希，或 `no_dialogue`、`not_pinned`、`unavailable`。
+列表读取无需逐镜反查。用户播放已选对白时，`GET /projects/{p}/shots/{s}/dialogue-track` 只读复核
+该镜头的同一身份；资格失效或读取失败即停止试听。候选视频可播放自身原声。
 剪辑替换只读当前 Formal manifest，再修改既有 EditSession 草稿；来源复核失败、版本变化或
 源裁切越界必须明确阻断，源时长不足不能静默重裁切或改正式素材。
 

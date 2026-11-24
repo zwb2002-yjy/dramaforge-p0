@@ -15,7 +15,18 @@ const videoFile = fileURLToPath(
 const imageFile = fileURLToPath(
   new URL("../../../fixtures/playback/blue-frame.png", import.meta.url),
 );
-async function installMedia(page: Page, withCandidates = false) {
+const voiceAudio = "5ce681ba-225d-4ce1-a9ea-e7eccbab12b0";
+const composite = "c07e5766-d745-4db4-81e0-67d992470004";
+const voiceTrack = {
+  status: "available",
+  artifact_id: voiceAudio,
+  content_hash: "a".repeat(64),
+  composite_artifact_id: composite,
+  video_artifact_id: "playback-video",
+  voice_run_id: "e991b31c-2f43-405e-a8bd-c6b02d285d16",
+};
+
+async function installMedia(page: Page, withCandidates = false, voiceAvailable = () => true) {
   const state = await installProfessionalMock(page);
   const shots = [SHOT_ID, SECOND_SHOT_ID, "dddddddd-dddd-4ddd-8ddd-dddddddddddd"].map(
     (id, index) => ({
@@ -35,10 +46,10 @@ async function installMedia(page: Page, withCandidates = false) {
       dialogue: `对白 ${index + 1}`,
       image_prompt: "frame",
       video_prompt: "motion",
-      director_state: {},
+      director_state: { voice: { audio_artifact_id: "stale-voice-hint" } },
       formal_keyframe_artifact_id: index < 2 ? `playback-frame-${index}` : null,
       formal_video_artifact_id: index === 0 ? "playback-video" : null,
-      formal_composite_artifact_id: null,
+      formal_composite_artifact_id: index === 0 ? composite : null,
     }),
   );
   const base = `/api/v1/projects/${PROJECT_ID}`;
@@ -73,6 +84,7 @@ async function installMedia(page: Page, withCandidates = false) {
         json: {
           scene,
           shots,
+          dialogue_tracks: { [SHOT_ID]: voiceAvailable() ? voiceTrack : { status: "unavailable" } },
           references: {},
           candidates: withCandidates
             ? {
@@ -111,8 +123,18 @@ async function installMedia(page: Page, withCandidates = false) {
       }),
   );
   await page.route(
+    (url) => url.pathname === `${base}/shots/${SHOT_ID}/dialogue-track`,
+    (route) => route.fulfill({ json: voiceAvailable() ? voiceTrack : { status: "unavailable" } }),
+  );
+  await page.route(
     (url) => url.pathname.startsWith(`${base}/artifacts/`) && url.pathname.endsWith("/content"),
     (route) => {
+      if (new URL(route.request().url()).pathname.endsWith("/" + voiceAudio + "/content")) {
+        return route.fulfill({
+          path: fileURLToPath(new URL("../../../fixtures/playback/tone.wav", import.meta.url)),
+          contentType: "audio/wav",
+        });
+      }
       const isVideo = new URL(route.request().url()).pathname.includes("video");
       return route.fulfill({
         path: isVideo ? videoFile : imageFile,
@@ -182,7 +204,10 @@ test("real video, held last frame, image and missing-media playback obey planned
   await expect
     .poll(() => handle!.evaluate((element: HTMLVideoElement) => element.currentTime))
     .toBeGreaterThan(0.1);
-  await page.getByRole("link", { name: "剪辑成片", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "创作导航" })
+    .getByRole("link", { name: "交付", exact: true })
+    .click();
   await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT_ID}/edit`));
   await expect(animatic).toHaveCount(0);
   await expect
@@ -193,6 +218,46 @@ test("real video, held last frame, image and missing-media playback obey planned
       (request) =>
         request.method !== "GET" &&
         /\/(executions|formal-keyframe|formal-video|export|prepare)$/.test(request.path),
+    ),
+  ).toEqual([]);
+});
+
+test("decoded dialogue uses the pinned audio only and stops after its source becomes unavailable", async ({
+  page,
+}) => {
+  let allowed = true;
+  const state = await installMedia(page, true, () => allowed);
+  const loaded: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/artifacts/")) loaded.push(new URL(r.url()).pathname);
+  });
+  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.getByRole("button", { name: "播放动态分镜", exact: true }).click();
+  const panel = page.getByTestId("scene-animatic");
+  await selectValue(panel.getByLabel("音频来源"), "dialogue_audio");
+  const media = await panel.getByLabel("动态分镜对白音频").elementHandle();
+  await panel.getByTestId("animatic-play-toggle").click();
+  await expect
+    .poll(() => media!.evaluate((el: HTMLAudioElement) => el.currentTime))
+    .toBeGreaterThan(0.05);
+  expect(await panel.getByLabel("动态分镜视频").evaluate((v: HTMLVideoElement) => v.muted)).toBe(
+    true,
+  );
+  await panel.getByTestId("animatic-play-toggle").click();
+  allowed = false;
+  await panel.getByTestId("animatic-play-toggle").click();
+  await expect(panel.getByRole("alert")).toContainText("当前对白音轨无法核对");
+  await expect(panel.getByLabel("动态分镜对白音频")).toHaveCount(0);
+  expect(
+    await media!.evaluate((el: HTMLAudioElement) => el.paused && !el.hasAttribute("src")),
+  ).toBe(true);
+  expect(loaded.some((url) => url.includes(voiceAudio))).toBe(true);
+  expect(loaded.some((url) => url.includes(composite) || url.includes("stale-voice-hint"))).toBe(
+    false,
+  );
+  expect(
+    state.editing.requests.filter(
+      (r) => r.method !== "GET" && /executions|formal-keyframe|formal-video|export/.test(r.path),
     ),
   ).toEqual([]);
 });

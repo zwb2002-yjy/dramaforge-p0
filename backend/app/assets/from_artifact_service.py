@@ -12,14 +12,14 @@ import json
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.access.projects import ProjectService
-from app.assets.models import Asset, AssetVersion, AssetVersionReference
+from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
 from app.assets.public_assets import PublicAssetService, PublicDisplay
-from app.execution.models import Artifact, NodeRun
+from app.execution.models import Artifact, GraphNode, NodeRun
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 # Reference roles per asset kind, using the repository's canonical vocabulary
@@ -101,49 +101,28 @@ async def read_formal_clip_defaults(
     composite_id: UUID | None,
 ) -> tuple[str | None, str | None]:
     """Recover the voice and subtitle observed by the original formal composite."""
-    from app.execution.models import GraphNode
-
     video = await read_media_source(session, artifact_id=video_id)
     if video is None or video.project_id != project_id or video.artifact_type != "video":
         raise ValidationAppError("旧剪辑的视频来源无法核对")
     q = (
-        select(NodeRun)
-        .join(Artifact, Artifact.id == NodeRun.result_artifact_id)
-        .join(GraphNode, GraphNode.id == NodeRun.graph_node_id)
-        .where(
-            NodeRun.project_id == project_id,
-            GraphNode.node_key == "composite",
-            GraphNode.graph_version_id == NodeRun.graph_version_id,
-            NodeRun.status.in_(("completed", "cached", "completed_after_cancel")),
-            NodeRun.input_snapshot["shot_id"].as_string() == str(shot_id),
-            NodeRun.input_snapshot["execution_branch"].as_string() == "formal",
-            Artifact.project_id == project_id,
-            Artifact.produced_by_run_id == NodeRun.id,
-            Artifact.deleted_at.is_(None),
-            Artifact.storage_state == "available",
-        )
+        _formal_composites(project_id)
+        .where(NodeRun.input_snapshot["shot_id"].as_string() == str(shot_id))
         .order_by(NodeRun.attempt_no.desc(), NodeRun.created_at.desc(), NodeRun.id.desc())
     )
     if composite_id:
         q = q.where(Artifact.id == composite_id)
     for run in await session.scalars(q):
         facts = run.input_snapshot
-        media = facts.get("media_inputs")
-        if facts.get("experiment_id") or not isinstance(media, dict):
-            continue
-        frame = media.get("video")
-        if (
-            not isinstance(frame, dict)
-            or frame.get("artifact_id") != str(video_id)
-            or frame.get("content_hash") != video.content_hash
-        ):
+        media = _matching_video(facts, video_id, video.content_hash)
+        if media is None:
             continue
         spoken = facts.get("dialogue")
         caption = spoken if isinstance(spoken, str) else None
         voice = media.get("voice")
         if not isinstance(voice, dict) or not voice.get("artifact_id"):
             return None, caption
-        audio = await read_media_source(session, artifact_id=UUID(voice["artifact_id"]))
+        voice_id = _media_uuid(voice.get("artifact_id"))
+        audio = await read_media_source(session, artifact_id=voice_id) if voice_id else None
         if (
             audio is None
             or audio.project_id != project_id
@@ -154,6 +133,154 @@ async def read_formal_clip_defaults(
             raise ValidationAppError("旧剪辑引用的配音已不可用")
         return str(audio.id), caption
     return None, None
+
+
+def _formal_composites(project_id: UUID) -> Select[tuple[NodeRun]]:
+    return (
+        select(NodeRun)
+        .join(Artifact, Artifact.id == NodeRun.result_artifact_id)
+        .join(GraphNode, GraphNode.id == NodeRun.graph_node_id)
+        .where(
+            NodeRun.project_id == project_id,
+            GraphNode.node_key == "composite",
+            GraphNode.graph_version_id == NodeRun.graph_version_id,
+            NodeRun.status.in_(("completed", "cached", "completed_after_cancel")),
+            NodeRun.input_snapshot["execution_branch"].as_string() == "formal",
+            Artifact.project_id == project_id,
+            Artifact.produced_by_run_id == NodeRun.id,
+            Artifact.deleted_at.is_(None),
+            Artifact.storage_state == "available",
+        )
+    )
+
+
+def _media_uuid(raw: object) -> UUID | None:
+    try:
+        return UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
+def _matching_video(
+    snapshot: dict[str, object], video_id: UUID, content_hash: str
+) -> dict[str, object] | None:
+    media = snapshot.get("media_inputs")
+    if snapshot.get("experiment_id") or not isinstance(media, dict):
+        return None
+    frame = media.get("video")
+    if not isinstance(frame, dict) or frame.get("artifact_id") != str(video_id):
+        return None
+    return media if frame.get("content_hash") == content_hash else None
+
+
+async def scene_dialogue_tracks(
+    session: AsyncSession, project_id: UUID, shots: list[Shot]
+) -> dict[str, dict[str, object]]:
+    """Project the spoken input of each current formal composite, without fallback."""
+    tracks: dict[str, dict[str, object]] = {}
+    pinned = {}
+    for shot in shots:
+        status = "no_dialogue" if not shot.dialogue.strip() else "not_pinned"
+        if (
+            shot.dialogue.strip()
+            and shot.formal_video_artifact_id
+            and shot.formal_composite_artifact_id
+        ):
+            pinned[shot.id] = shot
+            status = "unavailable"
+        tracks[str(shot.id)] = {"status": status}
+    if not pinned:
+        return tracks
+    videos = dict(
+        (
+            await session.execute(
+                select(Artifact.id, Artifact.content_hash).where(
+                    Artifact.id.in_([s.formal_video_artifact_id for s in pinned.values()]),
+                    Artifact.project_id == project_id,
+                    Artifact.artifact_type == "video",
+                    Artifact.storage_state == "available",
+                    Artifact.deleted_at.is_(None),
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    pending = {}
+    for composite in await session.scalars(
+        _formal_composites(project_id).where(
+            Artifact.id.in_([s.formal_composite_artifact_id for s in pinned.values()]),
+            Artifact.artifact_type == "video",
+        )
+    ):
+        facts = composite.input_snapshot
+        owner = _media_uuid(facts.get("shot_id"))
+        if owner is None or owner not in pinned:
+            continue
+        shot = pinned[owner]
+        video_id = shot.formal_video_artifact_id
+        if composite.result_artifact_id != shot.formal_composite_artifact_id:
+            continue
+        if not video_id or video_id not in videos:
+            continue
+        media = _matching_video(facts, video_id, videos[video_id])
+        voice = media.get("voice") if media else None
+        if not isinstance(voice, dict):
+            continue
+        run_id = _media_uuid(voice.get("source_node_run_id"))
+        audio_id = _media_uuid(voice.get("artifact_id"))
+        if run_id and audio_id:
+            pending[(run_id, shot.id)] = (shot, audio_id, voice.get("content_hash"))
+    if not pending:
+        return tracks
+    rows = await session.execute(
+        select(NodeRun, Artifact)
+        .join(Artifact, Artifact.id == NodeRun.result_artifact_id)
+        .join(GraphNode, GraphNode.id == NodeRun.graph_node_id)
+        .where(
+            NodeRun.id.in_([key[0] for key in pending]),
+            NodeRun.project_id == project_id,
+            NodeRun.status.in_(("completed", "cached", "completed_after_cancel")),
+            GraphNode.node_key == "voice",
+            GraphNode.graph_version_id == NodeRun.graph_version_id,
+            Artifact.project_id == project_id,
+            Artifact.deleted_at.is_(None),
+            Artifact.storage_state == "available",
+            Artifact.artifact_type == "audio",
+            Artifact.mime_type.like("audio/%"),
+        )
+    )
+    for run, audio in rows:
+        if not isinstance(run.input_snapshot, dict):
+            continue
+        shot_id = _media_uuid(run.input_snapshot.get("shot_id"))
+        item = pending.get((run.id, shot_id)) if shot_id else None
+        if item is None:
+            continue
+        shot, audio_id, content_hash = item
+        spec = run.input_snapshot.get("voice_execution")
+        if (
+            audio.id != audio_id
+            or audio.content_hash != content_hash
+            or not isinstance(spec, dict)
+            or run.input_snapshot.get("experiment_id")
+        ):
+            continue
+        if spec.get("engine") == "pcm-silence":
+            tracks[str(shot.id)] = {"status": "no_dialogue"}
+        elif (
+            spec.get("engine") in ("voice_model", "edge-tts", "espeak-ng")
+            and str(run.input_snapshot.get("dialogue") or "").strip() == shot.dialogue.strip()
+        ):
+            tracks[str(shot.id)] = {
+                "status": "available",
+                "artifact_id": audio.id,
+                "content_hash": audio.content_hash,
+                "video_artifact_id": shot.formal_video_artifact_id,
+                "composite_artifact_id": shot.formal_composite_artifact_id,
+                "voice_run_id": run.id,
+            }
+    return tracks
 
 
 async def read_media_source(

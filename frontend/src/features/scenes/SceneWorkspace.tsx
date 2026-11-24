@@ -744,6 +744,7 @@ export function SceneWorkspace({
           projectId={projectId}
           shots={shots}
           candidates={data?.candidates}
+          dialogueTracks={data?.dialogue_tracks}
           onSelectShot={(shotId) => {
             selectShot(shotId);
             setAnimaticOpen(false);

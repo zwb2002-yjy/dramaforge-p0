@@ -92,6 +92,7 @@ export function SceneMediaGallery({
               projectId={projectId}
               shots={shots}
               candidates={workspace.data?.candidates}
+              dialogueTracks={workspace.data?.dialogue_tracks}
             />
           )}
           {displayedShots.length === 0 ? (

@@ -20,6 +20,14 @@ export function fetchSceneWorkspace(
   return apiGet<SceneWorkspaceRead>(`/api/v1/projects/${projectId}/scenes/${sceneId}/workspace`);
 }
 
+export function fetchDialogueTrack(projectId: string, shotId: string, signal: AbortSignal) {
+  return apiGet<components["schemas"]["AnimaticDialogueTrackRead"]>(
+    `/api/v1/projects/${projectId}/shots/${shotId}/dialogue-track`,
+    undefined,
+    signal,
+  );
+}
+
 export async function copyScene(projectId: string, sceneId: string): Promise<{ id: string }> {
   const csrf = await fetchCsrf();
   return apiSend<{ id: string }>(

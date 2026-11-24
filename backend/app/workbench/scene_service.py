@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import User
 from app.access.projects import ProjectService
+from app.assets.from_artifact_service import scene_dialogue_tracks
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
 from app.execution.models import Artifact
 from app.production.formal_selection import list_formal_candidates
@@ -154,6 +155,7 @@ class SceneWorkspaceService:
                 "design_state": dict(scene.design_state or {}),
             },
             "shots": [shot_dicts[shot_id] for shot_id in shot_ids],
+            "dialogue_tracks": await scene_dialogue_tracks(self._session, project_id, list(shots)),
             "references": {
                 str(shot_id): [
                     {

@@ -11,18 +11,39 @@ from sqlalchemy import select
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.api.v1.schemas.scenes import (
+    AnimaticDialogueTrackRead,
     SceneActionRead,
     SceneMergeHistoryRead,
     SceneOperationPreviewRead,
     SceneSummaryRead,
     SceneWorkspaceRead,
 )
-from app.assets.models import SceneMergeHistory
+from app.assets.from_artifact_service import scene_dialogue_tracks
+from app.assets.models import SceneMergeHistory, Shot
 from app.assets.scene_service import SceneStructureService
+from app.shared.errors import NotFoundError
 from app.workbench.scene_service import SceneWorkspaceService
 from app.workbench.scene_summary import SceneSummaryService
 
 router = APIRouter(tags=["scenes"], dependencies=[Depends(require_selected_workspace)])
+
+
+@router.get(
+    "/projects/{project_id}/shots/{shot_id}/dialogue-track",
+    response_model=AnimaticDialogueTrackRead,
+)
+async def read_animatic_dialogue_track(
+    project_id: UUID, shot_id: UUID, user: CurrentUser, session: SessionDep
+) -> AnimaticDialogueTrackRead:
+    """Recheck only the current shot before or during audio preview."""
+    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    shot = await session.scalar(
+        select(Shot).where(Shot.id == shot_id, Shot.project_id == project_id)
+    )
+    if shot is None:
+        raise NotFoundError("shot not found")
+    tracks = await scene_dialogue_tracks(session, project_id, [shot])
+    return AnimaticDialogueTrackRead.model_validate(tracks[str(shot_id)])
 
 
 class SceneReorderBody(BaseModel):

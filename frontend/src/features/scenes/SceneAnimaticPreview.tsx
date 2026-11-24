@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Select, Field, Slider } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
 import { isConfirmableShotCandidate, parseShotCandidates, shotCandidateKey } from "../shots";
-import type { SceneWorkspaceRead, ShotLite } from "./api";
+import { fetchDialogueTrack, type SceneWorkspaceRead, type ShotLite } from "./api";
 import "./scene-animatic.css";
 
 export type AudioSourceType = "muted" | "video_audio" | "dialogue_audio";
@@ -14,30 +14,17 @@ function plannedSeconds(shot: ShotLite): number {
   return Number.isFinite(value) && value > 0 ? value : 3;
 }
 
-function shotDialogueAudioId(shot: ShotLite | null): string | null {
-  if (!shot) return null;
-  const directorState = shot.director_state as Record<string, unknown> | undefined;
-  const voiceState = directorState?.voice as Record<string, unknown> | undefined;
-  return (
-    (directorState?.audio_artifact_id as string) ||
-    (directorState?.voice_artifact_id as string) ||
-    (voiceState?.audio_artifact_id as string) ||
-    (voiceState?.artifact_id as string) ||
-    shot.formal_composite_artifact_id ||
-    (shot as unknown as { audio_artifact_id?: string }).audio_artifact_id ||
-    null
-  );
-}
-
 export function SceneAnimaticPreview({
   projectId,
   shots,
   candidates,
+  dialogueTracks,
   onSelectShot,
 }: {
   projectId: string;
   shots: ShotLite[];
   candidates?: SceneWorkspaceRead["candidates"];
+  dialogueTracks?: SceneWorkspaceRead["dialogue_tracks"];
   onSelectShot?: (shotId: string) => void;
 }) {
   const ordered = useMemo(
@@ -51,7 +38,11 @@ export function SceneAnimaticPreview({
         shot.duration_seconds,
         shot.formal_keyframe_artifact_id,
         shot.formal_video_artifact_id,
-        shotDialogueAudioId(shot),
+        shot.formal_composite_artifact_id,
+        dialogueTracks?.[shot.id]?.status,
+        dialogueTracks?.[shot.id]?.artifact_id,
+        dialogueTracks?.[shot.id]?.content_hash,
+        dialogueTracks?.[shot.id]?.voice_run_id,
       ].join(":"),
     )
     .join("|");
@@ -66,13 +57,21 @@ export function SceneAnimaticPreview({
   const [selections, setSelections] = useState<Record<string, string>>({});
 
   const videoRef = useRef<HTMLVideoElement>(null);
-  const audioRef = useRef<HTMLAudioElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const attachAudio = useCallback((node: HTMLAudioElement | null) => {
+    const old = audioRef.current;
+    if (old && old !== node) {
+      old.pause();
+      old.removeAttribute("src");
+      old.load();
+    }
+    audioRef.current = node;
+  }, []);
   const playbackEpoch = useRef(0);
   const renderEpoch = playbackEpoch.current;
 
   const shot = ordered[index] ?? null;
   const duration = shot ? plannedSeconds(shot) : 0;
-  const dialogueAudioId = shotDialogueAudioId(shot);
 
   const availableCandidates = useMemo(
     () =>
@@ -104,6 +103,19 @@ export function SceneAnimaticPreview({
       : selectedCandidate?.artifactType === "image"
         ? selectedCandidate.artifactId
         : null;
+
+  const track = shot && dialogueTracks?.[shot.id];
+  const dialogueAudioId =
+    selection === "formal" &&
+    videoId &&
+    track?.status === "available" &&
+    track.content_hash &&
+    track.voice_run_id &&
+    track.video_artifact_id === videoId &&
+    track.composite_artifact_id &&
+    track.composite_artifact_id === shot?.formal_composite_artifact_id
+      ? track.artifact_id
+      : null;
 
   const sourceLabel = selectedCandidate ? "候选" : "正式";
   const kind = videoId ? "video" : frameId ? "image" : "missing";
@@ -196,23 +208,69 @@ export function SceneAnimaticPreview({
   // Independent dialogue audio play/pause control
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || audioSource !== "dialogue_audio" || !dialogueAudioId) return;
+    const shotId = shot?.id;
+    if (!audio || audioSource !== "dialogue_audio" || !dialogueAudioId || !shotId) return;
     let live = true;
     const epoch = playbackEpoch.current;
+    const cancel = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let started = false;
+    const checkTrack = async () => {
+      try {
+        const fresh = await fetchDialogueTrack(
+          projectId,
+          shotId,
+          AbortSignal.any([cancel.signal, AbortSignal.timeout(3000)]),
+        );
+        if (!live || epoch !== playbackEpoch.current) return;
+        if (
+          fresh?.status !== "available" ||
+          fresh.artifact_id !== dialogueAudioId ||
+          fresh.content_hash !== track?.content_hash ||
+          fresh.voice_run_id !== track?.voice_run_id ||
+          fresh.composite_artifact_id !== track?.composite_artifact_id ||
+          fresh.video_artifact_id !== videoId
+        ) {
+          throw new Error("stale");
+        }
+        if (!started) {
+          started = true;
+          audio.currentTime = videoRef.current?.currentTime ?? 0;
+          await audio.play();
+        }
+        if (live) timer = setTimeout(() => void checkTrack(), 3000);
+      } catch {
+        if (!live || epoch !== playbackEpoch.current) return;
+        setPlaying(false);
+        setMuted(true);
+        setAudioSource("muted");
+        setMediaError("当前对白音轨无法核对或播放，请重新读取正式素材。");
+      }
+    };
     if (!playing || videoEnded) {
       audio.pause();
     } else {
-      void audio.play().catch(() => {
-        if (!live || epoch !== playbackEpoch.current) return;
-        setPlaying(false);
-        setMediaError("对白音频播放失败，请检查媒体。");
-      });
+      void checkTrack();
     }
     return () => {
       live = false;
+      cancel.abort();
+      clearTimeout(timer);
       audio.pause();
     };
-  }, [playing, index, audioSource, dialogueAudioId, videoEnded]);
+  }, [
+    playing,
+    index,
+    audioSource,
+    dialogueAudioId,
+    videoEnded,
+    projectId,
+    shot?.id,
+    videoId,
+    track?.content_hash,
+    track?.voice_run_id,
+    track?.composite_artifact_id,
+  ]);
 
   // Video tick sync
   useEffect(() => {
@@ -449,7 +507,9 @@ export function SceneAnimaticPreview({
             onChange={(e) => handleAudioSourceChange(e as AudioSourceType)}
           >
             <option value="muted">静音</option>
-            <option value="video_audio">使用视频原声</option>
+            <option value="video_audio" disabled={!videoId}>
+              使用视频原声（若有）
+            </option>
             <option value="dialogue_audio">使用独立对白音频</option>
           </Select>
         </Field>
@@ -467,7 +527,13 @@ export function SceneAnimaticPreview({
           className="scene-animatic-no-audio"
           data-testid="animatic-no-dialogue-audio"
         >
-          尚无对白音频
+          {selection !== "formal"
+            ? "当前预览素材没有固定对白。"
+            : track?.status === "unavailable"
+              ? "已固定的对白依据失效，请核对正式素材。"
+              : track?.status === "not_pinned"
+                ? "当前正式镜头尚未固定对白音轨。"
+                : "尚无对白音频"}
         </p>
       )}
 
@@ -551,8 +617,14 @@ export function SceneAnimaticPreview({
         {/* Independent dialogue audio player */}
         {audioSource === "dialogue_audio" && dialogueAudioId && (
           <audio
-            ref={audioRef}
-            key={dialogueAudioId}
+            ref={attachAudio}
+            key={[
+              projectId,
+              shot.id,
+              dialogueAudioId,
+              track?.content_hash,
+              track?.voice_run_id,
+            ].join(":")}
             src={artifactContentUrl(projectId, dialogueAudioId)}
             aria-label="动态分镜对白音频"
             preload="metadata"
@@ -618,6 +690,7 @@ export function SceneAnimaticPreview({
         </Button>
         <Button
           aria-pressed={!muted}
+          disabled={!videoId}
           onClick={() => {
             if (audioSource === "video_audio") {
               handleAudioSourceChange("muted");

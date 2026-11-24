@@ -9,9 +9,10 @@ persisted/domain serialized state such as ``SceneDesignState``).
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.v1.schemas.common import ArtifactSummaryRead
 from app.api.v1.schemas.workbench import BindingRead, ShotLiteRead
@@ -101,6 +102,15 @@ class ShotOverviewRead(BaseModel):
     outcome_unknown: bool
 
 
+class AnimaticDialogueTrackRead(BaseModel):
+    status: Literal["available", "no_dialogue", "not_pinned", "unavailable"]
+    artifact_id: UUID | None = None
+    content_hash: str | None = None
+    video_artifact_id: UUID | None = None
+    composite_artifact_id: UUID | None = None
+    voice_run_id: UUID | None = None
+
+
 class SceneWorkspaceRead(BaseModel):
     """Scene-scoped workspace snapshot.
 
@@ -111,6 +121,7 @@ class SceneWorkspaceRead(BaseModel):
 
     scene: SceneCoreRead
     shots: list[ShotLiteRead]
+    dialogue_tracks: dict[str, AnimaticDialogueTrackRead] = Field(default_factory=dict)
     references: dict[str, list[BindingRead]]
     candidates: dict[str, list[object]]
     trace: dict[str, list[object]]
