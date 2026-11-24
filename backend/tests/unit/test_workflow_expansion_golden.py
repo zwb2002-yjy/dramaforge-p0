@@ -1,15 +1,13 @@
-"""WF12 — Workflow Expansion Golden Gate (deterministic / fake-provider path).
+"""Deterministic production planning and editing contract coverage.
 
-Proves the full canonical professional workflow framework end-to-end without
-spending real provider budget:
+The local path covers:
 
   Canonical path -> Template registry/freeze -> Episode/Scene/Shot materialize
   -> Multi-character participation + capability gate -> Complex-shot risk
   -> Scene orchestration status + failure isolation -> Continuity freeze
   -> Editing assembly -> Negative golden (no silent fallback / no collapse).
 
-Real paid-provider generation (Agnes keyframe/video) is deliberately NOT issued
-here; that remains the operator's representative real-provider golden run.
+Fixtures do not submit Provider operations.
 """
 
 from __future__ import annotations
@@ -181,7 +179,8 @@ async def test_golden_workflow_expansion_end_to_end(session: AsyncSession) -> No
     registry = get_default_registry()
     resolver = WorkflowTemplateResolver(registry)
     two_shot = shots_scene1[1]
-    assert two_shot.director_state.get("workflow_template_key") == "two-character-dialogue-v1"
+    assert two_shot.director_state["production_template_key"] == "two-character-dialogue-v1"
+    assert "workflow_template_key" not in two_shot.director_state
     resolution = resolver.resolve(
         WorkflowTemplateRequest(
             intent_tags=["dialogue", "two_character"],
