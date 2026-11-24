@@ -177,6 +177,7 @@ async def _observe_delivery(session: AsyncSession, *, event: ProductionEvent) ->
     if owner is None:
         return
     project, actor = owner
+    service = MasterRunService(session, actor=actor, project=project)
     production = ProductionFacts(session)
     delivery_verifier, slot_verifier = production.delivery_verifiers()
     work_production, work_edit, work_references = production.work_delivery_verifiers()

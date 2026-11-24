@@ -101,13 +101,15 @@ async def review_promo_version(
     frozen = basis.model_dump(mode="json")
     digest = content_hash(frozen)
     verdict_hash = _verdict_hash(basis)
-    existing_verdict = await session.scalar(select(DirectorProposalItem).join(DirectorProposal).where(
-        DirectorProposalItem.project_id == run.project_id,
-        DirectorProposal.created_by == run.actor_id,
-        DirectorProposalItem.command == PROMO_CULTURE_COMMAND,
-        DirectorProposalItem.status.in_(("accepted", "rejected")),
-        DirectorProposalItem.payload["verdict_hash"].as_string() == verdict_hash,
-    ).order_by(DirectorProposalItem.decided_at.desc(), DirectorProposalItem.id.desc()).limit(1))
+    existing_verdict = await session.scalar(
+        select(DirectorProposalItem).join(DirectorProposal).where(
+            DirectorProposalItem.project_id == run.project_id,
+            DirectorProposal.created_by == run.actor_id,
+            DirectorProposalItem.command == PROMO_CULTURE_COMMAND,
+            DirectorProposalItem.status.in_(("accepted", "rejected")),
+            DirectorProposalItem.payload["verdict_hash"].as_string() == verdict_hash,
+        ).order_by(DirectorProposalItem.decided_at.desc(), DirectorProposalItem.id.desc()).limit(1)
+    )
     if existing_verdict is not None:
         return _review_read(existing_verdict, basis)
     proposals = await session.scalars(select(DirectorProposalItem).where(

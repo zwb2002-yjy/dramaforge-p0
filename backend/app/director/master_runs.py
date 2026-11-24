@@ -58,10 +58,9 @@ from app.director.master_run_models import (
     DirectorMasterRunPlan,
 )
 from app.director.master_run_notices import append_master_run_notice
-from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.promo_review import PromoCultureReviewRead, review_promo_version
+from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.turn_models import DirectorTurn
-from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.director.work_delivery_flows import (
     WORK_DELIVERY_KEYS,
     read_story_scope,
@@ -72,6 +71,7 @@ from app.director.work_delivery_flows import (
     story_scope_hash,
     work_delivery_flow,
 )
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 PLAN_COMMAND = "director.master_run_plan_apply"
 PLAN_SCHEMA_VERSION = "master_plan_v1"
@@ -98,7 +98,6 @@ CONTROL_OPERATIONS = frozenset({"pause", "resume", "cancel"})
 DELIVERY_LIMITS = {"max_model_calls": 0, "max_tool_calls": 0, "max_provider_calls": 0}
 
 
-class PlanConfirmation(BaseModel):
 def valid_delivery_limits(value: object) -> bool:
     if not isinstance(value, dict) or set(value) != DELIVERY_LIMITS.keys():
         return False
@@ -110,6 +109,7 @@ def valid_delivery_limits(value: object) -> bool:
     )
 
 
+class PlanConfirmation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     master_run_id: UUID
@@ -569,8 +569,16 @@ class MasterRunService:
                 planned_episode_count=future_count,
                 output_slot=slot.model_dump(mode="json"),
             )
+        elif (work_type == "single_comic" and not targets) or (
+            work_type == "serial_comic" and len(targets) < 2
+        ):
+            completion["awaiting_story"] = True
         else:
             completion["targets"] = targets
+        if work_type in WORK_DELIVERY_KEYS:
+            goal = ProjectDeliveryGoal.model_validate(completion)
+            story = await read_story_scope(self._session, project_id=self._project.id, goal=goal)
+            flows.append(work_delivery_flow(self._project.id, goal, story))
         return completion, flows
 
     async def _propose_delivery_plan(
@@ -588,16 +596,8 @@ class MasterRunService:
         plan = await self.append_plan(
             run_id=run.id,
             proposal_id=proposal.id,
-        elif (work_type == "single_comic" and not targets) or (
-            work_type == "serial_comic" and len(targets) < 2
-        ):
-            completion["awaiting_story"] = True
             plan_data=data,
             created_by_turn_id=turn_id,
-        if work_type in WORK_DELIVERY_KEYS:
-            goal = ProjectDeliveryGoal.model_validate(completion)
-            story = await read_story_scope(self._session, project_id=self._project.id, goal=goal)
-            flows.append(work_delivery_flow(self._project.id, goal, story))
         )
         item = await self._session.get(DirectorProposalItem, plan.decision_ref)
         assert item is not None
@@ -1003,6 +1003,9 @@ class MasterRunService:
         scope: DeliveryPlanRef,
         delivery_verifier: DeliveryVerifier,
         slot_verifier: DeliverySlotVerifier,
+        work_production: WorkProductionVerifier | None = None,
+        work_edit: WorkEditVerifier | None = None,
+        work_references: WorkReferenceReader | None = None,
     ) -> dict[str, object] | None:
         """Observe current committed delivery evidence for one approved plan epoch."""
         run = await self._locked(scope.master_run_id)
@@ -1026,9 +1029,6 @@ class MasterRunService:
         flows = self._flows()
         verification = await self._verify_plan(
             run, plan, goals, await flows.completion(run=run, plan=plan),
-        work_production: WorkProductionVerifier | None = None,
-        work_edit: WorkEditVerifier | None = None,
-        work_references: WorkReferenceReader | None = None,
             delivery_verifier, slot_verifier, work_production, work_edit, work_references,
         )
         result = cast(dict[str, object], json.loads(_canonical({
@@ -1123,6 +1123,9 @@ class MasterRunService:
         flow_result: dict[str, object],
         reader: DeliveryVerifier,
         slot_reader: DeliverySlotVerifier,
+        work_production: WorkProductionVerifier | None,
+        work_edit: WorkEditVerifier | None,
+        work_references: WorkReferenceReader | None,
     ) -> dict[str, object]:
         flow_checks = cast(list[dict[str, object]], flow_result["checks"])
         has_flows = bool(plan.plan_data.get("flows"))
@@ -1146,21 +1149,28 @@ class MasterRunService:
         if observed != {}:
             current_inputs = await self._delivery_inputs_match(observed)
             checks.append(
-        work_production: WorkProductionVerifier | None,
-        work_edit: WorkEditVerifier | None,
-        work_references: WorkReferenceReader | None,
                 {
                     "rule_id": "input_versions",
                     "satisfied": current_inputs,
                     "reason_code": None if current_inputs else "PLAN_INPUT_CHANGED",
                 }
             )
+        specs = validate_plan_flows(plan.plan_data.get("flows"), allow_empty=True)
+        planned_flows = {spec.flow_key for spec in specs}
+        flows = self._flows()
+        culture_review: PromoCultureReviewRead | None = None
         for goal in goals:
             if isinstance(goal, FlowCompletionGoal):
                 continue
             targets = goal.targets if isinstance(goal, ProjectDeliveryGoal) else [goal.target]
             reasons: list[str] = []
             evidence: list[dict[str, Any]] = []
+            packages: list[DeliveryPackage] = []
+            affected_episodes: tuple[int, ...] = ()
+            planned_work = isinstance(goal, ProjectDeliveryGoal) and (
+                WORK_DELIVERY_KEYS[goal.work_type] in planned_flows
+            )
+            story = None
             if isinstance(goal, ProjectDeliveryGoal):
                 if goal.work_type != self._project.work_type:
                     reasons.append("DELIVERY_WORK_TYPE_CHANGED")
@@ -1178,22 +1188,12 @@ class MasterRunService:
             ):
                 from app.director.story_arrangement import arrangement_targets
 
-        specs = validate_plan_flows(plan.plan_data.get("flows"), allow_empty=True)
-        planned_flows = {spec.flow_key for spec in specs}
-        flows = self._flows()
-        culture_review: PromoCultureReviewRead | None = None
                 count = goal.planned_episode_count
                 assert count is not None
                 binding = await self._flows().delivery_output(run, plan, goal.output_slot, count)
                 if binding is None:
                     reasons.append("DELIVERY_OUTPUT_SLOT_UNAVAILABLE")
                 else:
-            packages: list[DeliveryPackage] = []
-            affected_episodes: tuple[int, ...] = ()
-            planned_work = isinstance(goal, ProjectDeliveryGoal) and (
-                WORK_DELIVERY_KEYS[goal.work_type] in planned_flows
-            )
-            story = None
                     targets, missing_ranges, errors, story_receipts = await arrangement_targets(
                         self._session,
                         binding,
@@ -1202,6 +1202,14 @@ class MasterRunService:
                     reasons.extend(errors)
                     if missing_ranges:
                         reasons.append("STORY_EPISODE_APPLY_MISSING")
+            if isinstance(goal, ProjectDeliveryGoal) and planned_work:
+                arranged = targets if isinstance(goal.output_slot, EpisodeArrangementSlot) else ()
+                story = await read_story_scope(
+                    self._session, project_id=self._project.id, goal=goal,
+                    arrangement_targets=arranged,
+                )
+                if goal.awaiting_story and story is not None:
+                    targets = story_delivery_targets(story)
             if isinstance(goal, ProjectDeliveryGoal) and isinstance(
                 goal.output_slot, EpisodeExportSlot
             ):
@@ -1212,6 +1220,7 @@ class MasterRunService:
                     reasons.append("DELIVERY_OUTPUT_SLOT_UNAVAILABLE")
                 else:
                     output = await slot_reader(binding=binding, episode_count=count)
+                    packages = output.packages
                     missing_ranges = output.missing_ranges
                     evidence.extend(p.model_dump(mode="json") for p in output.packages)
                     if missing_ranges or len(output.packages) != count:
@@ -1224,14 +1233,6 @@ class MasterRunService:
                         if c["rule_id"] in {"input_versions", "no_unresolved_external"}
                     )
                     if not reasons and confirmed and inputs_valid:
-            if isinstance(goal, ProjectDeliveryGoal) and planned_work:
-                arranged = targets if isinstance(goal.output_slot, EpisodeArrangementSlot) else ()
-                story = await read_story_scope(
-                    self._session, project_id=self._project.id, goal=goal,
-                    arrangement_targets=arranged,
-                )
-                if goal.awaiting_story and story is not None:
-                    targets = story_delivery_targets(story)
                         await flows.observe_episode_exports(run, binding, output)
                         refreshed = await flows.completion(run=run, plan=plan)
                         gate_results = cast(list[dict[str, object]], refreshed["checks"])
@@ -1243,7 +1244,6 @@ class MasterRunService:
                         project_id=self._project.id,
                         episode_id=target.episode_id,
                         edit_session_id=target.edit_session_id,
-                    packages = output.packages
                         timeline_version=target.timeline_version,
                         export_id=target.export_id,
                     )
@@ -1254,31 +1254,8 @@ class MasterRunService:
                     ):
                         reasons.append("DELIVERY_EPISODE_CHANGED")
                     evidence.append(package.model_dump(mode="json"))
-                    reasons.extend(package.blockers)
-            checks.append(
-                {
-                    "rule_id": goal.rule_id,
-                    "scope_ref": str(
-                        goal.target.episode_id
-                        if isinstance(goal, EpisodeDeliveryGoal)
-                        else self._project.id
-                    ),
-                    "satisfied": not reasons,
-                    "reason_code": reasons[0] if reasons else None,
-                    "evidence_refs": evidence,
-                    "missing_episode_ranges": missing_ranges,
-                    **({"story_receipts": story_receipts} if story_receipts else {}),
-                }
-            )
-        return {
-            "satisfied": all(check["satisfied"] is True for check in checks),
-            "checks": checks,
-            "plan_id": str(plan.id),
-            "plan_revision": plan.revision,
-            "plan_hash": plan.plan_hash,
-        }
                     packages.append(package)
-
+                    reasons.extend(package.blockers)
             if isinstance(goal, ProjectDeliveryGoal) and planned_work:
                 if work_production is None or work_edit is None or work_references is None:
                     reasons.append("WORK_DELIVERY_READER_UNAVAILABLE")
@@ -1309,6 +1286,35 @@ class MasterRunService:
                     refreshed_checks = cast(list[dict[str, object]], refreshed["checks"])
                     replacements = {item["rule_id"]: item for item in refreshed_checks}
                     checks = [replacements.get(item["rule_id"], item) for item in checks]
+            checks.append(
+                {
+                    "rule_id": goal.rule_id,
+                    "scope_ref": str(
+                        goal.target.episode_id
+                        if isinstance(goal, EpisodeDeliveryGoal)
+                        else self._project.id
+                    ),
+                    "satisfied": not reasons,
+                    "reason_code": reasons[0] if reasons else None,
+                    "evidence_refs": evidence,
+                    "missing_episode_ranges": missing_ranges,
+                    **(
+                        {"affected_episode_numbers": affected_episodes} if affected_episodes else {}
+                    ),
+                    **({"story_receipts": story_receipts} if story_receipts else {}),
+                }
+            )
+        return {
+            "satisfied": all(check["satisfied"] is True for check in checks),
+            "checks": checks,
+            "plan_id": str(plan.id),
+            "plan_revision": plan.revision,
+            "plan_hash": plan.plan_hash,
+            **(
+                {"culture_review": culture_review.model_dump(mode="json")} if culture_review else {}
+            ),
+        }
+
     async def _delivery_inputs_match(self, observed: object) -> bool:
         from app.assets.models import Asset, Scene, Shot
         from app.editing.models import EditSession
@@ -1321,9 +1327,6 @@ class MasterRunService:
                 return False
             try:
                 entity_id = UUID(raw_id)
-                    **(
-                        {"affected_episode_numbers": affected_episodes} if affected_episodes else {}
-                    ),
             except ValueError:
                 return False
             if kind == "project":
@@ -1333,9 +1336,6 @@ class MasterRunService:
             if kind == "scene":
                 found = await self._session.scalar(select(Scene.version).join(
                     Episode, Episode.id == Scene.episode_id,
-            **(
-                {"culture_review": culture_review.model_dump(mode="json")} if culture_review else {}
-            ),
                 ).where(Scene.id == entity_id, Episode.project_id == self._project.id)
                     .with_for_update(read=True))
                 if found != version:

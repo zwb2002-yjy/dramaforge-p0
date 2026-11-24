@@ -6073,6 +6073,8 @@ export interface components {
                 number,
                 number
             ][];
+            /** Affected Episode Numbers */
+            affected_episode_numbers?: number[];
             /** Story Receipts */
             story_receipts?: components["schemas"]["AppliedEpisodeReceipt"][];
             /** Evidence Refs */
@@ -6090,8 +6092,6 @@ export interface components {
         ConditionalConstraint: {
             /** When */
             when: {
-            /** Affected Episode Numbers */
-            affected_episode_numbers?: number[];
                 [key: string]: unknown;
             };
             /** Require */
@@ -10113,6 +10113,8 @@ export interface components {
             output_slot?: components["schemas"]["EpisodeExportSlot"] | components["schemas"]["EpisodeArrangementSlot"] | null;
             /** Planned Episode Count */
             planned_episode_count?: number | null;
+            /** Awaiting Story */
+            awaiting_story?: true | null;
         };
         /** ProjectFileRead */
         ProjectFileRead: {
@@ -10130,8 +10132,6 @@ export interface components {
             filename: string;
             /** Version */
             version: number;
-            /** Awaiting Story */
-            awaiting_story?: true | null;
             /** Content Version */
             content_version: number;
             /**
@@ -10311,23 +10311,6 @@ export interface components {
             /** Affected Export Id */
             affected_export_id?: string | null;
         };
-        /** PromoteBody */
-        PromoteBody: {
-            /** Request Key */
-            request_key: string;
-            /** Expected Asset Version */
-            expected_asset_version: number;
-            public_display?: components["schemas"]["PublicDisplayBody"] | null;
-        };
-        /** ProposalDecision */
-        ProposalDecision: {
-            /**
-             * Item Id
-             * Format: uuid
-             */
-            item_id: string;
-            /** Decision */
-            decision: string;
         /** PromoCultureReviewRead */
         PromoCultureReviewRead: {
             /**
@@ -10353,6 +10336,23 @@ export interface components {
             /** Timeline Version */
             timeline_version: number;
         };
+        /** PromoteBody */
+        PromoteBody: {
+            /** Request Key */
+            request_key: string;
+            /** Expected Asset Version */
+            expected_asset_version: number;
+            public_display?: components["schemas"]["PublicDisplayBody"] | null;
+        };
+        /** ProposalDecision */
+        ProposalDecision: {
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            /** Decision */
+            decision: string;
         };
         /** ProviderOperationRead */
         ProviderOperationRead: {
@@ -13450,6 +13450,7 @@ export interface components {
             satisfied: boolean;
             /** Checks */
             checks: components["schemas"]["CompletionCheck"][];
+            culture_review?: components["schemas"]["PromoCultureReviewRead"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -13473,7 +13474,6 @@ export interface components {
         /**
          * VoiceCommandSelection
          * @description One export's explicit speech model and voice, independent of project defaults.
-            culture_review?: components["schemas"]["PromoCultureReviewRead"] | null;
          */
         VoiceCommandSelection: {
             /**

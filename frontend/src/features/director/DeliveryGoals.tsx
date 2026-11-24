@@ -317,6 +317,20 @@ function GoalDetail({
     goal.desired_state === "run" &&
     ["waiting", "running"].includes(goal.status);
   const verification = goal.last_verification;
+  const culture = verification?.culture_review;
+  const decideCulture = useMutation({
+    mutationFn: async (decision: "accepted" | "rejected") => {
+      if (culture?.status !== "pending") throw new Error("请先核对当前成片");
+      const result = await applyDirectorAgentProposal(projectId, culture.proposal_id, {
+        decisions: [{ item_id: culture.item_id, decision }],
+      });
+      if (!result[decision]?.includes(culture.item_id)) {
+        throw new Error("成片或当前计划已变更，请刷新后重新核对");
+      }
+    },
+    retry: false,
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
+  });
   const decide = useMutation({
     mutationFn: async (action: "accepted" | "rejected") => {
       if (!plan) throw new Error("请先读取计划");
@@ -354,20 +368,6 @@ function GoalDetail({
       {actions.length > 0 && (
         <div>
           <p>
-  const culture = verification?.culture_review;
-  const decideCulture = useMutation({
-    mutationFn: async (decision: "accepted" | "rejected") => {
-      if (culture?.status !== "pending") throw new Error("请先核对当前成片");
-      const result = await applyDirectorAgentProposal(projectId, culture.proposal_id, {
-        decisions: [{ item_id: culture.item_id, decision }],
-      });
-      if (!result[decision]?.includes(culture.item_id)) {
-        throw new Error("成片或当前计划已变更，请刷新后重新核对");
-      }
-    },
-    retry: false,
-    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
-  });
             暂停会让后续步骤等待，恢复时系统重新核对当前计划和许可。已经提交的执行仍按原身份核对。
           </p>
           <div className="df-section-actions" role="group" aria-label="持续目标操作">
@@ -519,9 +519,32 @@ function GoalDetail({
                   ? "技术交付已核验"
                   : "交付待补齐"}
           </strong>
+          {culture && (
+            <section aria-label="宣传片文化表达核对">
+              {culture.status === "pending" && <p>请核对成片的宣传重点和文化表达。</p>}
+              {culture.status === "rejected" && <p>此版本的文化表达需要修改。</p>}
+              {culture.status === "accepted" && <p>此版本的宣传重点和文化表达已确认。</p>}
+              {activePlan && culture.status === "pending" && (
+                <div className="df-section-actions">
+                  <Button disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("accepted")}>
+                    确认此成片的文化表达
+                  </Button>
+                  <Button tone="ghost" disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("rejected")}>
+                    此版本需要修改
+                  </Button>
+                </div>
+              )}
+              {decideCulture.isError && (
+                <Alert type="error" role="alert" description={String(decideCulture.error)} />
+              )}
+            </section>
+          )}
           {verification.checks.map((entry, index) => (
             <div key={index}>
               {entry.reason_code && <p>{reasons[entry.reason_code] ?? entry.reason_code}</p>}
+              {entry.affected_episode_numbers?.length ? (
+                <p>需核对的分集 {entry.affected_episode_numbers.map((number) => `第 ${number} 集`).join("、")}</p>
+              ) : null}
               {entry.missing_episode_ranges?.map(([first, last]) => (
                 <p key={first}>
                   {first === last ? `第 ${first} 集` : `第 ${first}–${last} 集`} ·{" "}
@@ -585,30 +608,7 @@ export function DeliveryGoals({ projectId }: { projectId: string }) {
       )}
       {goals.data?.next_offset != null && (
         <Button onClick={() => setOffset(goals.data!.next_offset!)}>下一页目标</Button>
-          {culture && (
-            <section aria-label="宣传片文化表达核对">
-              {culture.status === "pending" && <p>请核对成片的宣传重点和文化表达。</p>}
-              {culture.status === "rejected" && <p>此版本的文化表达需要修改。</p>}
-              {culture.status === "accepted" && <p>此版本的宣传重点和文化表达已确认。</p>}
-              {activePlan && culture.status === "pending" && (
-                <div className="df-section-actions">
-                  <Button disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("accepted")}>
-                    确认此成片的文化表达
-                  </Button>
-                  <Button tone="ghost" disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("rejected")}>
-                    此版本需要修改
-                  </Button>
-                </div>
-              )}
-              {decideCulture.isError && (
-                <Alert type="error" role="alert" description={String(decideCulture.error)} />
-              )}
-            </section>
-          )}
       )}
     </section>
   );
-              {entry.affected_episode_numbers?.length ? (
-                <p>需核对的分集 {entry.affected_episode_numbers.map((number) => `第 ${number} 集`).join("、")}</p>
-              ) : null}
 }
