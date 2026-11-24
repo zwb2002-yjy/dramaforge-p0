@@ -21,8 +21,6 @@ from production_harness import (
     VIDEO_MODEL_ID,
     agnes_image_binding,
     agnes_video_binding,
-    configure_image_default,
-    configure_video_default,
     dispatch_keyframe,
     dispatch_stage,
     install_fake_agnes,
@@ -31,6 +29,7 @@ from production_harness import (
 )
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.fixtures.project_media import select_project_media
 from tests.formal_fixture import approve_candidate
 
 
@@ -70,8 +69,8 @@ async def _shot_with_formal_keyframe(
     video_binding = await agnes_video_binding(
         session, project=project, owner=owner, connection_id=image_binding.connection_id
     )
-    await configure_image_default(session, project=project, owner=owner, binding=image_binding)
-    await configure_video_default(session, project=project, owner=owner, binding=video_binding)
+    await select_project_media(session, project.id, image_binding)
+    await select_project_media(session, project.id, video_binding)
     _, version, artifact, _shared_png = await shared_asset_reference(
         session, project=project, owner=owner, shots=[shot], store=store
     )

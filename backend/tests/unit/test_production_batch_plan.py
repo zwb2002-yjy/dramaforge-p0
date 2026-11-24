@@ -12,8 +12,9 @@ from app.production.batch_plan import ProductionBatchPlanService
 from app.shared.errors import ForbiddenError, ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
 from cryptography.fernet import Fernet
-from production_harness import agnes_image_binding, configure_image_default, seed_project
+from production_harness import agnes_image_binding, seed_project
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.fixtures.project_media import select_project_media
 
 
 def _install_keys(monkeypatch) -> None:
@@ -31,7 +32,7 @@ async def test_batch_preview_plans_every_shot_of_each_work_type(
     _install_keys(monkeypatch)
     project, owner, shots = await seed_project(session, work_type=work_type)
     binding = await agnes_image_binding(session, project=project, owner=owner)
-    await configure_image_default(session, project=project, owner=owner, binding=binding)
+    await select_project_media(session, project.id, binding)
     await session.commit()
 
     preview = await ProductionBatchPlanService(session, user_id=owner.id).preview(
@@ -55,7 +56,7 @@ async def test_batch_preview_is_stable_and_shrinks_when_a_shot_is_formal(
     _install_keys(monkeypatch)
     project, owner, shots = await seed_project(session, work_type="serial_comic")
     binding = await agnes_image_binding(session, project=project, owner=owner)
-    await configure_image_default(session, project=project, owner=owner, binding=binding)
+    await select_project_media(session, project.id, binding)
     await session.commit()
 
     service = ProductionBatchPlanService(session, user_id=owner.id)
@@ -137,7 +138,7 @@ async def test_batch_preview_can_be_scoped_to_given_shots(
         session, work_type="serial_comic", shots_per_episode=2
     )
     binding = await agnes_image_binding(session, project=project, owner=owner)
-    await configure_image_default(session, project=project, owner=owner, binding=binding)
+    await select_project_media(session, project.id, binding)
     await session.commit()
 
     preview = await ProductionBatchPlanService(session, user_id=owner.id).preview(
@@ -158,7 +159,7 @@ async def test_batch_preview_route_reads_the_owned_project_only(
     _install_keys(monkeypatch)
     project, owner, shots = await seed_project(session, work_type="single_comic")
     binding = await agnes_image_binding(session, project=project, owner=owner)
-    await configure_image_default(session, project=project, owner=owner, binding=binding)
+    await select_project_media(session, project.id, binding)
     await session.commit()
 
     # The route's owner lookup rejects every other user before any plan work.
