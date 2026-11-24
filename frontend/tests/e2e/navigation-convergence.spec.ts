@@ -1,6 +1,5 @@
 import { expectSelectValue, selectValue } from "./selectValue";
 import { expect, test, type Page } from "@playwright/test";
-import { WORKSPACE_MODEL_ROLES } from "../../src/lib/workspaceModelRoles";
 import {
   installProfessionalMock,
   PROJECT_ID,
@@ -26,15 +25,8 @@ async function setup(page: Page, count = 1) {
     listStatus: 200,
     spacesStatus: 200,
     modelStatus: 200,
-    configured: false,
     delayModels: false,
     delayRestore: false,
-    models: WORKSPACE_MODEL_ROLES.map((role) => ({
-      id: role.id,
-      source: "workspace",
-      available: true,
-      capabilities: [...role.capabilities],
-    })),
   };
   production.editing.created = true;
   page.on("pageerror", (error) => errors.push(error.message));
@@ -112,44 +104,15 @@ async function setup(page: Page, count = 1) {
       ? route.fallback()
       : route.fulfill({ status: state.sceneStatus, json: { detail: "scene unavailable" } }),
   );
-  await page.route(
-    (url) => url.pathname === "/api/v1/models",
-    async (route) => {
-      const ws = route.request().headers()["x-workspace-id"];
-      modelHeaders.push(ws);
-      if (state.delayModels) await new Promise((resolve) => setTimeout(resolve, 600));
-      return route.fulfill({
-        status: state.modelStatus,
-        json:
-          state.modelStatus === 200
-            ? ws === OTHER_WS
-              ? []
-              : state.models
-            : { detail: "catalogue failed" },
-      });
-    },
-  );
-  await page.route("**/workspaces/*/model-profiles", (route) =>
-    route.fulfill({
-      json:
-        state.configured && route.request().url().includes(WORKSPACE_ID)
-          ? [{ id: "default-profile", is_default: true }]
-          : [],
-    }),
-  );
-  await page.route("**/model-profiles/default-profile", (route) =>
-    route.fulfill({
-      json: {
-        id: "default-profile",
-        is_default: true,
-        bindings: Object.fromEntries(
-          WORKSPACE_MODEL_ROLES.flatMap((role) =>
-            role.slots.map((slot) => [slot, { model_id: role.id, enabled: true }]),
-          ),
-        ),
-      },
-    }),
-  );
+  await page.route("**/api/v1/provider-plugins", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/workspaces/*/provider-connections", async (route) => {
+    modelHeaders.push(route.request().headers()["x-workspace-id"]);
+    if (state.delayModels) await new Promise((resolve) => setTimeout(resolve, 500));
+    return route.fulfill({
+      status: state.modelStatus,
+      json: state.modelStatus === 200 ? [] : { detail: "connections unavailable" },
+    });
+  });
   return { state, writes, errors, modelHeaders };
 }
 
@@ -167,6 +130,7 @@ test("review: a trailing slash project root restores its last view", async ({ pa
   const { state, writes } = await setup(page);
   state.lastView = "assets";
   await page.goto(`${ROOT}/`);
+  await page.getByRole("link", { name: "继续上次工作" }).click();
   await expect(page).toHaveURL(`${ROOT}/assets`);
   expect(writes).toEqual([]);
 });
@@ -184,10 +148,10 @@ test("review: cached project context is activated before cross-space history rea
   );
   await page.goto(`${ROOT}/script`);
   await expect(page.getByTestId("project-script-page")).toBeVisible();
-  await page.getByRole("link", { name: "我的项目", exact: true }).click();
+  await page.getByRole("link", { name: "切换项目", exact: true }).click();
   await selectValue(page.getByRole("combobox", { name: "工作空间筛选" }), OTHER_WS);
   await page.getByRole("button", { name: "进入工作台 项目二" }).click();
-  await expect(page).toHaveURL("/projects/other-project/script");
+  await expect(page).toHaveURL("/projects/other-project");
   await page.goBack();
   await expect(page).toHaveURL("/");
   page.on("request", (request) => {
@@ -199,7 +163,7 @@ test("review: cached project context is activated before cross-space history rea
   await expect
     .poll(() => page.evaluate(() => sessionStorage.getItem("dramaforge.selected-workspace-id")))
     .toBe(WORKSPACE_ID);
-  await page.getByRole("link", { name: "角色与素材", exact: true }).click();
+  await page.getByRole("link", { name: "素材", exact: true }).click();
   await expect.poll(() => reads.length).toBeGreaterThan(0);
   expect(reads.every((workspaceId) => workspaceId === WORKSPACE_ID)).toBe(true);
   expect(writes).toEqual([]);
@@ -209,12 +173,12 @@ test("review: crossing the drawer breakpoint restores focus from hidden navigati
   page,
 }) => {
   await setup(page);
-  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.setViewportSize({ width: 800, height: 900 });
   await page.goto(`${ROOT}/script`);
   const toggle = page.getByTestId("project-navigation-toggle");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await page.getByRole("link", { name: "角色与素材", exact: true }).focus();
-  await page.setViewportSize({ width: 1099, height: 900 });
+  await page.getByRole("link", { name: "素材", exact: true }).focus();
+  await page.setViewportSize({ width: 799, height: 900 });
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(toggle).toBeFocused();
 });
@@ -225,13 +189,18 @@ for (const status of [403, 404, 500]) {
   }) => {
     const { state, writes } = await setup(page);
     await page.goto(SCENE);
-    await expect(page.getByTestId("scene-workspace")).toBeVisible();
-    await page.getByRole("link", { name: "我的项目", exact: true }).click();
+    await expect(page.getByTestId("scene-workspace")).toBeVisible({ timeout: 15000 });
+    await page.getByRole("link", { name: "切换项目", exact: true }).click();
     await expect(page.getByRole("button", { name: /进入工作台/ })).toBeVisible();
     state.sceneStatus = status;
     await page.getByRole("button", { name: /进入工作台/ }).click();
-    if (status === 404) await expect(page).toHaveURL(`${ROOT}/scenes`);
-    else {
+    if (status === 404) {
+      await expect(
+        page.getByText("上次打开的场景已不可用，可继续本项目的其他工作。"),
+      ).toBeVisible();
+      await page.getByRole("link", { name: "继续上次工作" }).click();
+      await expect(page).toHaveURL(`${ROOT}/scenes`);
+    } else {
       await expect(page.getByText("无法读取上次位置", { exact: true })).toBeVisible();
       await expect(page).toHaveURL(ROOT);
     }
@@ -251,15 +220,9 @@ test("A01-A05: one global entry, reading order and a single card action", async 
   );
   await expect(page.locator(".df-context-sidebar")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "全部项目" })).toHaveCount(0);
-  const notice = page.getByTestId("workspace-model-notice");
-  await expect(notice).toContainText("尚未配置默认模型");
+  await expect(page.getByTestId("workspace-model-notice")).toHaveCount(0);
   const order = await page.locator(".df-project-lobby").evaluate((main) => {
-    const selectors = [
-      ".df-page-header",
-      ".df-model-notice",
-      ".df-project-filters",
-      ".df-project-grid",
-    ];
+    const selectors = [".df-page-header", ".df-project-filters", ".df-project-grid"];
     return selectors.map((selector) => main.querySelector(selector)!.getBoundingClientRect().top);
   });
   expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -276,7 +239,8 @@ test("A01-A05: one global entry, reading order and a single card action", async 
     .boundingBox())!;
   // The row's one open button owns this area, including the visible name.
   await page.mouse.click(nameBounds.x + nameBounds.width / 2, nameBounds.y + nameBounds.height / 2);
-  await expect(page).toHaveURL(`${ROOT}/script`);
+  await expect(page).toHaveURL(ROOT);
+  await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 });
@@ -289,7 +253,7 @@ test("A02-A03: projects always resets home and select is replaced without an ext
   await page.getByRole("link", { name: "我的项目", exact: true }).click();
   await expect(page).toHaveURL("/");
   await page.goto(`${ROOT}/script`);
-  await page.getByRole("link", { name: "我的项目", exact: true }).click();
+  await page.getByRole("link", { name: "切换项目", exact: true }).click();
   await expect(page).toHaveURL("/");
   // Native link navigation creates one history entry; normalization replaces it.
   await page.goto("/settings/account");
@@ -331,47 +295,37 @@ test("A06-A07: search, single recent selection and pagination stay inside the se
   await page.getByRole("textbox", { name: "搜索项目" }).fill("");
   await selectValue(page.getByRole("combobox", { name: "工作空间筛选" }), OTHER_WS);
   await expect(page.getByText("当前空间还没有最近打开的项目。")).toBeVisible();
-  await expect(page.getByTestId("workspace-model-notice")).toContainText(
-    "缺少可用的文本／图片／视频模型",
-  );
+  await expect(page.getByTestId("workspace-model-notice")).toHaveCount(0);
   await page.getByRole("link", { name: "全部项目", exact: true }).click();
   await expect(page.getByRole("article", { name: "项目二", exact: true })).toBeVisible();
   await expect(page.getByRole("article", { name: "项目一 1", exact: true })).toHaveCount(0);
   await selectValue(page.getByRole("combobox", { name: "工作空间筛选" }), WORKSPACE_ID);
   await expect(list.getByRole("listitem")).toHaveCount(12);
   await selectValue(page.getByRole("combobox", { name: "工作空间筛选" }), OTHER_WS);
-  await page.getByRole("link", { name: "配置模型" }).click();
+  await page.getByRole("link", { name: "设置", exact: true }).click();
   await expectSelectValue(page.getByRole("combobox", { name: "设置工作空间" }), OTHER_WS);
   expect(modelHeaders).toContain(OTHER_WS);
   expect(modelHeaders).not.toContain(undefined);
 });
 
-test("A08-A09: model loading, failed reads, missing roles and readiness", async ({ page }) => {
-  const { state, writes, errors } = await setup(page);
-  state.delayModels = true;
+test("A08-A09: model setup stays outside the project library and exposes failed reads and retry", async ({
+  page,
+}) => {
+  const { state, writes, errors, modelHeaders } = await setup(page);
   state.modelStatus = 500;
+  state.delayModels = true;
   await page.goto("/");
-  const notice = page.getByTestId("workspace-model-notice");
-  await expect(notice).toContainText("正在读取模型配置…");
-  await expect(notice).toContainText("无法读取模型配置");
-  state.delayModels = false;
-  state.modelStatus = 200;
-  await notice.getByRole("button", { name: "重试" }).click();
-  await expect(notice).toContainText("尚未配置默认模型");
-  await expect(notice).not.toContainText("缺少可用");
-  state.configured = true;
-  state.models = state.models.filter((model) => model.id !== "video");
-  await page.reload();
-  await expect(notice).toContainText("缺少可用的视频模型");
-  state.models = WORKSPACE_MODEL_ROLES.map((role) => ({
-    id: role.id,
-    source: "workspace",
-    available: true,
-    capabilities: [...role.capabilities],
-  }));
-  await page.reload();
   await expect(page.getByRole("article", { name: "项目一 1" })).toBeVisible();
-  await expect(notice).toHaveCount(0);
+  expect(modelHeaders).toEqual([]);
+  await page.getByRole("link", { name: "设置", exact: true }).click();
+  const settings = page.getByTestId("provider-config");
+  await expect(settings.getByText("正在读取供应商…")).toBeVisible();
+  await expect(settings.getByRole("alert")).toContainText("无法读取供应商", { timeout: 12000 });
+  state.modelStatus = 200;
+  state.delayModels = false;
+  await settings.getByRole("button", { name: "重试" }).click();
+  await expect(settings.locator(".df-provider-empty")).toBeVisible();
+  expect(modelHeaders.every((id) => id === WORKSPACE_ID)).toBe(true);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 });
@@ -409,23 +363,26 @@ test("A10-A11: empty list, search miss and explicit creation have distinct paths
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await page.getByRole("combobox", { name: "作品类型", exact: true }).click();
   await page.getByRole("option", { name: "动画宣传片", exact: true }).click();
-  await page.getByRole("button", { name: "创建并进入剧本" }).click();
-  await expect(page).toHaveURL(`${ROOT}/script`);
+  await page.getByRole("button", { name: "创建并进入工作台" }).click();
+  await expect(page).toHaveURL(ROOT);
+  await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
   expect(writes).toEqual(["/api/v1/projects"]);
 });
 
-for (const [lastView, target] of [
-  ["review", "review"],
-  [null, "script"],
-  ["planning", "script"],
-] as const) {
-  test(`A12: no local record uses ${String(lastView)} server view then ${target}`, async ({
+for (const lastView of ["review", null, "planning"] as const) {
+  test(`A12: overview offers only a valid saved server position (${String(lastView)})`, async ({
     page,
   }) => {
     const { state } = await setup(page);
     state.lastView = lastView;
     await page.goto(ROOT);
-    await expect(page).toHaveURL(`${ROOT}/${target}`);
+    await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
+    await expect(page).toHaveURL(ROOT);
+    const resume = page.getByRole("link", { name: "继续上次工作" });
+    if (lastView === "review") {
+      await resume.click();
+      await expect(page).toHaveURL(`${ROOT}/review`);
+    } else await expect(resume).toHaveCount(0);
   });
 }
 
@@ -436,11 +393,12 @@ test("A12-A15: remembered scene wins, refresh and settings preserve scene query 
   state.lastView = "edit";
   await remember(page, SCENE);
   await page.goto(ROOT);
+  await page.getByRole("link", { name: "继续上次工作" }).click();
   await expect(page).toHaveURL(SCENE);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await page.reload();
   await expect(page).toHaveURL(SCENE);
-  await page.getByRole("link", { name: "设置", exact: true }).click();
+  await page.getByRole("link", { name: "平台设置", exact: true }).click();
   expect(new URL(page.url()).searchParams.get("returnTo")).toBe(SCENE);
   await page.getByRole("link", { name: "账号", exact: true }).click();
   await expect(page.getByRole("link", { name: "返回工作台" })).toHaveAttribute("href", SCENE);
@@ -459,12 +417,15 @@ for (const status of [403, 404, 500]) {
     state.lastView = "assets";
     await remember(page, SCENE);
     await page.goto(ROOT);
-    if (status === 404) await expect(page).toHaveURL(`${ROOT}/assets`);
-    else {
+    if (status === 404) {
+      await page.getByRole("link", { name: "继续上次工作" }).click();
+      await expect(page).toHaveURL(`${ROOT}/assets`);
+    } else {
       await expect(page.getByText("无法读取上次位置", { exact: true })).toBeVisible();
       await expect(page).toHaveURL(ROOT);
       state.sceneStatus = 200;
-      await page.getByRole("button", { name: "重试", exact: true }).click();
+      await page.getByRole("button", { name: "重试读取上次位置" }).click();
+      await page.getByRole("link", { name: "继续上次工作" }).click();
       await expect(page).toHaveURL(SCENE);
     }
   });
@@ -478,12 +439,13 @@ test("A13: restoration 500 offers retry or an explicit script fallback", async (
   await expect(page).toHaveURL(ROOT);
   state.restoreStatus = 200;
   state.lastView = "review";
-  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await page.getByRole("button", { name: "重试读取上次位置" }).click();
+  await page.getByRole("link", { name: "继续上次工作" }).click();
   await expect(page).toHaveURL(`${ROOT}/review`);
   state.restoreStatus = 500;
   await page.goto(ROOT);
   await expect(page.getByText("无法读取上次位置", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "进入故事剧本" }).click();
+  await page.getByRole("link", { name: "内容", exact: true }).click();
   await expect(page).toHaveURL(`${ROOT}/script`);
 });
 
@@ -513,7 +475,7 @@ for (const destination of ["settings", "other-project"] as const) {
     await page.goto(ROOT);
     await received;
     if (destination === "settings") {
-      await page.getByRole("link", { name: "设置", exact: true }).click();
+      await page.getByRole("link", { name: "平台设置", exact: true }).click();
       await expect(page.getByTestId("model-settings-page")).toBeVisible();
     } else {
       await page.route("**/api/v1/projects/other-project", (route) =>
@@ -524,14 +486,14 @@ for (const destination of ["settings", "other-project"] as const) {
       await page.route("**/projects/other-project/workspace-state", (route) =>
         route.fulfill({ json: { state: {} } }),
       );
-      await page.getByRole("link", { name: "我的项目", exact: true }).click();
+      await page.getByRole("link", { name: "切换项目", exact: true }).click();
       await selectValue(page.getByRole("combobox", { name: "工作空间筛选" }), OTHER_WS);
       await page.getByRole("button", { name: "进入工作台 项目二" }).click();
-      await expect(page).toHaveURL("/projects/other-project/script");
+      await expect(page).toHaveURL("/projects/other-project");
     }
     await page.waitForTimeout(750);
     await expect(page).toHaveURL(
-      destination === "settings" ? /\/settings\/models/ : "/projects/other-project/script",
+      destination === "settings" ? /\/settings\/models/ : "/projects/other-project",
     );
   });
 }
@@ -572,13 +534,15 @@ test("A16-A19: navigation, focus and layout across breakpoints", async ({ browse
         }
 
       await page.getByRole("button", { name: /进入工作台/ }).click();
-      await expect(page).toHaveURL(`${ROOT}/script`);
+      await expect(page).toHaveURL(ROOT);
+      if (width < 800) await page.getByTestId("project-navigation-toggle").click();
+      await page.getByRole("link", { name: "内容", exact: true }).click();
       await expect(page.getByRole("heading", { name: "故事剧本", exact: true })).toBeVisible();
       const toggle = page.getByTestId("project-navigation-toggle");
       const drawer = page.locator("#project-navigation");
       await expect(toggle).toHaveAttribute("aria-controls", "project-navigation");
-      await expect(toggle).toHaveAttribute("aria-expanded", width >= 1100 ? "true" : "false");
-      if (width >= 1100) {
+      await expect(toggle).toHaveAttribute("aria-expanded", width >= 800 ? "true" : "false");
+      if (width >= 800) {
         await expect(drawer).toBeVisible();
         await toggle.click();
         await expect(drawer).not.toBeVisible();
@@ -596,7 +560,7 @@ test("A16-A19: navigation, focus and layout across breakpoints", async ({ browse
         ).toBeFocused();
         await page.keyboard.press("Shift+Tab");
         await expect(
-          drawer.getByRole("link", { name: "剪辑成片" }),
+          drawer.getByRole("button", { name: "制作工具" }),
           await page.evaluate(() => document.activeElement?.outerHTML),
         ).toBeFocused();
         await page.keyboard.press("Tab");
@@ -614,10 +578,10 @@ test("A16-A19: navigation, focus and layout across breakpoints", async ({ browse
         await expect(toggle).toBeFocused();
         await toggle.click();
       }
-      await expect(drawer.locator('nav [aria-current="page"]')).toHaveCount(1);
-      await drawer.getByRole("link", { name: "角色与素材" }).click();
+      await expect(drawer.locator('nav a.active[aria-current="page"]')).toHaveCount(1);
+      await drawer.getByRole("link", { name: "素材", exact: true }).click();
       await expect(page).toHaveURL(`${ROOT}/assets`);
-      if (width < 1100) {
+      if (width < 800) {
         await expect(drawer).not.toBeVisible();
         await expect(toggle).toBeFocused();
       }

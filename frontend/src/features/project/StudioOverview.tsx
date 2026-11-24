@@ -192,6 +192,7 @@ export function StudioOverview({
         </ActionLink>
       )}
       {!candidates.length && project.creative_goal && <p>{project.creative_goal}</p>}
+      {resumePath && <Link to={resumePath}>继续上次工作</Link>}
       <Disclosure title="项目目标与设定" compact>
         <header>
           <div>
@@ -200,7 +201,6 @@ export function StudioOverview({
             </p>
             <h1>{project.name}</h1>
           </div>
-          {resumePath && <Link to={resumePath}>继续上次工作</Link>}
         </header>
         {project.creative_goal && <p>{project.creative_goal}</p>}
       </Disclosure>

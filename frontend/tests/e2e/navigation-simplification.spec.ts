@@ -160,6 +160,10 @@ test("director policy follows creation, not project model settings", async ({ pa
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
   await page
     .getByRole("navigation", { name: "创作导航" })
+    .getByRole("button", { name: "制作工具" })
+    .click();
+  await page
+    .getByRole("navigation", { name: "创作导航" })
     .getByRole("link", { name: "分镜制作" })
     .click();
   await expectSelectValue(policy, "MANUAL");
@@ -193,13 +197,13 @@ test("project model fields fit a narrow window without overlapping or overflowin
   page,
 }) => {
   const { writes, errors } = await setup(page);
-  const slots = ["planning.brief", "visual.character", "video.shot"];
+  const slots = ["planning.brief", "planning.script", "planning.storyboard"];
   await page.route("**/api/v1/model-slots", (route) =>
     route.fulfill({
       json: slots.map((id) => ({
         id,
         display_name: id,
-        capabilities: ["image.generate"],
+        capabilities: ["text.generate"],
         p0_scope: true,
       })),
     }),
@@ -207,9 +211,12 @@ test("project model fields fit a narrow window without overlapping or overflowin
   await page.setViewportSize({ width: 600, height: 730 });
   await page.goto(`/settings/projects/${PROJECT_ID}`);
   // The settings drawer starts closed at this width.
-  // Three planning slots plus the three project media defaults (image/video/voice).
+  // Simple mode groups the text stages; each project media default is an independent binding.
   const controls = page.getByTestId("model-profile-settings").getByRole("combobox");
-  await expect(controls).toHaveCount(6);
+  await expect(controls).toHaveCount(4);
+  for (const name of ["默认语言模型", "图片默认", "视频默认", "语音默认"]) {
+    await expect(page.getByRole("combobox", { name, exact: true })).toBeVisible();
+  }
   await expect(page.getByTestId("model-picker-audio.tts")).toHaveCount(0);
   const bounds = await controls.evaluateAll((elements) =>
     elements.map((element) => {
@@ -290,9 +297,19 @@ test("primary navigation has one selection across the list, project and settings
   await page.getByRole("link", { name: "DramaForge 我的项目" }).click();
   await nav.getByRole("link", { name: "我的项目", exact: true }).click();
   await page.getByRole("button", { name: /进入工作台/ }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/script`);
-  await expectSelection("我的项目");
-  await nav.getByRole("link", { name: "我的项目", exact: true }).click();
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
+  await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
+  await page.getByTestId("project-navigation-toggle").click();
+  const projectNav = page.getByRole("navigation", { name: "创作导航" });
+  await expect(projectNav.getByRole("link", { name: "项目", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(projectNav.locator("a.active")).toHaveCount(1);
+  await page
+    .getByRole("dialog", { name: "二级导航" })
+    .getByRole("link", { name: "切换项目", exact: true })
+    .click();
   await expect(page).toHaveURL("/");
   await expectSelection("我的项目");
   await nav.getByRole("link", { name: "设置", exact: true }).click();
@@ -346,8 +363,14 @@ test("return links respect production and model parents instead of relying on br
   page,
 }) => {
   const { writes, errors } = await setup(page);
+  await page.goto(`/projects/${PROJECT_ID}/production`);
+  const home = page
+    .locator(".institution-brandbar")
+    .getByRole("link", { name: /DramaForge 机构版/ });
+  await expect(home).toHaveAttribute("href", "/");
+  await home.click();
+  await expect(page).toHaveURL("/");
   for (const [path, label, target] of [
-    [`/projects/${PROJECT_ID}/production`, "返回我的项目", "/"],
     [`/projects/${PROJECT_ID}/review`, "返回项目总览", `/projects/${PROJECT_ID}/production`],
     [`/settings/projects/${PROJECT_ID}`, "返回模型设置", "/settings/models"],
   ]) {

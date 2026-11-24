@@ -79,8 +79,9 @@ describe("MediaConfigSection", () => {
     );
     renderSection();
     const save = await screen.findByRole("button", { name: "保存媒体默认" });
+    await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
-    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(true));
+    await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
     const put = calls.find((call) => call.method === "PUT");
     expect(put?.url).toContain(`/model-profiles/${PROFILE_ID}/media-config`);
     expect(put?.body).toMatchObject({

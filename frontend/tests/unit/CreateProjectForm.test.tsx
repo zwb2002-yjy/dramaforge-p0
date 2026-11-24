@@ -53,7 +53,7 @@ afterEach(() => vi.restoreAllMocks());
 
 it("requires an explicit work type without creating an implicit default", async () => {
   const { writes, props } = setup();
-  fireEvent.click(screen.getByRole("button", { name: "创建并进入剧本" }));
+  fireEvent.click(screen.getByRole("button", { name: "创建并进入工作台" }));
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "作品类型" })).toHaveAttribute(
       "aria-invalid",
@@ -70,7 +70,7 @@ it("creates with explicit defaults only after submission and trims the project n
   fireEvent.change(screen.getByLabelText("项目名"), { target: { value: "  雨夜  " } });
   await selectValue(screen.getByRole("combobox", { name: "作品类型" }), "single_comic");
   expect(writes).toEqual([]);
-  fireEvent.click(screen.getByRole("button", { name: "创建并进入剧本" }));
+  fireEvent.click(screen.getByRole("button", { name: "创建并进入工作台" }));
   await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith("project-new"));
   expect(writes).toEqual([
     {
@@ -98,7 +98,7 @@ it("preserves the draft on cancel/reopen and prevents whitespace-only submission
   expect(screen.getByLabelText("项目名")).toHaveValue("保留的草稿");
   fireEvent.change(screen.getByLabelText("项目名"), { target: { value: "   " } });
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "创建并进入剧本" })).toBeDisabled(),
+    expect(screen.getByRole("button", { name: "创建并进入工作台" })).toBeDisabled(),
   );
   expect(writes).toEqual([]);
 });
@@ -106,11 +106,12 @@ it("preserves the draft on cancel/reopen and prevents whitespace-only submission
 it("submits the selected template and autonomy, not hidden defaults", async () => {
   const { writes, props } = setup();
   await selectValue(screen.getByRole("combobox", { name: "作品类型" }), "single_comic");
-  expect(screen.getByRole("combobox", { name: "创作起点" })).toBeVisible();
+  expect(screen.queryByRole("combobox", { name: "创作起点" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "创作起点与模式" }));
   await selectValue(screen.getByLabelText("创作起点"), "TEMPLATE");
   await selectValue(await screen.findByLabelText("创作模板"), "single_monologue_v1");
   await selectValue(screen.getByLabelText("导演参与度"), "MANUAL");
-  fireEvent.click(screen.getByRole("button", { name: "创建并进入剧本" }));
+  fireEvent.click(screen.getByRole("button", { name: "创建并进入工作台" }));
   await waitFor(() => expect(props.onCreated).toHaveBeenCalled());
   expect(writes[0]).toMatchObject({
     start_type: "TEMPLATE",

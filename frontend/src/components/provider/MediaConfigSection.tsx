@@ -139,11 +139,31 @@ export function MediaConfigSection({
       }));
   const voices = bindings.data?.find((item) => item.id === voiceId)?.voice_ids ?? [];
   const legacy = review.data?.media_config_version === 1;
+  const readFailed = config.isError || review.isError || bindings.isError;
+  const ready = config.isSuccess && review.isSuccess && bindings.isSuccess;
 
   return (
     <Card aria-label="媒体默认">
       <h3>媒体默认</h3>
       <p className="muted">图片/视频/语音的项目默认；语音选项只在选择语音模型后可填。</p>
+      {readFailed && (
+        <Alert
+          role="alert"
+          type="error"
+          description="无法读取项目媒体配置，请重新读取后再保存。"
+          action={
+            <Button
+              onClick={() => {
+                void config.refetch();
+                void review.refetch();
+                void bindings.refetch();
+              }}
+            >
+              重新读取媒体配置
+            </Button>
+          }
+        />
+      )}
       {message && <p role="status">{message}</p>}
       {error && <Alert type="error" description={error} />}
       {legacy && (
@@ -200,11 +220,11 @@ export function MediaConfigSection({
         </Field>
       )}
       {legacy ? (
-        <Button disabled={reconcile.isPending} onClick={() => reconcile.mutate()}>
+        <Button disabled={!ready || reconcile.isPending} onClick={() => reconcile.mutate()}>
           核对并迁移旧媒体配置
         </Button>
       ) : (
-        <Button disabled={save.isPending} onClick={() => save.mutate()}>
+        <Button disabled={!ready || save.isPending} onClick={() => save.mutate()}>
           保存媒体默认
         </Button>
       )}

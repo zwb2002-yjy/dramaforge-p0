@@ -9,7 +9,7 @@ import { ApiError } from "../lib/api";
 import { fetchProject } from "../features/project/api";
 import { fetchSceneWorkspace } from "../features/scenes/api";
 import { StudioOverview } from "../features/project/StudioOverview";
-import { Alert } from "../components/ui";
+import { Alert, Button } from "../components/ui";
 import { queryKeys } from "../lib/queryKeys";
 import { getRememberedProjectPath, rememberProjectPath } from "../lib/navigationPreferences";
 import { rootRoute } from "./__root";
@@ -63,6 +63,13 @@ function ProjectLayout() {
   });
   const lostScene = scene.error instanceof ApiError && scene.error.status === 404;
   const recoveryError = workspaceState.isError || (Boolean(sceneId) && scene.isError && !lostScene);
+  const recoveryPending =
+    workspaceState.isFetching ||
+    workspaceState.isLoading ||
+    (Boolean(sceneId) && !workspaceState.isError && (scene.isPending || scene.isFetching));
+  const serverPath = workspaceState.lastView
+    ? `/projects/${projectId}/${workspaceState.lastView}`
+    : null;
 
   const lastRemembered = useRef<string | null>(null);
   useEffect(() => {
@@ -117,20 +124,41 @@ function ProjectLayout() {
         </Link>
       ) : atRoot ? (
         projectRead ? (
-          <StudioOverview
-            key={JSON.stringify([projectId, selection.previewShot, selection.previewArtifact])}
-            initialShot={selection.previewShot}
-            initialArtifact={selection.previewArtifact}
-            project={projectRead}
-            resumePath={
-              recoveryError || lostScene
-                ? null
-                : (rememberedPath ??
-                  (workspaceState.lastView
-                    ? `/projects/${projectId}/${workspaceState.lastView}`
-                    : null))
-            }
-          />
+          <>
+            {recoveryError && (
+              <Alert
+                type="warning"
+                title="无法读取上次位置"
+                description="仍可在本项目选择资料、内容或其他工作区。"
+                action={
+                  <Button
+                    onClick={() => {
+                      if (workspaceState.isError) void workspaceState.retry();
+                      else void scene.refetch();
+                    }}
+                  >
+                    重试读取上次位置
+                  </Button>
+                }
+              />
+            )}
+            {lostScene && !recoveryError && (
+              <p role="status">上次打开的场景已不可用，可继续本项目的其他工作。</p>
+            )}
+            <StudioOverview
+              key={JSON.stringify([projectId, selection.previewShot, selection.previewArtifact])}
+              initialShot={selection.previewShot}
+              initialArtifact={selection.previewArtifact}
+              project={projectRead}
+              resumePath={
+                recoveryError || recoveryPending
+                  ? null
+                  : lostScene
+                    ? (serverPath ?? `/projects/${projectId}/scenes`)
+                    : (rememberedPath ?? serverPath)
+              }
+            />
+          </>
         ) : (
           <p role="status">正在读取项目…</p>
         )
