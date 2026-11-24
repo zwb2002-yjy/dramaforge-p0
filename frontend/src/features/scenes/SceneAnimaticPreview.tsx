@@ -53,6 +53,7 @@ export function SceneAnimaticPreview({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [videoEnded, setVideoEnded] = useState(false);
   const [audioSource, setAudioSource] = useState<AudioSourceType>("muted");
+  const [readyDialogueKey, setReadyDialogueKey] = useState<string | null>(null);
   const [muted, setMuted] = useState(true);
   const [selections, setSelections] = useState<Record<string, string>>({});
 
@@ -116,6 +117,23 @@ export function SceneAnimaticPreview({
     track.composite_artifact_id === shot?.formal_composite_artifact_id
       ? track.artifact_id
       : null;
+  const dialoguePlaybackKey = dialogueAudioId
+    ? [
+        projectId,
+        shot?.id,
+        dialogueAudioId,
+        track?.content_hash,
+        track?.voice_run_id,
+        track?.composite_artifact_id,
+        renderEpoch,
+      ].join(":")
+    : null;
+  const canAdvance =
+    playing &&
+    (audioSource !== "dialogue_audio" ||
+      videoEnded ||
+      !dialoguePlaybackKey ||
+      dialoguePlaybackKey === readyDialogueKey);
 
   const sourceLabel = selectedCandidate ? "候选" : "正式";
   const kind = videoId ? "video" : frameId ? "image" : "missing";
@@ -161,7 +179,7 @@ export function SceneAnimaticPreview({
 
   // Master playback timer for images / hold states / clock
   useEffect(() => {
-    if (!playing || (kind === "video" && !videoEnded) || mediaError || !shot) return;
+    if (!canAdvance || (kind === "video" && !videoEnded) || mediaError || !shot) return;
     const start = performance.now();
     const initialElapsed = elapsed;
     const epoch = playbackEpoch.current;
@@ -178,11 +196,11 @@ export function SceneAnimaticPreview({
       }
     }, 50);
     return () => clearInterval(interval);
-  }, [playing, kind, mediaError, shot, duration, videoEnded, audioSource]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [canAdvance, kind, mediaError, shot, duration, videoEnded, audioSource]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (playing && (kind !== "video" || videoEnded) && elapsed >= duration && shot) goNext();
-  }, [playing, kind, elapsed, duration, shot, goNext, videoEnded]);
+    if (canAdvance && (kind !== "video" || videoEnded) && elapsed >= duration && shot) goNext();
+  }, [canAdvance, kind, elapsed, duration, shot, goNext, videoEnded]);
 
   // Video element play/pause control
   useEffect(() => {
@@ -190,7 +208,7 @@ export function SceneAnimaticPreview({
     if (!video || kind !== "video") return;
     let live = true;
     const epoch = playbackEpoch.current;
-    if (!playing || videoEnded) {
+    if (!canAdvance || videoEnded) {
       video.pause();
     } else {
       void video.play().catch(() => {
@@ -203,13 +221,13 @@ export function SceneAnimaticPreview({
       live = false;
       video.pause();
     };
-  }, [playing, index, kind, videoEnded, videoId]);
+  }, [canAdvance, index, kind, videoEnded, videoId]);
 
   // Independent dialogue audio play/pause control
   useEffect(() => {
     const audio = audioRef.current;
     const shotId = shot?.id;
-    if (!audio || audioSource !== "dialogue_audio" || !dialogueAudioId || !shotId) return;
+    if (!audio || audioSource !== "dialogue_audio" || !dialoguePlaybackKey || !shotId) return;
     let live = true;
     const epoch = playbackEpoch.current;
     const cancel = new AbortController();
@@ -237,6 +255,9 @@ export function SceneAnimaticPreview({
           started = true;
           audio.currentTime = videoRef.current?.currentTime ?? 0;
           await audio.play();
+          if (!live || epoch !== playbackEpoch.current) return;
+          // A short clip can otherwise end while the source check or audio decoding is pending.
+          setReadyDialogueKey(dialoguePlaybackKey);
         }
         if (live) timer = setTimeout(() => void checkTrack(), 3000);
       } catch {
@@ -263,6 +284,7 @@ export function SceneAnimaticPreview({
     index,
     audioSource,
     dialogueAudioId,
+    dialoguePlaybackKey,
     videoEnded,
     projectId,
     shot?.id,
@@ -274,7 +296,7 @@ export function SceneAnimaticPreview({
 
   // Video tick sync
   useEffect(() => {
-    if (!playing || kind !== "video" || videoEnded) return;
+    if (!canAdvance || kind !== "video" || videoEnded) return;
     let frame = 0;
     const epoch = playbackEpoch.current;
     const tick = () => {
@@ -294,7 +316,7 @@ export function SceneAnimaticPreview({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, kind, videoEnded, duration, goNext, videoId, audioSource]);
+  }, [canAdvance, kind, videoEnded, duration, goNext, videoId, audioSource]);
 
   // Stop playback on hidden tab / window blur
   useEffect(() => {

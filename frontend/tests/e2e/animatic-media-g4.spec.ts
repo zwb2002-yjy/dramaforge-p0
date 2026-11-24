@@ -26,7 +26,12 @@ const voiceTrack = {
   voice_run_id: "e991b31c-2f43-405e-a8bd-c6b02d285d16",
 };
 
-async function installMedia(page: Page, withCandidates = false, voiceAvailable = () => true) {
+async function installMedia(
+  page: Page,
+  withCandidates = false,
+  voiceAvailable = () => true,
+  beforeDialogueTrack = async () => {},
+) {
   const state = await installProfessionalMock(page);
   const shots = [SHOT_ID, SECOND_SHOT_ID, "dddddddd-dddd-4ddd-8ddd-dddddddddddd"].map(
     (id, index) => ({
@@ -124,7 +129,10 @@ async function installMedia(page: Page, withCandidates = false, voiceAvailable =
   );
   await page.route(
     (url) => url.pathname === `${base}/shots/${SHOT_ID}/dialogue-track`,
-    (route) => route.fulfill({ json: voiceAvailable() ? voiceTrack : { status: "unavailable" } }),
+    async (route) => {
+      await beforeDialogueTrack();
+      await route.fulfill({ json: voiceAvailable() ? voiceTrack : { status: "unavailable" } });
+    },
   );
   await page.route(
     (url) => url.pathname.startsWith(`${base}/artifacts/`) && url.pathname.endsWith("/content"),
@@ -226,7 +234,16 @@ test("decoded dialogue uses the pinned audio only and stops after its source bec
   page,
 }) => {
   let allowed = true;
-  const state = await installMedia(page, true, () => allowed);
+  let allowTrack!: () => void;
+  const pendingTrack = new Promise<void>((resolve) => {
+    allowTrack = resolve;
+  });
+  const state = await installMedia(
+    page,
+    true,
+    () => allowed,
+    () => pendingTrack,
+  );
   const loaded: string[] = [];
   page.on("request", (r) => {
     if (r.url().includes("/artifacts/")) loaded.push(new URL(r.url()).pathname);
@@ -235,21 +252,38 @@ test("decoded dialogue uses the pinned audio only and stops after its source bec
   await page.getByRole("button", { name: "播放动态分镜", exact: true }).click();
   const panel = page.getByTestId("scene-animatic");
   await selectValue(panel.getByLabel("音频来源"), "dialogue_audio");
-  const media = await panel.getByLabel("动态分镜对白音频").elementHandle();
-  await panel.getByTestId("animatic-play-toggle").click();
+  const dialogue = panel.getByLabel("动态分镜对白音频");
+  const media = await dialogue.elementHandle();
+  const video = panel.getByLabel("动态分镜视频");
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState))
+    .toBeGreaterThanOrEqual(2);
+  const trackRequest = page.waitForRequest((request) =>
+    new URL(request.url()).pathname.endsWith(`/shots/${SHOT_ID}/dialogue-track`),
+  );
+  try {
+    await panel.getByTestId("animatic-play-toggle").click();
+    await trackRequest;
+    expect(await video.evaluate((el: HTMLVideoElement) => el.paused && el.muted)).toBe(true);
+  } finally {
+    allowTrack();
+  }
   await expect
     .poll(() => media!.evaluate((el: HTMLAudioElement) => el.currentTime))
     .toBeGreaterThan(0.05);
-  expect(await panel.getByLabel("动态分镜视频").evaluate((v: HTMLVideoElement) => v.muted)).toBe(
-    true,
-  );
-  await panel.getByTestId("animatic-play-toggle").click();
+  await panel
+    .getByRole("navigation", { name: "动态分镜镜头序列" })
+    .getByRole("button", { name: "#1", exact: true })
+    .click();
+  await expect(panel).toHaveAttribute("data-shot-id", SHOT_ID);
+  await expect(panel.getByTestId("animatic-play-toggle")).toHaveText("播放");
+  const revokedMedia = await dialogue.elementHandle();
   allowed = false;
   await panel.getByTestId("animatic-play-toggle").click();
   await expect(panel.getByRole("alert")).toContainText("当前对白音轨无法核对");
-  await expect(panel.getByLabel("动态分镜对白音频")).toHaveCount(0);
+  await expect(dialogue).toHaveCount(0);
   expect(
-    await media!.evaluate((el: HTMLAudioElement) => el.paused && !el.hasAttribute("src")),
+    await revokedMedia!.evaluate((el: HTMLAudioElement) => el.paused && !el.hasAttribute("src")),
   ).toBe(true);
   expect(loaded.some((url) => url.includes(voiceAudio))).toBe(true);
   expect(loaded.some((url) => url.includes(composite) || url.includes("stale-voice-hint"))).toBe(
