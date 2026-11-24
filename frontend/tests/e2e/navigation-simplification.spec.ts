@@ -1,4 +1,3 @@
-import { expectSelectValue, selectValue } from "./selectValue";
 import { expect, test, type Page } from "@playwright/test";
 import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID, SCENE_ID } from "./professional-mocks";
 
@@ -130,32 +129,12 @@ test("create=false is normalized without logging out; only explicit logout chang
   expect(errors).toEqual([]);
 });
 
-test("director policy follows creation, not project model settings", async ({ page }) => {
-  const { state, writes, errors } = await setup(page);
-  await page.route(`**/api/v1/projects/${PROJECT_ID}/creative-profile`, (route) => {
-    const body = route.request().postDataJSON();
-    state.directorAutonomy = body.director_autonomy;
-    return route.fulfill({
-      json: {
-        id: "profile-professional",
-        project_id: PROJECT_ID,
-        director_autonomy: body.director_autonomy,
-        version: 2,
-      },
-    });
-  });
+test("creation navigation and model settings work without a Director mode control", async ({ page }) => {
+  const { writes, errors } = await setup(page);
   await page.setViewportSize({ width: 760, height: 730 });
   await page.goto(`/projects/${PROJECT_ID}/production`);
   const policy = page.getByRole("combobox", { name: "导演参与度" });
-  await expect(policy).toBeInViewport();
-  await selectValue(policy, "MANUAL");
-  await expectSelectValue(policy, "MANUAL");
-  expect(writes).toEqual([
-    {
-      path: `/api/v1/projects/${PROJECT_ID}/creative-profile`,
-      body: { expected_version: 1, director_autonomy: "MANUAL" },
-    },
-  ]);
+  await expect(policy).toHaveCount(0);
   // At this width the project navigation is a drawer opened from 「项目导航」.
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
   await page
@@ -166,12 +145,13 @@ test("director policy follows creation, not project model settings", async ({ pa
     .getByRole("navigation", { name: "创作导航" })
     .getByRole("link", { name: "分镜制作" })
     .click();
-  await expectSelectValue(policy, "MANUAL");
+  await expect(policy).toHaveCount(0);
   await page.goto(`/settings/projects/${PROJECT_ID}`);
   await expect(page.getByTestId("project-settings-page")).toBeVisible();
   await expect(page.getByRole("combobox", { name: "导演参与度" })).toHaveCount(0);
   await page.getByRole("link", { name: "设置", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "设置导航" }).getByRole("link")).toHaveCount(2);
+  expect(writes.some(({ path }) => path.endsWith("/creative-profile"))).toBe(false);
   expect(errors).toEqual([]);
 });
 
