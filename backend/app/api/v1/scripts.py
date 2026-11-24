@@ -230,43 +230,40 @@ async def get_project_script(
         )
     ).scalars().all()
 
-    episodes: list[EpisodeRead] = []
-    for episode in episode_rows:
-        scene_rows = (
-            await session.execute(
-                select(Scene)
-                .where(Scene.episode_id == episode.id)
-                .order_by(Scene.scene_number, Scene.id)
-            )
-        ).scalars().all()
-        scenes: list[SceneRead] = []
-        for scene in scene_rows:
-            shot_count = (
-                await session.execute(
-                    select(func.count(Shot.id)).where(Shot.scene_id == scene.id)
-                )
-            ).scalar_one()
-            scenes.append(
-                SceneRead(
-                    id=scene.id,
-                    scene_number=scene.scene_number,
-                    location_name=scene.location_name,
-                    time_of_day=scene.time_of_day,
-                    synopsis=scene.synopsis,
-                    shot_count=shot_count,
-                    version=scene.version,
-                )
-            )
-        episodes.append(
-            EpisodeRead(
-                id=episode.id,
-                episode_number=episode.episode_number,
-                title=episode.title,
-                synopsis=episode.synopsis,
-                scenes=scenes,
-                version=episode.version,
+    scenes_by_episode: dict[UUID, list[SceneRead]] = {}
+    scene_rows = await session.execute(
+        select(
+            Scene.episode_id,
+            Scene.id,
+            Scene.scene_number,
+            Scene.location_name,
+            Scene.time_of_day,
+            Scene.synopsis,
+            Scene.version,
+            func.count(Shot.id).label("shot_count"),
+        )
+        .join(Episode, Episode.id == Scene.episode_id)
+        .outerjoin(Shot, (Shot.scene_id == Scene.id) & (Shot.project_id == project_id))
+        .where(Episode.project_id == project_id)
+        .group_by(Scene.id)
+        .order_by(Scene.episode_id, Scene.scene_number, Scene.id)
+    )
+    for row in scene_rows:
+        scenes_by_episode.setdefault(row.episode_id, []).append(
+            SceneRead(
+                id=row.id, scene_number=row.scene_number, location_name=row.location_name,
+                time_of_day=row.time_of_day, synopsis=row.synopsis,
+                shot_count=row.shot_count, version=row.version,
             )
         )
+    episodes = [
+        EpisodeRead(
+            id=episode.id, episode_number=episode.episode_number, title=episode.title,
+            synopsis=episode.synopsis, scenes=scenes_by_episode.get(episode.id, []),
+            version=episode.version,
+        )
+        for episode in episode_rows
+    ]
 
     document = (
         ScriptDocumentRead(

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import cv2
+from anyio import CancelScope
 
 VIDEO_DRIFT_SAMPLING_VERSION = "opencv-start-mid-end-scene-v1"
 VIDEO_DRIFT_POLICY_STATUS = "HUMAN_REVIEW_REQUIRED"
 VIDEO_DRIFT_POLICY_ID = "live-dialogue-temporal-review-v1"
+_decode_slot = asyncio.Semaphore(1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +24,8 @@ class VideoFrameSample:
 
 
 def _encode_png(frame: Any) -> bytes:
+    import cv2
+
     ok, encoded = cv2.imencode(".png", frame)
     if not ok:
         raise ValueError("video frame PNG encoding failed")
@@ -30,6 +34,8 @@ def _encode_png(frame: Any) -> bytes:
 
 def extract_video_samples(video_bytes: bytes | Path) -> list[VideoFrameSample]:
     """Extract start/mid/end plus up to two strongest repeatable scene changes."""
+    import cv2
+
     if not video_bytes:
         raise ValueError("video Artifact is empty")
     with tempfile.TemporaryDirectory(prefix="dramaforge-drift-") as temp_dir:
@@ -131,3 +137,27 @@ def score_video_samples(
             }
         )
     return rows
+
+
+async def read_video_evidence(path: Path, canonical_image_bytes: bytes) -> list[dict[str, object]]:
+    """Allow cooperative I/O during decoding, keeping one native decoder per worker."""
+    def sample() -> list[dict[str, object]]:
+        return score_video_samples(
+            extract_video_samples(path), canonical_image_bytes=canonical_image_bytes
+        )
+
+    async with _decode_slot:
+        decoding = asyncio.create_task(asyncio.to_thread(sample))
+        try:
+            return await asyncio.shield(decoding)
+        except asyncio.CancelledError:
+            # The caller owns the input directory. Do not release it or the
+            # decoder slot while native code still reads the file.
+            with CancelScope(shield=True):
+                finished = asyncio.gather(decoding, return_exceptions=True)
+                while not finished.done():
+                    try:
+                        await asyncio.shield(finished)
+                    except asyncio.CancelledError:
+                        continue
+            raise

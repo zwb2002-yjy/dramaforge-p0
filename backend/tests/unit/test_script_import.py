@@ -20,6 +20,8 @@ from app.api.v1.scripts import (
 from app.assets import models as _am  # noqa: F401
 from app.assets.models import (
     CanvasRevision,
+    Episode,
+    Scene,
     ScriptDocument,
     Shot,
     ShotChangeProposal,
@@ -36,7 +38,7 @@ from app.execution import models as _xm  # noqa: F401
 from app.production import models as _pm  # noqa: F401
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.security import hash_password
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 REPO = Path(__file__).resolve().parents[3]
@@ -247,6 +249,42 @@ async def test_get_script_workspace_empty_when_no_import(session: AsyncSession) 
     ws = await get_project_script(project.id, user, session)
     assert ws.document is None
     assert ws.episodes == []
+
+
+async def test_script_tree_query_count_is_constant_and_preserves_empty_groups(session):
+    user, project = await _project(session)
+    queries = []
+
+    def count(_conn, _cursor, statement, *_args):
+        if statement.lstrip().upper().startswith("SELECT"):
+            queries.append(statement)
+
+    engine = session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        await get_project_script(project.id, user, session)
+        empty_queries = len(queries)
+        for number in (3, 1, 2):
+            episode = Episode(project_id=project.id, episode_number=number)
+            session.add(episode)
+            await session.flush()
+            if number != 3:
+                session.add_all(
+                    Scene(
+                        episode_id=episode.id, scene_number=n, location_name="桥", time_of_day="夜"
+                    )
+                    for n in (2, 1)
+                )
+        await session.flush()
+        queries.clear()
+        result = await get_project_script(project.id, user, session)
+        assert len(queries) == empty_queries
+        assert [e.episode_number for e in result.episodes] == [1, 2, 3]
+        assert [[(s.scene_number, s.shot_count) for s in e.scenes] for e in result.episodes] == [
+            [(1, 0), (2, 0)], [(1, 0), (2, 0)], []
+        ]
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
 
 
 @pytest.mark.asyncio

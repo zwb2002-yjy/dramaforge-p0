@@ -241,8 +241,7 @@ async def _complete_pure_node(
             VIDEO_DRIFT_POLICY_STATUS,
             VIDEO_DRIFT_SAMPLING_VERSION,
             decide_video_drift,
-            extract_video_samples,
-            score_video_samples,
+            read_video_evidence,
         )
 
         if snap.get("lead_identity_required") is not True:
@@ -277,10 +276,7 @@ async def _complete_pure_node(
                         artifact_type="video",
                         destination=Path(scratch) / "video.media",
                     )
-                    samples = score_video_samples(
-                        extract_video_samples(video.path),
-                        canonical_image_bytes=canonical,
-                    )
+                    samples = await read_video_evidence(video.path, canonical)
                 decision = decide_video_drift(samples)
                 review_status = str(decision["status"])
                 payload.update(
