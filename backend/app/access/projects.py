@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.creative_direction import StoryDirectionComparison
 from app.access.models import (
     Project,
     ProjectCreativeProfile,
@@ -252,7 +253,7 @@ class ProjectService:
 
     async def get_creative_direction(
         self, *, project_id: UUID, actor: User
-    ) -> tuple[int, str]:
+    ) -> tuple[int, str, StoryDirectionComparison | None]:
         """Return the explicit project creative direction and profile version."""
         await self.get_project_for_owner(project_id=project_id, actor=actor)
         profile = await self._session.scalar(
@@ -262,8 +263,11 @@ class ProjectService:
         )
         if profile is None:
             raise NotFoundError("creative profile not found")
-        direction = str((profile.strategy_snapshot or {}).get("creative_direction") or "")
-        return profile.version, direction
+        snapshot = profile.strategy_snapshot or {}
+        direction = str(snapshot.get("creative_direction") or "")
+        compared = snapshot.get("creative_direction_comparison")
+        comparison = StoryDirectionComparison.model_validate(compared) if compared else None
+        return profile.version, direction, comparison
 
     async def set_creative_direction(
         self,
@@ -272,6 +276,7 @@ class ProjectService:
         actor: User,
         expected_profile_version: int,
         direction: str,
+        comparison: StoryDirectionComparison | None,
     ) -> tuple[int, str]:
         """CAS one explicit direction note; never rewrites other strategy facts."""
         await self.get_project_for_owner(project_id=project_id, actor=actor)
@@ -291,10 +296,15 @@ class ProjectService:
                     "current": profile.version,
                 },
             )
-        profile.strategy_snapshot = {
+        strategy = {
             **dict(profile.strategy_snapshot or {}),
             "creative_direction": direction.strip(),
         }
+        if comparison is None:
+            strategy.pop("creative_direction_comparison", None)
+        else:
+            strategy["creative_direction_comparison"] = comparison.model_dump(mode="json")
+        profile.strategy_snapshot = strategy
         profile.version += 1
         await self._session.flush()
         return profile.version, direction.strip()

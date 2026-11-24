@@ -4,7 +4,7 @@ import json
 
 import httpx
 import pytest
-from app.access.models import Project, User, Workspace
+from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.assets.project_files import ProjectFileService
 from app.assets.research import CitationInput, ResearchService
 from app.assets.research_models import ResearchResultRevision
@@ -143,6 +143,39 @@ async def test_discussion_requires_the_exact_current_research_and_eligible_sourc
     assert again["turn_id"] == acc["turn_id"]
     saved = (await a.client.get(path)).json()["messages"]
     assert saved[0]["research_ref"] == ref and saved[-1]["content"] == "研究答复专属"
+    assert saved[-1]["research_ref"] == ref
+    # The Agent fixture seeds a bare project directly. Normal project creation
+    # also inserts this empty creative profile before a user can save a direction.
+    async with a.factory() as db:
+        await context(db)
+        db.add(ProjectCreativeProfile(project_id=a.project_id, start_type="FREE"))
+        await db.commit()
+    direction_path = f"/api/v1/projects/{a.project_id}/creative-direction"
+    headers = {**a.headers, "X-Workspace-Id": str(a.workspace_id)}
+    current_read = await a.client.get(direction_path, headers=headers)
+    assert current_read.status_code == 200, current_read.text
+    current = current_read.json()
+    decision = {
+        "expected_profile_version": current["profile_version"],
+        "direction": "先讲石桥的来历",
+        "comparison": {
+            "options": [
+                {"direction": "石桥来历", "reason": "沿地景组织线索", "cultural_basis": "所选研究"},
+                {"direction": "人物游记", "reason": "人物带动叙事", "cultural_basis": "游人为虚构"},
+            ],
+            "selected_index": 0,
+            "source_message_id": saved[0]["id"],
+        },
+    }
+    # A user question cannot be presented as the Director's source response.
+    assert (await a.client.post(direction_path, headers=headers, json=decision)).status_code == 404
+    decision["comparison"]["source_message_id"] = saved[-1]["id"]
+    confirmed = await a.client.post(direction_path, headers=headers, json=decision)
+    assert confirmed.status_code == 200, confirmed.text
+    assert (await a.client.get(direction_path, headers=headers)).json()["comparison"] == (
+        decision["comparison"]
+    )
+    assert len(calls) == 1
     other = await _accept(a, thread["id"], {"content": "切换普通话题", "request_key": "regular"})
     assert (await _settle(a, thread["id"], other))["turn"]["status"] == "completed"
     assert len(calls) == 2

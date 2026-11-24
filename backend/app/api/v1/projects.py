@@ -10,12 +10,14 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app.access.creative_direction import StoryDirectionComparison
 from app.access.models import Project, ProjectCreativeProfile
 from app.access.project_intent import DurationSeconds, ProjectIntent, ProjectUpdateImpact, WorkType
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.api.v1 import workbench as _workbench
 from app.contracts.domain_events import ProjectChanged
+from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
@@ -262,15 +264,17 @@ async def update_project(
 
 
 class CreativeDirectionBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     expected_profile_version: int = Field(ge=1)
     direction: str = Field(min_length=1, max_length=4000)
+    comparison: StoryDirectionComparison | None = None
 
 
 class CreativeDirectionRead(BaseModel):
     profile_version: int
     direction: str
+    comparison: StoryDirectionComparison | None = None
 
 
 @router.get("/projects/{project_id}/creative-direction", response_model=CreativeDirectionRead)
@@ -279,10 +283,12 @@ async def get_creative_direction(
     user: CurrentUser,
     session: SessionDep,
 ) -> CreativeDirectionRead:
-    version, direction = await ProjectService(session).get_creative_direction(
+    version, direction, comparison = await ProjectService(session).get_creative_direction(
         project_id=project_id, actor=user
     )
-    return CreativeDirectionRead(profile_version=version, direction=direction)
+    return CreativeDirectionRead(
+        profile_version=version, direction=direction, comparison=comparison
+    )
 
 
 @router.post("/projects/{project_id}/creative-direction", response_model=CreativeDirectionRead)
@@ -294,14 +300,34 @@ async def set_creative_direction(
     _: CsrfDep,
 ) -> CreativeDirectionRead:
     """One explicit direction note with profile-version CAS; no implicit rewrite."""
-    version, direction = await ProjectService(session).set_creative_direction(
+    service = ProjectService(session)
+    if body.comparison and body.comparison.source_message_id:
+        await service.get_project_for_owner(project_id=project_id, actor=user)
+        origin = await session.scalar(
+            select(DirectorMessage.id)
+            .join(DirectorThread, DirectorThread.id == DirectorMessage.thread_id)
+            .where(
+                DirectorMessage.id == body.comparison.source_message_id,
+                DirectorMessage.project_id == project_id,
+                DirectorMessage.role == "assistant",
+                DirectorThread.project_id == project_id,
+                DirectorThread.scope_type == "project",
+                DirectorThread.scope_entity_id == project_id,
+            )
+        )
+        if origin is None:
+            raise NotFoundError("本项目中找不到该方向讨论")
+    version, direction = await service.set_creative_direction(
         project_id=project_id,
         actor=user,
         expected_profile_version=body.expected_profile_version,
         direction=body.direction,
+        comparison=body.comparison,
     )
     await session.commit()
-    return CreativeDirectionRead(profile_version=version, direction=direction)
+    return CreativeDirectionRead(
+        profile_version=version, direction=direction, comparison=body.comparison
+    )
 
 
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -122,6 +122,8 @@ export function describeScriptImportOutcome(result: {
   return { tone: "created", message: `导入成功：${counts}。` };
 }
 export type CreativeDirectionRead = components["schemas"]["CreativeDirectionRead"];
+export type StoryDirectionOption = components["schemas"]["StoryDirectionOption"];
+export type DirectionComparison = components["schemas"]["StoryDirectionComparison"];
 
 export async function fetchCreativeDirection(projectId: string): Promise<CreativeDirectionRead> {
   return apiGet<CreativeDirectionRead>(`/api/v1/projects/${projectId}/creative-direction`);
@@ -129,7 +131,7 @@ export async function fetchCreativeDirection(projectId: string): Promise<Creativ
 
 export async function saveCreativeDirection(
   projectId: string,
-  input: { expected_profile_version: number; direction: string },
+  input: components["schemas"]["CreativeDirectionBody"],
 ): Promise<CreativeDirectionRead> {
   const csrf = await fetchCsrf();
   return apiSend<CreativeDirectionRead>(

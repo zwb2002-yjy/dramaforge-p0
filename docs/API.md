@@ -714,10 +714,12 @@ scenes/shots/media_defaults/formal_media）与`blockers`；纯读，不建Graph/
 
 ### 创作方向（I7）
 
-`GET/POST /projects/{p}/creative-direction`：项目级创作方向说明，存于`ProjectCreativeProfile.strategy_snapshot.
-creative_direction`；POST要求`expected_profile_version`（CAS，冲突409 `CREATIVE_PROFILE_VERSION_CONFLICT`），
-direction 1..4000字且去首尾空白；不生成任何内容、不改写其他strategy事实。前端`CreativeDirectionPanel`
-挂在故事剧本页，作为生成故事brief的上下文。
+`GET/POST /projects/{p}/creative-direction` 读写项目级创作方向。POST 要求 `expected_profile_version`，
+版本冲突返回 409 `CREATIVE_PROFILE_VERSION_CONFLICT`。`direction` 去除首尾空白后为 1–4000 字。
+可随同提交 `comparison`，其中 `options` 包含 2–4 个不同方向，每项填写 `direction`、`reason` 和
+`cultural_basis`，`selected_index` 从 0 开始。可选的 `source_message_id` 必须指向本项目项目级
+导演线程中的助手回复。两者随同一次版本校验保存并回读。普通方向写入清除旧的比较关联。
+故事生成使用已保存的 `direction` 作为上下文。
 
 ### 平台管理、推荐与单次选择
 

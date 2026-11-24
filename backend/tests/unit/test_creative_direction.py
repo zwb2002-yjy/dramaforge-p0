@@ -42,7 +42,7 @@ def test_direction_starts_empty_and_saves_with_cas(client: TestClient) -> None:
     project_id = _project(client)
     read = client.get(f"/api/v1/projects/{project_id}/creative-direction")
     assert read.status_code == 200, read.text
-    assert read.json() == {"profile_version": 1, "direction": ""}
+    assert read.json() == {"profile_version": 1, "direction": "", "comparison": None}
 
     saved = client.post(
         f"/api/v1/projects/{project_id}/creative-direction",
@@ -56,6 +56,7 @@ def test_direction_starts_empty_and_saves_with_cas(client: TestClient) -> None:
     assert saved.json() == {
         "profile_version": 2,
         "direction": "明代江南，克制含蓄，避免奇观化。",
+        "comparison": None,
     }
     reread = client.get(f"/api/v1/projects/{project_id}/creative-direction")
     assert reread.json()["direction"] == "明代江南，克制含蓄，避免奇观化。"
@@ -74,3 +75,43 @@ def test_direction_starts_empty_and_saves_with_cas(client: TestClient) -> None:
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert blank.status_code == 422
+
+
+def test_only_explicitly_saved_comparison_round_trips_without_changing_script(client):
+    project_id = _project(client)
+    root = f"/api/v1/projects/{project_id}"
+    path = root + "/creative-direction"
+    headers = {CSRF_HEADER: _csrf(client)}
+    options = [
+        {
+            "direction": "从工匠视角记录搭灯",
+            "reason": "按工序组织镜头",
+            "cultural_basis": "合成工序笔记",
+        },
+        {
+            "direction": "以归乡的孩子观察灯市",
+            "reason": "以同行人物串起街区",
+            "cultural_basis": "人物为虚构，现场布置待核实",
+        },
+    ]
+    script = client.get(root + "/script").json()
+
+    def write(options, index, version=1, **source):
+        return client.post(path, headers=headers, json={
+            "expected_profile_version": version, "direction": "孩子视角，最后回到桥头。",
+            "comparison": {"options": options, "selected_index": index, **source},
+        })
+
+    for bad, idx in [([options[0]], 0), ([options[0], options[0]], 1), (options, 2),
+                     ([options[0], {**options[1], "reason": "  "}], 1)]:
+        assert write(bad, idx).status_code == 422
+    assert client.get(path).json()["comparison"] is None
+    assert write(options, 1, source_message_id=str(uuid4())).status_code == 404
+    saved = write(options, 1)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["comparison"] == {
+        "options": options, "selected_index": 1, "source_message_id": None
+    }
+    assert write(options, 0).status_code == 409
+    assert client.get(path).json() == saved.json()
+    assert client.get(root + "/script").json() == script

@@ -196,6 +196,17 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
             project_id=project.id,
             strategy_snapshot={
                 "creative_direction": direction,
+                "creative_direction_comparison": {
+                    "options": [
+                        {"direction": direction, "reason": "动作主导", "cultural_basis": "待核实"},
+                        {
+                            "direction": "另一个未采用的方向",
+                            "reason": "悬念主导",
+                            "cultural_basis": "访谈待核实",
+                        },
+                    ],
+                    "selected_index": 0,
+                },
                 "internal_fixture": "private-strategy-fixture",
             },
         )
@@ -209,6 +220,8 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
         prompt = json.loads(body["messages"][-1]["content"])
         assert direction in body["messages"][-1]["content"]
         assert "private-strategy-fixture" not in body["messages"][-1]["content"]
+        assert "另一个未采用的方向" not in body["messages"][-1]["content"]
+        assert "访谈待核实" not in body["messages"][-1]["content"]
         assert prompt["context"]["intent"]["brief"] == "雨夜车站的克制告别短剧"
         return httpx.Response(
             200,

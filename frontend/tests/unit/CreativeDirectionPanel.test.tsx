@@ -34,6 +34,85 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("compares the director's alternatives and saves only after the owner chooses and confirms", async () => {
+    const options = [
+      { direction: "观察扎灯工序", reason: "由动作串起时间", cultural_basis: "合成访谈记录" },
+      {
+        direction: "从孩子视角游灯市",
+        reason: "视角相对集中",
+        cultural_basis: "灯市布置待核实，人物为虚构",
+      },
+    ];
+    const content = options
+      .map((o) => `方向：${o.direction}\n理由：${o.reason}\n文化依据：${o.cultural_basis}`)
+      .join("\n\n");
+    const posts: unknown[] = [];
+    let saved: Record<string, unknown> = {
+      profile_version: 3,
+      direction: "已有方向",
+      comparison: null,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+        if (url.includes("/threads?"))
+          return json({ id: "thread", scope_type: "project", scope_entity_id: PROJECT });
+        if (url.includes("/threads/thread?"))
+          return json({
+            messages: [
+              {
+                id: "response",
+                role: "assistant",
+                content,
+                knowledge_ref: {
+                  reference_id: "project-reference",
+                  revision_id: "fixed-knowledge-version",
+                  content_hash: "1".repeat(64),
+                },
+              },
+            ],
+          });
+        if (url.endsWith("/creative-direction") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body));
+          posts.push(body);
+          saved = { profile_version: 4, direction: body.direction, comparison: body.comparison };
+        }
+        return json(saved);
+      }),
+    );
+    const first = renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "比较这组方向" }));
+    expect(await screen.findByLabelText("方向 2 · 文化依据或待核实之处")).toHaveValue(
+      options[1].cultural_basis,
+    );
+    expect(screen.getByLabelText("创作方向")).toHaveValue("已有方向");
+    fireEvent.click(screen.getByRole("button", { name: "选方向 2 为草稿" }));
+    expect(screen.getByLabelText("创作方向")).toHaveValue(options[1].direction);
+    expect(posts).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "保存创作方向" }));
+    await waitFor(() =>
+      expect(posts).toEqual([
+        {
+          expected_profile_version: 3,
+          direction: options[1].direction,
+          comparison: { options, selected_index: 1, source_message_id: "response" },
+        },
+      ]),
+    );
+    first.unmount();
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: /^创作方向$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "比较故事方向" }));
+    expect(await screen.findByRole("group", { name: "方向 2（已选）" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看原讨论与依据" }));
+    expect(await screen.findByText("知识版本 · fixed-knowledge-version")).toBeInTheDocument();
+    expect(screen.getByLabelText("方向 1 · 叙事理由")).toHaveValue(options[0].reason);
+    fireEvent.change(screen.getByLabelText("方向 1 · 叙事理由"), { target: { value: "" } });
+    expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();
+    expect(posts).toHaveLength(1);
+  });
   it("loads and saves the direction with the profile version", async () => {
     const posts: Array<{ url: string; body: unknown }> = [];
     vi.stubGlobal(

@@ -18,7 +18,15 @@ import {
 } from "../../lib/api";
 import { Sparkles, Send } from "lucide-react";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
-import { ActionLink, Button, Checkbox, ExternalLink, Field, Textarea } from "../../components/ui";
+import {
+  ActionLink,
+  Button,
+  Checkbox,
+  Dialog,
+  ExternalLink,
+  Field,
+  Textarea,
+} from "../../components/ui";
 import { ContentFields } from "../research/ResearchContent";
 import { DeliveryGoals } from "../director/DeliveryGoals";
 import { queryKeys } from "../../lib/queryKeys";
@@ -35,12 +43,34 @@ import {
   getSelectedWorkspaceId,
   subscribeSelectedWorkspaceId,
 } from "../../lib/navigationPreferences";
-import { fetchCreativeDirection, saveCreativeDirection } from "./api";
+import {
+  fetchCreativeDirection,
+  saveCreativeDirection,
+  type DirectionComparison,
+  type StoryDirectionOption,
+} from "./api";
+import { StoryDirectionComparison, DirectionDiscussionSource } from "./StoryDirectionComparison";
+import { compareDirectionPrompt, directionsInReply, emptyDirection } from "./storyDirectionOptions";
 
 type CreativeDirectionPanelProps = {
   projectId: string;
   goal?: string;
 };
+
+function DirectionReplyActions({
+  text,
+  onCompare,
+}: {
+  text: string;
+  onCompare: (options: StoryDirectionOption[]) => void;
+}) {
+  const options = directionsInReply(text);
+  return options ? (
+    <Button tone="ghost" onClick={() => onCompare(options)}>
+      比较这组方向
+    </Button>
+  ) : null;
+}
 
 /**
  * Project creative direction plus a project-scoped Director discussion.
@@ -60,7 +90,18 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
   const preview = selection ? null : studio?.media;
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [edit, setEdit] = useState<{ text: string; baseVersion: number } | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [edit, setEdit] = useState<{
+    text: string;
+    baseVersion: number;
+    comparison?: DirectionComparison | null;
+  } | null>(null);
+  const [comparison, setComparison] = useState<{
+    options: StoryDirectionOption[];
+    selected: number | null;
+    baseVersion: number;
+    sourceMessageId: string | null;
+  } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const storageKey = `df.project.director.${projectId}`;
@@ -181,7 +222,31 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
 
   function setDirectionDraft(text: string) {
     if (direction.data)
-      setEdit({ text, baseVersion: edit?.baseVersion ?? direction.data.profile_version });
+      setEdit({
+        text,
+        baseVersion: edit?.baseVersion ?? direction.data.profile_version,
+        comparison: edit ? edit.comparison : direction.data.comparison,
+      });
+  }
+
+  async function openComparison(proposed?: StoryDirectionOption[], messageId?: string) {
+    setOpen(true);
+    if (!proposed && comparison) {
+      setCompareOpen(true);
+      return;
+    }
+    const row = await queryClient.fetchQuery({
+      queryKey: ["creative-direction", projectId],
+      queryFn: () => fetchCreativeDirection(projectId),
+    });
+    const saved = edit ? edit.comparison : row.comparison;
+    setComparison({
+      baseVersion: edit?.baseVersion ?? row.profile_version,
+      options: proposed ?? saved?.options ?? [emptyDirection(), emptyDirection()],
+      selected: proposed ? null : (saved?.selected_index ?? null),
+      sourceMessageId: proposed ? (messageId ?? null) : (saved?.source_message_id ?? null),
+    });
+    setCompareOpen(true);
   }
 
   const messages = thread.data?.messages ?? [];
@@ -259,12 +324,15 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
       return saveCreativeDirection(projectId, {
         expected_profile_version: edit.baseVersion,
         direction: edit.text,
+        ...(edit.comparison && { comparison: edit.comparison }),
       });
     },
     onSuccess: (saved) => {
       setError(null);
       setMessage("创作方向已保存。");
       setEdit(null);
+      setComparison(null);
+      setCompareOpen(false);
       queryClient.setQueryData(["creative-direction", projectId], saved);
     },
     onError: (cause) => {
@@ -395,6 +463,58 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
       <p className="studio-chat-intro">随时告诉我你的想法，一起修改和完善作品。</p>
       {open && (
         <div className="direction-editor">
+          <Button
+            tone="ghost"
+            aria-expanded={compareOpen}
+            onClick={() => void openComparison().catch(() => setError("无法读取创作方向"))}
+          >
+            比较故事方向
+          </Button>
+          {comparison && compareOpen && (
+            <Dialog open size="wide" title="比较故事方向" onClose={() => setCompareOpen(false)}>
+              <Button
+                tone="ghost"
+                disabled={!!question.trim() && question !== discussion?.prompt}
+                onClick={() => {
+                  setQuestion(compareDirectionPrompt);
+                  setCompareOpen(false);
+                }}
+              >
+                请导演提供备选方向
+              </Button>
+              <StoryDirectionComparison
+                options={comparison.options}
+                selected={comparison.selected}
+                onChange={(options) => {
+                  setComparison({ ...comparison, options, selected: null });
+                  if (edit?.comparison) setEdit(null);
+                }}
+                onPick={(index) => {
+                  setComparison({ ...comparison, selected: index });
+                  setCompareOpen(false);
+                  setEdit({
+                    text: comparison.options[index].direction,
+                    baseVersion: comparison.baseVersion,
+                    comparison: {
+                      options: comparison.options,
+                      selected_index: index,
+                      ...(comparison.sourceMessageId && {
+                        source_message_id: comparison.sourceMessageId,
+                      }),
+                    },
+                  });
+                }}
+              />
+              {comparison.sourceMessageId && threadId && (
+                <DirectionDiscussionSource
+                  key={comparison.sourceMessageId}
+                  projectId={projectId}
+                  threadId={threadId}
+                  messageId={comparison.sourceMessageId}
+                />
+              )}
+            </Dialog>
+          )}
           <Field>
             <span>方向说明</span>
             <Textarea
@@ -569,10 +689,19 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
                 </ActionLink>
               ))}
             {item.role === "assistant" && (
+              <DirectionReplyActions
+                text={item.content}
+                onCompare={(options) => {
+                  void openComparison(options, item.id).catch(() => setError("无法读取创作方向"));
+                }}
+              />
+            )}
+            {item.role === "assistant" && (
               <Button
                 tone="ghost"
                 onClick={() => {
                   setOpen(true);
+                  setComparison(null);
                   queryClient
                     .fetchQuery({
                       queryKey: ["creative-direction", projectId],
