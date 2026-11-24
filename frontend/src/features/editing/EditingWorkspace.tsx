@@ -23,7 +23,8 @@ import { EditingDeliverables } from "./EditingDeliverables";
 import { SeriesDeliveryPanel } from "./SeriesDeliveryPanel";
 import "./editing-recovery.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { StudioSelection } from "../../components/workstation/StudioSelection";
 
 import { useEditingDirector } from "./useEditingDirector";
 import { useFinalFilmExport } from "./useFinalFilmExport";
@@ -182,7 +183,7 @@ export function EditingWorkspace({
   const script = useQuery({
     queryKey: queryKeys.script.workspace(projectId),
     queryFn: () => fetchScriptWorkspace(projectId),
-    enabled: episodic && !hasSession,
+    enabled: episodic,
     retry: false,
   });
   const episodes = script.data?.episodes ?? [];
@@ -198,6 +199,25 @@ export function EditingWorkspace({
     queryFn: () => fetchEditSession(projectId, sessionId!),
     enabled: Boolean(projectId) && hasSession,
   });
+  const selectedSession =
+    persistedSession.data?.id === sessionId ? persistedSession.data : undefined;
+  const episodeId = hasSession ? selectedSession?.episode_id : episode?.id;
+  const contextEpisode = episodes.find((item) => item.id === episodeId);
+  const episodeLabel = contextEpisode
+    ? `第 ${contextEpisode.episode_number} 集${contextEpisode.title ? ` · ${contextEpisode.title}` : ""}`
+    : selectedSession?.name;
+  const showSubject = useContext(StudioSelection)?.showSubject;
+  useLayoutEffect(() => {
+    if (!showSubject) return;
+    if (episodeId) {
+      showSubject({ label: episodeLabel || "当前分集", context: { episode_id: episodeId } });
+    } else if (selectedSession || (!hasSession && scopeReady)) {
+      showSubject({ label: "项目剪辑", context: {} });
+    } else if (hasSession) {
+      showSubject({ label: "剪辑范围待读取", context: {}, pending: true });
+    }
+    return () => showSubject(null);
+  }, [showSubject, episodeId, episodeLabel, selectedSession, hasSession, scopeReady]);
   const boundGoal = useQuery({
     queryKey: [...queryKeys.director.goals(projectId), deliveryPlan?.master_run_id],
     queryFn: ({ signal }) =>

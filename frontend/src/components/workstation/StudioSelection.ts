@@ -8,6 +8,13 @@ export type StudioMedia = {
   contentHash?: string | null;
   player: MutableRefObject<HTMLVideoElement | null>;
 };
+export type StudioSubject = {
+  label: string;
+  context: components["schemas"]["AgentUIContext"];
+  expectedVersions?: components["schemas"]["AgentRequest"]["expected_versions"];
+  unsavedShot?: boolean;
+  pending?: boolean;
+};
 export type ResearchAttachment = {
   label: string;
   research_ref: { result_id: string; revision_id: string; content_hash: string };
@@ -29,6 +36,8 @@ export type StudioAttachment =
 export const StudioSelection = createContext<{
   media: StudioMedia | null;
   attachment: StudioAttachment | null;
+  subject: StudioSubject | null;
   showAttachment: (value: StudioAttachment | null) => void;
   show: (value: StudioMedia | null) => void;
+  showSubject: (value: StudioSubject | null) => void;
 } | null>(null);

@@ -1,7 +1,6 @@
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { Button } from "../ui";
-import { DirectorAgentPanel } from "../../features/director/DirectorAgentPanel";
 import { CreativeDirectionPanel } from "../../features/script/CreativeDirectionPanel";
 import "./institution-studio.css";
 import { ProjectNavigationContext, PROJECT_VIEW_LABELS } from "./projectNavigation";
@@ -24,6 +23,7 @@ export type ProjectWorkspaceView =
 
 type ProjectWorkspaceShellProps = {
   projectId: string;
+  projectWorkspaceId?: string;
   projectName: string;
   activeView: ProjectWorkspaceView;
   children: ReactNode;
@@ -37,6 +37,7 @@ const VIEW_LABELS: Record<ProjectWorkspaceView, string> = {
 
 export function ProjectWorkspaceShell({
   projectId,
+  projectWorkspaceId,
   projectName,
   activeView,
   children,
@@ -124,19 +125,9 @@ export function ProjectWorkspaceShell({
         <CreativeDirectionPanel
           key={projectId}
           projectId={projectId}
+          projectWorkspaceId={projectWorkspaceId}
           goal={goal}
-          shotDiscussion={
-            activeShot && {
-              number: activeShot.shot.shot_number,
-              content: (
-                <DirectorAgentPanel
-                  key={activeShot.shot.id}
-                  projectId={projectId}
-                  {...activeShot}
-                />
-              ),
-            }
-          }
+          shotScope={activeShot}
         />
       </div>
     </div>

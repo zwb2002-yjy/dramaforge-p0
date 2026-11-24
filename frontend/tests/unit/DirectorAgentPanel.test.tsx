@@ -92,32 +92,28 @@ const acceptance = (requestKey: string) => ({
 
 function setup({
   restored = false,
-  dropped = false,
+  receiptErrorStatus,
   applyConflict = false,
   running = false,
-  messageErrorStatus,
-  requestAccepted,
   applyStale = false,
   applyLost = false,
 }: {
   restored?: boolean;
-  dropped?: boolean;
+  receiptErrorStatus?: number;
   applyConflict?: boolean;
   running?: boolean;
-  messageErrorStatus?: number;
-  requestAccepted?: boolean;
   applyStale?: boolean;
   applyLost?: boolean;
 } = {}) {
   const calls: { path: string; method: string; body: Record<string, unknown> }[] = [];
-  let known = restored || running;
+  const known = restored || running;
   let outcome: typeof result | null = running
     ? { ...result, status: "thinking", proposal_ids: [] }
     : restored
       ? { ...result }
       : null;
   let currentProposal = structuredClone(proposal);
-  let requestKey = "saved-request";
+  const requestKey = "saved-request";
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     const method = init?.method ?? "GET";
@@ -140,31 +136,13 @@ function setup({
           : [],
       );
     }
-    if (path.endsWith("/director/threads") && method === "POST")
-      return json({ id: "thread-1", scope_type: "shot", scope_entity_id: shot.id }, 201);
-    if (path.includes("/threads/thread-1/messages") && method === "POST") {
-      requestKey = String(body.request_key);
-      known = requestAccepted !== false;
-      if (dropped) throw new TypeError("Connection interrupted after submission");
-      if (messageErrorStatus)
-        return json(
-          {
-            code: "DOMAIN_ERROR",
-            detail: "Receipt phase failed",
-            details:
-              requestAccepted === false
-                ? { request_accepted: false, code: "DIRECTOR_AGENT_TOOLS_UNAVAILABLE" }
-                : {},
-          },
-          messageErrorStatus,
-        );
-      outcome = { ...result };
-      return json(acceptance(requestKey), 202);
-    }
     if (path.includes("/threads/thread-1/requests?"))
       return outcome
         ? json({ acceptance: acceptance(requestKey), turn: outcome })
-        : json({ code: "AGENT_REQUEST_NOT_FOUND", detail: "Not yet visible" }, 404);
+        : json(
+            { code: "AGENT_REQUEST_NOT_FOUND", detail: "Not yet visible" },
+            receiptErrorStatus ?? 404,
+          );
     if (path.includes("/threads/thread-1?"))
       return json({
         id: "thread-1",
@@ -273,25 +251,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function seedPending() {
+  const key = agentPanelStorageKey("user-1", "workspace-1", "project-1", "shot-1");
+  sessionStorage.setItem(
+    key,
+    JSON.stringify({
+      draft: "Historical instruction",
+      pending: { threadId: "thread-1", requestKey: "saved-request" },
+    }),
+  );
+  return key;
+}
 describe("DirectorAgentPanel", () => {
-  it("mounts read-only, submits explicitly and only loads diagnostics when opened", async () => {
-    const world = setup();
+  it("reads an existing discussion and loads diagnostics only when opened", async () => {
+    const world = setup({ restored: true });
     render(world.view());
-    const input = await screen.findByLabelText("导演要求");
-    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
-    fireEvent.change(input, { target: { value: "Keep the bridge faithful." } });
-    await waitFor(() => expect(screen.getByTestId("director-agent-send")).not.toBeDisabled());
-    fireEvent.click(screen.getByTestId("director-agent-send"));
+    await screen.findByText("Review this proposal.");
     await screen.findByTestId("director-agent-proposal");
-    const posts = world.calls.filter((call) => call.method === "POST");
-    expect(posts.map((call) => call.path)).toEqual([
-      "/api/v1/projects/project-1/director/threads",
-      "/api/v1/projects/project-1/director/threads/thread-1/messages",
-    ]);
-    expect(posts[1].body).toMatchObject({
-      content: "Keep the bridge faithful.",
-      expected_versions: { "shot:shot-1": 5 },
-    });
+    expect(screen.queryByRole("textbox", { name: "给导演的想法" })).not.toBeInTheDocument();
+    expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
     expect(world.calls.some((call) => call.path.includes("/tools?"))).toBe(false);
     fireEvent.click(screen.getByText("工具活动与诊断"));
     await waitFor(() =>
@@ -301,98 +279,56 @@ describe("DirectorAgentPanel", () => {
     expect(screen.getByTestId("director-agent-after")).toHaveTextContent("New prompt");
   });
 
-  it("keeps a dropped request observable across remount without resubmitting", async () => {
-    const world = setup({ dropped: true });
+  it("reads a stored request across remount without sending it again", async () => {
+    const world = setup();
+    const key = seedPending();
     const first = render(world.view());
-    fireEvent.change(await screen.findByLabelText("导演要求"), {
-      target: { value: "Original instruction" },
-    });
-    await waitFor(() => expect(screen.getByTestId("director-agent-send")).not.toBeDisabled());
-    fireEvent.click(screen.getByTestId("director-agent-send"));
-    await screen.findByRole("alert");
-    expect(screen.getByTestId("director-agent-send")).toBeDisabled();
+    await screen.findByTestId("director-agent-refresh");
+    await waitFor(() =>
+      expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(true),
+    );
     first.unmount();
     render(world.view());
-    expect(await screen.findByLabelText("导演要求")).toHaveValue("Original instruction");
-    fireEvent.click(screen.getByTestId("director-agent-refresh"));
-    await waitFor(() =>
-      expect(world.calls.some((call) => call.path.includes("/requests?request_key="))).toBe(true),
-    );
-    expect(
-      world.calls.filter((call) => call.method === "POST" && call.path.endsWith("/messages")),
-    ).toHaveLength(1);
+    expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
     world.complete();
-    fireEvent.click(screen.getByTestId("director-agent-refresh"));
+    fireEvent.click(await screen.findByTestId("director-agent-refresh"));
     await screen.findByTestId("director-agent-proposal");
-    expect(
-      world.calls.filter((call) => call.method === "POST" && call.path.endsWith("/messages")),
-    ).toHaveLength(1);
+    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
   });
 
   it.each([400, 401, 403, 409, 422])(
-    "does not clear admitted-request identity merely on HTTP %s",
+    "preserves a historic pending identity when the receipt read returns HTTP %s",
     async (status) => {
-      const world = setup({ messageErrorStatus: status });
+      const world = setup({ receiptErrorStatus: status });
+      const key = seedPending();
       render(world.view());
-      fireEvent.change(await screen.findByLabelText("导演要求"), {
-        target: { value: "Retain this instruction" },
-      });
-      await waitFor(() => expect(screen.getByTestId("director-agent-send")).not.toBeDisabled());
-      fireEvent.click(screen.getByTestId("director-agent-send"));
       await screen.findByRole("alert");
-      expect(screen.getByTestId("director-agent-send")).toBeDisabled();
-      const key = agentPanelStorageKey("user-1", "workspace-1", "project-1", "shot-1");
-      const retained = JSON.parse(sessionStorage.getItem(key)!);
-      expect(retained.pending.requestKey).toEqual(expect.any(String));
-      expect(retained.draft).toBe("Retain this instruction");
-      fireEvent.click(screen.getByTestId("director-agent-refresh"));
-      await waitFor(() =>
-        expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(true),
-      );
-      expect(screen.getByTestId("director-agent-send")).toBeDisabled();
-      expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe(
-        retained.pending.requestKey,
-      );
-      expect(
-        world.calls.filter((call) => call.method === "POST" && call.path.endsWith("/messages")),
-      ).toHaveLength(1);
+      expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
+      expect(world.calls.some((call) => call.method === "POST")).toBe(false);
     },
   );
 
-  it("keeps an unknown-submission terminal receipt blocked without replaying its POST", async () => {
-    const world = setup({ dropped: true });
-    render(world.view());
-    fireEvent.change(await screen.findByLabelText("导演要求"), {
-      target: { value: "Observe uncertain request" },
-    });
-    await waitFor(() => expect(screen.getByTestId("director-agent-send")).not.toBeDisabled());
-    fireEvent.click(screen.getByTestId("director-agent-send"));
-    await screen.findByRole("alert");
+  it("keeps a historic unknown-submission receipt without replaying its POST", async () => {
+    const world = setup();
+    const key = seedPending();
     world.unknown();
-    fireEvent.click(screen.getByTestId("director-agent-refresh"));
+    render(world.view());
     await waitFor(() =>
       expect(screen.getByTestId("director-agent-status")).toHaveTextContent("提交状态待核实"),
     );
-    expect(screen.getByTestId("director-agent-send")).toBeDisabled();
-    expect(
-      world.calls.filter((call) => call.method === "POST" && call.path.endsWith("/messages")),
-    ).toHaveLength(1);
+    expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
+    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
   });
 
-  it("blocks dirty send/apply, preserves inputs on conflict, and supports explicit rejection", async () => {
+  it("blocks Apply on a dirty shot and supports explicit rejection", async () => {
     const world = setup({ restored: true, applyConflict: true });
     const rendered = render(world.view(true));
-    fireEvent.change(await screen.findByLabelText("导演要求"), {
-      target: { value: "Keep my draft" },
-    });
     await screen.findByTestId("director-agent-proposal");
-    expect(screen.getByTestId("director-agent-send")).toBeDisabled();
     expect(screen.getByTestId("director-agent-apply")).toBeDisabled();
     expect(screen.getByTestId("director-agent-reject")).not.toBeDisabled();
     rendered.rerender(world.view(false));
     fireEvent.click(screen.getByTestId("director-agent-apply"));
     await screen.findByText(/未覆盖你的输入/);
-    expect(screen.getByLabelText("导演要求")).toHaveValue("Keep my draft");
     expect(world.applied).not.toHaveBeenCalled();
     expect(world.calls.find((call) => call.path.endsWith("/apply"))?.body).toEqual({
       decisions: [{ item_id: "item-1", decision: "accepted" }],
@@ -422,7 +358,10 @@ describe("DirectorAgentPanel", () => {
     world.client.setQueryData(queryKeys.auth.currentUser(), { ...user, id: "old-user" });
     sessionStorage.setItem(
       agentPanelStorageKey("old-user", "workspace-1", "project-1", "shot-1"),
-      JSON.stringify({ draft: "PRIVATE OLD USER DRAFT", pending: null }),
+      JSON.stringify({
+        draft: "PRIVATE OLD USER DRAFT",
+        pending: { threadId: "other-thread", requestKey: "private-old-request" },
+      }),
     );
     let confirm!: (response: Response) => void;
     const original = world.fetcher.getMockImplementation()!;
@@ -438,25 +377,30 @@ describe("DirectorAgentPanel", () => {
     expect(screen.queryByLabelText("导演要求")).not.toBeInTheDocument();
     await waitFor(() => expect(confirm).toBeDefined());
     confirm(json(user));
-    expect(await screen.findByLabelText("导演要求")).toHaveValue("");
+    await screen.findByTestId("director-agent-panel");
+    expect(world.calls.some((call) => call.path.includes("private-old-request"))).toBe(false);
     expect(world.calls.some((call) => call.method === "POST")).toBe(false);
   });
 
-  it("restores drafts only for the same shot and workspace", async () => {
+  it("reads a historical receipt only in its original shot and workspace", async () => {
     const world = setup();
-    const rendered = render(world.view());
-    fireEvent.change(await screen.findByLabelText("导演要求"), {
-      target: { value: "Shot one draft" },
-    });
-    rendered.rerender(world.view(false, { ...shot, id: "shot-2" }));
-    expect(await screen.findByLabelText("导演要求")).toHaveValue("");
+    seedPending();
+    const rendered = render(world.view(false, { ...shot, id: "shot-2" }));
+    await screen.findByTestId("director-agent-panel");
+    expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(false);
     rendered.rerender(world.view());
-    expect(await screen.findByLabelText("导演要求")).toHaveValue("Shot one draft");
+    await waitFor(() =>
+      expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(true),
+    );
+    world.calls.length = 0;
     setSelectedWorkspaceId("workspace-2");
-    await waitFor(() => expect(screen.getByLabelText("导演要求")).toHaveValue(""));
-    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+    await waitFor(() =>
+      expect(world.calls.some((call) => call.path.includes("/director/turns?"))).toBe(true),
+    );
+    expect(
+      world.calls.some((call) => call.path.includes("/requests?") || call.method === "POST"),
+    ).toBe(false);
   });
-
   it("stops an existing Agent turn through its dedicated revision-gated endpoint", async () => {
     const world = setup({ running: true });
     render(world.view());
@@ -483,9 +427,6 @@ describe("DirectorAgentPanel", () => {
       return original(input, init);
     });
     const rendered = render(world.view());
-    fireEvent.change(await screen.findByLabelText("导演要求"), {
-      target: { value: "Keep this input" },
-    });
     fireEvent.click(await screen.findByTestId("director-agent-apply"));
     await waitFor(() => expect(screen.getByTestId("director-agent-apply")).toBeDisabled());
     rendered.rerender(world.view(true));
@@ -494,7 +435,6 @@ describe("DirectorAgentPanel", () => {
       expect(screen.queryByTestId("director-agent-proposal")).not.toBeInTheDocument(),
     );
     expect(world.applied).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("导演要求")).toHaveValue("Keep this input");
   });
 
   it("encodes request identities as query data and never posts when reading a receipt", async () => {

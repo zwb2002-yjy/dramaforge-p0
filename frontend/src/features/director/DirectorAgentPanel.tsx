@@ -1,16 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import {
-  Button,
-  Disclosure,
-  Field,
-  RecordItem,
-  RecordList,
-  SectionHeader,
-  Textarea,
-} from "../../components/ui";
-import { ApiError } from "../../lib/api";
+import { Button, Disclosure, RecordItem, RecordList, SectionHeader } from "../../components/ui";
 import {
   getSelectedWorkspaceId,
   subscribeSelectedWorkspaceId,
@@ -24,9 +15,7 @@ import {
   getDirectorAgentRequest,
   listDirectorAgentActivity,
   listDirectorTurns,
-  openDirectorAgentThread,
   readDirectorAgentThread,
-  sendDirectorAgentMessage,
   stopDirectorAgentTurn,
 } from "./api";
 import { agentErrorMessage, agentProposalResultLabel, agentStatusLabel } from "./agentPanelLabels";
@@ -34,8 +23,6 @@ import {
   agentPanelStorageKey,
   readAgentPanelRecovery,
   settleAgentPanelRecovery,
-  writeAgentPanelRecovery,
-  type AgentPanelRecovery,
 } from "./agentPanelStorage";
 
 type Props = {
@@ -110,8 +97,7 @@ function AgentPanelScope({
   }, []);
   const key = agentPanelStorageKey(userId, workspaceId, projectId, shot.id);
   const [recovery, setRecovery] = useState(() => readAgentPanelRecovery(key));
-  const [lastRequest, setLastRequest] = useState(recovery.pending);
-  const [openedThreadId, setOpenedThreadId] = useState<string | null>(null);
+  const [lastRequest] = useState(recovery.pending);
   const [offset, setOffset] = useState<number | undefined>();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [activityOffset, setActivityOffset] = useState(0);
@@ -130,12 +116,6 @@ function AgentPanelScope({
     getSelectedWorkspaceId() === workspaceId &&
     client.getQueryData<UserRead>(queryKeys.auth.currentUser())?.id === userId &&
     client.getQueryState(queryKeys.auth.currentUser())?.fetchStatus === "idle";
-  const saveRecovery = (value: AgentPanelRecovery) => {
-    const stored = writeAgentPanelRecovery(key, value);
-    setRecovery(value);
-    if (!stored) setError("浏览器无法保存恢复记录，请启用存储后再发送。");
-    return stored;
-  };
   const turns = useQuery({
     queryKey: [...base, "turns"],
     queryFn: ({ signal }) => listDirectorTurns(projectId, "shot", shot.id, 10, signal),
@@ -155,7 +135,7 @@ function AgentPanelScope({
   const selected = lastRequest
     ? agentTurns.find((turn) => turn.request_key === lastRequest.requestKey)
     : latest;
-  const threadId = lastRequest?.threadId ?? latest?.thread_id ?? openedThreadId;
+  const threadId = lastRequest?.threadId ?? latest?.thread_id ?? null;
   const receipt = useQuery({
     queryKey: receiptKey,
     queryFn: ({ signal }) =>
@@ -179,7 +159,7 @@ function AgentPanelScope({
       ? thread.data.id === threadId &&
         thread.data.scope_type === "shot" &&
         thread.data.scope_entity_id === shot.id
-      : openedThreadId !== null && openedThreadId === threadId);
+      : false);
   const receiptMismatch = Boolean(receipt.data && receipt.data.acceptance.thread_id !== threadId);
   const scopeVerified = threadVerified && !receiptMismatch;
   const scopedReceipt = scopeVerified ? receipt.data : undefined;
@@ -249,67 +229,6 @@ function AgentPanelScope({
     }
   }, [receiptTurn, submissionUnknown, recovery, key, client, base]);
 
-  const send = useMutation({
-    retry: false,
-    mutationFn: async () => {
-      if (dirty || recovery.pending || !recovery.draft.trim())
-        throw new Error("请先保存镜头并核对当前请求。");
-      if (threadId && !threadVerified) throw new Error("会话范围尚未核对，请先核对状态。");
-      const content = recovery.draft;
-      let openedId = threadId;
-      if (!openedId) {
-        const opened = await openDirectorAgentThread(projectId, shot.id);
-        if (opened.scope_type !== "shot" || opened.scope_entity_id !== shot.id)
-          throw new Error("返回的会话不属于当前镜头，已停止发送。");
-        openedId = opened.id;
-        if (current()) setOpenedThreadId(opened.id);
-      }
-      if (!current() || latestDirty.current)
-        throw new Error("创作范围或镜头草稿已变化，未发送新的导演请求。");
-      const pending = { threadId: openedId, requestKey: `agent:${crypto.randomUUID()}` };
-      if (!writeAgentPanelRecovery(key, { draft: content, pending }))
-        throw new Error("恢复记录未保存，尚未发送导演请求。");
-      setRecovery({ draft: content, pending });
-      setLastRequest(pending);
-      setOffset(undefined);
-      setError(null);
-      try {
-        const acceptance = await sendDirectorAgentMessage(projectId, openedId, {
-          content,
-          request_key: pending.requestKey,
-          intent: "conversation",
-          expected_versions: { [`shot:${shot.id}`]: shot.version },
-        });
-        return { acceptance, pending };
-      } catch (failure) {
-        if (failure instanceof ApiError && failure.details.request_accepted === false) {
-          const settled = settleAgentPanelRecovery(key, pending);
-          if (current() && settled) {
-            setRecovery(settled);
-            setLastRequest(null);
-          }
-        }
-        throw failure;
-      }
-    },
-    onSuccess: ({ acceptance, pending }) => {
-      // The acceptance is a durable fact; current progress is read, never assumed.
-      if (
-        acceptance.thread_id !== pending.threadId ||
-        acceptance.request_key !== pending.requestKey
-      ) {
-        setError(new Error("受理回执与本次请求不一致，已暂停自动读取。"));
-        return;
-      }
-      if (current()) void refresh();
-    },
-    onError: (failure) => {
-      if (!current()) return;
-      setError(failure);
-      // Even a 4xx can arrive after admission. Only a read receipt may settle
-      // the persisted observation identity; reconnecting never replays this POST.
-    },
-  });
   const stop = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -330,56 +249,14 @@ function AgentPanelScope({
   });
   const activityRows =
     scopeVerified && Array.isArray(activity.data?.tools) ? activity.data.tools : [];
-  const canSend =
-    enabled &&
-    !dirty &&
-    !send.isPending &&
-    !recovery.pending &&
-    !active &&
-    !agentTurns.some((turn) => ACTIVE.has(turn.status)) &&
-    turns.isSuccess &&
-    (!threadId || threadVerified) &&
-    Boolean(recovery.draft.trim());
   return (
-    <section data-testid="director-agent-panel" data-shot-id={shot.id} aria-label="当前镜头对话">
+    <section data-testid="director-agent-panel" data-shot-id={shot.id} aria-label="过往镜头对话">
       {dirty && (
-        <p role="status" data-testid="director-agent-dirty-guard">
-          镜头有未保存修改，请先保存后发送或采纳。
+        <p role="status" data-testid="director-agent-history-dirty-guard">
+          镜头有未保存修改，请先保存后采纳。
         </p>
       )}
-      <Field>
-        给导演的想法
-        <Textarea
-          id="project-director-message"
-          aria-label="给导演的想法"
-          placeholder="给导演留言，Enter 发送，Shift+Enter 换行"
-          value={recovery.draft}
-          rows={3}
-          maxLength={16000}
-          disabled={send.isPending || Boolean(recovery.pending)}
-          onChange={(event) => saveRecovery({ ...recovery, draft: event.target.value })}
-          onKeyDown={(event) => {
-            if (
-              event.key !== "Enter" ||
-              event.shiftKey ||
-              event.nativeEvent.isComposing ||
-              event.nativeEvent.keyCode === 229
-            )
-              return;
-            event.preventDefault();
-            if (canSend && !event.repeat) send.mutate();
-          }}
-        />
-      </Field>
       <div className="df-section-actions">
-        <Button
-          tone="primary"
-          data-testid="director-agent-send"
-          disabled={!canSend}
-          onClick={() => send.mutate()}
-        >
-          {send.isPending ? "发送中…" : "发送给导演"}
-        </Button>
         <Button
           data-testid="director-agent-refresh"
           onClick={() => void refresh()}
@@ -497,7 +374,7 @@ function AgentPanelScope({
   );
 }
 
-function AgentProposalCard({
+export function AgentProposalCard({
   proposalId,
   projectId,
   shot,
@@ -507,6 +384,7 @@ function AgentProposalCard({
   enabled,
   onApplied,
   onReadRefresh,
+  hideOtherScopes = false,
 }: {
   proposalId: string;
   projectId: string;
@@ -517,6 +395,7 @@ function AgentProposalCard({
   enabled: boolean;
   onApplied: () => void;
   onReadRefresh: () => Promise<void>;
+  hideOtherScopes?: boolean;
 }) {
   const client = useQueryClient();
   const [error, setError] = useState<string | null>(null);
@@ -564,7 +443,7 @@ function AgentProposalCard({
   });
   if (proposal.isError) return <p role="alert">提案读取失败，不能据此判断已采纳。{error}</p>;
   if (!value) return <p role="status">正在读取待采纳建议…</p>;
-  if (!owned) return <p role="alert">提案不属于当前镜头，已阻止操作。</p>;
+  if (!owned) return hideOtherScopes ? null : <p role="alert">提案不属于当前镜头，已阻止操作。</p>;
   if (!pending.length)
     return (
       <section data-testid="director-agent-proposal-result" aria-label="建议处理结果">

@@ -30,7 +30,12 @@ import {
 } from "../../lib/navigationPreferences";
 import { queryKeys } from "../../lib/queryKeys";
 import { ContextNavigation } from "./ContextNavigation";
-import { StudioSelection, type StudioAttachment, type StudioMedia } from "./StudioSelection";
+import {
+  StudioSelection,
+  type StudioAttachment,
+  type StudioMedia,
+  type StudioSubject,
+} from "./StudioSelection";
 import { Disclosure, Button, Card, Alert } from "../ui";
 import {
   ProjectNavigationContext,
@@ -163,14 +168,14 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const primary = primarySectionFromPath(pathname);
   const projectId = projectIdFromPath(pathname);
   const [selectedMedia, setSelectedMedia] = useState<{
-    project: string | null;
+    path: string;
     media: StudioMedia | null;
   } | null>(null);
   const show = useCallback(
-    (media: StudioMedia | null) => setSelectedMedia({ project: projectId, media }),
-    [projectId],
+    (media: StudioMedia | null) => setSelectedMedia({ path: pathname, media }),
+    [pathname],
   );
-  const media = selectedMedia?.project === projectId ? (selectedMedia?.media ?? null) : null;
+  const media = selectedMedia?.path === pathname ? selectedMedia.media : null;
   const [selectedAttachment, setSelectedAttachment] = useState<{
     project: string | null;
     attachment: StudioAttachment | null;
@@ -182,6 +187,15 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   );
   const attachment =
     selectedAttachment?.project === projectId ? selectedAttachment.attachment : null;
+  const [selectedSubject, setSelectedSubject] = useState<{
+    path: string;
+    subject: StudioSubject | null;
+  } | null>(null);
+  const showSubject = useCallback(
+    (subject: StudioSubject | null) => setSelectedSubject({ path: pathname, subject }),
+    [pathname],
+  );
+  const subject = selectedSubject?.path === pathname ? selectedSubject.subject : null;
   const hasContext = primary !== "projects";
   const drawerWidth = primary === "project" ? 800 : 1100;
   const [narrow, setNarrow] = useState(() => window.innerWidth < drawerWidth);
@@ -663,7 +677,9 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
 
       <div className="df-shell-content">
         {primary !== "project" && pageReturn}
-        <StudioSelection.Provider value={{ media, show, attachment, showAttachment }}>
+        <StudioSelection.Provider
+          value={{ media, show, subject, showSubject, attachment, showAttachment }}
+        >
           <ProjectNavigationContext.Provider
             value={
               primary === "project"

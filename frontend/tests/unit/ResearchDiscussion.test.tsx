@@ -17,7 +17,16 @@ const hash = "b".repeat(64);
 function Workbench() {
   const [attachment, showAttachment] = useState<StudioAttachment | null>(null);
   return (
-    <StudioSelection.Provider value={{ attachment, showAttachment, media: null, show: () => {} }}>
+    <StudioSelection.Provider
+      value={{
+        attachment,
+        showAttachment,
+        media: null,
+        show: () => {},
+        subject: null,
+        showSubject: () => {},
+      }}
+    >
       <ResearchPanel projectId={project} />
       <CreativeDirectionPanel projectId={project} />
     </StudioSelection.Provider>

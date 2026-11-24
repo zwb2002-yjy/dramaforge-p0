@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Aperture, CirclePause, TriangleAlert } from "lucide-react";
+import { StudioSelection } from "../../components/workstation/StudioSelection";
 
 import { artifactContentUrl } from "../../lib/api";
 import { nodeRunExecutionStatusLabel, nodeRunStatusKind } from "../../lib/runLabels";
@@ -77,6 +78,29 @@ export function CinematicCanvas({
   // artifact. Once the formal line exists, list_formal_candidates may still
   // return the same successful Artifact; it must not hide the formal preview.
   const candidate = explicitCandidate ?? (!videoId && !keyframeId ? parsedCandidates[0] : null);
+  const showPreview = useContext(StudioSelection)?.show;
+  const player = useRef<HTMLVideoElement | null>(null);
+  const artifactId = candidate?.artifactId ?? videoId ?? keyframeId;
+  const contentHash =
+    candidate?.contentHash ??
+    parsedCandidates.find((row) => row.artifactId === artifactId)?.contentHash;
+  const shotId = shot?.id;
+  const isVideo = candidate ? candidate.artifactType === "video" : Boolean(videoId);
+  useLayoutEffect(() => {
+    showPreview?.(
+      shotId && artifactId
+        ? {
+            id: artifactId,
+            shotId,
+            url: artifactContentUrl(projectId, artifactId),
+            video: isVideo,
+            contentHash,
+            player,
+          }
+        : null,
+    );
+    return () => showPreview?.(null);
+  }, [showPreview, projectId, shotId, artifactId, isVideo, contentHash]);
   const latestTrace = latestTraceState(trace);
   const normalizedStatus = latestTrace?.status.toLowerCase() ?? "";
   const statusKind = nodeRunStatusKind(normalizedStatus, latestTrace?.errorCode);
@@ -110,6 +134,13 @@ export function CinematicCanvas({
           </span>
           {candidate.artifactType === "video" ? (
             <video
+              ref={player}
+              onPlay={(event) => {
+                player.current = event.currentTarget;
+              }}
+              onSeeking={(event) => {
+                player.current = event.currentTarget;
+              }}
               controls
               preload="metadata"
               src={artifactContentUrl(projectId, candidate.artifactId)}
@@ -128,6 +159,13 @@ export function CinematicCanvas({
         <div className="qc-canvas-media" data-testid="shot-formal-output">
           <span className="qc-canvas-state">正式视频</span>
           <video
+            ref={player}
+            onPlay={(event) => {
+              player.current = event.currentTarget;
+            }}
+            onSeeking={(event) => {
+              player.current = event.currentTarget;
+            }}
             controls
             preload="metadata"
             src={artifactContentUrl(projectId, videoId)}

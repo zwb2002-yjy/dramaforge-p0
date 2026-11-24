@@ -19,7 +19,14 @@ function Workspace() {
   const [attachment, showAttachment] = useState<StudioAttachment | null>(null);
   return (
     <StudioSelection.Provider
-      value={{ attachment, showAttachment, media: null, show: () => undefined }}
+      value={{
+        attachment,
+        showAttachment,
+        media: null,
+        show: () => undefined,
+        subject: null,
+        showSubject: () => {},
+      }}
     >
       <ProjectKnowledgeReferences projectId="p" />
       <CreativeDirectionPanel projectId="p" />

@@ -66,7 +66,9 @@ for (const path of routes) {
       );
     }
     await page.emulateMedia({ reducedMotion: "reduce" });
-    const nav = page.locator(".df-primary-sidebar a").first();
+    const nav = page
+      .locator(path.startsWith("/projects/") ? ".institution-brandbar a" : ".df-primary-sidebar a")
+      .first();
     // Return through the actual tab order, including routes with autofocus inputs.
     await nav.focus();
     await page.keyboard.press("Tab");

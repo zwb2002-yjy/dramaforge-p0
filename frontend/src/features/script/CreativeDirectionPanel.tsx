@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
+  useLayoutEffect,
   useContext,
   useRef,
   useState,
@@ -18,17 +19,19 @@ import {
 } from "../../lib/api";
 import { Sparkles, Send } from "lucide-react";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
+import type { ShotDirectorScope } from "../../components/workstation/ShotDirectorScope";
 import {
   ActionLink,
   Button,
-  Checkbox,
   Dialog,
+  Disclosure,
   ExternalLink,
   Field,
   Textarea,
 } from "../../components/ui";
 import { ContentFields } from "../research/ResearchContent";
 import { DeliveryGoals } from "../director/DeliveryGoals";
+import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { queryKeys } from "../../lib/queryKeys";
 import {
   findProjectDirectorThread,
@@ -51,11 +54,15 @@ import {
 } from "./api";
 import { StoryDirectionComparison, DirectionDiscussionSource } from "./StoryDirectionComparison";
 import { compareDirectionPrompt, directionsInReply, emptyDirection } from "./storyDirectionOptions";
+import type { components } from "../../shared/api/generated";
 
 type CreativeDirectionPanelProps = {
   projectId: string;
+  projectWorkspaceId?: string;
   goal?: string;
+  shotScope?: ShotDirectorScope | null;
 };
+type ConversationInput = Omit<components["schemas"]["AgentRequest"], "request_key">;
 
 function DirectionReplyActions({
   text,
@@ -79,15 +86,28 @@ function DirectionReplyActions({
  * the existing agent thread (one per project scope) and only copies an
  * assistant message into the draft when the user explicitly adopts it.
  */
-export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPanelProps) {
+export function CreativeDirectionPanel({
+  projectId,
+  projectWorkspaceId,
+  goal,
+  shotScope,
+}: CreativeDirectionPanelProps) {
+  const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
+  const workspaceMatches = !projectWorkspaceId || workspaceId === projectWorkspaceId;
   const studio = useContext(StudioSelection);
-  const selection = studio?.attachment;
+  const selection = workspaceMatches ? studio?.attachment : null;
   const selectedPart = selection && "part" in selection ? selection.part : null;
   const discussion =
     selection && ("research_ref" in selection || "knowledge_ref" in selection) ? selection : null;
   const knowledge = discussion && "knowledge_ref" in discussion ? discussion : null;
   const research = discussion && "research_ref" in discussion ? discussion : null;
-  const preview = selection ? null : studio?.media;
+  const subject = workspaceMatches ? studio?.subject : null;
+  const scopedShot = subject?.context.selected_refs?.find((ref) => ref.kind === "shot")?.id;
+  const media =
+    !workspaceMatches || (subject && studio?.media?.shotId !== scopedShot) ? null : studio?.media;
+  const preview = selection ? null : media;
+  const shotDirty = Boolean(subject?.unsavedShot);
+  const scopePending = Boolean(subject?.pending);
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -109,27 +129,31 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
   const discovery = useQuery({
     queryKey: ["project-director-thread", projectId],
     queryFn: ({ signal }) => findProjectDirectorThread(projectId, signal),
+    enabled: workspaceMatches,
     retry: false,
   });
   const existingThread =
     discovery.data?.scope_type === "project" && discovery.data.scope_entity_id === projectId
       ? discovery.data.id
       : null;
-  const threadId = existingThread ?? openedThread;
+  const threadId = workspaceMatches ? (existingThread ?? openedThread) : null;
   const user = useQuery({
     queryKey: queryKeys.auth.currentUser(),
     queryFn: fetchCurrentUser,
     retry: false,
   });
-  const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
   const userId = user.data?.id;
-  const draftKey = userId && workspaceId ? `${storageKey}.${userId}.${workspaceId}.draft` : null;
+  const draftKey =
+    workspaceMatches && userId && workspaceId
+      ? `${storageKey}.${userId}.${workspaceId}.draft`
+      : null;
+  const composerReady = !projectWorkspaceId || Boolean(draftKey);
   const restored = useMemo(
     () => (draftKey ? (sessionStorage.getItem(draftKey) ?? "") : ""),
     [draftKey],
   );
   const [localDraft, setLocalDraft] = useState<{ key: string | null; text: string } | null>(null);
-  const question = localDraft?.key === draftKey ? localDraft.text : restored;
+  const question = workspaceMatches && localDraft?.key === draftKey ? localDraft.text : restored;
   const setQuestion = useCallback(
     (action: SetStateAction<string>) => {
       setLocalDraft((current) => {
@@ -139,7 +163,7 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
     },
     [draftKey, restored],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!draftKey || localDraft?.key !== draftKey) return;
     if (localDraft.text) sessionStorage.setItem(draftKey, localDraft.text);
     else sessionStorage.removeItem(draftKey);
@@ -164,15 +188,19 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
-  const [createGoal, setCreateGoal] = useState(false);
   const [attachment, setAttachment] = useState<{
     id: string;
+    shotId: string;
     hash: string;
     time: number | null;
   } | null>(null);
   const [loadedPreview, setLoadedPreview] = useState("");
   const attached =
-    attachment?.id === preview?.id && attachment?.hash === preview?.contentHash ? attachment : null;
+    attachment?.id === preview?.id &&
+    attachment?.shotId === preview?.shotId &&
+    attachment?.hash === preview?.contentHash
+      ? attachment
+      : null;
   const previewUrl =
     selectedPart?.kind === "public_asset"
       ? publicVisionPreviewUrl(projectId, selectedPart)
@@ -189,14 +217,14 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
   useEffect(() => {
     setAttachment(null);
     setLoadedPreview("");
-  }, [projectId, preview?.id, preview?.contentHash]);
+  }, [projectId, preview?.shotId, preview?.id, preview?.contentHash]);
   const attachSelected = () => {
     if (!preview?.contentHash) return;
     const time = preview.video
       ? Math.floor((preview.player.current?.currentTime ?? 0) * 1000)
       : null;
     setLoadedPreview("");
-    setAttachment({ id: preview.id, hash: preview.contentHash, time });
+    setAttachment({ id: preview.id, shotId: preview.shotId, hash: preview.contentHash, time });
   };
   const pendingKey = storageKey + ".pending-request";
   const [pendingRequest, setPendingRequest] = useState<string | null>(() =>
@@ -207,7 +235,7 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
   const direction = useQuery({
     queryKey: ["creative-direction", projectId],
     queryFn: () => fetchCreativeDirection(projectId),
-    enabled: open,
+    enabled: open && workspaceMatches,
     retry: false,
   });
   const thread = useQuery({
@@ -252,7 +280,7 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
   const messages = thread.data?.messages ?? [];
   const last = messages.at(-1);
   const lastMessageId = last?.id;
-  const lastTurnId = last?.role === "user" ? last.turn_id : null;
+  const lastTurnId = last?.turn_id;
   const previous = useQuery({
     queryKey: ["project-conversation-last-turn", projectId, threadId, lastTurnId],
     queryFn: () => getDirectorTurn(projectId, lastTurnId!),
@@ -264,6 +292,10 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
         : false,
   });
   const observed = previous.data?.thread_id === threadId ? previous.data : null;
+  const rawProposalIds = observed?.output_snapshot?.proposal_ids;
+  const shotProposalIds = Array.isArray(rawProposalIds)
+    ? rawProposalIds.filter((id): id is string => typeof id === "string")
+    : [];
   const awaitingReply = Boolean(
     pendingRequest ||
     (observed && ["queued", "thinking", "awaiting_execution"].includes(observed.status)),
@@ -312,6 +344,8 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
       sentText.current = null;
       if (sessionStorage.getItem(pendingKey) === pendingRequest)
         sessionStorage.removeItem(pendingKey);
+      sessionStorage.removeItem(pendingKey + ":body");
+      sessionStorage.removeItem(pendingKey + ":intent");
       setPendingRequest(null);
       void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
@@ -343,11 +377,13 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
 
   const send = useMutation({
     retry: false,
-    mutationFn: async ({ content, reuseKey }: { content: string; reuseKey?: string }) => {
+    mutationFn: async ({ input, reuseKey }: { input: ConversationInput; reuseKey?: string }) => {
       const opened = threadId ? null : await openProjectDirectorThread(projectId);
       if (opened && (opened.scope_type !== "project" || opened.scope_entity_id !== projectId))
         throw new Error("无法核对当前项目会话，请重新打开项目。");
       if (!mounted.current) throw new Error("已离开当前项目。");
+      if (projectWorkspaceId && getSelectedWorkspaceId() !== projectWorkspaceId)
+        throw new Error("工作空间已切换，请返回原项目会话。");
       const id = opened?.id ?? threadId!;
       setOpenedThread(id);
       if (opened) queryClient.setQueryData(["project-director-thread", projectId], opened);
@@ -357,35 +393,14 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
         `direction:${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
           b.toString(16).padStart(2, "0"),
         ).join("")}`;
-      sentText.current = content;
+      sentText.current = input.content;
       sessionStorage.setItem(pendingKey, requestKey);
+      if (!reuseKey) {
+        sessionStorage.setItem(pendingKey + ":body", JSON.stringify(input));
+        sessionStorage.setItem(pendingKey + ":intent", input.intent ?? "conversation");
+      }
       setPendingRequest(requestKey);
-      return sendDirectorAgentMessage(projectId, id, {
-        content: content.trim(),
-        request_key: requestKey,
-        intent: !discussion && goalsOpen && createGoal ? "create_goal" : "conversation",
-        ...(research && { research_ref: research.research_ref }),
-        ...(knowledge && { knowledge_ref: knowledge.knowledge_ref }),
-        ...(selectedPart && { media_parts: [selectedPart] }),
-        ...(attached && {
-          media_parts: [
-            {
-              kind: "artifact",
-              artifact_id: attached.id,
-              expected_content_hash: attached.hash,
-              transform: { max_edge: 1024, frame_time_ms: attached.time },
-            },
-          ],
-        }),
-        ...(preview && {
-          ui_context: {
-            selected_refs: [
-              { kind: "shot", id: preview.shotId },
-              { kind: "artifact", id: preview.id },
-            ],
-          },
-        }),
-      });
+      return sendDirectorAgentMessage(projectId, id, { ...input, request_key: requestKey });
     },
     onMutate: () => setSubmitting(true),
     onSettled: () => {
@@ -393,7 +408,6 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
       setSubmitting(false);
     },
     onSuccess: () => {
-      setCreateGoal(false);
       studio?.showAttachment(null);
       setAttachment(null);
       setError(null);
@@ -402,6 +416,8 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
     onError: (cause) => {
       if (cause instanceof ApiError && cause.details.request_accepted === false) {
         sessionStorage.removeItem(pendingKey);
+        sessionStorage.removeItem(pendingKey + ":body");
+        sessionStorage.removeItem(pendingKey + ":intent");
         setPendingRequest(null);
       }
       const code = cause instanceof ApiError ? String(cause.details.code ?? cause.code) : "";
@@ -419,19 +435,59 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
     },
   });
 
-  function submitMessage(reuseKey?: string) {
+  function submitMessage(reuseKey?: string, continuing = false) {
     if (
       submitLock.current ||
+      !composerReady ||
+      scopePending ||
+      shotDirty ||
       !question.trim() ||
       (previewUrl && loadedPreview !== previewUrl) ||
       (awaitingReply && (!reuseKey || reuseKey !== pendingRequest))
     )
       return;
+    const selectedRefs = subject?.context.selected_refs ?? [];
+    const input: ConversationInput = {
+      content: question.trim(),
+      intent:
+        !discussion &&
+        (reuseKey ? sessionStorage.getItem(pendingKey + ":intent") === "create_goal" : continuing)
+          ? "create_goal"
+          : "conversation",
+      ...(research && { research_ref: research.research_ref }),
+      ...(knowledge && { knowledge_ref: knowledge.knowledge_ref }),
+      ...(selectedPart && { media_parts: [selectedPart] }),
+      ...(attached && {
+        media_parts: [
+          {
+            kind: "artifact",
+            artifact_id: attached.id,
+            expected_content_hash: attached.hash,
+            transform: { max_edge: 1024, frame_time_ms: attached.time },
+          },
+        ],
+      }),
+      ...((selectedRefs.length || subject?.context.episode_id || media) && {
+        ui_context: {
+          ...subject?.context,
+          selected_refs: [
+            ...selectedRefs,
+            ...(media && !scopedShot ? [{ kind: "shot" as const, id: media.shotId }] : []),
+            ...(media ? [{ kind: "artifact" as const, id: media.id }] : []),
+          ],
+        },
+      }),
+      ...(subject?.expectedVersions && { expected_versions: subject.expectedVersions }),
+    };
+    if (reuseKey && sessionStorage.getItem(pendingKey + ":body") !== JSON.stringify(input)) {
+      setError("讨论范围或内容已变化，请核对原请求的回执。");
+      return;
+    }
     submitLock.current = true;
     followLatest.current = true;
     setModelSetup(false);
     setError(null);
-    send.mutate({ content: question, reuseKey });
+    send.mutate({ input, reuseKey });
   }
 
   return (
@@ -450,7 +506,6 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
           aria-expanded={goalsOpen}
           onClick={() => {
             setGoalsOpen(!goalsOpen);
-            setCreateGoal(false);
           }}
         >
           持续目标
@@ -459,9 +514,14 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
           创作方向
         </Button>
       </header>
-      {goalsOpen && <DeliveryGoals key={projectId} projectId={projectId} />}
+      {goalsOpen && workspaceMatches && <DeliveryGoals key={projectId} projectId={projectId} />}
+      {shotScope && shotScope.shot.id === scopedShot && (
+        <Disclosure key={scopedShot} title="过往镜头对话与提案" compact lazy>
+          <DirectorAgentPanel projectId={projectId} {...shotScope} />
+        </Disclosure>
+      )}
       <p className="studio-chat-intro">随时告诉我你的想法，一起修改和完善作品。</p>
-      {open && (
+      {open && workspaceMatches && (
         <div className="direction-editor">
           <Button
             tone="ghost"
@@ -735,6 +795,28 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
           </p>
         )}
       </div>
+      {shotScope &&
+        shotScope.shot.id === scopedShot &&
+        threadId &&
+        shotProposalIds.map((proposalId) => (
+          <AgentProposalCard
+            key={`${scopedShot}:${proposalId}`}
+            proposalId={proposalId}
+            projectId={projectId}
+            shot={shotScope.shot}
+            dirty={shotScope.dirty}
+            threadId={threadId}
+            queryPrefix={["direction-thread", projectId, threadId, "shot-proposal"]}
+            enabled
+            hideOtherScopes
+            onApplied={shotScope.onApplied}
+            onReadRefresh={async () => {
+              await queryClient.invalidateQueries({
+                queryKey: queryKeys.scene.workspace(projectId, shotScope.shot.scene_id),
+              });
+            }}
+          />
+        ))}
       {pendingRequest && !submitting && (receipt.isError || receipt.data === null) && (
         <Button tone="ghost" onClick={() => void receipt.refetch()}>
           重新读取本次回执
@@ -762,27 +844,22 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
           )}
         </p>
       )}
-      <div className="studio-suggestions">
-        {["我想修改…", "帮我调整…", "继续优化…"].map((label) => (
-          <Button
-            tone="ghost"
-            key={label}
-            onClick={() => {
-              setQuestion((value) => value || label.replace("…", ""));
-              document.getElementById("project-director-message")?.focus();
-            }}
-          >
-            <Sparkles size={12} />
-            {label}
-          </Button>
-        ))}
-      </div>
       <form
         onSubmit={(event) => {
           event.preventDefault();
           submitMessage();
         }}
       >
+        {subject && (
+          <p data-testid="director-current-scope" className="muted">
+            当前讨论 · {subject.label}
+          </p>
+        )}
+        {shotDirty && (
+          <p role="status" data-testid="director-agent-dirty-guard">
+            镜头有未保存修改，请先保存后发送或采纳。
+          </p>
+        )}
         <Textarea
           id="project-director-message"
           aria-label="给导演的想法"
@@ -800,22 +877,40 @@ export function CreativeDirectionPanel({ projectId, goal }: CreativeDirectionPan
           }}
           rows={3}
           maxLength={16000}
+          disabled={!composerReady}
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
         />
         {goalsOpen && !discussion && (
-          <Checkbox checked={createGoal} onChange={(e) => setCreateGoal(e.target.checked)}>
-            将本条消息建立为持续目标
-          </Checkbox>
+          <Button
+            type="button"
+            tone="default"
+            disabled={
+              !composerReady ||
+              !question.trim() ||
+              send.isPending ||
+              awaitingReply ||
+              !!pendingRequest ||
+              shotDirty ||
+              scopePending
+            }
+            onClick={() => submitMessage(undefined, true)}
+          >
+            按这次要求持续推进
+          </Button>
         )}
         <Button
           aria-label="发送给导演"
+          data-testid="director-agent-send"
           type="submit"
           tone="primary"
           disabled={
             (!!previewUrl && loadedPreview !== previewUrl) ||
+            !composerReady ||
             !question.trim() ||
             send.isPending ||
+            shotDirty ||
+            scopePending ||
             awaitingReply
           }
         >

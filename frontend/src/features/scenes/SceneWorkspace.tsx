@@ -1,5 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 
 import type { ReferenceResolutionState } from "../../components/assets/AssetReferencePicker";
 import { Button, Dialog, Alert, Field, Select } from "../../components/ui";
@@ -329,6 +339,38 @@ export function SceneWorkspace({
     [data?.candidates, selected],
   );
   const parsedCandidates = useMemo(() => parseShotCandidates(candidates), [candidates]);
+  const currentPreview =
+    parsedCandidates.find(
+      (candidate) =>
+        candidate.artifactId === previewCandidate?.artifactId &&
+        candidate.stage === previewCandidate?.stage,
+    ) ?? null;
+  const showSubject = useContext(StudioSelection)?.showSubject;
+  const scene = data?.scene;
+  useLayoutEffect(() => {
+    if (!showSubject) return;
+    if (!scene || scene.id !== sceneId) {
+      showSubject({ label: "场景范围待读取", context: {}, pending: true });
+    } else
+      showSubject({
+        label: selected
+          ? `镜头 ${selected.shot_number} · ${scene.location_name}`
+          : scene.location_name,
+        context: {
+          episode_id: scene.episode_id,
+          selected_refs: [
+            { kind: "scene", id: scene.id },
+            ...(selected ? [{ kind: "shot" as const, id: selected.id }] : []),
+          ],
+        },
+        expectedVersions: {
+          ...(scene.version >= 1 ? { [`scene:${scene.id}`]: scene.version } : {}),
+          ...(selected ? { [`shot:${selected.id}`]: selected.version } : {}),
+        },
+        unsavedShot: Boolean(selected && designDirty),
+      });
+    return () => showSubject(null);
+  }, [showSubject, scene, sceneId, selected, designDirty]);
   const trace = selected ? (data?.trace?.[selected.id] ?? []) : [];
   const designDraft = selected ? (designDrafts[selected.id] ?? draftFromShot(selected)) : undefined;
 
@@ -574,7 +616,7 @@ export function SceneWorkspace({
             shots={shots}
             selectedShotId={selectedShotKey}
             subjects={selectedBindingRows}
-            onOpenDirector={() => requestFocus("director")}
+            onOpenDirector={focusProjectDirector}
             onSelectShot={selectShot}
             onIntent={(text) => {
               setIntentSeed((current) => ({
@@ -589,7 +631,7 @@ export function SceneWorkspace({
               projectId={projectId}
               shot={selected}
               candidates={candidates}
-              selectedCandidate={previewCandidate}
+              selectedCandidate={currentPreview}
               trace={trace}
             />
           </ResonanceStage>
@@ -597,7 +639,7 @@ export function SceneWorkspace({
             projectId={projectId}
             shots={shots}
             shotId={selectedShotKey}
-            candidate={previewCandidate}
+            candidate={currentPreview}
             bindings={selectedBindingRows}
           />
           <div ref={trayAnchor}>
@@ -606,7 +648,7 @@ export function SceneWorkspace({
               shot={selected}
               candidates={candidates}
               references={selectedReferences}
-              selectedCandidate={previewCandidate}
+              selectedCandidate={currentPreview}
               expanded={trayExpanded}
               onToggleExpanded={() => setTrayExpanded((value) => !value)}
               onPreviewCandidate={setPreviewCandidate}

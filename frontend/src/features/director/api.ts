@@ -188,16 +188,6 @@ export async function openProjectDirectorThread(projectId: string) {
   );
 }
 
-export async function openDirectorAgentThread(projectId: string, shotId: string) {
-  const csrf = await fetchCsrf();
-  return apiSend<components["schemas"]["DirectorAgentThreadRef"]>(
-    "POST",
-    directorPath(projectId, "agentThreads"),
-    { scope_type: "shot", scope_entity_id: shotId },
-    csrf,
-  );
-}
-
 export function readDirectorAgentThread(
   projectId: string,
   threadId: string,

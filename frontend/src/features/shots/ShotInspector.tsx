@@ -88,7 +88,9 @@ export function ShotInspector({
   const handledFocus = useRef<number | null>(null);
   const previousShotId = useRef(shot?.id);
   const currentShotId = useRef(shot?.id);
+  const currentDirty = useRef(designDirty);
   currentShotId.current = shot?.id;
+  currentDirty.current = designDirty;
   const setShotDirectorScope = useContext(SetShotDirectorScope);
 
   const handleSaved = useCallback(async () => {
@@ -103,7 +105,7 @@ export function ShotInspector({
       dirty: designDirty,
       onApplied: () => {
         if (currentShotId.current !== shot.id) return;
-        if (design.current?.acceptExternalSave()) void handleSaved();
+        if (!currentDirty.current && design.current?.acceptExternalSave()) void handleSaved();
         else void onFactsChanged();
       },
     });
