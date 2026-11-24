@@ -57,6 +57,49 @@ async def test_recovery_audit_has_bounded_stable_cursor(recovery):
             await audit_provider_recovery(session, workspace_id=None, limit=1001)
 
 
+@pytest.mark.parametrize(("operation_status", "code"), [
+    (None, "EXPERIMENT_SUBMISSION_RETIRED"),
+    ("rejected", "EXPERIMENT_SUBMISSION_RETIRED"),
+    ("unknown_submission", "PROVIDER_SUBMISSION_UNKNOWN"),
+])
+async def test_retired_work_does_not_admit_create_or_change_existing_operation(
+    recovery, monkeypatch, operation_status, code,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from app.execution.models import NodeRun
+    from app.execution.provider_execution import _execute_unified_media_node_run
+    from app.shared.errors import ValidationAppError
+
+    prepare = AsyncMock(side_effect=AssertionError("retired experiments cannot create"))
+    monkeypatch.setattr("app.execution.provider_execution.prepare_media_submission", prepare)
+    (run_id,) = await seed(recovery, remote=False)
+    async with recovery.factory() as session:
+        run = await session.get(NodeRun, run_id)
+        assert run is not None
+        run.input_snapshot = {**run.input_snapshot, "experiment_id": str(uuid4())}
+        operation = await session.scalar(select(ProviderOperation))
+        assert operation is not None
+        if operation_status is None:
+            await session.delete(operation)
+        else:
+            operation.status = operation_status
+        await session.commit()
+        with pytest.raises(ValidationAppError) as exc:
+            await _execute_unified_media_node_run(
+                session, run=run, node=recovery.node, node_type="keyframe",
+                snap=run.input_snapshot, obj_store=SimpleNamespace(), prompt="synthetic",
+                canonical_image_bytes=None, lead_identity_required=False,
+                has_canonical_binding=False,
+            )
+        assert exc.value.details["code"] == code
+        rows = (await session.scalars(select(ProviderOperation))).all()
+        assert [row.status for row in rows] == ([operation_status] if operation_status else [])
+    prepare.assert_not_awaited()
+
+
 async def test_worker_never_uses_current_connection_when_frozen_identity_is_missing(recovery):
     from types import SimpleNamespace
 

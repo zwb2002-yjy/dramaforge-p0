@@ -336,8 +336,9 @@ async def test_time_bound_advances_only_past_attempted_row_and_retries_after_wra
 
 
 @pytest.mark.parametrize("mode", ["normal", "recovery_only"])
+@pytest.mark.parametrize("experiment", [False, True])
 async def test_remote_identity_resumes_interrupted_download_with_zero_create(
-    recovery, monkeypatch, mode
+    recovery, monkeypatch, mode, experiment
 ):
     import asyncio
     import hashlib
@@ -379,6 +380,8 @@ async def test_remote_identity_resumes_interrupted_download_with_zero_create(
         node.node_key = "keyframe"
         run = await session.get(NodeRun, run_id)
         run.input_snapshot = {"execution_identity": identity.model_dump(mode="json")}
+        if experiment:
+            run.input_snapshot = {**run.input_snapshot, "experiment_id": str(uuid4())}
         operation = await session.scalar(select(ProviderOperation))
         operation.selection_plan = {"execution_identity": identity.model_dump(mode="json")}
         operation.request_summary = dict(operation.selection_plan)

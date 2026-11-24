@@ -136,6 +136,66 @@ async def _make_keyframe_artifact(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("video", [False, True])
+async def test_archived_artifact_needs_its_exact_formal_promotion_receipt(session, video):
+    project, shot, user = await _seed(session)
+    artifact = await _make_keyframe_artifact(
+        session, project=project, shot_id=shot.id, user=user,
+        node_type="video" if video else "keyframe",
+    )
+    await approve_candidate(session, shot=shot, artifact=artifact, actor_id=user.id, video=video)
+    producer = await session.get(NodeRun, artifact.produced_by_run_id)
+    branch_id = str(uuid4())
+    original = dict(producer.input_snapshot)
+    producer.input_snapshot = {
+        **original, "execution_branch": "experiment", "experiment_id": branch_id,
+    }
+    await session.flush()
+    formal = set_formal_video if video else set_formal_keyframe
+
+    async def assert_rejected() -> None:
+        candidates = await list_formal_candidates(
+            session, project_id=project.id, shot_ids=[shot.id],
+        )
+        assert candidates == {shot.id: []}
+        with pytest.raises(ValidationAppError, match="not a (keyframe|video) result"):
+            await formal(session, project_id=project.id, shot_id=shot.id, artifact_id=artifact.id)
+        assert shot.version == 1
+
+    await assert_rejected()
+    if not video:
+        # An existing Formal pointer remains a production fact during the cutover.
+        shot.formal_keyframe_artifact_id = artifact.id
+        existing = await require_formal_keyframe(session, project_id=project.id, shot_id=shot.id)
+        assert existing == artifact
+        shot.formal_keyframe_artifact_id = None
+
+    promotion = NodeRun(
+        project_id=project.id, graph_version_id=producer.graph_version_id,
+        graph_node_id=producer.graph_node_id, attempt_no=producer.attempt_no + 1,
+        idempotency_key=f"historical-promotion-{uuid4()}", input_hash="a" * 64,
+        status="completed", result_artifact_id=artifact.id, reused_from_run_id=producer.id,
+        created_by=user.id, input_snapshot={
+            **original, "execution_branch": "formal", "adopted_from_experiment_id": branch_id,
+            "adopted_candidate_run_id": str(uuid4()),
+        },
+    )
+    session.add(promotion)
+    await session.flush()
+    await assert_rejected()
+    promotion.input_snapshot = {
+        **promotion.input_snapshot, "adopted_candidate_run_id": str(producer.id),
+    }
+    await session.flush()
+    [candidate] = (await list_formal_candidates(
+        session, project_id=project.id, shot_ids=[shot.id],
+    ))[shot.id]
+    assert candidate["artifact_id"] == artifact.id and candidate["node_run_id"] == promotion.id
+    await formal(session, project_id=project.id, shot_id=shot.id, artifact_id=artifact.id)
+    assert shot.version == 2 and artifact.produced_by_run_id == producer.id
+
+
+@pytest.mark.asyncio
 async def test_set_formal_keyframe_accepts_keyframe_artifact(session: AsyncSession) -> None:
     project, shot, user = await _seed(session)
     artifact = await _make_keyframe_artifact(session, project=project, shot_id=shot.id, user=user)
@@ -177,8 +237,13 @@ async def test_internal_formal_writer_has_no_ungated_default(session, video, ver
             artifact=artifact,
             actor_id=user.id,
             video=video,
-            verdict="approved" if verdict in {"stale", "deleted_evidence"} else verdict,
+            verdict=("rejected" if verdict == "demo_confirmed" else
+                     "approved" if verdict in {"stale", "deleted_evidence"} else verdict),
         )
+        if verdict == "demo_confirmed":
+            # This value exists only in historical evidence.
+            decision.decision = "demo_confirmed"
+            await session.flush()
         if verdict == "deleted_evidence":
             from datetime import UTC, datetime
 

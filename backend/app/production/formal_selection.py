@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.models import Shot
+from app.execution.branches import experiment_id, is_experiment_run
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.models import GraphVersion, ProductionGraph
 from app.shared.errors import ValidationAppError
@@ -53,6 +54,72 @@ class _ShotVersionConflict(ValidationAppError):
         )
         self.code = "CONFLICT"
         self.status_code = 409
+
+
+async def _promoted_runs(
+    session: AsyncSession, *, project_id: UUID, producers: list[NodeRun],
+) -> dict[UUID, list[NodeRun]]:
+    archived_ids = [run.id for run in producers if experiment_id(run.input_snapshot)]
+    if not archived_ids:
+        return {}
+    rows = await session.scalars(select(NodeRun).where(
+        NodeRun.project_id == project_id, NodeRun.reused_from_run_id.in_(archived_ids),
+    ).order_by(NodeRun.attempt_no.desc(), NodeRun.created_at.desc(), NodeRun.id.desc()))
+    promoted: dict[UUID, list[NodeRun]] = {}
+    for run in rows:
+        if run.reused_from_run_id is not None:
+            promoted.setdefault(run.reused_from_run_id, []).append(run)
+    return promoted
+
+
+def _matches_candidate(artifact: Artifact, run: NodeRun, node: GraphNode, shot_id: UUID) -> bool:
+    expected_type = "image" if node.node_type == "keyframe" else "video"
+    expected_stage = "image_keyframe" if node.node_type == "keyframe" else "video"
+    snapshot = run.input_snapshot or {}
+    snapshot_shot = snapshot.get("shot_id")
+    snapshot_stage = snapshot.get("stage")
+    snapshot_node = snapshot.get("node_key")
+    return (
+        run.status in _SUCCESSFUL_RUN_STATUSES
+        and artifact.artifact_type == expected_type
+        and artifact.storage_state in _AVAILABLE_ARTIFACT_STATES
+        and artifact.deleted_at is None
+        and run.result_artifact_id in (None, artifact.id)
+        and (snapshot_shot is None or str(snapshot_shot) == str(shot_id))
+        and (snapshot_stage is None or str(snapshot_stage) == expected_stage)
+        and (snapshot_node is None or str(snapshot_node) == node.node_key)
+    )
+
+
+def _eligible_run(
+    artifact: Artifact,
+    producer: NodeRun,
+    node: GraphNode,
+    shot_id: UUID,
+    promotions: list[NodeRun],
+) -> NodeRun | None:
+    if not _matches_candidate(artifact, producer, node, shot_id):
+        return None
+    if not is_experiment_run(producer.input_snapshot):
+        return producer
+    branch_id = experiment_id(producer.input_snapshot)
+    if branch_id is None or producer.result_artifact_id != artifact.id:
+        return None
+    for run in promotions:
+        snap = run.input_snapshot or {}
+        if (
+            not is_experiment_run(snap)
+            and snap.get("execution_branch") == "formal"
+            and run.reused_from_run_id == producer.id
+            and run.result_artifact_id == artifact.id
+            and run.graph_version_id == producer.graph_version_id
+            and run.graph_node_id == producer.graph_node_id
+            and snap.get("adopted_candidate_run_id") == str(producer.id)
+            and snap.get("adopted_from_experiment_id") == branch_id
+            and _matches_candidate(artifact, run, node, shot_id)
+        ):
+            return run
+    return None
 
 
 async def _candidate_lineage(
@@ -94,30 +161,12 @@ async def _candidate_lineage(
     if row is None:
         return None
 
-    artifact, run, node = row
-    if run.status not in _SUCCESSFUL_RUN_STATUSES:
-        return None
+    artifact, producer, node = row
     if artifact.artifact_type != expected_artifact_type:
         return None
-    if artifact.storage_state not in _AVAILABLE_ARTIFACT_STATES:
-        return None
-    if artifact.deleted_at is not None:
-        return None
-    if run.result_artifact_id is not None and run.result_artifact_id != artifact.id:
-        return None
-
-    snapshot = dict(run.input_snapshot or {})
-    snapshot_shot_id = snapshot.get("shot_id")
-    if snapshot_shot_id is not None and str(snapshot_shot_id) != str(shot_id):
-        return None
-    snapshot_stage = snapshot.get("stage")
-    expected_snapshot_stage = "image_keyframe" if expected_stage == "keyframe" else "video"
-    if snapshot_stage is not None and str(snapshot_stage) != expected_snapshot_stage:
-        return None
-    snapshot_node_key = snapshot.get("node_key")
-    if snapshot_node_key is not None and str(snapshot_node_key) != node.node_key:
-        return None
-    return artifact, run, node
+    promotions = await _promoted_runs(session, project_id=project_id, producers=[producer])
+    run = _eligible_run(artifact, producer, node, shot_id, promotions.get(producer.id, []))
+    return (artifact, run, node) if run is not None else None
 
 
 async def list_candidate_facts(
@@ -130,8 +179,8 @@ async def list_candidate_facts(
 
     This is a read-side projection of the existing ``NodeRun`` + ``Artifact``
     lineage.  It deliberately does not introduce a Candidate table or a
-    second formal-output truth.  Experiment branch rows can still be returned
-    by the scene workspace alongside these concrete artifacts.
+    second formal-output truth. Archived experimental artifacts require their
+    existing formal promotion receipt.
     """
     result: dict[UUID, list[dict[str, object]]] = {shot_id: [] for shot_id in shot_ids}
     if not shot_ids:
@@ -157,31 +206,16 @@ async def list_candidate_facts(
             .order_by(Artifact.created_at.desc())
         )
     ).all()
-    for artifact, run, node, graph in rows:
-        if run.status not in _SUCCESSFUL_RUN_STATUSES:
+    promotions = await _promoted_runs(
+        session, project_id=project_id, producers=[producer for _, producer, _, _ in rows],
+    )
+    for artifact, producer, node, graph in rows:
+        run = _eligible_run(
+            artifact, producer, node, graph.scope_entity_id, promotions.get(producer.id, []),
+        )
+        if run is None:
             continue
-        expected_stage = "keyframe" if node.node_type == "keyframe" else "video"
-        expected_type = "image" if expected_stage == "keyframe" else "video"
-        if artifact.artifact_type != expected_type:
-            continue
-        if artifact.storage_state not in _AVAILABLE_ARTIFACT_STATES:
-            continue
-        if artifact.deleted_at is not None:
-            continue
-        if run.result_artifact_id is not None and run.result_artifact_id != artifact.id:
-            continue
-        snapshot = dict(run.input_snapshot or {})
-        snapshot_shot_id = snapshot.get("shot_id")
-        if snapshot_shot_id is not None and str(snapshot_shot_id) != str(graph.scope_entity_id):
-            continue
-        snapshot_stage = snapshot.get("stage")
-        if snapshot_stage is not None and str(snapshot_stage) != (
-            "image_keyframe" if expected_stage == "keyframe" else "video"
-        ):
-            continue
-        snapshot_node_key = snapshot.get("node_key")
-        if snapshot_node_key is not None and str(snapshot_node_key) != node.node_key:
-            continue
+        stage = "image_keyframe" if node.node_type == "keyframe" else "video"
         result.setdefault(graph.scope_entity_id, []).append(
             {
                 # ``id`` keeps the envelope convenient for existing opaque
@@ -191,7 +225,7 @@ async def list_candidate_facts(
                 "artifact_id": artifact.id,
                 "node_run_id": run.id,
                 "node_key": node.node_key,
-                "stage": "image_keyframe" if expected_stage == "keyframe" else "video",
+                "stage": stage,
                 "status": run.status,
                 "artifact_type": artifact.artifact_type,
                 "mime_type": artifact.mime_type,

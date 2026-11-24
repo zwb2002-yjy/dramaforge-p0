@@ -22,6 +22,12 @@ def experiment_id(snapshot: Mapping[str, Any] | None) -> str | None:
     return normalized or None
 
 
+def is_experiment_run(snapshot: Mapping[str, Any] | None) -> bool:
+    return experiment_id(snapshot) is not None or (
+        snapshot is not None and snapshot.get("execution_branch") == "experiment"
+    )
+
+
 def branch_priority(
     candidate_snapshot: Mapping[str, Any] | None,
     target_snapshot: Mapping[str, Any] | None,

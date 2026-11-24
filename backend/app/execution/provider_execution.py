@@ -19,6 +19,7 @@ from app.consistency.identity_policy import (
 )
 from app.events.models import OutboxEvent
 from app.execution.artifact_lineage import get_or_create_artifact
+from app.execution.branches import is_experiment_run
 from app.execution.media_io import (
     _apply_media_metadata,
     _detected_media_format,
@@ -424,6 +425,11 @@ async def _execute_unified_media_node_run(
         create_status = "resumed"
 
     if op is None or resubmit:
+        if is_experiment_run(snap):
+            raise ValidationAppError(
+                "历史实验任务只可核对已提交的操作",
+                details={"code": "EXPERIMENT_SUBMISSION_RETIRED"},
+            )
         # New submission. Resolve via the shared selection engine.
         prepared = await prepare_media_submission(
             session,
