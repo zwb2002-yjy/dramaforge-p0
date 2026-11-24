@@ -1,0 +1,62 @@
+{
+  "contract": {
+    "documentation_source": {
+      "notes": "Offline OpenAI-compatible speech contract for one synchronous WAV response from a configured model.",
+      "verified_at": "2026-11-24"
+    },
+    "wire_template": {
+      "host": "https://configured-service.test",
+      "method": "POST",
+      "path": "/v1/audio/speech",
+      "headers": {
+        "Accept": "audio/wav",
+        "Content-Type": "application/json"
+      },
+      "request_body": {
+        "model": "<configured-model-id>",
+        "input": "<text>",
+        "voice": "<configured-voice-id>",
+        "response_format": "wav",
+        "speed": 1.0
+      },
+      "status_machine": [
+        "synchronous"
+      ],
+      "success_response": {
+        "content_type": "audio/wav",
+        "body": "<RIFF/WAVE bytes>"
+      }
+    }
+  },
+  "manifest": {
+    "manifest_version": "2026-11-24",
+    "provider_type": "openai_compatible_media",
+    "protocol_profile": "openai_speech_v1",
+    "model_id": "@contract/openai-speech-wav",
+    "model_revision": "v1",
+    "media_kind": "voice",
+    "display_name": "通用语音合成：文本转 WAV",
+    "lifecycle": "active",
+    "catalog_source": "protocol_contract",
+    "documented_at": "2026-11-24",
+    "implementation_status": "contract_tested",
+    "operations": {
+      "voice.generate": {
+        "operation": "voice.generate",
+        "capabilities": ["voice.generate"],
+        "output_constraints": {"response_format": "wav"},
+        "reference_constraints": {},
+        "exclusive_groups": []
+      }
+    },
+    "option_schema": {"namespace": "", "options": {}},
+    "evidence": {
+      "protocol_fixture": {
+        "source_type": "contract_fixture",
+        "source_url": "repository:backend/tests/unit/test_speech_runtime.py",
+        "checked_at": "2026-11-24"
+      }
+    }
+  },
+  "manifest_hash": "e4fbf65a2fa0bb84e92b6a41e4c954906157178a769db8f63a00cdc18510856b"
+}

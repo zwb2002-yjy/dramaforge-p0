@@ -96,10 +96,18 @@ async def test_adapter_posts_one_request_and_decodes_wav():
     assert adapter.blobs[result["remote_task_id"]] == WAV
     assert len(seen) == 1
     request = seen[0]
+    assert request.method == "POST"
     assert request.url.path == "/v1/audio/speech"
     assert request.headers["authorization"] == "Bearer test-key"
-    body = json.loads(request.content)
-    assert body["voice"] == "v1" and body["input"] == "古桥始建于明代。"
+    assert request.headers["accept"] == "audio/wav"
+    assert request.headers["content-type"] == "application/json"
+    assert json.loads(request.content) == {
+        "model": "voice-model",
+        "input": "古桥始建于明代。",
+        "voice": "v1",
+        "response_format": "wav",
+        "speed": 1.0,
+    }
 
 
 @pytest.mark.asyncio
