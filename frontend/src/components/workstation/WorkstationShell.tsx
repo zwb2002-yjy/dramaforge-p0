@@ -352,6 +352,18 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
           : projectId || location.search.panel || location.search.create
             ? { to: "/", search: {}, label: "返回我的项目" }
             : null;
+  const pageReturn = backTarget && (
+    <nav
+      className={primary === "project" ? "studio-parent-return" : "df-workspace-return"}
+      aria-label="页面返回"
+      data-testid="workspace-return"
+    >
+      <Link to={backTarget.to} search={backTarget.search} hash={backTarget.hash} activeProps={{}}>
+        <ArrowLeft size={16} aria-hidden="true" />
+        {backTarget.label}
+      </Link>
+    </nav>
+  );
   const needsProjectContext = Boolean(projectId);
   const projectContent = needsProjectContext ? (
     projectContext.isPending || (!projectContext.isError && activatedProjectId !== projectId) ? (
@@ -402,6 +414,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
             <strong>DramaForge 机构版</strong>
             <span> · 智能创意平台</span>
           </Link>
+          {backTarget?.to !== "/" && pageReturn}
           <Link to="/settings/models" search={settingsSearch} aria-label="平台设置">
             <Settings size={18} />
           </Link>
@@ -616,19 +629,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
       )}
 
       <div className="df-shell-content">
-        {backTarget && (
-          <nav className="df-workspace-return" aria-label="页面返回" data-testid="workspace-return">
-            <Link
-              to={backTarget.to}
-              search={backTarget.search}
-              hash={backTarget.hash}
-              activeProps={{}}
-            >
-              <ArrowLeft size={16} aria-hidden="true" />
-              {backTarget.label}
-            </Link>
-          </nav>
-        )}
+        {primary !== "project" && pageReturn}
         <StudioSelection.Provider value={{ media, show, attachment, showAttachment }}>
           <ProjectNavigationContext.Provider
             value={

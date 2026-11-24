@@ -10,6 +10,24 @@ const json = (data: unknown) =>
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
+function previewWithoutGeneration(
+  init: RequestInit | undefined,
+  projectId = "p1",
+  fingerprint = "a".repeat(64),
+) {
+  const body = JSON.parse(String(init?.body));
+  return json({
+    project_id: projectId,
+    edit_session_id: body.edit_session_id,
+    timeline_version: body.expected_timeline_version,
+    preparation_fingerprint: fingerprint,
+    reuse: [],
+    operations: [],
+    blockers: [],
+    max_external_model_operations: 0,
+  });
+}
+
 function mount({ projectId = "p1", sessionId = "cut1", version = 1 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderHook(
@@ -33,10 +51,11 @@ afterEach(() => vi.restoreAllMocks());
 describe("FinalFilm observation", () => {
   it("reads only exact tail identities and admits just one explicit export intent", async () => {
     const calls: string[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       calls.push(url);
       if (url.endsWith("/final-films")) return json([]);
+      if (url.endsWith("/prepare-preview")) return previewWithoutGeneration(init);
       if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
       if (url.endsWith("/prepare"))
         return json({ preparation_fingerprint: "a".repeat(64), node_run_ids: ["r1", "r2"] });
@@ -77,6 +96,7 @@ describe("FinalFilm observation", () => {
       const url = String(input);
       calls.push(url);
       if (url.endsWith("/final-films")) return json([]);
+      if (url.endsWith("/prepare-preview")) return previewWithoutGeneration(init);
       if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
       if (url.endsWith("/prepare"))
         return json({ preparation_fingerprint: "a".repeat(64), node_run_ids: ["r1"] });
@@ -125,10 +145,11 @@ describe("FinalFilm observation", () => {
 
 it("refuses an incomplete preparation receipt without rendering or retrying", async () => {
   const calls: string[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     calls.push(url);
     if (url.endsWith("/final-films")) return json([]);
+    if (url.endsWith("/prepare-preview")) return previewWithoutGeneration(init);
     if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
     if (url.endsWith("/prepare")) return json({ node_run_ids: [] });
     throw new Error("Unexpected request: " + url);
@@ -144,10 +165,11 @@ it("refuses an incomplete preparation receipt without rendering or retrying", as
 
 it("stops on an ambiguous tail submission without rendering or retrying", async () => {
   const calls: string[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     calls.push(url);
     if (url.endsWith("/final-films")) return json([]);
+    if (url.endsWith("/prepare-preview")) return previewWithoutGeneration(init);
     if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
     if (url.endsWith("/prepare")) {
       return json({ preparation_fingerprint: "a".repeat(64), node_run_ids: ["r1"] });
@@ -184,6 +206,8 @@ it("keeps real UUID export keys within the server limit and distinguishes saved 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (url.endsWith("/final-films")) return json([]);
+    if (url.endsWith("/prepare-preview"))
+      return previewWithoutGeneration(init, projectId, fingerprint);
     if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
     if (url.endsWith("/prepare"))
       return json({ preparation_fingerprint: fingerprint, node_run_ids: [] });

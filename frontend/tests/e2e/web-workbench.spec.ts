@@ -94,13 +94,18 @@ for (const width of [1920, 1440, 1024, 768]) {
         await expect
           .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
           .toBe(true);
-        if (!url.startsWith("/settings") && !url.startsWith("/projects/"))
-          await expect(page.locator(".df-context-sidebar")).toHaveCount(0);
-        else
-          await expect(page.locator(".df-context-sidebar")).toBeVisible({ visible: width >= 1100 });
+        const projectRoute = url.startsWith("/projects/");
+        const settingsRoute = url.startsWith("/settings");
+        const sidebar = page.locator(".df-context-sidebar");
+        const sidebarVisible = (projectRoute && width >= 800) || (settingsRoute && width >= 1100);
+        if (projectRoute || settingsRoute) {
+          await expect(sidebar).toBeVisible({ visible: sidebarVisible });
+        } else {
+          await expect(sidebar).toHaveCount(0);
+        }
         const content = await page.locator(".df-shell-content").boundingBox();
-        expect(content!.width).toBeGreaterThan(width >= 1100 ? width * 0.7 : width * 0.85);
-        if (url.includes("/projects/")) {
+        expect(content!.width).toBeGreaterThan(width * (sidebarVisible ? 0.7 : 0.85));
+        if (projectRoute) {
           // One project navigation only; the in-page step map is gone.
           await expect(page.getByRole("navigation", { name: "创作流程" })).toHaveCount(0);
         }
@@ -123,8 +128,11 @@ test("lobby, creation and workspace management are separate tasks", async ({ pag
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await expect(page.getByRole("heading", { name: "新建项目", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();
-  await expect(page.getByRole("combobox", { name: "创作起点" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "创建并进入剧本" })).toBeInViewport();
+  const startType = page.getByRole("combobox", { name: "创作起点" });
+  await expect(startType).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "创建并进入工作台" })).toBeInViewport();
+  await page.getByRole("button", { name: "创作起点与模式" }).click();
+  await expect(startType).toBeVisible();
   await page.goto("/?panel=workspace");
   await expect(page.getByRole("heading", { name: "工作空间", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();
@@ -144,7 +152,7 @@ test("navigation folds on resize and does not obscure the creation workflow", as
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
   await page
     .getByRole("navigation", { name: "创作导航" })
-    .getByRole("link", { name: "角色与素材" })
+    .getByRole("link", { name: "素材", exact: true })
     .click();
   await expect(page).toHaveURL(/\/assets$/);
 });

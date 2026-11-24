@@ -10,28 +10,32 @@ test("the overview keeps engine details behind one disclosure and one project na
   // Only one project navigation exists; there is no second in-page step map.
   await expect(page.getByRole("navigation", { name: "创作流程" })).toHaveCount(0);
   const nav = page.getByRole("navigation", { name: "创作导航", exact: true });
-  await expect(nav).toContainText("故事剧本");
-  await expect(nav).toContainText("剪辑成片");
+  await expect(nav).toContainText("故事内容");
+  await expect(nav).toContainText("交付");
   await expect(page.getByTestId("production-stage-prompt")).not.toBeVisible();
   await page.getByRole("button", { name: "查看执行环节", exact: true }).click();
   await expect(page.getByTestId("production-stage-prompt")).toBeVisible();
 });
 
-test("every creative workspace offers one next step without generating", async ({ page }) => {
+test("each creative workspace can reach the next stage through studio navigation without generating", async ({
+  page,
+}) => {
   const state = await installProfessionalMock(page);
-  const expected: Record<string, [string, RegExp]> = {
-    script: ["准备角色与素材", /\/assets$/],
-    assets: ["进入分镜制作", /\/scenes$/],
-    scenes: ["进入审片确认", /\/review$/],
-    review: ["进入剪辑成片", /\/edit$/],
-    edit: ["返回项目总览", /\/production$/],
-  };
-  for (const [view, [label, target]] of Object.entries(expected)) {
+  for (const [view, label, destination, advanced] of [
+    ["script", "素材", "assets", false],
+    ["assets", "分镜制作", "scenes", true],
+    ["scenes", "审片确认", "review", true],
+    ["review", "交付", "edit", false],
+    ["edit", "项目", "", false],
+  ] as const) {
     await page.goto(`/projects/${PROJECT_ID}/${view}`);
-    const next = page.getByTestId("project-stage-guide");
+    const navigation = page.getByRole("navigation", { name: "创作导航", exact: true });
+    const next = navigation.getByRole("link", { name: label, exact: true });
+    if (advanced && !(await next.isVisible()))
+      await navigation.getByRole("button", { name: "制作工具" }).click();
     await expect(next).toHaveCount(1);
-    await expect(next).toContainText(label);
-    await expect(next).toHaveAttribute("href", target);
+    await next.click();
+    await expect(page).toHaveURL(`/projects/${PROJECT_ID}${destination ? "/" + destination : ""}`);
   }
   expect(state.editing.requests.filter((request) => request.method === "POST")).toEqual([]);
 });
@@ -44,18 +48,23 @@ test("the studio uses the documented neutral workbench tokens at a wide desktop 
   await page.goto(`/projects/${PROJECT_ID}/production`);
   await expect(page.locator(".qc-project-canvas")).toBeVisible();
   const values = await page.evaluate(() => {
-    const style = getComputedStyle(document.documentElement);
+    const style = getComputedStyle(document.querySelector(".df-global-shell")!);
     const canvas = document.querySelector(".qc-project-canvas")!.getBoundingClientRect();
     return {
       control: style.getPropertyValue("--df-radius-control").trim(),
       background: style.getPropertyValue("--df-surface-0").trim(),
       width: canvas.width,
+      canvasRight: canvas.right,
+      directorLeft: document.querySelector("#project-chat-rail")!.getBoundingClientRect().left,
+      directorWidth: document.querySelector("#project-chat-rail")!.getBoundingClientRect().width,
       viewport: innerWidth,
       overflow: document.documentElement.scrollWidth > innerWidth,
     };
   });
   expect(values.control).toBe("6px");
-  expect(values.background).toBe("#111315");
-  expect(values.width).toBeGreaterThan(1500);
+  expect(values.background).toBe("#0d1819");
+  expect(values.width).toBeGreaterThan(values.viewport / 2);
+  expect(values.directorWidth).toBeGreaterThan(250);
+  expect(values.canvasRight).toBeLessThanOrEqual(values.directorLeft + 1);
   expect(values.overflow).toBe(false);
 });

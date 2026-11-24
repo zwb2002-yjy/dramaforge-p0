@@ -58,11 +58,11 @@ test("global navigation owns projects and settings; the project top bar controls
   await page.goto(`/projects/${PROJECT_ID}/production`);
 
   const primaryNavigation = page.getByRole("navigation", { name: "一级导航" });
-  await expect(primaryNavigation.getByRole("link", { name: "我的项目" })).toBeVisible();
-  const creationEntry = page.getByRole("button", { name: "项目导航" });
-  await expect(primaryNavigation.getByRole("link")).toHaveCount(3);
+  const brand = page.locator(".institution-brandbar");
+  await expect(brand.getByRole("link", { name: /DramaForge 机构版/ })).toHaveAttribute("href", "/");
+  await expect(brand.getByRole("link", { name: "平台设置" })).toBeVisible();
+  const creationEntry = page.getByRole("button", { name: "项目导航", exact: true });
   await expect(creationEntry).toHaveAttribute("aria-controls", "project-navigation");
-  await expect(primaryNavigation.getByRole("link", { name: "设置" })).toBeVisible();
 
   await creationEntry.click();
   await expect(creationEntry).toHaveAttribute("aria-expanded", "false");
@@ -72,13 +72,24 @@ test("global navigation owns projects and settings; the project top bar controls
   await expect(page.getByText("正在恢复上次创作位置…")).toHaveCount(0);
 
   const creationNavigation = page.getByRole("navigation", { name: "创作导航" });
-  await expect(creationNavigation.getByRole("link")).toHaveCount(8);
-  await expect(creationNavigation).toContainText(
-    /项目总览.*项目资料.*文化研究.*故事剧本.*角色与素材.*分镜制作.*审片确认.*剪辑成片/s,
-  );
-  await expect(creationNavigation).toContainText("审片确认");
-  await expect(creationNavigation).not.toContainText("专业");
-  await expect(page.getByRole("link", { name: "项目总览" })).toHaveAttribute(
+  for (const [name, suffix] of [
+    ["项目", ""],
+    ["资料", "/files"],
+    ["研究", "/research"],
+    ["内容", "/script"],
+    ["素材", "/assets"],
+    ["交付", "/edit"],
+  ]) {
+    await expect(creationNavigation.getByRole("link", { name, exact: true })).toHaveAttribute(
+      "href",
+      "/projects/" + PROJECT_ID + suffix,
+    );
+  }
+  const tools = creationNavigation.getByRole("button", { name: "制作工具" });
+  await expect(creationNavigation.getByRole("link", { name: "审片确认" })).not.toBeVisible();
+  await tools.click();
+  await expect(creationNavigation.getByRole("link", { name: "审片确认" })).toBeVisible();
+  await expect(creationNavigation.getByRole("link", { name: "制作进度" })).toHaveAttribute(
     "aria-current",
     "page",
   );
@@ -91,7 +102,7 @@ test("global navigation owns projects and settings; the project top bar controls
   await page.evaluate(() => {
     (window as typeof window & { __dfNavigationMarker?: string }).__dfNavigationMarker = "alive";
   });
-  await page.getByRole("link", { name: "设置" }).click();
+  await page.getByRole("link", { name: "平台设置", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/models(?:\?|$)/);
   await expect
     .poll(() =>
@@ -119,15 +130,15 @@ test("global navigation owns projects and settings; the project top bar controls
 test("Project navigation survives losing tab-scoped context", async ({ page }) => {
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/script`);
-  await expect(page.getByRole("heading", { name: "故事剧本" })).toBeVisible();
+  await expect(page.getByLabel("剧本文本")).toBeVisible();
 
   await page.evaluate(() => sessionStorage.clear());
-  await page.getByRole("link", { name: "设置" }).click();
+  await page.getByRole("link", { name: "平台设置", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/models(?:\?|$)/);
   await page.getByRole("link", { name: "返回工作台", exact: true }).click();
 
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}/script`);
-  await expect(page.getByRole("heading", { name: "故事剧本" })).toBeVisible();
+  await expect(page.getByLabel("剧本文本")).toBeVisible();
   await expect(page.getByText(/workspace context required/)).toHaveCount(0);
 });
 
@@ -139,13 +150,20 @@ test("project reentry preserves the scene and exposes production and editing at 
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expect(page.getByRole("navigation", { name: "创作导航" })).toBeVisible();
-  await page.getByRole("link", { name: "我的项目", exact: true }).click();
+  await page.getByRole("link", { name: "切换项目", exact: true }).click();
   await expect(page.getByRole("heading", { name: "我的项目" })).toBeVisible();
-  await page.getByRole("button", { name: /进入工作台/ }).click();
+  await page
+    .getByRole("article", { name: "统一创作主链验收" })
+    .getByRole("button", { name: /统一创作主链验收/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
+  await page.getByRole("link", { name: "继续上次工作" }).click();
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  await page.getByRole("link", { name: "项目总览", exact: true }).click();
+  await page.getByRole("button", { name: "制作工具" }).click();
+  await page.getByRole("link", { name: "制作进度", exact: true }).click();
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}/production`);
-  await page.getByRole("link", { name: "剪辑成片", exact: true }).click();
+  await page.getByRole("link", { name: "交付", exact: true }).click();
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}/edit`);
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
@@ -189,7 +207,9 @@ test("mobile keeps L1 fixed and exposes L2 as a labelled drawer without overflow
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/projects/${PROJECT_ID}/scenes`);
 
-  await expect(page.getByRole("navigation", { name: "一级导航" })).toBeVisible();
+  await expect(
+    page.locator(".institution-brandbar").getByRole("link", { name: /DramaForge 机构版/ }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
   await expect(page.locator("#project-navigation")).toBeVisible();
   await expect(page.getByRole("navigation", { name: "创作导航" })).toBeVisible();
@@ -199,7 +219,7 @@ test("mobile keeps L1 fixed and exposes L2 as a labelled drawer without overflow
 
   await page
     .getByRole("navigation", { name: "创作导航" })
-    .getByRole("link", { name: "故事剧本", exact: true })
+    .getByRole("link", { name: "内容", exact: true })
     .click();
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}/script`);
   await expect(page.getByRole("button", { name: "项目导航", exact: true })).toHaveAttribute(
@@ -227,7 +247,7 @@ test("mobile keeps L1 fixed and exposes L2 as a labelled drawer without overflow
   await expect(drawer).not.toBeVisible();
   await expect(page.getByRole("button", { name: "项目导航", exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "设置" }).click();
+  await page.getByRole("link", { name: "平台设置", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/models(?:\?|$)/);
   await expect(page.getByRole("navigation", { name: "设置导航" })).not.toBeVisible();
   await page.getByRole("link", { name: "设置", exact: true }).click();
@@ -335,6 +355,10 @@ test("mobile Review keeps the keyframe and normalized annotation surface inside 
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
   await page
     .getByRole("navigation", { name: "创作导航" })
+    .getByRole("button", { name: "制作工具" })
+    .click();
+  await page
+    .getByRole("navigation", { name: "创作导航" })
     .getByRole("link", { name: "审片确认", exact: true })
     .click();
 
@@ -427,7 +451,7 @@ test("settings activation reveals navigation without resetting the page, and ret
   await page.goto(scenePath);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await page.getByRole("button", { name: "项目导航", exact: true }).click();
-  await page.getByRole("link", { name: "设置", exact: true }).click();
+  await page.getByRole("link", { name: "平台设置", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
   await page.getByRole("link", { name: "账号", exact: true }).click();
   const settingsUrl = page.url();
@@ -495,15 +519,17 @@ test("new project keeps essentials visible and retains collapsed options without
   await page.goto("/?create=true");
   await expect(page.getByRole("region", { name: "新建项目" })).toBeVisible();
   await expect(page.getByLabel("项目名", { exact: true })).toBeFocused();
-  await expectSelectValue(page.getByLabel("新项目工作空间"), WORKSPACE_ID);
-  await expect(page.getByLabel("创作起点", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("新项目工作空间")).toHaveCount(0);
+  await expect(page.getByLabel("创作起点", { exact: true })).not.toBeVisible();
   await page.getByLabel("项目名", { exact: true }).fill("未提交的作品");
-  const options = page.getByRole("region", { name: "新建项目" }).getByRole("button").first();
+  const options = page.getByRole("button", { name: "创作起点与模式", exact: true });
   await options.focus();
   await page.keyboard.press("Enter");
   await selectValue(page.getByLabel("创作起点", { exact: true }), "TEMPLATE");
   await selectValue(page.getByLabel("创作模板", { exact: true }), "single_monologue_v1");
   await selectValue(page.getByLabel("导演参与度", { exact: true }), "MANUAL");
+  await options.click();
+  await expect(page.getByLabel("创作模板", { exact: true })).not.toBeVisible();
   await options.click();
   await expectSelectValue(page.getByLabel("创作模板", { exact: true }), "single_monologue_v1");
   await expectSelectValue(page.getByLabel("导演参与度", { exact: true }), "MANUAL");
