@@ -16,10 +16,6 @@ from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.models import Episode, Scene, Shot
 from app.config import Settings
 from app.director.invocation_models import DirectorInvocation
-from app.director.recommendation import (
-    DirectorRecommendationRequest,
-    DirectorRecommendationService,
-)
 from app.director.suggestion import ShotDirectorSuggestionRequest, ShotDirectorSuggestionService
 from app.director.text_model import CapabilityTextModel
 from app.director.text_transport import DirectorTextRuntimeAdapter
@@ -92,7 +88,7 @@ async def _seed(session: AsyncSession) -> tuple[User, Project, Scene, Shot, Shot
     from app.access.models import ProjectCreativeProfile
 
     session.add(
-        ProjectCreativeProfile(project_id=project.id, start_type="FREE", director_autonomy="ASSIST")
+        ProjectCreativeProfile(project_id=project.id, start_type="FREE")
     )
     await session.flush()
     episode = Episode(project_id=project.id, episode_number=1, title="E1", synopsis="")
@@ -199,11 +195,9 @@ def _valid_candidate(request: httpx.Request) -> dict[str, object]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entrypoint", ["suggestion", "recommendation"])
 async def test_missing_checkpoint_rejects_before_text_call_or_turn_write(
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    entrypoint: str,
 ) -> None:
     from app.config import clear_settings_cache
 
@@ -214,45 +208,17 @@ async def test_missing_checkpoint_rejects_before_text_call_or_turn_write(
 
     async def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        candidate = (
-            _valid_candidate(request)
-            if entrypoint == "suggestion"
-            else {
-                "base_shot_version": shot.version,
-                "scope": "shot",
-                "category": "CAMERA_MOTION",
-                "current_state": "Static",
-                "suggested_change": "Keep static",
-                "reason": "Restraint",
-                "expected_effect": "Stillness",
-                "risk": "Less movement",
-                "affected_facts": [],
-                "typed_operations": [],
-            }
-        )
         return httpx.Response(
-            200, json={"choices": [{"message": {"content": json.dumps(candidate)}}]}
+            200, json={"choices": [{"message": {"content": json.dumps(_valid_candidate(request))}}]}
         )
 
     transport = DirectorTextRuntimeAdapter(session, registry=_registry(handler))
     with pytest.raises(ConflictError) as exc:
-        if entrypoint == "suggestion":
-            await ShotDirectorSuggestionService(session, text_transport=transport).suggest(
-                project_id=project.id,
-                actor=user,
-                request=_request(scene, shot, key="missing-checkpoint"),
-            )
-        else:
-            await DirectorRecommendationService(session, text_transport=transport).recommend(
-                project_id=project.id,
-                actor=user,
-                request=DirectorRecommendationRequest(
-                    scene_id=scene.id,
-                    shot_id=shot.id,
-                    expected_shot_version=shot.version,
-                    request_key="missing-checkpoint",
-                ),
-            )
+        await ShotDirectorSuggestionService(session, text_transport=transport).suggest(
+            project_id=project.id,
+            actor=user,
+            request=_request(scene, shot, key="missing-checkpoint"),
+        )
     assert exc.value.details["code"] == "DIRECTOR_CHECKPOINT_NOT_CONFIGURED"
     assert calls == []
     assert await session.scalar(select(func.count()).select_from(DirectorTurn)) == 0
@@ -453,67 +419,6 @@ async def test_completed_invocation_recovers_interrupted_turn_without_second_mod
     assert restored is not None
     assert restored.status == "awaiting_user"
     assert restored.transport_record_id == "durable-call"
-
-
-@pytest.mark.asyncio
-async def test_proactive_recommendation_uses_the_same_real_text_bridge(
-    session: AsyncSession,
-) -> None:
-    user, project, scene, shot, _other = await _seed(session)
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        prompt = json.loads(body["messages"][-1]["content"])
-        context = prompt["context"]
-        shot_context = context["context"]["shot"]
-        recommendation = {
-            "base_shot_version": context["input_versions"]["shot"],
-            "scope": "shot",
-            "category": "CAMERA_MOTION",
-            "current_state": f"当前运镜：{shot_context['camera_move']}",
-            "suggested_change": "保持静止，不要推进镜头",
-            "reason": "用户意图需要克制的观察感。",
-            "expected_effect": "避免运镜盖过表演。",
-            "risk": "画面动势较弱。",
-            "affected_facts": ["shot.director_state.camera"],
-            "typed_operations": [
-                {
-                    "op": "update_director_state",
-                    "field": "camera",
-                    "value": {"movement": "static"},
-                }
-            ],
-        }
-        return httpx.Response(
-            200,
-            headers={"x-litellm-call-id": "recommendation-call"},
-            json={
-                "choices": [{"message": {"content": json.dumps(recommendation)}}],
-                "model": "controlled-storyboard",
-            },
-        )
-
-    result = await DirectorRecommendationService(
-        session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
-    ).recommend(
-        project_id=project.id,
-        actor=user,
-        request=DirectorRecommendationRequest(
-            scene_id=scene.id,
-            shot_id=shot.id,
-            expected_shot_version=shot.version,
-            request_key="shot-recommendation:real",
-        ),
-    )
-    assert result.suggested_change == "保持静止，不要推进镜头"
-    assert result.typed_operations[0].field == "camera"
-    assert result.director_evidence is not None
-    assert result.director_evidence.model_id == MODEL_ID
-    turn = await session.get(DirectorTurn, result.director_evidence.turn_id)
-    assert turn is not None
-    assert turn.transport_record_id == "recommendation-call"
-    assert turn.status == "awaiting_user"
 
 
 @pytest.mark.asyncio
@@ -768,50 +673,6 @@ async def test_rejected_context_new_request_key_never_calls_text_provider(sessio
         request=_request(scene, shot, key="rejection:changed", instruction="Changed goal"),
     )
     assert len(calls) == 2
-
-
-@pytest.mark.asyncio
-async def test_manual_blocks_proactive_text_but_preserves_explicit_user_requests(session):
-    from app.access.models import ProjectCreativeProfile
-
-    user, project, scene, shot, _other = await _seed(session)
-    profile = await session.scalar(
-        select(ProjectCreativeProfile).where(ProjectCreativeProfile.project_id == project.id)
-    )
-    profile.director_autonomy = "MANUAL"
-    await session.commit()
-    calls = []
-
-    async def handler(request):
-        calls.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "choices": [{"message": {"content": json.dumps(_valid_candidate(request))}}],
-            },
-        )
-
-    bridge = DirectorTextRuntimeAdapter(session, registry=_registry(handler))
-    with pytest.raises(ValidationAppError) as disabled:
-        await DirectorRecommendationService(session, text_transport=bridge).recommend(
-            project_id=project.id,
-            actor=user,
-            request=DirectorRecommendationRequest(
-                scene_id=scene.id,
-                shot_id=shot.id,
-                expected_shot_version=shot.version,
-                request_key="manual:proactive",
-            ),
-        )
-    assert disabled.value.details["code"] == "DIRECTOR_PROACTIVE_DISABLED"
-    assert calls == []
-    assert await session.scalar(select(func.count()).select_from(DirectorTurn)) == 0
-    await ShotDirectorSuggestionService(session, text_transport=bridge).suggest(
-        project_id=project.id,
-        actor=user,
-        request=_request(scene, shot, key="manual:explicit"),
-    )
-    assert len(calls) == 1
 
 
 async def test_prepared_text_without_invocation_requires_explicit_rebuild(session):

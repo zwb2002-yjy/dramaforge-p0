@@ -22,7 +22,6 @@ from app.director.editing_suggestion import (
     EditingDirectorSuggestionContext,
     EditingDirectorSuggestionRequest,
     EditingDirectorSuggestionService,
-    EditingProactiveSuggestionRequest,
 )
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.editing.adapter import EditingAdapter
@@ -65,8 +64,7 @@ async def _seed(
     await session.flush()
     from app.access.models import ProjectCreativeProfile
 
-    session.add(ProjectCreativeProfile(project_id=project.id, start_type="FREE",
-                                       director_autonomy="ASSIST"))
+    session.add(ProjectCreativeProfile(project_id=project.id, start_type="FREE"))
     await session.flush()
     episode = Episode(project_id=project.id, episode_number=1, title="E1", synopsis="")
     session.add(episode)
@@ -618,40 +616,6 @@ async def test_same_project_reuses_project_thread_and_creates_two_proposals(
     assert {proposal.scope_entity_id for proposal in proposals} == {edit_session.id}
 
 
-def test_proactive_request_forbids_user_instruction() -> None:
-    with pytest.raises(ValueError):
-        EditingProactiveSuggestionRequest.model_validate(
-            {
-                "expected_session_version": 1,
-                "request_key": f"editing-proactive:{uuid4()}",
-                "user_instruction": "客户端不能上传",
-            }
-        )
-
-
-@pytest.mark.asyncio
-async def test_proactive_suggestion_works_without_instruction(
-    session: AsyncSession,
-) -> None:
-    project, edit_session, user, _shot, _asset, _graph, _run, _operation = await _seed(session)
-    result = await EditingDirectorSuggestionService(
-        session,
-        transport=DeterministicEditingDirectorSuggestionTransport(),
-    ).suggest_proactive(
-        project_id=project.id,
-        session_id=edit_session.id,
-        actor=user,
-        request=EditingProactiveSuggestionRequest(
-            expected_session_version=edit_session.version,
-            request_key=f"editing-proactive:{uuid4()}",
-        ),
-    )
-    assert result.candidate.base_session_version == edit_session.version
-    assert result.proposal_id
-    assert result.item_id
-    assert await _proposal_counts(session, project.id) == (1, 1, 1)
-
-
 @pytest.mark.asyncio
 async def test_timeline_fixable_route_creates_no_repair_proposal(
     session: AsyncSession,
@@ -771,28 +735,4 @@ async def test_repair_routing_stale_version_fails_closed(session: AsyncSession) 
                 user_instruction="需要补拍",
             ),
         )
-    assert await _proposal_counts(session, project.id) == before
-
-
-@pytest.mark.asyncio
-async def test_manual_mode_rejects_proactive_editing_before_transport(session):
-    from app.access.models import ProjectCreativeProfile
-    from app.director.editing_suggestion import EditingProactiveSuggestionRequest
-    from sqlalchemy import select
-
-    project, edit_session, user, *_ = await _seed(session)
-    profile = await session.scalar(select(ProjectCreativeProfile).where(
-        ProjectCreativeProfile.project_id == project.id))
-    profile.director_autonomy = "MANUAL"
-    await session.flush()
-    before = await _proposal_counts(session, project.id)
-    with pytest.raises(ValidationAppError) as disabled:
-        await EditingDirectorSuggestionService(
-            session, transport=DeterministicEditingDirectorSuggestionTransport(),
-        ).suggest_proactive(
-            project_id=project.id, session_id=edit_session.id, actor=user,
-            request=EditingProactiveSuggestionRequest(expected_session_version=edit_session.version,
-                                                       request_key="manual:editing"),
-        )
-    assert disabled.value.details["code"] == "DIRECTOR_PROACTIVE_DISABLED"
     assert await _proposal_counts(session, project.id) == before

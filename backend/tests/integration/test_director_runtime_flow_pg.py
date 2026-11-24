@@ -29,7 +29,7 @@ from app.production.application.events import append_production_notice
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.workbench_execution import WorkbenchExecutionService
 from app.shared.db import set_rls_context
-from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.errors import ValidationAppError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
@@ -549,7 +549,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 ProjectCreativeProfile(
                     project_id=project.id,
                     start_type="FREE",
-                    director_autonomy="AUTO",
                 )
             )
             await session.commit()
@@ -635,14 +634,19 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
-            replay = await director_api.delegate_shot_execution_to_director(
-                project_id=project.id,
-                shot_id=shot.id,
-                body=delegation_body,
-                user=actor,
-                session=session,
-                _csrf="controlled",
-            )
+            async def forbidden_replan(*args, **kwargs):
+                raise AssertionError("Replaying a decision must reuse the frozen grant")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(WorkbenchExecutionService, "build_plan", forbidden_replan)
+                replay = await director_api.delegate_shot_execution_to_director(
+                    project_id=project.id,
+                    shot_id=shot.id,
+                    body=delegation_body,
+                    user=actor,
+                    session=session,
+                    _csrf="controlled",
+                )
             assert replay.id == accepted.id
             await set_rls_context(
                 session,
@@ -903,58 +907,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             ]
             assert keys == ["identity_review", "keyframe", "video", "video_drift_review"]
 
-        async with admin_factory() as session:
-            profile = await session.scalar(
-                select(ProjectCreativeProfile).where(
-                    ProjectCreativeProfile.project_id == project.id,
-                )
-            )
-            assert profile is not None
-            profile.director_autonomy = "ASSIST"
-            profile.version += 1
-            await session.commit()
-        async with factory() as session:
-            await set_rls_context(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            denied_decision = uuid4()
-            with pytest.raises(ConflictError) as denied:
-                await director_api.delegate_shot_execution_to_director(
-                    project_id=project.id,
-                    shot_id=shot.id,
-                    body=director_api.DirectorRuntimeDelegationBody(
-                        decision_id=denied_decision,
-                        execution=body,
-                        authorization_expires_at=datetime.now(UTC) + timedelta(minutes=15),
-                        max_steps=6,
-                    ),
-                    user=actor,
-                    session=session,
-                    _csrf="controlled",
-                )
-            assert denied.value.details["code"] == "DIRECTOR_AUTO_REQUIRED"
-            await session.rollback()
-            await set_rls_context(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            assert (
-                await session.scalar(
-                    select(func.count())
-                    .select_from(
-                        ProductionCommandAuthorization,
-                    )
-                    .where(
-                        ProductionCommandAuthorization.command_key == f"approved:{denied_decision}",
-                    )
-                )
-                == 0
-            )
     finally:
         await app_engine.dispose()
         await admin_engine.dispose()

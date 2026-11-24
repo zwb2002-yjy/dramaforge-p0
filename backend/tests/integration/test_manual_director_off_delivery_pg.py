@@ -275,7 +275,6 @@ async def test_empty_manual_project_reaches_real_mp4_srt_with_director_stopped(
                 aspect_ratio="16:9",
                 actor=actor,
                 start_type="FREE",
-                director_autonomy="MANUAL",
             )
             await session.commit()
             await set_rls_context(
@@ -287,7 +286,7 @@ async def test_empty_manual_project_reaches_real_mp4_srt_with_director_stopped(
             profile = await session.scalar(select(ProjectCreativeProfile).where(
                 ProjectCreativeProfile.project_id == project.id,
             ))
-            assert profile is not None and profile.director_autonomy == "MANUAL"
+            assert profile is not None
             for model in (Episode, Scene, Shot, NodeRun, ProviderOperation, DirectorTurn):
                 assert await session.scalar(select(func.count()).select_from(model)) == 0
 

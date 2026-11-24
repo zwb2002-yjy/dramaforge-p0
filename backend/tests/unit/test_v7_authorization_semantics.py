@@ -20,7 +20,7 @@ from app.assets.models import Shot
 from app.contracts.production_commands import ExecutionBody
 from app.production.application.authorization import ProductionAuthorizations
 from app.production.command_models import ProductionCommandAuthorization
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, NotFoundError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -58,7 +58,6 @@ async def context() -> AsyncIterator[tuple[AsyncSession, User, Project, Shot]]:
                 ProjectCreativeProfile(
                     project_id=project.id,
                     start_type="FREE",
-                    director_autonomy="AUTO",
                 )
             )
             episode = Episode(
@@ -131,6 +130,7 @@ async def test_decision_id_is_a_client_idempotency_key_not_a_review_row(
     assert stored is not None
     assert stored.command_key == f"approved:{decision_id}"
     assert stored.status == "approved"
+    assert stored.explicit_director_delegation is True
     # The same decision replayed with the same payload returns the same grant.
     assert (
         await grants.approve_user_action(
@@ -222,6 +222,49 @@ async def test_revoked_grant_cannot_be_submitted(context) -> None:
             actor=actor, project_id=project.id, authorization_id=grant_id
         )
     assert exc.value.details["code"] == "PRODUCTION_AUTHORIZATION_INVALID"
+
+
+async def test_historical_pending_grant_cannot_be_reissued_or_consumed(context) -> None:
+    session, actor, project, shot = context
+    service = ProductionAuthorizations(session)
+    decision_id = uuid4()
+    expiry = datetime.now(UTC) + timedelta(minutes=10)
+    decision = dict(
+        actor=actor, project_id=project.id, shot_id=shot.id,
+        decision_id=decision_id, body=_body(), expires_at=expiry,
+    )
+    grant_id = await service.approve_user_action(**decision)
+    grant = await session.get(ProductionCommandAuthorization, grant_id)
+    assert grant is not None
+    grant.explicit_director_delegation = False
+    await session.flush()
+
+    with pytest.raises(ConflictError) as issued:
+        await service.approve_user_action(**decision)
+    with pytest.raises(ConflictError) as consumed:
+        await service.submit(actor=actor, project_id=project.id, authorization_id=grant_id)
+    assert issued.value.details["code"] == consumed.value.details["code"] == (
+        "PRODUCTION_AUTHORIZATION_INVALID"
+    )
+    assert grant.status == "approved" and grant.node_run_id is None
+
+
+async def test_final_film_authorization_cannot_be_consumed_or_revoked_by_director(context) -> None:
+    session, actor, project, shot = context
+    grant = ProductionCommandAuthorization(
+        project_id=project.id, actor_id=actor.id, shot_id=shot.id,
+        command_key="final-film-prepare:evidence", request_hash="a" * 64,
+        body={"edit_session_id": str(uuid4())}, profile_version=1,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    session.add(grant)
+    await session.flush()
+    service = ProductionAuthorizations(session)
+    with pytest.raises(NotFoundError):
+        await service.submit(actor=actor, project_id=project.id, authorization_id=grant.id)
+    with pytest.raises(NotFoundError):
+        await service.revoke(actor=actor, project_id=project.id, authorization_id=grant.id)
+    assert grant.status == "approved"
 
 
 async def test_profile_version_drift_invalidates_pending_grant(context) -> None:

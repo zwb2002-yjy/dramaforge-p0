@@ -29,7 +29,6 @@ from app.director.editing_suggestion import (
     EditingDirectorSuggestionCandidate,
     EditingDirectorSuggestionRequest,
     EditingDirectorSuggestionService,
-    EditingProactiveSuggestionRequest,
 )
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
@@ -706,32 +705,6 @@ async def reject_editing_suggestion(
     )
     await session.commit()
     return result
-
-
-@router.post(
-    "/projects/{project_id}/edit-sessions/{session_id}/director-proactive-suggestion",
-    response_model=EditingDirectorSuggestionRead,
-)
-async def create_editing_proactive_suggestion(
-    project_id: UUID,
-    session_id: UUID,
-    body: EditingProactiveSuggestionRequest,
-    user: CurrentUser,
-    session: SessionDep,
-    _: CsrfDep,
-) -> EditingDirectorSuggestionRead:
-    result = await EditingDirectorSuggestionService(session).suggest_proactive(
-        project_id=project_id,
-        session_id=session_id,
-        actor=user,
-        request=body,
-    )
-    return EditingDirectorSuggestionRead(
-        proposal_id=result.proposal_id,
-        item_id=result.item_id,
-        suggestion=result.candidate,
-        director_evidence=result.director_evidence,
-    )
 
 
 @router.post(

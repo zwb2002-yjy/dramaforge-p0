@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -252,22 +252,6 @@ class DirectorRuntimeControlService:
             row.revision += 1
             await self._session.flush()
         return row
-
-    async def mark_project_stale(self, *, project_id: UUID) -> int:
-        """Invalidate future graph actions while preserving accepted production facts."""
-
-        changed = await self._session.execute(
-            update(DirectorRuntimeControl).where(
-                DirectorRuntimeControl.project_id == project_id,
-                DirectorRuntimeControl.status.in_(("active", "waiting")),
-            ).values(
-                status="stale",
-                lease_owner=None,
-                lease_expires_at=None,
-                revision=DirectorRuntimeControl.revision + 1,
-            ).returning(DirectorRuntimeControl.runtime_execution_id)
-        )
-        return len(list(changed.scalars().all()))
 
     async def claim_signal(self, *, signal: ResumeSignal, lease: RuntimeLease) -> bool:
         if signal.scope.project_id != lease.project_id or signal.turn_id != lease.turn_id:

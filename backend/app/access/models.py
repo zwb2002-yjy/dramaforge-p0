@@ -188,7 +188,7 @@ class UserProjectPreference(Base):
 
 
 class ProjectCreativeProfile(Base):
-    """One canonical Creative Profile per Project (V1 Template/Free start)."""
+    """One Creative Profile per project, with retained historical template provenance."""
 
     __tablename__ = "project_creative_profiles"
 
@@ -200,7 +200,9 @@ class ProjectCreativeProfile(Base):
     created_from_template_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     template_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     template_contract_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    director_autonomy: Mapped[str] = mapped_column(String(16), nullable=False, default="ASSIST")
+    _retired_director_autonomy: Mapped[str | None] = mapped_column(
+        "retired_director_autonomy", String(16), deferred=True
+    )
     selected_genre: Mapped[str | None] = mapped_column(String(80), nullable=True)
     selected_style_ids: Mapped[list[str]] = mapped_column(
         JSON_DOCUMENT, nullable=False, default=list

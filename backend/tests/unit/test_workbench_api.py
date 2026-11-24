@@ -623,19 +623,12 @@ def test_execution_rejects_binding_change_after_preview(api: tuple[TestClient, A
     assert _run(factory, _count_workbench_runs(factory)) == 0
 
 
-def _start_command(api, *, autonomy="AUTO", key="receipt:one"):
+def _start_command(api, *, key="receipt:one"):
     client, factory = api
     workspace_id = _register(client)
     binding_id = _seed_sync(factory, workspace_id)
     project_id = _project_id(client)
     shot_id = _seed_shot_with_formal_keyframe(factory, project_id)
-    profile = client.get(f"/api/v1/projects/{project_id}").json()["creative_profile"]
-    mode = client.patch(
-        f"/api/v1/projects/{project_id}/creative-profile",
-        headers={CSRF_HEADER: _csrf(client)},
-        json={"expected_version": profile["version"], "director_autonomy": autonomy},
-    )
-    assert mode.status_code == 200, mode.text
     path = f"/api/v1/projects/{project_id}/shots/{shot_id}"
     preview = client.post(
         f"{path}/execution-plan", headers={CSRF_HEADER: _csrf(client)}, json=_plan_body(binding_id)
@@ -695,15 +688,8 @@ def test_lost_execution_response_replays_before_resolution_or_shot_version_check
     assert cross.status_code in {403, 404}
 
 
-def test_manual_command_keeps_production_available_without_proactive_followup(api):
-    _project, _shot, _binding, _body, receipt = _start_command(api, autonomy="MANUAL")
-    assert receipt["status"] == "queued"
-    assert receipt["director_turn_id"] is None
-
-
-@pytest.mark.parametrize("autonomy", ["AUTO", "ASSIST", "MANUAL"])
-def test_production_acceptance_does_not_create_detached_director_turn(api, autonomy):
-    project_id, _shot, _binding, _body, receipt = _start_command(api, autonomy=autonomy)
+def test_production_acceptance_does_not_create_detached_director_turn(api):
+    project_id, _shot, _binding, _body, receipt = _start_command(api)
     assert receipt["status"] == "queued" and receipt["director_turn_id"] is None
     _client, factory = api
     assert _run(factory, _deliver_production_notices(factory, project_id)) is None

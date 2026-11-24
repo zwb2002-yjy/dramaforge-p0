@@ -67,7 +67,7 @@ async def world(session: AsyncSession):
     await session.flush()
     session.add(
         ProjectCreativeProfile(
-            project_id=project.id, start_type="FREE", director_autonomy="MANUAL"
+            project_id=project.id, start_type="FREE"
         )
     )
     credential = EncryptedProviderCredential(

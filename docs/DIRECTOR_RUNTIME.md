@@ -38,7 +38,7 @@ Director Runtime 是**独立于生产执行的编排 runtime**：它驱动导演
   不进应用 model registry）。
 - checkpoint 未配置时，Story / Shot / Editing 的结构化文本入口与 Runtime start
   共用可用性门；在创建 Turn / Invocation 或调用文本模型之前拒绝，避免返回文本后才失败。
-  MANUAL 媒体生产继续可用；配置存在不代表真实 checkpoint 连接已通过验收。
+  用户直接确认的媒体生产继续可用。checkpoint 连接以实际验收为准。
 - 引擎身份按 Turn 全有或全无（`ck_director_turn_engine_binding`），
   `runtime_execution_id` 唯一。
 - 代码位置：`backend/app/director/runtime`（engine ports、路由、投影、唤醒、
@@ -56,7 +56,7 @@ Director Runtime 是**独立于生产执行的编排 runtime**：它驱动导演
 - `director_runtime_controls` / `director_runtime_wakeups` /
   `director_runtime_signal_claims`：控制 epoch、唤醒与信号认领，
   支撑 resume fencing。
-- 导演 Worker 停止时，MANUAL 生产路径必须仍能完成全流程
+- 导演 Worker 停止时，用户仍能通过生产与交付入口完成全流程
   （空项目 → MP4/SRT）。
 
 ## 当前有界执行与 Agent Loop
@@ -143,6 +143,9 @@ Agent 提案通过专用的读取/Apply HTTP 接线进入现有 ProposalService�
 
 ## 与 Production Runtime 的契约
 
+- 普通镜头和剪辑建议由用户提交具体要求，外发前按 `director_text` 用途及实际目的地准入。
+- 用户在预览中确认单次委派时，服务端为指定项目 Owner、镜头、方案、编译指纹及到期时间
+  保存明确授权。只有当前明确授权可受理新生产。历史待受理委派失效，已受理委派仍使用原命令与回执。
 - 业务命令：服务端持久化稳定 `command_key`（首次提交前持久化，与已批准动作
   及输入指纹绑定）、`expected_versions` 乐观并发、`plan_fingerprint` 冻结
   计划哈希、`authorization_ref` 持久授权引用；`origin` 只是关联数据。

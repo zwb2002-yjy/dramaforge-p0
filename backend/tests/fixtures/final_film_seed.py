@@ -49,7 +49,7 @@ async def _seed_project(session: AsyncSession) -> tuple[Project, User]:
 
     session.add(
         ProjectCreativeProfile(
-            project_id=project.id, start_type="FREE", director_autonomy="MANUAL"
+            project_id=project.id, start_type="FREE"
         )
     )
     await session.flush()

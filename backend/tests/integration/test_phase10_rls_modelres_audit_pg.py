@@ -331,7 +331,6 @@ async def test_workspace_project_list_rebinds_profile_scope_pg(
             ProjectCreativeProfile(
                 project_id=project.id,
                 start_type="FREE",
-                director_autonomy="ASSIST",
                 selected_style_ids=[],
                 selected_skill_ids=[],
                 asset_slot_requirements={"required": [], "optional": []},
@@ -352,7 +351,7 @@ async def test_workspace_project_list_rebinds_profile_scope_pg(
 
     reads = await list_workspace_projects(workspace.id, user, pg_session)
     assert {read.id for read in reads} == {project.id for project in projects}
-    assert all(read.creative_profile.start_type == "FREE" for read in reads)
+    assert all(read.creative_profile.project_id == read.id for read in reads)
 
 
 @pytest.mark.asyncio

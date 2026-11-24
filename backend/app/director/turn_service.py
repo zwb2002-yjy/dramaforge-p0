@@ -16,7 +16,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, ProjectCreativeProfile, User
+from app.access.models import Project, User
 from app.director.proposal_models import DirectorProposalItem
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -349,24 +349,6 @@ class DirectorTurnService:
             },
         )
 
-    async def require_proactive_authorization(self, *, project_id: UUID) -> int:
-        """Serialize authorization with mode changes until the turn is durable.
-
-        The text bridge commits submission intent before external I/O. A mode
-        change then sees this registered turn and can invalidate its result;
-        no transaction lock is held while waiting on the Provider.
-        """
-        profile = await self._session.scalar(
-            select(ProjectCreativeProfile).where(ProjectCreativeProfile.project_id == project_id)
-            .with_for_update().execution_options(populate_existing=True)
-        )
-        if profile is None or profile.director_autonomy not in {"AUTO", "ASSIST"}:
-            raise ValidationAppError(
-                "Proactive Director analysis is disabled; explicit user requests remain available",
-                details={"code": "DIRECTOR_PROACTIVE_DISABLED", "manual_ok": True},
-            )
-        return profile.version
-
     async def assert_context_not_rejected(self, *, project_id: UUID, context_hash: str) -> None:
         rejected = await self._session.scalar(
             select(DirectorTurn.id).where(
@@ -401,18 +383,14 @@ class DirectorTurnService:
         task = (turn.request_summary or {}).get("task")
         if (
             turn.proposal_id is not None or turn.node_run_ids or turn.dispatched_command_key
-            or task not in {"shot_director_suggestion", "shot_director_recommendation"}
+            or task != "shot_director_suggestion"
         ):
             raise ValidationAppError(
                 "Use the canonical Proposal decision API for linked or unsupported suggestions",
                 details={"code": "DIRECTOR_DECISION_UNSUPPORTED"},
             )
         output = turn.output_snapshot or {}
-        if task == "shot_director_suggestion":
-            count = 1 if "suggested_director_state" in output else 0
-        else:
-            operations = output.get("typed_operations")
-            count = len(operations) if isinstance(operations, list) else 0
+        count = 1 if "suggested_director_state" in output else 0
         indices = list(accepted_operation_indices)
         if (
             decision not in {"accept", "reject"}
@@ -501,18 +479,6 @@ class DirectorTurnService:
                 )
             )
         return turn
-
-    async def mark_project_stale(self, *, project_id: UUID, reason: str) -> int:
-        changed = await self._session.execute(
-            update(DirectorTurn).where(
-                DirectorTurn.project_id == project_id,
-                DirectorTurn.status.in_(tuple(ACTIVE_TURN_STATUSES)),
-            ).values(
-                status="stale", wait_reason="autonomy_changed", last_error=_bounded(reason),
-                revision=DirectorTurn.revision + 1,
-            ).returning(DirectorTurn.id)
-        )
-        return len(list(changed.scalars().all()))
 
     async def mark_scope_stale(
         self,

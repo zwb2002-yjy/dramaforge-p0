@@ -172,7 +172,6 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
                 ProjectCreativeProfile(
                     project_id=project_id,
                     start_type="FREE",
-                    director_autonomy="AUTO",
                 )
             )
             await session.commit()
@@ -218,7 +217,7 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
                 body=body,
                 expires_at=datetime.now(UTC) + timedelta(hours=1),
             )
-            mode_pending = await grants.approve_user_action(
+            pending = await grants.approve_user_action(
                 actor=actor,
                 project_id=project_id,
                 shot_id=shot_id,
@@ -250,6 +249,15 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
 
         accepted = await asyncio.gather(submit_grant(approved), submit_grant(approved))
         assert accepted[0] == accepted[1]
+        async with factory() as session:
+            # Simulate an accepted receipt carried over from before the migration.
+            await session.execute(
+                update(ProductionCommandAuthorization)
+                .where(ProductionCommandAuthorization.id == approved)
+                .values(explicit_director_delegation=False, expires_at=datetime.now(UTC))
+            )
+            await session.commit()
+        assert await submit_grant(approved) == accepted[0]
         async with factory() as session:
             actor = await session.get(User, actor_id)
             await ProductionAuthorizations(session).revoke(
@@ -291,25 +299,25 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
                 .where(
                     ProjectCreativeProfile.project_id == project_id,
                 )
-                .values(director_autonomy="MANUAL", version=2)
+                .values(version=2)
             )
             await session.commit()
-        with pytest.raises(ConflictError) as manual:
-            await submit_grant(mode_pending)
-        assert manual.value.details["code"] == "PRODUCTION_AUTHORIZATION_INVALID"
+        with pytest.raises(ConflictError) as stale:
+            await submit_grant(pending)
+        assert stale.value.details["code"] == "PRODUCTION_AUTHORIZATION_INVALID"
         assert await submit_grant(approved) == accepted[0]
-        # Switching back to AUTO cannot reactivate a grant from an older profile.
+        # A newer profile revision still cannot reactivate an old grant.
         async with factory() as session:
             await session.execute(
                 update(ProjectCreativeProfile)
                 .where(
                     ProjectCreativeProfile.project_id == project_id,
                 )
-                .values(director_autonomy="AUTO", version=3)
+                .values(version=3)
             )
             await session.commit()
         with pytest.raises(ConflictError):
-            await submit_grant(mode_pending)
+            await submit_grant(pending)
         # A caller may have cached the Shot before waiting on another writer.
         # Acceptance must refresh that object under its lock, rather than using
         # the identity map's obsolete version and approving a stale plan.
@@ -333,6 +341,86 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
             assert stale.value.details["code"] == "SHOT_VERSION_MISMATCH"
         # Replaying the already accepted command is still a receipt lookup.
         assert await submit(body) == receipts[0]
+    finally:
+        await engine.dispose()
+        await _drop_database(dbname)
+
+
+@pytest.mark.asyncio
+async def test_director_mode_migration_preserves_history_and_final_film_grants():
+    dbname = f"dramaforge_director_mode_{uuid4().hex[:8]}"
+    await _create_database(dbname)
+    engine = create_async_engine(_async_url(dbname))
+
+    def migrate(direction: str, revision: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", direction, revision],
+            cwd=BACKEND,
+            env={**os.environ, "DATABASE_URL": _async_url(dbname)},
+            capture_output=True,
+            text=True,
+        )
+
+    try:
+        before = migrate("upgrade", "20261124_0133")
+        assert before.returncode == 0, before.stderr
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            project, _binding, actor = await _seed(session)
+            shot, _artifact = await _seed_video_shot(session, project=project, user=actor)
+            await session.execute(
+                text("""
+                    INSERT INTO project_creative_profiles (project_id, director_autonomy, version)
+                    VALUES (:project, 'AUTO', 3)
+                """),
+                {"project": project.id},
+            )
+            legacy_key = f"approved:{uuid4()}"
+            film_key = "final-film-prepare:test-plan"
+            for key in (legacy_key, film_key):
+                await session.execute(
+                    text("""
+                        INSERT INTO production_command_authorizations
+                            (id, project_id, actor_id, shot_id, command_key, request_hash,
+                             body, profile_version, expires_at, status)
+                        VALUES (:id, :project, :actor, :shot, :key, :hash,
+                                '{}', 3, now() + interval '15 minutes', 'approved')
+                    """),
+                    {"id": uuid4(), "project": project.id, "actor": actor.id,
+                     "shot": shot.id, "key": key, "hash": "a" * 64},
+                )
+            await session.commit()
+        upgraded = migrate("upgrade", "20261124_0134")
+        assert upgraded.returncode == 0, upgraded.stderr
+        async with engine.connect() as connection:
+            assert (await connection.execute(text("""
+                SELECT retired_director_autonomy, version FROM project_creative_profiles
+                WHERE project_id = :project
+            """), {"project": project.id})).one() == ("AUTO", 3)
+            assert (await connection.execute(text("""
+                SELECT command_key, explicit_director_delegation, status
+                FROM production_command_authorizations WHERE project_id = :project
+                ORDER BY command_key
+            """), {"project": project.id})).all() == [
+                (legacy_key, False, "approved"), (film_key, False, "approved"),
+            ]
+        unsafe = migrate("downgrade", "20261124_0133")
+        assert unsafe.returncode != 0 and "pending Director delegations" in unsafe.stderr
+        async with engine.begin() as connection:
+            await connection.execute(text("""
+                UPDATE production_command_authorizations SET status = 'revoked'
+                WHERE command_key = :key
+            """), {"key": legacy_key})
+        restored = migrate("downgrade", "20261124_0133")
+        assert restored.returncode == 0, restored.stderr
+        async with engine.connect() as connection:
+            assert await connection.scalar(text("""
+                SELECT director_autonomy FROM project_creative_profiles
+                WHERE project_id = :project
+            """), {"project": project.id}) == "AUTO"
+            assert await connection.scalar(text("""
+                SELECT status FROM production_command_authorizations WHERE command_key = :key
+            """), {"key": film_key}) == "approved"
     finally:
         await engine.dispose()
         await _drop_database(dbname)
@@ -394,7 +482,6 @@ async def test_expired_grant_and_cross_project_rls_cannot_create_production():
                 ProjectCreativeProfile(
                     project_id=project.id,
                     start_type="FREE",
-                    director_autonomy="AUTO",
                 )
             )
             other, _binding, other_actor = await _seed(session)
@@ -402,7 +489,6 @@ async def test_expired_grant_and_cross_project_rls_cannot_create_production():
                 ProjectCreativeProfile(
                     project_id=other.id,
                     start_type="FREE",
-                    director_autonomy="AUTO",
                 )
             )
             await session.commit()

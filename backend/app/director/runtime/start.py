@@ -75,7 +75,18 @@ class DirectorRuntimeStartService:
             )
             if grant is None:
                 raise NotFoundError("Production authorization not found")
-            if thread.scope_type == "shot" and grant.shot_id != thread.scope_entity_id:
+            grant.require_director_authorization()
+            decision_id = grant.command_key.removeprefix("approved:")
+            if (
+                thread.scope_type != "shot"
+                or grant.shot_id != thread.scope_entity_id
+                or request_key != f"director-delegation:{decision_id}"
+                or not any(
+                    item.command == "production.request_stage_execution"
+                    and item.payload.get("authorization_ref") == str(grant.id)
+                    for item in items
+                )
+            ):
                 raise ConflictError(
                     "Production authorization is outside the Proposal scope",
                     details={"code": "DIRECTOR_AUTHORIZATION_SCOPE_MISMATCH"},
@@ -227,7 +238,7 @@ class DirectorRuntimeStartService:
         task = (turn.request_summary or {}).get("task")
         if (
             turn.proposal_id is not None
-            or task not in {"shot_director_suggestion", "shot_director_recommendation"}
+            or task != "shot_director_suggestion"
             or not turn.output_hash
             or not turn.output_snapshot
         ):

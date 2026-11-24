@@ -84,13 +84,10 @@ class ProductionAuthorizations:
                     "Decision was already used for a different authorization",
                     details={"code": "PRODUCTION_DECISION_REUSED"},
                 )
+            if not existing.explicit_director_delegation and existing.status != "accepted":
+                existing.require_director_authorization()
             # Never renew an expired/revoked decision or reset accepted work.
             return existing.id
-        if profile.director_autonomy != "AUTO":
-            raise ConflictError(
-                "One-shot Director execution requires AUTO mode",
-                details={"code": "DIRECTOR_AUTO_REQUIRED", "manual_ok": True},
-            )
         if expires_at.tzinfo is None or expires_at <= datetime.now(UTC):
             raise ConflictError("Authorization must have a future timezone-aware expiry")
         if shot_id is not None:
@@ -116,6 +113,7 @@ class ProductionAuthorizations:
                 command_key=command_key,
                 request_hash=request_hash,
                 body=body.model_dump(mode="json"),
+                explicit_director_delegation=True,
                 profile_version=profile.version,
                 expires_at=expires_at,
                 status="approved",
@@ -150,6 +148,8 @@ class ProductionAuthorizations:
         grant = await self._get(
             actor=actor, project_id=project_id, authorization_id=authorization_id
         )
+        if not grant.command_key.startswith("approved:"):
+            raise NotFoundError("Director authorization not found")
         if grant.status == "approved":
             grant.status = "revoked"
             await self._session.flush()
@@ -166,22 +166,15 @@ class ProductionAuthorizations:
         grant = await self._get(
             actor=actor, project_id=project_id, authorization_id=authorization_id
         )
+        grant.require_director_authorization()
         if grant.status == "accepted":
             run = await self._session.get(NodeRun, grant.node_run_id)
             if run is None or run.project_id != project_id:
                 raise ConflictError("Accepted command receipt is missing")
             return await execution_receipt(self._session, run)
-        expiry = grant.expires_at
-        if expiry.tzinfo is None:
-            expiry = expiry.replace(tzinfo=UTC)
-        if (
-            grant.status != "approved"
-            or expiry <= datetime.now(UTC)
-            or profile.director_autonomy != "AUTO"
-            or profile.version != grant.profile_version
-        ):
+        if profile.version != grant.profile_version:
             raise ConflictError(
-                "Authorization is revoked, expired or stale",
+                "Authorization is stale",
                 details={"code": "PRODUCTION_AUTHORIZATION_INVALID"},
             )
         body = ExecutionBody.model_validate(grant.body)

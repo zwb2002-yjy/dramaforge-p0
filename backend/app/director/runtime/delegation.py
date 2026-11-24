@@ -60,6 +60,31 @@ class DirectorRuntimeDelegationService:
             body=execution,
             expires_at=normalized_expiry,
         )
+        request_key = f"director-delegation:{decision_id}"
+        existing = await self._session.scalar(
+            select(DirectorTurn).where(
+                DirectorTurn.project_id == project.id,
+                DirectorTurn.request_key == request_key,
+            )
+        )
+        if existing is not None:
+            if existing.proposal_id is None:
+                raise ConflictError(
+                    "Director delegation has an invalid persisted proposal",
+                    details={"code": "DIRECTOR_RUNTIME_REQUEST_CONFLICT"},
+                )
+            return await DirectorRuntimeStartService(
+                self._session,
+                settings=self._settings,
+            ).accept(
+                project=project,
+                actor=actor,
+                proposal_id=existing.proposal_id,
+                authorization_ref=authorization_id,
+                request_key=request_key,
+                max_steps=max_steps,
+            )
+
         # approve_user_action now holds the same production acceptance scope
         # lock used by submit; re-resolve the plan under that lock so the grant
         # cannot be persisted for a version that changed after browser preview.
@@ -92,31 +117,6 @@ class DirectorRuntimeDelegationService:
                 "Director delegation has no matching acknowledged Compiler proof",
                 details={"code": "COMPILER_WIRE_CONFIRMATION_REQUIRED"},
             )
-        request_key = f"director-delegation:{decision_id}"
-        existing = await self._session.scalar(
-            select(DirectorTurn).where(
-                DirectorTurn.project_id == project.id,
-                DirectorTurn.request_key == request_key,
-            )
-        )
-        if existing is not None:
-            if existing.proposal_id is None:
-                raise ConflictError(
-                    "Director delegation has an invalid persisted proposal",
-                    details={"code": "DIRECTOR_RUNTIME_REQUEST_CONFLICT"},
-                )
-            return await DirectorRuntimeStartService(
-                self._session,
-                settings=self._settings,
-            ).accept(
-                project=project,
-                actor=actor,
-                proposal_id=existing.proposal_id,
-                authorization_ref=authorization_id,
-                request_key=request_key,
-                max_steps=max_steps,
-            )
-
         thread = await self._session.scalar(
             select(DirectorThread).where(
                 DirectorThread.project_id == project.id,
