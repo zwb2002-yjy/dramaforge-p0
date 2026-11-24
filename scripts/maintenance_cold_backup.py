@@ -10,11 +10,16 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
+
+
+class ColdBackupError(RuntimeError):
+    """Safe operator diagnosis without Docker output or credential values."""
 
 
 def _docker(*args: str, data: str | None = None) -> str:
@@ -29,11 +34,21 @@ def _docker(*args: str, data: str | None = None) -> str:
     )
     if result.returncode:
         # Docker and Compose diagnostics can echo sensitive environment substitutions.
+        if "restore-verify" in args:
+            for line in reversed(result.stdout.splitlines()):
+                try:
+                    failure = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(failure, dict) and failure.get("ok") is False:
+                    code = failure.get("error")
+                    if isinstance(code, str) and re.fullmatch(r"RESTORE_[A-Z0-9_]{1,90}", code):
+                        raise ColdBackupError("restore refused: " + code)
         if data is not None:
             for line in reversed(result.stderr.splitlines()):
                 if match := re.fullmatch(r'\s*\{"error":\s*"([A-Za-z0-9_]{1,100})"\}\s*', line):
-                    raise RuntimeError(f"capture refused: {match.group(1)}")
-        raise RuntimeError(f"Docker {args[0]} failed ({result.returncode})")
+                    raise ColdBackupError(f"capture refused: {match.group(1)}")
+        raise ColdBackupError(f"Docker {args[0]} failed ({result.returncode})")
     return result.stdout.strip()
 
 
@@ -71,7 +86,7 @@ def _containers() -> dict[str, dict[str, Any]]:
                 raise
             ids = refreshed
     else:
-        raise RuntimeError("no stable container inventory available")
+        raise ColdBackupError("no stable container inventory available")
     result = {}
     for row in rows.splitlines():
         (
@@ -122,9 +137,9 @@ def _scope(
     for role, ident in storage.items():
         row = rows.get(ident)
         if not row or row["project"] != project or row["state"] != "running" or not row["nets"]:
-            raise RuntimeError("storage identity or readiness changed")
+            raise ColdBackupError("storage identity or readiness changed")
         if any(row["ports"].values()) or row["mode"] in {"host", "none"}:
-            raise RuntimeError("storage is not confined to unpublished project networks")
+            raise ColdBackupError("storage is not confined to unpublished project networks")
         addresses = []
         for net, values in row["nets"].items():
             if (
@@ -137,18 +152,18 @@ def _scope(
                 )
                 != project
             ):
-                raise RuntimeError("storage network is shared or unmanaged")
+                raise ColdBackupError("storage network is shared or unmanaged")
             nets.add(values["NetworkID"])
             addresses.extend(
                 ip for ip in (values.get("IPAddress"), values.get("GlobalIPv6Address")) if ip
             )
         if not addresses:
-            raise RuntimeError("storage has no verifiable local address")
+            raise ColdBackupError("storage has no verifiable local address")
         ips[role] = addresses
         data_path = "/data" if role == "minio" else "/var/lib/postgresql/data"
         source = [m["Source"] for m in row["mounts"] if m["Destination"] == data_path]
         if len(source) != 1:
-            raise RuntimeError("storage data mount cannot be identified")
+            raise ColdBackupError("storage data mount cannot be identified")
         mounts.add(source[0])
         mounts.update(m["Source"] for m in row["mounts"] if m["RW"])
     storage_ids = set(storage.values())
@@ -175,7 +190,9 @@ def _scope(
             or volume_access
             or (stopped and row["project"] == project)
         ):
-            raise RuntimeError("an additional active container can write the protected resources")
+            raise ColdBackupError(
+                "an additional active container can write the protected resources"
+            )
     return ips, nets, mounts
 
 
@@ -184,8 +201,18 @@ def _service(rows: dict[str, dict[str, Any]], project: str, service: str) -> dic
         row for row in rows.values() if row["project"] == project and row["service"] == service
     ]
     if len(matched) != 1:
-        raise RuntimeError(f"expected one project container for {service}")
+        raise ColdBackupError(f"expected one project container for {service}")
     return matched[0]
+
+
+def _stop_writer(row: dict[str, Any]) -> set[int]:
+    # These two Python PID 1 implementations handle SIGINT (asyncio.run unwinds
+    # tasks; signal.pause is interrupted). Their defaults do not handle SIGTERM.
+    if row["service"] in {"dispatcher", "litellm-network"}:
+        _docker("stop", "--signal", "SIGINT", "--time", "75", row["id"])
+        return {0, 130}
+    _docker("stop", "--time", "75", row["id"])
+    return {0, 143}
 
 
 def _resume(rows: dict[str, dict[str, Any]], stopped: list[str]) -> None:
@@ -226,7 +253,7 @@ def _resume(rows: dict[str, dict[str, Any]], stopped: list[str]) -> None:
         if waits:
             time.sleep(1)
     if failed:
-        raise RuntimeError("unable to resume original service readiness: " + ",".join(failed))
+        raise ColdBackupError("unable to resume original service readiness: " + ",".join(failed))
 
 
 def _configured_source(
@@ -242,14 +269,14 @@ def _configured_source(
     raw = _docker("inspect", "--format", template, row["id"])
     url = urlsplit(raw.removeprefix(setting + "="))
     if not url.hostname:
-        raise RuntimeError(f"deployed {setting} is missing")
+        raise ColdBackupError(f"deployed {setting} is missing")
     if object_store:
         return {
             "host": url.hostname,
             "port": str(url.port or (443 if url.scheme == "https" else 80)),
         }
     if url.scheme not in {"postgresql", "postgres", "postgresql+asyncpg", "postgresql+psycopg"}:
-        raise RuntimeError("deployed database protocol is unsupported")
+        raise ColdBackupError("deployed database protocol is unsupported")
     return {
         "host": url.hostname,
         "port": str(url.port or 5432),
@@ -276,7 +303,7 @@ def _check_events(
     started = [e for e in own if e["Action"] == "start"]
     finished = [e for e in own if e["Action"] == "die"]
     if len(started) != 1 or len(finished) != 1:
-        raise RuntimeError("incomplete Docker event window")
+        raise ColdBackupError("incomplete Docker event window")
     helper_id = started[0]["Actor"]["ID"]
     rows = _containers()
     for event in events:
@@ -294,19 +321,19 @@ def _check_events(
                 else ["/bin/sh -c " + " ".join(health[1:]), "sh -c " + " ".join(health[1:])]
             )
             if not any(action == "exec_start: " + cmd for cmd in permitted):
-                raise RuntimeError("additional storage exec discovered during capture")
+                raise ColdBackupError("additional storage exec discovered during capture")
         if (
             event["Type"] == "network"
             and ident in nets
             and action in {"connect", "disconnect", "destroy"}
         ):
-            raise RuntimeError("protected network membership changed during capture")
+            raise ColdBackupError("protected network membership changed during capture")
         if (
             event["Type"] == "volume"
             and action in {"mount", "unmount", "destroy"}
             and any(ident in PurePosixPath(path).parts for path in mounts)
         ):
-            raise RuntimeError("protected volume membership changed during capture")
+            raise ColdBackupError("protected volume membership changed during capture")
         if event["Type"] == "container" and (
             (
                 ident in storage.values()
@@ -317,7 +344,7 @@ def _check_events(
                 and action in {"start", "unpause", "restart"}
             )
         ):
-            raise RuntimeError("a protected writer or storage process changed state")
+            raise ColdBackupError("a protected writer or storage process changed state")
         if (
             event["Type"] == "container"
             and action in {"start", "unpause", "restart"}
@@ -333,7 +360,7 @@ def _check_events(
                     for m in row["mounts"]
                 )
             ):
-                raise RuntimeError("concurrent container access could not be excluded")
+                raise ColdBackupError("concurrent container access could not be excluded")
 
 
 @contextmanager
@@ -397,24 +424,29 @@ def _watch(worker: str, guard: str):
     try:
         _docker("start", guard)
         if not ready.wait(10):
-            raise RuntimeError("Docker event observer did not attach")
+            raise ColdBackupError("Docker event observer did not attach")
         yield events
         if not done.wait(10):
-            raise RuntimeError("Docker event observer lost the capture boundary")
+            raise ColdBackupError("Docker event observer lost the capture boundary")
     finally:
         proc.terminate()
         proc.wait(timeout=10)
         reader.join(timeout=10)
 
 
-def backup(args: argparse.Namespace) -> dict[str, Any]:
+def backup(
+    args: argparse.Namespace, *,
+    verify_and_hold: Callable[[dict[str, Any], str], None] | None = None,
+) -> dict[str, Any]:
     engine = os.environ.get("DOCKER_HOST") or _docker(
         "context", "inspect", "--format", '{{(index .Endpoints "docker").Host}}'
     )
     if not engine.startswith(("npipe://", "unix://")):
-        raise RuntimeError("a local Docker engine is required")
+        raise ColdBackupError("a local Docker engine is required")
     project = args.project
     compose = ["compose", "--project-name", project]
+    if env_file := getattr(args, "env_file", None):
+        compose.extend(("--env-file", str(env_file.resolve(strict=True))))
     for path in args.compose_file:
         compose.extend(("-f", str(path.resolve(strict=True))))
     rows = _containers()
@@ -427,7 +459,7 @@ def backup(args: argparse.Namespace) -> dict[str, Any]:
         )
     }
     if storage["minio"] in (storage["primary"], storage["proxy"]):
-        raise RuntimeError("object storage must refer to its own service")
+        raise ColdBackupError("object storage must refer to its own service")
     storage["checkpoint"] = (
         _service(rows, project, args.checkpoint_db)["id"]
         if args.checkpoint_db
@@ -461,7 +493,7 @@ def backup(args: argparse.Namespace) -> dict[str, Any]:
             for b in (repo, staging, key, report)[i + 1 :]
         )
     ):
-        raise RuntimeError("repository, staging, password and report must use separate paths")
+        raise ColdBackupError("repository, staging, password and report must use separate paths")
     writer_ids = [
         r["id"]
         for r in rows.values()
@@ -471,7 +503,7 @@ def backup(args: argparse.Namespace) -> dict[str, Any]:
         rows[i]["service"] in {"migrate", "database-bootstrap", "litellm-bootstrap", "maintenance"}
         for i in writer_ids
     ):
-        raise RuntimeError("another maintenance or migration action is running")
+        raise ColdBackupError("another maintenance or migration action is running")
     # Front door first, durable storage last; restart only the same originally running containers.
     priority = [
         "frontend",
@@ -505,15 +537,18 @@ def backup(args: argparse.Namespace) -> dict[str, Any]:
             app["image"],
         )
         stopped = []
+        expected_exits = {}
+        held = False
         try:
             for ident in writer_ids:
                 stopped.append(ident)
-                _docker("stop", "--time", "75", ident)
+                expected_exits[ident] = _stop_writer(rows[ident])
             state = _containers()
             if any(
-                state[i]["state"] != "exited" or state[i]["code"] not in {0, 143} for i in stopped
+                state[i]["state"] != "exited" or state[i]["code"] not in expected_exits[i]
+                for i in stopped
             ):
-                raise RuntimeError("a writer did not stop gracefully")
+                raise ColdBackupError("a writer did not stop gracefully")
             ips, nets, mounts = _scope(state, project, storage, stopped=True)
             with _watch(worker, guard) as events:
                 _scope(_containers(), project, storage, stopped=True)
@@ -550,14 +585,27 @@ def backup(args: argparse.Namespace) -> dict[str, Any]:
             _scope(_containers(), project, storage, stopped=True)
             receipt = json.loads(raw)
             if not receipt.get("snapshot_id") or not receipt.get("manifest_hash"):
-                raise RuntimeError("capture produced no restorable snapshot")
+                raise ColdBackupError("capture produced no restorable snapshot")
             receipt.update(
                 completed=True, verified_window="compose_offline", writers_stopped=len(stopped)
             )
+            if verify_and_hold is not None:
+                json.dump(receipt, output, sort_keys=True)
+                output.flush()
+                os.fsync(output.fileno())
+                verifier = f"{project}-verify-{uuid4().hex[:12]}"
+                with _watch(verifier, guard) as verification_events:
+                    _scope(_containers(), project, storage, stopped=True)
+                    verify_and_hold(receipt, verifier)
+                _check_events(verification_events, verifier, nets, mounts, storage, project)
+                _scope(_containers(), project, storage, stopped=True)
+                held = True
         finally:
-            _resume(rows, stopped)
+            if not held:
+                _resume(rows, stopped)
             _docker("rm", guard)
-        json.dump(receipt, output, sort_keys=True)
+        if verify_and_hold is None:
+            json.dump(receipt, output, sort_keys=True)
         return receipt
 
 
