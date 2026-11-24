@@ -7,10 +7,15 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.access.models import Project, User, Workspace
-from app.contracts.delivery_verification import DeliveryPlanRef
+from app.contracts.delivery_verification import (
+    DeliveryPlanRef,
+    DeliveryVerifier,
+    WorkReferenceReader,
+)
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.contracts.domain_events import (
     DeliveryFactsChanged,
+    ExecutionAccepted,
     ExecutionChanged,
     FormalSelected,
     MasterRunChanged,
@@ -144,9 +149,10 @@ async def _delivery_scopes(session: AsyncSession, event: ProductionEvent) -> lis
             DirectorMasterRun.id == notice.run_id,
             DirectorMasterRun.control_epoch == notice.control_epoch,
         )
-    elif (
-        not isinstance(notice, (DeliveryFactsChanged, ProjectChanged))
-        or notice.project_id != event.project_id
+    elif not (
+        isinstance(notice, (ExecutionAccepted, ExecutionChanged, FormalSelected, ProposalDecided))
+        or isinstance(notice, (DeliveryFactsChanged, ProjectChanged))
+        and notice.project_id == event.project_id
     ):
         return []
     return [
@@ -171,12 +177,22 @@ async def _observe_delivery(session: AsyncSession, *, event: ProductionEvent) ->
     if owner is None:
         return
     project, actor = owner
-    service = MasterRunService(session, actor=actor, project=project)
-    delivery_verifier, slot_verifier = ProductionFacts(session).delivery_verifiers()
+    production = ProductionFacts(session)
+    delivery_verifier, slot_verifier = production.delivery_verifiers()
+    work_production, work_edit, work_references = production.work_delivery_verifiers()
     for scope in scopes:
         await service.verify_delivery(
             scope=scope, delivery_verifier=delivery_verifier, slot_verifier=slot_verifier,
+            work_production=work_production, work_edit=work_edit,
+            work_references=work_references,
         )
+
+
+def promo_delivery_readers(session: AsyncSession) -> tuple[DeliveryVerifier, WorkReferenceReader]:
+    facts = ProductionFacts(session)
+    reader, _ = facts.delivery_verifiers()
+    _, _, references = facts.work_delivery_verifiers()
+    return reader, references
 
 
 async def _enqueue_runtime_event(

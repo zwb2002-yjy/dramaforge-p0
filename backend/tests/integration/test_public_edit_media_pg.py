@@ -13,11 +13,15 @@ from app.assets.public_assets import (
     PublicDisplay,
 )
 from app.assets.source_use import SourceUseService
+from app.contracts.delivery_verification import DeliveryPackage
 from app.delivery.models import Export
 from app.editing.adapter import EditingAdapter
+from app.editing.models import EditSession
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.edit_session_render import execute_edit_session_render
-from app.shared.db import set_node_run_rls_context
+from app.production.session_exports import timeline_hash
+from app.production.work_delivery import observe_saved_edit
+from app.shared.db import set_node_run_rls_context, set_rls_context
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
 from sqlalchemy import select, text
@@ -204,8 +208,30 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
         assert control_queue.status_code == 200, control_queue.text
         result = await execute(UUID(control_queue.json()["node_run_id"]))
         assert result.artifact_id and media.object_key in reads
+        async def observe_work_save():
+            async with agent.factory() as db:
+                assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
+                await set_rls_context(
+                    db, project_id=dest.id, user_id=owner.id, workspace_id=dest.workspace_id,
+                )
+                cut = await db.get(EditSession, edit.id)
+                assert cut is not None
+                return await observe_saved_edit(
+                    db, project_id=dest.id, shot_ids=(agent.shot_id,),
+                    package=DeliveryPackage(
+                        episode_id=None, edit_session_id=cut.id, timeline_version=cut.version,
+                        timeline_hash=timeline_hash(cut.timeline), blockers=[],
+                    ),
+                )
+
+        observed_save = await observe_work_save()
+        assert observed_save is not None
+        if kind == "video":
+            assert observed_save.shot_media == ()
+            assert observed_save.reused_media[0]["source"] == public
         before_revocation = list(reads)
         await permit([], ver)
+        assert await observe_work_save() is None
         denied = await patch(
             path + "/timeline", headers=agent.headers,
             json={**save, "expected_session_version": saved.json()["version"]},

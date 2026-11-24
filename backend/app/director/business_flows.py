@@ -15,6 +15,7 @@ import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -470,13 +471,14 @@ DEFAULT_DEFINITIONS = BusinessFlowDefinitionRegistry(
     )
 )
 
-_registry = DEFAULT_DEFINITIONS
-
-
+@cache
 def definition_registry() -> BusinessFlowDefinitionRegistry:
     """Process-wide registry; tests may register fixtures on a private instance."""
+    from app.director.work_delivery_flows import work_delivery_definitions
 
-    return _registry
+    for registration in work_delivery_definitions():
+        DEFAULT_DEFINITIONS.register(registration)
+    return DEFAULT_DEFINITIONS
 
 
 # ---------------------------------------------------------------------------
@@ -650,7 +652,7 @@ class BusinessFlowService:
         self._session = session
         self._actor = actor
         self._project = project
-        self._registry = registry or _registry
+        self._registry = registry or definition_registry()
 
     # ----- reads -----------------------------------------------------------
     async def list_for_run(self, run_id: UUID) -> list[DirectorBusinessFlowInstance]:
@@ -1369,6 +1371,17 @@ class BusinessFlowService:
             if len(matches) == 1:
                 effective.append(matches[0])
         return effective
+
+    async def effective_flow(
+        self, run: DirectorMasterRun, plan: DirectorMasterRunPlan, flow_key: str,
+    ) -> DirectorBusinessFlowInstance | None:
+        return next(
+            (
+                instance for instance in await self._effective_instances(run=run, plan=plan)
+                if instance.flow_key == flow_key
+            ),
+            None,
+        )
 
     async def delivery_output(
         self,

@@ -3060,7 +3060,7 @@ export interface paths {
         put?: never;
         /**
          * Accept Research Analysis
-         * @description Accept one frozen analysis request as a queued Director Turn (no model call).
+         * @description Confirm a fixed research plan and queue its existing analysis Turn.
          */
         post: operations["accept_research_analysis_api_v1_projects__project_id__file_revisions__revision_id__analyses_post"];
         delete?: never;
@@ -6090,6 +6090,8 @@ export interface components {
         ConditionalConstraint: {
             /** When */
             when: {
+            /** Affected Episode Numbers */
+            affected_episode_numbers?: number[];
                 [key: string]: unknown;
             };
             /** Require */
@@ -10128,6 +10130,8 @@ export interface components {
             filename: string;
             /** Version */
             version: number;
+            /** Awaiting Story */
+            awaiting_story?: true | null;
             /** Content Version */
             content_version: number;
             /**
@@ -10324,6 +10328,31 @@ export interface components {
             item_id: string;
             /** Decision */
             decision: string;
+        /** PromoCultureReviewRead */
+        PromoCultureReviewRead: {
+            /**
+             * Proposal Id
+             * Format: uuid
+             */
+            proposal_id: string;
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "accepted" | "rejected";
+            /**
+             * Export Id
+             * Format: uuid
+             */
+            export_id: string;
+            /** Timeline Version */
+            timeline_version: number;
+        };
         };
         /** ProviderOperationRead */
         ProviderOperationRead: {
@@ -13444,6 +13473,7 @@ export interface components {
         /**
          * VoiceCommandSelection
          * @description One export's explicit speech model and voice, independent of project defaults.
+            culture_review?: components["schemas"]["PromoCultureReviewRead"] | null;
          */
         VoiceCommandSelection: {
             /**

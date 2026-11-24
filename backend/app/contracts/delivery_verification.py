@@ -1,5 +1,6 @@
 """Frozen references for checking an approved MP4/SRT delivery without creating work."""
 
+from dataclasses import dataclass, field
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
@@ -110,9 +111,14 @@ class ProjectDeliveryGoal(_Frozen):
     targets: list[DeliveryTarget] = Field(default_factory=list)
     output_slot: SeriesSlot | None = None
     planned_episode_count: int | None = Field(default=None, strict=True, ge=2, le=2147483647)
+    awaiting_story: Literal[True] | None = None
 
     @model_validator(mode="after")
     def complete_scope(self) -> Self:
+        if self.awaiting_story:
+            if self.output_slot is not None or self.targets or self.planned_episode_count:
+                raise ValueError("the story scope is already specified")
+            return self
         if self.output_slot is not None:
             if (
                 self.targets
@@ -161,3 +167,37 @@ class DeliveryVerifier(Protocol):
         timeline_version: int | None,
         export_id: UUID | None,
     ) -> DeliveryPackage: ...
+
+
+@dataclass(frozen=True)
+class WorkProductionFacts:
+    candidates: dict[tuple[UUID, UUID], dict[str, object]]
+    adopted: dict[tuple[UUID, UUID], dict[str, object]]
+    unresolved_operation_ids: tuple[UUID, ...]
+    progress: dict[UUID, str] = field(default_factory=dict)
+
+
+class WorkProductionVerifier(Protocol):
+    async def __call__(
+        self, *, project_id: UUID, selected: tuple[tuple[UUID, UUID], ...] | None,
+        shot_ids: tuple[UUID, ...] = (),
+    ) -> WorkProductionFacts: ...
+
+
+@dataclass(frozen=True)
+class WorkEditFacts:
+    receipt: dict[str, object]
+    shot_media: tuple[tuple[UUID, UUID], ...]
+    reused_media: list[dict[str, object]]
+
+
+class WorkEditVerifier(Protocol):
+    async def __call__(
+        self, *, project_id: UUID, package: DeliveryPackage, shot_ids: tuple[UUID, ...],
+    ) -> WorkEditFacts | None: ...
+
+
+class WorkReferenceReader(Protocol):
+    async def __call__(
+        self, *, project_id: UUID, shot_ids: tuple[UUID, ...],
+    ) -> dict[UUID, list[dict[str, object]]]: ...

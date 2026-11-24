@@ -22,6 +22,7 @@ from app.director.business_flows import (
     BusinessFlowService,
     FlowActionError,
 )
+from app.director.work_delivery_flows import WORK_DELIVERY_KEYS
 from app.shared.db import resolve_business_flow_rls_scope, set_rls_context
 from app.shared.errors import AppError
 
@@ -114,6 +115,11 @@ async def execute_business_flow(
         instance = await service.get(instance_id)
         if instance.status in {"succeeded", "failed", "cancelled"}:
             return {"status": instance.status, "instance_id": str(instance_id)}
+        if instance.definition_key in WORK_DELIVERY_KEYS.values():
+            return {
+                "status": instance.status, "instance_id": str(instance_id),
+                "wait_reason": instance.wait_reason,
+            }
         executor = ToolFlowActionExecutor(
             factory,
             actor_id=scope.user_id,

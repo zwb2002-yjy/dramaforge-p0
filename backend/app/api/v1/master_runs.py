@@ -17,8 +17,10 @@ from app.contracts.delivery_verification import (
 )
 from app.director.business_flows import series_flow
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
-from app.director.master_runs import MasterRunService
+from app.director.master_runs import MasterRunService, valid_delivery_limits
+from app.director.promo_review import PromoCultureReviewRead
 from app.director.proposal_models import DirectorProposalItem
+from app.director.work_delivery_flows import matches_work_delivery_flow
 
 router = APIRouter(
     prefix="/projects/{project_id}/director/master-runs",
@@ -33,6 +35,7 @@ class CompletionCheck(BaseModel):
     satisfied: bool
     reason_code: str | None = None
     missing_episode_ranges: list[tuple[int, int]] = Field(default_factory=list)
+    affected_episode_numbers: list[int] = Field(default_factory=list)
     story_receipts: list[AppliedEpisodeReceipt] = Field(default_factory=list)
     evidence_refs: list[DeliveryPackage] = Field(default_factory=list)
 
@@ -42,6 +45,7 @@ class VerificationRead(BaseModel):
     source: Literal["system", "historical"]
     satisfied: bool
     checks: list[CompletionCheck]
+    culture_review: PromoCultureReviewRead | None = None
 
 
 class RunRead(BaseModel):
@@ -92,8 +96,7 @@ async def _plan_read(plan: DirectorMasterRunPlan, session: SessionDep) -> PlanRe
         and len(rules) == 1
         and isinstance(rules[0], dict)
         and rules[0].get("rule_id") == "project_delivery_ready_v1"
-        and data.get("limits")
-        == {"max_model_calls": 0, "max_tool_calls": 0, "max_provider_calls": 0}
+        and valid_delivery_limits(data.get("limits"))
     ):
         with suppress(ValidationError):
             candidate = ProjectDeliveryGoal.model_validate(rules[0])
@@ -106,7 +109,14 @@ async def _plan_read(plan: DirectorMasterRunPlan, session: SessionDep) -> PlanRe
                 if candidate.output_slot and candidate.planned_episode_count
                 else []
             )
-            if data.get("flows") == expected_flows:
+            flows = data.get("flows")
+            if flows == expected_flows or (
+                isinstance(flows, list) and len(flows) == len(expected_flows) + 1
+                and flows[:-1] == expected_flows
+                and matches_work_delivery_flow(
+                    flows[-1], project_id=plan.project_id, goal=candidate,
+                )
+            ):
                 check = candidate
     return PlanRead.model_validate(
         {

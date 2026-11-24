@@ -79,6 +79,15 @@ const reasons: Record<string, string> = {
   PLAN_INPUT_CHANGED: "计划所依据的版本已变化",
   PLAN_CONFIRMATION_UNAVAILABLE: "原交付确认已失效",
   DELIVERY_EPISODE_CHANGED: "分集安排已变化",
+  WORK_STORY_APPLY_REQUIRED: "请先采用作品的剧本和分镜",
+  WORK_STORY_SCOPE_CHANGED: "已采用的分镜范围发生变化，请核对目标计划",
+  WORK_MEDIA_SELECTION_REQUIRED: "请选用已审片的镜头或可用素材并保存剪辑",
+  WORK_MEDIA_AUTHORIZATION_REQUIRED: "请确认需要制作的镜头，或直接选用可用素材",
+  WORK_SHOT_PRODUCTION_PENDING: "已有镜头制作中",
+  WORK_SHOT_PRODUCTION_REQUIRED: "选用的镜头缺少可核对的生产成果",
+  WORK_PRODUCTION_UNRESOLVED: "所选镜头存在待核对的提交",
+  WORK_REVIEW_REQUIRED: "请完成所选镜头的审片与采用",
+  WORK_EXPORT_REQUIRED: "请为当前剪辑确认导出",
 };
 const base = (projectId: string) => `/api/v1/projects/${projectId}/director/master-runs`;
 
@@ -109,6 +118,9 @@ function replacementDetails(plan: Plan, goal: Goal) {
 }
 
 function deliveryRange(check: NonNullable<Plan["delivery_check"]>) {
+  if (check.awaiting_story) {
+    return "采用正式剧本和分镜后确认实际交付范围";
+  }
   if (check.output_slot?.field === "episode_ids") {
     return `交付剧本中实际采纳的第 1 至 ${check.planned_episode_count} 集`;
   }
@@ -342,6 +354,20 @@ function GoalDetail({
       {actions.length > 0 && (
         <div>
           <p>
+  const culture = verification?.culture_review;
+  const decideCulture = useMutation({
+    mutationFn: async (decision: "accepted" | "rejected") => {
+      if (culture?.status !== "pending") throw new Error("请先核对当前成片");
+      const result = await applyDirectorAgentProposal(projectId, culture.proposal_id, {
+        decisions: [{ item_id: culture.item_id, decision }],
+      });
+      if (!result[decision]?.includes(culture.item_id)) {
+        throw new Error("成片或当前计划已变更，请刷新后重新核对");
+      }
+    },
+    retry: false,
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
+  });
             暂停会让后续步骤等待，恢复时系统重新核对当前计划和许可。已经提交的执行仍按原身份核对。
           </p>
           <div className="df-section-actions" role="group" aria-label="持续目标操作">
@@ -489,7 +515,9 @@ function GoalDetail({
               ? "历史交付核验"
               : verification.satisfied
                 ? "交付已完成"
-                : "交付待补齐"}
+                : culture
+                  ? "技术交付已核验"
+                  : "交付待补齐"}
           </strong>
           {verification.checks.map((entry, index) => (
             <div key={index}>
@@ -557,7 +585,30 @@ export function DeliveryGoals({ projectId }: { projectId: string }) {
       )}
       {goals.data?.next_offset != null && (
         <Button onClick={() => setOffset(goals.data!.next_offset!)}>下一页目标</Button>
+          {culture && (
+            <section aria-label="宣传片文化表达核对">
+              {culture.status === "pending" && <p>请核对成片的宣传重点和文化表达。</p>}
+              {culture.status === "rejected" && <p>此版本的文化表达需要修改。</p>}
+              {culture.status === "accepted" && <p>此版本的宣传重点和文化表达已确认。</p>}
+              {activePlan && culture.status === "pending" && (
+                <div className="df-section-actions">
+                  <Button disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("accepted")}>
+                    确认此成片的文化表达
+                  </Button>
+                  <Button tone="ghost" disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("rejected")}>
+                    此版本需要修改
+                  </Button>
+                </div>
+              )}
+              {decideCulture.isError && (
+                <Alert type="error" role="alert" description={String(decideCulture.error)} />
+              )}
+            </section>
+          )}
       )}
     </section>
   );
+              {entry.affected_episode_numbers?.length ? (
+                <p>需核对的分集 {entry.affected_episode_numbers.map((number) => `第 ${number} 集`).join("、")}</p>
+              ) : null}
 }
