@@ -1622,6 +1622,7 @@ async def queue_final_film_render(
     delivery_output: BoundDeliveryOutput | None = None,
 ) -> FinalFilmJobRead:
     await _project_or_404(session, project_id)
+    original = None
     if idempotency_key:
         original = await existing_bound_film(
             session,
@@ -1772,6 +1773,7 @@ async def queue_final_film_render(
             NodeRun.input_snapshot["idempotency_key"].as_string() == external_key,
         )
         .order_by(NodeRun.created_at.desc(), NodeRun.attempt_no.desc())
+        .execution_options(populate_existing=True)
     ))
     if any(
         str((run.input_snapshot or {}).get("request_fingerprint") or "") != request_fingerprint
@@ -1782,8 +1784,12 @@ async def queue_final_film_render(
             details={"code": "IDEMPOTENCY_KEY_REUSED"},
         )
     latest = matching[0] if matching else None
-    if latest is not None and latest.status in {"queued", "running"}:
-        return await _job_read(session, run=latest, edit_session=edit_session)
+    if latest is not None:
+        # A duplicate request may have waited while another retry was created and cancelled.
+        # Only retry the same failure the caller observed before taking the project/key lock.
+        newer_attempt = idempotency_key and (original is None or original.node_run_id != latest.id)
+        if latest.status != "failed" or newer_attempt:
+            return await _job_read(session, run=latest, edit_session=edit_session)
     current_attempt = await session.scalar(
         select(func.max(NodeRun.attempt_no)).where(NodeRun.graph_node_id == node.id)
     )

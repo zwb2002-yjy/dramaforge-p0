@@ -567,3 +567,82 @@ async def test_killed_legacy_edit_upload_keeps_receipt_and_retries_cleanly(pg_se
         for handle in (process.stdout, process.stderr):
             if handle:
                 handle.close()
+
+@pytest.mark.parametrize(
+    ("before_cancel", "expected_status"),
+    [("queued", "cancelled"), ("running", "cancel_requested")],
+)
+async def test_waiting_film_retry_returns_the_cancelled_attempt(
+    pg_session, monkeypatch, before_cancel, expected_status
+):
+    from app.access.models import Project
+    from app.production import final_film
+    from app.production.run_control import ProductionRunControl
+
+    project_id, actor_id, edit_id, first_id = await _queued(
+        pg_session, monkeypatch, MinioObjectStore(get_settings()), key="cancel-retry"
+    )
+    first = await pg_session.get(NodeRun, first_id)
+    first.status = "failed"
+    await pg_session.commit()
+
+    factory = async_sessionmaker(pg_session.bind, expire_on_commit=False)
+    seen = asyncio.Event()
+    resume = asyncio.Event()
+    read_original = final_film.existing_bound_film
+    enqueued = []
+
+    async def observe(session, **kwargs):
+        original = await read_original(session, **kwargs)
+        if session.info.get("wait_before_retry"):
+            assert original.node_run_id == first_id and original.status == "failed"
+            seen.set()
+            await resume.wait()
+        return original
+
+    async def enqueue(_scheduler, node_run_id):
+        enqueued.append(node_run_id)
+        return str(node_run_id)
+
+    monkeypatch.setattr(final_film, "existing_bound_film", observe)
+    monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", enqueue)
+
+    async def retry(*, wait=False):
+        async with factory() as session:
+            session.info["wait_before_retry"] = wait
+            job = await queue_final_film_render(
+                session, project_id=project_id, edit_session_id=edit_id,
+                expected_timeline_version=1, actor_id=actor_id, idempotency_key="cancel-retry",
+                name="Fault proof",
+            )
+            await session.commit()
+            return job
+
+    waiting = asyncio.create_task(retry(wait=True))
+    try:
+        await asyncio.wait_for(seen.wait(), timeout=10)
+        second = await retry()
+        async with factory() as session:
+            project = await session.get(Project, project_id)
+            run = await session.get(NodeRun, second.node_run_id)
+            assert run.status == "queued"
+            if before_cancel == "running":
+                run.status = "running"
+                run.started_at = datetime.now(UTC)
+                await session.flush()
+            await ProductionRunControl(session).request_cancel(project=project, run_id=run.id)
+            await session.commit()
+    finally:
+        resume.set()
+        replay = await asyncio.wait_for(waiting, timeout=10)
+
+    assert replay.node_run_id == second.node_run_id and replay.status == expected_status
+    assert enqueued == [second.node_run_id]
+    async with factory() as session:
+        matching_runs = await session.scalar(
+            select(func.count(NodeRun.id)).where(
+                NodeRun.project_id == project_id,
+                NodeRun.input_snapshot["idempotency_key"].as_string() == "cancel-retry",
+            )
+        )
+        assert matching_runs == 2
