@@ -235,6 +235,7 @@
 | EV227 | 导演总时限、混合剪辑回读和隔离还原 | 62.3 秒受控模型轮次正常收尾，同键回读同一回答，仅一次模型调用。等待期间占用已冻结的总时限。剪辑 Chromium 8 项通过。历史冷备还原到新建空目标，3 个数据库成员、6 个存储桶和 6 个对象通过验证，8 项数据库检查通过。抽查三个受限函数（9 条权限记录）的属主、执行权限和搜索路径，与隔离来源一致；实际低权账号可执行队列读取。使用过的 6 个目标数据库、18 个桶及 1 个临时登录身份已回收。 | tmp/ev227-delivery/{director.log,director-regression.log,editing.log,restore-authority.log,cleanup.log}，另见 tmp/ev223-public-cut/mixed/receipt.json。还原使用历史 0128 冷备；最终候选演练与 Full 另验。 |
 | EV228 | 异常状态、用户确认及数据恢复 | 本地渲染 56 项，增加远端任务排除条件后复跑故障／清理 13 项。领取、编码、上传 MP4 后中断均经实际 Worker 进程终止验证，明确重试可得 MP4/SRT。场景 14 项后端、7 项前端，0133 迁移往返通过。会话、SSE、取消 39 项前端、6 项 Chromium、10 项后端事件和 4 项 PG/Mock Worker 通过，重连可读遗漏任务；复登保留草稿，取消需再次明确确认。 | 本地提交 041f66fb、0137be7e、a85995e5；tmp/local-render-recovery、tmp/scene-history-qa、tmp/ux-session-stream-cancel。均为定向证据，真实媒体新增请求为零。 |
 | EV229 | 同键渲染取消、0133 冷备恢复与候选检查 | 197b73f3 冷备在新空目标还原主库、checkpoint、77 张表的 Proxy 及三个桶的六个对象；五种进程核对同一候选与 recovery_only，旧会话 401，新登录可读，新增制作 409，未决 Run/Operation 的身份不变，零 Mock 请求。ChatGPT 报告同键重试与取消的竞态后，a82acfa6 在持锁后重读最新尝试，只为当前所见的失败建新尝试。两个取消状态、普通失败重试和并发成功共 4 个定向用例通过。 | tmp/candidate-197b73f3-cold/evidence.json、tmp/ev227-delivery/retry-cancel-pg.log。197b 的 Full 在后端单测留下 8 个失败，没有整门退出码；tmp/ev228-target/full.log、failed-items.txt，未标通过。 |
+| EV230 | 已提交升级入口镜像身份的只读审查 | `393543bb` 的预检查取得本地应用及入口镜像 ID。独立迁移服务按镜像 ID 固定；相关应用和入口服务的 Compose 启动仍引用可变标签，启动后再核对镜像 ID。标签若在预检查与启动之间变化，错误镜像可能先启动。 | 未运行对应升级路径，未观测到实际损坏或未授权调用。待 Owner 处置前暂停升级、迁移、开放正常模式、回退及依赖该路径的整版签结。 |
 
 
 
