@@ -46,7 +46,7 @@ async def execute_accepted_agent_turn(
         return {"status": current.status, "turn_id": str(turn_id)}
     resolved = settings or get_settings()
     async with scoped_checkpointer(resolved, project_id=scope.project_id) as checkpointer:
-        result = await service.execute_queued(turn_id, checkpointer=checkpointer)
+        result = await service.execute_queued(turn_id, checkpointer=checkpointer, settings=resolved)
     return {
         "status": result.status,
         "turn_id": str(result.turn_id),

@@ -4,8 +4,8 @@ from typing import Literal
 
 from app.config import Settings
 from app.director.runtime.control import DirectorRuntimeControlService
-from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 from app.director.runtime.models import DirectorRuntimeControl
+from app.director.runtime.versions import WORKFLOW_V1, WORKFLOW_V2, bound_state, engine_version
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError
 
@@ -41,8 +41,8 @@ class DirectorEngineRouter:
             return await self._controls.bind(
                 project_id=turn.project_id,
                 turn_id=turn.id,
-                engine_version=ENGINE_VERSION,
-                state_schema_version=STATE_SCHEMA_VERSION,
+                engine_version=engine_version(WORKFLOW_V2),
+                state_schema_version=WORKFLOW_V2,
             )
         raise ConflictError(
             "Director turn engine binding is invalid",
@@ -51,11 +51,7 @@ class DirectorEngineRouter:
 
     @staticmethod
     def engine_for(turn: DirectorTurn) -> DirectorEngine:
-        if (
-            turn.engine_version == ENGINE_VERSION
-            and turn.state_schema_version == STATE_SCHEMA_VERSION
-            and turn.runtime_execution_id is not None
-        ):
+        if bound_state(turn) in (WORKFLOW_V1, WORKFLOW_V2):
             return "langgraph"
         raise ConflictError(
             "Director turn is bound to an unsupported engine",

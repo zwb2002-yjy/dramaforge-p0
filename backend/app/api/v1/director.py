@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.api.director_model_tools import ApiDirectorModelTools
@@ -841,8 +842,13 @@ async def stop_director_runtime_turn(
     project = await ProjectService(session).get_project_for_owner(
         project_id=project_id, actor=user,
     )
+    await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     turns = DirectorTurnService(session)
-    turn = await turns.get(project_id=project_id, turn_id=turn_id)
+    turn = await session.scalar(select(DirectorTurn).where(
+        DirectorTurn.id == turn_id, DirectorTurn.project_id == project_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if turn is None:
+        raise NotFoundError("Director turn not found")
     DirectorEngineRouter.engine_for(turn)
     if turn.runtime_execution_id is None:
         raise ConflictError(

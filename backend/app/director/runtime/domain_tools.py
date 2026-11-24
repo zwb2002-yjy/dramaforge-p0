@@ -12,7 +12,11 @@ from app.contracts.director_runtime import ResumeSignal, RuntimeInput, RuntimeSc
 from app.contracts.production_commands import ExecutionReceipt
 from app.contracts.production_facts import ExecutionFact
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease
+from app.director.runtime.fence import lock_workflow_scope
+from app.director.runtime.heartbeat import LeaseHeartbeat
 from app.director.runtime.ports import RuntimeDecisionFact, RuntimeProposalFact
+from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.production.application.authorization import ProductionAuthorizations
@@ -35,6 +39,12 @@ class DirectorDomainRuntimeTools:
         self._factory = factory
         self._scope = scope
         self._turn_id = turn_id
+        self._lease: RuntimeLease | None = None
+        self._heartbeat: LeaseHeartbeat | None = None
+
+    def bind_lease(self, lease: RuntimeLease, heartbeat: LeaseHeartbeat) -> None:
+        self._lease = lease
+        self._heartbeat = heartbeat
 
     async def propose(self, request: RuntimeInput) -> RuntimeProposalFact:
         self._assert_request(request)
@@ -180,6 +190,18 @@ class DirectorDomainRuntimeTools:
             )
         async with self._factory() as session:
             await self._set_scope(session)
+            if request.engine_version == engine_version(WORKFLOW_V2):
+                if self._lease is None or self._heartbeat is None:
+                    raise ConflictError(
+                        "Director runtime authorization has no lease",
+                        details={"code": "DIRECTOR_RUNTIME_LEASE_STALE"},
+                    )
+                self._heartbeat.check()
+                await lock_workflow_scope(
+                    session, self._scope, turn_id=self._turn_id,
+                    execution_id=request.runtime_execution_id,
+                )
+                await DirectorRuntimeControlService(session).check(self._lease)
             actor = await session.get(User, self._scope.actor_id)
             grant = await session.scalar(select(ProductionCommandAuthorization).where(
                 ProductionCommandAuthorization.id == request.authorization_ref,

@@ -750,13 +750,14 @@ class DirectorTextRuntimeAdapter:
                 },
             ) from None
         from app.director.runtime.control import DirectorRuntimeControlService
-        from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
+        from app.director.runtime.versions import WORKFLOW_V2, bound_state, engine_version
 
+        binding = WORKFLOW_V2 if turn.runtime_execution_id is None else bound_state(turn)
         await DirectorRuntimeControlService(self._session).bind(
             project_id=turn.project_id,
             turn_id=turn.id,
-            engine_version=ENGINE_VERSION,
-            state_schema_version=STATE_SCHEMA_VERSION,
+            engine_version=engine_version(binding),
+            state_schema_version=binding,
         )
         await self._commit_and_restore_scope(turn)
         return StructuredDirectorTextResult(

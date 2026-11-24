@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
-from importlib.metadata import version
 from typing import Any, TypedDict, cast
 
 from langchain_core.runnables import RunnableConfig
@@ -23,9 +22,8 @@ from app.director.agent_context import (
     AgentContextOverflow,
     fit_agent_context,
 )
-
-STATE_VERSION = "director-agent-v1"
-ENGINE_VERSION = f"langgraph:{version('langgraph')}:{STATE_VERSION}"
+from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
+from app.director.runtime.versions import AGENT_V2
 
 
 class AgentLimits(BaseModel):
@@ -112,6 +110,13 @@ class DirectorAgentHarness:
         # Admission owns once-only execution. Re-entering HTTP reads the receipt;
         # it never uses a checkpoint to replay external side effects.
         return cast(AgentState, await self._graph.ainvoke(initial, config, durability="sync"))
+
+    async def committed_candidate(self, *, checkpoint_key: str, epoch: int) -> CheckpointRef:
+        snapshot = await self._graph.aget_state({"configurable": {"thread_id": checkpoint_key}})
+        return reference_from_snapshot(
+            config=snapshot.config, values=snapshot.values, state=AGENT_V2, epoch=epoch,
+            revision=int((snapshot.metadata or {})["step"]) + 1,
+        )
 
     async def _model_step(self, state: AgentState) -> dict[str, Any]:
         count = state["model_calls"]

@@ -7,6 +7,7 @@ import pytest
 from app.config import Settings
 from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 from app.director.runtime.routing import DirectorEngineRouter
+from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
 
 
@@ -57,8 +58,8 @@ async def test_enabled_new_turn_binds_exact_validated_engine_once() -> None:
     controls.bind.assert_awaited_once_with(
         project_id=turn.project_id,
         turn_id=turn.id,
-        engine_version=ENGINE_VERSION,
-        state_schema_version=STATE_SCHEMA_VERSION,
+        engine_version=engine_version(WORKFLOW_V2),
+        state_schema_version=WORKFLOW_V2,
     )
 
 

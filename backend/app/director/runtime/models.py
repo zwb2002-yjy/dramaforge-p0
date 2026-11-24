@@ -16,7 +16,33 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.base import Base
-from app.shared.db_types import JSON_DOCUMENT
+from app.shared.db_types import HASH_64, JSON_DOCUMENT
+
+CHECKPOINT_REF_SQL = """
+    checkpoint_ref IS NULL OR (
+        jsonb_typeof(checkpoint_ref) = 'object'
+        AND checkpoint_ref->>'thread_id' =
+            'dramaforge:' || project_id || ':' || turn_id || ':' || runtime_execution_id ||
+            ':epoch:' || (checkpoint_ref->>'lease_epoch')
+        AND length(checkpoint_ref->>'thread_id') <= 240
+        AND length(checkpoint_ref->>'checkpoint_ns') <= 120
+        AND length(checkpoint_ref->>'checkpoint_id') BETWEEN 1 AND 200
+        AND (checkpoint_ref->>'state_hash') ~ '^[a-f0-9]{64}$'
+        AND checkpoint_ref->>'engine_version' = engine_version
+        AND checkpoint_ref->>'state_schema_version' = state_schema_version
+        AND state_schema_version IN ('director-agent-v2', 'director-runtime-state-v2')
+        AND jsonb_typeof(checkpoint_ref->'lease_epoch') = 'number'
+        AND (checkpoint_ref->>'lease_epoch') ~ '^[1-9][0-9]*$'
+        AND jsonb_typeof(checkpoint_ref->'runtime_revision') = 'number'
+        AND (checkpoint_ref->>'runtime_revision') ~ '^[1-9][0-9]*$'
+    ) IS TRUE
+"""
+SIGNAL_OUTCOME_SQL = """
+    (outcome IS NULL AND settled_at IS NULL AND applied_runtime_revision IS NULL) OR
+    (outcome = 'applied' AND settled_at IS NOT NULL AND applied_runtime_revision > 0) OR
+    (outcome = 'obsolete' AND settled_at IS NOT NULL AND
+        (applied_runtime_revision IS NULL OR applied_runtime_revision > 0))
+"""
 
 
 class DirectorRuntimeControl(Base):
@@ -44,6 +70,9 @@ class DirectorRuntimeControl(Base):
             "(lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL)",
             name="ck_director_runtime_control_lease",
         ),
+        CheckConstraint(
+            CHECKPOINT_REF_SQL, name="ck_director_runtime_checkpoint_ref",
+        ).ddl_if(dialect="postgresql"),
     )
 
     runtime_execution_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -57,6 +86,7 @@ class DirectorRuntimeControl(Base):
     lease_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stop_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checkpoint_ref: Mapped[dict[str, object] | None] = mapped_column(JSON_DOCUMENT)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False,
     )
@@ -79,6 +109,9 @@ class DirectorRuntimeSignalClaim(Base):
         ),
         CheckConstraint("expected_revision > 0", name="ck_director_runtime_signal_revision"),
         CheckConstraint("lease_epoch > 0", name="ck_director_runtime_signal_epoch"),
+        CheckConstraint(
+            f"({SIGNAL_OUTCOME_SQL}) IS TRUE", name="ck_director_runtime_signal_outcome",
+        ),
     )
 
     signal_id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -88,6 +121,10 @@ class DirectorRuntimeSignalClaim(Base):
     reference_id: Mapped[UUID] = mapped_column(nullable=False)
     expected_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     lease_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_hash: Mapped[str | None] = mapped_column(HASH_64)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    applied_runtime_revision: Mapped[int | None] = mapped_column(Integer)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claimed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False,
     )

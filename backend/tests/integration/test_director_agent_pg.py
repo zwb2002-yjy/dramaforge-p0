@@ -23,6 +23,7 @@ from app.director.agent_tools import ToolExecutor
 from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.runtime.models import DirectorRuntimeControl
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.errors import ConflictError
@@ -781,7 +782,9 @@ async def test_expired_agent_recovery_and_late_model_result_do_not_deadlock_or_r
                 )
                 assert turn is not None and turn.transport_status == "submission_started"
                 turn_id = turn.id
-                turn.agent_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                control = session.get(DirectorRuntimeControl, turn.runtime_execution_id)
+                assert control is not None and control.lease_owner is not None
+                control.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
                 session.commit()
             recovery = asyncio.create_task(fresh.read_turn(turn_id))
             await recovery_locked.wait()

@@ -15,6 +15,8 @@ from app.director.agent_service import (
     recover_expired,
 )
 from app.director.assistant_models import DirectorMessage
+from app.director.runtime.models import DirectorRuntimeControl
+from app.director.runtime.versions import AGENT_V1, AGENT_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog, OutboxEvent
 from app.shared.errors import ConflictError
@@ -126,8 +128,10 @@ async def test_acceptance_replay_returns_the_original_fact_without_new_rows(
     assert conflict.value.details["code"] == "AGENT_REQUEST_KEY_REUSED"
 
 
+@pytest.mark.parametrize("state_schema", [AGENT_V1, AGENT_V2])
 async def test_atomic_adoption_runs_once_and_a_second_worker_never_executes(
     agent_world: AgentWorld,
+    state_schema,
 ) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -137,6 +141,15 @@ async def test_atomic_adoption_runs_once_and_a_second_worker_never_executes(
         AgentRequest(content="Read shot", request_key="adopt-once"),
         model=ScriptedModel(),
     )
+    if state_schema == AGENT_V1:
+        # Model an accepted Turn persisted before the v2 engine existed.
+        async with world.factory() as session:
+            turn = await session.get(DirectorTurn, acceptance.turn_id)
+            control = await session.get(DirectorRuntimeControl, turn.runtime_execution_id)
+            await session.delete(control)
+            turn.state_schema_version = AGENT_V1
+            turn.engine_version = engine_version(AGENT_V1)
+            await session.commit()
     model = ScriptedModel(AgentModelResponse(text="Adopted once."))
 
     first = await execute(world, acceptance, model=model)
@@ -146,8 +159,15 @@ async def test_atomic_adoption_runs_once_and_a_second_worker_never_executes(
     assert second == first
     assert len(model.calls) == 1
     turn = await _turn(world, acceptance.turn_id)
-    assert turn.agent_control_epoch == 2  # claim + finish
+    assert turn.agent_control_epoch == (2 if state_schema == AGENT_V1 else 0)
     assert turn.agent_lease_token is None
+    async with world.factory() as session:
+        control = await session.get(DirectorRuntimeControl, turn.runtime_execution_id)
+        if state_schema == AGENT_V1:
+            assert control is None
+        else:
+            assert control is not None and control.lease_epoch == 1
+            assert control.lease_owner is None and control.status == "completed"
 
 
 async def test_late_owner_result_cannot_overwrite_a_newer_epoch(
@@ -169,10 +189,12 @@ async def test_late_owner_result_cannot_overwrite_a_newer_epoch(
             async with world.factory() as session:
                 turn = await session.get(DirectorTurn, kwargs["turn_id"])
                 assert turn is not None and turn.status == "thinking"
-                assert turn.agent_lease_token is not None
-                observed["epoch"] = turn.agent_control_epoch
+                assert turn.agent_lease_token is None
+                control = await session.get(DirectorRuntimeControl, turn.runtime_execution_id)
+                assert control is not None and control.lease_owner is not None
+                observed["epoch"] = control.lease_epoch
                 # The worker stalls until its lease expires; recovery fences it.
-                turn.agent_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                control.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
                 await session.commit()
             async with world.factory() as session:
                 expired = await session.get(DirectorTurn, kwargs["turn_id"])
@@ -190,7 +212,7 @@ async def test_late_owner_result_cannot_overwrite_a_newer_epoch(
     assert len(model.calls) == 1
     turn = await _turn(world, acceptance.turn_id)
     assert observed["epoch"] == 1
-    assert turn.agent_control_epoch == 2
+    assert turn.agent_control_epoch == 0
     assert turn.agent_lease_token is None
     async with world.factory() as session:
         assert (

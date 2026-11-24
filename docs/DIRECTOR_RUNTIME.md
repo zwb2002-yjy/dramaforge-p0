@@ -70,13 +70,13 @@ Director Runtime 是**独立于生产执行的编排 runtime**：它驱动导演
   submit_execution → await_execution → confirm_candidate 流程及拒绝/无需执行分支。
   其中 propose 的领域 port 读取已有 Proposal/经验证 suggestion，不调用 LLM 自主选工具。
 - `agent_harness.py` 使用同一 LangGraph 引擎实现 model → tools → model，
-  `agent_service.py` 复用 Turn/Message/Invocation，独立 Agent lease 与工具审计。
+  `agent_service.py` 复用 Turn/Message/Invocation，工具调用有原身份和审计记录。
   目前开放项目、场景、镜头、资产七个 READ 工具、媒体能力检查/纯编译预览
   两个只读模型工具与 `shot_prompt_propose`；后者
   只创建一个镜头的一个 image/video prompt 待采纳提案，返回真实 Proposal 后停止。
   Apply、媒体生成、Formal 和 Export 继续由已有用户入口控制。
 - 文本协议支持 assistant tool_calls / tool result / call_id、usage 与 stop_reason；
-  新 Agent 要求显式选择 `chat_tools_v1` 连接，旧 `chat_text_v1` 不自动升级。
+  Agent 通过 `chat_tools_v1` 或 `chat_tools_vision_v1` 选择工具能力，视觉附件还需当前外发目的权限。
   合同和 mock 验证不表示真实模型工具选择质量已验收。
 
 ### Agent 受理、领取与 fencing
@@ -89,12 +89,12 @@ Director Runtime 是**独立于生产执行的编排 runtime**：它驱动导演
   同键异输入 409。GET requests 返回该受理与当前 Turn 摘要，不依赖当前模型/默认参数重算。
 - Worker 扫描（`app.pending_agent_director_turns`）是唤醒的恢复路径：Redis 任务或
   Outbox 发布丢失时，只要 Turn 仍为 `queued` 就会被下一次扫描重新发现。
-- 领取是单条 compare-and-set：`queued → thinking`，`agent_control_epoch+1`，
-  写入本 worker 的 `agent_lease_token`/`agent_lease_expires_at` 并 `revision+1`。
-  第二个 worker 只会读到 `thinking` 或终态，不会加入执行；不存在同步与异步双重执行所有者。
+- 领取在短事务内锁定 Turn 并从 `queued` 推进到 `thinking`。新 v2 轮次同时领取控制表租约，
+  用独立短事务续租。已持久绑定的 v1 轮次继续写原 `agent_control_epoch`、
+  `agent_lease_token` 和 `agent_lease_expires_at`。第二个 Worker 只读取现有受理或结果。
 - 执行前持久化 Invocation，网络期间释放应用事务。`thinking` 轮次**从不续跑**：
   lease 过期或进程重启时，恢复把在途文本收敛为 `unknown_submission` 并终止轮次；
-  迟到结果因 lease/epoch 不匹配被拒绝，不能覆盖新 epoch 或复活终态。
+  迟到文本结果只补原 Invocation。业务投影与私有 checkpoint 引用发布重新核对当前租约和目标代次。
 - checkpoint 只保存图状态与审计 transcript；恢复读取的是持久领域事实，不用
   checkpoint 中的观察值反写业务真相，也不以 checkpoint 重放外部副作用。
 
@@ -395,9 +395,9 @@ stop/late/restart回归和旧路径排空后，再评估删旧Turn lease；“�
 
 新执行生命周期：短事务claim→提交→锁外图步骤/网络→独立短事务heartbeat→每次写入/发送前重验
 Run epoch、当前计划new/retain资格、权限、版本及外发许可→短事务settle/CAS。
-lease使用DB时间。D8核对源码：control.claim默认45s、上限300s，executor实际传300s；当前没有目标异步heartbeat循环。
-新v2工程默认TTL=300s、heartbeat=30s；配置名director_runtime_lease_seconds（45..300）及
-director_runtime_heartbeat_seconds（5..60且<=TTL/3），非法组合启动失败。数值是设计默认，不是已验设备SLA。
+v2 claim、校验和续租使用数据库时钟。运行配置为 `DIRECTOR_RUNTIME_LEASE_SECONDS`（默认 300，允许 45–300）
+与 `DIRECTOR_RUNTIME_HEARTBEAT_SECONDS`（默认 30，允许 5–60，且最多为 TTL 的三分之一）。
+非法组合启动失败。默认值需要在目标机的最终验收中核对。
 heartbeat用独立短事务，仅CAS当前Control owner/epoch/active资格，不反向持Control锁再取Project/Run锁；
 每次新写/发送仍按完整锁序验证Run epoch与权限。续租不延长Turn/Run deadline或重置限额。
 heartbeat/DB失联后禁止新副作用，已有响应按原调用身份保留待落库；不可凭客户端时间或“上次还活着”继续发送。
@@ -411,8 +411,8 @@ I2a-02已实施：删除跨步持锁的`control.guard`，改为
 `commit_step(ticket,…)`（短事务重新加锁；epoch/行revision/lease owner/stop任一变化即
 `DIRECTOR_RUNTIME_LEASE_STALE`且零写入）。executor的start/resume按
 claim→begin_step→提交→锁外图步骤/网络→commit_step→投影→提交执行；stop仍先持久化停止意图。
-剩余缺口：`domain_tools.py::submit_execution`仍开独立session调用ProductionAuthorizations并commit，
-新多流程并发下的完整锁序与外发许可重验随I3/I2b接线；async heartbeat续租循环仍未实现（见上节）。
+v2 的 `domain_tools.py::submit_execution` 在既有受理事务内先校验项目、目标范围和控制租约，
+再使用同一 Session 消费持久生产授权。图步骤及结果准备在应用锁外运行，心跳使用独立短事务。
 agent_harness使用同LangGraph model/tools循环，其原有调用回执必须保留。
 
 同时读production/application/commands.py：ProductionCommands注入session，**调用方拥有commit**；
@@ -521,8 +521,8 @@ checkpoint私有库与应用库不做伪分布式事务，故障按下表处理�
 | stop/新计划后旧结果返回 | 保存原调用证据/Artifact，禁止新epoch状态推进或自动Formal |
 | checkpoint缺失/损坏/版本不符 | 返回CHECKPOINT_UNAVAILABLE/UNSUPPORTED，不猜测成功，不启用第二引擎 |
 
-以上是新状态版本的目标合同。I2b必须用故障注入验证旧Worker晚写、新Worker接管、心跳丢失与每个提交缝隙，
-通过前不能把旧跨图guard直接删除后宣称恢复可靠。
+新版本通过控制表保存已提升的检查点引用，SignalClaim 记录原信号哈希和最终处理结果。
+故障验收覆盖旧 Worker 晚写、新 Worker 接管、心跳丢失和跨库提交边界。旧状态版本继续使用各自的存储和检查点身份。
 
 
 ### 有界轮次、监督槽与自动资料分析

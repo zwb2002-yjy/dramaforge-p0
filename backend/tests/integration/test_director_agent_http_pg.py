@@ -27,6 +27,9 @@ from app.director.agent_worker import execute_accepted_agent_turn
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.runtime.control import DirectorRuntimeControlService
+from app.director.runtime.models import DirectorRuntimeControl
+from app.director.runtime.versions import AGENT_V2
 from app.director.turn_models import DirectorTurn
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
@@ -420,6 +423,9 @@ async def test_authenticated_agent_proposal_and_explicit_apply_are_one_current_c
         queued = session.get(DirectorTurn, UUID(acceptance["turn_id"]))
         assert queued is not None and queued.status == "queued"
         assert queued.agent_lease_token is None and queued.agent_control_epoch == 0
+        bound = session.get(DirectorRuntimeControl, queued.runtime_execution_id)
+        assert bound is not None and bound.state_schema_version == AGENT_V2
+        assert bound.lease_epoch == 0 and bound.checkpoint_ref is None
         message = session.get(DirectorMessage, UUID(acceptance["user_message_id"]))
         assert message is not None and message.turn_id == queued.id
         outbox = list(
@@ -465,7 +471,11 @@ async def test_authenticated_agent_proposal_and_explicit_apply_are_one_current_c
         assert invocation_models[0]["text_capabilities"]["tool_calling"] is True
         claimed = session.get(DirectorTurn, UUID(result["turn_id"]))
         assert claimed is not None
-        assert claimed.agent_control_epoch == 2 and claimed.agent_lease_token is None
+        assert claimed.agent_control_epoch == 0 and claimed.agent_lease_token is None
+        control = session.get(DirectorRuntimeControl, claimed.runtime_execution_id)
+        assert control is not None and control.lease_epoch == 1 and control.lease_owner is None
+        assert control.status == "completed" and control.checkpoint_ref is not None
+        assert control.checkpoint_ref["runtime_revision"] == claimed.runtime_revision
     replay = await agent.client.post(path, json=body, headers=agent.headers)
     assert replay.status_code == 200 and replay.json() == acceptance
     assert len(agent.chat.requests) == 2
@@ -839,10 +849,11 @@ async def test_disconnected_acceptance_survives_restart_recovery_and_is_executed
         turn = session.get(DirectorTurn, UUID(acceptance["turn_id"]))
         assert turn is not None
         turn.status = "thinking"
-        turn.agent_lease_token = uuid4()
-        turn.agent_control_epoch = 1
-        turn.agent_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         turn.transport_status = "created"
+        control = session.get(DirectorRuntimeControl, turn.runtime_execution_id)
+        assert control is not None and control.state_schema_version == AGENT_V2
+        control.lease_owner, control.lease_epoch = "crashed-worker", 1
+        control.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         session.commit()
     from app.workers import jobs
 
@@ -878,6 +889,83 @@ async def test_disconnected_acceptance_survives_restart_recovery_and_is_executed
             )
             == 2
         )
+
+
+async def test_v2_worker_renews_an_open_invocation_and_fails_closed_after_heartbeat_loss(
+    http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = http_agent
+    monkeypatch.setenv("DIRECTOR_RUNTIME_LEASE_SECONDS", "45")
+    monkeypatch.setenv("DIRECTOR_RUNTIME_HEARTBEAT_SECONDS", "5")
+    clear_settings_cache()
+    thread = await _open_thread(agent)
+    accepted = await _accept(agent, thread, {
+        "content": "Read the shot before any new action", "request_key": "heartbeat-pg",
+    })
+    turn_id = UUID(accepted["turn_id"])
+    model_started = asyncio.Event()
+    release_model = asyncio.Event()
+    renewed = asyncio.Event()
+    disconnect = asyncio.Event()
+    original_heartbeat = DirectorRuntimeControlService.heartbeat
+    original_model = agent.chat.handle
+    renewals = []
+
+    async def fail_after_first_renewal(service, lease, *, ttl):
+        if renewals:
+            disconnect.set()
+            raise ConnectionError("synthetic loss while trying to renew")
+        next_lease = await original_heartbeat(service, lease, ttl=ttl)
+        renewals.append((lease.expires_at, next_lease.expires_at, next_lease.epoch))
+        renewed.set()
+        return next_lease
+
+    async def blocked_model(request):
+        model_started.set()
+        await release_model.wait()
+        return await original_model(request)
+
+    monkeypatch.setattr(DirectorRuntimeControlService, "heartbeat", fail_after_first_renewal)
+    monkeypatch.setattr(agent.chat, "handle", blocked_model)
+    running = asyncio.create_task(_execute(agent, str(turn_id)))
+    try:
+        async with asyncio.timeout(25):
+            await model_started.wait()
+            with Session(agent.database.engine) as db:
+                turn = db.get(DirectorTurn, turn_id)
+                deadline = turn.deadline
+                control = db.get(DirectorRuntimeControl, turn.runtime_execution_id)
+                original_revision = control.revision
+                assert turn.agent_lease_token is None and turn.agent_lease_expires_at is None
+                assert turn.status == "thinking" and control.lease_epoch == 1
+            await renewed.wait()
+            previous, expiry, epoch = renewals[0]
+            assert expiry > previous + timedelta(seconds=4) and epoch == 1
+            await disconnect.wait()
+            with Session(agent.database.engine) as db:
+                turn = db.get(DirectorTurn, turn_id)
+                control = db.get(DirectorRuntimeControl, turn.runtime_execution_id)
+                assert turn.deadline == deadline and control.revision == original_revision
+                assert control.lease_expires_at == expiry
+            release_model.set()
+            result = await running
+        assert result["status"] == "failed" and result["stop_reason"] == "lease_lost"
+        assert len(agent.chat.requests) == 1
+        with Session(agent.database.engine) as db:
+            turn = db.get(DirectorTurn, turn_id)
+            control = db.get(DirectorRuntimeControl, turn.runtime_execution_id)
+            assert control.checkpoint_ref is None and control.lease_owner is None
+            invocations = list(db.scalars(select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == turn_id,
+            )))
+            assert len(invocations) == 1 and invocations[0].status == "completed"
+            assert db.scalar(select(func.count(DirectorToolCall.id)).where(
+                DirectorToolCall.turn_id == turn_id,
+            )) == 0
+    finally:
+        release_model.set()
+        await asyncio.gather(running, return_exceptions=True)
+        clear_settings_cache()
 
 
 @pytest.mark.asyncio

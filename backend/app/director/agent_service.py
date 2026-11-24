@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from time import perf_counter
@@ -24,7 +27,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, select
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, ProjectCreativeProfile, User
@@ -34,14 +38,14 @@ from app.assets.models import Asset, Episode, Scene, Shot
 from app.assets.source_use import vision_source_revisions
 from app.assets.vision_media import VisionFrame, prepare_vision_frame, resolve_visual_source
 from app.assets.vision_public import public_visual_source
+from app.config import Settings, get_settings
 from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.director_model_tools import ModelToolsPort
+from app.contracts.director_runtime import RuntimeScope
 from app.director.agent_audit import AgentToolAudit, public_summary
 from app.director.agent_context import AgentContext, fit_agent_context
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_harness import (
-    ENGINE_VERSION,
-    STATE_VERSION,
     AgentHalt,
     AgentLimits,
     DirectorAgentHarness,
@@ -52,6 +56,7 @@ from app.director.assistant_models import DirectorMessage, DirectorThread, Direc
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
+from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import MasterRunService
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
@@ -59,6 +64,10 @@ from app.director.research_discussion import (
     discussion_messages,
     read_discussion,
 )
+from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
+from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease, database_time
+from app.director.runtime.heartbeat import LeaseHeartbeat
+from app.director.runtime.versions import AGENT_V1, AGENT_V2, bound_state, engine_version
 from app.director.text_transport import (
     ResolvedAgentTextModel,
     director_egress_decision,
@@ -67,6 +76,7 @@ from app.director.text_transport import (
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.events.service import EventService
+from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import (
     MAX_VISION_BYTES,
@@ -77,6 +87,28 @@ from app.shared.vision import (
 from app.storage.minio_store import get_object_store
 
 ACCEPTED_EVENT_TOPIC = "director.turn.accepted"
+
+
+@dataclass(frozen=True)
+class AgentLease:
+    token: UUID | None = None
+    runtime: RuntimeLease | None = None
+    heartbeat: LeaseHeartbeat | None = None
+
+    def check_heartbeat(self) -> None:
+        if self.heartbeat is not None:
+            try:
+                self.heartbeat.check()
+            except ConflictError as exc:
+                raise AgentHalt("lease_lost") from exc
+
+    @asynccontextmanager
+    async def renewing(self) -> AsyncIterator[None]:
+        if self.heartbeat is None:
+            yield
+        else:
+            async with self.heartbeat.running():
+                yield
 
 
 def fingerprint(value: object) -> str:
@@ -683,9 +715,6 @@ class DirectorAgentService:
                 intent_snapshot=snapshot,
                 input_versions=request.expected_versions,
                 model_resolution=model.resolution,
-                engine_version=ENGINE_VERSION,
-                state_schema_version=STATE_VERSION,
-                runtime_execution_id=uuid4(),
                 runtime_revision=1,
                 status="queued",
                 wait_reason="director_worker",
@@ -714,8 +743,7 @@ class DirectorAgentService:
                 if project_row is None or actor_row is None:
                     raise NotFoundError("Director goal scope not found")
                 runner = MasterRunService(session, actor=actor_row, project=project_row)
-                await runner.create_for_origin_turn(turn_id=turn.id, goal=request.content)
-                await session.flush()
+                bound = await runner.create_for_origin_turn(turn_id=turn.id, goal=request.content)
             elif request.intent == "continue_goal" and request.master_run_id is not None:
                 project_row = await session.get(Project, self.project_id)
                 actor_row = await session.get(User, self.actor_id)
@@ -725,7 +753,24 @@ class DirectorAgentService:
                     session, actor=actor_row, project=project_row,
                 ).get(request.master_run_id)
                 turn.master_run_id = bound.id
-                await session.flush()
+            else:
+                bound = None
+            if bound is not None:
+                if bound.desired_state != "run" or bound.status not in {
+                    "planning", "waiting", "running",
+                }:
+                    raise ConflictError(
+                        "该目标当前不接受新推进",
+                        details={"code": "MASTER_RUN_CONTROL_FENCED"},
+                    )
+                turn.intent_snapshot = {
+                    **turn.intent_snapshot, "master_run_basis": self._run_basis(bound),
+                }
+                turn.context_hash = fingerprint(turn.intent_snapshot)
+            await DirectorRuntimeControlService(session).bind(
+                project_id=self.project_id, turn_id=turn.id,
+                engine_version=engine_version(AGENT_V2), state_schema_version=AGENT_V2,
+            )
             message = DirectorMessage(
                 thread_id=thread_id,
                 project_id=self.project_id,
@@ -762,6 +807,7 @@ class DirectorAgentService:
         *,
         checkpointer: Any,
         model: ResolvedAgentTextModel | None = None,
+        settings: Settings | None = None,
     ) -> AgentTurnResult:
         """Adopt one queued Turn atomically, then execute it as its only owner.
 
@@ -771,37 +817,38 @@ class DirectorAgentService:
         submission. Execution never resumes a ``thinking`` Turn: a crashed owner
         is failed by recovery instead of replaying a possibly billed request.
         """
-        token = uuid4()
+        worker_settings = settings or get_settings()
         async with self._db() as session:
             turn = await self._turn(session, turn_id)
             if turn.status == "queued":
-                claimed = await session.scalar(
-                    update(DirectorTurn)
-                    .execution_options(synchronize_session=False)
-                    .where(
-                        DirectorTurn.id == turn_id,
-                        DirectorTurn.project_id == self.project_id,
-                        DirectorTurn.turn_kind == "agent",
-                        DirectorTurn.status == "queued",
-                        or_(DirectorTurn.deadline.is_(None), DirectorTurn.deadline > _now()),
-                    )
-                    .values(
-                        status="thinking",
-                        wait_reason="director_analysis",
-                        agent_lease_token=token,
-                        agent_lease_expires_at=turn.deadline,
-                        agent_control_epoch=DirectorTurn.agent_control_epoch + 1,
-                        revision=DirectorTurn.revision + 1,
-                        last_error=None,
-                    )
-                    .returning(DirectorTurn.id)
-                )
-                await session.refresh(turn)
-                if claimed is None:
-                    await _fail_expired(session, project_id=self.project_id, turn=turn)
+                if await _fail_expired(session, project_id=self.project_id, turn=turn):
                     return self.result(turn)
-            elif turn.status in TERMINAL_TURN_STATUSES:
-                return self.result(turn)
+                binding = bound_state(turn)
+                if binding == AGENT_V1:
+                    old_token = uuid4()
+                    turn.agent_lease_token = old_token
+                    turn.agent_lease_expires_at = turn.deadline
+                    turn.agent_control_epoch += 1
+                    lease = AgentLease(token=old_token)
+                else:
+                    controls = DirectorRuntimeControlService(session)
+                    control = await controls.for_turn(turn)
+                    runtime_lease = await controls.claim(
+                        project_id=self.project_id,
+                        runtime_execution_id=control.runtime_execution_id,
+                        worker_id=f"{socket.gethostname()[:75]}:{os.getpid()}:{uuid4()}",
+                        ttl=timedelta(seconds=worker_settings.director_runtime_lease_seconds),
+                    )
+                    lease = AgentLease(runtime=runtime_lease, heartbeat=LeaseHeartbeat(
+                        self.factory, scope=RuntimeScope(
+                            project_id=self.project_id, workspace_id=self.workspace_id,
+                            actor_id=self.actor_id,
+                        ), lease=runtime_lease, settings=worker_settings,
+                    ))
+                turn.status = "thinking"
+                turn.wait_reason = "director_analysis"
+                turn.revision += 1
+                turn.last_error = None
             else:
                 # Another owner already holds this Turn; never join its execution.
                 return self.result(turn)
@@ -817,7 +864,7 @@ class DirectorAgentService:
                     session,
                     project_id=self.project_id,
                     turn=turn,
-                    token=token,
+                    lease=lease,
                     reason="runtime_failed",
                 )
                 return self.result(turn)
@@ -829,7 +876,7 @@ class DirectorAgentService:
 
         async def guard() -> None:
             async with self._db() as session:
-                await self._guard(session, turn_id, token)
+                await self._guard(session, turn_id, lease)
 
         prepared: list[tuple[SourceMediaInput, VisionFrame]] = []
 
@@ -840,7 +887,7 @@ class DirectorAgentService:
                         list[SourceMediaInput]
                     ).validate_python(vision["parts"])
                     async with self._db() as session:
-                        turn = await self._guard(session, turn_id, token)
+                        turn = await self._guard(session, turn_id, lease)
                         project = await self._reader(session).project()
                         decision = await director_egress_decision(
                             session,
@@ -866,7 +913,7 @@ class DirectorAgentService:
                     ) from exc
             return await self._model_step(
                 turn_id,
-                token,
+                lease,
                 model,
                 values,
                 tools,
@@ -878,7 +925,7 @@ class DirectorAgentService:
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
             if discussion is not None:
                 raise AgentHalt("research_discussion_read_only")
-            return await self._tool_step(context, token, call, step)
+            return await self._tool_step(context, lease, call, step)
 
         harness = DirectorAgentHarness(
             checkpointer=checkpointer,
@@ -888,27 +935,39 @@ class DirectorAgentService:
             guard=guard,
             tools=tools,
         )
+        checkpoint_ref = None
+        checkpoint_key = (epoch_key(
+            project=self.project_id, turn=turn_id, execution=lease.runtime.runtime_execution_id,
+            epoch=lease.runtime.epoch,
+        ) if lease.runtime is not None else f"dramaforge:{self.project_id}:{turn_id}")
         try:
             time_left = (
                 (context.deadline - _now()).total_seconds()
                 if context.deadline is not None
                 else limits.deadline_seconds
             )
-            async with asyncio.timeout(max(0, time_left)):
+            async with lease.renewing(), asyncio.timeout(max(0, time_left)):
                 state = await harness.run(
                     messages=messages,
-                    checkpoint_key=f"dramaforge:{self.project_id}:{turn_id}",
+                    checkpoint_key=checkpoint_key,
                 )
+                lease.check_heartbeat()
+                if lease.runtime is not None and state["stop_reason"] == "completed":
+                    checkpoint_ref = await harness.committed_candidate(
+                        checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
+                    )
             reason, answer = state["stop_reason"], state["answer"]
         except TimeoutError:
             reason, answer = "deadline_exceeded", ""
+        except AgentHalt as exc:
+            reason, answer = exc.reason, ""
         except asyncio.CancelledError:
-            await asyncio.shield(self._finish(turn_id, token, "interrupted", ""))
+            await asyncio.shield(self._finish(turn_id, lease, "interrupted", ""))
             raise
         except Exception:
             # Public errors deliberately omit exception messages and tool/model payloads.
             reason, answer = "runtime_failed", ""
-        return await self._finish(turn_id, token, reason, answer)
+        return await self._finish(turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref)
 
     def _execution_context(self, turn: DirectorTurn) -> ToolContext:
         assert turn.thread_id is not None
@@ -1048,16 +1107,46 @@ class DirectorAgentService:
             raise NotFoundError("Director Agent turn not found")
         return turn
 
-    async def _guard(self, session: AsyncSession, turn_id: UUID, token: UUID) -> DirectorTurn:
+    @staticmethod
+    def _run_basis(run: DirectorMasterRun) -> dict[str, object]:
+        return {
+            "run_id": str(run.id),
+            "control_epoch": run.control_epoch,
+            "plan_id": str(run.current_plan_id) if run.current_plan_id is not None else None,
+        }
+
+    async def _guard(
+        self, session: AsyncSession, turn_id: UUID, lease: AgentLease,
+    ) -> DirectorTurn:
+        lease.check_heartbeat()
+        run = None
+        if lease.runtime is not None:
+            await session.scalar(select(Project.id).where(
+                Project.id == self.project_id,
+            ).with_for_update())
+            run = await session.scalar(
+                select(DirectorMasterRun)
+                .join(DirectorTurn, DirectorTurn.master_run_id == DirectorMasterRun.id)
+                .where(DirectorTurn.id == turn_id, DirectorMasterRun.project_id == self.project_id)
+                .with_for_update(of=DirectorMasterRun)
+            )
         turn = await self._turn(session, turn_id)
         if turn.stop_requested_at is not None or turn.status == "cancelled":
             raise AgentHalt("cancelled")
         if turn.status == "stale":
             raise AgentHalt("context_stale")
-        if turn.agent_lease_token != token or turn.status != "thinking":
+        if not await _owns_agent_lease(session, turn, lease):
             raise AgentHalt("lease_lost")
-        if turn.deadline is None or utc(turn.deadline) <= datetime.now(UTC):
+        current_time = await database_time(session)
+        if turn.deadline is None or utc(turn.deadline) <= current_time:
             raise AgentHalt("deadline_exceeded")
+        if lease.runtime is not None and turn.master_run_id is not None and (
+            run is None or run.desired_state != "run"
+            or run.status not in {"planning", "waiting", "running"}
+            or (run.deadline_at is not None and utc(run.deadline_at) <= current_time)
+            or turn.intent_snapshot.get("master_run_basis") != self._run_basis(run)
+        ):
+            raise AgentHalt("context_stale")
         reader = self._reader(session)
         observed = dict(turn.input_versions)
         creative_state = turn.intent_snapshot.get("creative_state", {})
@@ -1203,7 +1292,7 @@ class DirectorAgentService:
     async def _model_step(
         self,
         turn_id: UUID,
-        token: UUID,
+        lease: AgentLease,
         model: ResolvedAgentTextModel,
         messages: list[AgentMessage],
         tools: list[dict[str, object]],
@@ -1213,7 +1302,7 @@ class DirectorAgentService:
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None = None,
     ) -> AgentModelResponse:
         async with self._db() as session:
-            turn = await self._guard(session, turn_id, token)
+            turn = await self._guard(session, turn_id, lease)
             projected = context_evidence or fit_agent_context(
                 messages=messages,
                 tools=tools,
@@ -1323,6 +1412,7 @@ class DirectorAgentService:
             turn.revision += 1
         # There is no open application transaction while awaiting the network.
         try:
+            lease.check_heartbeat()
             response = await model.generate(
                 messages=messages,
                 tools=tools,
@@ -1351,13 +1441,39 @@ class DirectorAgentService:
                     await journal.mark_unknown(
                         project_id=self.project_id, invocation_id=invocation_id
                     )
-                failed_turn.transport_status = "failed" if known else "unknown_submission"
+                if lease.runtime is None or await _owns_agent_lease(session, failed_turn, lease):
+                    failed_turn.transport_status = "failed" if known else "unknown_submission"
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise AgentHalt("model_failed" if known else "unknown_submission") from exc
-        async with self._db() as session:
-            # Match admission/recovery's lock order: Turn before Invocation.
-            turn = await self._turn(session, turn_id)
+        # The only retry here persists the exact response already received.
+        # An ambiguous database commit must never repeat the external call.
+        for delay in (0.0, 0.25, 1.0, 2.0):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                await self._record_model_response(turn_id, invocation_id, lease, response)
+                return response
+            except DBAPIError as exc:
+                if (not isinstance(exc, OperationalError) and not exc.connection_invalidated
+                        or delay == 2.0):
+                    raise
+            except (OSError, TimeoutError):
+                if delay == 2.0:
+                    raise
+        raise AssertionError("unreachable invocation response retry")
+
+    async def _record_model_response(
+        self, turn_id: UUID, invocation_id: UUID, lease: AgentLease, response: AgentModelResponse,
+    ) -> None:
+        async with self.factory() as session:
+            await set_rls_context(
+                session, user_id=self.actor_id, workspace_id=self.workspace_id,
+                project_id=self.project_id,
+            )
+            # Recovery also takes Turn before Invocation. Original evidence
+            # must not acquire a Project lock or wait for the new-work fence.
+            await self._turn(session, turn_id)
             await InvocationService(session).complete(
                 project_id=self.project_id,
                 invocation_id=invocation_id,
@@ -1365,31 +1481,43 @@ class DirectorAgentService:
                 token_usage=dict(response.usage),
                 reported_cost=response.reported_cost,
             )
-            invocations = await InvocationService(session).list_for_turn(
-                project_id=self.project_id,
-                turn_id=turn_id,
-            )
-            costs = [item.reported_cost for item in invocations]
-            if costs and all(value is not None for value in costs):
-                turn.provider_cost = sum(
-                    (value for value in costs if value is not None), Decimal(0)
-                )
-                turn.cost_status = "reported"
-            else:
-                turn.provider_cost = None
-                turn.cost_status = "unknown"
-            turn.token_usage = {**turn.token_usage}
-            for key, value in response.usage.items():
+            await session.commit()
+        try:
+            async with self._db() as session:
+                if lease.runtime is not None:
+                    turn = await self._guard(session, turn_id, lease)
+                else:
+                    turn = await self._turn(session, turn_id)
+                await self._project_model_evidence(session, turn)
+        except (AgentHalt, NotFoundError):
+            # Fenced results remain on the original invocation only.
+            if lease.runtime is None:
+                raise
+
+    async def _project_model_evidence(self, session: AsyncSession, turn: DirectorTurn) -> None:
+        invocations = await InvocationService(session).list_for_turn(
+            project_id=self.project_id,
+            turn_id=turn.id,
+        )
+        costs = [item.reported_cost for item in invocations]
+        if costs and all(value is not None for value in costs):
+            turn.provider_cost = sum((value for value in costs if value is not None), Decimal(0))
+            turn.cost_status = "reported"
+        else:
+            turn.provider_cost = None
+            turn.cost_status = "unknown"
+        usage: dict[str, int] = {}
+        for invocation in invocations:
+            for key, value in invocation.token_usage.items():
                 if isinstance(value, int) and not isinstance(value, bool):
-                    old = turn.token_usage.get(key, 0)
-                    turn.token_usage[key] = (old if isinstance(old, int) else 0) + value
-            turn.transport_status = "succeeded"
-        return response
+                    usage[key] = usage.get(key, 0) + value
+        turn.token_usage = {key: value for key, value in usage.items()}
+        turn.transport_status = "succeeded"
 
     async def _tool_step(
         self,
         context: ToolContext,
-        token: UUID,
+        lease: AgentLease,
         call: AgentToolCall,
         step: int,
     ) -> dict[str, Any]:
@@ -1397,7 +1525,7 @@ class DirectorAgentService:
         spec = specs.get(call.name)
         started_at = perf_counter()
         async with self._db() as session:
-            turn = await self._guard(session, context.turn_id, token)
+            turn = await self._guard(session, context.turn_id, lease)
             frozen_tools = turn.intent_snapshot.get("tools", [])
             if spec is not None and (
                 not isinstance(frozen_tools, list)
@@ -1512,6 +1640,7 @@ class DirectorAgentService:
                     turn.proposal_id = UUID(ids[0])
                     turn.output_snapshot = {"proposal_ids": ids}
                 return dict(receipt)
+        lease.check_heartbeat()
         read_result = await ToolExecutor(
             self.factory,
             self.registry,
@@ -1535,24 +1664,29 @@ class DirectorAgentService:
     async def _finish(
         self,
         turn_id: UUID,
-        token: UUID,
+        lease: AgentLease,
         reason: str,
         answer: str,
+        *,
+        checkpoint_ref: CheckpointRef | None = None,
     ) -> AgentTurnResult:
         async with self._db() as session:
-            turn = await self._turn(session, turn_id)
+            if reason == "completed":
+                try:
+                    turn = await self._guard(session, turn_id, lease)
+                except AgentHalt as exc:
+                    turn = await self._turn(session, turn_id)
+                    reason = exc.reason
+            else:
+                turn = await self._turn(session, turn_id)
             if turn.status in TERMINAL_TURN_STATUSES:
                 await settle_interrupted_calls(
                     session, project_id=self.project_id, turn=turn
                 )
                 return self.result(turn)
-            if turn.agent_lease_token != token:
+            if not await _owns_agent_lease(session, turn, lease):
+                await recover_expired(session, project_id=self.project_id, turn=turn)
                 return self.result(turn)
-            if reason == "completed":
-                try:
-                    await self._guard(session, turn_id, token)
-                except AgentHalt as exc:
-                    reason = exc.reason
             turn.status = (
                 "completed"
                 if reason == "completed"
@@ -1561,9 +1695,15 @@ class DirectorAgentService:
                 else "failed"
             )
             turn.wait_reason = reason
-            turn.agent_lease_token = None
-            turn.agent_lease_expires_at = None
-            turn.agent_control_epoch += 1
+            if lease.runtime is not None:
+                promoted = checkpoint_ref if turn.status == "completed" else None
+                await DirectorRuntimeControlService(session).settle(
+                    lease.runtime, runtime_status=turn.status, checkpoint_ref=promoted,
+                )
+                if promoted is not None:
+                    turn.runtime_revision = promoted.runtime_revision
+            else:
+                _release_agent_v1(turn)
             turn.revision += 1
             await settle_interrupted_calls(session, project_id=self.project_id, turn=turn)
             if answer and turn.status == "completed":
@@ -1595,10 +1735,15 @@ class DirectorAgentService:
             if turn.revision != expected_revision:
                 raise ConflictError("Director turn revision changed")
             if turn.status not in TERMINAL_TURN_STATUSES:
-                turn.stop_requested_at = datetime.now(UTC)
-                turn.agent_control_epoch += 1
-                turn.agent_lease_token = None
-                turn.agent_lease_expires_at = None
+                if bound_state(turn) == AGENT_V2:
+                    controls = DirectorRuntimeControlService(session)
+                    row = await controls.for_turn(turn)
+                    await controls.request_stop(
+                        project_id=self.project_id, runtime_execution_id=row.runtime_execution_id,
+                    )
+                else:
+                    _release_agent_v1(turn)
+                turn.stop_requested_at = await database_time(session)
                 turn.status = "cancelled"
                 turn.wait_reason = "user_stop"
                 turn.revision += 1
@@ -1631,8 +1776,24 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _deadline_passed(deadline: datetime | None) -> bool:
-    return deadline is not None and utc(deadline) <= _now()
+def _release_agent_v1(turn: DirectorTurn) -> None:
+    turn.agent_lease_token = None
+    turn.agent_lease_expires_at = None
+    turn.agent_control_epoch += 1
+
+
+async def _owns_agent_lease(
+    session: AsyncSession, turn: DirectorTurn, lease: AgentLease,
+) -> bool:
+    if turn.status != "thinking":
+        return False
+    if lease.runtime is None:
+        return lease.token is not None and turn.agent_lease_token == lease.token
+    try:
+        await DirectorRuntimeControlService(session).check(lease.runtime)
+    except (ConflictError, NotFoundError):
+        return False
+    return True
 
 
 async def recover_expired(
@@ -1655,7 +1816,11 @@ async def recover_expired(
         return False
     if turn.status == "queued":
         return await _fail_expired(session, project_id=project_id, turn=turn)
-    if turn.agent_lease_expires_at and utc(turn.agent_lease_expires_at) > _now():
+    v2 = bound_state(turn) == AGENT_V2
+    if v2:
+        if not await DirectorRuntimeControlService(session).fail_if_expired(turn):
+            return False
+    elif turn.agent_lease_expires_at and utc(turn.agent_lease_expires_at) > _now():
         return False
     turn.status = "failed"
     await settle_interrupted_calls(session, project_id=project_id, turn=turn)
@@ -1663,9 +1828,8 @@ async def recover_expired(
         "unknown_submission" if turn.transport_status == "unknown_submission" else "interrupted"
     )
     turn.last_error = "The Agent turn lost its worker lease; it is not resumed automatically."
-    turn.agent_lease_token = None
-    turn.agent_lease_expires_at = None
-    turn.agent_control_epoch += 1
+    if not v2:
+        _release_agent_v1(turn)
     turn.revision += 1
     return True
 
@@ -1676,14 +1840,18 @@ async def _fail_expired(
     project_id: UUID,
     turn: DirectorTurn,
 ) -> bool:
-    if turn.status != "queued" or not _deadline_passed(turn.deadline):
+    if (
+        turn.status != "queued" or turn.deadline is None
+        or utc(turn.deadline) > await database_time(session)
+    ):
         return False
+    if bound_state(turn) == AGENT_V2:
+        await DirectorRuntimeControlService(session).fail_if_expired(turn)
+    else:
+        _release_agent_v1(turn)
     turn.status = "failed"
     turn.wait_reason = "deadline_exceeded"
     turn.last_error = "The accepted Agent request expired before a worker adopted it."
-    turn.agent_lease_token = None
-    turn.agent_lease_expires_at = None
-    turn.agent_control_epoch += 1
     turn.revision += 1
     await settle_interrupted_calls(session, project_id=project_id, turn=turn)
     return True
@@ -1694,18 +1862,19 @@ async def _finish_failed(
     *,
     project_id: UUID,
     turn: DirectorTurn,
-    token: UUID,
+    lease: AgentLease,
     reason: str,
 ) -> None:
     """Fail a Turn this worker owns; a late owner never overrides another epoch."""
-    if turn.agent_lease_token != token:
+    if not await _owns_agent_lease(session, turn, lease):
         return
+    if lease.runtime is not None:
+        await DirectorRuntimeControlService(session).settle(lease.runtime, runtime_status="failed")
+    else:
+        _release_agent_v1(turn)
     turn.status = "failed"
     turn.wait_reason = reason
     turn.last_error = f"Director Agent turn stopped: {reason}."
-    turn.agent_lease_token = None
-    turn.agent_lease_expires_at = None
-    turn.agent_control_epoch += 1
     turn.revision += 1
     await settle_interrupted_calls(session, project_id=project_id, turn=turn)
 

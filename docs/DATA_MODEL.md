@@ -1239,28 +1239,28 @@ D3继续精确锁序、状态边、predicate及Runtime控制；D4补解析/研�
 不是另一个数据事实源。后续发现字段/约束不足必须返回本节修订及复查，不能直接偏离实施。
 运行Schema、真实角色、PG约束/并发及迁移验证仍未证明；I0/各实施门必须取得实际证据，不降低最终验收。
 
-### D3回填：控制位置与监督槽（未实施）
+### D3回填：控制位置与监督槽
 
 旧Agent源码实际已经设置engine_version、director-agent-v1、runtime_execution_id。
 因此不得按runtime_execution_id是否为空决定lease存储；版本路由见DIRECTOR_RUNTIME。
 不增加control_storage镜像列：冻结state_schema_version+engine registry唯一确定adapter，
 未知或冲突绑定拒绝，而非查不到Control就fallback旧lease。
 
-director_runtime_controls新增checkpoint_ref JSON_DOCUMENT?。NULL仅旧绑定或尚未完成首个安全边界；
+迁移 `20261125_0136` 在 director_runtime_controls 新增可空 checkpoint_ref JSON_DOCUMENT。NULL 用于旧绑定或尚未提交检查点的执行；
 非空形状{thread_id:String240,checkpoint_ns:String120,checkpoint_id:String200,state_hash:CHAR64,
 engine_version:String120,state_schema_version:String120,lease_epoch:int>0,runtime_revision:int>0}。
 JSON object与数值/长度由CHECK加typed端口校验；ref中的execution/Turn/project从thread_id解析严格等于该Control，
 state版本与冻结绑定相同。更新只在当前lease/epoch/CAS与Turn投影同事务发生，
 不得把旧epoch写入提升为当前；指针引用私有checkpoint，不复制正文到应用库，不跨schema加业务FK。
 
-director_runtime_signal_claims新增request_hash CHAR64?、outcome String16? CHECK NULL/applied/obsolete、
+同一迁移在 director_runtime_signal_claims 新增 request_hash CHAR64?、outcome String16? CHECK NULL/applied/obsolete、
 applied_runtime_revision Integer?、settled_at timestamptz?。旧行hash可空只用于核对已有字段，
 新claim必写hash。outcome=NULL要求后两列NULL；applied要求revision>0与settled_at非空；
 obsolete要求settled_at非空、revision可空。原reason/reference/expected_revision/首次lease字段不可改。
 新epoch可处理原未完成claim，但结果仅一次NULL→终值；一事务提升checkpoint/Turn并写applied，
 重复只读原结果，不能因“已claim”误判“已执行”。仍沿该表原项目RLS，无新通用事件任务表。
 
-Turn.intent_snapshot.purpose是受服务端约束的冻结判别：user_request/supervision/flow_step。
+以下为监督槽目标结构。Turn.intent_snapshot.purpose是受服务端约束的冻结判别：user_request/supervision/flow_step。
 supervision须master_run_id非空；flow_step须business_flow_step_attempt_id非空；旧missing为旧记录，
 不补造监督目的。SQL CHECK限定存在时合法，改写purpose由不可变触发器拒绝。
 新增部分UNIQUE(master_run_id) WHERE purpose='supervision' AND status IN

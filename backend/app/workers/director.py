@@ -7,7 +7,7 @@ import logging
 import os
 import socket
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from arq import cron, func
 from arq.connections import RedisSettings
@@ -107,7 +107,8 @@ async def execute_director_runtime_wakeup(ctx: dict[str, Any], wakeup_id: str) -
             session,
             settings=settings,
             tools=tools,
-            worker_id=f"{socket.gethostname()}:{os.getpid()}:{wakeup.id}",
+            worker_id=f"{socket.gethostname()[:75]}:{os.getpid()}:{uuid4()}",
+            factory=factory,
         )
 
     return await process_runtime_wakeup(

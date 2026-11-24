@@ -12,11 +12,17 @@ from app.contracts.director_runtime import ResumeSignal, RuntimeInput, RuntimeSc
 from app.director.assistant_models import DirectorThread
 from app.director.proposal_models import DirectorProposal
 from app.director.runtime.checkpoint import scoped_checkpoint_dsn, scoped_checkpointer
+from app.director.runtime.checkpoint_refs import (
+    epoch_key,
+    fork_committed_checkpoint,
+    read_reference,
+)
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.executor import DirectorRuntimeExecutor
 from app.director.runtime.langgraph_adapter import LangGraphDirectorRuntime
-from app.director.runtime.models import DirectorRuntimeControl
+from app.director.runtime.models import DirectorRuntimeControl, DirectorRuntimeSignalClaim
 from app.director.runtime.routing import DirectorEngineRouter
+from app.director.runtime.versions import WORKFLOW_V1, WORKFLOW_V2, engine_version
 from app.director.runtime.wakeups import (
     DirectorRuntimeWakeupService,
     process_runtime_wakeup,
@@ -157,7 +163,8 @@ async def test_migrated_checkpoint_schema_is_compatible_and_project_scoped():
 
 
 @pytest.mark.asyncio
-async def test_executor_recovers_committed_signal_and_projects_once():
+@pytest.mark.parametrize("state_schema", [WORKFLOW_V1, WORKFLOW_V2])
+async def test_executor_recovers_committed_signal_and_projects_once(state_schema):
     dbname = f"dramaforge_d5_executor_{uuid4().hex[:8]}"
     await _create_database(dbname)
     admin_dsn = _admin_dsn(dbname)
@@ -221,11 +228,18 @@ async def test_executor_recovers_committed_signal_and_projects_once():
                 intent_snapshot={"task": "test"},
                 max_steps=6,
             )
-            control = await DirectorEngineRouter(
-                settings=settings,
-                controls=DirectorRuntimeControlService(session),
-            ).bind_new(turn, created=created)
+            if state_schema == WORKFLOW_V1:
+                control = await DirectorRuntimeControlService(session).bind(
+                    project_id=project.id, turn_id=turn.id,
+                    engine_version=engine_version(WORKFLOW_V1), state_schema_version=WORKFLOW_V1,
+                )
+            else:
+                control = await DirectorEngineRouter(
+                    settings=settings,
+                    controls=DirectorRuntimeControlService(session),
+                ).bind_new(turn, created=created)
             assert control is not None
+            assert control.state_schema_version == state_schema
             execution_id = control.runtime_execution_id
             request = RuntimeInput(
                 scope=scope,
@@ -243,6 +257,7 @@ async def test_executor_recovers_committed_signal_and_projects_once():
             wakeup_id=wakeup.id,
             executor_factory=lambda session, _wakeup: DirectorRuntimeExecutor(
                 session, settings=settings, tools=tools, worker_id="worker-start",
+                factory=app_factory,
             ),
         )
         async with app_factory() as session:
@@ -259,6 +274,13 @@ async def test_executor_recovers_committed_signal_and_projects_once():
             waiting_revision = stored.runtime_revision
             assert waiting_revision is not None
             projected_revision = stored.revision
+            active = await session.get(DirectorRuntimeControl, execution_id)
+            first_ref = read_reference(active)
+            if state_schema == WORKFLOW_V2:
+                assert first_ref is not None and first_ref.lease_epoch == 1
+                assert first_ref.runtime_revision == waiting_revision
+            else:
+                assert first_ref is None
 
         decision_id = uuid4()
         tools.decisions[decision_id] = "accept"
@@ -285,6 +307,12 @@ async def test_executor_recovers_committed_signal_and_projects_once():
             )
             assert await controls.claim_signal(signal=signal, lease=crashed)
             await session.commit()
+            if first_ref is not None:
+                crashed_thread = epoch_key(
+                    project=project.id, turn=turn.id, execution=execution_id, epoch=crashed.epoch,
+                )
+                async with scoped_checkpointer(settings, project_id=project.id) as saver:
+                    await fork_committed_checkpoint(saver, first_ref, thread_id=crashed_thread)
             await set_rls_context(
                 session,
                 user_id=actor.id,
@@ -307,6 +335,7 @@ async def test_executor_recovers_committed_signal_and_projects_once():
             )
             submitted = await DirectorRuntimeExecutor(
                 session, settings=settings, tools=tools, worker_id="worker-recovery",
+                factory=app_factory,
             ).resume(signal=signal, runtime_execution_id=execution_id)
             assert submitted.status == "awaiting_execution"
             assert tools.production_creates == 1
@@ -316,6 +345,28 @@ async def test_executor_recovers_committed_signal_and_projects_once():
             assert stored.runtime_revision == submitted.revision
             submitted_projection_revision = stored.revision
             assert submitted_projection_revision > projected_revision
+            active = await session.get(DirectorRuntimeControl, execution_id)
+            accepted_ref = read_reference(active)
+            if first_ref is not None:
+                assert accepted_ref is not None and accepted_ref.lease_epoch == crashed.epoch + 1
+                assert accepted_ref.thread_id != first_ref.thread_id
+                assert accepted_ref.thread_id != crashed_thread
+                async with scoped_checkpointer(settings, project_id=project.id) as saver:
+                    # A dead epoch can still write its private key. The committed
+                    # view is read by exact reference in the newer epoch.
+                    orphan = await saver.aget_tuple({"configurable": {"thread_id": crashed_thread}})
+                    assert orphan is not None
+                    await saver.aput(
+                        orphan.config, orphan.checkpoint, orphan.metadata,
+                        orphan.checkpoint["channel_versions"],
+                    )
+            outcome = await session.get(
+                DirectorRuntimeSignalClaim, (signal.signal_id, execution_id),
+            )
+            if state_schema == WORKFLOW_V2:
+                assert outcome.outcome == "applied" and outcome.request_hash
+                assert outcome.applied_runtime_revision == submitted.revision
+                assert outcome.lease_epoch == crashed.epoch
 
         async with app_factory() as session:
             await set_rls_context(
@@ -326,6 +377,7 @@ async def test_executor_recovers_committed_signal_and_projects_once():
             )
             replay = await DirectorRuntimeExecutor(
                 session, settings=settings, tools=tools, worker_id="worker-replay",
+                factory=app_factory,
             ).resume(signal=signal, runtime_execution_id=execution_id)
             assert replay == submitted
             stored = await DirectorTurnService(session).get(
