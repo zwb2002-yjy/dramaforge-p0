@@ -287,6 +287,7 @@ describe("DirectorAgentPanel", () => {
     await waitFor(() =>
       expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(true),
     );
+    expect(screen.queryByRole("region", { name: "旧镜头未发草稿" })).not.toBeInTheDocument();
     first.unmount();
     render(world.view());
     expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");

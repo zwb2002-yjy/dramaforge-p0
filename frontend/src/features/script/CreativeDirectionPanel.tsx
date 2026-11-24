@@ -582,7 +582,21 @@ export function CreativeDirectionPanel({
       )}
       {shotScope && shotScope.shot.id === scopedShot && (
         <Disclosure key={scopedShot} title="过往镜头对话与提案" compact lazy>
-          <DirectorAgentPanel projectId={projectId} {...shotScope} />
+          <DirectorAgentPanel
+            projectId={projectId}
+            {...shotScope}
+            draftTarget={
+              draftKey
+                ? {
+                    hasText: question.length > 0,
+                    copy: (text) => {
+                      setQuestion((current) => (current.length > 0 ? current : text));
+                      document.getElementById("project-director-message")?.focus();
+                    },
+                  }
+                : undefined
+            }
+          />
         </Disclosure>
       )}
       <p className="studio-chat-intro">随时告诉我你的想法，一起修改和完善作品。</p>

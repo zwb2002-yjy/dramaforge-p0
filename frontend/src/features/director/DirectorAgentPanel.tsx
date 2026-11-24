@@ -30,6 +30,7 @@ type Props = {
   shot: ShotLite;
   dirty: boolean;
   onApplied: () => void;
+  draftTarget?: { hasText: boolean; copy: (text: string) => void };
 };
 
 const ACTIVE = new Set(["queued", "thinking", "awaiting_user", "awaiting_execution"]);
@@ -82,6 +83,7 @@ function AgentPanelScope({
   shot,
   dirty,
   onApplied,
+  draftTarget,
   userId,
   workspaceId,
 }: Props & { userId: string; workspaceId: string }) {
@@ -102,6 +104,7 @@ function AgentPanelScope({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [activityOffset, setActivityOffset] = useState(0);
   const [error, setError] = useState<unknown>(null);
+  const [copyStatus, setCopyStatus] = useState("");
   const enabled = useSyncExternalStore(
     subscribeVisibility,
     () => document.visibilityState !== "hidden",
@@ -249,8 +252,46 @@ function AgentPanelScope({
   });
   const activityRows =
     scopeVerified && Array.isArray(activity.data?.tools) ? activity.data.tools : [];
+  const unsentDraft = recovery.pending || !recovery.draft.trim() ? "" : recovery.draft;
   return (
     <section data-testid="director-agent-panel" data-shot-id={shot.id} aria-label="过往镜头对话">
+      {unsentDraft && (
+        <section aria-label="旧镜头未发草稿">
+          <h4>旧镜头未发草稿</h4>
+          <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{unsentDraft}</p>
+          {draftTarget && (
+            <div className="df-section-actions">
+              <Button
+                disabled={!enabled || draftTarget.hasText}
+                onClick={() => {
+                  if (!current() || draftTarget.hasText) return;
+                  setCopyStatus("");
+                  draftTarget.copy(unsentDraft);
+                }}
+              >
+                复制到项目导演
+              </Button>
+              {draftTarget.hasText && (
+                <Button
+                  disabled={!enabled}
+                  onClick={async () => {
+                    if (!current()) return;
+                    try {
+                      await navigator.clipboard.writeText(unsentDraft);
+                      if (current()) setCopyStatus("已复制旧草稿，项目草稿保留。");
+                    } catch {
+                      if (current()) setCopyStatus("可选取上方文字手动复制。");
+                    }
+                  }}
+                >
+                  复制旧草稿到剪贴板
+                </Button>
+              )}
+            </div>
+          )}
+          {copyStatus && <p role="status">{copyStatus}</p>}
+        </section>
+      )}
       {dirty && (
         <p role="status" data-testid="director-agent-history-dirty-guard">
           镜头有未保存修改，请先保存后采纳。

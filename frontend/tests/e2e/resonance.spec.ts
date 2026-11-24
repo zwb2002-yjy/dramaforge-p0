@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
+import { agentPanelStorageKey } from "../../src/features/director/agentPanelStorage";
 import { openSceneWithWorkspace } from "./contextual-director";
 import {
   PROJECT_ID,
   SCENE_ID,
   SHOT_ID,
   SECOND_SHOT_ID,
+  WORKSPACE_ID,
   installProfessionalMock,
 } from "./professional-mocks";
 
@@ -44,6 +46,68 @@ function observeWrites(page: Page) {
   });
   return writes;
 }
+
+test("copies only the scoped legacy draft and preserves a nonempty project draft", async ({
+  page,
+}) => {
+  await installProfessionalMock(page);
+  await installProjectConversation(page);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const user = "director-owner";
+  const legacy = "原镜头草稿\n保留这一行";
+  const key = agentPanelStorageKey(user, WORKSPACE_ID, PROJECT_ID, SHOT_ID);
+  const scopedDrafts = {
+    [key]: legacy,
+    [agentPanelStorageKey(user, WORKSPACE_ID, PROJECT_ID, SECOND_SHOT_ID)]: " ",
+    [agentPanelStorageKey("other-user", WORKSPACE_ID, PROJECT_ID, SHOT_ID)]: "另一个用户的草稿",
+    [agentPanelStorageKey(user, "other-workspace", PROJECT_ID, SHOT_ID)]: "另一个工作区的草稿",
+    [agentPanelStorageKey(user, WORKSPACE_ID, "other-project", SHOT_ID)]: "另一个项目的草稿",
+  };
+  const saved = "当前已有的项目草稿";
+  await page.addInitScript(
+    ({ scopedDrafts, saved, projectDraftKey }) => {
+      for (const [key, draft] of Object.entries(scopedDrafts))
+        sessionStorage.setItem(key, JSON.stringify({ draft, pending: null }));
+      sessionStorage.setItem(projectDraftKey, saved);
+    },
+    {
+      scopedDrafts,
+      saved,
+      projectDraftKey: `df.project.director.${PROJECT_ID}.${user}.${WORKSPACE_ID}.draft`,
+    },
+  );
+  const writes = observeWrites(page);
+  await openSceneWithWorkspace(page, `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  const draft = rail.getByRole("textbox", { name: "给导演的想法" });
+  await rail.getByRole("button", { name: "过往镜头对话与提案" }).click();
+  const history = rail.getByRole("region", { name: "旧镜头未发草稿" });
+  const transfer = history.getByRole("button", { name: "复制到项目导演" });
+  await expect(history).toContainText("原镜头草稿");
+  await expect(history).not.toContainText("另一个");
+  await expect(history.getByRole("textbox")).toHaveCount(0);
+  await expect(draft).toHaveValue(saved);
+  await expect(transfer).toBeDisabled();
+  await history.getByRole("button", { name: "复制旧草稿到剪贴板" }).click();
+  await expect(history).toContainText("已复制旧草稿");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(legacy);
+  await expect(draft).toHaveValue(saved);
+  await draft.fill("");
+  await transfer.click();
+  await expect(draft).toHaveValue(legacy);
+  expect(await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)!), key)).toEqual({
+    draft: legacy,
+    pending: null,
+  });
+  await page.getByRole("button", { name: "展开镜头关系图" }).click();
+  await page.getByRole("button", { name: "聚焦镜头 2", exact: true }).click();
+  await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 2");
+  await rail.getByRole("button", { name: "过往镜头对话与提案" }).click();
+  await expect(rail.getByTestId("director-agent-panel")).toBeVisible();
+  await expect(history).toHaveCount(0);
+  await expect(draft).toHaveValue(legacy);
+  expect(writes).toEqual([]);
+});
 
 test("spatial focus and group intent preserve the canonical write gates", async ({ page }) => {
   const state = await installProfessionalMock(page);
