@@ -73,7 +73,7 @@ test("global navigation owns projects and settings; the project top bar controls
 
   const creationNavigation = page.getByRole("navigation", { name: "创作导航" });
   for (const [name, suffix] of [
-    ["项目", ""],
+    ["项目概览", ""],
     ["资料", "/files"],
     ["研究", "/research"],
     ["内容", "/script"],
@@ -468,7 +468,7 @@ test("settings activation reveals navigation without resetting the page, and ret
   await expect(page).toHaveURL(scenePath);
 });
 
-test("production stays focused and preserves drafts across desktop widths", async ({
+test("production keeps risk filtering reachable across desktop widths", async ({
   browser,
   baseURL,
 }) => {
@@ -487,7 +487,9 @@ test("production stays focused and preserves drafts across desktop widths", asyn
       await page.setViewportSize({ width: 700, height: 900 });
       await page.setViewportSize({ width, height: 900 });
       await page.getByRole("tab", { name: "作品进度", exact: true }).click();
-      await expect(page.getByRole("radio", { name: "仅看风险" })).toBeChecked();
+      const risks = page.getByRole("radio", { name: "仅看风险" });
+      await risks.locator("..").click();
+      await expect(risks).toBeChecked();
       // Route restoration persists UI navigation, never production facts.
       expect(state.editing.requests.filter((request) => request.method !== "GET")).toEqual([
         {
