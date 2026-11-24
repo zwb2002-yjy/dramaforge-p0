@@ -13,7 +13,7 @@ export const NODE_RUN_STATUS_LABEL: Record<string, string> = {
   running: "执行中",
   completed: "已完成",
   cached: "已复用",
-  completed_after_cancel: "已完成",
+  completed_after_cancel: "取消后完成",
   approved: "已通过",
   rejected: "已拒绝",
   failed: "失败",
@@ -73,6 +73,8 @@ export function nodeRunExecutionStatusLabel(
   const value = (status ?? "").trim().toLowerCase();
   const kind = nodeRunStatusKind(value, errorCode);
   if (value === "queued" || value === "pending") return "执行已排队";
+  if (value === "cancel_requested") return "已请求取消，正在等待执行端确认";
+  if (value === "completed_after_cancel") return "取消后完成，结果已保留";
   if (kind === "active") return "正在执行";
   if (kind === "failed") {
     return value === "cancelled" || value === "canceled" ? "执行已取消" : "执行失败";

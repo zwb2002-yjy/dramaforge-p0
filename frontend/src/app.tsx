@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { useSyncExternalStore } from "react";
 
+import { SessionRecovery } from "./components/SessionRecovery";
 import { ProductionFactsSse } from "./components/sse/ProductionFactsSse";
 import { getSelectedWorkspaceId, subscribeSelectedWorkspaceId } from "./lib/navigationPreferences";
 import { router } from "./router";
@@ -35,8 +36,9 @@ export function App() {
   return (
     <UiProvider>
       <QueryClientProvider client={queryClient}>
-        <LiveProductionFacts />
-        <RouterProvider router={router} />
+        <SessionRecovery live={<LiveProductionFacts />}>
+          <RouterProvider router={router} />
+        </SessionRecovery>
       </QueryClientProvider>
     </UiProvider>
   );

@@ -11,6 +11,17 @@
 /* Layout-only class definitions (colors come from /design/*.css) */
 
 /* ----- Shell ----- */
+/* A portal may hold a project preview or an unfinished confirmation. Keep
+   these out of the login screen while preserving the editor's mounted state. */
+body:has(#root .df-session-recovery) > :not(#root) {
+  display: none !important;
+}
+
+.df-session-recovery {
+  max-width: 34rem;
+  margin: 0 auto;
+}
+
 .workstation {
   min-height: 100vh;
   display: flex;

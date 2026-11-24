@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -16,6 +16,7 @@ from app.shared.observability import SSE_RECONNECT_TOTAL
 
 logger = logging.getLogger(__name__)
 PRODUCTION_FACTS_STREAM = "dramaforge:stream:production.facts.v1"
+SSE_HEARTBEAT_SECONDS = 30.0
 
 
 @dataclass(frozen=True)
@@ -60,25 +61,36 @@ class SseHub:
         *,
         last_event_id: str | None = None,
         workspace_id: str | None = None,
-    ) -> AsyncIterator[SseEnvelope]:
-        """Yield only the selected workspace's explicitly scoped envelopes."""
+        heartbeat_seconds: float = SSE_HEARTBEAT_SECONDS,
+    ) -> AsyncGenerator[SseEnvelope | None, None]:
+        """Yield scoped facts and idle heartbeats; only facts advance the wire cursor."""
         if last_event_id:
             SSE_RECONNECT_TOTAL.inc()
-        for env in self.since(last_event_id):
-            if workspace_id is None or str(env.data.get("workspace_id")) == workspace_id:
-                yield env
-        cursor = self._events[-1].id if self._events else last_event_id
+        cursor = last_event_id
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + heartbeat_seconds
         while True:
-            waiter = asyncio.Event()
-            self._waiters.append(waiter)
-            try:
-                await waiter.wait()
-            finally:
-                self._waiters.remove(waiter)
             for env in self.since(cursor):
                 cursor = env.id
                 if workspace_id is None or str(env.data.get("workspace_id")) == workspace_id:
                     yield env
+                    deadline = loop.time() + heartbeat_seconds
+            if loop.time() >= deadline:
+                yield None
+                deadline = loop.time() + heartbeat_seconds
+            # A publish while the consumer was writing the previous event must
+            # be read immediately, even if no further event wakes this subscriber.
+            if self._events and self._events[-1].id != cursor:
+                continue
+            waiter = asyncio.Event()
+            self._waiters.append(waiter)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await waiter.wait()
+            except TimeoutError:
+                pass
+            finally:
+                self._waiters.remove(waiter)
 
 
 def format_sse(envelope: SseEnvelope) -> str:

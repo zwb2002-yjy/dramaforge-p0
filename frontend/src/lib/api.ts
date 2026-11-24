@@ -61,7 +61,9 @@ export class ApiError extends Error {
   }
 }
 
-async function parseError(response: Response): Promise<ApiError> {
+export const SESSION_EXPIRED_EVENT = "dramaforge:session-expired";
+
+async function parseError(response: Response, path?: string): Promise<ApiError> {
   let code = "HTTP_ERROR";
   let detail = response.statusText;
   let details: Record<string, unknown> = {};
@@ -78,6 +80,14 @@ async function parseError(response: Response): Promise<ApiError> {
   } catch {
     // ignore
   }
+  if (
+    response.status === 401 &&
+    code === "UNAUTHORIZED" &&
+    path &&
+    !["/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/logout"].includes(path)
+  ) {
+    window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { path } }));
+  }
   return new ApiError(detail, response.status, code, details);
 }
 
@@ -91,7 +101,7 @@ export async function apiGet<T>(
     credentials: "include",
     headers: { Accept: "application/json", ...workspaceHeaders(workspaceIdOverride) },
   });
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) throw await parseError(response, path);
   return (await response.json()) as T;
 }
 
@@ -132,7 +142,7 @@ export async function apiSend<T>(
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) throw await parseError(response, path);
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
@@ -156,7 +166,7 @@ export async function apiUpload<T>(
     headers,
     body,
   });
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) throw await parseError(response, path);
   return (await response.json()) as T;
 }
 

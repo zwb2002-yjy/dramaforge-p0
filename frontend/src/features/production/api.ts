@@ -98,6 +98,18 @@ export function fetchArtifactHistory(
   );
 }
 
+export async function requestCancelProductionRun(
+  projectId: string,
+  runId: string,
+): Promise<components["schemas"]["ProductionRunCancelRead"]> {
+  return apiSend(
+    "POST",
+    projectPath(projectId) + "/node-runs/" + encodeURIComponent(runId) + "/cancel",
+    undefined,
+    await fetchCsrf(),
+  );
+}
+
 export function productionReadErrorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 404) {
     return "制作状态接口不可用（404）。请确认项目仍可访问、前后端版本一致；这不代表素材已丢失，不要因此重复生成。";

@@ -75,6 +75,15 @@ function ProjectLayout() {
   }, [view, workspaceState, projectId, location.href, project.isSuccess, sceneId, scene.isSuccess]);
 
   const projectRead = project.data ?? undefined;
+  // SessionRecovery hides the previous Owner's UI during a 401. Preserve
+  // the already mounted route and its local draft until reauthentication.
+  const projectUnavailable =
+    project.isError &&
+    !(
+      project.error instanceof ApiError &&
+      project.error.code === "UNAUTHORIZED" &&
+      projectRead?.id === projectId
+    );
   const activeView = view ?? "overview";
 
   return (
@@ -89,7 +98,7 @@ function ProjectLayout() {
         ) : undefined
       }
     >
-      {project.isError && (
+      {projectUnavailable && (
         <Alert
           role="note"
           type="error"
@@ -102,7 +111,7 @@ function ProjectLayout() {
           }
         />
       )}
-      {project.isError ? (
+      {projectUnavailable ? (
         <Link to="/" search={{}}>
           返回我的项目
         </Link>

@@ -19,6 +19,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { resolveProjectWorkspace } from "../../features/project/api";
+import { ApiError } from "../../lib/api";
 import {
   getSelectedWorkspaceId,
   setRememberedProjectId,
@@ -293,7 +294,15 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
     retry: false,
     staleTime: 60_000,
   });
+  // A refetch with an expired cookie must not unmount a previously opened
+  // editor. SessionRecovery protects the mounted draft while its Owner signs in.
+  const renewingSession =
+    projectContext.error instanceof ApiError &&
+    projectContext.error.code === "UNAUTHORIZED" &&
+    projectContext.data?.project.id === projectId &&
+    activatedProjectId === projectId;
   useEffect(() => {
+    if (renewingSession) return;
     if (!projectId || !projectContext.isSuccess) {
       setActivatedProjectId(null);
       return;
@@ -303,7 +312,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
     setSelectedWorkspaceId(projectContext.data.workspaceId);
     setRememberedProjectId(projectId);
     setActivatedProjectId(projectId);
-  }, [projectId, projectContext.isSuccess, projectContext.data]);
+  }, [projectId, projectContext.isSuccess, projectContext.data, renewingSession]);
 
   const returnTo = validateSettingsReturnTo(location.search.returnTo);
   const navigationProjectId =
@@ -339,7 +348,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
       <main className="df-page">
         <p className="muted">正在恢复项目工作区…</p>
       </main>
-    ) : projectContext.isError ? (
+    ) : projectContext.isError && !renewingSession ? (
       <main className="df-page">
         <Card>
           <h1>无法恢复项目工作区</h1>

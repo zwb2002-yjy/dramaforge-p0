@@ -1,7 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
 import {
   Button,
+  Dialog,
   Disclosure,
   MetadataList,
   RecordItem,
@@ -14,7 +15,12 @@ import { formatFileSize } from "../../lib/formatMedia";
 import { historyCopy as copy } from "./historyCopy";
 import { queryKeys } from "../../lib/queryKeys";
 import { zhNode } from "../../lib/zh";
-import { fetchArtifactHistory, fetchRunHistory } from "./api";
+import {
+  fetchArtifactHistory,
+  fetchRunHistory,
+  requestCancelProductionRun,
+  type ProductionRunPage,
+} from "./api";
 
 /** History is explicit and paged: mounting a monitor never downloads it. */
 export function ProductionHistoryPanel({
@@ -33,11 +39,51 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
   const [kind, setKind] = useState<"runs" | "artifacts">("runs");
   const [cursors, setCursors] = useState<Array<string | null>>([null]);
   const [page, setPage] = useState(0);
+  const [confirm, setConfirm] = useState<{ id: string; label: string } | null>(null);
+  const [receiptId, setReceiptId] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const submitting = useRef(false);
+  const cancel = useMutation({
+    mutationFn: (id: string) => requestCancelProductionRun(projectId, id),
+    retry: false,
+    onSuccess: (receipt, id) => {
+      if (
+        receipt.id !== id ||
+        !["cancel_requested", "completed_after_cancel", "cancelled"].includes(receipt.status)
+      ) {
+        setCancelError("无法核实取消回执，请刷新历史核对。");
+        return;
+      }
+      queryClient.setQueriesData<ProductionRunPage>(
+        { queryKey: queryKeys.production.runHistory(projectId) },
+        (prev) =>
+          prev && {
+            ...prev,
+            items: prev.items.map((r) => (r.id === id ? { ...r, status: receipt.status } : r)),
+          },
+      );
+      setReceiptId(id);
+    },
+    onError: () => setCancelError("未能确认取消结果，请刷新历史查看当前任务状态。"),
+    onSettled: () => {
+      submitting.current = false;
+      setConfirm(null);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.production.runHistory(projectId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.production.summary(projectId) });
+    },
+  });
   const cursor = cursors[page] ?? null;
   const runs = useQuery({
     queryKey: [...queryKeys.production.runHistory(projectId), cursor],
     queryFn: ({ signal }) => fetchRunHistory(projectId, cursor, signal),
     enabled: active && open && kind === "runs" && Boolean(projectId),
+    refetchInterval: (q) =>
+      active &&
+      open &&
+      kind === "runs" &&
+      q.state.data?.items.some((r) => r.status === "cancel_requested")
+        ? 2500
+        : false,
   });
   const artifacts = useQuery({
     queryKey: [...queryKeys.production.artifactHistory(projectId), cursor],
@@ -45,6 +91,7 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
     enabled: active && open && kind === "artifacts" && Boolean(projectId),
   });
   const current = kind === "runs" ? runs : artifacts;
+  const receiptStatus = runs.data?.items.find((run) => run.id === receiptId)?.status;
   function changeKind(next: "runs" | "artifacts") {
     setKind(next);
     setPage(0);
@@ -87,6 +134,46 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
               {copy.refresh}
             </Button>
           </div>
+          {cancelError && <p role="alert">{cancelError}</p>}
+          {kind === "runs" && receiptStatus === "cancel_requested" && (
+            <p role="status">已请求取消，正在等候执行端确认。</p>
+          )}
+          {kind === "runs" && receiptStatus === "completed_after_cancel" && (
+            <p role="status">任务在请求取消后完成，结果已保留。</p>
+          )}
+          {kind === "runs" && receiptStatus === "cancelled" && <p role="status">任务已取消。</p>}
+          {confirm && (
+            <Dialog
+              open
+              title="取消制作任务"
+              onClose={() => {
+                if (!cancel.isPending) setConfirm(null);
+              }}
+              actions={
+                <>
+                  <Button disabled={cancel.isPending} onClick={() => setConfirm(null)}>
+                    返回
+                  </Button>
+                  <Button
+                    tone="danger"
+                    disabled={cancel.isPending}
+                    onClick={() => {
+                      if (submitting.current) return;
+                      submitting.current = true;
+                      cancel.mutate(confirm.id);
+                    }}
+                  >
+                    确认取消
+                  </Button>
+                </>
+              }
+            >
+              <p>
+                取消「{confirm.label}
+                」的本次执行？已经提交给模型的操作可能仍然完成，已有回执和结果会保留。
+              </p>
+            </Dialog>
+          )}
           {current.isPending && <p role="status">正在读取历史…</p>}
           {current.isError && <p role="alert">历史读取失败，请重试；这不代表没有记录。</p>}
           {current.data?.items.length === 0 && <p>暂无历史记录。</p>}
@@ -98,6 +185,21 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
                   title={zhNode(run.node_key)}
                   status={<RunStatusBadge status={run.status} />}
                   meta={copy.attempt(run.attempt_no)}
+                  actions={
+                    ["queued", "running"].includes(run.status) ? (
+                      <Button
+                        tone="ghost"
+                        disabled={cancel.isPending}
+                        onClick={() => {
+                          setCancelError(null);
+                          setReceiptId(null);
+                          setConfirm({ id: run.id, label: zhNode(run.node_key) });
+                        }}
+                      >
+                        取消任务
+                      </Button>
+                    ) : undefined
+                  }
                 >
                   <Disclosure title={copy.details} compact>
                     <code>{run.id}</code>

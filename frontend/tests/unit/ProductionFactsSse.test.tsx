@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProductionFactsSse } from "../../src/components/sse/ProductionFactsSse";
@@ -56,7 +56,45 @@ describe("ProductionFactsSse", () => {
   });
 
   afterEach(() => {
+    window.history.replaceState({}, "", "/");
     vi.restoreAllMocks();
+  });
+
+  it("exposes a lost connection, checks the session once and reconciles committed facts after reconnection", async () => {
+    window.history.replaceState({}, "", "/projects/p1/production");
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ id: "me" }));
+    const rendered = render(
+      <QueryClientProvider client={client}>
+        <ProductionFactsSse workspaceId="w1" />
+      </QueryClientProvider>,
+    );
+    const original = FakeEventSource.instances[0]!;
+    act(() => {
+      original.emit("error", "");
+      original.emit("error", "");
+    });
+    await screen.findByText(/制作状态连接中断/);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]?.[0]).toBe("/api/v1/auth/me");
+    fireEvent.click(screen.getByRole("button", { name: "重新连接" }));
+    expect(original.closed).toBe(true);
+    expect(FakeEventSource.instances[1]?.url).toBe(original.url);
+    act(() => original.emit("open", ""));
+    expect(invalidate).not.toHaveBeenCalled();
+    act(() => FakeEventSource.instances[1]!.emit("open", ""));
+    expect(screen.queryByText(/制作状态连接中断/)).not.toBeInTheDocument();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    const options = invalidate.mock.calls[0]?.[0];
+    expect(options?.type).toBe("active");
+    const affected = (key: string[]) => options?.predicate?.({ queryKey: key } as never);
+    expect(affected(["production-run-history", "p1"])).toBe(true);
+    expect(affected(["workspace-projects", "w1"])).toBe(true);
+    expect(affected(["workspace-projects", "other"])).toBe(false);
+    expect(affected(["production-run-history", "other"])).toBe(false);
+    expect(affected(["edit-session", "p1"])).toBe(false);
+    rendered.unmount();
   });
 
   it("subscribes with workspace scope and invalidates queries for the event project", async () => {

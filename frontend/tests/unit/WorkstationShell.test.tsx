@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createMemoryHistory, createRouter } from "@tanstack/react-router";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { routeTree } from "../../src/routeTree.gen";
+import { queryKeys } from "../../src/lib/queryKeys";
 import {
   getSelectedWorkspaceId,
   setSelectedWorkspaceId,
@@ -18,7 +19,7 @@ function renderApp(initialPath = "/") {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { ...result, router };
+  return { ...result, router, queryClient };
 }
 
 function json(body: unknown): Promise<Response> {
@@ -53,9 +54,12 @@ function mockHomeAuth(ownerInitialized: boolean) {
   });
 }
 
-function mockAuthenticatedHome(projectCount = 1) {
+function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true) {
   vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
     const url = String(input);
+    if (!sessionValid() && url.includes("/api/v1/projects/")) {
+      return Promise.resolve(Response.json({ code: "UNAUTHORIZED" }, { status: 401 }));
+    }
     if (url.endsWith("/health")) return json({ status: "ok", db: "up" });
     if (url.endsWith("/api/v1/auth/bootstrap-status")) {
       return json({ owner_initialized: true, registration_available: false });
@@ -87,7 +91,13 @@ function mockAuthenticatedHome(projectCount = 1) {
     if (url.endsWith("/api/v1/projects/project-1/workspace-state")) {
       return json({ state: {} });
     }
-    if (url.endsWith("/api/v1/projects/project-1/scenes")) return json([]);
+    if (
+      url.endsWith("/api/v1/projects/project-1/scenes") ||
+      url.endsWith("/api/v1/projects/project-1/shots")
+    )
+      return json([]);
+    if (url.endsWith("/opencut-manifest")) return json({ tracks: [], shots: [] });
+    if (url.includes("/production-history/runs?")) return json({ items: [], next_cursor: null });
     if (url.endsWith("/scenes/scene-1/workspace"))
       return json({
         scene: { id: "scene-1", location_name: "街口", design_state: {} },
@@ -167,6 +177,31 @@ describe("Workstation shell", () => {
     );
   });
 
+  it("retains the open production view when both project reads require reauthentication", async () => {
+    let signedIn = true;
+    mockAuthenticatedHome(1, () => signedIn);
+    const { queryClient } = renderApp("/projects/project-1/production");
+    fireEvent.click(await screen.findByRole("button", { name: "查看任务历史与媒体结果" }));
+    const history = screen.getByTestId("production-history");
+    signedIn = false;
+    const reread = async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.project.detail("project-1") }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.project.workspaceContext("project-1"),
+        }),
+      ]);
+    };
+    await act(reread);
+    expect(screen.getByTestId("production-history")).toBe(history);
+    signedIn = true;
+    await act(reread);
+    expect(within(history).getByRole("button", { name: "收起任务历史" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
   it.each([null, "workspace-stale"])(
     "resolves the owning Workspace before mounting a direct Project route (remembered: %s)",
     async (rememberedWorkspaceId) => {
@@ -241,13 +276,14 @@ describe("Workstation shell", () => {
     expect(screen.queryByText("正在恢复上次创作位置…")).not.toBeInTheDocument();
   });
 
-  it("gives Scene Workbench one right operation panel without the outer evidence inspector", async () => {
+  it("keeps the scene canvas and the persistent project conversation in the same workspace", async () => {
     mockAuthenticatedHome();
     renderApp("/projects/project-1/scenes/scene-1");
 
-    const shell = await screen.findByTestId("project-workspace-shell");
+    const shell = await screen.findByTestId("project-workspace-shell", {}, { timeout: 5000 });
     expect(shell).toHaveClass("scene-view");
-    expect(shell.querySelector(".qc-content-grid")).toHaveClass("no-inspector");
+    expect(within(shell).getByTestId("creative-direction")).toBeInTheDocument();
+    expect(await within(shell).findByTestId("scene-workspace")).toBeInTheDocument();
     expect(screen.queryByTestId("project-evidence-inspector")).not.toBeInTheDocument();
   });
 
@@ -293,7 +329,7 @@ describe("Workstation shell", () => {
     fireEvent.click(await screen.findByRole("button", { name: "项目导航" }));
     fireEvent.click(
       within(screen.getByRole("navigation", { name: "创作导航" })).getByRole("link", {
-        name: "故事剧本",
+        name: "内容",
       }),
     );
 
@@ -334,8 +370,8 @@ describe("Workstation shell", () => {
     mockHomeAuth(true);
     renderApp("/");
 
-    expect(await screen.findByRole("heading", { name: "Owner 登录" })).toBeInTheDocument();
-    expect(screen.getByText("这是单用户实例，已关闭后续注册。")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "登录工作台" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("显示名")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "初始化 Owner" })).not.toBeInTheDocument();
     const email = screen.getByLabelText("邮箱");
     expect(email).toHaveValue("");
@@ -354,8 +390,7 @@ describe("Workstation shell", () => {
     mockHomeAuth(false);
     renderApp("/");
 
-    expect(await screen.findByRole("heading", { name: "初始化 Owner" })).toBeInTheDocument();
-    expect(screen.getByText("首次使用需要创建唯一的 Owner 账号。")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "创建管理员账号" })).toBeInTheDocument();
     const displayName = await screen.findByLabelText("显示名");
     expect(displayName).toHaveAttribute("id", "display-name");
     expect(displayName).toHaveAttribute("name", "display-name");
@@ -403,8 +438,16 @@ describe("Workstation shell", () => {
     const projectShell = screen.getByTestId("project-workspace-shell");
     expect(projectShell).toBeInTheDocument();
     expect(projectShell).toHaveTextContent("乌镇宣传片");
-    expect(screen.getByRole("link", { name: "项目总览" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("navigation", { name: "创作导航" })).toHaveTextContent("审片确认");
+    const navigation = within(screen.getByRole("navigation", { name: "创作导航" }));
+    fireEvent.click(navigation.getByText("制作工具"));
+    expect(navigation.getByRole("link", { name: "制作进度" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(navigation.getByRole("link", { name: "审片确认" })).toHaveAttribute(
+      "href",
+      "/projects/project-1/review",
+    );
   });
 
   it("makes Review a discoverable creative stage with its own active navigation", async () => {
@@ -412,20 +455,26 @@ describe("Workstation shell", () => {
     renderApp("/projects/project-1/review");
 
     expect(await screen.findByTestId("review-workspace")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "审片确认" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("navigation", { name: "创作导航" })).toHaveTextContent("审片确认");
+    const navigation = within(screen.getByRole("navigation", { name: "创作导航" }));
+    fireEvent.click(navigation.getByText("制作工具"));
+    expect(navigation.getByRole("link", { name: "审片确认" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     expect(screen.queryByRole("navigation", { name: "制作视图" })).not.toBeInTheDocument();
   });
 
-  it("defaults a project root without recovery records to the story script", async () => {
+  it("opens the work overview and offers the story and project conversation from an empty project", async () => {
     mockAuthenticatedHome();
     const { router } = renderApp("/projects/project-1");
 
-    await screen.findByRole("link", { name: "分镜制作" });
-    await vi.waitFor(() =>
-      expect(router.state.location.pathname).toBe("/projects/project-1/script"),
+    const overview = await screen.findByRole("region", { name: "项目概览" });
+    expect(router.state.location.pathname).toBe("/projects/project-1");
+    expect(await within(overview).findByRole("button", { name: "和导演讨论" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "内容" })).toHaveAttribute(
+      "href",
+      "/projects/project-1/script",
     );
-    expect(screen.getByRole("link", { name: "故事剧本" })).toHaveAttribute("aria-current", "page");
   });
 
   it("opens the default-model settings section at its stable route", async () => {
@@ -471,11 +520,11 @@ describe("Workstation shell", () => {
     renderApp("/projects/project-1/edit");
 
     expect(await screen.findByTestId("editing-workspace")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "剪辑成片" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "交付" })).toHaveAttribute(
       "href",
       "/projects/project-1/edit",
     );
-    expect(screen.getByRole("link", { name: "剪辑成片" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "交付" })).toHaveAttribute("aria-current", "page");
   });
 
   it("shows the professional facts without reviving the legacy Director budget surface", async () => {
