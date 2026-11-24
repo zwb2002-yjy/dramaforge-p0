@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
+BACKEND_ID = "sha256:" + "b" * 64
+FRONTEND_ID = "sha256:" + "f" * 64
 
 
 @pytest.fixture
@@ -21,8 +23,11 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
     (bundle / "release.env").write_text(
         "DRAMAFORGE_VERSION=0.1.0\nDRAMAFORGE_SOURCE_COMMIT="
         + "a" * 40
-        + "\nDRAMAFORGE_BACKEND_IMAGE=backend:test\n"
-        "DRAMAFORGE_FRONTEND_IMAGE=frontend:test\n",
+        + "\nDRAMAFORGE_BACKEND_IMAGE=backend@sha256:"
+        + "e" * 64
+        + "\nDRAMAFORGE_FRONTEND_IMAGE=frontend@sha256:"
+        + "d" * 64
+        + "\n",
         encoding="utf-8",
     )
     (bundle / ".env").write_text(
@@ -36,6 +41,7 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         "release-manifest.json",
         ".env.example",
         "docker-compose.yml",
+        "scripts/release_contract.py",
         "scripts/maintenance_cold_backup.py",
         "scripts/p0_backup_restore.py",
         "scripts/upgrade_release.py",
@@ -64,11 +70,32 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         "import json,os,sys\n"
         "args=sys.argv[1:]\n"
         "with open(os.environ['DOCKER_CALLS'],'a') as f: f.write(json.dumps(args)+'\\n')\n"
-        "if args[:2]==['image','inspect']: print(os.getenv('IMAGE_SOURCE','a'*40)+' 0.1.0')\n"
+        "backend_id='sha256:'+'b'*64\n"
+        "frontend_id='sha256:'+'f'*64\n"
+        "if args[:2]==['image','inspect']:\n"
+        " ref=args[-1]\n"
+        " if os.getenv('IMAGE_MISSING'): sys.exit(8)\n"
+        " image=backend_id if ref.startswith('backend') or ref==backend_id else frontend_id\n"
+        " print(image+' '+os.getenv('IMAGE_SOURCE','a'*40)+' 0.1.0')\n"
         "if args[:2]==['volume','ls'] and os.getenv('EXISTING_VOLUME'): print('existing')\n"
         "if 'config' in args and '--services' in args:\n"
         " print('postgres\\napi\\nfrontend\\nmigrate\\ndatabase-bootstrap\\n"
         "litellm-bootstrap')\n"
+        "if 'config' in args and '--format' in args:\n"
+        " assert '--profile' in args and 'maintenance' in args\n"
+        " print('{}')\n"
+        "if args and args[0]=='run' and 'check-bundle' in args:\n"
+        " assert backend_id in args and '--offline' not in args\n"
+        " sys.exit(int(os.getenv('BUNDLE_EXIT','0')))\n"
+        "if args and args[0]=='run' and 'app.install_env' in args:\n"
+        " assert args[:8]==['run','--rm','-i','--network','none','--pull','never',backend_id]\n"
+        " assert args[-4:]==['--backend-image',backend_id,'--frontend-image',frontend_id]\n"
+        " if '--check-compose' in args:\n"
+        "  assert sys.stdin.read().strip()=='{}'\n"
+        "  sys.exit(int(os.getenv('CONFIG_EXIT','0')))\n"
+        " print('DRAMAFORGE_VERSION=0.1.0\\nDRAMAFORGE_SOURCE_COMMIT='+'a'*40)\n"
+        " print('DRAMAFORGE_BACKEND_IMAGE='+backend_id)\n"
+        " print('DRAMAFORGE_FRONTEND_IMAGE='+frontend_id)\n"
         "if 'wait' in args: sys.exit(42)  # Compose cannot find already-exited jobs\n"
         "if 'ps' in args and '-q' in args:\n"
         " service=args[-1]\n"
@@ -80,9 +107,13 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         " if service==os.environ.get('FAILED_INIT'): print('exited:7')\n"
         " elif os.environ.get('PENDING_ONCE')=='1' and n==1: print('running:0')\n"
         " else: print('exited:0')\n"
-        "if 'up' in args and '--wait' in args:\n"
-        " if '--no-deps' not in args: sys.exit(42)\n"
-        " sys.exit(int(os.environ.get('HEALTH_EXIT','0')))\n",
+        "if 'up' in args:\n"
+        " assert args[args.index('--pull')+1]=='never'\n"
+        " assert os.environ['DRAMAFORGE_BACKEND_IMAGE']==backend_id\n"
+        " assert os.environ['DRAMAFORGE_FRONTEND_IMAGE']==frontend_id\n"
+        " if '--wait' in args:\n"
+        "  if '--no-deps' not in args: sys.exit(42)\n"
+        "  sys.exit(int(os.environ.get('HEALTH_EXIT','0')))\n",
         encoding="utf-8",
     )
     docker.chmod(0o755)
@@ -93,7 +124,8 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @pytest.mark.parametrize(
-    "condition", ["corrupt_release", "changed_release", "pending_restore", "wrong_image"]
+    "condition",
+    ["corrupt_release", "changed_release", "pending_restore", "wrong_image", "missing_image"],
 )
 def test_installer_stops_before_changing_images_or_existing_identity(
     installer_bundle: tuple[Path, Path], tmp_path: Path, condition: str
@@ -118,15 +150,65 @@ def test_installer_stops_before_changing_images_or_existing_identity(
             "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
             "DOCKER_CALLS": str(calls),
             "IMAGE_SOURCE": ("b" if condition == "wrong_image" else "a") * 40,
+            "IMAGE_MISSING": "1" if condition == "missing_image" else "",
         },
     )
     assert result.returncode != 0
     assert (bundle / ".env").read_bytes() == previous
     commands = [json.loads(line) for line in calls.read_text().splitlines()]
-    if condition == "wrong_image":
+    if condition in {"wrong_image", "missing_image"}:
         assert [cmd[0] for cmd in commands] == ["compose", "pull", "image"]
     else:
         assert commands == [["compose", "version"]]
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_installer_uses_verified_ids_on_first_start_and_same_release_restart(
+    installer_bundle: tuple[Path, Path], tmp_path: Path, configured: bool
+) -> None:
+    bundle, tools = installer_bundle
+    env_path = bundle / ".env"
+    if not configured:
+        env_path.unlink()
+    calls_file = tmp_path / "docker-calls.jsonl"
+    env = {
+        **os.environ,
+        "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+        "DOCKER_CALLS": str(calls_file),
+        "DRAMAFORGE_BACKEND_IMAGE": "wrong:backend",
+        "DRAMAFORGE_FRONTEND_IMAGE": "wrong:frontend",
+    }
+    command = ["sh", str(bundle / "install.sh")]
+    first = subprocess.run(command, cwd=bundle, env=env, capture_output=True, text=True, timeout=10)
+    assert first.returncode == 0, first.stderr
+    installed = env_path.read_text()
+    assert f"DRAMAFORGE_BACKEND_IMAGE={BACKEND_ID}" in installed
+    assert f"DRAMAFORGE_FRONTEND_IMAGE={FRONTEND_ID}" in installed
+    calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
+    assert len([cmd for cmd in calls if cmd[0] == "pull"]) == 2
+    assert any(cmd[0] == "run" and "--version" in cmd for cmd in calls) is not configured
+    calls_file.write_text("")
+    restart = subprocess.run(
+        command, cwd=bundle, env=env, capture_output=True, text=True, timeout=10
+    )
+    assert restart.returncode == 0, restart.stderr
+    calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
+    assert not any(cmd[0] == "pull" for cmd in calls)
+
+    calls_file.write_text("")
+    rejected_bundle = subprocess.run(
+        command, cwd=bundle, env={**env, "BUNDLE_EXIT": "24"}, capture_output=True, timeout=10
+    )
+    assert rejected_bundle.returncode == 24
+    assert env_path.read_text() == installed
+    assert not any("up" in json.loads(line) for line in calls_file.read_text().splitlines())
+
+    calls_file.write_text("")
+    rejected = subprocess.run(
+        command, cwd=bundle, env={**env, "CONFIG_EXIT": "23"}, capture_output=True, timeout=10
+    )
+    assert rejected.returncode == 23
+    assert not any("up" in json.loads(line) for line in calls_file.read_text().splitlines())
 
 
 @pytest.mark.parametrize("preconfigured", [False, True])

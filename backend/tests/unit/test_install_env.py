@@ -4,7 +4,12 @@ import re
 from pathlib import Path
 
 import pytest
-from app.install_env import GENERATORS, render_new_env
+from app.install_env import (
+    APPLICATION_BACKEND_SERVICES,
+    GENERATORS,
+    check_compose_images,
+    render_new_env,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -69,3 +74,26 @@ def test_release_env_rejects_ambiguous_source_identity() -> None:
             backend_image="backend:v0.1.0",
             frontend_image="frontend:v0.1.0",
         )
+
+
+def test_compose_image_check_covers_every_packaged_app_consumer() -> None:
+    import yaml
+
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    backend_consumers = {
+        name for name, spec in services.items() if "DRAMAFORGE_BACKEND_IMAGE" in spec["image"]
+    }
+    assert backend_consumers == set(APPLICATION_BACKEND_SERVICES)
+    backend, frontend = "sha256:" + "b" * 64, "sha256:" + "f" * 64
+    resolved = {
+        **{service: {"image": backend} for service in backend_consumers},
+        "frontend": {"image": frontend},
+    }
+    check_compose_images({"services": resolved}, backend_image=backend, frontend_image=frontend)
+    for service in resolved:
+        misconfigured = {**resolved, service: {"image": "changed:tag"}}
+        with pytest.raises(ValueError, match=service):
+            check_compose_images(
+                {"services": misconfigured}, backend_image=backend, frontend_image=frontend
+            )

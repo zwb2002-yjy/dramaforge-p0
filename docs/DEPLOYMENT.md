@@ -68,10 +68,13 @@ chmod +x install.sh
 ```
 
 Check the downloaded archive against the release's published `SHA256SUMS` before extraction.
-The installer verifies the packaged files using `BUNDLE_SHA256SUMS` before loading or starting images.
-For an online installation it pulls the immutable release images,
-generates unique secrets by running `app.install_env` inside the backend image,
-and starts the stack with `--no-build`. It never invokes a host package manager.
+The installer verifies the packaged files using `BUNDLE_SHA256SUMS`, checks that
+`release.env` agrees with `release-manifest.json`, and checks each application
+image's source revision and version. An online first install pulls the
+digest-addressed application images. The installer generates unique secrets in
+the verified backend image and saves the verified backend and frontend image IDs
+in `.env`. Compose resolves every application service to its recorded image ID
+before startup. Same-release restarts reuse those recorded IDs.
 It first requires `migrate`, `database-bootstrap`, and `litellm-bootstrap` to
 exit successfully, then checks the health of the long-running services without
 restarting those initialization jobs. A failed initialization or unhealthy
@@ -110,7 +113,8 @@ or:
 ./install.sh --offline
 ```
 
-The installer imports `images.tar.gz` and layers `docker-compose.offline.yml`,
+On first install, the installer imports `images.tar.gz`, checks both loaded
+application image IDs against the bundle, and layers `docker-compose.offline.yml`,
 whose `pull_policy: never` contract covers every service. Offline installation
 means no registry access during installation. Cloud media Providers still need
 network access and user credentials; this release does not claim that the full
@@ -417,13 +421,15 @@ Windows 入口为 `./install.ps1 -UpgradeConfig <配置文件>`；Linux／WSL �
 
 以下步骤使用同一候选。源实例的发布身份和升级阶段可在安装目录的
 `.dramaforge-upgrade.json` 与本次状态目录中核对。
-1. 只读盘点实际Compose project、服务镜像ID/SHA、主库/检查点/Proxy库身份、schema head/角色、对象桶与未决操作。
+1. 只读盘点实际 Compose project、服务镜像 ID/SHA、主库/检查点/Proxy 库身份、schema head/角色、对象桶与未决操作。
+   升级把维护、冷备、迁移、恢复和回退使用的应用镜像固定到已核验的本地 ID。
+   持久 `.env` 保存应用和入口容器的镜像 ID，供后续重开及升级校验同一服务配置。
 2. 通过服务端运行准入模式进入maintenance：阻止新创作写入与新模型Create，返回明确维护原因；
    已发调用只收敛原回执。待写事务/上传对象安全落地后，在明确维护窗口暂停dispatcher/workers及Proxy配置变更。
 3. 完成下文一致备份及隔离恢复验证，再执行已批准迁移；迁移使用专用owner，API/Worker永不成为owner/BYPASSRLS。
 4. 同候选API/dispatcher/worker启动到recovery_only：允许授权只读检查及原任务poll/download/回执落库，
    拒绝新Create、自动研究和自动补生成。旧未知身份保持；不重放旧Redis队列来假装恢复。
-5. 核对RLS、控制epoch/checkpoint、队列重建、配置/准入与媒体读取后，Owner 使用同一配置及
+5. 核对 RLS、控制 epoch/checkpoint、队列重建、配置/准入与媒体读取后，Owner 使用同一制品和配置及
    `-OpenNormal` 或 `--open-normal` 开放 normal。迁移开始后若失败，应按状态记录和已验证快照
    处理原实例，保留源卷、未决任务身份和已有回执。
 

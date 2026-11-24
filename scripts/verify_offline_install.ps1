@@ -19,9 +19,16 @@ $repo = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'quality_output.ps1')
 $PreviousProject = $env:COMPOSE_PROJECT_NAME
 $sha = (git -C $repo rev-parse HEAD).Trim()
-git -C $repo diff --quiet HEAD -- backend frontend infra docker-compose.yml docker-compose.offline.yml .env.example install.ps1 install.sh scripts/release_contract.py
+$bundleCommon = @('docker-compose.yml', 'docker-compose.offline.yml', '.env.example',
+    'install.ps1', 'install.sh', 'LICENSE', 'NOTICE')
+$bundleScripts = @('release_contract.py', 'maintenance_cold_backup.py', 'upgrade_release.py', 'p0_backup_restore.py', 'evidence_context.py')
+$litellmFiles = @('config.yaml', 'proxy_policy.py', 'transport_policy.py', 'bootstrap_keys.py')
+$sourceInputs = @('backend', 'frontend', 'infra',
+    'scripts/quality_output.ps1', 'scripts/verify_offline_install.ps1') + $bundleCommon +
+    @($bundleScripts | ForEach-Object { "scripts/$_" })
+git -C $repo diff --quiet HEAD -- @sourceInputs
 if ($LASTEXITCODE -ne 0) { throw "Commit runtime/build inputs before verifying an exact candidate" }
-$untrackedBuildInputs = @(git -C $repo ls-files --others --exclude-standard -- backend frontend infra scripts/release_contract.py)
+$untrackedBuildInputs = @(git -C $repo ls-files --others --exclude-standard -- @sourceInputs)
 if ($LASTEXITCODE -ne 0 -or $untrackedBuildInputs.Count -gt 0) {
     throw "Commit untracked build inputs before verifying an exact candidate"
 }
@@ -69,18 +76,14 @@ if (-not $SkipBuild) {
 }
 
 Write-Host "`n== assembling the offline bundle =="
-$common = @(
-    "docker-compose.yml", "docker-compose.offline.yml", ".env.example",
-    "install.ps1", "install.sh", "LICENSE", "NOTICE"
-)
-foreach ($file in $common) {
+foreach ($file in $bundleCommon) {
     Copy-Item (Join-Path $repo $file) (Join-Path $bundle $file) -Force
 }
 New-Item -ItemType Directory -Force (Join-Path $bundle 'scripts') | Out-Null
-foreach ($file in 'maintenance_cold_backup.py','upgrade_release.py','p0_backup_restore.py','evidence_context.py') {
+foreach ($file in $bundleScripts) {
     Copy-Item -LiteralPath (Join-Path $repo "scripts/$file") -Destination (Join-Path $bundle "scripts/$file")
 }
-foreach ($file in @("config.yaml", "proxy_policy.py", "transport_policy.py", "bootstrap_keys.py")) {
+foreach ($file in $litellmFiles) {
     Copy-Item (Join-Path $repo "infra\litellm\$file") (Join-Path $bundle "infra\litellm\$file") -Force
 }
 
@@ -94,15 +97,19 @@ foreach ($image in $runtimeImages) {
     docker image inspect $image > $null 2>&1
     if ($LASTEXITCODE -ne 0) { throw "runtime image missing locally: $image" }
 }
+$imageIds = @{}
 foreach ($image in @($backendImage, $frontendImage)) {
-    $identity = @(docker image inspect $image | ConvertFrom-Json)[0].Config.Labels
-    if ($LASTEXITCODE -ne 0 -or $identity.'org.opencontainers.image.revision' -ne $sha -or
-        $identity.'org.opencontainers.image.version' -ne $Version) {
+    $artifact = docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.version"}}' $image
+    $id, $revision, $declaredVersion = $artifact -split ' ', 3
+    if ($LASTEXITCODE -ne 0 -or $id -cnotmatch '^sha256:[0-9a-f]{64}$' -or $revision -cne $sha -or $declaredVersion -cne $Version) {
         throw "Image identity does not match the exact candidate/version: $image"
     }
+    $imageIds[$image] = $id
 }
+$backendDigest = $imageIds[$backendImage]
+$frontendDigest = $imageIds[$frontendImage]
 
-$headsOutput = docker run --rm -v "${repo}:/workspace" -w /workspace/backend $backendImage python -c @"
+$headsOutput = docker run --rm --network none --pull never -v "${repo}:/workspace" -w /workspace/backend $backendDigest python -c @"
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 heads = ScriptDirectory.from_config(Config('alembic.ini')).get_heads()
@@ -116,14 +123,11 @@ if ($headLines.Count -ne 1) {
 $migrationHead = $headLines[0].Trim()
 Write-Host "migration head: $migrationHead"
 
-$backendDigest = (docker images --no-trunc --format "{{.ID}}" $backendImage | Select-Object -First 1).Trim()
-$frontendDigest = (docker images --no-trunc --format "{{.ID}}" $frontendImage | Select-Object -First 1).Trim()
-
 $manifestPath = Join-Path $work "release-manifest.json"
-docker run --rm -v "${repo}:/workspace" -w /workspace $backendImage python /workspace/scripts/release_contract.py manifest `
+docker run --rm --network none --pull never -v "${repo}:/workspace" -w /workspace $backendDigest python /workspace/scripts/release_contract.py manifest `
     --version $Version --source-commit $sha --migration-head $migrationHead `
-    --backend-image "dramaforge-backend" --backend-tag $tag --backend-digest $backendDigest `
-    --frontend-image "dramaforge-frontend" --frontend-tag $tag --frontend-digest $frontendDigest `
+    --backend-image "dramaforge-backend" --backend-tag $tag --backend-digest $backendDigest --backend-offline-id $backendDigest `
+    --frontend-image "dramaforge-frontend" --frontend-tag $tag --frontend-digest $frontendDigest --frontend-offline-id $frontendDigest `
     --output-file "/workspace/$($manifestPath.Replace($repo + '\', '').Replace('\', '/'))"
 if ($LASTEXITCODE -ne 0) { throw "release manifest generation failed" }
 Copy-Item $manifestPath (Join-Path $bundle "release-manifest.json") -Force
@@ -132,7 +136,9 @@ $envLines = @(
     "DRAMAFORGE_VERSION=$Version",
     "DRAMAFORGE_SOURCE_COMMIT=$sha",
     "DRAMAFORGE_BACKEND_IMAGE=$backendImage",
-    "DRAMAFORGE_FRONTEND_IMAGE=$frontendImage"
+    "DRAMAFORGE_FRONTEND_IMAGE=$frontendImage",
+    "DRAMAFORGE_BACKEND_IMAGE_ID=$backendDigest",
+    "DRAMAFORGE_FRONTEND_IMAGE_ID=$frontendDigest"
 )
 # BOM-free: the installer keeps the first parsed key as-is, so a BOM there hides
 # DRAMAFORGE_VERSION from it.
@@ -202,8 +208,8 @@ Write-Host "`n== installing the bundle into a clean directory =="
 $probe = "df-env-probe-$invocation"
 $existingProbe = @(docker ps -aq --filter "name=^/$probe`$")
 if ($LASTEXITCODE -ne 0 -or $existingProbe.Count -gt 0) { throw "Environment rendering container already exists or could not be inspected: $probe" }
-docker create --name $probe $backendImage sh -c `
-    "python -m app.install_env --version $Version --source-commit $sha --backend-image $backendImage --frontend-image $frontendImage < /tmp/template.env" | Out-Null
+docker create --name $probe --network none --pull never $backendDigest sh -c `
+    "python -m app.install_env --version $Version --source-commit $sha --backend-image $backendDigest --frontend-image $frontendDigest < /tmp/template.env" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "could not create the env rendering container" }
 $OwnProbe = $true
 docker cp (Join-Path $bundle ".env.example") "${probe}:/tmp/template.env"
@@ -212,7 +218,8 @@ $renderExit = $LASTEXITCODE
 docker rm $probe | Out-Null
 if ($LASTEXITCODE -eq 0) { $OwnProbe = $false }
 if ($renderExit -ne 0 -or $rendered.Count -eq 0) { throw "failed to render the bundle .env: $rendered" }
-$envLines = @($rendered -split "`n")
+# Supply local settings without an installed identity so the installer must load the archive.
+$envLines = @(($rendered -split "`n") | Where-Object { $_ -notmatch '^DRAMAFORGE_SOURCE_COMMIT=' })
 for ($i = 0; $i -lt $envLines.Count; $i++) {
     if ($envLines[$i] -match '^DRAMAFORGE_PORT=') { $envLines[$i] = "DRAMAFORGE_PORT=$Port" }
     elseif ($envLines[$i] -match '^DRAMAFORGE_PUBLIC_ORIGIN=') { $envLines[$i] = "DRAMAFORGE_PUBLIC_ORIGIN=http://localhost:$Port" }
@@ -271,6 +278,15 @@ while ((Get-Date) -lt $deadline) {
     Start-Sleep -Seconds 10
 }
 $finalState | ForEach-Object { Write-Host "  $($_.Service) $($_.State) $($_.Health) $($_.ExitCode)" }
+$actualImages = [ordered]@{}
+foreach ($service in @('api','dispatcher','frontend','litellm-network','migrate','worker-default','worker-director','worker-heavy')) {
+    $row = @($finalState | Where-Object { $_.Service -eq $service })
+    if ($row.Count -ne 1) { throw "Could not identify the installed application container: $service" }
+    $actual = docker inspect --format '{{.Image}}' $row[0].ID
+    $expected = if ($service -eq 'frontend') { $frontendDigest } else { $backendDigest }
+    if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Installed application image mismatch: $service" }
+    $actualImages[$service] = $actual
+}
 
 $gateway = try { (Invoke-WebRequest -Uri "http://127.0.0.1:$Port/gateway-health" -UseBasicParsing -TimeoutSec 20).StatusCode } catch { "error: $_" }
 $health = try { (Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 20).Content } catch { "error: $_" }
@@ -291,6 +307,7 @@ $evidence = [ordered]@{
     migration_head          = $migrationHead
     backend_image           = $backendImage
     frontend_image          = $frontendImage
+    application_image_ids   = $actualImages
     images_tar_bytes        = $tarBytes
     images_tar_gz_bytes     = $gzBytes
     gzip_integrity_ok       = $gzipIntegrityOk

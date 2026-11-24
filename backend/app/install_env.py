@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import re
 import secrets
 import sys
@@ -30,6 +31,16 @@ GENERATORS: dict[str, Callable[[], str]] = {
 }
 
 SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+APPLICATION_BACKEND_SERVICES = (
+    "api",
+    "dispatcher",
+    "litellm-network",
+    "maintenance",
+    "migrate",
+    "worker-default",
+    "worker-director",
+    "worker-heavy",
+)
 
 
 def _replace_values(template: str, replacements: dict[str, str]) -> str:
@@ -80,18 +91,44 @@ def render_new_env(
     return _replace_values(template, generated)
 
 
+def check_compose_images(config: object, *, backend_image: str, frontend_image: str) -> None:
+    services = config.get("services") if isinstance(config, dict) else None
+    if not isinstance(services, dict):
+        raise ValueError("Compose did not resolve release services")
+    expected = dict.fromkeys(APPLICATION_BACKEND_SERVICES, backend_image)
+    expected["frontend"] = frontend_image
+    wrong = [
+        service
+        for service, image in expected.items()
+        if not isinstance(spec := services.get(service), dict) or spec.get("image") != image
+    ]
+    if wrong:
+        raise ValueError(f"Compose image identity mismatch: {', '.join(wrong)}")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--check-compose", action="store_true")
+    parser.add_argument("--version")
+    parser.add_argument("--source-commit")
     parser.add_argument("--backend-image", required=True)
     parser.add_argument("--frontend-image", required=True)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
     try:
+        if args.check_compose:
+            check_compose_images(
+                json.load(sys.stdin),
+                backend_image=args.backend_image,
+                frontend_image=args.frontend_image,
+            )
+            return 0
+        if args.version is None or args.source_commit is None:
+            parser.error("--version and --source-commit are required to render the environment")
         rendered = render_new_env(
             sys.stdin.read(),
             version=args.version,

@@ -123,6 +123,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$file") -Destination (Join-Path $sourceRoot 'scripts')
     }
     Set-Content -LiteralPath (Join-Path $sourceRoot 'scripts/release_contract.py') -Value '# committed manifest generator'
+    Set-Content -LiteralPath (Join-Path $sourceRoot 'scripts/maintenance_cold_backup.py') -Value '# committed bundled maintenance'
     Set-Content -LiteralPath (Join-Path $sourceRoot 'README.md') -Value 'documentation'
     # Keep the fixture repository byte-stable on Windows hosts whose global
     # autocrlf setting would otherwise emit line-ending warnings during git.
@@ -135,42 +136,114 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize source preflight fixture.' }
     function docker { throw 'source-preflight-passed' }
     Add-Content -LiteralPath (Join-Path $sourceRoot 'README.md') -Value 'uncommitted documentation'
-    foreach ($dirtyManifest in @($false, $true)) {
-        if ($dirtyManifest) {
-            Add-Content -LiteralPath (Join-Path $sourceRoot 'scripts/release_contract.py') -Value '# changed behavior'
-        }
+    $sourceCases = [ordered]@{
+        'README.md' = 'source-preflight-passed'
+        'scripts/release_contract.py' = 'Commit runtime/build inputs'
+        'scripts/maintenance_cold_backup.py' = 'Commit runtime/build inputs'
+        'scripts/p0_backup_restore.py' = 'Commit untracked build inputs'
+    }
+    foreach ($relative in $sourceCases.Keys) {
+        $inputPath = Join-Path $sourceRoot $relative
+        $original = if (Test-Path -LiteralPath $inputPath) { [IO.File]::ReadAllBytes($inputPath) }
+        $wasPresent = Test-Path -LiteralPath $inputPath
+        Add-Content -LiteralPath $inputPath -Value '# changed input'
         $failure = $null
         try { & (Join-Path $sourceRoot 'scripts/verify_offline_install.ps1') }
         catch { $failure = $_.Exception.Message }
-        $expected = if ($dirtyManifest) { 'Commit runtime/build inputs' } else { 'source-preflight-passed' }
+        if ($wasPresent) { [IO.File]::WriteAllBytes($inputPath, $original) }
+        else { Remove-Item -LiteralPath $inputPath }
+        $expected = $sourceCases[$relative]
         if (-not $failure -or -not $failure.StartsWith($expected)) { throw "Unexpected source preflight: $failure" }
         if (Test-Path -LiteralPath (Join-Path $sourceRoot 'tmp')) { throw 'Preflight created output before validation.' }
     }
     Write-Output 'PASS offline-source-preflight'
 
-    # Run the installer's real existing-env branch, stopping before service writes.
+    # Run the installer's real preconfigured and same-image branches with a synthetic engine.
     $installRoot = Join-Path $testRoot 'installer-update'
     New-Item -ItemType Directory -Path $installRoot | Out-Null
     Copy-Item -LiteralPath (Join-Path $repoRoot 'install.ps1') -Destination $installRoot
     $sourceId = 'a' * 40
+    $global:InstallerBackendId = 'sha256:' + ('b' * 64)
+    $global:InstallerFrontendId = 'sha256:' + ('f' * 64)
+    $global:InstallerSourceId = $sourceId
+    $global:InstallerCalls = [Collections.Generic.List[string]]::new()
+    $global:InstallerFailure = ''
     Set-Content -LiteralPath (Join-Path $installRoot 'release.env') -Value @(
         'DRAMAFORGE_VERSION=fixture', "DRAMAFORGE_SOURCE_COMMIT=$sourceId",
-        'DRAMAFORGE_BACKEND_IMAGE=backend:fixture', 'DRAMAFORGE_FRONTEND_IMAGE=frontend:fixture')
+        'DRAMAFORGE_BACKEND_IMAGE=backend:fixture', 'DRAMAFORGE_FRONTEND_IMAGE=frontend:fixture',
+        "DRAMAFORGE_BACKEND_IMAGE_ID=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE_ID=$global:InstallerFrontendId")
+    New-Item -ItemType Directory -Path (Join-Path $installRoot 'scripts'), (Join-Path $installRoot 'infra/litellm') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $installRoot 'docker-compose.yml') -Value 'name: fixture'
+    foreach ($member in @('release-manifest.json', '.env.example', 'docker-compose.offline.yml', 'images.tar.gz',
+        'scripts/release_contract.py', 'scripts/maintenance_cold_backup.py', 'scripts/upgrade_release.py', 'scripts/p0_backup_restore.py', 'scripts/evidence_context.py',
+        'infra/litellm/config.yaml', 'infra/litellm/proxy_policy.py', 'infra/litellm/transport_policy.py', 'infra/litellm/bootstrap_keys.py')) {
+        Set-Content -LiteralPath (Join-Path $installRoot $member) -Value 'fixture'
+    }
+    $checksums = Get-ChildItem -LiteralPath $installRoot -Recurse -File -Force | ForEach-Object {
+        $relative = $_.FullName.Substring($installRoot.Length + 1).Replace('\','/')
+        (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() + "  ./$relative"
+    }
+    [IO.File]::WriteAllLines((Join-Path $installRoot 'BUNDLE_SHA256SUMS'), $checksums)
     $envPath = Join-Path $installRoot '.env'
     Set-Content -LiteralPath $envPath -Value @('SESSION_SECRET=synthetic-secret', 'DRAMAFORGE_VERSION=old')
     function docker {
-        if (($args -join ' ') -eq 'compose version') { $global:LASTEXITCODE = 0; return }
+        $command = $args -join ' '
+        $global:InstallerCalls.Add($command)
+        $global:LASTEXITCODE = 0
+        if ($command -eq 'compose version' -or $args[0] -in @('ps','volume','load')) { return }
+        if ($command.StartsWith('image inspect ')) {
+            if ($global:InstallerFailure -eq 'missing-image') { $global:LASTEXITCODE = 8; return }
+            $backend = $args[-1] -in @('backend:fixture', $global:InstallerBackendId)
+            $id = if ($backend) { $global:InstallerBackendId } else { $global:InstallerFrontendId }
+            if ($global:InstallerFailure -eq 'wrong-image') { $id = 'sha256:' + ('e' * 64) }
+            "$id $global:InstallerSourceId fixture"
+            return
+        }
+        if ($args[0] -eq 'run' -and 'check-bundle' -in $args) {
+            if ($global:InstallerBackendId -notin $args -or '--offline' -notin $args) {
+                throw 'Installer checked the bundle using the wrong image or mode.'
+            }
+            if ($global:InstallerFailure -eq 'wrong-manifest') { $global:LASTEXITCODE = 10 }
+            return
+        }
+        if ($command -match ' --profile maintenance config --format json$') { '{}'; return }
+        if ($args[0] -eq 'run' -and '--check-compose' -in $args) {
+            if ($args[7] -cne $global:InstallerBackendId -or $args[-1] -cne $global:InstallerFrontendId) {
+                throw 'Installer checked Compose using the wrong images.'
+            }
+            if ($global:InstallerFailure -eq 'wrong-config') { $global:LASTEXITCODE = 9 }
+            return
+        }
+        if ($command -match ' up -d --no-build --pull never$') {
+            if ($env:DRAMAFORGE_BACKEND_IMAGE -cne $global:InstallerBackendId -or
+                $env:DRAMAFORGE_FRONTEND_IMAGE -cne $global:InstallerFrontendId) {
+                throw 'Installer attempted startup with unverified image values.'
+            }
+        }
         throw 'installer-before-services'
     }
     Push-Location
     try {
-        $failure = $null
-        try { & (Join-Path $installRoot 'install.ps1') }
-        catch { $failure = $_.Exception.Message }
-        if ($failure -ne 'installer-before-services') { throw "Unexpected installer result: $failure" }
+        $cases = [ordered]@{ initial = 'installer-before-services'; restart = 'installer-before-services';
+            'missing-image' = 'Application image identity'; 'wrong-image' = 'Application image ID';
+            'wrong-manifest' = 'The release manifest and release.env disagree'; 'wrong-config' = 'The release Compose configuration' }
+        foreach ($name in $cases.Keys) {
+            $global:InstallerCalls.Clear()
+            $global:InstallerFailure = $name
+            $failure = $null
+            try { & (Join-Path $installRoot 'install.ps1') -Offline }
+            catch { $failure = $_.Exception.Message }
+            if (!$failure -or !$failure.StartsWith($cases[$name])) { throw "Unexpected installer result ($name): $failure" }
+            $started = @($global:InstallerCalls | Where-Object { $_ -match ' up ' }).Count
+            $loaded = @($global:InstallerCalls | Where-Object { $_ -match '^load ' }).Count
+            if ($started -ne [int]($name -in @('initial','restart')) -or $loaded -ne [int]($name -eq 'initial')) {
+                throw "Installer unexpectedly started or reloaded the archive ($name)."
+            }
+        }
     } finally { Pop-Location }
     $updated = Get-Content -LiteralPath $envPath
-    foreach ($line in @('SESSION_SECRET=synthetic-secret', 'DRAMAFORGE_VERSION=fixture', "DRAMAFORGE_SOURCE_COMMIT=$sourceId")) {
+    foreach ($line in @('SESSION_SECRET=synthetic-secret', 'DRAMAFORGE_VERSION=fixture', "DRAMAFORGE_SOURCE_COMMIT=$sourceId",
+        "DRAMAFORGE_BACKEND_IMAGE=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE=$global:InstallerFrontendId")) {
         if ($line -notin $updated) { throw 'Installer lost settings or release identity.' }
     }
     if (@(Get-ChildItem -LiteralPath $installRoot -Filter '.env.updating.*' -Force).Count) { throw 'Installer retained temporary secrets.' }
