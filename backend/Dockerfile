@@ -100,12 +100,12 @@ RUN groupadd --gid 10001 dramaforge \
 # Keep COPY list in sync with tests/unit/test_dockerfile_context.py
 COPY pyproject.toml uv.lock README.md ./
 
-# Export exact versions and hashes from the committed lock.  Application source
-# changes then reuse this dependency layer, while release images cannot drift to
-# newer packages merely because a version range still matches.
-RUN pip install --upgrade pip "uv==0.13.3" \
-    && uv export --frozen --no-dev --no-emit-project --output-file /tmp/requirements.txt \
-    && pip install -r /tmp/requirements.txt \
+# Install the files and hashes selected by the committed lock directly into the
+# image's Python environment. Keep the base image's pip for the app install below.
+RUN --mount=type=cache,id=dramaforge-release-uv,target=/root/.cache/uv,sharing=locked \
+    pip install "uv==0.13.3" \
+    && UV_PROJECT_ENVIRONMENT=/usr/local UV_LINK_MODE=copy \
+        uv sync --locked --no-dev --no-install-project --inexact \
     && pip uninstall -y uv
 
 # Compilers are build-time tools only; keep them out of the runtime image.

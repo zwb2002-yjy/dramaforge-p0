@@ -83,13 +83,14 @@ def test_dockerfile_installs_only_locked_python_dependencies() -> None:
     text = DOCKERFILE.read_text(encoding="utf-8")
     # Dependency identity is the contract; retry tuning/cache layout is not.
     tokens = shlex.split(text.replace("\\\n", " "), comments=True)
-    start = next(i for i in range(len(tokens) - 1) if tokens[i:i + 2] == ["uv", "export"])
+    start = next(i for i in range(len(tokens) - 1) if tokens[i : i + 2] == ["uv", "sync"])
     end = next((i for i in range(start, len(tokens)) if tokens[i] in {";", "&&"}), len(tokens))
-    assert {"--frozen", "--no-dev", "--no-emit-project"} <= set(tokens[start:end])
+    assert {"--locked", "--no-dev", "--no-install-project"} <= set(tokens[start:end])
+    assert "UV_PROJECT_ENVIRONMENT=/usr/local" in tokens
     assert "pip install --no-deps insightface" not in text
     assert 'pip install "requests' not in text
     assert "DRAMAFORGE_SOURCE_COMMIT" in text
     assert "org.opencontainers.image.revision" in text
     assert text.index("org.opencontainers.image.revision") > text.index(
-        "uv export --frozen"
+        "uv sync --locked"
     )
