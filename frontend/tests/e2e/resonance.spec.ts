@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   PROJECT_ID,
   SCENE_ID,
@@ -6,6 +6,43 @@ import {
   SECOND_SHOT_ID,
   installProfessionalMock,
 } from "./professional-mocks";
+
+const directorPath = `/api/v1/projects/${PROJECT_ID}/director`;
+const projectThread = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0";
+
+async function installProjectConversation(page: Page, content?: string) {
+  const identity = { id: projectThread, scope_type: "project", scope_entity_id: PROJECT_ID };
+  await page.route(
+    (url) =>
+      ["/threads", `/threads/${projectThread}`].some(
+        (path) => url.pathname === directorPath + path,
+      ),
+    (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        json: {
+          ...identity,
+          messages: content ? [{ id: "project-message", role: "user", content }] : [],
+        },
+      });
+    },
+  );
+}
+
+function observeWrites(page: Page) {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      path.startsWith("/api/") &&
+      ["POST", "PATCH", "PUT", "DELETE"].includes(request.method()) &&
+      !path.endsWith("/workspace-state") &&
+      !path.endsWith("/references/resolve")
+    )
+      writes.push(`${request.method()} ${path}`);
+  });
+  return writes;
+}
 
 test("spatial focus and group intent preserve the canonical write gates", async ({ page }) => {
   const state = await installProfessionalMock(page);
@@ -201,86 +238,103 @@ test("keyboard can connect two moments without dragging or writing", async ({ pa
   ).toEqual([]);
 });
 
-test("opening shot suggestions preserves the design draft", async ({ page }) => {
+test("opening the project director from the canvas preserves the design draft", async ({
+  page,
+}) => {
   await installProfessionalMock(page);
+  await installProjectConversation(page);
+  const writes = observeWrites(page);
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  await page.getByTestId("director-companion").click();
-  await expect(page.getByRole("textbox", { name: "导演要求", exact: true })).toBeVisible();
   const prompts = page.getByTestId("shot-design-prompts");
   await prompts.getByRole("button").first().click();
   await page.getByLabel("图片提示词").fill("保留她的沉默");
-  await page.getByTestId("shot-inspector-director").getByRole("button").first().click();
-  await page.getByTestId("director-companion").click();
+  await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  await expect(rail.getByRole("textbox", { name: "给导演的想法" })).toBeFocused();
+  await expect(rail.getByTestId("director-agent-dirty-guard")).toBeVisible();
+  await expect(rail.getByTestId("director-agent-send")).toBeDisabled();
   await expect(page.getByLabel("图片提示词")).toHaveValue("保留她的沉默");
   await expect(page.getByTestId("shot-primary-save")).toBeEnabled();
+  expect(writes).toEqual([]);
 });
 
-test("changing shots isolates both the intention and Director entry", async ({ page }) => {
-  await installProfessionalMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  await page.getByRole("textbox", { name: "此刻的创作意图" }).fill("只用于第一个镜头");
-  await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).click();
-  await expect(page.getByRole("textbox", { name: "导演要求", exact: true })).toHaveValue(
-    "只用于第一个镜头",
-  );
-  await page.getByTestId("shot-inspector-director").getByRole("button").first().click();
-  await page.getByRole("button", { name: "展开镜头关系图" }).click();
-  await page.getByRole("button", { name: "聚焦镜头 2", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "此刻的创作意图" })).toHaveValue("");
-  await page.getByTestId("director-companion").click();
-  await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SECOND_SHOT_ID);
-  await expect(page.getByRole("textbox", { name: "导演要求", exact: true })).toHaveValue("");
-});
-
-test("collaboration history is disclosed on demand without changing the current turn", async ({
+test("changing shots switches the canvas and Director scope while retaining the project draft", async ({
   page,
 }) => {
-  const state = await installProfessionalMock(page);
-  await page.route("**/director/turns?**", async (route) =>
+  await installProfessionalMock(page);
+  await installProjectConversation(page);
+  const writes = observeWrites(page);
+  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  const intent = page.getByRole("textbox", { name: "此刻的创作意图" });
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  const draft = rail.getByRole("textbox", { name: "给导演的想法" });
+  await intent.fill("只用于第一个镜头");
+  await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
+  await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 1");
+  const projectDraft = "讨论整部作品的动作节奏";
+  await draft.fill(projectDraft);
+  await page.getByRole("button", { name: "展开镜头关系图" }).click();
+  await page.getByRole("button", { name: "聚焦镜头 2", exact: true }).click();
+  await expect(intent).toHaveValue("");
+  await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
+  await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SECOND_SHOT_ID);
+  await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 2");
+  await expect(draft).toHaveValue(projectDraft);
+  expect(writes).toEqual([]);
+});
+
+test("shot collaboration history opens on demand beside the current project conversation", async ({
+  page,
+}) => {
+  await installProfessionalMock(page);
+  await installProjectConversation(page, "保留当前构图");
+  const writes = observeWrites(page);
+  const historicalThread = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  let historicalReads = 0;
+  await page.route(`**${directorPath}/threads/${historicalThread}*`, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    historicalReads++;
+    return route.fulfill({
+      json: {
+        id: historicalThread,
+        scope_type: "shot",
+        scope_entity_id: SHOT_ID,
+        messages: [
+          { id: "earlier-user", role: "user", content: "上一轮的表演调整" },
+          { id: "earlier-assistant", role: "assistant", content: "让人物先看向窗外" },
+        ],
+      },
+    });
+  });
+  await page.route("**/director/turns?**", (route) =>
     route.fulfill({
       json: [
         {
-          id: "turn-current",
-          status: "thinking",
-          intent_snapshot: { user_instruction: "保留当前构图" },
-          request_summary: {},
-          output_snapshot: {},
-          response_summary: {},
-          step_count: 1,
-          revision: 1,
-        },
-        {
           id: "turn-earlier",
+          turn_kind: "agent",
+          thread_id: historicalThread,
           status: "completed",
-          intent_snapshot: { user_instruction: "上一轮的表演调整" },
-          request_summary: {},
-          output_snapshot: { change_summary: "让人物先看向窗外" },
-          response_summary: {},
-          step_count: 2,
+          output_snapshot: {},
           revision: 3,
         },
       ],
     }),
   );
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  await page.getByTestId("director-companion").click();
-  await expect(page.getByTestId("director-current-understanding")).toHaveText("保留当前构图");
-  await expect(page.getByText("上一轮的表演调整", { exact: true })).not.toBeVisible();
-  await page.getByText("此前的协作 · 1", { exact: true }).click();
-  await expect(page.getByText("上一轮的表演调整", { exact: true })).toBeVisible();
-  await expect(page.getByText("让人物先看向窗外", { exact: true })).toBeVisible();
-  await expect(page.getByTestId("director-current-turn")).toHaveAttribute(
-    "data-turn-id",
-    "turn-current",
-  );
-  expect(
-    state.editing.requests.filter(
-      (request) =>
-        ["POST", "PATCH", "DELETE"].includes(request.method) &&
-        !request.path.endsWith("/workspace-state") &&
-        !request.path.endsWith("/references/resolve"),
-    ),
-  ).toEqual([]);
+  await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  const current = rail.getByLabel("项目对话记录");
+  await expect(current.getByText("保留当前构图", { exact: true })).toBeVisible();
+  await expect(rail.getByTestId("director-agent-panel")).toHaveCount(0);
+  expect(historicalReads).toBe(0);
+  await rail.getByRole("button", { name: "过往镜头对话与提案" }).click();
+  const history = rail.getByTestId("director-agent-panel");
+  await expect(history.getByText("上一轮的表演调整", { exact: true })).toBeVisible();
+  await expect(history.getByText("让人物先看向窗外", { exact: true })).toBeVisible();
+  expect(historicalReads).toBeGreaterThan(0);
+  await expect(current.getByText("保留当前构图", { exact: true })).toBeVisible();
+  await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 1");
+  expect(writes).toEqual([]);
 });
 
 test("the inspector sits beside the canvas without covering it", async ({ page }) => {
@@ -372,6 +426,20 @@ test.describe("touch and silent feedback", () => {
   }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await installProfessionalMock(page);
+    await installProjectConversation(page);
+    const writes = observeWrites(page);
+    await page.addInitScript(() => {
+      const createOscillator = AudioContext.prototype.createOscillator;
+      AudioContext.prototype.createOscillator = function () {
+        document.documentElement.setAttribute("data-media-played", "true");
+        return createOscillator.call(this);
+      };
+      document.addEventListener(
+        "play",
+        () => document.documentElement.setAttribute("data-media-played", "true"),
+        true,
+      );
+    });
     await page.route("**/director/turns?**", async (route) =>
       route.fulfill({
         json: [
@@ -393,24 +461,26 @@ test.describe("touch and silent feedback", () => {
     await page.getByRole("button", { name: "共同关注", exact: true }).tap();
     await page.getByRole("button", { name: "共同关注镜头 1", exact: true }).tap();
     await expect(page.locator(".rs-attention")).toHaveText("共同关注 · 镜 1");
-    await page.getByTestId("director-companion").tap();
-    await expect(page.locator(".rs-presence")).toHaveAttribute("data-status", "thinking");
+    const companion = page.getByRole("button", { name: "查看镜头建议和回执" });
+    await expect(companion.getByRole("status")).toHaveText("正在构思");
     expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(
       true,
     );
-    await expect(page.getByRole("button", { name: "开启状态声音" })).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
     expect(
-      await page
-        .locator(".rs-presence-orbit")
-        .evaluate((node) => getComputedStyle(node).animationName),
-    ).toBe("none");
-    await page.getByRole("button", { name: "开启状态声音" }).tap();
-    await expect(page.getByRole("button", { name: "关闭状态声音" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+      await companion.evaluate(
+        (node) =>
+          node
+            .getAnimations({ subtree: true })
+            .filter(
+              (animation) => animation.effect?.getComputedTiming().activeDuration === Infinity,
+            ).length,
+      ),
+    ).toBe(0);
+    await companion.tap();
+    const rail = page.getByRole("complementary", { name: "项目导演对话" });
+    await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 1");
+    await expect(rail.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
+    await expect(page.locator("html")).not.toHaveAttribute("data-media-played", "true");
+    expect(writes).toEqual([]);
   });
 });
