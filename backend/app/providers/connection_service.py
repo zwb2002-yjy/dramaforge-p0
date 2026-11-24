@@ -34,7 +34,6 @@ from app.providers.manifest import (
     has_reproducible_contract_evidence,
 )
 from app.providers.models import (
-    ProjectProviderBinding,
     ProviderCapabilityEvidence,
     ProviderConnection,
     ProviderConnectionRevision,
@@ -1539,72 +1538,3 @@ class ProviderConnectionService:
             .scalars()
             .all()
         )
-
-    async def bind_project(
-        self,
-        *,
-        project: Project,
-        purpose: str,
-        model_binding_id: UUID,
-        actor: User,
-        selection_strategy: str = "explicit_binding",
-    ) -> ProjectProviderBinding:
-        if purpose not in {"keyframe", "video"}:
-            raise ValidationAppError("unsupported project Provider binding")
-        if selection_strategy != "explicit_binding":
-            raise ValidationAppError(
-                "auto selection strategy is not enabled in stage A+B",
-                details={"code": "SELECTION_STRATEGY_UNAVAILABLE"},
-            )
-        model = await self._session.scalar(
-            select(ProviderModelBinding).where(
-                ProviderModelBinding.id == model_binding_id,
-                ProviderModelBinding.workspace_id == project.workspace_id,
-                ProviderModelBinding.purpose == purpose,
-            )
-        )
-        if model is None:
-            raise NotFoundError("model binding not found")
-        model_connection = await self._session.get(ProviderConnection, model.connection_id)
-        if model_connection is None:
-            raise ValidationAppError(
-                "model binding does not reference the active catalog contract",
-                details={"code": "MODEL_BINDING_CONTRACT_INACTIVE"},
-            )
-        await self._require_active_binding_contract(
-            binding=model,
-            connection=model_connection,
-        )
-        # A fresh installation cannot have project-level quality evidence before
-        # its first representative proof. Allow an account-verified binding to
-        # enter the project, then require accepted evidence before formal
-        # Workbench execution.
-        if not (
-            model.enabled and model.documented and model.contract_tested and model.account_verified
-        ):
-            raise ValidationAppError(
-                "model binding is not eligible for Workbench execution",
-                details={"code": "MODEL_BINDING_NOT_VERIFIED"},
-            )
-        binding = await self._session.scalar(
-            select(ProjectProviderBinding).where(
-                ProjectProviderBinding.project_id == project.id,
-                ProjectProviderBinding.purpose == purpose,
-            )
-        )
-        if binding is None:
-            binding = ProjectProviderBinding(
-                project_id=project.id,
-                workspace_id=project.workspace_id,
-                purpose=purpose,
-                model_binding_id=model.id,
-                selection_strategy="explicit_binding",
-                updated_by=actor.id,
-            )
-            self._session.add(binding)
-        else:
-            binding.model_binding_id = model.id
-            binding.selection_strategy = "explicit_binding"
-            binding.updated_by = actor.id
-        await self._session.flush()
-        return binding

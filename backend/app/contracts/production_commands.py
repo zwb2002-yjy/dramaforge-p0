@@ -20,7 +20,6 @@ class ExecutionPlanBody(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     semantic_intent: dict[str, JsonValue] = Field(default_factory=dict)
     mode_id: str = Field(min_length=1, max_length=120)
-    requested_model_id: str | None = None
     requested_binding_id: UUID | None = None
     accept_approximations: bool = False
     references: list[ShotReferenceIntent] = Field(default_factory=list)

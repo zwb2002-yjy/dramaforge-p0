@@ -112,8 +112,8 @@ test("create=false is normalized without logging out; only explicit logout chang
   await expect(page.getByRole("list", { name: "项目列表" })).toBeVisible();
   await expect(page.getByRole("region", { name: "新建项目" })).not.toBeVisible();
   expect(writes).toEqual([]);
-  await page.goto("/settings/defaults");
-  await expect(page).toHaveURL("/settings/defaults");
+  await page.goto("/settings/models");
+  await expect(page).toHaveURL("/settings/models");
   await expect(page.getByRole("heading", { name: "模型设置", exact: true })).toBeVisible();
   expect(writes).toEqual([]);
   await page.goto("/settings/account");

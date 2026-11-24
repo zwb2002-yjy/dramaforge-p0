@@ -6,8 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AddProviderDialog } from "../../src/components/provider/AddProviderDialog";
 import { GatewayModelEditor } from "../../src/components/provider/GatewayModelEditor";
-import { useModelActivation } from "../../src/components/provider/useModelActivation";
-import type { WorkspaceModelRole } from "../../src/lib/workspaceModelRoles";
+import { useWorkspaceTextModel } from "../../src/components/provider/useWorkspaceTextModel";
 import { ProviderList } from "../../src/components/provider/ProviderList";
 import { ProviderDetails } from "../../src/components/provider/ProviderDetails";
 import { queryKeys } from "../../src/lib/queryKeys";
@@ -1032,14 +1031,14 @@ describe("ProviderDetails model revisions", () => {
   });
 });
 
-function Activation({ role = "llm", modelId }: { role?: WorkspaceModelRole; modelId: string }) {
-  const usage = useModelActivation(WS);
-  const active = usage.isActive(role, modelId);
+function Activation({ modelId }: { modelId: string }) {
+  const usage = useWorkspaceTextModel(WS);
+  const active = usage.isActive(modelId);
   return (
     <>
       <button
-        disabled={active || !usage.canActivate(role, modelId) || usage.activate.isPending}
-        onClick={() => usage.activate.mutate({ role, modelId })}
+        disabled={active || !usage.canActivate(modelId) || usage.activate.isPending}
+        onClick={() => usage.activate.mutate(modelId)}
       >
         {active ? "已启用" : "启用"}
       </button>
@@ -1052,313 +1051,108 @@ function availableModel(id: string, capability = "text.generate") {
   return { id, display_name: id, source: "workspace", available: true, capabilities: [capability] };
 }
 
-describe("saved model activation", () => {
+describe("workspace text selection", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it.each([
-    "video.text_to_video",
-    "video.image_to_video",
-    "video.last_frame_to_video",
-    "video.first_last_frame",
-    "video.reference_to_video",
-  ])("activates an available video model supporting %s", async (capability) => {
-    const profile = { id: "prof", is_default: true, version: 3, bindings: {} };
+  it("updates text on the current version and preserves the same model's saved parameters", async () => {
+    const id = "litellm/connection-b/chat";
+    const profile = {
+      id: "profile",
+      is_default: true,
+      version: 3,
+      bindings: {
+        "planning.script": { model_id: id, native_options: { temperature: 0.3 }, enabled: false },
+        "video.shot": { model_id: "binding:old-video" },
+      },
+    };
     const calls = mockApi(({ url }) => {
       if (url.endsWith("/model-profiles")) return json([profile]);
-      if (url.endsWith("/model-profiles/prof") || url.endsWith("/simple-mode"))
-        return json(profile);
-      if (url.includes("/api/v1/models"))
-        return json([availableModel("binding:video", capability)]);
+      if (url.endsWith("/model-profiles/profile")) return json(profile);
+      if (url.includes("/api/v1/models")) return json([availableModel(id)]);
       return undefined;
     });
-    wrap(<Activation role="video" modelId="binding:video" />);
+    wrap(<Activation modelId={id} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "启用" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "启用" }));
     await waitFor(() =>
-      expect(calls.find((call) => call.url.endsWith("/simple-mode"))?.body).toEqual({
-        video_model_id: "binding:video",
+      expect(calls.find(({ method }) => method === "PUT")?.body).toEqual({
         expected_version: 3,
+        bindings: Object.fromEntries(
+          planningSlots.map((slot) => [
+            slot,
+            {
+              model_id: id,
+              native_options: slot === "planning.script" ? { temperature: 0.3 } : {},
+              enabled: true,
+            },
+          ]),
+        ),
       }),
     );
   });
 
-  it("switches between saved LLM accounts with the same model name without altering credentials or media", async () => {
-    const second = "33333333-3333-4333-8333-333333333333";
-    const firstId = `litellm/${CONN}/chat`,
-      secondId = `litellm/${second}/chat`;
-    const connections = [
-      connection({
-        provider_type: "litellm",
-        protocol_profile: "openai_chat_v1",
-        display_name: "LLM A",
-        base_url: "https://a.test/v1",
-        verification_status: "verified",
-      }),
-      connection({
-        id: second,
-        provider_type: "litellm",
-        protocol_profile: "openai_chat_v1",
-        display_name: "LLM B",
-        base_url: "https://b.test/v1",
-        verification_status: "verified",
-      }),
-    ];
-    let profile = {
-      id: "prof",
-      name: "默认",
-      is_default: true,
-      version: 3,
-      bindings: {
-        ...Object.fromEntries(
-          planningSlots.map((slot) => [
-            slot,
-            { model_id: firstId, native_options: { temperature: 0.3 }, enabled: true },
-          ]),
-        ),
-        "video.shot": {
-          model_id: "binding:video",
-          native_options: { duration: 8 },
-          enabled: false,
-        },
-      },
-    };
-    const originalConnections = structuredClone(connections);
+  it("creates the first text profile and its selection in one request", async () => {
+    const id = "litellm/connection-a/chat";
+    let saved: unknown;
     const calls = mockApi(({ method, url, body }) => {
-      if (url.endsWith("/provider-plugins")) return json([TEXT_PLUGIN]);
-      if (url.endsWith("/provider-connections")) return json(connections);
-      if (url.endsWith("/probes")) return json([probe("passed", ["chat"])]);
-      if (url.endsWith("/model-profiles")) return json([profile]);
-      if (url.endsWith("/model-profiles/prof")) return json(profile);
-      if (url.includes("/api/v1/models"))
-        return json([availableModel(firstId), availableModel(secondId)]);
-      if (method === "POST" && url.endsWith("/simple-mode")) {
-        const input = body as { llm_model_id: string; expected_version: number };
-        expect(input.expected_version).toBe(profile.version);
-        profile = {
-          ...profile,
-          version: profile.version + 1,
-          bindings: {
-            ...profile.bindings,
-            ...Object.fromEntries(
-              planningSlots.map((slot) => [
-                slot,
-                { model_id: input.llm_model_id, native_options: {}, enabled: true },
-              ]),
-            ),
-          },
-        };
-        return json(profile);
-      }
-      return undefined;
-    });
-    wrap(<ProviderList workspaceId={WS} adding={false} onAddingChange={() => undefined} />);
-    await screen.findByRole("button", { name: "已启用 chat" });
-    fireEvent.click(screen.getByRole("button", { name: "管理 LLM B" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "启用 chat" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "启用 chat" }));
-    await screen.findByRole("button", { name: "已启用 chat" });
-    fireEvent.click(screen.getByRole("button", { name: "管理 LLM A" }));
-    expect(screen.getByLabelText("服务地址")).toHaveValue("https://a.test/v1");
-    await waitFor(() => expect(screen.getByRole("button", { name: "启用 chat" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "启用 chat" }));
-    await screen.findByRole("button", { name: "已启用 chat" });
-    expect(
-      calls.filter((call) => call.method !== "GET").map((call) => [call.method, call.body]),
-    ).toEqual([
-      ["POST", { llm_model_id: secondId, expected_version: 3 }],
-      ["POST", { llm_model_id: firstId, expected_version: 4 }],
-    ]);
-    expect(profile.bindings["video.shot"]).toEqual({
-      model_id: "binding:video",
-      native_options: { duration: 8 },
-      enabled: false,
-    });
-    expect(connections).toEqual(originalConnections);
-  });
-
-  it("activates an image while retaining an unavailable saved text model and video settings", async () => {
-    const profile = {
-      id: "prof",
-      is_default: true,
-      version: 3,
-      bindings: {
-        "planning.script": { model_id: "litellm/stale/chat", native_options: { temperature: 0.3 } },
-        "video.shot": {
-          model_id: "binding:video",
-          native_options: { duration: 8 },
-          enabled: false,
-        },
-      },
-    };
-    const calls = mockApi(({ url }) => {
-      if (url.endsWith("/model-profiles")) return json([profile]);
-      if (url.endsWith("/model-profiles/prof") || url.endsWith("/simple-mode"))
-        return json(profile);
-      if (url.includes("/api/v1/models"))
-        return json([availableModel("binding:image", "image.generate")]);
-      return undefined;
-    });
-    wrap(<Activation role="image" modelId="binding:image" />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "启用" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "启用" }));
-    await waitFor(() =>
-      expect(calls.find((call) => call.url.endsWith("/simple-mode"))?.body).toEqual({
-        image_model_id: "binding:image",
-        expected_version: 3,
-      }),
-    );
-  });
-
-  it("explicitly re-enables the same model and preserves its parameters and other roles", async () => {
-    const profile = {
-      id: "prof",
-      is_default: true,
-      version: 3,
-      bindings: {
-        ...Object.fromEntries(
-          planningSlots.map((slot) => [
-            slot,
-            { model_id: "chat", native_options: { temperature: 0.3 }, enabled: false },
-          ]),
-        ),
-        "video.shot": {
-          model_id: "binding:video",
-          native_options: { duration: 8 },
-          enabled: false,
-        },
-      },
-    };
-    const calls = mockApi(({ url }) => {
-      if (url.endsWith("/model-profiles")) return json([profile]);
-      if (url.endsWith("/model-profiles/prof")) return json(profile);
-      if (url.includes("/api/v1/models")) return json([availableModel("chat")]);
-      return undefined;
-    });
-    wrap(<Activation modelId="chat" />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "启用" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "启用" }));
-    await waitFor(() =>
-      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
-        expected_version: 3,
-        bindings: {
-          ...Object.fromEntries(
-            planningSlots.map((slot) => [
-              slot,
-              { model_id: "chat", native_options: { temperature: 0.3 }, enabled: true },
-            ]),
-          ),
-          "video.shot": profile.bindings["video.shot"],
-        },
-      }),
-    );
-  });
-
-  it("creates an internal default only on first activation, then applies only that role", async () => {
-    const profile = { id: "prof", is_default: true, version: 1, bindings: {} };
-    let created = false;
-    const calls = mockApi(({ method, url }) => {
       if (url.endsWith("/model-profiles")) {
         if (method === "POST") {
-          created = true;
-          return json(profile, 201);
+          saved = { ...(body as object), id: "profile", version: 1 };
+          return json(saved, 201);
         }
-        return json(created ? [profile] : []);
+        return json(saved ? [saved] : []);
       }
-      if (url.endsWith("/model-profiles/prof") || url.endsWith("/simple-mode"))
-        return json(profile);
-      if (url.includes("/api/v1/models"))
-        return json([
-          availableModel("chat"),
-          { ...availableModel("installed"), source: "installed" },
-        ]);
+      if (url.endsWith("/model-profiles/profile")) return json(saved);
+      if (url.includes("/api/v1/models")) return json([availableModel(id)]);
       return undefined;
     });
-    wrap(<Activation modelId="chat" />);
+    wrap(<Activation modelId={id} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "启用" })).toBeEnabled());
-    expect(calls.every((call) => call.method === "GET")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "启用" }));
-    await waitFor(() =>
-      expect(calls.find((call) => call.url.endsWith("/simple-mode"))?.body).toEqual({
-        llm_model_id: "chat",
-        expected_version: 1,
-      }),
+    expect(await screen.findByRole("button", { name: "已启用" })).toBeDisabled();
+    const writes = calls.filter(
+      ({ method, url }) => method !== "GET" && url.includes("/model-profiles"),
     );
-    expect(
-      calls.find((call) => call.method === "POST" && call.url.endsWith("/model-profiles"))?.body,
-    ).toEqual({ name: "默认", bindings: {}, is_default: true });
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.method).toBe("POST");
+    expect(writes[0]?.body).toMatchObject({ is_default: true });
   });
 
-  it("retains a created default after activation fails instead of creating it again", async () => {
-    let created = false;
-    let attempts = 0;
-    let profile = { id: "prof", is_default: true, version: 1, bindings: {} };
+  it.each(["image.generate", "video.image_to_video"])(
+    "offers no workspace activation for %s",
+    async (capability) => {
+      const id = "binding:media";
+      const calls = mockApi(({ url }) => {
+        if (url.endsWith("/model-profiles")) return json([]);
+        if (url.includes("/api/v1/models")) return json([availableModel(id, capability)]);
+        return undefined;
+      });
+      wrap(<Activation modelId={id} />);
+      await waitFor(() =>
+        expect(calls.some(({ url }) => url.includes("/api/v1/models"))).toBe(true),
+      );
+      expect(screen.getByRole("button", { name: "启用" })).toBeDisabled();
+      expect(calls.every(({ method }) => method === "GET")).toBe(true);
+    },
+  );
+
+  it("surfaces a version conflict without retrying another person's selection", async () => {
+    const id = "litellm/connection-a/chat";
+    let profile = { id: "profile", is_default: true, version: 3, bindings: {} };
     const calls = mockApi(({ method, url }) => {
-      if (url.endsWith("/model-profiles")) {
-        if (method === "POST") {
-          created = true;
-          return json(profile, 201);
-        }
-        return json(created ? [profile] : []);
-      }
-      if (url.endsWith("/model-profiles/prof")) return json(profile);
-      if (url.endsWith("/simple-mode")) {
-        attempts += 1;
-        if (attempts === 1) return json({ detail: "暂时无法启用" }, 503);
-        profile = {
-          ...profile,
-          version: 2,
-          bindings: Object.fromEntries(planningSlots.map((slot) => [slot, { model_id: "chat" }])),
-        };
-        return json(profile);
-      }
-      if (url.includes("/api/v1/models")) return json([availableModel("chat")]);
-      return undefined;
-    });
-    wrap(<Activation modelId="chat" />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "启用" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "启用" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法启用");
-    expect(attempts).toBe(1);
-    await waitFor(() => expect(screen.getByRole("button", { name: "启用" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "启用" }));
-    await screen.findByRole("button", { name: "已启用" });
-    expect(
-      calls.filter((call) => call.method === "POST" && call.url.endsWith("/model-profiles")),
-    ).toHaveLength(1);
-    expect(attempts).toBe(2);
-  });
-
-  it.each(["unavailable", "installed"])("does not enable a %s model", async (reason) => {
-    mockApi(({ url }) => {
-      if (url.includes("/api/v1/models"))
-        return json([
-          {
-            ...availableModel("chat"),
-            ...(reason === "installed" ? { source: "installed" } : { available: false }),
-          },
-        ]);
-      return undefined;
-    });
-    wrap(<Activation modelId="chat" />);
-    await waitFor(() => expect(screen.getByRole("button")).toBeDisabled());
-  });
-
-  it("surfaces a version conflict without retrying or replacing another user's selection", async () => {
-    let profile = { id: "prof", is_default: true, version: 3, bindings: {} };
-    const calls = mockApi(({ url }) => {
       if (url.endsWith("/model-profiles")) return json([profile]);
-      if (url.endsWith("/model-profiles/prof")) return json(profile);
-      if (url.endsWith("/simple-mode")) {
+      if (url.endsWith("/model-profiles/profile")) {
+        if (method === "GET") return json(profile);
         profile = { ...profile, version: 4 };
         return json({ code: "CONFLICT", detail: "模型配置已被修改", details: {} }, 409);
       }
-      if (url.includes("/api/v1/models")) return json([availableModel("chat")]);
+      if (url.includes("/api/v1/models")) return json([availableModel(id)]);
       return undefined;
     });
-    wrap(<Activation modelId="chat" />);
+    wrap(<Activation modelId={id} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "启用" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "启用" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("模型配置已被修改");
-    expect(calls.filter((call) => call.url.endsWith("/simple-mode"))).toHaveLength(1);
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(1);
   });
 });

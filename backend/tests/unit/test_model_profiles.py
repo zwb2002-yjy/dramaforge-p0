@@ -1,5 +1,5 @@
 """ProductionModelProfile service tests (spec §116 M10: CRUD / validation /
-simple mode / version conflict / snapshot)."""
+version conflict / snapshot)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from app.providers.model_profiles.errors import (
     MODEL_PROFILE_NATIVE_OPTION_INVALID,
     MODEL_PROFILE_VERSION_CONFLICT,
 )
-from app.providers.model_profiles.models import ModelSlotBinding, SimpleModeSelection
+from app.providers.model_profiles.models import ModelSlotBinding
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.model_profiles.service import (
     ProductionModelProfileService,
@@ -21,7 +21,6 @@ from app.providers.model_profiles.service import (
 )
 from app.providers.model_profiles.slots import ModelSlot
 from model_profile_helpers import (
-    TEST_IMAGE_A,
     TEST_TEXT_A,
     TEST_TEXT_B,
     TEST_VIDEO_I2V,
@@ -76,7 +75,6 @@ async def test_create_workspace_default_and_read(session: AsyncSession, world, s
         name="默认制作方案",
         bindings={
             ModelSlot.PLANNING_SCRIPT: _binding(ModelSlot.PLANNING_SCRIPT, TEST_TEXT_A),
-            ModelSlot.VISUAL_KEYFRAME: _binding(ModelSlot.VISUAL_KEYFRAME, TEST_IMAGE_A),
         },
         is_default=True,
     )
@@ -214,132 +212,31 @@ async def test_validation_rejects_unknown_native_option(
     assert exc_info.value.details["code"] == MODEL_PROFILE_NATIVE_OPTION_INVALID
 
 
-async def test_simple_mode_maps_groups_to_slots(session: AsyncSession, world, service) -> None:
-    profile = await service.create(
-        workspace_id=world["workspace"].id,
-        actor_id=world["user"].id,
-        name="方案",
-        bindings={},
-        is_default=True,
-    )
-    await session.flush()
-    updated = await service.apply_simple_mode(
-        profile_id=profile.id,
-        selection=SimpleModeSelection(
-            llm_model_id=TEST_TEXT_A,
-            image_model_id=TEST_IMAGE_A,
-            video_model_id=TEST_VIDEO_I2V,
-        ),
-        actor_id=world["user"].id,
-        expected_version=1,
-    )
-    await session.flush()
-    parsed = parse_bindings(updated.bindings)
-    assert parsed[ModelSlot.PLANNING_BRIEF].model_id == TEST_TEXT_A
-    assert parsed[ModelSlot.PLANNING_SCRIPT].model_id == TEST_TEXT_A
-    assert parsed[ModelSlot.PLANNING_STORYBOARD].model_id == TEST_TEXT_A
-    assert parsed[ModelSlot.VISUAL_CHARACTER].model_id == TEST_IMAGE_A
-    assert parsed[ModelSlot.VISUAL_STORYBOARD].model_id == TEST_IMAGE_A
-    assert parsed[ModelSlot.VISUAL_KEYFRAME].model_id == TEST_IMAGE_A
-    assert parsed[ModelSlot.VIDEO_SHOT].model_id == TEST_VIDEO_I2V
-
-
-async def test_simple_mode_keeps_same_model_parameters_and_disabled_state(
+async def test_editing_text_keeps_other_unavailable_text_without_revalidating_it(
     session: AsyncSession, world, service
 ) -> None:
     profile = await service.create(
         workspace_id=world["workspace"].id,
         actor_id=world["user"].id,
-        name="方案",
-        bindings={
-            ModelSlot.VIDEO_SHOT: _binding(
-                ModelSlot.VIDEO_SHOT, TEST_VIDEO_I2V, native_options={"duration": 8}, enabled=False
-            )
-        },
+        name="Text profile",
+        bindings={},
     )
-    original = dict(profile.bindings)
-    updated = await service.apply_simple_mode(
-        profile_id=profile.id,
-        actor_id=world["user"].id,
-        expected_version=1,
-        selection=SimpleModeSelection(video_model_id=TEST_VIDEO_I2V),
-    )
-    assert updated.bindings == original
-    assert updated.version == 1
-
-
-@pytest.mark.parametrize("operation", ["simple", "update"])
-async def test_editing_image_keeps_unavailable_text_without_revalidating_it(
-    session: AsyncSession, world, service, operation: str
-) -> None:
-    profile = await service.create(
-        workspace_id=world["workspace"].id,
-        actor_id=world["user"].id,
-        name="方案",
-        bindings={ModelSlot.PLANNING_SCRIPT: _binding(ModelSlot.PLANNING_SCRIPT, TEST_TEXT_A)},
-    )
-    # Model discovery no longer exposes this id after its credential changes.
     stale = {"model_id": "litellm/changed-connection/chat", "native_options": {}, "enabled": True}
     profile.bindings = {"planning.script": stale}
     await session.flush()
-    if operation == "simple":
-        updated = await service.apply_simple_mode(
-            profile_id=profile.id,
-            actor_id=world["user"].id,
-            expected_version=1,
-            selection=SimpleModeSelection(image_model_id=TEST_IMAGE_A),
-        )
-    else:
-        updated = await service.update(
-            profile_id=profile.id,
-            actor_id=world["user"].id,
-            expected_version=1,
-            bindings={
-                ModelSlot.PLANNING_SCRIPT: _binding(ModelSlot.PLANNING_SCRIPT, stale["model_id"]),
-                ModelSlot.VISUAL_KEYFRAME: _binding(ModelSlot.VISUAL_KEYFRAME, TEST_IMAGE_A),
-            },
-        )
-    parsed = parse_bindings(updated.bindings)
-    assert parsed[ModelSlot.PLANNING_SCRIPT].model_id == stale["model_id"]
-    assert parsed[ModelSlot.VISUAL_KEYFRAME].model_id == TEST_IMAGE_A
-    assert updated.version == 2
-
-    # Retaining a saved unavailable model does not admit a new unknown choice.
-    with pytest.raises(Exception) as error:
-        await service.apply_simple_mode(
-            profile_id=profile.id,
-            actor_id=world["user"].id,
-            expected_version=2,
-            selection=SimpleModeSelection(video_model_id="unknown/new-choice"),
-        )
-    assert error.value.details["code"] == MODEL_PROFILE_MODEL_NOT_FOUND
-    assert updated.version == 2
-
-
-async def test_simple_mode_empty_patch_is_version_checked_without_writing(
-    session: AsyncSession, world, service
-) -> None:
-    profile = await service.create(
-        workspace_id=world["workspace"].id,
-        actor_id=world["user"].id,
-        name="方案",
-        bindings={},
-    )
-    updated = await service.apply_simple_mode(
+    updated = await service.update(
         profile_id=profile.id,
         actor_id=world["user"].id,
         expected_version=1,
-        selection=SimpleModeSelection(),
+        bindings={
+            ModelSlot.PLANNING_SCRIPT: _binding(ModelSlot.PLANNING_SCRIPT, stale["model_id"]),
+            ModelSlot.PLANNING_BRIEF: _binding(ModelSlot.PLANNING_BRIEF, TEST_TEXT_A),
+        },
     )
-    assert updated.version == 1
-    with pytest.raises(Exception) as error:
-        await service.apply_simple_mode(
-            profile_id=profile.id,
-            actor_id=world["user"].id,
-            expected_version=0,
-            selection=SimpleModeSelection(),
-        )
-    assert error.value.details["code"] == MODEL_PROFILE_VERSION_CONFLICT
+    parsed = parse_bindings(updated.bindings)
+    assert parsed[ModelSlot.PLANNING_SCRIPT].model_id == stale["model_id"]
+    assert parsed[ModelSlot.PLANNING_BRIEF].model_id == TEST_TEXT_A
+    assert updated.version == 2
 
 
 async def test_copy_from_snapshots_workspace_default(session: AsyncSession, world, service) -> None:

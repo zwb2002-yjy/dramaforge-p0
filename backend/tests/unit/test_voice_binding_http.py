@@ -58,19 +58,20 @@ def test_workspace_speech_connection_binding_and_project_default(api):
     assert [(row["id"], row["connection_name"]) for row in options] == [
         (binding.json()["id"], "Studio speech")
     ]
-    profile = client.put(
-        f"/api/v1/projects/{project}/model-profile", headers=headers(), json={"bindings": {}}
-    )
-    assert profile.status_code == 200, profile.text
-    endpoint = root + "/model-profiles/" + profile.json()["id"] + "/media-config"
+    endpoint = f"/api/v1/projects/{project}/model-profile"
     saved = client.put(
         endpoint,
         headers=headers(),
         json={
-            "expected_version": profile.json()["version"],
-            "voice_model_binding_id": binding.json()["id"],
-            "voice_options": {"voice_id": "story-teller"},
+            "expected_version": 0,
+            "media": {
+                "voice": {
+                    "model_binding_id": binding.json()["id"],
+                    "options": {"voice_id": "story-teller"},
+                },
+            },
         },
     )
     assert saved.status_code == 200, saved.text
-    assert client.get(endpoint).json()["voice_model_binding_id"] == binding.json()["id"]
+    assert client.get(endpoint).json()["media"]["voice"]["model_binding_id"] == binding.json()["id"]
+    assert saved.json()["media"]["voice"]["options"] == {"voice_id": "story-teller"}

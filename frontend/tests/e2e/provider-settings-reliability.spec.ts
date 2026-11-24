@@ -301,25 +301,13 @@ for (const contractProfile of ["chat_text_v1", "chat_tools_v1"] as const) {
     let profile: Record<string, unknown> | null = null;
     await page.route(`**/workspaces/${WORKSPACE_ID}/model-profiles`, async (route) => {
       if (route.request().method() === "POST") {
-        profile = { id: "text-profile", name: "默认", is_default: true, version: 1, bindings: {} };
+        const input = route.request().postDataJSON();
+        saves.push(input);
+        profile = { id: "text-profile", version: 1, ...input };
         await route.fulfill({ status: 201, json: profile });
       } else await route.fulfill({ json: profile ? [profile] : [] });
     });
     await page.route(`**/model-profiles/text-profile`, (route) => route.fulfill({ json: profile }));
-    await page.route(`**/model-profiles/text-profile/simple-mode`, async (route) => {
-      saves.push(route.request().postDataJSON());
-      profile = {
-        ...profile,
-        version: 2,
-        bindings: Object.fromEntries(
-          ["planning.brief", "planning.script", "planning.storyboard"].map((slot) => [
-            slot,
-            { model_id: modelId },
-          ]),
-        ),
-      };
-      await route.fulfill({ json: profile });
-    });
     await page.goto("/settings/models");
     await page.getByRole("button", { name: "选择 文本服务", exact: true }).click();
     const panel = page.getByRole("region", { name: "LLM 配置", exact: true });
@@ -349,7 +337,18 @@ for (const contractProfile of ["chat_text_v1", "chat_tools_v1"] as const) {
       }),
     ]);
     expect(probes).toEqual([]);
-    expect(saves).toEqual([{ llm_model_id: modelId, expected_version: 1 }]);
+    expect(saves).toEqual([
+      {
+        name: "默认语言模型",
+        is_default: true,
+        bindings: Object.fromEntries(
+          ["planning.brief", "planning.script", "planning.storyboard"].map((slot) => [
+            slot,
+            { model_id: modelId, native_options: {}, enabled: true },
+          ]),
+        ),
+      },
+    ]);
     await expect(page.getByLabel("文本模型", { exact: true })).toHaveCount(0);
   });
 }

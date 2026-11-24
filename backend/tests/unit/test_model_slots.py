@@ -7,7 +7,6 @@ from app.providers.capabilities import Capability
 from app.providers.model_profiles.slots import (
     MODEL_SLOT_DEFINITIONS,
     P0_SLOTS,
-    SIMPLE_MODE_SLOT_GROUPS,
     ModelSlot,
     slot_satisfies,
     slots_for_capability,
@@ -64,9 +63,3 @@ def test_p0_slots_are_a_subset() -> None:
     assert set(MODEL_SLOT_DEFINITIONS) >= P0_SLOTS
     assert ModelSlot.PLANNING_BRIEF in P0_SLOTS
     assert ModelSlot.VIDEO_SHOT in P0_SLOTS
-
-
-def test_simple_mode_groups_cover_p0_slots() -> None:
-    covered = {slot for group in SIMPLE_MODE_SLOT_GROUPS.values() for slot in group}
-    for slot in P0_SLOTS:
-        assert slot in covered, f"P0 slot {slot} missing from simple mode groups"

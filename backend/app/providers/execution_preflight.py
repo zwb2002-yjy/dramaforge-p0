@@ -77,7 +77,6 @@ async def resolve_execution_model_preflight(
     for stage, slot, capability, purpose, mode_id in contracts:
         resolved = await resolver.resolve(
             project=project,
-            slot=slot,
             capability=capability,
             purpose=purpose,
             mode_id=mode_id,

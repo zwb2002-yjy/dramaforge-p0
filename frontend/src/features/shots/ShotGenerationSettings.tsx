@@ -31,18 +31,9 @@ type Props = {
   settings: Record<string, unknown>;
   disabled?: boolean;
   onChange: (settings: Record<string, unknown>) => void;
-  onOpenModelSettings?: () => void;
 };
 
-function StageOptions({
-  projectId,
-  stage,
-  mode,
-  settings,
-  disabled,
-  onChange,
-  onOpenModelSettings,
-}: Props) {
+function StageOptions({ projectId, stage, mode, settings, disabled, onChange }: Props) {
   const workspaceId = getSelectedWorkspaceId();
   const query = useQuery({
     queryKey: queryKeys.model.generationOptions(projectId, workspaceId, stage, mode),
@@ -275,11 +266,6 @@ function StageOptions({
             </div>
           )}
         </>
-      )}
-      {onOpenModelSettings && (
-        <Button tone="ghost" onClick={onOpenModelSettings}>
-          {copy.configure}
-        </Button>
       )}
       <p className="df-shot-hint">{copy.save}</p>
     </div>

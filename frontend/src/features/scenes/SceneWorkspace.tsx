@@ -1,10 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { ReferenceResolutionState } from "../../components/assets/AssetReferencePicker";
-import { Button, Dialog, Drawer, Alert, Field, Select } from "../../components/ui";
+import { Button, Dialog, Alert, Field, Select } from "../../components/ui";
 import { timeOfDayLabel } from "../../lib/sceneLabels";
-import { ModelConnectionSettings } from "../../components/provider/ModelConnectionSettings";
 import { CinematicCanvas } from "../shots/CinematicCanvas";
 import { ShotCandidateTray } from "../shots/ShotCandidateTray";
 import { ShotInspector, type InspectorFocus } from "../shots/ShotInspector";
@@ -127,9 +126,7 @@ export function SceneWorkspace({
   const [designDrafts, setDesignDrafts] = useState<Record<string, ShotDesignDraft>>({});
   const [suggestionDraft, setSuggestionDraft] = useState<ShotDesignDraft | null>(null);
   const [pendingShotId, setPendingShotId] = useState<string | null>(null);
-  const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
   const [animaticOpen, setAnimaticOpen] = useState(false);
-  const queryClient = useQueryClient();
   const workspace = useQuery({
     queryKey: queryKeys.scene.workspace(projectId, sceneId),
     queryFn: () => fetchSceneWorkspace(projectId, sceneId),
@@ -139,28 +136,6 @@ export function SceneWorkspace({
         ? SCENE_ACTIVE_REFETCH_MS
         : false,
   });
-
-  const handleCloseModelSettings = useCallback(async () => {
-    setModelSettingsOpen(false);
-    await Promise.all([
-      workspace.refetch(),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.model.executionPreflight(projectId),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.model.catalog(),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.model.projectProfile(projectId),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.model.effectiveBindings(projectId),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.model.generationOptionsRoot(projectId),
-      }),
-    ]);
-  }, [projectId, queryClient, workspace]);
 
   useEffect(() => {
     setSelectedShotId(initialShotId ?? null);
@@ -174,7 +149,6 @@ export function SceneWorkspace({
     setDesignDrafts({});
     setSuggestionDraft(null);
     setPendingShotId(null);
-    setModelSettingsOpen(false);
     setAnimaticOpen(false);
     // Scope changes reset drafts; navigating within the same Scene must not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -687,7 +661,6 @@ export function SceneWorkspace({
           onFactsChanged={() => workspace.refetch().then(() => undefined)}
           intentSeed={intentSeed?.shotId === selectedShotKey ? intentSeed : null}
           focusRequest={focusRequest}
-          onOpenModelSettings={() => setModelSettingsOpen(true)}
           onBackToPreview={() => {
             sceneHeader.current?.scrollIntoView({ block: "start" });
             sceneHeader.current
@@ -723,16 +696,6 @@ export function SceneWorkspace({
           }}
         />
       )}
-      <Drawer
-        open={modelSettingsOpen}
-        onClose={handleCloseModelSettings}
-        title="模型与服务设置"
-        kicker="分镜工作台 · 快速配置"
-        size="wide"
-        testId="scene-model-settings-drawer"
-      >
-        <ModelConnectionSettings projectId={projectId} />
-      </Drawer>
       <Dialog
         open={animaticOpen}
         title={`场景连播 · ${data?.scene.location_name ?? "预览"}`}

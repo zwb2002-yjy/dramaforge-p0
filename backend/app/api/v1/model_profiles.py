@@ -14,7 +14,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.access.projects import ProjectService
@@ -29,11 +29,7 @@ from app.providers.execution_preflight import (
     ExecutionModelPreflightRead,
     resolve_execution_model_preflight,
 )
-from app.providers.model_profiles.models import (
-    MediaConfig,
-    ModelSlotBinding,
-    SimpleModeSelection,
-)
+from app.providers.model_profiles.models import ModelSlotBinding
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.model_profiles.resolver import ModelBindingResolver
 from app.providers.model_profiles.schemas import (
@@ -44,7 +40,8 @@ from app.providers.model_profiles.schemas import (
     ProfileRead,
     ProfileSummaryRead,
     ProfileUpdate,
-    SimpleModeApply,
+    ProjectProfileRead,
+    ProjectProfileUpdate,
 )
 from app.providers.model_profiles.service import ProductionModelProfileService
 from app.providers.model_profiles.slots import (
@@ -72,6 +69,7 @@ async def list_model_slots() -> list[ModelSlotRead]:
             p0_scope=definition.slot in P0_SLOTS,
         )
         for definition in MODEL_SLOT_DEFINITIONS.values()
+        if definition.slot.startswith("planning.")
     ]
 
 
@@ -80,11 +78,6 @@ def _slot_display_name(slot: ModelSlot) -> str:
         ModelSlot.PLANNING_BRIEF: "策划 / Brief",
         ModelSlot.PLANNING_SCRIPT: "剧本",
         ModelSlot.PLANNING_STORYBOARD: "分镜规划",
-        ModelSlot.VISUAL_CHARACTER: "角色图",
-        ModelSlot.VISUAL_STORYBOARD: "分镜图",
-        ModelSlot.VISUAL_KEYFRAME: "镜头关键帧",
-        ModelSlot.VISUAL_IMAGE_EDIT: "图片编辑",
-        ModelSlot.VIDEO_SHOT: "镜头视频",
     }.get(slot, str(slot))
 
 
@@ -109,7 +102,7 @@ def _to_domain_bindings(
 
 
 def _assert_workspace_profile(profile: ProductionModelProfile, workspace_id: UUID) -> None:
-    if profile.workspace_id != workspace_id:
+    if profile.workspace_id != workspace_id or profile.project_id is not None:
         from app.shared.errors import NotFoundError
 
         raise NotFoundError("model profile not found")
@@ -143,7 +136,7 @@ async def list_workspace_profiles(
             name=profile.name,
             version=profile.version,
             is_default=profile.is_default,
-            binding_slots=sorted(str(slot) for slot in profile.bindings),
+            binding_slots=sorted(slot for slot in profile.bindings if slot.startswith("planning.")),
             updated_at=profile.updated_at,
         )
         for profile in profiles
@@ -227,38 +220,6 @@ async def update_workspace_profile(
     return await service.profile_read(profile)
 
 
-@router.post(
-    "/workspaces/{workspace_id}/model-profiles/{profile_id}/simple-mode",
-    response_model=ProfileRead,
-    dependencies=[Depends(require_selected_workspace)],
-)
-async def apply_simple_mode(
-    workspace_id: UUID,
-    profile_id: UUID,
-    body: SimpleModeApply,
-    workspace: SelectedWorkspace,
-    user: CurrentUser,
-    session: SessionDep,
-    _: CsrfDep,
-) -> ProfileRead:
-    _assert_selected_workspace(workspace_id, workspace)
-    service = ProductionModelProfileService(session)
-    profile = await service.get(profile_id=profile_id)
-    _assert_workspace_profile(profile, workspace_id)
-    profile = await service.apply_simple_mode(
-        profile_id=profile_id,
-        selection=SimpleModeSelection(
-            llm_model_id=body.llm_model_id,
-            image_model_id=body.image_model_id,
-            video_model_id=body.video_model_id,
-        ),
-        actor_id=user.id,
-        expected_version=body.expected_version,
-    )
-    await session.commit()
-    return await service.profile_read(profile)
-
-
 @router.delete(
     "/workspaces/{workspace_id}/model-profiles/{profile_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -284,62 +245,43 @@ async def delete_workspace_profile(
 
 @router.get(
     "/projects/{project_id}/model-profile",
-    response_model=ProfileRead,
+    response_model=ProjectProfileRead,
     dependencies=[Depends(require_selected_workspace)],
 )
 async def get_project_profile(
     project_id: UUID,
     user: CurrentUser,
     session: SessionDep,
-) -> ProfileRead:
+) -> ProjectProfileRead:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     service = ProductionModelProfileService(session)
-    profile = await service.get_project_profile(project_id=project.id)
-    if profile is None:
-        from app.providers.model_profiles.errors import profile_not_found
-
-        raise profile_not_found()
-    return await service.profile_read(profile)
+    return await service.read_project_configuration(project)
 
 
 @router.put(
     "/projects/{project_id}/model-profile",
-    response_model=ProfileRead,
+    response_model=ProjectProfileRead,
     dependencies=[Depends(require_selected_workspace)],
 )
 async def put_project_profile(
     project_id: UUID,
-    body: ProfileUpdate,
+    body: ProjectProfileUpdate,
     user: CurrentUser,
     session: SessionDep,
     _: CsrfDep,
-) -> ProfileRead:
+) -> ProjectProfileRead:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     service = ProductionModelProfileService(session)
-    profile = await service.get_project_profile(project_id=project.id)
-    if profile is None:
-        # Snapshot the workspace default into a project profile on first write
-        # (spec §54 Snapshot semantics — the project stops live-inheriting).
-        workspace_default = await service.get_workspace_default(workspace_id=project.workspace_id)
-        profile = await service.create(
-            workspace_id=project.workspace_id,
-            actor_id=user.id,
-            name="项目模型方案",
-            bindings={},
-            project_id=project.id,
-            copy_from=workspace_default.id if workspace_default is not None else None,
-        )
     bindings = _to_domain_bindings(body.bindings) if body.bindings is not None else None
-    profile = await service.update(
-        profile_id=profile.id,
+    profile = await service.save_project_configuration(
+        project=project,
         actor_id=user.id,
-        name=body.name,
+        body=body,
         bindings=bindings,
-        is_default=None if profile.project_id is not None else body.is_default,
-        expected_version=body.expected_version,
     )
+    result = await service.read_project_configuration(project, profile)
     await session.commit()
-    return await service.profile_read(profile)
+    return result
 
 
 @router.get(
@@ -359,23 +301,14 @@ async def get_effective_bindings(
     profile = await service.get_effective_for_project(project=project)
     if profile is None:
         return []
-    from app.providers.model_profiles.service import parse_bindings
+    from app.providers.model_profiles.service import parse_planning_bindings
 
     resolver = ModelBindingResolver(session)
     result: list[EffectiveBindingRead] = []
-    for slot, binding in parse_bindings(profile.bindings).items():
+    for slot, binding in parse_planning_bindings(profile.bindings).items():
         if not binding.enabled:
             continue
-        # Preview resolves each slot with the capability the pipeline will
-        # actually exercise (video.shot → image_to_video for P0), falling back
-        # to the slot's first declared capability.
-        from app.providers.model_profiles.node_snapshot import (
-            planned_capability_for_slot,
-        )
-
-        preview_capability = (
-            planned_capability_for_slot(slot) or slot_definition(slot).required_capabilities[0]
-        )
+        preview_capability = slot_definition(slot).required_capabilities[0]
         try:
             resolved = await resolver.resolve(
                 workspace_id=project.workspace_id,
@@ -384,8 +317,7 @@ async def get_effective_bindings(
                 capability=preview_capability,
             )
         except Exception:
-            # Preview only: a slot whose bound model cannot serve the planned
-            # capability (e.g. a t2v-only video model) is skipped, not 500.
+            # An unavailable planning binding is omitted from this preview.
             continue
         result.append(
             EffectiveBindingRead(
@@ -425,153 +357,6 @@ async def get_execution_model_preflight(
 
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     return await resolve_execution_model_preflight(session, project=project, video_mode=video_mode)
-
-
-class MediaConfigRead(BaseModel):
-    media_config_version: int
-    image_model_binding_id: UUID | None
-    video_model_binding_id: UUID | None
-    voice_model_binding_id: UUID | None
-    voice_options: dict[str, object]
-
-
-class MediaConfigWrite(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    expected_version: int = Field(ge=1)
-    image_model_binding_id: UUID | None = None
-    video_model_binding_id: UUID | None = None
-    voice_model_binding_id: UUID | None = None
-    voice_options: dict[str, object] = Field(default_factory=dict)
-
-
-def _media_config_read(config: MediaConfig) -> MediaConfigRead:
-    return MediaConfigRead(
-        media_config_version=config.media_config_version,
-        image_model_binding_id=config.image_model_binding_id,
-        video_model_binding_id=config.video_model_binding_id,
-        voice_model_binding_id=config.voice_model_binding_id,
-        voice_options=dict(config.voice_options),
-    )
-
-
-@router.get(
-    "/workspaces/{workspace_id}/model-profiles/{profile_id}/media-config",
-    response_model=MediaConfigRead,
-    dependencies=[Depends(require_selected_workspace)],
-)
-async def get_media_config(
-    workspace_id: UUID,
-    profile_id: UUID,
-    workspace: SelectedWorkspace,
-    session: SessionDep,
-) -> MediaConfigRead:
-    _assert_selected_workspace(workspace_id, workspace)
-    service = ProductionModelProfileService(session)
-    profile = await service.get(profile_id=profile_id)
-    _assert_workspace_profile(profile, workspace_id)
-    return _media_config_read(await service.media_config(profile_id=profile_id))
-
-
-@router.put(
-    "/workspaces/{workspace_id}/model-profiles/{profile_id}/media-config",
-    response_model=MediaConfigRead,
-    dependencies=[Depends(require_selected_workspace)],
-)
-async def update_media_config(
-    workspace_id: UUID,
-    profile_id: UUID,
-    body: MediaConfigWrite,
-    workspace: SelectedWorkspace,
-    user: CurrentUser,
-    session: SessionDep,
-    _: CsrfDep,
-) -> MediaConfigRead:
-    _assert_selected_workspace(workspace_id, workspace)
-    service = ProductionModelProfileService(session)
-    profile = await service.get(profile_id=profile_id)
-    _assert_workspace_profile(profile, workspace_id)
-    updated = await service.update_media_config(
-        profile_id=profile_id,
-        actor_id=user.id,
-        expected_version=body.expected_version,
-        image_model_binding_id=body.image_model_binding_id,
-        video_model_binding_id=body.video_model_binding_id,
-        voice_model_binding_id=body.voice_model_binding_id,
-        voice_options=dict(body.voice_options),
-    )
-    await session.commit()
-    return _media_config_read(service._media_config(updated))
-
-
-class MediaConfigReviewRead(BaseModel):
-    media_config_version: int
-    review_fingerprint: str
-    conflicts: list[dict[str, object]]
-
-
-class MediaConfigReconcileWrite(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    expected_version: int = Field(ge=1)
-    review_fingerprint: str = Field(min_length=64, max_length=64)
-    image_model_binding_id: UUID | None = None
-    video_model_binding_id: UUID | None = None
-    voice_model_binding_id: UUID | None = None
-    voice_options: dict[str, object] = Field(default_factory=dict)
-
-
-@router.get(
-    "/workspaces/{workspace_id}/model-profiles/{profile_id}/media-config/review",
-    response_model=MediaConfigReviewRead,
-    dependencies=[Depends(require_selected_workspace)],
-)
-async def review_media_config(
-    workspace_id: UUID,
-    profile_id: UUID,
-    workspace: SelectedWorkspace,
-    session: SessionDep,
-) -> MediaConfigReviewRead:
-    _assert_selected_workspace(workspace_id, workspace)
-    service = ProductionModelProfileService(session)
-    profile = await service.get(profile_id=profile_id)
-    _assert_workspace_profile(profile, workspace_id)
-    review = await service.media_config_review(profile_id=profile_id)
-    return MediaConfigReviewRead(
-        media_config_version=review.media_config_version,
-        review_fingerprint=review.review_fingerprint,
-        conflicts=review.conflicts,
-    )
-
-
-@router.post(
-    "/workspaces/{workspace_id}/model-profiles/{profile_id}/media-config/reconcile",
-    response_model=MediaConfigRead,
-    dependencies=[Depends(require_selected_workspace)],
-)
-async def reconcile_media_config(
-    workspace_id: UUID,
-    profile_id: UUID,
-    body: MediaConfigReconcileWrite,
-    workspace: SelectedWorkspace,
-    user: CurrentUser,
-    session: SessionDep,
-    _: CsrfDep,
-) -> MediaConfigRead:
-    _assert_selected_workspace(workspace_id, workspace)
-    service = ProductionModelProfileService(session)
-    profile = await service.get(profile_id=profile_id)
-    _assert_workspace_profile(profile, workspace_id)
-    updated = await service.reconcile_media_config(
-        profile_id=profile_id,
-        actor_id=user.id,
-        expected_version=body.expected_version,
-        review_fingerprint=body.review_fingerprint,
-        image_model_binding_id=body.image_model_binding_id,
-        video_model_binding_id=body.video_model_binding_id,
-        voice_model_binding_id=body.voice_model_binding_id,
-        voice_options=dict(body.voice_options),
-    )
-    await session.commit()
-    return _media_config_read(service._media_config(updated))
 
 
 class ModelBindingOptionRead(BaseModel):

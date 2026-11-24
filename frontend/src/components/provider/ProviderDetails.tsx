@@ -27,7 +27,7 @@ import { ModelPicker } from "./ModelPicker";
 import { GatewayModelEditor } from "./GatewayModelEditor";
 import { ModelKnowledgePanel } from "./ModelKnowledgePanel";
 import { createBlockerLabel } from "./modelKnowledge";
-import { useModelActivation } from "./useModelActivation";
+import { useWorkspaceTextModel } from "./useWorkspaceTextModel";
 import { bindingBatchMessage, createBindings } from "./providerBindings";
 import {
   bindingChoiceKey,
@@ -82,7 +82,7 @@ function LegacyProviderDetails({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const isText = plugin?.kind === "text";
-  const usage = useModelActivation(workspaceId);
+  const usage = useWorkspaceTextModel(workspaceId, isText);
 
   const probes = useQuery({
     queryKey: queryKeys.provider.probes(workspaceId, connection.id),
@@ -208,15 +208,14 @@ function LegacyProviderDetails({
   const existingKeys = new Set(enabledBindings.map(bindingChoiceKey));
   const discoveredIds = catalog?.discovered_model_ids ?? [];
   const activationButton = (modelId: string, label: string) => {
-    const role = "llm";
-    const active = usage.isActive(role, modelId);
+    const active = usage.isActive(modelId);
     const actionLabel = active ? "已启用" : "启用";
     return (
       <Button
         tone={active ? "ghost" : "default"}
         aria-label={`${actionLabel} ${label}`}
-        disabled={busy || active || !connection.enabled || !usage.canActivate(role, modelId)}
-        onClick={() => usage.activate.mutate({ role, modelId })}
+        disabled={busy || active || !connection.enabled || !usage.canActivate(modelId)}
+        onClick={() => usage.activate.mutate(modelId)}
       >
         {actionLabel}
       </Button>

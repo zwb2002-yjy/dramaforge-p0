@@ -306,7 +306,7 @@ export function ProjectSettingsPage() {
       ) : (
         <>
           <section className="df-settings-section">
-            <ModelProfileSettings projectId={projectId} workspaceId={project.data.workspace_id} />
+            <ModelProfileSettings projectId={projectId} />
           </section>
           <Disclosure title="模型来源详情" testId="project-model-source-disclosure">
             <ProjectModelSourceSummary projectId={projectId} projectName={project.data.name} />

@@ -36,7 +36,6 @@ def execution_input(
         prompt=body.prompt,
         semantic_intent=body.semantic_intent,
         mode_id=body.mode_id,
-        requested_model_id=body.requested_model_id,
         requested_binding_id=body.requested_binding_id,
         accept_approximations=body.accept_approximations,
         references=body.references,

@@ -6,16 +6,10 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
-from app.providers.capabilities import Capability
 from app.providers.model_profiles.models import ModelSlotBinding
-from app.providers.model_profiles.node_snapshot import (
-    derive_video_capability,
-    planned_node_model_profile,
-)
 from app.providers.model_profiles.service import ProductionModelProfileService
 from app.providers.model_profiles.slots import ModelSlot
 from model_profile_helpers import (
-    TEST_IMAGE_A,
     TEST_TEXT_A,
     build_test_registry,
 )
@@ -49,72 +43,6 @@ async def world(session: AsyncSession):
 @pytest.fixture
 def registry():
     return build_test_registry()
-
-
-def test_derive_video_capability_order() -> None:
-    assert (
-        derive_video_capability(first_frame=True, last_frame=True, references=True)
-        is Capability.VIDEO_FIRST_LAST_FRAME
-    )
-    assert (
-        derive_video_capability(first_frame=True, last_frame=False, references=False)
-        is Capability.VIDEO_IMAGE_TO_VIDEO
-    )
-    assert (
-        derive_video_capability(first_frame=False, last_frame=False, references=True)
-        is Capability.VIDEO_REFERENCE_TO_VIDEO
-    )
-    assert (
-        derive_video_capability(first_frame=False, last_frame=False, references=False)
-        is Capability.VIDEO_TEXT_TO_VIDEO
-    )
-    # first beats references (spec §43 order)
-    assert (
-        derive_video_capability(first_frame=True, last_frame=False, references=True)
-        is Capability.VIDEO_IMAGE_TO_VIDEO
-    )
-
-
-async def test_planned_node_profile_records_slot_and_profile_version(
-    session: AsyncSession, world, registry
-) -> None:
-    service = ProductionModelProfileService(session, registry=registry)
-    profile = await service.create(
-        workspace_id=world["workspace"].id,
-        actor_id=world["user"].id,
-        name="方案",
-        bindings={
-            ModelSlot.VISUAL_KEYFRAME: ModelSlotBinding(
-                slot=ModelSlot.VISUAL_KEYFRAME, model_id=TEST_IMAGE_A
-            )
-        },
-        is_default=True,
-    )
-    await session.flush()
-    profile_mp = await planned_node_model_profile(
-        session, project=world["project"], node_key="keyframe", registry=registry
-    )
-    assert profile_mp["slot"] == "visual.keyframe"
-    assert profile_mp["model_id"] == TEST_IMAGE_A
-    assert profile_mp["source"] == "workspace_profile"
-    assert profile_mp["profile_id"] == str(profile.id)
-    assert profile_mp["profile_version"] == 1
-
-
-async def test_planned_node_profile_never_raises_without_models(
-    session: AsyncSession, world
-) -> None:
-    """A project with no profile still resolves a planned snapshot (system
-    default or a no-model marker) without blocking materialization."""
-    mp = await planned_node_model_profile(session, project=world["project"], node_key="keyframe")
-    assert mp["slot"] == "visual.keyframe"
-    # Either a system default resolved or an explicit no-model marker.
-    assert mp.get("model_id") is not None or mp.get("error") is not None
-    # Unknown node key → empty (no slot concept).
-    assert (
-        await planned_node_model_profile(session, project=world["project"], node_key="composite")
-        == {}
-    )
 
 
 async def test_text_slot_snapshots_round_trip(session: AsyncSession, world, registry) -> None:

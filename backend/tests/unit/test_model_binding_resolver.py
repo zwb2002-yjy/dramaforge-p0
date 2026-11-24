@@ -9,7 +9,6 @@ from app.access.models import Project, User, Workspace
 from app.providers.capabilities import Capability
 from app.providers.errors import UnsupportedCapabilityError
 from app.providers.model_profiles.errors import (
-    MODEL_PROFILE_CAPABILITY_MISMATCH,
     MODEL_PROFILE_NO_AVAILABLE_MODEL,
 )
 from app.providers.model_profiles.models import ModelSlotBinding
@@ -20,8 +19,6 @@ from app.providers.model_profiles.slots import ModelSlot
 from model_profile_helpers import (
     TEST_TEXT_A,
     TEST_TEXT_B,
-    TEST_VIDEO_FULL,
-    TEST_VIDEO_I2V,
     build_test_registry,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -183,76 +180,6 @@ async def test_ambiguous_system_default_is_rejected(session: AsyncSession, world
             capability=Capability.TEXT_GENERATE,
         )
     assert blocked.value.details["code"] == MODEL_PROFILE_NO_AVAILABLE_MODEL
-
-
-async def test_video_derived_capability_mismatch_fails_fast(
-    session: AsyncSession, world, service
-) -> None:
-    """spec §122: video.shot bound to an i2v-only model; a first+last frame
-    request must be rejected before any provider call."""
-    workspace = world["workspace"]
-    project = world["project"]
-    await _make_workspace_default(
-        service,
-        session,
-        workspace_id=workspace.id,
-        actor_id=world["user"].id,
-        bindings={
-            ModelSlot.VIDEO_SHOT: ModelSlotBinding(
-                slot=ModelSlot.VIDEO_SHOT, model_id=TEST_VIDEO_I2V
-            )
-        },
-    )
-    resolver = ModelBindingResolver(session, registry=service._registry)
-    # i2v request is fine
-    ok = await resolver.resolve(
-        workspace_id=workspace.id,
-        project_id=project.id,
-        slot=ModelSlot.VIDEO_SHOT,
-        capability=Capability.VIDEO_IMAGE_TO_VIDEO,
-    )
-    assert ok.model_id == TEST_VIDEO_I2V
-    # first_last_frame is not supported -> fail fast, no silent switch
-    with pytest.raises(Exception) as exc_info:
-        await resolver.resolve(
-            workspace_id=workspace.id,
-            project_id=project.id,
-            slot=ModelSlot.VIDEO_SHOT,
-            capability=Capability.VIDEO_FIRST_LAST_FRAME,
-        )
-    assert exc_info.value.details["code"] == MODEL_PROFILE_CAPABILITY_MISMATCH
-
-
-async def test_full_video_model_serves_all_video_capabilities(
-    session: AsyncSession, world, service
-) -> None:
-    workspace = world["workspace"]
-    project = world["project"]
-    await _make_workspace_default(
-        service,
-        session,
-        workspace_id=workspace.id,
-        actor_id=world["user"].id,
-        bindings={
-            ModelSlot.VIDEO_SHOT: ModelSlotBinding(
-                slot=ModelSlot.VIDEO_SHOT, model_id=TEST_VIDEO_FULL
-            )
-        },
-    )
-    resolver = ModelBindingResolver(session, registry=service._registry)
-    for capability in (
-        Capability.VIDEO_TEXT_TO_VIDEO,
-        Capability.VIDEO_IMAGE_TO_VIDEO,
-        Capability.VIDEO_FIRST_LAST_FRAME,
-        Capability.VIDEO_REFERENCE_TO_VIDEO,
-    ):
-        resolved = await resolver.resolve(
-            workspace_id=workspace.id,
-            project_id=project.id,
-            slot=ModelSlot.VIDEO_SHOT,
-            capability=capability,
-        )
-        assert resolved.model_id == TEST_VIDEO_FULL
 
 
 async def test_unknown_requested_model_raises(session: AsyncSession, world, service) -> None:

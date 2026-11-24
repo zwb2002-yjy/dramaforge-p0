@@ -63,9 +63,8 @@ export function ProjectModelSourceSummary({
           重新读取模型来源
         </Button>
       </div>
-      <p className="muted">项目设置优先于默认模型；所选模型不可用时停止生成，不会换用其他模型。</p>
-      <p className="muted" data-testid="voice-runtime-boundary">
-        配音的音色和语速在镜头的「对白」中设置，不受这里控制。
+      <p className="muted">
+        图片、视频和语音的项目默认见上方配置。生成前可为本次任务选择其他模型。
       </p>
       <h3>实际使用</h3>
       {preflight.isPending ? (
@@ -91,7 +90,7 @@ export function ProjectModelSourceSummary({
           ))}
         </ul>
       )}
-      <h3>已保存方案解析预览（不含配音派发）</h3>
+      <h3>语言模型解析预览</h3>
       {slots.isPending || effective.isPending ? (
         <p role="status">正在读取方案解析预览…</p>
       ) : slots.isError || effective.isError ? (
@@ -132,10 +131,8 @@ export function ProjectModelSourceSummary({
           )}
         </>
       )}
-      <h3>已保存的项目供应商绑定</h3>
-      <p className="muted">
-        以下是保存的连接模型绑定，不等同于上方方案已采用它，也不代表已实际执行。
-      </p>
+      <h3>历史项目绑定</h3>
+      <p className="muted">用于核对旧配置。当前生成使用项目媒体默认或本次选择。</p>
       {bindings.isPending ? (
         <p role="status">正在读取项目供应商绑定…</p>
       ) : bindings.isError ? (
@@ -161,7 +158,7 @@ export function ProjectModelSourceSummary({
           ))}
         </ul>
       ) : (
-        <p className="muted">此项目尚未保存供应商绑定；不代表其他模型方案没有配置。</p>
+        <p className="muted">此项目没有历史绑定记录。</p>
       )}
       <p className="muted">
         本预览不包含本次请求覆盖、完整执行资格或正在运行任务的冻结身份；实际使用模型以生产任务记录为准。保存设置只影响后续解析，不修改已有任务和产物。

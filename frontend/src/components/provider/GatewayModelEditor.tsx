@@ -13,7 +13,7 @@ import {
 import { queryKeys } from "../../lib/queryKeys";
 import { Button, Dialog, Field, Input, Select } from "../ui";
 import { probeErrorText } from "./providerSetup";
-import { useModelActivation } from "./useModelActivation";
+import { useWorkspaceTextModel } from "./useWorkspaceTextModel";
 
 /** The same form creates and edits LLM references; upstream secrets never read back. */
 export function GatewayModelEditor({
@@ -34,7 +34,7 @@ export function GatewayModelEditor({
   defaultName?: string;
 }) {
   const cache = useQueryClient();
-  const usage = useModelActivation(workspaceId);
+  const usage = useWorkspaceTextModel(workspaceId);
   const [row, setRow] = useState(connection);
   const [name, setName] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -153,14 +153,14 @@ export function GatewayModelEditor({
   const busy =
     save.isPending || reconcile.isPending || toggle.isPending || usage.activate.isPending;
   const logicalModelId = row?.gateway_ref ? `litellm/${row.id}/${row.gateway_ref.alias}` : "";
-  const active = usage.isActive("llm", logicalModelId);
+  const active = usage.isActive(logicalModelId);
   const actions = (
     <>
       {row && (
         <Button
           aria-label={`${active ? "已启用" : "启用"} ${row.gateway_ref?.remote_model_id ?? row.display_name}`}
-          disabled={busy || active || !row.enabled || !usage.canActivate("llm", logicalModelId)}
-          onClick={() => usage.activate.mutate({ role: "llm", modelId: logicalModelId })}
+          disabled={busy || active || !row.enabled || !usage.canActivate(logicalModelId)}
+          onClick={() => usage.activate.mutate(logicalModelId)}
         >
           {active ? "已启用" : "启用"}
         </Button>
@@ -261,6 +261,11 @@ export function GatewayModelEditor({
       </p>
       {row?.gateway_ref && <code>{row.gateway_ref.remote_model_id}</code>}
       {config.isError && <p role="alert">配置读取失败，请核验连接。</p>}
+      {(usage.loadError || usage.activate.isError) && (
+        <p role="alert" className="df-dialog-error">
+          {usage.activate.error?.message ?? "无法读取当前语言模型配置。"}
+        </p>
+      )}
       {message && <p role="status">{message}</p>}
       {error && (
         <p role="alert" className="df-dialog-error">

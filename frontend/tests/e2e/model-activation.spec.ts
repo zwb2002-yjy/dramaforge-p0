@@ -21,6 +21,10 @@ test("saved LLM connections switch explicitly and survive reload without rewriti
     connection_revision_id: `revision-${id}`,
   }));
   const slots = ["planning.brief", "planning.script", "planning.storyboard"];
+  const textBindings = (modelId: string) =>
+    Object.fromEntries(
+      slots.map((slot) => [slot, { model_id: modelId, native_options: {}, enabled: true }]),
+    );
   const media = { model_id: "binding:video", native_options: { duration: 8 }, enabled: false };
   let profile = {
     id: "profile",
@@ -87,8 +91,8 @@ test("saved LLM connections switch explicitly and survive reload without rewriti
   await page.route(`**/workspaces/${WORKSPACE_ID}/model-profiles`, (route) =>
     route.fulfill({ json: [profile] }),
   );
-  await page.route("**/model-profiles/profile", (route) => route.fulfill({ json: profile }));
-  await page.route("**/model-profiles/profile/simple-mode", async (route) => {
+  await page.route("**/model-profiles/profile", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: profile });
     const input = route.request().postDataJSON();
     expect(input.expected_version).toBe(profile.version);
     profile = {
@@ -96,7 +100,7 @@ test("saved LLM connections switch explicitly and survive reload without rewriti
       version: profile.version + 1,
       bindings: {
         ...profile.bindings,
-        ...Object.fromEntries(slots.map((slot) => [slot, { model_id: input.llm_model_id }])),
+        ...input.bindings,
       },
     };
     await route.fulfill({ json: profile });
@@ -116,12 +120,12 @@ test("saved LLM connections switch explicitly and survive reload without rewriti
   await expect(page.getByRole("button", { name: "已启用 chat", exact: true })).toBeDisabled();
   expect(writes).toEqual([
     {
-      url: `/api/v1/workspaces/${WORKSPACE_ID}/model-profiles/profile/simple-mode`,
-      body: { llm_model_id: secondId, expected_version: 3 },
+      url: `/api/v1/workspaces/${WORKSPACE_ID}/model-profiles/profile`,
+      body: { bindings: textBindings(secondId), expected_version: 3 },
     },
     {
-      url: `/api/v1/workspaces/${WORKSPACE_ID}/model-profiles/profile/simple-mode`,
-      body: { llm_model_id: firstId, expected_version: 4 },
+      url: `/api/v1/workspaces/${WORKSPACE_ID}/model-profiles/profile`,
+      body: { bindings: textBindings(firstId), expected_version: 4 },
     },
   ]);
   expect(profile.bindings["video.shot"]).toEqual(media);

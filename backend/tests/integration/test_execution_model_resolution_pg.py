@@ -174,7 +174,6 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
 
     resolution = await ExecutionModelResolver(pg_session).resolve(
         project=project,
-        slot=ModelSlot.VIDEO_SHOT,
         capability=Capability.VIDEO_IMAGE_TO_VIDEO,
         purpose="video",
         mode_id="explicit_binding",

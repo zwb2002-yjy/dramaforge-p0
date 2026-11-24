@@ -142,26 +142,23 @@ async def _freeze_execution_model_resolution(
     silently runs a different model).
     """
     from app.providers.capabilities import Capability
-    from app.providers.model_profiles.slots import ModelSlot
     from app.providers.model_resolution import ExecutionModelResolver
 
-    slot_cap_purpose: dict[str, tuple[ModelSlot, Capability, str]] = {
-        "keyframe": (ModelSlot.VISUAL_KEYFRAME, Capability.IMAGE_GENERATE, "keyframe"),
+    capability_by_node: dict[str, tuple[Capability, str]] = {
+        "keyframe": (Capability.IMAGE_GENERATE, "keyframe"),
         # P0 shots always carry a keyframe as the video's first frame.
         "video": (
-            ModelSlot.VIDEO_SHOT,
             Capability.VIDEO_IMAGE_TO_VIDEO,
             "video",
         ),
     }
-    pair = slot_cap_purpose.get(node_key)
+    pair = capability_by_node.get(node_key)
     if pair is None:
         return {}
-    slot, capability, purpose = pair
+    capability, purpose = pair
     try:
         resolution = await ExecutionModelResolver(session).resolve(
             project=project,
-            slot=slot,
             capability=capability,
             purpose=purpose,
             mode_id="explicit_binding",
@@ -398,28 +395,7 @@ async def queue_branch_nodes(
                 prompt,
                 canonical_locked_prompt=canonical_locked_prompt,
             )
-        model_profile: dict[str, object] = {}
         execution_freeze: dict[str, object] = {}
-        if key in {"keyframe", "video"}:
-            from app.providers.model_profiles.node_snapshot import (
-                derive_video_capability,
-                planned_node_model_profile,
-            )
-
-            video_capability = None
-            if key == "video":
-                # P0 shots always carry a keyframe as the video's first frame.
-                # Extend here when shots declare last-frame / reference inputs
-                # (spec §43 derivation order).
-                video_capability = derive_video_capability(
-                    first_frame=True, last_frame=False, references=False
-                )
-            model_profile = await planned_node_model_profile(
-                session,
-                project=project,
-                node_key=key,
-                video_capability=video_capability,
-            )
         if key in {"keyframe", "video"}:
             # V2 §Phase 5: freeze the concrete binding at dispatch so the worker
             # submits against the same model the operator reviewed, never a newer
@@ -459,7 +435,6 @@ async def queue_branch_nodes(
             "subtitle": dialogue,
             "lead_identity_required": lead_identity_required,
             "identity_evidence_policy": identity_evidence_policy_snapshot(),
-            "model_profile": model_profile,
             **execution_freeze,
         }
         if experiment_id is not None:
@@ -468,14 +443,6 @@ async def queue_branch_nodes(
                 snapshot["experiment_prompt_override"] = prompt_override.strip()
         if key == "composite" and formal_video_artifact_id is not None:
             snapshot["formal_video_artifact_id"] = str(formal_video_artifact_id)
-        if model_binding_id is not None and key == model_binding_node_key:
-            # Explicit experiment override always wins over the resolver freeze.
-            snapshot["model_binding_id"] = str(model_binding_id)
-            snapshot["model_profile"] = {
-                **model_profile,
-                "model_binding_id": str(model_binding_id),
-                "source": "experiment_override",
-            }
         snapshot.update(canonical_binding)
         if canonical_locked_prompt:
             snapshot["canonical_locked_prompt"] = canonical_locked_prompt

@@ -115,7 +115,9 @@ test("an unavailable model precheck explains the blocker and opens settings with
     .getByRole("button", { name: "去设置模型", exact: true })
     .click();
   await expect(page.getByTestId("shot-preflight-drawer")).toBeHidden();
-  await expect(page.getByRole("dialog", { name: "模型与服务设置", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings\/projects\/[^?]+\?returnTo=/);
+  await expect(page.getByTestId("project-settings-page")).toBeVisible();
+  await expect(page.getByTestId("model-settings-panel")).toHaveCount(0);
   expect(productionWrites(state)).toEqual([]);
 });
 

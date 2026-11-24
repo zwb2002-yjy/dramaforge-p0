@@ -267,15 +267,18 @@ def test_admin_api_registers_two_models_without_catalog_or_code_changes(api, mon
         )
         assert probed.status_code == 200, probed.text
         assert probed.json()["status"] == "passed"
+        profile_url = f"/api/v1/projects/{project}/model-profile"
+        profile = client.get(profile_url).json()
         selected = client.put(
-            f"/api/v1/projects/{project}/provider-bindings/keyframe",
+            profile_url,
             json={
-                "model_binding_id": manual.json()["id"],
-                "selection_strategy": "explicit_binding",
+                "expected_version": profile["version"],
+                "media": {"image": {"model_binding_id": manual.json()["id"]}},
             },
             headers={"X-CSRF-Token": _csrf(client)},
         )
         assert selected.status_code == 200, selected.text
+        assert selected.json()["media"]["image"]["model_binding_id"] == manual.json()["id"]
         bound.append(manual.json()["id"])
     assert len(set(bound)) == 2
     assert before == list(ModelCatalogLoader().load())

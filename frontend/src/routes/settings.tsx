@@ -46,12 +46,6 @@ export const settingsModelsRoute = createRoute({
   component: LazyModelConnectionSettingsPage,
 });
 
-export const settingsDefaultsRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "/defaults",
-  component: LazyModelConnectionSettingsPage,
-});
-
 export const settingsProjectRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/projects/$projectId",

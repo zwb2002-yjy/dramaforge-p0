@@ -204,7 +204,16 @@ function BatchFillDialog({
             ))}
           </ul>
           {needsModelSetup && (
-            <Link className="df-batch-setup-link" to="/settings/models">
+            <Link
+              className="df-batch-setup-link"
+              to="/settings/projects/$projectId"
+              params={{ projectId }}
+              search={{
+                returnTo: sceneId
+                  ? `/projects/${projectId}/scenes/${sceneId}`
+                  : `/projects/${projectId}/production`,
+              }}
+            >
               去设置模型
             </Link>
           )}

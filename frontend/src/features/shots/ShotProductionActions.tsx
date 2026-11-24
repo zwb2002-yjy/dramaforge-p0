@@ -75,8 +75,6 @@ type ShotProductionActionsProps = {
   /** Parsed candidates of this Shot; drive the "检查候选" primary action. */
   candidates?: ShotCandidate[];
   onReviewCandidates?: () => void;
-  /** Open model settings in a drawer without leaving the canvas. */
-  onOpenModelSettings?: () => void;
   configuredVideoMode?: ShotVideoMode;
   onVideoModeChange?: (mode: ShotVideoMode) => void;
 };
@@ -200,7 +198,6 @@ export function ShotProductionActions({
   saving = false,
   candidates = [],
   onReviewCandidates,
-  onOpenModelSettings,
   configuredVideoMode,
   onVideoModeChange,
 }: ShotProductionActionsProps) {
@@ -318,7 +315,11 @@ export function ShotProductionActions({
     null,
   );
   const [planFailure, setPlanFailure] = useState<"unsupported" | null>(null);
-  const [preflightDrawerStage, setPreflightDrawerStage] = useState<ShotExecutionStage | null>(null);
+  const [preflightDrawer, setPreflightDrawer] = useState<{
+    stage: ShotExecutionStage;
+    delegate?: boolean;
+  } | null>(null);
+  const preflightDrawerStage = preflightDrawer?.stage;
   const [approximationsAccepted, setApproximationsAccepted] = useState(false);
 
   useEffect(() => {
@@ -326,6 +327,7 @@ export function ShotProductionActions({
     setFeedback(null);
     setDisplayedPlan(null);
     setPendingApproximation(null);
+    setPreflightDrawer(null);
     setPlanFailure(null);
     setExplicitMode(null);
   }, [shot.id]);
@@ -401,7 +403,6 @@ export function ShotProductionActions({
       // browser sends no draft/canonical duplicate.
       semantic_intent: {},
       mode_id: stage === "video" ? videoMode : STAGE_MODE[stage],
-      requested_model_id: null,
       requested_binding_id: selectedBindings[stage] || null,
       accept_approximations: false,
       references: (stage !== "video"
@@ -554,7 +555,7 @@ export function ShotProductionActions({
       setDisplayedPlan(prepared.preview);
       setPlanFailure(null);
       setApproximationsAccepted(false);
-      setPreflightDrawerStage(stage);
+      setPreflightDrawer({ stage });
       if (planDelivery(prepared.preview) === "approximate") {
         setPendingApproximation(prepared);
         setFeedback({ kind: "plan", stage, message: "approximate" });
@@ -591,7 +592,7 @@ export function ShotProductionActions({
       setPendingApproximation(null);
       setPlanFailure(null);
       setApproximationsAccepted(true);
-      setPreflightDrawerStage(stage);
+      setPreflightDrawer({ stage });
     },
     onError: (error, prepared) => {
       // Read the stage from this attempt's own variables: pendingApproximation
@@ -688,14 +689,19 @@ export function ShotProductionActions({
   });
 
   const delegate = useMutation({
-    mutationFn: async (stage: ShotExecutionStage) => {
+    mutationFn: async ({
+      stage,
+      preview,
+    }: {
+      stage: ShotExecutionStage;
+      preview: ShotExecutionPlanRead;
+    }) => {
       if (dirty) throw new Error("请先保存镜头设计，再委托导演执行。");
       if (directorDelegateBlocked) {
         // The server re-validates; this only avoids offering a guaranteed 409.
-        throw new Error(directorCapabilities?.blocker_message ?? "当前部署未启用自动导演运行时。");
+        throw new Error(directorCapabilities?.blocker_message ?? "当前部署未启用导演运行时。");
       }
       const input = executionInput(stage);
-      const preview = await previewShotExecution(projectId, shot.id, input);
       if (planDelivery(preview) !== "exact") {
         throw new Error("当前计划需要近似适配确认，请先使用手动生成入口检查并确认。");
       }
@@ -737,17 +743,25 @@ export function ShotProductionActions({
       ]);
       onDirectorDelegated?.();
     },
-    onError: (error, stage) => {
+    onError: (error, { stage }) => {
       setFeedback({ kind: "error", stage, message: errorMessage(error) });
     },
   });
+
+  function showDelegationPreview(stage: ShotExecutionStage) {
+    setDisplayedPlan(null);
+    setPendingApproximation(null);
+    setApproximationsAccepted(false);
+    setPreflightDrawer({ stage, delegate: true });
+    inspectPlan.mutate(stage);
+  }
 
   const activeStage = produce.isPending
     ? produce.variables
     : executeConfirmedPlan.isPending
       ? executeConfirmedPlan.variables.stage
       : delegate.isPending
-        ? delegate.variables
+        ? delegate.variables.stage
         : confirmApproximation.isPending
           ? (pendingApproximation?.input.stage ?? null)
           : null;
@@ -906,21 +920,11 @@ export function ShotProductionActions({
       : references.length
         ? `文字描述 + ${references.length} 个参考`
         : "文字描述";
-  const settingsHref = `/settings/models?returnTo=${encodeURIComponent(
+  const settingsHref = `/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(
     `/projects/${projectId}/scenes/${shot.scene_id}?shotId=${shot.id}`,
   )}`;
   const modelSettingsAction = (
-    <ExternalLink
-      type="link"
-      href={settingsHref}
-      role="button"
-      onClick={(event) => {
-        if (onOpenModelSettings) {
-          event.preventDefault();
-          onOpenModelSettings();
-        }
-      }}
-    >
+    <ExternalLink type="link" href={settingsHref} role="button">
       {modelPreflightCopy.configure}
     </ExternalLink>
   );
@@ -1086,17 +1090,7 @@ export function ShotProductionActions({
           />
         ))}
       </Disclosure>
-      <ExternalLink
-        type="link"
-        href={settingsHref}
-        role="button"
-        onClick={(event) => {
-          if (onOpenModelSettings) {
-            event.preventDefault();
-            onOpenModelSettings();
-          }
-        }}
-      >
+      <ExternalLink type="link" href={settingsHref} role="button">
         选择或更换模型
       </ExternalLink>
 
@@ -1123,7 +1117,7 @@ export function ShotProductionActions({
         disabled={busy || dirty || !referencesReady || !promptReferencesReady[focusStage]}
         onClick={() => {
           explicitCreateId.current = globalThis.crypto.randomUUID();
-          setPreflightDrawerStage(focusStage);
+          setPreflightDrawer({ stage: focusStage });
           setApproximationsAccepted(false);
           inspectPlan.mutate({ stage: focusStage, acceptApproximations: false });
         }}
@@ -1408,7 +1402,7 @@ export function ShotProductionActions({
           <Button
             tone="ghost"
             data-testid="delegate-keyframe-to-director"
-            onClick={() => delegate.mutate("image_keyframe")}
+            onClick={() => showDelegationPreview("image_keyframe")}
             disabled={keyframeDisabled || directorDelegateBlocked}
           >
             让导演执行画面
@@ -1416,7 +1410,7 @@ export function ShotProductionActions({
           <Button
             tone="ghost"
             data-testid="delegate-video-to-director"
-            onClick={() => delegate.mutate("video")}
+            onClick={() => showDelegationPreview("video")}
             disabled={
               busy ||
               Boolean(videoStatus) ||
@@ -1435,8 +1429,8 @@ export function ShotProductionActions({
       </Disclosure>
 
       <ShotPreflightDrawer
-        open={preflightDrawerStage !== null}
-        onClose={() => setPreflightDrawerStage(null)}
+        open={preflightDrawer !== null}
+        onClose={() => setPreflightDrawer(null)}
         stage={preflightDrawerStage ?? focusStage}
         rawPrompt={
           (preflightDrawerStage ?? focusStage) === "video"
@@ -1451,9 +1445,8 @@ export function ShotProductionActions({
           inspectionModelReason ? (
             <Button
               onClick={() => {
-                setPreflightDrawerStage(null);
-                if (onOpenModelSettings) onOpenModelSettings();
-                else window.location.assign(settingsHref);
+                setPreflightDrawer(null);
+                window.location.assign(settingsHref);
               }}
             >
               去设置模型
@@ -1471,28 +1464,38 @@ export function ShotProductionActions({
           }
         }}
         onConfirmGenerate={() => {
-          if (preflightDrawerStage) {
-            if (displayedPlan) {
-              executeConfirmedPlan.mutate({
-                stage: preflightDrawerStage,
-                plan: displayedPlan,
-                acceptApproximations: approximationsAccepted,
-              });
-            }
-            setPreflightDrawerStage(null);
-          }
-        }}
-        isGenerating={produce.isPending || executeConfirmedPlan.isPending}
-        approximationsAccepted={approximationsAccepted}
-        onAcceptApproximationsChange={(accepted) => {
-          setApproximationsAccepted(accepted);
-          if (preflightDrawerStage) {
-            inspectPlan.mutate({
-              stage: preflightDrawerStage,
-              acceptApproximations: accepted,
+          if (!preflightDrawer || !displayedPlan) return;
+          const { stage } = preflightDrawer;
+          if (preflightDrawer.delegate) {
+            delegate.mutate({ stage, preview: displayedPlan });
+          } else {
+            executeConfirmedPlan.mutate({
+              stage,
+              plan: displayedPlan,
+              acceptApproximations: approximationsAccepted,
             });
           }
+          setPreflightDrawer(null);
         }}
+        confirmLabel={preflightDrawer?.delegate ? "确认委托导演" : undefined}
+        confirmationBlocked={Boolean(
+          preflightDrawer?.delegate && (directorDelegateBlocked || delivery !== "exact"),
+        )}
+        isGenerating={produce.isPending || executeConfirmedPlan.isPending || delegate.isPending}
+        approximationsAccepted={approximationsAccepted}
+        onAcceptApproximationsChange={
+          preflightDrawer?.delegate
+            ? undefined
+            : (accepted) => {
+                setApproximationsAccepted(accepted);
+                if (preflightDrawerStage) {
+                  inspectPlan.mutate({
+                    stage: preflightDrawerStage,
+                    acceptApproximations: accepted,
+                  });
+                }
+              }
+        }
       />
     </section>
   );

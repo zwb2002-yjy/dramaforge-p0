@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { installProfessionalMock, WORKSPACE_ID } from "./professional-mocks";
-import { selectValue } from "./selectValue";
+import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID } from "./professional-mocks";
+import { expectSelectValue, selectValue } from "./selectValue";
 
-test("two configured no-key Images services share one contract and switch existing image slots", async ({
+test("two configured no-key Images services share one contract and switch only the project's image default", async ({
   page,
 }) => {
   await installProfessionalMock(page);
@@ -26,23 +26,19 @@ test("two configured no-key Images services share one contract and switch existi
   const bindings: Record<string, unknown>[] = [];
   const probes = new Map<string, unknown[]>();
   const creates: Record<string, unknown>[] = [];
-  const slots = ["visual.character", "visual.storyboard", "visual.keyframe"];
   const originalText = { model_id: "litellm/existing/text", native_options: { temperature: 0.2 } };
-  const originalVideo = {
-    model_id: "binding:existing-video",
-    native_options: { duration: 8 },
-    enabled: false,
-  };
+  const originalVideo = { model_binding_id: "existing-video", status: "configured" };
   let profile = {
     id: "profile",
-    is_default: true,
+    project_id: PROJECT_ID,
+    workspace_id: WORKSPACE_ID,
+    initialized: true,
+    migration_state: "ready",
     version: 1,
-    bindings: { "planning.script": originalText, "video.shot": originalVideo } as Record<
-      string,
-      unknown
-    >,
+    bindings: { "planning.script": originalText },
+    media: { image: null, video: originalVideo, voice: null },
   };
-  const activations: unknown[] = [];
+  const saves: unknown[] = [];
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.route("**/api/v1/provider-plugins", (route) =>
@@ -128,37 +124,24 @@ test("two configured no-key Images services share one contract and switch existi
       await route.fulfill({ status: 201, json: row });
     } else await route.fulfill({ json: bindings.filter((item) => item.connection_id === id) });
   });
-  await page.route("**/api/v1/models*", (route) =>
+  await page.route(`**/workspaces/${WORKSPACE_ID}/model-bindings`, (route) =>
     route.fulfill({
-      json: bindings.map((item) => ({
-        id: `binding:${item.id}`,
-        display_name: item.model_id,
-        source: "workspace",
-        available: true,
-        capabilities: ["image.generate"],
+      json: bindings.map((binding) => ({
+        ...binding,
+        connection_name: connections.find((connection) => connection.id === binding.connection_id)
+          ?.display_name,
       })),
     }),
   );
-  await page.route(`**/workspaces/${WORKSPACE_ID}/model-profiles`, (route) =>
-    route.fulfill({ json: [profile] }),
-  );
-  await page.route("**/model-profiles/profile", (route) => route.fulfill({ json: profile }));
-  await page.route("**/model-profiles/profile/simple-mode", async (route) => {
+  await page.route(`**/projects/${PROJECT_ID}/model-profile`, async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: profile });
     const input = route.request().postDataJSON();
     expect(input.expected_version).toBe(profile.version);
-    activations.push(input);
+    saves.push(input);
     profile = {
       ...profile,
       version: profile.version + 1,
-      bindings: {
-        ...profile.bindings,
-        ...Object.fromEntries(
-          slots.map((slot) => [
-            slot,
-            { model_id: input.image_model_id, native_options: {}, enabled: true },
-          ]),
-        ),
-      },
+      media: { ...profile.media, ...input.media },
     };
     await route.fulfill({ json: profile });
   });
@@ -183,30 +166,28 @@ test("two configured no-key Images services share one contract and switch existi
     await expect(dialog).not.toBeVisible();
     await expect(
       page.getByRole("button", { name: `用于生图 model-${label}`, exact: true }),
-    ).toBeEnabled();
-    await page.getByRole("button", { name: `用于生图 model-${label}`, exact: true }).click();
-    await expect(
-      page.getByRole("button", { name: `当前生图模型 model-${label}`, exact: true }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await expect(page.getByText("真实生成待验证", { exact: true })).toBeVisible();
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole("button", { name: "管理 alpha", exact: true }).click();
-  await page.getByRole("button", { name: "用于生图 model-alpha", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "当前生图模型 model-alpha", exact: true }),
-  ).toBeDisabled();
+  await page.goto(`/settings/projects/${PROJECT_ID}`);
+  const image = page.getByRole("combobox", { name: "图片默认", exact: true });
+  for (const label of ["beta", "alpha"]) {
+    await selectValue(image, `binding-${label}`);
+    await page.getByRole("button", { name: "保存媒体默认", exact: true }).click();
+    await expect(page.getByText("媒体默认已保存。", { exact: true })).toBeVisible();
+  }
   await page.reload();
-  await page.getByRole("button", { name: "管理 alpha", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "当前生图模型 model-alpha", exact: true }),
-  ).toBeDisabled();
+  await expectSelectValue(image, "binding-alpha");
   expect(creates).toHaveLength(2);
   expect(creates.every((item) => item.auth_mode === "none" && !("api_key" in item))).toBe(true);
   expect(new Set(creates.map((item) => item.base_url)).size).toBe(2);
   expect(bindings.every((item) => item.catalog_entry_id === "generic-images")).toBe(true);
-  expect(activations).toHaveLength(3);
+  expect(saves).toEqual([
+    { expected_version: 1, media: { image: { model_binding_id: "binding-beta" } } },
+    { expected_version: 2, media: { image: { model_binding_id: "binding-alpha" } } },
+  ]);
   expect(profile.bindings["planning.script"]).toEqual(originalText);
-  expect(profile.bindings["video.shot"]).toEqual(originalVideo);
+  expect(profile.media.video).toEqual(originalVideo);
   expect(pageErrors).toEqual([]);
 });

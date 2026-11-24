@@ -127,7 +127,8 @@ export const queryKeys = {
     todos: (projectId: string) => ["production-todos", projectId] as const,
     runHistory: (projectId: string) => ["production-run-history", projectId] as const,
     artifactHistory: (projectId: string) => ["production-artifact-history", projectId] as const,
-    workflowOverview: (projectId: string) => ["workflow-overview", projectId] as const,
+    productionWorkflowOverview: (projectId: string) =>
+      ["production-workflow-overview", projectId] as const,
     provenance: (
       projectId: string,
       targetId: string | null | undefined,
@@ -200,9 +201,6 @@ export const queryKeys = {
       ["workspace-model-profile", workspaceId, profileId] as const,
     effectiveBindings: (projectId: string) => ["model-bindings-effective", projectId] as const,
     executionPreflight: (projectId: string) => ["execution-model-preflight", projectId] as const,
-    mediaConfig: (profileId: string | null) => ["model-media-config", profileId] as const,
-    mediaConfigReview: (profileId: string | null) =>
-      ["model-media-config-review", profileId] as const,
     workspaceBindings: (workspaceId: string | null) =>
       ["workspace-model-bindings", workspaceId] as const,
     generationOptionsRoot: (projectId: string) => ["model-generation-options", projectId] as const,

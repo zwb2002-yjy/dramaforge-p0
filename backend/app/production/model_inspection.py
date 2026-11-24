@@ -46,8 +46,8 @@ from app.shared.errors import NotFoundError, ValidationAppError
 Stage = Literal["image_keyframe", "video"]
 GenerationOptionBlocker = Literal["compiler_unavailable", "fixed_value", "sensitive", "deprecated"]
 _STAGE = {
-    "image_keyframe": (ModelSlot.VISUAL_KEYFRAME, Capability.IMAGE_GENERATE, "keyframe"),
-    "video": (ModelSlot.VIDEO_SHOT, Capability.VIDEO_IMAGE_TO_VIDEO, "video"),
+    "image_keyframe": (Capability.IMAGE_GENERATE, "keyframe"),
+    "video": (Capability.VIDEO_IMAGE_TO_VIDEO, "video"),
 }
 
 
@@ -192,7 +192,7 @@ class ModelInspectionService:
             report = inspect_catalog_model(model_id, registry=registry)
             result = ModelQueryRead(selection="explicit_catalog", report=report, mode_id=mode_id)
         elif stage is not None:
-            model_slot, capability, purpose = _STAGE[stage]
+            capability, purpose = _STAGE[stage]
             if stage == "video" and mode_id is not None:
                 try:
                     ui_mode = workbench_ui_mode(media_kind="video", mode_id=mode_id)
@@ -207,7 +207,6 @@ class ModelInspectionService:
                 }[ui_mode]
             resolution = await ExecutionModelResolver(self._session).resolve(
                 project=project,
-                slot=model_slot,
                 capability=capability,
                 purpose=purpose,
                 mode_id=mode_id,

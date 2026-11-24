@@ -1,278 +1,194 @@
-import { Button, Field, Select, Card, Alert } from "../ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
-import { queryKeys } from "../../lib/queryKeys";
-
-import { ApiError } from "../../lib/api";
 import {
-  getEffectiveBindings,
   getProjectModelProfile,
   listModelSlots,
   listModels,
   putProjectModelProfile,
-  type ModelProfileRead,
   type ProfileBindingInput,
-  type ModelSlotRead,
+  type ProjectProfileRead,
+  type ProjectProfileUpdate,
 } from "../../features/model-controls/api";
-import { SIMPLE_MODE_SLOT_GROUPS, simpleModeToBindings } from "../../lib/modelProfile";
+import { ApiError } from "../../lib/api";
+import { queryKeys } from "../../lib/queryKeys";
+import { Alert, Button, Disclosure, Field, Select } from "../ui";
 import { MediaConfigSection } from "./MediaConfigSection";
 
-/**
- * Project "AI 制作模型方案" (model role configuration, spec §52/§127).
- *
- * Simple mode maps LLM / Image / Video onto slot groups (spec §78); advanced
- * mode edits each P0 slot individually. ``bindings`` stays the single source of
- * truth — simple mode only generates a bindings patch (spec §32/§77).
- */
-
-type ModelProfileSettingsProps = {
-  projectId: string;
-  workspaceId: string | null;
-};
-
-export function ModelProfileSettings({ projectId, workspaceId }: ModelProfileSettingsProps) {
-  const queryClient = useQueryClient();
-  const [advanced, setAdvanced] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const slots = useQuery({
-    queryKey: queryKeys.model.slots(),
-    queryFn: listModelSlots,
-    enabled: Boolean(workspaceId),
-  });
-
-  const models = useQuery({
-    queryKey: queryKeys.model.catalog(workspaceId),
-    queryFn: ({ signal }) => listModels(undefined, workspaceId, signal),
-    enabled: Boolean(workspaceId),
-  });
-
-  const effective = useQuery({
-    queryKey: queryKeys.model.effectiveBindings(projectId),
-    queryFn: () => getEffectiveBindings(projectId),
-    enabled: Boolean(workspaceId),
-  });
-
-  const projectProfile = useQuery({
+export function ModelProfileSettings({ projectId }: { projectId: string }) {
+  const profile = useQuery({
     queryKey: queryKeys.model.projectProfile(projectId),
     queryFn: () => getProjectModelProfile(projectId),
-    enabled: Boolean(workspaceId),
     retry: false,
   });
-
-  const slotById = useMemo(() => new Map((slots.data ?? []).map((s) => [s.id, s])), [slots.data]);
-
-  const currentBindings = projectProfile.data?.bindings ?? {};
-
-  const [simple, setSimple] = useState<Record<string, string>>({});
-
-  // Per-slot model choices in advanced mode, seeded from the current profile.
-  const [advancedChoices, setAdvancedChoices] = useState<Record<string, string>>({});
-
-  const save = useMutation({
-    mutationFn: (bindings: Record<string, ProfileBindingInput> | undefined) =>
-      putProjectModelProfile(projectId, bindings ? { bindings } : {}),
-    onSuccess: (profile: ModelProfileRead) => {
-      queryClient.setQueryData(["project-model-profile", projectId], profile);
-      queryClient.invalidateQueries({ queryKey: queryKeys.model.effectiveBindings(projectId) });
-      setMessage(
-        `模型方案已保存（版本 ${profile.version}）。修改只影响后续生成，运行中的镜头不会自动换模型。`,
-      );
-      setError(null);
-      setSimple({});
-      setAdvancedChoices({});
-    },
-    onError: (err: Error) => {
-      setError(err.message);
-      setMessage(null);
-    },
-  });
-
-  const existingInputs = (): Record<string, ProfileBindingInput> => {
-    const out: Record<string, ProfileBindingInput> = {};
-    for (const [slotId, read] of Object.entries(projectProfile.data?.bindings ?? {})) {
-      out[slotId] = {
-        model_id: read.model_id,
-        native_options: read.native_options,
-        enabled: read.enabled,
-      };
-    }
-    return out;
-  };
-
-  const inheritsProfile =
-    projectProfile.error instanceof ApiError && projectProfile.error.status === 404;
-  const readFailed =
-    slots.isError ||
-    models.isError ||
-    effective.isError ||
-    (projectProfile.isError && !inheritsProfile);
-  const readsPending =
-    slots.isPending || models.isPending || effective.isPending || projectProfile.isPending;
-  const canSave = Boolean(workspaceId) && !readFailed && !readsPending && !save.isPending;
-
-  const saveSimple = () => {
-    if (!canSave) return;
-    if (!Object.keys(simple).length) {
-      setError("请先修改模型选择。");
-      return;
-    }
-    const bindings = existingInputs();
-    for (const [group, modelId] of Object.entries(simple)) {
-      if (!modelId) for (const slot of SIMPLE_MODE_SLOT_GROUPS[group] ?? []) delete bindings[slot];
-    }
-    save.mutate({ ...bindings, ...simpleModeToBindings(simple) });
-  };
-
-  const saveAdvanced = () => {
-    if (!canSave) return;
-    if (!Object.keys(advancedChoices).length) {
-      setError("请先修改模型选择。");
-      return;
-    }
-    const bindings = existingInputs();
-    for (const [slot, modelId] of Object.entries(advancedChoices)) {
-      if (modelId) bindings[slot] = { model_id: modelId, enabled: true };
-      else delete bindings[slot];
-    }
-    save.mutate(bindings);
-  };
-
-  // Only models behind this workspace's own connections are offered; a saved
-  // value outside that set stays visible so the select never hides the truth.
-  const modelsForCapability = (slot: ModelSlotRead, value: string) =>
-    (models.data ?? []).filter(
-      (m) =>
-        (m.source === "workspace" || m.id === value) &&
-        slot.capabilities.some((cap) => m.capabilities.includes(cap)),
-    );
-
-  const renderModelSelect = (slotId: string, value: string, onChange: (v: string) => void) => {
-    const slot = slotById.get(slotId);
-    if (!slot) return null;
-    const candidates = modelsForCapability(slot, value);
-    return (
-      <Select value={value} onChange={(e) => onChange(e)} data-testid={`model-picker-${slotId}`}>
-        <option value="">使用默认方案</option>
-        {candidates.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.display_name}
-            {m.available ? "" : " · 待验证"}
-          </option>
-        ))}
-      </Select>
-    );
-  };
-
-  const profileHasChanges = inheritsProfile && !save.isPending;
-
   return (
-    <Card data-testid="model-profile-settings">
-      <div className="panel-header">
-        <h3>模型选择</h3>
-      </div>
-
-      {readFailed && (
+    <section data-testid="model-profile-settings">
+      {profile.isPending && <p role="status">正在读取项目模型配置…</p>}
+      {profile.isError && (
         <Alert
           role="alert"
           type="error"
-          showIcon
-          description={
-            <>
-              模型配置读取失败，请重新读取后再保存。
-              <Button
-                type="button"
-                onClick={() => {
-                  void slots.refetch();
-                  void models.refetch();
-                  void effective.refetch();
-                  void projectProfile.refetch();
-                }}
-              >
-                重新读取
-              </Button>
-            </>
-          }
+          description="无法读取项目模型配置。"
+          action={<Button onClick={() => void profile.refetch()}>重新读取</Button>}
         />
       )}
-      {readsPending && <p role="status">正在读取模型配置…</p>}
-      {!advanced ? (
+      {profile.data && (
         <>
-          <div className="status-grid">
-            <Field className="status-card">
-              <span className="status-label">默认语言模型</span>
-              {renderModelSelect(
-                SIMPLE_MODE_SLOT_GROUPS.llm[0],
-                simple.llm ??
-                  SIMPLE_MODE_SLOT_GROUPS.llm
-                    .map((slot) => currentBindings[slot]?.model_id)
-                    .find(Boolean) ??
-                  "",
-                (value) => setSimple({ llm: value }),
-              )}
-            </Field>
-          </div>
-          <div className="toolbar">
-            <Button type="button" tone="primary" onClick={saveSimple} disabled={!canSave}>
-              保存模型选择
-            </Button>
-            <Button type="button" tone="ghost" onClick={() => setAdvanced(true)}>
-              按环节配置
-            </Button>
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="status-grid">
-            {(slots.data ?? [])
-              .filter((slot) => !slot.id.startsWith("visual.") && !slot.id.startsWith("video."))
-              .map((slot) => {
-                const value = advancedChoices[slot.id] ?? currentBindings[slot.id]?.model_id ?? "";
-                return (
-                  <Field key={slot.id} className="status-card">
-                    <span className="status-label">
-                      {slot.display_name}
-                      {slot.p0_scope ? "" : " · 扩展"}
-                    </span>
-                    {renderModelSelect(slot.id, value, (v) =>
-                      setAdvancedChoices((prev) => ({ ...prev, [slot.id]: v })),
-                    )}
-                    <span className="muted">{slot.description}</span>
-                  </Field>
-                );
-              })}
-          </div>
-          <div className="toolbar">
-            <Button type="button" tone="primary" onClick={saveAdvanced} disabled={!canSave}>
-              保存高级模式
-            </Button>
-            <Button type="button" tone="ghost" onClick={() => setAdvanced(false)}>
-              返回常用模型
-            </Button>
-          </div>
+          <MediaConfigSection
+            key={projectId}
+            profile={profile.data}
+            configReadFailed={profile.isError}
+          />
+          <Disclosure title="语言模型" lazy>
+            <ProjectPlanningSettings
+              key={projectId}
+              profile={profile.data}
+              configReadFailed={profile.isError}
+            />
+          </Disclosure>
         </>
       )}
+    </section>
+  );
+}
 
-      {message && <div className="status-ok">{message}</div>}
-      {error && (
-        <div className="status-bad" role="alert">
-          {error}
-        </div>
-      )}
-      {profileHasChanges && <p className="muted">当前跟随默认方案；保存后仅覆盖此项目。</p>}
-      {inheritsProfile && !projectProfile.data && (
-        <Button disabled={save.isPending || !workspaceId} onClick={() => save.mutate(undefined)}>
-          启用本项目媒体模型设置
+function ProjectPlanningSettings({
+  profile,
+  configReadFailed,
+}: {
+  profile: ProjectProfileRead;
+  configReadFailed: boolean;
+}) {
+  const { project_id: projectId, workspace_id: workspaceId } = profile;
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState<{ version: number; models: Record<string, string> }>();
+  const slots = useQuery({
+    queryKey: queryKeys.model.slots(),
+    queryFn: listModelSlots,
+    retry: false,
+  });
+  const models = useQuery({
+    queryKey: queryKeys.model.catalog(workspaceId),
+    queryFn: ({ signal }) => listModels(undefined, workspaceId, signal),
+    retry: false,
+  });
+
+  const save = useMutation({
+    retry: false,
+    mutationFn: (body: ProjectProfileUpdate) => putProjectModelProfile(projectId, body),
+    onSuccess: async (saved) => {
+      setDraft(undefined);
+      queryClient.setQueryData(queryKeys.model.projectProfile(projectId), saved);
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.model.effectiveBindings(projectId),
+      });
+    },
+    onError: async (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.model.projectProfile(projectId),
+        });
+      }
+    },
+  });
+
+  const stale = draft !== undefined && draft.version !== profile.version;
+  const apply = () => {
+    if (!draft) return;
+    const updated: Record<string, ProfileBindingInput> = {};
+    for (const [slot, current] of Object.entries(profile.bindings)) {
+      updated[slot] = {
+        model_id: current.model_id,
+        native_options: current.native_options,
+        enabled: current.enabled,
+      };
+    }
+    for (const [slot, modelId] of Object.entries(draft.models)) {
+      if (modelId) updated[slot] = { model_id: modelId, enabled: true };
+      else delete updated[slot];
+    }
+    save.mutate({ expected_version: draft.version, bindings: updated });
+  };
+
+  if (slots.isError || models.isError) {
+    return (
+      <Alert
+        role="alert"
+        type="error"
+        description="无法读取可用的语言模型。"
+        action={
+          <Button
+            onClick={() => {
+              void slots.refetch();
+              void models.refetch();
+            }}
+          >
+            重新读取
+          </Button>
+        }
+      />
+    );
+  }
+  if (slots.isPending || models.isPending) return <p role="status">正在读取语言模型…</p>;
+
+  return (
+    <>
+      {slots.data.map((slot) => {
+        const value = draft?.models[slot.id] ?? profile.bindings?.[slot.id]?.model_id ?? "";
+        const options = models.data
+          .filter(
+            (model) =>
+              (model.available &&
+                model.source === "workspace" &&
+                model.capabilities.includes("text.generate")) ||
+              model.id === value,
+          )
+          .map((model) => ({
+            value: model.id,
+            label: model.display_name,
+            disabled: !model.available,
+          }));
+        if (value && !options.some((option) => option.value === value)) {
+          options.push({ value, label: "已保存模型 · 当前不可用", disabled: true });
+        }
+        return (
+          <Field key={slot.id}>
+            <span>{slot.display_name}</span>
+            <Select
+              aria-label={slot.display_name}
+              value={value}
+              disabled={stale || save.isPending}
+              options={[{ value: "", label: "未单独设置" }, ...options]}
+              onChange={(id) => {
+                save.reset();
+                setDraft((previous) => ({
+                  version: previous?.version ?? profile.version,
+                  models: { ...previous?.models, [slot.id]: id },
+                }));
+              }}
+            />
+          </Field>
+        );
+      })}
+      <Button
+        tone="primary"
+        disabled={!draft || stale || save.isPending || configReadFailed}
+        onClick={apply}
+      >
+        保存语言模型
+      </Button>
+      {stale && (
+        <Button
+          onClick={() => {
+            setDraft(undefined);
+            save.reset();
+          }}
+        >
+          放弃本次修改并加载最新配置
         </Button>
       )}
-      <MediaConfigSection
-        projectId={projectId}
-        workspaceId={workspaceId}
-        profileId={projectProfile.data?.id ?? null}
-        profileVersion={projectProfile.data?.version ?? null}
-      />
-    </Card>
+      {save.isSuccess && <p role="status">语言模型已保存。</p>}
+      {save.isError && <Alert type="error" description={save.error.message} />}
+    </>
   );
 }

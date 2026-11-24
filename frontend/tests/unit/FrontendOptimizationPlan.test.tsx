@@ -241,21 +241,15 @@ describe("Frontend Optimization Plan - Acceptance Criteria Verification", () => 
     expect(await screen.findByTestId("scene-workspace")).toBeInTheDocument();
     expect(await screen.findByText("雨夜车站")).toBeInTheDocument();
 
-    // Verify trigger opens drawer in-place without page reload
-    const inspector = await screen.findByTestId("shot-inspector");
-    expect(inspector).toBeInTheDocument();
-
-    // The drawer is not rendered until opened
-    expect(screen.queryByTestId("scene-model-settings-drawer")).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "去设置模型" }));
-    expect(await screen.findByTestId("scene-model-settings-drawer")).toBeInTheDocument();
+    const setup = await screen.findByRole("button", { name: "去设置模型" });
+    expect(setup).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/settings/projects/${PROJECT_ID}?`),
+    );
+    expect(screen.queryByTestId("model-settings-panel")).not.toBeInTheDocument();
     expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute(
       "data-shot-id",
       SHOT_IMAGE_STAGE.id,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /^关闭$/ }));
-    await waitFor(() =>
-      expect(screen.queryByTestId("scene-model-settings-drawer")).not.toBeVisible(),
     );
 
     // Verify 场景连播 button is in the scene header and can launch the player modal

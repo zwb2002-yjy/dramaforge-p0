@@ -566,12 +566,16 @@ async def test_deprecated_catalog_binding_cannot_be_bound_to_a_new_project(
     session.add(project)
     await session.flush()
 
+    from app.providers.model_profiles.schemas import ProjectProfileUpdate
+    from app.providers.model_profiles.service import ProductionModelProfileService
+
     with pytest.raises(ValidationAppError) as caught:
-        await service.bind_project(
+        await ProductionModelProfileService(session).save_project_configuration(
             project=project,
-            purpose="keyframe",
-            model_binding_id=legacy_binding.id,
-            actor=user,
+            actor_id=user.id,
+            body=ProjectProfileUpdate.model_validate(
+                {"expected_version": 0, "media": {"image": {"model_binding_id": legacy_binding.id}}}
+            ),
         )
 
     assert caught.value.details["code"] == "MODEL_BINDING_CONTRACT_INACTIVE"

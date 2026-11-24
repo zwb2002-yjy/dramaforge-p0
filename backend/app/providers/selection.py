@@ -30,7 +30,6 @@ from app.providers.intents import (
     VideoGenerationIntentV1,
 )
 from app.providers.manifest import ModelCapabilityManifest
-from app.providers.model_profiles.slots import ModelSlot
 from app.providers.model_resolution import ExecutionModelResolution, ExecutionModelResolver
 from app.providers.models import (
     ProviderConnection,
@@ -48,10 +47,6 @@ _OPERATION_PURPOSE = {
 }
 
 # A+B media purpose → Production Model Profile slot (spec §134 rule 6).
-_PURPOSE_SLOT: dict[str, ModelSlot] = {
-    "keyframe": ModelSlot.VISUAL_KEYFRAME,
-    "video": ModelSlot.VIDEO_SHOT,
-}
 
 
 @dataclass(frozen=True)
@@ -195,7 +190,6 @@ class ModelSelectionService:
     ) -> SelectionPlan:
         resolution = await ExecutionModelResolver(self._session).resolve(
             project=project,
-            slot=_PURPOSE_SLOT[purpose],
             capability=_resolution_capability(
                 purpose=purpose,
                 reference_roles=reference_roles,

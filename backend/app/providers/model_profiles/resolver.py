@@ -28,7 +28,7 @@ from app.providers.model_profiles.models import (
     ResolvedModelBinding,
 )
 from app.providers.model_profiles.orm import ProductionModelProfile
-from app.providers.model_profiles.service import parse_bindings
+from app.providers.model_profiles.service import parse_planning_bindings
 from app.providers.model_profiles.slots import ModelSlot
 from app.providers.models import ProviderConnection
 from app.providers.registry import ModelRegistry, RegisteredModel
@@ -171,7 +171,7 @@ class ModelBindingResolver:
     def _profile_binding_for(
         profile: ProductionModelProfile, slot: ModelSlot
     ) -> ModelSlotBinding | None:
-        binding = parse_bindings(profile.bindings).get(slot)
+        binding = parse_planning_bindings(profile.bindings).get(slot)
         if binding is None:
             return None
         return binding

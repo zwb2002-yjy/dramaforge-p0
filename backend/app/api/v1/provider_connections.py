@@ -277,11 +277,6 @@ class ModelBindingRead(BaseModel):
     generation_evidence: GenerationEvidenceRead | None = None
 
 
-class ProjectBindingWrite(BaseModel):
-    model_binding_id: UUID
-    selection_strategy: Literal["explicit_binding"] = "explicit_binding"
-
-
 class ProjectBindingRead(BaseModel):
     id: UUID
     project_id: UUID
@@ -809,13 +804,16 @@ async def list_project_bindings(
     user: CurrentUser,
     session: SessionDep,
 ) -> list[ProjectBindingDetailRead]:
-    """Read-only view of the project's Provider bindings (one row per purpose)."""
+    """Historical project bindings retained for configuration review."""
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     rows = (
         (
             await session.execute(
                 select(ProjectProviderBinding)
-                .where(ProjectProviderBinding.project_id == project.id)
+                .where(
+                    ProjectProviderBinding.project_id == project.id,
+                    ProjectProviderBinding.workspace_id == project.workspace_id,
+                )
                 .order_by(ProjectProviderBinding.purpose)
             )
         )
@@ -825,6 +823,8 @@ async def list_project_bindings(
     details: list[ProjectBindingDetailRead] = []
     for row in rows:
         model = await session.get(ProviderModelBinding, row.model_binding_id)
+        if model is not None and model.workspace_id != project.workspace_id:
+            continue
         entry = (
             await session.get(ModelCatalogEntry, model.catalog_entry_id)
             if model is not None and model.catalog_entry_id is not None
@@ -835,6 +835,8 @@ async def list_project_bindings(
             if model is not None
             else None
         )
+        if connection is not None and connection.workspace_id != project.workspace_id:
+            continue
         details.append(
             ProjectBindingDetailRead(
                 id=row.id,
@@ -853,37 +855,6 @@ async def list_project_bindings(
             )
         )
     return details
-
-
-@router.put(
-    "/projects/{project_id}/provider-bindings/{purpose}",
-    response_model=ProjectBindingRead,
-    dependencies=[Depends(require_selected_workspace)],
-)
-async def put_project_binding(
-    project_id: UUID,
-    purpose: str,
-    body: ProjectBindingWrite,
-    user: CurrentUser,
-    session: SessionDep,
-    _: CsrfDep,
-) -> ProjectBindingRead:
-    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    binding = await ProviderConnectionService(session).bind_project(
-        project=project,
-        purpose=purpose,
-        model_binding_id=body.model_binding_id,
-        actor=user,
-        selection_strategy=body.selection_strategy,
-    )
-    await session.commit()
-    return ProjectBindingRead(
-        id=binding.id,
-        project_id=binding.project_id,
-        purpose=binding.purpose,
-        model_binding_id=binding.model_binding_id,
-        selection_strategy=binding.selection_strategy,
-    )
 
 
 # ----- trusted egress destinations (workspace management) -------------------

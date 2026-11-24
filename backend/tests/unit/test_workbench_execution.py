@@ -295,7 +295,7 @@ async def test_build_plan_fails_closed_when_model_unavailable(session: AsyncSess
     with pytest.raises(WorkbenchExecutionError):
         await service.build_plan(
             project=project,
-            execution_input=_input(requested_model_id="nonexistent/model"),
+            execution_input=_input(requested_binding_id=uuid4()),
         )
     # no NodeRun was created
     runs = (await session.execute(select(NodeRun))).scalars().all()
@@ -1738,7 +1738,6 @@ async def test_project_creative_snapshot_is_inherited_and_shot_override_wins(
     profile = ProjectCreativeProfile(
         project_id=project.id,
         start_type="FREE",
-        director_autonomy="ASSIST",
         selected_style_ids=[style.style_key],
         strategy_snapshot={"creative_capabilities": frozen},
         version=1,

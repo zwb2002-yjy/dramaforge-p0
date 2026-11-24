@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
+from app.contracts.production_commands import ExecutionPlanBody
 from app.providers.capabilities import Capability
 from app.providers.catalog_loader import hash_manifest
 from app.providers.catalog_models import ModelCatalogEntry
@@ -15,8 +16,8 @@ from app.providers.model_profiles.slots import ModelSlot
 from app.providers.model_resolution import ExecutionModelResolver
 from app.providers.models import ProjectProviderBinding, ProviderConnection, ProviderModelBinding
 from app.security.models import EncryptedProviderCredential
-from app.shared.errors import ValidationAppError
 from app.shared.security import hash_password
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.unit.model_infra_fixture import unit_video_manifest
 
@@ -119,7 +120,6 @@ def _bindings(slot: ModelSlot, model_id: str) -> dict[str, object]:
 async def _resolve(session: AsyncSession, project: Project, **kwargs: object):
     return await ExecutionModelResolver(session).resolve(
         project=project,
-        slot=ModelSlot.VIDEO_SHOT,
         capability=Capability.VIDEO_IMAGE_TO_VIDEO,
         purpose="video",
         mode_id="explicit_binding",
@@ -166,12 +166,24 @@ async def test_same_named_models_require_an_explicit_connection_binding(
     )
     session.add(other)
     await session.flush()
-    with pytest.raises(ValidationAppError) as ambiguous:
-        await _resolve(session, project, requested_model_id=binding.model_id)
-    assert ambiguous.value.details["code"] == "MODEL_BINDING_AMBIGUOUS"
+    session.add(ProductionModelProfile(
+        workspace_id=project.workspace_id,
+        project_id=project.id,
+        name="Project video default",
+        version=1,
+        video_model_binding_id=binding.id,
+        bindings={},
+        created_by=user.id,
+        updated_by=user.id,
+    ))
+    await session.flush()
     resolved = await _resolve(session, project, requested_binding_id=other.id)
     assert resolved.provider_model_binding_id == other.id
     assert resolved.provider_connection_id == second.id
+    assert resolved.source == "request_override"
+    unchanged = await _resolve(session, project)
+    assert unchanged.provider_model_binding_id == binding.id
+    assert unchanged.source == "project_profile"
 
 
 @pytest.mark.asyncio
@@ -299,7 +311,7 @@ async def test_no_profile_does_not_fall_back_to_legacy_project_binding(
     await session.flush()
     result = await _resolve(session, project)
     assert result.status == "UNAVAILABLE"
-    assert result.reason == "MODEL_BINDING_MISSING"
+    assert result.reason == "MODEL_MEDIA_REVIEW_REQUIRED"
     assert result.provider_model_binding_id is None
 
 
@@ -347,3 +359,17 @@ async def test_unavailable_profile_model_does_not_run_legacy_binding(session: As
     assert result.source == "project_profile"
     assert result.provider_model_binding_id is None
     assert result.reason == "MODEL_BINDING_UNAVAILABLE"
+
+def test_media_execution_request_accepts_binding_id_and_rejects_a_model_name():
+    common = {
+        "stage": "video",
+        "prompt": "A synthetic shot",
+        "mode_id": "text_to_video",
+        "expected_shot_version": 1,
+    }
+    with pytest.raises(ValidationError) as exc_info:
+        ExecutionPlanBody.model_validate({**common, "requested_model_id": "provider/name"})
+    assert exc_info.value.errors()[0]["type"] == "extra_forbidden"
+    binding_id = uuid4()
+    accepted = ExecutionPlanBody.model_validate({**common, "requested_binding_id": binding_id})
+    assert accepted.requested_binding_id == binding_id

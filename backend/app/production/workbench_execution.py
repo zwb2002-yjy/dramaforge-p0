@@ -61,7 +61,6 @@ from app.providers.manifest import (
     ParameterSpec,
     to_v3_model_manifest,
 )
-from app.providers.model_profiles.slots import ModelSlot
 from app.providers.model_resolution import ExecutionModelResolver
 from app.providers.models import ProviderConnection, ProviderConnectionRevision
 from app.providers.validator import validate_parameter
@@ -88,15 +87,13 @@ REVIEW_NODE_FOR_STAGE: Final[dict[PlanStage, tuple[str, str, str]]] = {
     "video": ("video_drift_review", "video_review", "Video drift review"),
 }
 
-_STAGE_CONTRACT: Final[dict[PlanStage, tuple[ModelSlot, Capability, str, str]]] = {
+_STAGE_CONTRACT: Final[dict[PlanStage, tuple[Capability, str, str]]] = {
     "image_keyframe": (
-        ModelSlot.VISUAL_KEYFRAME,
         Capability.IMAGE_GENERATE,
         "keyframe",
         "keyframe",
     ),
     "video": (
-        ModelSlot.VIDEO_SHOT,
         Capability.VIDEO_IMAGE_TO_VIDEO,
         "video",
         "video",
@@ -407,7 +404,6 @@ class WorkbenchExecutionInput(BaseModel):
     prompt: str = Field(min_length=1)
     semantic_intent: dict[str, JsonValue] = Field(default_factory=dict)
     mode_id: str = Field(min_length=1, max_length=120)
-    requested_model_id: str | None = None
     requested_binding_id: UUID | None = None
     accept_approximations: bool = False
     references: list[ShotReferenceIntent] = Field(default_factory=list)
@@ -1229,7 +1225,7 @@ class WorkbenchExecutionService:
             stage=execution_input.stage,
             references=list(execution_input.references),
         )
-        slot, capability, purpose, _node_key = _STAGE_CONTRACT[execution_input.stage]
+        capability, purpose, _node_key = _STAGE_CONTRACT[execution_input.stage]
         try:
             ui_mode_id = workbench_ui_mode(
                 media_kind="video" if execution_input.stage == "video" else "image",
@@ -1276,11 +1272,9 @@ class WorkbenchExecutionService:
                 raise WorkbenchExecutionError("reference video requires a saved media reference")
         resolution = await ExecutionModelResolver(self._session).resolve(
             project=project,
-            slot=slot,
             capability=capability,
             purpose=purpose,
             mode_id=execution_input.mode_id,
-            requested_model_id=execution_input.requested_model_id,
             requested_binding_id=execution_input.requested_binding_id,
         )
         if resolution.status != "RESOLVED" or resolution.catalog_entry_id is None:
@@ -1979,7 +1973,7 @@ class WorkbenchExecutionService:
                 "prepared workbench plan does not match the execution input",
                 details={"code": "EXECUTION_PLAN_INVALID"},
             )
-        _slot, _capability, _purpose, node_key = _STAGE_CONTRACT[execution_input.stage]
+        _capability, _purpose, node_key = _STAGE_CONTRACT[execution_input.stage]
 
         graphs = GraphService(self._session)
         # One graph per shot scope (P4-06): reuse the existing shot graph when

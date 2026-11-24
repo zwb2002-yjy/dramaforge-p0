@@ -1,233 +1,266 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { Alert, Button, Card, Field, Input, Select } from "../ui";
 import {
-  getMediaConfig,
   listWorkspaceModelBindings,
-  putMediaConfig,
-  reconcileMediaConfig,
-  reviewMediaConfig,
+  putProjectModelProfile,
+  type ProjectProfileRead,
+  type ProjectProfileUpdate,
 } from "../../features/model-controls/api";
+import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
+import { Alert, Button, Card, ExternalLink, Field, Input, Select } from "../ui";
 
-type MediaConfigSectionProps = {
-  workspaceId: string | null;
-  profileId: string | null;
-  profileVersion: number | null;
-  projectId?: string;
-};
+const PURPOSES = [
+  { id: "image", bindingPurpose: "keyframe", label: "图片默认" },
+  { id: "video", bindingPurpose: "video", label: "视频默认" },
+  { id: "voice", bindingPurpose: "voice", label: "语音默认" },
+] as const;
 
-/**
- * D6 media defaults (image / video / voice) on the project profile row.
- *
- * Legacy (version 1) profiles are read-only until the user reviews the listed
- * legacy media slots and reconciles them with one explicit fingerprint.
- */
+const UNSELECTED = "__unselected__";
+
+type MediaUpdate = NonNullable<ProjectProfileUpdate["media"]>;
+type VoiceOptions = NonNullable<NonNullable<MediaUpdate["voice"]>["options"]>;
+
+function editableVoiceOptions(options: Record<string, unknown> | undefined): VoiceOptions {
+  return {
+    voice_id: typeof options?.voice_id === "string" ? options.voice_id : undefined,
+  };
+}
+
 export function MediaConfigSection({
-  workspaceId,
-  profileId,
-  profileVersion,
-  projectId,
-}: MediaConfigSectionProps) {
+  profile,
+  configReadFailed = false,
+}: {
+  profile: ProjectProfileRead;
+  configReadFailed?: boolean;
+}) {
+  const { project_id: projectId, workspace_id: workspaceId } = profile;
   const queryClient = useQueryClient();
-  const [imageId, setImageId] = useState("");
-  const [videoId, setVideoId] = useState("");
-  const [voiceId, setVoiceId] = useState("");
-  const [voiceOptions, setVoiceOptions] = useState<Record<string, unknown>>({});
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const enabled = Boolean(workspaceId && profileId);
-  const config = useQuery({
-    queryKey: queryKeys.model.mediaConfig(profileId),
-    queryFn: () => getMediaConfig(workspaceId!, profileId!),
-    enabled,
-  });
-  const review = useQuery({
-    queryKey: queryKeys.model.mediaConfigReview(profileId),
-    queryFn: () => reviewMediaConfig(workspaceId!, profileId!),
-    enabled,
-  });
+  const [draft, setDraft] = useState<{ version: number; choices: MediaUpdate } | null>(null);
   const bindings = useQuery({
     queryKey: queryKeys.model.workspaceBindings(workspaceId),
-    queryFn: () => listWorkspaceModelBindings(workspaceId!),
-    enabled: Boolean(workspaceId),
+    queryFn: () => listWorkspaceModelBindings(workspaceId),
+    retry: false,
+  });
+  const needsReview = profile.migration_state === "needs_review";
+  const choices = draft?.choices ?? {};
+  const stale = draft != null && draft.version !== profile.version;
+  const complete = !needsReview || PURPOSES.every(({ id }) => id in choices);
+  const save = useMutation({
+    retry: false,
+    mutationFn: (update: ProjectProfileUpdate) => putProjectModelProfile(projectId, update),
+    onSuccess: async (saved) => {
+      setDraft(null);
+      queryClient.setQueryData(queryKeys.model.projectProfile(projectId), saved);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.model.executionPreflight(projectId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.model.effectiveBindings(projectId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.shot.voiceOptions(projectId) }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.model.generationOptionsRoot(projectId),
+        }),
+      ]);
+    },
+    onError: async (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.model.projectProfile(projectId),
+        });
+      }
+    },
   });
 
-  useEffect(() => {
-    if (!config.data) return;
-    setImageId(config.data.image_model_binding_id ?? "");
-    setVideoId(config.data.video_model_binding_id ?? "");
-    setVoiceId(config.data.voice_model_binding_id ?? "");
-    setVoiceOptions(config.data.voice_options ?? {});
-  }, [config.data]);
-
-  const invalidate = () => {
-    void queryClient.invalidateQueries({
-      queryKey: queryKeys.model.mediaConfig(profileId),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: queryKeys.model.mediaConfigReview(profileId),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: queryKeys.model.projectProfile(projectId ?? ""),
-    });
-    if (projectId) {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.model.executionPreflight(projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.shot.voiceOptions(projectId) });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.model.generationOptionsRoot(projectId),
-      });
-    }
+  const edit = (patch: MediaUpdate) => {
+    save.reset();
+    setDraft((previous) => ({
+      version: previous?.version ?? profile.version,
+      choices: { ...previous?.choices, ...patch },
+    }));
   };
 
-  const save = useMutation({
-    mutationFn: async () => {
-      return putMediaConfig(workspaceId!, profileId!, {
-        expected_version: profileVersion ?? 0,
-        image_model_binding_id: imageId || null,
-        video_model_binding_id: videoId || null,
-        voice_model_binding_id: voiceId || null,
-        voice_options: voiceOptions,
-      });
-    },
-    onSuccess: () => {
-      setError(null);
-      setMessage("媒体默认已保存。");
-      invalidate();
-    },
-    onError: (cause) => {
-      setMessage(null);
-      setError(cause instanceof Error ? cause.message : "保存失败");
-    },
-  });
-
-  const reconcile = useMutation({
-    mutationFn: async () => {
-      if (!review.data) throw new Error("缺少旧配置核对信息");
-      return reconcileMediaConfig(workspaceId!, profileId!, {
-        expected_version: profileVersion ?? 0,
-        review_fingerprint: review.data.review_fingerprint,
-        image_model_binding_id: imageId || null,
-        video_model_binding_id: videoId || null,
-        voice_model_binding_id: voiceId || null,
-        voice_options: voiceOptions,
-      });
-    },
-    onSuccess: () => {
-      setError(null);
-      setMessage("旧媒体配置已核对并迁移。");
-      invalidate();
-    },
-    onError: (cause) => {
-      setMessage(null);
-      setError(cause instanceof Error ? cause.message : "核对失败");
-    },
-  });
-
-  if (!enabled) return null;
-  const optionsFor = (mediaType: string) =>
-    (bindings.data ?? [])
-      .filter((item) => item.media_type === mediaType)
-      .map((item) => ({
-        value: item.id,
-        label: [item.model_id, item.connection_name].filter(Boolean).join(" · "),
-        disabled: !item.enabled,
-      }));
+  const savedMedia = profile.media ?? {};
+  const voice = "voice" in choices ? choices.voice : savedMedia.voice;
+  const voiceId = voice?.model_binding_id;
+  const voiceOptions = editableVoiceOptions(voice?.options);
   const voices = bindings.data?.find((item) => item.id === voiceId)?.voice_ids ?? [];
-  const legacy = review.data?.media_config_version === 1;
-  const readFailed = config.isError || review.isError || bindings.isError;
-  const ready = config.isSuccess && review.isSuccess && bindings.isSuccess;
 
   return (
-    <Card aria-label="媒体默认">
-      <h3>媒体默认</h3>
-      <p className="muted">图片/视频/语音的项目默认；语音选项只在选择语音模型后可填。</p>
-      {readFailed && (
+    <Card aria-label="项目媒体默认">
+      <h3>项目媒体默认</h3>
+      {bindings.isError && (
         <Alert
           role="alert"
           type="error"
-          description="无法读取项目媒体配置，请重新读取后再保存。"
-          action={
-            <Button
-              onClick={() => {
-                void config.refetch();
-                void review.refetch();
-                void bindings.refetch();
-              }}
-            >
-              重新读取媒体配置
-            </Button>
+          description="无法读取可用模型。"
+          action={<Button onClick={() => void bindings.refetch()}>重新读取模型</Button>}
+        />
+      )}
+      {needsReview && (
+        <Alert
+          type="warning"
+          description={
+            <>
+              <p>请核对旧配置，逐项选择模型或明确留下空项。</p>
+              {Boolean(profile.configuration_conflicts?.length) && (
+                <ul>
+                  {profile.configuration_conflicts?.map((item, index) => (
+                    <li key={index}>
+                      {PURPOSES.find(({ id }) => id === item.purpose)?.label ?? item.purpose}
+                      {item.model_id ? ` · ${item.model_id}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           }
         />
       )}
-      {message && <p role="status">{message}</p>}
-      {error && <Alert type="error" description={error} />}
-      {legacy && (
-        <Alert
-          type="warning"
-          description={`该方案仍是旧媒体配置，需核对以下媒体槽后再迁移：${
-            review.data?.conflicts.map((item) => String(item.slot)).join("、") || "无"
-          }`}
-        />
-      )}
-      <Field>
-        <span>图片默认</span>
-        <Select
-          value={imageId}
-          onChange={(value) => setImageId(value)}
-          options={[{ value: "", label: "未配置" }, ...optionsFor("image")]}
-        />
-      </Field>
-      <Field>
-        <span>视频默认</span>
-        <Select
-          value={videoId}
-          onChange={(value) => setVideoId(value)}
-          options={[{ value: "", label: "未配置" }, ...optionsFor("video")]}
-        />
-      </Field>
-      <Field>
-        <span>语音默认</span>
-        <Select
-          value={voiceId}
-          onChange={(value) => {
-            setVoiceId(value);
-            setVoiceOptions({});
-          }}
-          options={[{ value: "", label: "未配置" }, ...optionsFor("voice")]}
-        />
-      </Field>
+      {PURPOSES.map(({ id, bindingPurpose, label }) => {
+        const saved = savedMedia[id];
+        const choice = id in choices ? choices[id] : needsReview ? undefined : saved;
+        const value =
+          choice?.model_binding_id ?? (choice === undefined && needsReview ? UNSELECTED : "");
+        const options = (bindings.data ?? [])
+          .filter((item) => item.media_type === id && item.purpose === bindingPurpose)
+          .map((item) => ({
+            value: item.id,
+            label: [item.model_id, item.connection_name].filter(Boolean).join(" · "),
+            disabled: !item.enabled,
+          }));
+        if (
+          saved?.status === "unavailable" ||
+          (saved && !options.some((item) => item.value === saved.model_binding_id))
+        ) {
+          const savedLabel = [saved.display_name, saved.connection_display_name]
+            .filter(Boolean)
+            .join(" · ");
+          const index = options.findIndex((item) => item.value === saved.model_binding_id);
+          const option = {
+            value: saved.model_binding_id,
+            label: `${savedLabel || "已保存模型"} · 当前不可用`,
+            disabled: true,
+          };
+          if (index < 0) options.push(option);
+          else options[index] = option;
+        }
+        return (
+          <Field key={id} id={`project-${id}-default`}>
+            <span>{label}</span>
+            <Select
+              aria-label={label}
+              value={value}
+              disabled={bindings.isPending || save.isPending || stale}
+              onChange={(bindingId) =>
+                edit({ [id]: bindingId ? { model_binding_id: bindingId } : null })
+              }
+              options={[
+                ...(needsReview ? [{ value: UNSELECTED, label: "请选择", disabled: true }] : []),
+                { value: "", label: "未配置" },
+                ...options,
+              ]}
+            />
+          </Field>
+        );
+      })}
       {voiceId && (
         <Field>
           <span>默认音色</span>
           {voices.length ? (
             <Select
-              value={String(voiceOptions.voice_id || "")}
-              onChange={(value) => setVoiceOptions({ ...voiceOptions, voice_id: value })}
-              options={voices.map((v) => ({ value: v, label: v }))}
+              aria-label="默认音色"
+              value={voiceOptions.voice_id ?? ""}
+              disabled={
+                save.isPending ||
+                stale ||
+                (savedMedia.voice?.status === "unavailable" && !("voice" in choices))
+              }
+              onChange={(value) =>
+                edit({
+                  voice: {
+                    model_binding_id: voiceId,
+                    options: { ...voiceOptions, voice_id: value || undefined },
+                  },
+                })
+              }
+              options={[
+                { value: "", label: "模型默认音色" },
+                ...voices.map((id) => ({ value: id, label: id })),
+              ]}
             />
           ) : (
             <Input
-              value={String(voiceOptions.voice_id || "")}
-              onChange={(e) => setVoiceOptions({ ...voiceOptions, voice_id: e.target.value })}
-              placeholder="输入该语音模型支持的音色 ID"
+              aria-label="默认音色"
+              value={voiceOptions.voice_id ?? ""}
+              disabled={
+                save.isPending ||
+                stale ||
+                (savedMedia.voice?.status === "unavailable" && !("voice" in choices))
+              }
+              onChange={(event) =>
+                edit({
+                  voice: {
+                    model_binding_id: voiceId,
+                    options: { ...voiceOptions, voice_id: event.target.value || undefined },
+                  },
+                })
+              }
+              placeholder="音色 ID（选填）"
             />
           )}
         </Field>
       )}
-      {legacy ? (
-        <Button disabled={!ready || reconcile.isPending} onClick={() => reconcile.mutate()}>
-          核对并迁移旧媒体配置
-        </Button>
-      ) : (
-        <Button disabled={!ready || save.isPending} onClick={() => save.mutate()}>
-          保存媒体默认
-        </Button>
+      {bindings.isSuccess && !bindings.data.some((item) => item.enabled) && (
+        <p>
+          <ExternalLink
+            type="link"
+            href={`/settings/models?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`}
+          >
+            前往平台模型设置接入服务
+          </ExternalLink>
+        </p>
       )}
+      <div className="toolbar">
+        <Button
+          type="button"
+          tone="primary"
+          disabled={
+            !bindings.isSuccess ||
+            !draft ||
+            stale ||
+            !complete ||
+            save.isPending ||
+            configReadFailed ||
+            (needsReview && !profile.review_fingerprint)
+          }
+          onClick={() => {
+            if (!draft) return;
+            save.mutate({
+              expected_version: draft.version,
+              media: draft.choices,
+              ...(needsReview && profile.review_fingerprint
+                ? { resolve_configuration: { review_fingerprint: profile.review_fingerprint } }
+                : {}),
+            });
+          }}
+        >
+          {needsReview ? "确认并保存三项默认" : "保存媒体默认"}
+        </Button>
+        {stale && (
+          <Button
+            type="button"
+            onClick={() => {
+              setDraft(null);
+              save.reset();
+            }}
+          >
+            放弃本次修改并加载最新配置
+          </Button>
+        )}
+      </div>
+      {stale && <p role="status">项目配置已更新，本次修改仍保留。</p>}
+      {save.isSuccess && <p role="status">媒体默认已保存。</p>}
+      {save.isError && <Alert type="error" description={save.error.message} />}
     </Card>
   );
 }

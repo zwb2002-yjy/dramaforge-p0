@@ -56,7 +56,6 @@ type ShotDesignPanelProps = {
   production?: (control: ShotDesignSaveControl) => ReactNode;
   promptsOpen?: boolean;
   onPromptsOpenChange?: (open: boolean) => void;
-  onOpenModelSettings?: () => void;
   lastFrameCount?: number;
 };
 
@@ -165,7 +164,6 @@ function ShotDesignPanelContent(
     production,
     promptsOpen,
     onPromptsOpenChange,
-    onOpenModelSettings,
     lastFrameCount = 0,
   }: ShotDesignPanelProps,
   ref: ForwardedRef<ShotDesignPanelHandle>,
@@ -527,7 +525,6 @@ function ShotDesignPanelContent(
           }
           disabled={!parsedDirectorState}
           onChange={(settings) => updateGenerationSettings(stage, settings)}
-          onOpenModelSettings={onOpenModelSettings}
         />
       ))}
 

@@ -14,7 +14,6 @@ import { designPreviewRoute } from "./routes/design-preview";
 import { knowledgeRoute } from "./routes/knowledge";
 import {
   settingsAccountRoute,
-  settingsDefaultsRoute,
   settingsIndexRoute,
   settingsModelsRoute,
   settingsProjectRoute,
@@ -39,7 +38,6 @@ const settingsRouteWithChildren = settingsRoute.addChildren([
   settingsAccountRoute,
   settingsWorkspacesRoute,
   settingsModelsRoute,
-  settingsDefaultsRoute,
   settingsProjectRoute,
 ]);
 

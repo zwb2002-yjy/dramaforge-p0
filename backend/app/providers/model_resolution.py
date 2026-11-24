@@ -19,11 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.providers.capabilities import Capability
 from app.providers.catalog_models import ModelCatalogEntry
-from app.providers.model_profiles.orm import ProductionModelProfile
-from app.providers.model_profiles.service import parse_bindings
-from app.providers.model_profiles.slots import ModelSlot
+from app.providers.model_profiles.service import ProductionModelProfileService
 from app.providers.models import ProviderConnection, ProviderModelBinding
-from app.shared.errors import ValidationAppError
 
 ResolutionSource = Literal[
     "request_override",
@@ -80,22 +77,15 @@ class ExecutionModelResolver:
         self,
         *,
         project: Project,
-        slot: ModelSlot,
         capability: Capability,
         purpose: str,
         mode_id: str | None,
-        requested_model_id: str | None = None,
         requested_binding_id: UUID | None = None,
     ) -> ExecutionModelResolution:
-        profile = await self._session.scalar(
-            select(ProductionModelProfile).where(
-                ProductionModelProfile.project_id == project.id,
-                ProductionModelProfile.workspace_id == project.workspace_id,
-            )
-        )
-        if profile is not None and profile.media_config_version == 1:
+        profiles = ProductionModelProfileService(self._session)
+        profile = await profiles.get_project_profile(project_id=project.id)
+        if await profiles.project_configuration_needs_review(project, profile):
             return ExecutionModelResolution(
-                requested_model_id=requested_model_id,
                 source="project_profile",
                 status="UNAVAILABLE",
                 reason="MODEL_MEDIA_REVIEW_REQUIRED",
@@ -108,27 +98,9 @@ class ExecutionModelResolver:
                 binding_id=requested_binding_id,
                 purpose=purpose,
             )
-            requested = (
-                self._model_identity(concrete) if concrete is not None else requested_model_id
-            )
             return self._resolution_for(
                 concrete=concrete,
-                requested_model_id=requested,
-                source="request_override",
-                capability=capability,
-                mode_id=mode_id,
-                native_options={},
-            )
-
-        if requested_model_id is not None:
-            concrete = await self._binding_for_model(
-                workspace_id=project.workspace_id,
-                model_id=requested_model_id,
-                purpose=purpose,
-            )
-            return self._resolution_for(
-                concrete=concrete,
-                requested_model_id=requested_model_id,
+                requested_model_id=self._model_identity(concrete),
                 source="request_override",
                 capability=capability,
                 mode_id=mode_id,
@@ -148,20 +120,13 @@ class ExecutionModelResolver:
             if binding_id
             else None
         )
-        # An old slot may carry authored parameters. Its model never selects a
-        # binding; retain its parameters only for the exact same immutable id.
-        slot_options = {}
-        if profile is not None and binding_id is not None:
-            saved = parse_bindings(profile.bindings).get(slot)
-            if saved and saved.enabled and saved.model_id == f"binding:{binding_id}":
-                slot_options = saved.native_options
         return self._resolution_for(
             concrete=concrete,
             requested_model_id=self._model_identity(concrete),
             source="project_profile",
             capability=capability,
             mode_id=mode_id,
-            native_options=slot_options,
+            native_options={},
             missing_reason="MODEL_BINDING_MISSING"
             if binding_id is None
             else "MODEL_BINDING_UNAVAILABLE",
@@ -170,45 +135,7 @@ class ExecutionModelResolver:
     async def _binding_by_id(
         self, *, workspace_id: UUID, binding_id: UUID, purpose: str
     ) -> _ConcreteBinding | None:
-        return await self._query_binding(
-            workspace_id=workspace_id,
-            purpose=purpose,
-            binding_id=binding_id,
-            model_id=None,
-        )
-
-    async def _binding_for_model(
-        self, *, workspace_id: UUID, model_id: str, purpose: str
-    ) -> _ConcreteBinding | None:
-        if model_id.startswith("binding:"):
-            try:
-                binding_id = UUID(model_id.removeprefix("binding:"))
-            except ValueError as exc:
-                raise ValidationAppError("Model binding identity is invalid") from exc
-            return await self._binding_by_id(
-                workspace_id=workspace_id,
-                binding_id=binding_id,
-                purpose=purpose,
-            )
-        provider_type, raw_model_id = self._split_model_id(model_id)
-        return await self._query_binding(
-            workspace_id=workspace_id,
-            purpose=purpose,
-            binding_id=None,
-            model_id=raw_model_id,
-            provider_type=provider_type,
-        )
-
-    async def _query_binding(
-        self,
-        *,
-        workspace_id: UUID,
-        purpose: str,
-        binding_id: UUID | None,
-        model_id: str | None,
-        provider_type: str | None = None,
-    ) -> _ConcreteBinding | None:
-        statement = (
+        result = await self._session.execute(
             select(ProviderModelBinding, ProviderConnection, ModelCatalogEntry)
             .join(ProviderConnection, ProviderConnection.id == ProviderModelBinding.connection_id)
             .outerjoin(
@@ -217,27 +144,16 @@ class ExecutionModelResolver:
             )
             .where(
                 ProviderModelBinding.workspace_id == workspace_id,
+                ProviderModelBinding.id == binding_id,
                 ProviderModelBinding.purpose == purpose,
                 ProviderModelBinding.enabled.is_(True),
+                ProviderConnection.workspace_id == workspace_id,
                 ProviderConnection.enabled.is_(True),
             )
-            .order_by(ProviderModelBinding.updated_at.desc())
         )
-        if binding_id is not None:
-            statement = statement.where(ProviderModelBinding.id == binding_id)
-        if model_id is not None:
-            statement = statement.where(ProviderModelBinding.model_id == model_id)
-        if provider_type is not None:
-            statement = statement.where(ProviderConnection.provider_type == provider_type)
-        rows = (await self._session.execute(statement)).all()
-        if not rows:
+        row = result.one_or_none()
+        if row is None:
             return None
-        if len(rows) != 1:
-            raise ValidationAppError(
-                "Model name matches multiple bindings; select an explicit model binding",
-                details={"code": "MODEL_BINDING_AMBIGUOUS"},
-            )
-        row = rows[0]
         binding, connection, catalog_entry = row
         return _ConcreteBinding(
             binding=binding,
@@ -328,10 +244,3 @@ class ExecutionModelResolver:
         if concrete is None:
             return None
         return f"{concrete.connection.provider_type}/{concrete.binding.model_id}"
-
-    @staticmethod
-    def _split_model_id(model_id: str) -> tuple[str | None, str]:
-        provider_type, separator, raw_model_id = model_id.partition("/")
-        if separator and provider_type and raw_model_id:
-            return provider_type, raw_model_id
-        return None, model_id

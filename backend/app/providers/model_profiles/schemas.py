@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ModelSlotRead(BaseModel):
@@ -18,6 +18,7 @@ class ModelSlotRead(BaseModel):
 
 
 class BindingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     model_id: str = Field(min_length=1)
     native_options: dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True
@@ -34,6 +35,7 @@ class BindingRead(BaseModel):
 
 
 class ProfileCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)
     bindings: dict[str, BindingInput] = Field(default_factory=dict)
     is_default: bool = False
@@ -42,19 +44,88 @@ class ProfileCreate(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=120)
     bindings: dict[str, BindingInput] | None = None
     is_default: bool | None = None
     expected_version: int | None = None
 
 
-class SimpleModeApply(BaseModel):
-    """Simple-mode batch patch (spec §30/§77). ``bindings`` stays the truth."""
+class MediaDefaultInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-    llm_model_id: str | None = None
-    image_model_id: str | None = None
-    video_model_id: str | None = None
-    expected_version: int | None = None
+    model_binding_id: UUID
+
+
+class VoiceOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    voice_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class VoiceDefaultInput(MediaDefaultInput):
+    options: VoiceOptions = Field(default_factory=VoiceOptions)
+
+
+class ProjectMediaUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    image: MediaDefaultInput | None = None
+    video: MediaDefaultInput | None = None
+    voice: VoiceDefaultInput | None = None
+
+
+class ResolveConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    review_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ProjectProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=0)
+    media: ProjectMediaUpdate | None = None
+    bindings: dict[str, BindingInput] | None = None
+    resolve_configuration: ResolveConfiguration | None = None
+
+
+class MediaDefaultRead(BaseModel):
+    model_binding_id: UUID
+    display_name: str
+    connection_display_name: str
+    status: Literal["configured", "unavailable"]
+    blockers: list[str] = Field(default_factory=list)
+
+
+class VoiceDefaultRead(MediaDefaultRead):
+    options: dict[str, object] = Field(default_factory=dict)
+
+
+class ProjectMediaDefaults(BaseModel):
+    image: MediaDefaultRead | None = None
+    video: MediaDefaultRead | None = None
+    voice: VoiceDefaultRead | None = None
+
+
+class MediaConfigurationConflict(BaseModel):
+    purpose: str
+    reason: str
+    model_id: str | None = None
+    model_binding_id: UUID | None = None
+
+
+class ProjectProfileRead(BaseModel):
+    id: UUID | None
+    project_id: UUID
+    workspace_id: UUID
+    version: int
+    initialized: bool
+    migration_state: Literal["ready", "needs_review"]
+    media: ProjectMediaDefaults
+    bindings: dict[str, BindingRead]
+    review_fingerprint: str | None = None
+    configuration_conflicts: list[MediaConfigurationConflict] = Field(default_factory=list)
 
 
 class ProfileRead(BaseModel):

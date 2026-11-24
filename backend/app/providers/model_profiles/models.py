@@ -7,7 +7,6 @@ These are pure data models with no ORM/IO. A profile only references
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
@@ -15,26 +14,6 @@ from pydantic import BaseModel, Field
 
 from app.providers.capabilities import Capability
 from app.providers.model_profiles.slots import ModelSlot
-
-
-@dataclass(frozen=True)
-class MediaConfig:
-    """Project media defaults + voice options (D6, one CAS row)."""
-
-    media_config_version: int
-    image_model_binding_id: UUID | None
-    video_model_binding_id: UUID | None
-    voice_model_binding_id: UUID | None
-    voice_options: dict[str, object]
-
-
-@dataclass(frozen=True)
-class MediaConfigReview:
-    """Legacy media configuration evidence for an explicit reconciliation."""
-
-    media_config_version: int
-    review_fingerprint: str
-    conflicts: list[dict[str, object]]
 
 
 class ModelSlotBinding(BaseModel):
@@ -98,14 +77,3 @@ class ModelBackendBinding(BaseModel):
     provider_id: str
     model_family: str | None = None
     connection_id: str | None = None
-
-
-class SimpleModeSelection(BaseModel):
-    """Simple-mode LLM / Image / Video selection (spec §30/§77).
-
-    Converted into a bindings patch by the service — never stored as a second
-    source of truth."""
-
-    llm_model_id: str | None = None
-    image_model_id: str | None = None
-    video_model_id: str | None = None

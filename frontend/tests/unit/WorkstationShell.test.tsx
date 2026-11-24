@@ -486,11 +486,11 @@ describe("Workstation shell", () => {
     expect(overview.queryByText("从一个想法开始")).not.toBeInTheDocument();
   });
 
-  it("opens the default-model settings section at its stable route", async () => {
+  it("opens the platform model settings at their stable route", async () => {
     mockAuthenticatedHome();
-    const { router } = renderApp("/settings/defaults");
+    const { router } = renderApp("/settings/models");
     expect(await screen.findByTestId("model-settings-page")).toBeInTheDocument();
-    expect(router.state.location.pathname).toBe("/settings/defaults");
+    expect(router.state.location.pathname).toBe("/settings/models");
     expect(await screen.findByRole("heading", { name: "模型设置" })).toBeVisible();
   });
 

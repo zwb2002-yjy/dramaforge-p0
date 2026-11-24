@@ -109,23 +109,6 @@ P0_SLOTS: frozenset[ModelSlot] = frozenset(
     }
 )
 
-# Simple-mode groups (spec §30/§78): LLM / Image / Video map onto these slots.
-# ``bindings`` stays the single source of truth; simple mode is a batch patch.
-SIMPLE_MODE_SLOT_GROUPS: dict[str, list[ModelSlot]] = {
-    "llm": [
-        ModelSlot.PLANNING_BRIEF,
-        ModelSlot.PLANNING_SCRIPT,
-        ModelSlot.PLANNING_STORYBOARD,
-    ],
-    "image": [
-        ModelSlot.VISUAL_CHARACTER,
-        ModelSlot.VISUAL_STORYBOARD,
-        ModelSlot.VISUAL_KEYFRAME,
-    ],
-    "video": [ModelSlot.VIDEO_SHOT],
-}
-
-
 def slot_definition(slot: ModelSlot) -> ModelSlotDefinition:
     """Return the definition for a slot, raising for unknown slots."""
     definition = MODEL_SLOT_DEFINITIONS.get(slot)

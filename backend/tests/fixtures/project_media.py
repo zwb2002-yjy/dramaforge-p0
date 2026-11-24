@@ -2,6 +2,8 @@
 
 from uuid import UUID
 
+from app.access.models import Project
+from app.providers.model_profiles.schemas import ProjectProfileUpdate
 from app.providers.model_profiles.service import ProductionModelProfileService
 from app.providers.models import ProviderModelBinding
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,25 +13,16 @@ async def select_project_media(
     session: AsyncSession, project_id: UUID, binding: ProviderModelBinding
 ) -> None:
     service = ProductionModelProfileService(session)
+    project = await session.get(Project, project_id)
+    assert project is not None
     profile = await service.get_project_profile(project_id=project_id)
-    if profile is None:
-        profile = await service.create(
-            workspace_id=binding.workspace_id,
-            project_id=project_id,
-            actor_id=binding.created_by,
-            name="Project media",
-            bindings={},
-        )
-    await service.update_media_config(
-        profile_id=profile.id,
-        expected_version=profile.version,
+    await service.save_project_configuration(
+        project=project,
         actor_id=binding.created_by,
-        image_model_binding_id=binding.id
-        if binding.media_type == "image"
-        else profile.image_model_binding_id,
-        video_model_binding_id=binding.id
-        if binding.media_type == "video"
-        else profile.video_model_binding_id,
-        voice_model_binding_id=profile.voice_model_binding_id,
-        voice_options=dict(profile.voice_options),
+        body=ProjectProfileUpdate.model_validate(
+            {
+                "expected_version": profile.version if profile else 0,
+                "media": {binding.media_type: {"model_binding_id": binding.id}},
+            }
+        ),
     )

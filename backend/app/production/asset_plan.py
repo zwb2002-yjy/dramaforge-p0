@@ -270,12 +270,10 @@ async def build_asset_image_plan(
         session, project=project, requested_binding_id=body.requested_binding_id
     )
     from app.providers.capabilities import Capability
-    from app.providers.model_profiles.slots import ModelSlot
     from app.providers.model_resolution import ExecutionModelResolver
 
     resolution = await ExecutionModelResolver(session).resolve(
         project=project,
-        slot=ModelSlot.VISUAL_KEYFRAME,
         capability=Capability.IMAGE_GENERATE,
         purpose="keyframe",
         mode_id=body.mode_id,
@@ -567,7 +565,6 @@ async def build_asset_video_plan(
 ) -> AssetVideoPlanRead:
     """Read-only asset video plan; the target must be a video asset, never a shot."""
     from app.providers.capabilities import Capability
-    from app.providers.model_profiles.slots import ModelSlot
     from app.providers.model_resolution import ExecutionModelResolver
 
     asset = await session.scalar(
@@ -642,7 +639,6 @@ async def build_asset_video_plan(
     )
     resolution = await ExecutionModelResolver(session).resolve(
         project=project,
-        slot=ModelSlot.VIDEO_SHOT,
         capability=capability,
         purpose="video",
         mode_id=body.mode_id,

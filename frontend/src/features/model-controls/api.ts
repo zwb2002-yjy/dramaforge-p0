@@ -242,28 +242,17 @@ export async function updateWorkspaceModelProfile(
   );
 }
 
-export async function applySimpleMode(
-  workspaceId: string,
-  profileId: string,
-  body: components["schemas"]["SimpleModeApply"],
-): Promise<ModelProfileRead> {
-  const csrf = await fetchCsrf();
-  return apiSend(
-    "POST",
-    `/api/v1/workspaces/${workspaceId}/model-profiles/${profileId}/simple-mode`,
-    body,
-    csrf,
-  );
-}
+export type ProjectProfileRead = components["schemas"]["ProjectProfileRead"];
+export type ProjectProfileUpdate = components["schemas"]["ProjectProfileUpdate"];
 
-export function getProjectModelProfile(projectId: string): Promise<ModelProfileRead> {
+export function getProjectModelProfile(projectId: string): Promise<ProjectProfileRead> {
   return apiGet(`/api/v1/projects/${projectId}/model-profile`);
 }
 
 export async function putProjectModelProfile(
   projectId: string,
-  body: components["schemas"]["ProfileUpdate"],
-): Promise<ModelProfileRead> {
+  body: ProjectProfileUpdate,
+): Promise<ProjectProfileRead> {
   const csrf = await fetchCsrf();
   return apiSend("PUT", `/api/v1/projects/${projectId}/model-profile`, body, csrf);
 }
@@ -303,8 +292,6 @@ export async function listModels(
   return apiGetList<ModelRead>(`/api/v1/models${query}`, workspaceId, signal);
 }
 
-export type MediaConfigRead = components["schemas"]["MediaConfigRead"];
-export type MediaConfigReviewRead = components["schemas"]["MediaConfigReviewRead"];
 export type ModelBindingOptionRead = components["schemas"]["ModelBindingOptionRead"];
 
 export function listWorkspaceModelBindings(
@@ -314,61 +301,5 @@ export function listWorkspaceModelBindings(
   const suffix = mediaType ? `?media_type=${encodeURIComponent(mediaType)}` : "";
   return apiGetList<ModelBindingOptionRead>(
     `/api/v1/workspaces/${workspaceId}/model-bindings${suffix}`,
-  );
-}
-
-export function getMediaConfig(workspaceId: string, profileId: string): Promise<MediaConfigRead> {
-  return apiGet<MediaConfigRead>(
-    `/api/v1/workspaces/${workspaceId}/model-profiles/${profileId}/media-config`,
-  );
-}
-
-export async function putMediaConfig(
-  workspaceId: string,
-  profileId: string,
-  body: {
-    expected_version: number;
-    image_model_binding_id: string | null;
-    video_model_binding_id: string | null;
-    voice_model_binding_id: string | null;
-    voice_options: Record<string, unknown>;
-  },
-): Promise<MediaConfigRead> {
-  const csrf = await fetchCsrf();
-  return apiSend<MediaConfigRead>(
-    "PUT",
-    `/api/v1/workspaces/${workspaceId}/model-profiles/${profileId}/media-config`,
-    body,
-    csrf,
-  );
-}
-
-export function reviewMediaConfig(
-  workspaceId: string,
-  profileId: string,
-): Promise<MediaConfigReviewRead> {
-  return apiGet<MediaConfigReviewRead>(
-    `/api/v1/workspaces/${workspaceId}/model-profiles/${profileId}/media-config/review`,
-  );
-}
-
-export async function reconcileMediaConfig(
-  workspaceId: string,
-  profileId: string,
-  body: {
-    expected_version: number;
-    review_fingerprint: string;
-    image_model_binding_id: string | null;
-    video_model_binding_id: string | null;
-    voice_model_binding_id: string | null;
-    voice_options: Record<string, unknown>;
-  },
-): Promise<MediaConfigRead> {
-  const csrf = await fetchCsrf();
-  return apiSend<MediaConfigRead>(
-    "POST",
-    `/api/v1/workspaces/${workspaceId}/model-profiles/${profileId}/media-config/reconcile`,
-    body,
-    csrf,
   );
 }

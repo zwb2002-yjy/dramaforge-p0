@@ -139,14 +139,14 @@ def test_model_slots_api(api: tuple[TestClient, Any]) -> None:
     ids = [s["id"] for s in slots.json()]
     assert "planning.brief" in ids
     assert "planning.script" in ids
-    assert "visual.keyframe" in ids
-    assert "video.shot" in ids
-    assert "audio.tts" not in ids
+    assert set(ids) == {"planning.brief", "planning.script", "planning.storyboard"}
     script = next(s for s in slots.json() if s["id"] == "planning.script")
     assert script["capabilities"] == ["text.generate"]
 
 
-def test_workspace_profile_crud_and_simple_mode(api: tuple[TestClient, Any]) -> None:
+def test_workspace_text_profile_rejects_retired_writes_and_remains_configurable(
+    api: tuple[TestClient, Any],
+) -> None:
     client, _ = api
     workspace_id = _register(client)
     text_id = _managed_text(client, workspace_id)
@@ -164,17 +164,28 @@ def test_workspace_profile_crud_and_simple_mode(api: tuple[TestClient, Any]) -> 
     assert profile["version"] == 1
     assert profile["bindings"]["planning.script"]["model_id"] == text_id
 
-    # simple mode batch patch (LLM / Image / Video → slot groups)
-    simple = client.post(
-        f"/api/v1/workspaces/{workspace_id}/model-profiles/{profile['id']}/simple-mode",
+    endpoint = f"/api/v1/workspaces/{workspace_id}/model-profiles/{profile['id']}"
+    headers = {CSRF_HEADER: _csrf(client)}
+    assert client.post(f"{endpoint}/simple-mode", json={}, headers=headers).status_code == 404
+    assert client.put(f"{endpoint}/media-config", json={}, headers=headers).status_code == 404
+    retired_slot = client.put(
+        endpoint, headers=headers, json={"bindings": {"visual.keyframe": {"model_id": "image"}}}
+    )
+    assert retired_slot.status_code == 422
+    assert retired_slot.json()["details"]["code"] == "MODEL_PROFILE_MEDIA_SLOT_RETIRED"
+    saved = client.put(
+        endpoint,
         json={
-            "llm_model_id": text_id,
+            "bindings": {
+                "planning.brief": {"model_id": text_id},
+                "planning.script": {"model_id": text_id},
+            },
             "expected_version": 1,
         },
-        headers={CSRF_HEADER: _csrf(client)},
+        headers=headers,
     )
-    assert simple.status_code == 200, simple.text
-    updated = simple.json()
+    assert saved.status_code == 200, saved.text
+    updated = saved.json()
     assert updated["version"] == 2
     assert updated["bindings"]["planning.brief"]["model_id"] == text_id
     assert updated["bindings"]["planning.script"]["model_id"] == text_id
@@ -207,7 +218,7 @@ def test_workspace_profile_path_must_match_selected_workspace(
     assert response.status_code == 404, response.text
 
 
-def test_project_media_inheritance_preserves_non_media_options_and_profile_metadata(api):
+def test_editing_planning_preserves_read_only_historical_slots_and_metadata(api):
     from app.access.models import Project, User
     from app.providers.model_profiles.orm import ProductionModelProfile
     from sqlalchemy import select
@@ -251,7 +262,9 @@ def test_project_media_inheritance_preserves_non_media_options_and_profile_metad
     async def verify_saved():
         async with factory() as session:
             saved = await session.get(ProductionModelProfile, profile_id)
-            assert saved.bindings == {"planning.script": text_binding}
+            assert saved.bindings["planning.script"] == text_binding
+            assert saved.bindings["visual.keyframe"]["model_id"] == "binding:old-image"
+            assert saved.bindings["video.shot"]["model_id"] == "binding:old-video"
             assert saved.name == "Keep existing project name"
             assert saved.is_default is False
             assert saved.project_id == UUID(project_id)
@@ -347,7 +360,7 @@ def test_execution_preflight_requires_immutable_connection_revision(
     }
 
 
-def test_effective_preview_retains_saved_workspace_media_and_text_identities(
+def test_effective_text_preview_and_project_media_keep_distinct_identities(
     api: tuple[TestClient, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import httpx
@@ -378,17 +391,15 @@ def test_effective_preview_retains_saved_workspace_media_and_text_identities(
 
     monkeypatch.setattr(httpx.AsyncClient, "get", catalog)
 
-    async def seed() -> dict[str, dict[str, str]]:
+    async def seed() -> dict:
         async with factory() as session:
             user = (await session.scalars(select(User))).one()
             project = await session.get(Project, UUID(project_id))
             assert project is not None
             await seed_model_infra(session, project=project, user=user)
             media = list(await session.scalars(select(ProviderModelBinding)))
-            bindings = {
-                "video.shot" if item.media_type == "video" else "visual.keyframe": {
-                    "model_id": f"binding:{item.id}"
-                }
+            selections = {
+                item.media_type: {"model_binding_id": str(item.id)}
                 for item in media
             }
             service = GatewayModelService(
@@ -408,19 +419,25 @@ def test_effective_preview_retains_saved_workspace_media_and_text_identities(
                     base_url="https://preview.example.test/v1",
                 ),
             )
-            bindings["planning.script"] = {
+            text = {"planning.script": {
                 "model_id": f"litellm/{connection.id}/{connection.gateway_ref['alias']}"
-            }
+            }}
             await session.commit()
-            return bindings
+            return {"bindings": text, "media": selections}
 
-    bindings = _run_create(seed())
+    choices = _run_create(seed())
+    bindings = choices["bindings"]
     saved = client.put(
         f"/api/v1/projects/{project_id}/model-profile",
-        json={"bindings": bindings, "expected_version": 1},
+        json={**choices, "expected_version": 1},
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert saved.status_code == 200, saved.text
+    assert saved.json()["media"]["image"]["status"] == "configured"
+    assert (
+        saved.json()["media"]["video"]["model_binding_id"]
+        == choices["media"]["video"]["model_binding_id"]
+    )
     request_count = len(requests)
     response = client.get(f"/api/v1/projects/{project_id}/model-bindings/effective")
     assert response.status_code == 200, response.text
@@ -577,11 +594,13 @@ def test_batch_dispatch_contract_bounds_operation_count_without_money() -> None:
 
 
 def test_project_profile_snapshot_on_first_write(api: tuple[TestClient, Any]) -> None:
-    client, _ = api
+    from app.providers.model_profiles.orm import ProductionModelProfile
+
+    client, factory = api
     workspace_id = _register(client)
     text_id = _managed_text(client, workspace_id)
     project_id = _create_project(client, workspace_id)
-    client.post(
+    workspace_profile = client.post(
         f"/api/v1/workspaces/{workspace_id}/model-profiles",
         json={
             "name": "默认方案",
@@ -590,17 +609,61 @@ def test_project_profile_snapshot_on_first_write(api: tuple[TestClient, Any]) ->
         },
         headers={CSRF_HEADER: _csrf(client)},
     )
-    # First project write snapshots the workspace default (spec §54).
+    assert workspace_profile.status_code == 201, workspace_profile.text
+
+    async def seed_old_workspace_slot():
+        async with factory() as session:
+            stored = await session.get(ProductionModelProfile, UUID(workspace_profile.json()["id"]))
+            assert stored is not None
+            stored.bindings = {**stored.bindings, "video.shot": {"model_id": "legacy-video"}}
+            await session.commit()
+
+    _run_create(seed_old_workspace_slot())
+    project_endpoint = f"/api/v1/projects/{project_id}/model-profile"
+    unconfigured = client.get(project_endpoint)
+    assert unconfigured.status_code == 200
+    assert unconfigured.json()["version"] == 0
+    assert unconfigured.json()["initialized"] is False
+    assert unconfigured.json()["media"] == {"image": None, "video": None, "voice": None}
+    invalid_slot = client.put(
+        project_endpoint, headers={CSRF_HEADER: _csrf(client)},
+        json={"expected_version": 0, "bindings": {"video.shot": {"model_id": "old"}}},
+    )
+    assert invalid_slot.status_code == 422
+    assert client.get(project_endpoint).json()["version"] == 0
+
+    # First write preserves workspace text without creating a media default.
     put = client.put(
         f"/api/v1/projects/{project_id}/model-profile",
-        json={"name": "项目方案"},
+        json={"expected_version": 0, "media": {"image": None}},
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert put.status_code == 200, put.text
     profile = put.json()
     assert profile["project_id"] == project_id
+    assert profile["version"] == 1
+    assert profile["media"] == {"image": None, "video": None, "voice": None}
+    assert client.put(
+        project_endpoint, headers={CSRF_HEADER: _csrf(client)},
+        json={"expected_version": 0, "media": {"video": None}},
+    ).status_code == 409
+    workspace_profile_url = (
+        f"/api/v1/workspaces/{workspace_id}/model-profiles/{profile['id']}"
+    )
+    assert client.get(workspace_profile_url).status_code == 404
+    assert client.put(
+        workspace_profile_url, headers={CSRF_HEADER: _csrf(client)}, json={"name": "wrong scope"}
+    ).status_code == 404
     assert profile["bindings"]["planning.script"]["model_id"] == text_id
 
     got = client.get(f"/api/v1/projects/{project_id}/model-profile")
     assert got.status_code == 200, got.text
     assert got.json()["id"] == profile["id"]
+
+    async def verify_no_media_copy():
+        async with factory() as session:
+            stored = await session.get(ProductionModelProfile, UUID(profile["id"]))
+            assert stored is not None
+            assert stored.bindings.keys() == {"planning.script"}
+
+    _run_create(verify_no_media_copy())

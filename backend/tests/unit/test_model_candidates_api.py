@@ -199,12 +199,7 @@ def _mark_binding_account_verified(factory: Any, model_binding_id: str) -> None:
 def test_project_provider_bindings_can_be_read_back_with_their_model_identity(
     api: tuple[TestClient, Any],
 ) -> None:
-    """The settings surface must answer "which model serves this purpose?".
-
-    Decision 2026-09-19 (#9): a read-only project binding API. Previously only PUT
-    existed, so a refresh lost the answer and the page could only print a raw
-    binding id.
-    """
+    """Old explicit rows remain readable while current selection uses project defaults."""
     client, factory = api
     keyring_key = Fernet.generate_key().decode("ascii")
     client.post(
@@ -273,7 +268,49 @@ def test_project_provider_bindings_can_be_read_back_with_their_model_identity(
         json={"model_binding_id": model_binding_id},
         headers={CSRF_HEADER: _csrf(client)},
     )
-    assert saved.status_code == 200, saved.text
+    assert saved.status_code == 404, saved.text
+
+    async def seed_legacy_binding() -> None:
+        from app.access.models import Project
+        from app.providers.models import ProjectProviderBinding
+
+        async with factory() as session:
+            project = await session.get(Project, UUID(project_id))
+            binding = await session.get(ProviderModelBinding, UUID(model_binding_id))
+            assert project is not None and binding is not None
+            session.add(
+                ProjectProviderBinding(
+                    project_id=project.id,
+                    workspace_id=project.workspace_id,
+                    purpose="keyframe",
+                    model_binding_id=binding.id,
+                    selection_strategy="explicit_binding",
+                    updated_by=binding.updated_by,
+                )
+            )
+            await session.commit()
+
+    asyncio.run(seed_legacy_binding())
+    profile_url = f"/api/v1/projects/{project_id}/model-profile"
+    review = client.get(profile_url).json()
+    assert review["migration_state"] == "needs_review"
+    assert review["configuration_conflicts"][0]["model_binding_id"] == model_binding_id
+    media = {"image": {"model_binding_id": model_binding_id}, "video": None, "voice": None}
+    assert client.put(
+        profile_url,
+        json={"expected_version": 0, "media": media},
+        headers={CSRF_HEADER: _csrf(client)},
+    ).status_code == 409
+    resolved = client.put(
+        profile_url,
+        json={
+            "expected_version": 0, "media": media,
+            "resolve_configuration": {"review_fingerprint": review["review_fingerprint"]},
+        },
+        headers={CSRF_HEADER: _csrf(client)},
+    )
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["media"]["image"]["model_binding_id"] == model_binding_id
 
     listed = client.get(f"/api/v1/projects/{project_id}/provider-bindings")
     assert listed.status_code == 200, listed.text

@@ -1,14 +1,13 @@
 """Production Model Profile service (spec §11, §30, §54–§57, §62).
 
-Owns the two-level profile model (Workspace default + Project profile), versioned
-updates with optimistic locking, simple-mode batch mapping, and strict save-time
-validation against the :class:`ModelRegistry` (spec §64–§66). The service only
-*selects* models — execution always flows through the CapabilityRouter
-(spec §17, §134 rules 3–4).
+Owns workspace text profiles, project text and media configuration, and
+save-time validation. Execution consumes a separately frozen model selection.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from functools import lru_cache
 from typing import Any, cast
@@ -20,35 +19,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.providers.capabilities import Capability
+from app.providers.catalog_models import ModelCatalogEntry
+from app.providers.catalog_publication import effective_publication_lifecycle
 from app.providers.model_profiles.errors import (
     profile_not_found,
     profile_slot_unknown,
     profile_version_conflict,
 )
 from app.providers.model_profiles.models import (
-    MediaConfig,
-    MediaConfigReview,
     ModelProfileSnapshot,
     ModelSlotBinding,
     ResolvedModelBinding,
-    SimpleModeSelection,
 )
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.model_profiles.schemas import (
     BindingRead,
+    MediaConfigurationConflict,
+    MediaDefaultRead,
     ProfileRead,
     ProfileValidationIssue,
+    ProjectMediaDefaults,
+    ProjectProfileRead,
+    ProjectProfileUpdate,
+    VoiceDefaultRead,
 )
 from app.providers.model_profiles.slots import (
     MODEL_SLOT_DEFINITIONS,
-    SIMPLE_MODE_SLOT_GROUPS,
     ModelSlot,
     slot_definition,
 )
-from app.providers.models import ProviderModelBinding
+from app.providers.models import ProjectProviderBinding, ProviderConnection, ProviderModelBinding
 from app.providers.registry import ModelRegistry, RegisteredModel
 from app.providers.validator import validate_parameter
-from app.shared.errors import ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+
+_MEDIA_PURPOSES = {"image": "keyframe", "video": "video", "voice": "voice"}
 
 
 @lru_cache(maxsize=1)
@@ -114,6 +119,12 @@ def bindings_to_json(bindings: dict[ModelSlot, ModelSlotBinding]) -> dict[str, o
         }
         for binding in bindings.values()
     }
+
+
+def parse_planning_bindings(raw: dict[str, object]) -> dict[ModelSlot, ModelSlotBinding]:
+    return parse_bindings(
+        {slot: value for slot, value in raw.items() if slot.startswith("planning.")}
+    )
 
 
 class ProfileValidationReport:
@@ -184,6 +195,7 @@ class ProductionModelProfileService:
                 select(ProductionModelProfile)
                 .where(ProductionModelProfile.id == profile_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             ),
         )
         if profile is None:
@@ -236,225 +248,317 @@ class ProductionModelProfileService:
             profile = await self.get_workspace_default(workspace_id=project.workspace_id)
         return profile
 
-    async def media_config(self, *, profile_id: UUID) -> MediaConfig:
-        profile = await self.get(profile_id=profile_id)
-        return self._media_config(profile)
+    async def project_configuration_needs_review(
+        self, project: Project, profile: ProductionModelProfile | None
+    ) -> bool:
+        if profile is not None:
+            return profile.media_config_version == 1
+        return bool(await self._legacy_project_bindings(project))
 
-    @staticmethod
-    def _media_slots_in_bindings(bindings: dict[str, object]) -> list[dict[str, object]]:
-        conflicts: list[dict[str, object]] = []
-        for slot_value in sorted(bindings):
-            if slot_value.startswith(("visual.", "video.")):
-                raw = bindings.get(slot_value)
-                model_id = raw.get("model_id") if isinstance(raw, dict) else None
-                conflicts.append({"slot": slot_value, "model_id": model_id})
-        return conflicts
+    async def _legacy_project_bindings(self, project: Project) -> list[ProjectProviderBinding]:
+        return list(
+            await self._session.scalars(
+                select(ProjectProviderBinding)
+                .where(
+                    ProjectProviderBinding.project_id == project.id,
+                    ProjectProviderBinding.workspace_id == project.workspace_id,
+                )
+                .order_by(ProjectProviderBinding.purpose)
+            )
+        )
 
-    @staticmethod
-    def _legacy_review_fingerprint(profile: ProductionModelProfile) -> str:
-        import hashlib
-        import json
-
+    async def _project_configuration_review(
+        self, project: Project, profile: ProductionModelProfile | None
+    ) -> tuple[str, list[MediaConfigurationConflict]] | None:
+        if profile is not None and profile.media_config_version != 1:
+            return None
+        legacy_bindings = await self._legacy_project_bindings(project)
+        if profile is None and not legacy_bindings:
+            return None
+        visible_ids = set(
+            await self._session.scalars(
+                select(ProviderModelBinding.id).where(
+                    ProviderModelBinding.workspace_id == project.workspace_id,
+                    ProviderModelBinding.id.in_([row.model_binding_id for row in legacy_bindings]),
+                )
+            )
+        ) if legacy_bindings else set()
+        conflicts = [
+            MediaConfigurationConflict(
+                purpose="image" if slot.startswith("visual.") else "video",
+                reason=slot,
+                model_id=raw.get("model_id") if isinstance(raw, dict) else None,
+            )
+            for slot, raw in sorted(profile.bindings.items() if profile else [])
+            if slot.startswith(("visual.", "video."))
+        ]
+        conflicts.extend(
+            MediaConfigurationConflict(
+                purpose="image" if row.purpose == "keyframe" else row.purpose,
+                reason="legacy_project_binding",
+                model_binding_id=(
+                    row.model_binding_id if row.model_binding_id in visible_ids else None
+                ),
+            )
+            for row in legacy_bindings
+        )
         canonical = json.dumps(
             {
-                "version": profile.version,
-                "media_config_version": profile.media_config_version,
-                "bindings": profile.bindings,
+                "project_id": str(project.id),
+                "version": profile.version if profile else 0,
+                "conflicts": [conflict.model_dump(mode="json") for conflict in conflicts],
+                "legacy_bindings": [str(row.id) for row in legacy_bindings],
             },
-            ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
-            default=str,
         )
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return hashlib.sha256(canonical.encode()).hexdigest(), conflicts
 
-    async def media_config_review(self, *, profile_id: UUID) -> MediaConfigReview:
-        profile = await self.get(profile_id=profile_id)
-        return MediaConfigReview(
-            media_config_version=profile.media_config_version,
-            review_fingerprint=self._legacy_review_fingerprint(profile),
-            conflicts=self._media_slots_in_bindings(dict(profile.bindings)),
+    async def _media_binding_projection(
+        self, workspace_id: UUID, binding_id: UUID, *, media_type: str, purpose: str
+    ) -> tuple[ProviderModelBinding | None, MediaDefaultRead]:
+        binding = await self._session.get(ProviderModelBinding, binding_id, populate_existing=True)
+        if binding is None or binding.workspace_id != workspace_id:
+            return None, MediaDefaultRead(
+                model_binding_id=binding_id,
+                display_name="",
+                connection_display_name="",
+                status="unavailable",
+                blockers=["MODEL_MEDIA_BINDING_SCOPE"],
+            )
+        connection = await self._session.get(
+            ProviderConnection, binding.connection_id, populate_existing=True
+        )
+        if connection is not None and connection.workspace_id != workspace_id:
+            connection = None
+        catalog = (
+            await self._session.get(ModelCatalogEntry, binding.catalog_entry_id)
+            if binding.catalog_entry_id is not None
+            else None
+        )
+        blockers = []
+        if binding.media_type != media_type or binding.purpose != purpose:
+            blockers.append("MODEL_MEDIA_BINDING_KIND")
+        if not binding.enabled or connection is None or not connection.enabled:
+            blockers.append("MODEL_MEDIA_BINDING_DISABLED")
+        if connection is not None and (
+            catalog is None
+            or catalog.media_kind != media_type
+            or catalog.provider_type != connection.provider_type
+            or catalog.protocol_profile != connection.protocol_profile
+            or catalog.contract_manifest_hash != binding.capability_manifest_hash
+            or binding.invoke_model_value != binding.model_id
+            or effective_publication_lifecycle(
+                catalog.provider_type, catalog.protocol_profile, catalog.model_id, catalog.lifecycle
+            ) != "active"
+        ):
+            blockers.append("MODEL_BINDING_CONTRACT_INACTIVE")
+        return binding, MediaDefaultRead(
+            model_binding_id=binding_id,
+            display_name=catalog.display_name if catalog is not None else binding.model_id,
+            connection_display_name=connection.display_name if connection is not None else "",
+            status="unavailable" if blockers else "configured",
+            blockers=blockers,
         )
 
-    async def reconcile_media_config(
+    async def read_project_configuration(
+        self, project: Project, profile: ProductionModelProfile | None = None
+    ) -> ProjectProfileRead:
+        if profile is None:
+            profile = await self.get_project_profile(project_id=project.id)
+        result = ProjectProfileRead(
+            id=profile.id if profile is not None else None,
+            project_id=project.id,
+            workspace_id=project.workspace_id,
+            version=profile.version if profile is not None else 0,
+            initialized=profile is not None,
+            migration_state="ready",
+            media=ProjectMediaDefaults(),
+            bindings={},
+        )
+        if profile is not None:
+            result.bindings = await self.binding_reads(
+                workspace_id=project.workspace_id,
+                bindings=parse_planning_bindings(profile.bindings),
+            )
+        review = await self._project_configuration_review(project, profile)
+        if review is not None:
+            result.migration_state = "needs_review"
+            result.review_fingerprint, result.configuration_conflicts = review
+        elif profile is not None:
+            media = ProjectMediaDefaults()
+            for media_type, purpose in _MEDIA_PURPOSES.items():
+                binding_id = getattr(profile, f"{media_type}_model_binding_id")
+                if binding_id is None:
+                    continue
+                _, item = await self._media_binding_projection(
+                    project.workspace_id, binding_id, media_type=media_type, purpose=purpose
+                )
+                if media_type == "voice":
+                    voice_id = profile.voice_options.get("voice_id")
+                    media.voice = VoiceDefaultRead(
+                        **item.model_dump(),
+                        options={"voice_id": voice_id} if isinstance(voice_id, str) else {},
+                    )
+                else:
+                    setattr(media, media_type, item)
+            result.media = media
+        return result
+
+    async def save_project_configuration(
         self,
         *,
-        profile_id: UUID,
+        project: Project,
         actor_id: UUID,
-        expected_version: int,
-        review_fingerprint: str,
-        image_model_binding_id: UUID | None = None,
-        video_model_binding_id: UUID | None = None,
-        voice_model_binding_id: UUID | None = None,
-        voice_options: dict[str, object] | None = None,
+        body: ProjectProfileUpdate,
+        bindings: dict[ModelSlot, ModelSlotBinding] | None = None,
     ) -> ProductionModelProfile:
-        """Explicitly reconcile a legacy (version 1) profile into D6 media columns."""
-        profile = await self._get_for_update(profile_id=profile_id)
-        if profile.version != expected_version:
-            raise profile_version_conflict(expected_version, profile.version)
-        if profile.media_config_version != 1:
-            raise ValidationAppError(
-                "this profile already uses the D6 media configuration",
+        # The project row exists even before the first configuration write.
+        # Serialize first writes on it so the second caller sees version 1.
+        await self._session.execute(
+            select(Project.id).where(Project.id == project.id).with_for_update()
+        )
+        existing = await self.get_project_profile(project_id=project.id)
+        profile = await self._get_for_update(profile_id=existing.id) if existing else None
+        version = profile.version if profile is not None else 0
+        if body.expected_version != version:
+            raise profile_version_conflict(body.expected_version, version)
+
+        review = await self._project_configuration_review(project, profile)
+        resolution = body.resolve_configuration
+        changes = body.media.model_fields_set if body.media is not None else set()
+        if review is not None and (changes or resolution):
+            if resolution is None:
+                raise ConflictError(
+                    "review legacy media configuration before saving",
+                    details={"code": "MODEL_MEDIA_REVIEW_REQUIRED"},
+                )
+            if resolution.review_fingerprint != review[0]:
+                raise ConflictError(
+                    "legacy media configuration changed; review it again",
+                    details={"code": "MODEL_MEDIA_REVIEW_CHANGED"},
+                )
+            if changes != _MEDIA_PURPOSES.keys():
+                raise ValidationAppError(
+                    "select or clear each media default to complete review",
+                    details={"code": "MODEL_MEDIA_REVIEW_INCOMPLETE"},
+                )
+        elif resolution is not None:
+            raise ConflictError(
+                "there is no legacy media configuration to review",
                 details={"code": "MODEL_MEDIA_ALREADY_RECONCILED"},
             )
-        if self._legacy_review_fingerprint(profile) != review_fingerprint:
-            raise ValidationAppError(
-                "legacy media configuration changed; review it again",
-                details={"code": "MODEL_MEDIA_REVIEW_CHANGED"},
-            )
-        if profile.project_id is None:
-            raise ValidationAppError(
-                "workspace-level profiles cannot carry media defaults",
-                details={"code": "MODEL_MEDIA_WORKSPACE_SCOPE"},
-            )
-        options = dict(voice_options or {})
-        if image_model_binding_id is not None:
-            await self._media_binding(
-                profile.workspace_id,
-                image_model_binding_id,
-                media_type="image",
-                purpose="keyframe",
-            )
-        if video_model_binding_id is not None:
-            await self._media_binding(
-                profile.workspace_id,
-                video_model_binding_id,
-                media_type="video",
-                purpose="video",
-            )
-        if voice_model_binding_id is not None:
-            await self._media_binding(
-                profile.workspace_id,
-                voice_model_binding_id,
-                media_type="voice",
-                purpose="voice",
-            )
-        if voice_model_binding_id is None and options:
-            raise ValidationAppError(
-                "voice options require a voice model binding",
-                details={"code": "MODEL_VOICE_OPTIONS_WITHOUT_BINDING"},
-            )
-        remaining = {
-            key: value
-            for key, value in dict(profile.bindings).items()
-            if not key.startswith(("visual.", "video."))
-        }
-        report = self.validate_bindings(parse_bindings(remaining))
-        report.raise_if_invalid()
-        profile.bindings = remaining
-        profile.image_model_binding_id = image_model_binding_id
-        profile.video_model_binding_id = video_model_binding_id
-        profile.voice_model_binding_id = voice_model_binding_id
-        profile.voice_options = options
-        profile.media_config_version = 2
-        profile.updated_by = actor_id
-        profile.version += 1
-        profile.updated_at = _now()
-        await self._session.flush()
-        return profile
 
-    def _media_config(self, profile: ProductionModelProfile) -> MediaConfig:
-        return MediaConfig(
-            media_config_version=profile.media_config_version,
-            image_model_binding_id=profile.image_model_binding_id,
-            video_model_binding_id=profile.video_model_binding_id,
-            voice_model_binding_id=profile.voice_model_binding_id,
-            voice_options=dict(profile.voice_options),
-        )
-
-    async def _media_binding(
-        self,
-        workspace_id: UUID,
-        binding_id: UUID,
-        *,
-        media_type: str,
-        purpose: str,
-    ) -> ProviderModelBinding:
-        binding = await self._session.get(ProviderModelBinding, binding_id)
-        if binding is None or binding.workspace_id != workspace_id:
-            raise ValidationAppError(
-                "media binding does not belong to this workspace",
-                details={"code": "MODEL_MEDIA_BINDING_SCOPE"},
-            )
-        if binding.media_type != media_type or binding.purpose != purpose:
-            raise ValidationAppError(
-                "media binding does not match its media type and purpose",
-                details={
-                    "code": "MODEL_MEDIA_BINDING_KIND",
-                    "expected_media_type": media_type,
-                    "expected_purpose": purpose,
-                },
-            )
-        return binding
-
-    async def update_media_config(
-        self,
-        *,
-        profile_id: UUID,
-        actor_id: UUID,
-        expected_version: int,
-        image_model_binding_id: UUID | None = None,
-        video_model_binding_id: UUID | None = None,
-        voice_model_binding_id: UUID | None = None,
-        voice_options: dict[str, object] | None = None,
-    ) -> ProductionModelProfile:
-        """One CAS decision covering the three media defaults and voice options."""
-        profile = await self._get_for_update(profile_id=profile_id)
-        if profile.version != expected_version:
-            raise profile_version_conflict(expected_version, profile.version)
-        options = dict(voice_options or {})
-        if profile.project_id is None:
-            if (
-                image_model_binding_id is not None
-                or video_model_binding_id is not None
-                or voice_model_binding_id is not None
-                or options
-            ):
-                raise ValidationAppError(
-                    "workspace-level profiles cannot carry media defaults",
-                    details={"code": "MODEL_MEDIA_WORKSPACE_SCOPE"},
+        if body.media is not None:
+            for media_type in changes:
+                selected = getattr(body.media, media_type)
+                if selected is None:
+                    continue
+                binding, projection = await self._media_binding_projection(
+                    project.workspace_id,
+                    selected.model_binding_id,
+                    media_type=media_type,
+                    purpose=_MEDIA_PURPOSES[media_type],
                 )
+                if binding is None:
+                    raise NotFoundError("media model binding not found")
+                if projection.blockers:
+                    raise ValidationAppError(
+                        "media model binding is unavailable",
+                        details={
+                            "code": projection.blockers[0],
+                            "field_path": f"media.{media_type}",
+                        },
+                    )
+            if body.media.voice is not None and body.media.voice.options.voice_id is not None:
+                from app.providers.voice_binding import voice_ids_from_schema
+
+                voice_binding = await self._session.get(
+                    ProviderModelBinding, body.media.voice.model_binding_id
+                )
+                if voice_binding is not None and voice_binding.catalog_entry_id is not None:
+                    entry = await self._session.get(
+                        ModelCatalogEntry, voice_binding.catalog_entry_id
+                    )
+                    voices = (
+                        voice_ids_from_schema(entry.option_schema_json) if entry is not None else []
+                    )
+                    if voices and body.media.voice.options.voice_id not in voices:
+                        raise ValidationAppError(
+                            "voice does not belong to the selected model",
+                            details={
+                                "code": "VOICE_UNKNOWN_FOR_BINDING",
+                                "field_path": "media.voice.options.voice_id",
+                            },
+                        )
+
+        if profile is None:
+            profile = await self.create(
+                workspace_id=project.workspace_id,
+                actor_id=actor_id,
+                name="项目模型方案",
+                bindings=bindings or {},
+                project_id=project.id,
+            )
+            if bindings is None:
+                workspace_default = await self.get_workspace_default(
+                    workspace_id=project.workspace_id
+                )
+                if workspace_default is not None:
+                    profile.bindings = bindings_to_json(
+                        parse_planning_bindings(workspace_default.bindings)
+                    )
+            if review is not None and resolution is None:
+                profile.media_config_version = 1
         else:
-            if image_model_binding_id is not None:
-                await self._media_binding(
-                    profile.workspace_id,
-                    image_model_binding_id,
-                    media_type="image",
-                    purpose="keyframe",
+            if bindings is not None:
+                await self._ensure_workspace_registry(project.workspace_id)
+                self._set_planning_bindings(profile, bindings)
+            profile.version += 1
+
+        if body.media is not None:
+            for media_type in changes:
+                selected = getattr(body.media, media_type)
+                setattr(
+                    profile, f"{media_type}_model_binding_id",
+                    selected.model_binding_id if selected is not None else None,
                 )
-            if video_model_binding_id is not None:
-                await self._media_binding(
-                    profile.workspace_id,
-                    video_model_binding_id,
-                    media_type="video",
-                    purpose="video",
+            if "voice" in changes:
+                profile.voice_options = (
+                    body.media.voice.options.model_dump(exclude_none=True)
+                    if body.media.voice is not None
+                    else {}
                 )
-            if voice_model_binding_id is not None:
-                await self._media_binding(
-                    profile.workspace_id,
-                    voice_model_binding_id,
-                    media_type="voice",
-                    purpose="voice",
-                )
-            if voice_model_binding_id is None and options:
-                raise ValidationAppError(
-                    "voice options require a voice model binding",
-                    details={"code": "MODEL_VOICE_OPTIONS_WITHOUT_BINDING"},
-                )
-        profile.image_model_binding_id = image_model_binding_id
-        profile.video_model_binding_id = video_model_binding_id
-        profile.voice_model_binding_id = voice_model_binding_id
-        profile.voice_options = options
-        profile.media_config_version = 2
+        if resolution is not None:
+            profile.media_config_version = 2
         profile.updated_by = actor_id
-        profile.version += 1
         profile.updated_at = _now()
         await self._session.flush()
         return profile
 
-    # ------------------------------------------------------------------
-    # Writes
-    # ------------------------------------------------------------------
+    @staticmethod
+    def _require_planning_bindings(bindings: dict[ModelSlot, ModelSlotBinding]) -> None:
+        for slot in bindings:
+            if not slot.startswith("planning."):
+                raise ValidationAppError(
+                    "media defaults require an exact project model binding",
+                    details={"code": "MODEL_PROFILE_MEDIA_SLOT_RETIRED", "slot": str(slot)},
+                )
+
+    def _set_planning_bindings(
+        self, profile: ProductionModelProfile, bindings: dict[ModelSlot, ModelSlotBinding]
+    ) -> None:
+        self._require_planning_bindings(bindings)
+        existing = parse_planning_bindings(profile.bindings)
+        changed = {
+            slot: binding for slot, binding in bindings.items() if existing.get(slot) != binding
+        }
+        self.validate_bindings(changed).raise_if_invalid()
+        # Legacy slots are preserved as review evidence, separate from text choices.
+        historical = {
+            slot: raw for slot, raw in profile.bindings.items() if not slot.startswith("planning.")
+        }
+        profile.bindings = {**historical, **bindings_to_json(bindings)}
 
     async def create(
         self,
@@ -467,18 +571,14 @@ class ProductionModelProfileService:
         project_id: UUID | None = None,
         copy_from: UUID | None = None,
     ) -> ProductionModelProfile:
-        """Create a profile. ``copy_from`` snapshots another profile's bindings
-        into this one (spec §54 Snapshot — creating a project copies the
-        workspace default rather than live-inheriting)."""
+        """Create a profile; workspace copies include only text bindings."""
         await self._ensure_workspace_registry(workspace_id)
+        self._require_planning_bindings(bindings)
         if copy_from is not None:
             source = await self.get(profile_id=copy_from)
-            if source.workspace_id != workspace_id:
-                raise ValidationAppError(
-                    "copy_from profile belongs to a different workspace",
-                    details={"code": "MODEL_PROFILE_COPY_SCOPE"},
-                )
-            bindings = parse_bindings(source.bindings)
+            if source.workspace_id != workspace_id or source.project_id is not None:
+                raise NotFoundError("workspace text profile not found")
+            bindings = parse_planning_bindings(source.bindings)
         report = self.validate_bindings(bindings)
         report.raise_if_invalid()
         if is_default and project_id is None:
@@ -521,13 +621,7 @@ class ProductionModelProfileService:
         if name is not None:
             profile.name = name
         if bindings is not None:
-            existing = parse_bindings(profile.bindings)
-            changed = {
-                slot: binding for slot, binding in bindings.items() if existing.get(slot) != binding
-            }
-            report = self.validate_bindings(changed)
-            report.raise_if_invalid()
-            profile.bindings = bindings_to_json(bindings)
+            self._set_planning_bindings(profile, bindings)
         if is_default is not None and profile.project_id is None:
             if is_default and not profile.is_default:
                 await self._clear_workspace_default(
@@ -536,47 +630,6 @@ class ProductionModelProfileService:
                     exclude_id=profile.id,
                 )
             profile.is_default = is_default
-        profile.updated_by = actor_id
-        profile.version += 1
-        profile.updated_at = _now()
-        await self._session.flush()
-        return profile
-
-    async def apply_simple_mode(
-        self,
-        *,
-        profile_id: UUID,
-        selection: SimpleModeSelection,
-        actor_id: UUID,
-        expected_version: int | None = None,
-    ) -> ProductionModelProfile:
-        """Simple-mode batch patch (spec §30/§77/§78): LLM / Image / Video map to
-        slot groups. ``bindings`` stays the single source of truth."""
-        profile = await self._get_for_update(profile_id=profile_id)
-        await self._ensure_workspace_registry(profile.workspace_id)
-        if expected_version is not None and profile.version != expected_version:
-            raise profile_version_conflict(expected_version, profile.version)
-        bindings = parse_bindings(profile.bindings)
-        patches: dict[str, str | None] = {
-            "llm": selection.llm_model_id,
-            "image": selection.image_model_id,
-            "video": selection.video_model_id,
-        }
-        changed: dict[ModelSlot, ModelSlotBinding] = {}
-        for group, model_id in patches.items():
-            if model_id is None:
-                continue
-            for slot in SIMPLE_MODE_SLOT_GROUPS[group]:
-                current = bindings.get(slot)
-                if current is not None and current.model_id == model_id:
-                    continue
-                changed[slot] = ModelSlotBinding(slot=slot, model_id=model_id)
-        if not changed:
-            return profile
-        report = self.validate_bindings(changed)
-        report.raise_if_invalid()
-        bindings.update(changed)
-        profile.bindings = bindings_to_json(bindings)
         profile.updated_by = actor_id
         profile.version += 1
         profile.updated_at = _now()
@@ -784,7 +837,7 @@ class ProductionModelProfileService:
         return result
 
     async def profile_read(self, profile: ProductionModelProfile) -> ProfileRead:
-        bindings = parse_bindings(profile.bindings)
+        bindings = parse_planning_bindings(profile.bindings)
         reads = await self.binding_reads(
             workspace_id=profile.workspace_id,
             bindings=bindings,
@@ -811,7 +864,7 @@ class ProductionModelProfileService:
         if profile is None:
             return ModelProfileSnapshot(profile_id=None, profile_version=None, bindings={})
         snapshot: dict[ModelSlot, ResolvedModelBinding] = {}
-        for slot, binding in parse_bindings(profile.bindings).items():
+        for slot, binding in parse_planning_bindings(profile.bindings).items():
             if not binding.enabled:
                 continue
             definition = slot_definition(slot)

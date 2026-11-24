@@ -83,11 +83,10 @@ async def resolve_voice_binding(
     requested_binding_id: UUID | None = None,
     frozen_execution: bool = False,
 ) -> VoiceBindingStatus:
-    profile = await ProductionModelProfileService(session).get_project_profile(
-        project_id=project.id
-    )
+    profiles = ProductionModelProfileService(session)
+    profile = await profiles.get_project_profile(project_id=project.id)
     default_id = profile.voice_model_binding_id if profile is not None else None
-    if profile is not None and profile.media_config_version == 1 and not frozen_execution:
+    if not frozen_execution and await profiles.project_configuration_needs_review(project, profile):
         return replace(_missing(), status="unavailable", reason_code="MODEL_MEDIA_REVIEW_REQUIRED")
     binding_id = requested_binding_id if requested_binding_id is not None else default_id
     if binding_id is None:
