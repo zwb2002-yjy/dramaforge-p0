@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
 
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.project_files import ExtractionAcceptance, ProjectFileService
 from app.assets.source_models import SourceExtraction
-from app.assets.source_parser import MAX_SOURCE_BYTES, source_capabilities
-from app.shared.errors import AppError
+from app.assets.source_parser import source_capabilities
 from app.storage.minio_store import get_object_store
 
 router = APIRouter(tags=["project-files"], dependencies=[Depends(require_selected_workspace)])
@@ -206,19 +209,12 @@ async def upload_source(
     expected_version: int | None = Query(default=None, ge=1),
 ) -> ProjectFileRead:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    data = bytearray()
-    async for chunk in request.stream():
-        if len(data) + len(chunk) > MAX_SOURCE_BYTES:
-            raise AppError(
-                code="SOURCE_TOO_LARGE", message="Source exceeds upload limit", status_code=413
-            )
-        data.extend(chunk)
     service = ProjectFileService(
         session, store=get_object_store(), actor=user, project_id=project_id
     )
     revision = await service.upload(
         filename=filename,
-        data=bytes(data),
+        data=request.stream(),
         mime_type=request.headers.get("content-type", "application/octet-stream"),
         request_key=request_key,
         file_id=file_id,
@@ -349,18 +345,25 @@ async def download_source(
     service = ProjectFileService(
         session, store=get_object_store(), actor=user, project_id=project_id
     )
-    revision, data = await service.original(revision_id)
-    return Response(
-        content=data,
-        media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": (
-                f"attachment; filename*=UTF-8''{quote(revision.filename, safe='')}"
-            ),
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    work = TemporaryDirectory(prefix="df-source-download-")
+    try:
+        original = Path(work.name) / "original"
+        revision = await service.original(revision_id, destination=original)
+        return FileResponse(
+            original,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": (
+                    f"attachment; filename*=UTF-8''{quote(revision.filename, safe='')}"
+                ),
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+            background=BackgroundTask(work.cleanup),
+        )
+    except BaseException:
+        work.cleanup()
+        raise
 
 
 @router.post(

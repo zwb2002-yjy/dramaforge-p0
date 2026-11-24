@@ -18,6 +18,10 @@ class MediaTransferError(ValueError):
     pass
 
 
+class MediaTransferLimitError(MediaTransferError):
+    pass
+
+
 @dataclass(frozen=True)
 class MaterializedFile:
     path: Path
@@ -33,11 +37,15 @@ async def materialize_stream(
     max_bytes: int,
     expected_size: int | None = None,
     expected_hash: str | None = None,
+    allow_empty: bool = False,
 ) -> MaterializedFile:
     """Create, never overwrite; incomplete files and opened streams are closed."""
     created = False
     try:
-        if max_bytes <= 0 or (expected_size is not None and not 0 < expected_size <= max_bytes):
+        minimum_size = 0 if allow_empty else 1
+        if max_bytes <= 0 or (
+            expected_size is not None and not minimum_size <= expected_size <= max_bytes
+        ):
             raise MediaTransferError("Media size is outside the allowed range")
         digest, size = hashlib.sha256(), 0
         with destination.open("xb") as output:
@@ -47,11 +55,11 @@ async def materialize_stream(
                     raise MediaTransferError("Media stream chunk exceeds the bounded buffer")
                 size += len(chunk)
                 if size > max_bytes or (expected_size is not None and size > expected_size):
-                    raise MediaTransferError("Media stream exceeds the allowed size")
+                    raise MediaTransferLimitError("Media stream exceeds the allowed size")
                 digest.update(chunk)
                 output.write(chunk)
                 await asyncio.sleep(0)
-        if not size or (expected_size is not None and size != expected_size):
+        if size < minimum_size or (expected_size is not None and size != expected_size):
             raise MediaTransferError("Media stream is truncated or empty")
         content_hash = digest.hexdigest()
         if expected_hash is not None and content_hash != expected_hash:

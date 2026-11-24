@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
@@ -33,9 +35,16 @@ from app.shared.errors import (
     NotFoundError,
     ValidationAppError,
 )
+from app.storage.materialized import (
+    MaterializedFile,
+    MediaTransferError,
+    MediaTransferLimitError,
+    materialize_stream,
+)
 from app.storage.minio_store import ObjectStore
 
 EXTRACTION_EVENT = "project_file.extraction_requested"
+SOURCE_SPOOL_CHUNK_BYTES = 64 * 1024
 
 
 class SourceAcceptanceError(AppError):
@@ -100,6 +109,22 @@ def _fragment_content_hash(parsed: ParsedSource) -> str:
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+async def _single_source_chunk(data: bytes) -> AsyncIterator[bytes]:
+    yield data
+
+
+async def _bounded_source_chunks(data: bytes | AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    chunks = _single_source_chunk(data) if isinstance(data, bytes) else data
+    try:
+        async for chunk in chunks:
+            for offset in range(0, len(chunk), SOURCE_SPOOL_CHUNK_BYTES):
+                yield chunk[offset : offset + SOURCE_SPOOL_CHUNK_BYTES]
+    finally:
+        close = getattr(chunks, "aclose", None)
+        if close is not None:
+            await close()
 
 
 
@@ -179,34 +204,33 @@ class ProjectFileService:
             raise NotFoundError("source revision not found")
         return item, revision
 
-    async def original(self, revision_id: UUID) -> tuple[ProjectFileRevision, bytes]:
+    async def original(self, revision_id: UUID, *, destination: Path) -> ProjectFileRevision:
         item, revision = await self.read_revision(revision_id)
         if item.detached_at:
             raise NotFoundError("source is no longer available")
-        return revision, await self._original_bytes(revision)
+        await self._stage_original(revision, destination=destination)
+        return revision
 
-    async def _original_bytes(self, revision: ProjectFileRevision) -> bytes:
+    async def _stage_original(self, revision: ProjectFileRevision, *, destination: Path) -> None:
         if await self.store.get_size(object_key=revision.object_key) != revision.byte_size:
             raise ValidationAppError("Source storage integrity mismatch")
-        data = b""
-        if revision.byte_size:
-            data = await self.store.get_range(
-                object_key=revision.object_key,
-                offset=0,
-                length=revision.byte_size,
+        try:
+            await materialize_stream(
+                self.store.iter_bytes(object_key=revision.object_key),
+                destination=destination,
+                max_bytes=MAX_SOURCE_BYTES,
+                expected_size=revision.byte_size,
+                expected_hash=revision.content_hash,
+                allow_empty=True,
             )
-        if (
-            len(data) != revision.byte_size
-            or hashlib.sha256(data).hexdigest() != revision.content_hash
-        ):
-            raise ValidationAppError("Source storage integrity mismatch")
-        return data
+        except MediaTransferError as exc:
+            raise ValidationAppError("Source storage integrity mismatch") from exc
 
     async def upload(
         self,
         *,
         filename: str,
-        data: bytes,
+        data: bytes | AsyncIterator[bytes],
         mime_type: str,
         request_key: str,
         file_id: UUID | None = None,
@@ -219,12 +243,42 @@ class ProjectFileService:
             or any(c in filename for c in "\x00/\\")
             or not 1 <= len(request_key) <= 160
             or not 1 <= len(mime_type) <= 120
-            or len(data) > MAX_SOURCE_BYTES
         ):
             raise ValidationAppError("Invalid source upload metadata or size")
         if (file_id is None) != (expected_version is None):
             raise ValidationAppError("File updates require an expected version")
-        content_hash = hashlib.sha256(data).hexdigest()
+        with TemporaryDirectory(prefix="df-source-") as work:
+            try:
+                original = await materialize_stream(
+                    _bounded_source_chunks(data),
+                    destination=Path(work) / "original",
+                    max_bytes=MAX_SOURCE_BYTES,
+                    allow_empty=True,
+                )
+            except MediaTransferLimitError as exc:
+                raise AppError(
+                    code="SOURCE_TOO_LARGE", message="Source exceeds upload limit", status_code=413,
+                ) from exc
+            return await self._admit_upload(
+                original=original,
+                filename=filename,
+                mime_type=mime_type,
+                request_key=request_key,
+                file_id=file_id,
+                expected_version=expected_version,
+            )
+
+    async def _admit_upload(
+        self,
+        *,
+        original: MaterializedFile,
+        filename: str,
+        mime_type: str,
+        request_key: str,
+        file_id: UUID | None,
+        expected_version: int | None,
+    ) -> ProjectFileRevision:
+        content_hash = original.content_hash
         request_hash = hashlib.sha256(
             json.dumps(
                 [filename, content_hash, mime_type, str(file_id), expected_version],
@@ -253,14 +307,14 @@ class ProjectFileService:
             if existing.detached_at or existing.version != expected_version:
                 raise ConflictError("Source association changed")
         object_key = f"projects/{self.project_id}/sources/{content_hash}"
-        stored = await self.store.put_bytes(
+        stored = await self.store.put_file(
             object_key=object_key,
-            data=data,
+            path=original.path,
             mime_type="application/octet-stream",
         )
         if (
             stored.content_hash != content_hash
-            or stored.byte_size != len(data)
+            or stored.byte_size != original.byte_size
             or stored.object_key != object_key
         ):
             raise ValidationAppError("Source storage integrity mismatch")
@@ -302,7 +356,7 @@ class ProjectFileService:
             filename=filename,
             object_key=object_key,
             content_hash=content_hash,
-            byte_size=len(data),
+            byte_size=original.byte_size,
             mime_type=mime_type,
             request_key=request_key,
             request_hash=request_hash,
@@ -500,12 +554,14 @@ class ProjectFileService:
             profile_error = "source_profile_drift"
         # Local storage/CPU only. A temporary store failure leaves the durable
         # pending event recoverable; an invalid document becomes a per-file error.
-        data = await self._original_bytes(revision)
         if profile_error is not None:
             parsed, error = None, profile_error
         else:
             try:
-                parsed = await self._parse(revision, data)
+                with TemporaryDirectory(prefix="df-source-") as work:
+                    original = Path(work) / "original"
+                    await self._stage_original(revision, destination=original)
+                    parsed = await self._parse(revision, original)
                 error = None
             except SourceParseError as exc:
                 parsed, error = None, exc.code
@@ -529,8 +585,9 @@ class ProjectFileService:
         await self.session.flush()
         return revision
 
-    async def _parse(self, revision: ProjectFileRevision, data: bytes) -> ParsedSource:
+    async def _parse(self, revision: ProjectFileRevision, original: Path) -> ParsedSource:
         """Page-ranged PDFs resume from verified block receipts; other formats parse once."""
+        data = await asyncio.to_thread(original.read_bytes)
         extension = PurePosixPath(revision.filename.replace("\\", "/")).suffix.lower()
         if extension == ".pdf":
             return await parse_pdf_with_blocks(

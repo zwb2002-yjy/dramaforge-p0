@@ -7,6 +7,7 @@ from uuid import UUID
 
 from app.access.models import User, Workspace
 from app.api.v1 import project_files
+from app.assets import project_files as source_service
 from app.assets.project_files import ProjectFileService
 from app.shared.security import CSRF_HEADER
 from app.storage.minio_store import InMemoryObjectStore
@@ -19,6 +20,22 @@ from test_director_turn_api import api as api
 def test_http_upload_background_extract_versions_unlink_and_scope(api, monkeypatch):
     client, factory = api
     store = InMemoryObjectStore()
+    uploaded_files = []
+    streamed_reads = []
+    put_file = store.put_file
+    iter_bytes = store.iter_bytes
+
+    async def upload_file(**kwargs):
+        uploaded_files.append(kwargs["object_key"])
+        return await put_file(**kwargs)
+
+    async def stream_original(**kwargs):
+        streamed_reads.append(kwargs["object_key"])
+        async for chunk in iter_bytes(**kwargs):
+            yield chunk
+
+    monkeypatch.setattr(store, "put_file", upload_file)
+    monkeypatch.setattr(store, "iter_bytes", stream_original)
     monkeypatch.setattr(project_files, "get_object_store", lambda: store)
     workspace = _register(client)
     project = _project(client, workspace, "Sources")
@@ -32,6 +49,8 @@ def test_http_upload_background_extract_versions_unlink_and_scope(api, monkeypat
     )
     assert response.status_code == 201, response.text
     source = response.json()
+    original_key = f"projects/{project}/sources/{source['content_hash']}"
+    assert uploaded_files == [original_key]
     assert source["status"] == "pending" and source["source_available"]
     assert "object_key" not in source and "excerpts" not in source
     revision_path = f"/api/v1/projects/{project}/file-revisions/{source['revision_id']}"
@@ -72,6 +91,7 @@ def test_http_upload_background_extract_versions_unlink_and_scope(api, monkeypat
         downloaded.content == original and downloaded.headers["x-content-type-options"] == "nosniff"
     )
     assert downloaded.headers["content-disposition"].startswith("attachment;")
+    assert streamed_reads == [original_key, original_key]
     replay = client.post(path, params=query, content=original, headers={CSRF_HEADER: _csrf(client)})
     assert replay.json()["revision_id"] == source["revision_id"]
     changed = client.post(
@@ -187,7 +207,7 @@ def test_storage_failure_is_per_file_retry_is_fenced_and_upload_is_bounded(api, 
     assert replay.json()["event_id"] == acceptance["event_id"]
     assert client.get(path + "/" + broken["id"]).json()["status"] == "parsed"
     assert client.get(path + "/" + broken["id"]).json()["attempt"] == 2
-    monkeypatch.setattr(project_files, "MAX_SOURCE_BYTES", 2)
+    monkeypatch.setattr(source_service, "MAX_SOURCE_BYTES", 2)
     oversized = client.post(
         path,
         params={"filename": "large.txt", "request_key": "large"},
