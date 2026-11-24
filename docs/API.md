@@ -1372,10 +1372,10 @@ I5-01a已实施（迁移0114）：`GET /public-assets`（q/kind/status/limit/off
 `GET /public-assets/{pub}`、`GET /public-assets/{pub}/items`、`PATCH /public-assets/{pub}`
 （expected_revision CAS 撤回/恢复，恢复重验源版本formal）、`GET/POST /projects/{p}/public-asset-links`、
 `PATCH /projects/{p}/public-asset-links/{link}`（expected_version CAS label/detach/reattach，重连重验资格）。
-发布由`PublicAssetService.publish(asset_version, PublicDisplay)`创建：仅formal版本、至少一个真实媒体引用，
-冻结safe_name/description/style_labels与publication_hash，items来自AssetVersionReference；
-跨项目读模型不含source_project_id/source_asset_id/object_key/私有研究/Prompt；status/availability每次读取
-按源版本状态重算。同project/publication自然键唯一（异key 409 `PUBLIC_LINK_EXISTS`），request_key重放回原链接。
+`PublicAssetService.publish(asset_version, PublicDisplay)` 只为具有可追溯生成成员的正式版本创建登记。
+服务根据已确认的安全名称、说明、标签与生成媒体引用生成 `publication_hash`。
+跨项目读模型仅返回安全展示、状态和成员等库内字段。可用性在每次读取时按源版本状态重新核对。
+同项目同登记的自然键唯一。异键冲突返回 409 `PUBLIC_LINK_EXISTS`，同键重放返回原链接。
 I5-01b已实施owner_preview内容流：`GET/HEAD /public-assets/{pub}/items/{item}/content`按owner+publication+item
 窄读，publication不可用/源版本非formal/artifact非available统一404；返回`Accept-Ranges: bytes`、
 `X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`；单Range合法返回206+`Content-Range`，
@@ -1413,13 +1413,13 @@ publication可用，写入AssetVersion的base两列（仅元数据变体，不�
 版本历史返回固定的 base_publication_id/base_public_asset_link_id。后续本地修改继承该基线，采用或新建时复核当前公共资格；同key异载荷409
 `ASSET_CREATION_REQUEST_REUSED`。
 
-I5-02b已实施promote采用回执（迁移0116）：`POST /projects/{p}/assets/{a}/versions/{v}/promote`
-请求改为`{request_key,expected_asset_version:int>=1,public_display?}`，201新建/同key重放200，
-返回`AssetAdoptionReceipt`；`expected_asset_version`指Asset行version，陈旧409
-`ASSET_STALE_VERSION`；同一版本已采用再用新key promote返回409 `ASSET_VERSION_ALREADY_ADOPTED`
-（details含原asset_version_id/accepted_asset_revision，不重切current）；提供`public_display`时同一事务发布。
-采用事实记在AssetVersion的adoption_request_key/hash/adopted_asset_revision。version-create候选回执与
-`base_public_asset_link_id`仍待实施。
+I5-02b 的采用回执随 R16 沿用。`POST /projects/{p}/assets/{a}/versions/{v}/promote`
+接受 `{request_key,expected_asset_version:int>=1,public_display?,eligibility_fingerprint?}`。
+首次成功返回 201，同键重放返回 200，均使用 `AssetAdoptionReceipt`。`expected_asset_version` 指 Asset 行版本，
+陈旧时返回 409 `ASSET_STALE_VERSION`。用新键再次采用同一版本返回 409 `ASSET_VERSION_ALREADY_ADOPTED`，
+details 含原 `asset_version_id` 与 `accepted_asset_revision`。生成素材须先读取资格预览，并在确认采用时提交该指纹和安全展示字段。
+只把经核验的生成成员与首次采用登记在同一事务。采用事实记在 AssetVersion 的 `adoption_request_key`、
+`adoption_request_hash` 与 `adopted_asset_revision`。候选创建回执与项目变体基线沿前述 I5-02c 入口。
 
 I5-02a已实施（迁移0115）：`POST /projects/{p}/shots/{s}/references`支持`source:"public"`分支：
 `{source:"public",public_asset_link_id,publication_item_id,purpose,stage,label,sort_order}`，服务解析并校验
