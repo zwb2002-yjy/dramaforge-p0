@@ -16,6 +16,7 @@ from app.assets.from_artifact_service import (
     list_adopted_media_members,
     read_adopted_media_member,
     read_media_origin_snapshots,
+    verified_native_edit_media,
 )
 from app.assets.render_lineage import render_origins_available
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
@@ -183,6 +184,14 @@ async def private_source_revisions(
         originals = await read_media_origin_snapshots(session, project_id, frontier)
         if set(originals) != frontier:
             raise denied()
+        declared = {
+            subject.artifact_id for subject in subjects.values() if subject.artifact_id in frontier
+        }
+        unproven = {key: value for key, value in originals.items() if key not in declared}
+        if unproven and set(unproven) != await verified_native_edit_media(
+            session, project_id, unproven,
+        ):
+            raise denied()
         dependencies = {subject.artifact_id for subject in subjects.values() if subject.artifact_id}
         for source_id, (run_id, snapshot) in originals.items():
             if run_id is None:
@@ -218,8 +227,10 @@ def _origin_inputs(
     """Require recorded edges for known frozen inputs and retain local render ancestry."""
     inputs: set[UUID] = set()
     identity = snapshot.get("execution_identity")
-    if isinstance(identity, dict):
-        references = identity.get("resolved_references", [])
+    if "execution_identity" in snapshot:
+        if not isinstance(identity, dict):
+            raise ValueError("invalid original execution identity")
+        references = identity["resolved_references"]
         if not isinstance(references, list) or len(references) > 1024:
             raise ValueError("invalid original media references")
         inputs = {UUID(item["artifact_id"]) for item in references}

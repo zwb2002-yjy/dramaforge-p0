@@ -219,6 +219,7 @@ async def test_schema2_refuses_public_material_without_a_real_link(session: Asyn
 async def _adopted_version(session: AsyncSession, *, project: Project, user: User):
     """One formal, current asset version with a playable video reference."""
     from app.assets.models import Asset, AssetVersion, AssetVersionReference
+    from app.assets.source_use import SourceUseService
 
     asset = Asset(project_id=project.id, kind="character", name="Hero", version=1)
     session.add(asset)
@@ -259,6 +260,12 @@ async def _adopted_version(session: AsyncSession, *, project: Project, user: Use
     )
     session.add(reference)
     await session.flush()
+    await SourceUseService(session, actor=user, project=project).declare(
+        artifact_id=media.id,
+        allowed_uses=["creation", "export"],
+        statement="合成剪辑素材的项目内用途",
+        request_key=f"private-edit:{media.id}",
+    )
     return asset, version, media, reference
 
 

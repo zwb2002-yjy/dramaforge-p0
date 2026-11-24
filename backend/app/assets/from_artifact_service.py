@@ -436,6 +436,34 @@ async def read_media_origin_snapshots(
     return {artifact_id: (run_id, snapshot) for artifact_id, run_id, snapshot in rows}
 
 
+async def verified_native_edit_media(
+    session: AsyncSession, project_id: UUID,
+    originals: dict[UUID, tuple[UUID | None, dict[str, Any] | None]],
+) -> set[UUID]:
+    """Recognize complete provider input facts without inferring permission from absence."""
+    candidates = {
+        artifact_id
+        for artifact_id, (_, snapshot) in originals.items()
+        if snapshot is not None and _has_complete_native_inputs(snapshot)
+    }
+    generated = await _direct_generated_artifacts(
+        session, project_id=project_id, artifact_ids=tuple(candidates),
+    )
+    return set(generated)
+
+
+def _has_complete_native_inputs(snapshot: dict[str, Any]) -> bool:
+    identity = snapshot.get("execution_identity")
+    if isinstance(identity, dict):
+        # The submitted identity records every reference the compiler actually sent.
+        return isinstance(identity.get("resolved_references"), list)
+    voice = snapshot.get("voice_execution")
+    return bool(
+        isinstance(voice, dict) and voice.get("engine") == "voice_model"
+        and isinstance(snapshot.get("prompt"), str) and snapshot["prompt"].strip()
+    )
+
+
 @dataclass(frozen=True)
 class AssetFromArtifactRequest:
     kind: str

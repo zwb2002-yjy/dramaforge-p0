@@ -18,6 +18,7 @@ from app.assets.public_asset_models import ProjectPublicAssetLink, PublicAssetPu
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
 from app.delivery.models import Export
+from app.editing.models import EditSession
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.product_path import execute_media_node_run
 from app.production import timeline_renderer
@@ -472,6 +473,12 @@ async def test_only_selected_private_members_render_to_real_mp4_srt_from_an_empt
     assert (
         await w.client.patch(f"{session}/timeline", json=_timeline(changed, version=2))
     ).status_code == 200
+    await _permit(editor, voice)
+    refused_new_export = await w.client.post(
+        f"{session}/exports",
+        json={"format": "mp4", "idempotency_key": "new-after-revocation"},
+    )
+    _failure(refused_new_export, 422, "SOURCE_USE_BLOCKED")
     for format, receipt in receipts.items():
         request = {"format": format, "idempotency_key": f"private-{format}"}
         again = await w.client.post(f"{session}/exports", json=request)
@@ -845,6 +852,7 @@ async def _seed_generated_private_member(
     artifact: Artifact,
     *,
     reference: Artifact | None = None,
+    omit_frozen_inputs: bool = False,
 ) -> tuple[Member, UUID]:
     """Seed prior local adoption and the original synthetic production receipt."""
     w = editor.world
@@ -859,7 +867,7 @@ async def _seed_generated_private_member(
             artifact=result,
             asset_id=member.asset_id,
         )
-        if reference is not None:
+        if reference is not None or omit_frozen_inputs:
             operation = (
                 await db.scalars(
                     select(ProviderOperation).where(
@@ -867,18 +875,23 @@ async def _seed_generated_private_member(
                     )
                 )
             ).one()
-            picked = ExecutionIdentityReference(
-                role="reference_image",
-                artifact_id=reference.id,
-                mime_type=reference.mime_type,
-                fingerprint=reference.content_hash,
-            )
             identity = ExecutionIdentitySnapshot.model_validate(
                 run.input_snapshot["execution_identity"]
             )
-            frozen = identity.model_copy(update={"resolved_references": [picked]}).model_dump(
-                mode="json"
-            )
+            if reference is None:
+                frozen = identity.model_dump(mode="json", exclude={"resolved_references"})
+                artifact_ids = []
+            else:
+                picked = ExecutionIdentityReference(
+                    role="reference_image",
+                    artifact_id=reference.id,
+                    mime_type=reference.mime_type,
+                    fingerprint=reference.content_hash,
+                )
+                frozen = identity.model_copy(update={"resolved_references": [picked]}).model_dump(
+                    mode="json"
+                )
+                artifact_ids = [str(reference.id)]
             run.input_snapshot = {**run.input_snapshot, "execution_identity": frozen}
             operation.selection_plan = {
                 **(operation.selection_plan or {}),
@@ -887,7 +900,7 @@ async def _seed_generated_private_member(
             operation.request_summary = {
                 **operation.request_summary,
                 "execution_identity": frozen,
-                "reference_artifact_ids": [str(reference.id)],
+                "reference_artifact_ids": artifact_ids,
             }
         await db.commit()
         return member, run.id
@@ -951,29 +964,41 @@ async def test_private_adopted_material_rejects_missing_or_overlong_source_linea
     session = await _empty_session(editor)
     media = await write_private_edit_media(tmp_path / "lineage-sources")
     upstream_path = tmp_path / "frozen-reference.png"
+    unknown_path = tmp_path / "unknown-origin.png"
     ffmpeg = which("ffmpeg")
     assert ffmpeg
-    await timeline_renderer._run(
-        [
-            ffmpeg,
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=white:s=160x90",
-            "-frames:v",
-            "1",
-            "-threads:v",
-            "1",
-            str(upstream_path),
-        ],
-        timeout=15,
-    )
+    for path, color in ((upstream_path, "white"), (unknown_path, "black")):
+        await timeline_renderer._run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c={color}:s=160x90",
+                "-frames:v",
+                "1",
+                "-threads:v",
+                "1",
+                str(path),
+            ],
+            timeout=15,
+        )
     parent = await _put_source(editor, upstream_path)
     native, _ = await _seed_generated_private_member(
         editor,
         await _put_source(editor, media["green.png"], allowed=()),
+    )
+    unknown, _ = await _seed_generated_private_member(
+        editor,
+        await _put_source(editor, unknown_path, allowed=()),
+        omit_frozen_inputs=True,
+    )
+    legacy = await _adopt(
+        editor,
+        await _put_source(editor, media["alternate.wav"], allowed=()),
+        "旧导入音轨",
     )
     incomplete, incomplete_run = await _seed_generated_private_member(
         editor,
@@ -989,6 +1014,15 @@ async def test_private_adopted_material_rejects_missing_or_overlong_source_linea
     derived_request = _timeline([_clip(incomplete, identifier="derived")])
     native_preview = await w.client.post(preview_path, json=native_request)
     assert native_preview.status_code == 200, native_preview.text
+    legacy_clip = {**_clip(native, identifier="native"), "audio_source": legacy.clip_source()}
+    for unreviewed in (
+        _timeline([legacy_clip]),
+        _timeline([_clip(unknown, identifier="unknown-origin")]),
+    ):
+        _failure(await w.client.post(preview_path, json=unreviewed), 422, "SOURCE_USE_BLOCKED")
+        _failure(
+            await w.client.patch(f"{session}/timeline", json=unreviewed), 422, "SOURCE_USE_BLOCKED"
+        )
     derived_preview = await w.client.post(preview_path, json=derived_request)
     _failure(derived_preview, 422, "SOURCE_USE_BLOCKED")
     _failure(
@@ -996,9 +1030,9 @@ async def test_private_adopted_material_rejects_missing_or_overlong_source_linea
     )
     listed = await w.client.get(f"{editor.project_path}/editing/asset-sources")
     assert listed.status_code == 200, listed.text
-    assert str(incomplete.reference_id) not in {
-        row["asset_version_reference_id"] for row in listed.json()["items"]
-    }
+    choices = {row["asset_version_reference_id"] for row in listed.json()["items"]}
+    assert str(native.reference_id) in choices
+    assert not {str(member.reference_id) for member in (incomplete, unknown, legacy)} & choices
 
     async with w.admin() as db:
         service = SourceUseService(db, project=w.project, actor=w.owner)
@@ -1025,3 +1059,51 @@ async def test_private_adopted_material_rejects_missing_or_overlong_source_linea
     _failure(exceeded, 422, "SOURCE_USE_BLOCKED")
     assert editor.reads == []
     assert (await w.client.get(session)).json()["version"] == 1
+
+    saved_native = await w.client.patch(f"{session}/timeline", json=native_request)
+    assert saved_native.status_code == 200, saved_native.text
+    async with w.admin() as db:
+        # Reconstruct a prior persisted Save made before unreviewed sources were blocked.
+        row = await db.get(EditSession, UUID(session.rsplit("/", 1)[1]))
+        assert row is not None and row.version == 2
+        clip = row.timeline["clips"][0]
+        row.timeline = {
+            **row.timeline,
+            "clips": [
+                {
+                    **clip,
+                    "audio_source": legacy.clip_source(),
+                    "audio_selection_snapshot": {
+                        "kind": "asset_version",
+                        "identity": legacy.clip_source(),
+                        "media_kind": "audio",
+                        "artifact_id": str(legacy.artifact.id),
+                        "artifact_hash": legacy.artifact.content_hash,
+                    },
+                }
+            ],
+        }
+        await db.commit()
+    refused_export = await w.client.post(
+        f"{session}/exports",
+        json={"format": "mp4", "idempotency_key": "old-save-new-export"},
+    )
+    _failure(refused_export, 422, "SOURCE_USE_BLOCKED")
+    async with w.admin() as db:
+        assert (
+            await db.scalar(select(func.count(Export.id)).where(Export.project_id == w.project.id))
+            == 0
+        )
+        await SourceUseService(db, project=w.project, actor=w.owner).declare(
+            artifact_id=legacy.artifact.id,
+            allowed_uses=["creation", "export"],
+            statement="明确批准旧私有音轨用于剪辑导出",
+            request_key="review-legacy-audio",
+        )
+        await db.commit()
+    reviewed_preview = await w.client.post(preview_path, json=_timeline([legacy_clip], version=2))
+    assert reviewed_preview.status_code == 200, reviewed_preview.text
+    private_url = reviewed_preview.json()["clips"][0]["audio_preview_url"]
+    reviewed_bytes = await w.client.get(private_url)
+    assert reviewed_bytes.status_code == 200
+    assert sha256(reviewed_bytes.content).hexdigest() == legacy.artifact.content_hash
