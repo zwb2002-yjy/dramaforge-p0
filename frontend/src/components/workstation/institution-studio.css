@@ -429,6 +429,17 @@
   overflow: hidden;
   border-radius: 6px;
 }
+.df-global-shell[data-primary-section="project"]
+  .df-context-sidebar
+  > header:has(.studio-collapse-navigation) {
+  position: relative;
+  padding-inline-end: 42px;
+}
+.df-context-sidebar .studio-collapse-navigation {
+  position: absolute;
+  inset-inline-end: 3px;
+  top: 4px;
+}
 .studio-project-thumb video,
 .studio-project-thumb img {
   width: 100%;

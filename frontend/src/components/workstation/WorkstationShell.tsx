@@ -10,6 +10,7 @@ import {
   FolderOpen,
   Library,
   Package,
+  PanelLeftClose,
   CheckCheck,
   Scissors,
   Settings,
@@ -187,6 +188,15 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
     () => hasContext && window.innerWidth >= drawerWidth,
   );
   const projectTrigger = useRef<HTMLButtonElement | null>(null);
+  const focusOverviewCollapse = useRef(false);
+  const registerOverviewCollapse = useCallback((button: HTMLButtonElement | null) => {
+    if (!button || !focusOverviewCollapse.current) return;
+    focusOverviewCollapse.current = false;
+    // Let the reopened sidebar's visibility transition start before restoring keyboard focus.
+    requestAnimationFrame(() => requestAnimationFrame(() => button.isConnected && button.focus()));
+  }, []);
+  const projectOverview =
+    primary === "project" && pathname.replace(/\/$/, "") === `/projects/${projectId}`;
   const restoreFocusPending = useRef(false);
   const openRef = useRef(secondaryOpen);
   openRef.current = secondaryOpen;
@@ -462,6 +472,20 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                   <Link to="/" search={{ create: undefined }} className="df-project-switcher">
                     切换项目
                   </Link>
+                  {projectOverview && !narrow && secondaryOpen && (
+                    <Button
+                      ref={registerOverviewCollapse}
+                      tone="ghost"
+                      className="studio-collapse-navigation"
+                      title="收起项目导航"
+                      aria-label="收起项目导航"
+                      aria-controls="project-navigation"
+                      aria-expanded
+                      onClick={closeNavigation}
+                    >
+                      <PanelLeftClose size={18} aria-hidden="true" />
+                    </Button>
+                  )}
                 </header>
                 <nav aria-label="创作导航">
                   <ContextLink
@@ -613,6 +637,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     open: secondaryOpen,
                     toggle: () => {
                       restoreFocusPending.current = false;
+                      focusOverviewCollapse.current = !secondaryOpen && !narrow && projectOverview;
                       setSecondaryOpen((open) => !open);
                     },
                     triggerRef: registerProjectTrigger,

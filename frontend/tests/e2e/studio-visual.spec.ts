@@ -1,6 +1,36 @@
 import { expect, test } from "@playwright/test";
 import { installProfessionalMock, PROJECT_ID } from "./professional-mocks";
 
+test("overview navigation can be folded and reopened by mouse and keyboard", async ({ page }) => {
+  await installProfessionalMock(page);
+  await page.setViewportSize({ width: 949, height: 820 });
+  await page.goto("/projects/" + PROJECT_ID);
+  const project = page.getByRole("region", { name: "项目概览" });
+  const fold = page.getByRole("button", { name: "收起项目导航" });
+  const reopen = page.getByRole("button", { name: "项目导航", exact: true });
+  const compose = page.getByRole("textbox", { name: "给导演的想法" });
+  await expect(project).toBeVisible();
+  await compose.fill("尚未发送的草稿");
+  for (const width of [949, 1440]) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect(fold).toBeInViewport();
+    const box = await fold.boundingBox();
+    const sidebar = await page.getByRole("complementary", { name: "二级导航" }).boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(sidebar!.x + sidebar!.width + 1);
+    await fold.click();
+    await expect(reopen).toBeFocused();
+    await expect(reopen).toHaveAttribute("aria-expanded", "false");
+    await reopen.press("Enter");
+    await expect(fold).toBeFocused();
+    await fold.press("Space");
+    await expect(reopen).toBeFocused();
+    await reopen.click();
+    await expect(fold).toBeVisible();
+    await expect(compose).toHaveValue("尚未发送的草稿");
+    await expect(project).toBeVisible();
+  }
+});
+
 const routes = [
   "/",
   "/settings/models",
