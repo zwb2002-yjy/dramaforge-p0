@@ -262,10 +262,33 @@ $finalState = @()
 $expectedServices = @(docker compose --env-file (Join-Path $bundle ".env") -f (Join-Path $bundle "docker-compose.yml") -p $project config --services)
 if ($LASTEXITCODE -ne 0 -or $expectedServices.Count -eq 0) { throw "Could not resolve verification services" }
 while ((Get-Date) -lt $deadline) {
-    $stateLines = @(docker compose --env-file (Join-Path $bundle ".env") -f (Join-Path $bundle "docker-compose.yml") -p $project ps --all --format json)
-    if ($LASTEXITCODE -ne 0) { throw "Could not inspect the verification project" }
-    $finalState = @($stateLines | ForEach-Object { $_ | ConvertFrom-Json })
+    $containerIds = @(docker compose --env-file (Join-Path $bundle ".env") -f (Join-Path $bundle "docker-compose.yml") -p $project ps --all --quiet)
+    if ($LASTEXITCODE -ne 0 -or @($containerIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count) {
+        throw "Could not identify the verification project containers"
+    }
+    $finalState = @()
+    if ($containerIds.Count) {
+        # Read only fields used for verification. Compose's display JSON also
+        # carries formatted command text that is unrelated to container health.
+        $fields = '{{.Id}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{with (index .State "Health")}}{{.Status}}{{end}}|{{.State.ExitCode}}'
+        $stateLines = @(docker inspect --type container --format $fields @containerIds)
+        if ($LASTEXITCODE -ne 0 -or $stateLines.Count -ne $containerIds.Count) {
+            throw "Could not inspect the verification project containers"
+        }
+        $finalState = @(foreach ($line in $stateLines) {
+            $parts = $line -split '\|'
+            $id, $service, $state, $health, $exitCode = $parts
+            if ($parts.Count -ne 5 -or $id -cnotin $containerIds -or $service -cnotmatch '^[a-zA-Z0-9_.-]+$' -or
+                $state -cnotmatch '^[a-z]+$' -or $health -cnotmatch '^[a-z]*$' -or $exitCode -cnotmatch '^\d+$') {
+                throw "Unexpected verification container status"
+            }
+            [pscustomobject]@{ ID = $id; Service = $service; State = $state; Health = $health; ExitCode = [int]$exitCode }
+        })
+    }
     $problems = @($expectedServices | Where-Object { $_ -notin $finalState.Service } | ForEach-Object { "missing service: $_" })
+    $problems += @($finalState | Group-Object Service | Where-Object {
+        $_.Count -ne 1 -or $_.Name -cnotin $expectedServices
+    } | ForEach-Object { "unexpected service or replica count: $($_.Name) ($($_.Count))" })
     foreach ($row in $finalState) {
         $service = $row.Service; $state = $row.State; $health = $row.Health; $exitCode = $row.ExitCode
         if ($oneShotServices -contains $service) {
