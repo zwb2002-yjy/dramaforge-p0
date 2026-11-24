@@ -311,9 +311,16 @@ export function AssetProductionPanel({
           defaultName={`${asset.name.slice(0, 156)} 成品`}
           defaultKind={asset.kind}
           sourceLabel={asset.name}
-          onCreated={async () => {
+          sourceAsset={asset}
+          onCreated={async (receipt) => {
             await Promise.all([
               client.invalidateQueries({ queryKey: queryKeys.asset.root(projectId) }),
+              client.invalidateQueries({
+                queryKey: queryKeys.asset.versions(projectId, receipt.asset_id),
+              }),
+              client.invalidateQueries({
+                queryKey: queryKeys.asset.card(projectId, receipt.asset_id),
+              }),
               client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
             ]);
           }}

@@ -112,7 +112,33 @@ describe("AddArtifactToAssetDialog", () => {
   it("keeps 角色 / 场景 available for an image Artifact", async () => {
     renderDialog({ artifactType: "image", defaultKind: "character" });
     const options = selectOptions(screen.getByLabelText("资产类型")).map((option) => option.label);
-    expect(options).toEqual(["角色", "场景", "视频"]);
+    expect(options).toEqual(["角色", "场景", "道具", "图片"]);
+  });
+
+  it("lets the author explicitly choose a new card from an existing asset's output", async () => {
+    const submit = vi.fn<typeof fetch>(() => json(RECEIPT, 201));
+    mockApi(submit);
+    renderDialog({
+      artifactType: "image",
+      defaultName: "新布景",
+      defaultKind: "scene",
+      sourceAsset: { id: "source", name: "原布景", kind: "scene", version: 3 },
+    });
+    expect(screen.getByTestId("asset-adoption-target")).toHaveTextContent("目标素材「原布景」");
+    expect(screen.queryByLabelText("资产名称")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "新建素材" }));
+    expect(screen.getByLabelText("资产名称")).toHaveValue("新布景");
+    await confirmAdoption();
+    await screen.findByTestId("add-asset-result");
+    const [, options] = submit.mock.calls[0];
+    const outgoing = JSON.parse(String(options?.body));
+    expect(outgoing).toMatchObject({
+      name: "新布景",
+      kind: "scene",
+      reference_role: "layout_reference",
+    });
+    expect(outgoing).not.toHaveProperty("target_asset_id");
+    expect(outgoing).not.toHaveProperty("expected_asset_version");
   });
 
   it("shows the provenance and sends one explicit creation request with a stable key", async () => {

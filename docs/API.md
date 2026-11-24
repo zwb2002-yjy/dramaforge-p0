@@ -1301,7 +1301,7 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 | 路径 | 目标请求 | 回执/行为 |
 |---|---|---|
 | GET /projects/{p}/assets/adoption-eligibility | `artifact_id` 与 `asset_version_id` 二选一 | 返回生成成员的媒体类型、引用角色、可用性及资格指纹 |
-| POST /projects/{p}/assets/from-artifact | 原 Asset body 加 `public_display?` 和 `eligibility_fingerprint?`，Idempotency-Key 必填 1 至 160 字符 | 201／重放 200 AssetAdoptionReceipt。Asset 创建、采用及符合条件的公共登记同事务 |
+| POST /projects/{p}/assets/from-artifact | 原 Asset body 加 `public_display?`、`eligibility_fingerprint?` 与成对可选的 `target_asset_id`、`expected_asset_version`，Idempotency-Key 必填 1 至 160 字符 | 201／重放 200 AssetAdoptionReceipt。新建素材或在既有素材上新建版本，采用及符合条件的公共登记同事务 |
 | POST /projects/{p}/assets/{a}/versions/{v}/promote | `{request_key,expected_asset_version:int>=1,public_display?,eligibility_fingerprint?}` | AssetAdoptionReceipt。先读原采用回执，再核对候选状态与 CAS |
 | POST /projects/{p}/assets/{a}/versions | 原候选body+`{request_key,expected_asset_version,base_public_asset_link_id?:UUID}` | CandidateReceipt；生成本地版本，不自动采用/公共发布 |
 | POST /projects/{p}/assets | 原创建body+`{request_key,base_public_asset_link_id?:UUID}` | AssetCreateReceipt；新建项目变体时引用固定公共链接，保持本项目Asset所有权 |
@@ -1309,8 +1309,7 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 `PublicDisplay={name:string[1..160],description:string<=2000,style_labels:string[]<=20}`，各label<=80，
 拒绝额外字段。媒体类型、成员和可用性由服务派生。AI 生成版本采用时须提交安全展示内容和此次资格预览指纹。
 成员或可用性变化后返回 409 `ASSET_ADOPTION_ELIGIBILITY_CHANGED`。同键同决定重放原回执。
-服务
-不从全部metadata/Prompt/资料名自动复制。私有上传/手工元数据版本不要求PublicDisplay，
+公共展示只取用户确认的安全字段。私有上传/手工元数据版本不要求 PublicDisplay，
 也不能通过提供它把私有原件伪装成公共生成资产。仍按生成来源与真实Reference核验是否可发布。
 
 `AssetAdoptionReceipt={asset_id,asset_version_id,accepted_asset_revision,publication_id:UUID|null}`；

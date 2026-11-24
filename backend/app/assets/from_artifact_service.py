@@ -335,6 +335,8 @@ class AssetFromArtifactRequest:
     description: str = ""
     metadata: dict[str, object] | None = None
     reference_role: str = "primary"
+    target_asset_id: UUID | None = None
+    expected_asset_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -610,6 +612,8 @@ def asset_creation_request_hash(
     metadata: dict[str, object] | None,
     public_display: dict[str, object] | None = None,
     eligibility_fingerprint: str | None = None,
+    target_asset_id: UUID | None = None,
+    expected_asset_version: int | None = None,
 ) -> str:
     """Canonical identity of one creation submission.
 
@@ -634,6 +638,13 @@ def asset_creation_request_hash(
             **(
                 {"eligibility_fingerprint": eligibility_fingerprint}
                 if eligibility_fingerprint is not None else {}
+            ),
+            **(
+                {
+                    "target_asset_id": str(target_asset_id),
+                    "expected_asset_version": expected_asset_version,
+                }
+                if target_asset_id is not None else {}
             ),
         },
         sort_keys=True,
@@ -728,6 +739,7 @@ class AssetFromArtifactService:
             require_adoption_display,
             validate_display,
         )
+        from app.assets.version_service import AssetVersionService
 
         await ProjectService(self._session).get_project_for_owner(
             project_id=project_id, actor=actor
@@ -736,6 +748,13 @@ class AssetFromArtifactService:
         await self._session.scalar(
             select(Project.id).where(Project.id == project_id).with_for_update()
         )
+        if (request.target_asset_id is None) != (request.expected_asset_version is None) or (
+            request.expected_asset_version is not None and request.expected_asset_version < 1
+        ):
+            raise ValidationAppError(
+                "目标素材与预期版本必须一起指定",
+                details={"code": "ASSET_ADOPTION_TARGET_REQUIRED"},
+            )
         canonical = validate_display(public_display) if public_display is not None else None
         request_hash = asset_creation_request_hash(
             artifact_id=request.artifact_id,
@@ -746,52 +765,26 @@ class AssetFromArtifactService:
             metadata=request.metadata,
             public_display=canonical,
             eligibility_fingerprint=eligibility_fingerprint,
+            target_asset_id=request.target_asset_id,
+            expected_asset_version=request.expected_asset_version,
         )
         key = request_key.strip() if request_key is not None else None
         if key is not None and not 1 <= len(key) <= 160:
             raise ValidationAppError("Idempotency-Key must contain 1 to 160 characters")
+        if request.target_asset_id is not None and key is None:
+            raise ValidationAppError("采用到既有素材需要原请求键")
         adoption_key = (
             "adopt:" + hashlib.sha256(f"from-artifact:{project_id}:{key}".encode()).hexdigest()
             if key is not None else None
         )
 
-        if key is not None:
-            existing = await self._by_request_key(project_id=project_id, request_key=key)
-            if existing is not None:
-                version = await self._session.scalar(
-                    select(AssetVersion).where(
-                        AssetVersion.asset_id == existing.id,
-                        AssetVersion.project_id == project_id,
-                        AssetVersion.adoption_request_key == adoption_key,
-                    )
-                )
-                if existing.creation_request_hash != request_hash and version is None:
-                    original_format_hash = asset_creation_request_hash(
-                        artifact_id=request.artifact_id, kind=request.kind, name=request.name,
-                        description=request.description, reference_role=request.reference_role,
-                        metadata=request.metadata,
-                    )
-                    if existing.creation_request_hash == original_format_hash:
-                        raise ConflictError(
-                            "该历史素材缺少首次采用回执",
-                            details={"code": "ASSET_ADOPTION_RECEIPT_UNAVAILABLE"},
-                        )
-                if existing.creation_request_hash != request_hash or (
-                    version is not None and version.adoption_request_hash != request_hash
-                ):
-                    raise ConflictError(
-                        "This creation request key was already used with a different request",
-                        details={
-                            "code": "ASSET_CREATION_REQUEST_REUSED",
-                            "asset_id": str(existing.id),
-                        },
-                    )
-                if version is None:
-                    raise ConflictError(
-                        "该历史素材缺少首次采用回执",
-                        details={"code": "ASSET_ADOPTION_RECEIPT_UNAVAILABLE"},
-                    )
-                return await read_adoption_receipt(self._session, version)
+        if key is not None and adoption_key is not None:
+            replay = await self._replay_adoption(
+                project_id=project_id, key=key, adoption_key=adoption_key,
+                request=request, request_hash=request_hash,
+            )
+            if replay is not None:
+                return replay
 
         artifact = await self._load_artifact(project_id=project_id, artifact_id=request.artifact_id)
         self._validate_kind_and_role(kind=request.kind, reference_role=request.reference_role)
@@ -804,54 +797,38 @@ class AssetFromArtifactService:
         if public_display is not None and adoption_key is None:
             raise ValidationAppError("确认生成素材需要原请求键")
 
-        # Unique (project_id, kind, name) is a real product rule: report it as a
-        # conflict instead of surfacing a raw integrity error.
-        duplicate = (
-            await self._session.execute(
-                select(Asset).where(
-                    Asset.project_id == project_id,
-                    Asset.kind == request.kind,
-                    Asset.name == request.name,
-                )
-            )
-        ).scalar_one_or_none()
-        if duplicate is not None:
-            raise ConflictError(
-                "an asset with this kind and name already exists",
-                details={"code": "ASSET_NAME_TAKEN", "asset_id": str(duplicate.id)},
-            )
-
         metadata_json = dict(request.metadata or {})
-        asset = Asset(
-            project_id=project_id,
-            kind=request.kind,
-            name=request.name,
-            description=request.description,
-            metadata_json=metadata_json,
-            status="active",
-            version=1,
-            creation_request_key=key,
-            creation_request_hash=request_hash if key is not None else None,
-        )
-        self._session.add(asset)
-        await self._session.flush()
+        versions = AssetVersionService(self._session)
+        if request.target_asset_id is None:
+            asset = await self._new_asset(
+                project_id, request, key=key, request_hash=request_hash,
+            )
+            next_revision = 1
+            publication_base, link_base = None, None
+        else:
+            asset = await self._lock_target_asset(project_id, request)
+            publication_base, link_base = await versions.version_base(asset, actor)
+            next_revision = asset.version + 1
+            asset.version = next_revision
+            asset.status = "active"
         version = AssetVersion(
             project_id=project_id,
             asset_id=asset.id,
-            version_number=1,
+            version_number=next_revision,
             kind=request.kind,
             name=request.name,
             description=request.description,
             metadata_json=metadata_json,
-            status="formal",
+            status="candidate",
             created_by=actor.id,
+            base_publication_id=publication_base,
+            base_public_asset_link_id=link_base,
             adoption_request_key=adoption_key,
             adoption_request_hash=request_hash if adoption_key else None,
-            adopted_asset_revision=1 if adoption_key else None,
+            adopted_asset_revision=next_revision if adoption_key else None,
         )
         self._session.add(version)
         await self._session.flush()
-        asset.current_version_id = version.id
         self._session.add(
             AssetVersionReference(
                 project_id=project_id,
@@ -863,6 +840,7 @@ class AssetFromArtifactService:
                 metadata_json={},
             )
         )
+        await versions.set_formal_version(asset, version, actor=actor)
         await self._session.flush()
         publication_id: UUID | None = None
         if public_display is not None:
@@ -877,6 +855,84 @@ class AssetFromArtifactService:
         )
         await emit_adoption(self._session, project_id=project_id, actor=actor, receipt=receipt)
         return receipt
+
+    async def _replay_adoption(
+        self, *, project_id: UUID, key: str, adoption_key: str,
+        request: AssetFromArtifactRequest, request_hash: str,
+    ) -> AssetAdoptionReceipt | None:
+        version = await self._session.scalar(select(AssetVersion).where(
+            AssetVersion.project_id == project_id,
+            AssetVersion.adoption_request_key == adoption_key,
+        ))
+        if version is not None:
+            if version.adoption_request_hash != request_hash:
+                raise ConflictError(
+                    "此采用请求键已绑定其他决定",
+                    details={"code": "ASSET_CREATION_REQUEST_REUSED"},
+                )
+            return await read_adoption_receipt(self._session, version)
+
+        existing = await self._by_request_key(project_id=project_id, request_key=key)
+        if existing is None:
+            return None
+        original_format_hash = asset_creation_request_hash(
+            artifact_id=request.artifact_id, kind=request.kind, name=request.name,
+            description=request.description, reference_role=request.reference_role,
+            metadata=request.metadata,
+        )
+        if request.target_asset_id is None and existing.creation_request_hash in (
+            request_hash, original_format_hash,
+        ):
+            raise ConflictError(
+                "该历史素材缺少首次采用回执",
+                details={"code": "ASSET_ADOPTION_RECEIPT_UNAVAILABLE"},
+            )
+        raise ConflictError(
+            "此采用请求键已绑定其他决定",
+            details={"code": "ASSET_CREATION_REQUEST_REUSED", "asset_id": str(existing.id)},
+        )
+
+    async def _new_asset(
+        self, project_id: UUID, request: AssetFromArtifactRequest, *,
+        key: str | None, request_hash: str,
+    ) -> Asset:
+        duplicate_id = await self._session.scalar(select(Asset.id).where(
+            Asset.project_id == project_id, Asset.kind == request.kind, Asset.name == request.name,
+        ))
+        if duplicate_id is not None:
+            raise ConflictError(
+                "an asset with this kind and name already exists",
+                details={"code": "ASSET_NAME_TAKEN", "asset_id": str(duplicate_id)},
+            )
+        asset = Asset(
+            project_id=project_id, kind=request.kind, name=request.name,
+            description=request.description, metadata_json=dict(request.metadata or {}),
+            status="active", version=1, creation_request_key=key,
+            creation_request_hash=request_hash if key is not None else None,
+        )
+        self._session.add(asset)
+        await self._session.flush()
+        return asset
+
+    async def _lock_target_asset(
+        self, project_id: UUID, request: AssetFromArtifactRequest,
+    ) -> Asset:
+        asset = await self._session.scalar(select(Asset).where(
+            Asset.project_id == project_id, Asset.id == request.target_asset_id,
+        ).with_for_update().execution_options(populate_existing=True))
+        if asset is None:
+            raise NotFoundError("asset not found")
+        if asset.version != request.expected_asset_version:
+            raise ConflictError(
+                "素材版本已变化，请刷新后重新确认",
+                details={"code": "ASSET_STALE_VERSION", "version": asset.version},
+            )
+        if asset.kind != request.kind or asset.name != request.name or asset.status == "recycled":
+            raise ValidationAppError(
+                "采用请求须匹配当前素材类别和名称",
+                details={"code": "ASSET_ADOPTION_TARGET_MISMATCH"},
+            )
+        return asset
 
     async def _by_request_key(self, *, project_id: UUID, request_key: str) -> Asset | None:
         return (

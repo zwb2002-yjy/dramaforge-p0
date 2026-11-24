@@ -24,7 +24,7 @@ function applyRequest(request: Request) {
   return { key: request.headers()["idempotency-key"], body: request.postDataJSON() };
 }
 
-test("a generated result is adopted and registered in one asset workbench action", async ({
+test("a generated result is adopted into the existing asset and registered in one workbench action", async ({
   page,
 }) => {
   const state = await installProfessionalMock(page);
@@ -62,9 +62,9 @@ test("a generated result is adopted and registered in one asset workbench action
     return route.fulfill({
       status: 201,
       json: {
-        asset_id: "added-asset",
+        asset_id: assetId,
         asset_version_id: "added-version",
-        accepted_asset_revision: 1,
+        accepted_asset_revision: 4,
         publication_id: publicationId,
       },
     });
@@ -74,6 +74,9 @@ test("a generated result is adopted and registered in one asset workbench action
   await asset.getByRole("button", { name: "制作图片" }).click();
   await asset.getByRole("button", { name: "采纳为素材" }).click();
   const dialog = page.getByRole("dialog", { name: "将生成结果加入资产" });
+  await expect(dialog.getByRole("radio", { name: "保存为当前素材的新版本" })).toBeChecked();
+  await expect(dialog.getByTestId("asset-adoption-target")).toContainText(privateAsset.name);
+  await expect(dialog.getByLabel("资产名称")).toHaveCount(0);
   await expect(dialog.getByRole("list", { name: "本次登记的生成素材" })).toHaveText("图片 · 可用");
   await expect(dialog).toContainText("同一账号的各个工作区");
   await expect(dialog.getByLabel("库中显示名称")).toHaveValue("");
@@ -87,11 +90,16 @@ test("a generated result is adopted and registered in one asset workbench action
   await dialog.getByLabel("库中标签").fill("城市，布景");
   await confirm.click();
   await expect(dialog.getByTestId("add-asset-result")).toContainText("已登记到公共资产库");
+  await expect(dialog.getByTestId("add-asset-result")).toContainText("的新正式版本");
+  await expect(page.getByTestId("asset-card")).toHaveCount(1);
   expect(submissions).toHaveLength(1);
   expect(submissions[0].key).toMatch(/^asset-from-artifact:/);
   expect(submissions[0].body).toMatchObject({
     artifact_id: artifactId,
-    name: `${privateAsset.name} 成品`,
+    name: privateAsset.name,
+    kind: privateAsset.kind,
+    target_asset_id: assetId,
+    expected_asset_version: 3,
     eligibility_fingerprint: "a".repeat(64),
     public_display: {
       name: "城市场景",

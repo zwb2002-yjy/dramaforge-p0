@@ -4926,6 +4926,10 @@ export interface components {
             public_display?: components["schemas"]["PublicDisplayBody"] | null;
             /** Eligibility Fingerprint */
             eligibility_fingerprint?: string | null;
+            /** Target Asset Id */
+            target_asset_id?: string | null;
+            /** Expected Asset Version */
+            expected_asset_version?: number | null;
         };
         /** AssetImageBatchItem */
         AssetImageBatchItem: {

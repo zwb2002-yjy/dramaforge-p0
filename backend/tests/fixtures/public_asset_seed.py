@@ -225,10 +225,20 @@ async def seed_generated_artifact_lineage(
         option_schema_json=manifest["option_schema"],
         contract_manifest_hash=hash_manifest(manifest),
     )
+    predecessor = await session.scalar(
+        select(EncryptedProviderCredential)
+        .where(
+            EncryptedProviderCredential.workspace_id == project.workspace_id,
+            EncryptedProviderCredential.provider == provider,
+        )
+        .order_by(EncryptedProviderCredential.revision_no.desc())
+        .limit(1)
+    )
     credential = EncryptedProviderCredential(
         workspace_id=project.workspace_id,
         provider=provider,
-        revision_no=1,
+        revision_no=1 if predecessor is None else predecessor.revision_no + 1,
+        supersedes_id=predecessor.id if predecessor is not None else None,
         ciphertext="synthetic-fixture-not-a-key",
         key_version="fixture",
     )

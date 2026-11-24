@@ -260,7 +260,7 @@ export function rolesForAssetKind(kind: string): string[] {
  * server will refuse turns an explicit user action into a late error.
  */
 const ASSET_KINDS_BY_ARTIFACT_TYPE: Record<string, string[]> = {
-  image: ["character", "scene", "video"],
+  image: ["character", "scene", "prop", "image"],
   video: ["video"],
   audio: ["audio"],
   subtitle: ["subtitle"],
@@ -271,8 +271,13 @@ export function assetKindsForArtifactType(artifactType: string | null | undefine
   return ASSET_KINDS_BY_ARTIFACT_TYPE[artifactType] ?? Object.keys(ASSET_KIND_ROLES);
 }
 
+type ExistingAssetAdoption = {
+  target_asset_id: string;
+  expected_asset_version: number;
+};
+
 /**
- * Explicitly add a generated Artifact as an asset card.
+ * Explicitly adopt a generated Artifact into a new card or a new version.
  *
  * The request key makes a retried submission (lost response, double click)
  * return the original card instead of creating a second one; a genuinely new
@@ -287,7 +292,7 @@ export async function createAssetFromArtifact(
     description?: string;
     metadata?: Record<string, unknown>;
     reference_role: string;
-  },
+  } & (ExistingAssetAdoption | { target_asset_id?: never; expected_asset_version?: never }),
   requestKey: string,
   registration?: AssetPublicRegistration,
 ): Promise<AssetAdoptionReceiptRead> {
@@ -302,6 +307,10 @@ export async function createAssetFromArtifact(
       description: input.description ?? "",
       metadata: input.metadata ?? {},
       reference_role: input.reference_role,
+      ...(input.target_asset_id && {
+        target_asset_id: input.target_asset_id,
+        expected_asset_version: input.expected_asset_version,
+      }),
       ...registration,
     },
     csrf,

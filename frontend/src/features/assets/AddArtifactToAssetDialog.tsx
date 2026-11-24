@@ -1,7 +1,8 @@
-import { Button, Dialog, Field, Input, Select, Alert } from "../../components/ui";
+import { Button, Dialog, Field, Input, Select, Alert, SegmentedControl } from "../../components/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { assetKindLabel } from "../../lib/assetLabels";
 import { AssetAdoptionPreview } from "./AssetAdoptionPreview";
 import {
   draftFromPublicDisplay,
@@ -15,6 +16,7 @@ import {
   roleLabel,
   rolesForAssetKind,
   type AssetAdoptionReceiptRead,
+  type AssetRead,
 } from "./api";
 import { useAssetAdoption, type AdoptionDecision } from "./useAssetAdoption";
 
@@ -32,16 +34,9 @@ type AddArtifactToAssetDialogProps = {
   sourceLabel: string;
   /** Shot that may be bound to the new asset version afterwards. */
   shotId?: string | null;
+  sourceAsset?: Pick<AssetRead, "id" | "name" | "kind" | "version">;
   onCreated?: (receipt: AssetAdoptionReceiptRead, displayName: string) => void | Promise<void>;
   onClose: () => void;
-};
-
-const KIND_LABELS: Record<string, string> = {
-  character: "角色",
-  scene: "场景",
-  video: "视频",
-  audio: "音频",
-  subtitle: "字幕",
 };
 
 type CreateDecision = AdoptionDecision & {
@@ -62,6 +57,7 @@ export function AddArtifactToAssetDialog({
   artifactType,
   sourceLabel,
   shotId,
+  sourceAsset,
   onCreated,
   onClose: onClosed,
 }: AddArtifactToAssetDialogProps) {
@@ -72,6 +68,12 @@ export function AddArtifactToAssetDialog({
   const initialKind = allowedKinds.includes(defaultKind)
     ? defaultKind
     : (allowedKinds[0] ?? defaultKind);
+  const [originalAsset] = useState(() =>
+    sourceAsset && allowedKinds.includes(sourceAsset.kind) ? sourceAsset : undefined,
+  );
+  const [destination, setDestination] = useState<"version" | "new">(
+    originalAsset ? "version" : "new",
+  );
   const [name, setName] = useState(defaultName);
   const [kind, setKind] = useState(initialKind);
   const [referenceRole, setReferenceRole] = useState(
@@ -105,8 +107,11 @@ export function AddArtifactToAssetDialog({
       void onCreated?.(receipt, decision.local.name);
     },
     onRejected: ({ local, display }) => {
-      setName(local.name);
-      setKind(local.kind);
+      setDestination(local.target_asset_id ? "version" : "new");
+      if (!local.target_asset_id) {
+        setName(local.name);
+        setKind(local.kind);
+      }
       setDescription(local.description ?? "");
       setReferenceRole(local.reference_role);
       if (display) setPublicDraft(draftFromPublicDisplay(display));
@@ -119,8 +124,21 @@ export function AddArtifactToAssetDialog({
   const locked = adoption.busy || Boolean(pending);
   const display = publicDisplayFromDraft(publicDraft);
   const registration = adoption.eligibility && adoption.eligibility.status !== "private";
+  const target = destination === "version" ? originalAsset : undefined;
+  const adoptingVersion = pending ? Boolean(pending.local.target_asset_id) : Boolean(target);
+  const localName = pending?.local.name ?? target?.name ?? name;
+  const localKind = pending?.local.kind ?? target?.kind ?? kind;
+  const roles = rolesForAssetKind(localKind);
+  const localRole =
+    pending?.local.reference_role ??
+    (roles.includes(referenceRole) ? referenceRole : (roles[0] ?? "primary"));
   const canSubmit = Boolean(
-    pending || (adoption.eligibility && name.trim() && artifactId && (!registration || display)),
+    pending ||
+    (adoption.eligibility &&
+      localName.trim() &&
+      artifactId &&
+      (!registration || display) &&
+      (!adoptingVersion || !adoption.versionChanged)),
   );
 
   const bindMut = useMutation({
@@ -172,8 +190,9 @@ export function AddArtifactToAssetDialog({
       {created ? (
         <div data-testid="add-asset-result" role="status">
           <p>
-            已创建资产「{created.decision.local.name}」并采用该版本（revision{" "}
-            {created.receipt.accepted_asset_revision}）。
+            {created.decision.local.target_asset_id
+              ? `已保存「${created.decision.local.name}」的新正式版本。`
+              : `已创建资产「${created.decision.local.name}」并采用该版本（revision ${created.receipt.accepted_asset_revision}）。`}
           </p>
           {created.receipt.publication_id && (
             <p>
@@ -201,43 +220,62 @@ export function AddArtifactToAssetDialog({
         </div>
       ) : (
         <>
-          <Field>
-            资产名称
-            <Input
-              aria-label="资产名称"
-              value={pending?.local.name ?? name}
-              onChange={(event) => setName(event.target.value)}
+          {originalAsset && (
+            <SegmentedControl
+              label="保存位置"
+              value={adoptingVersion ? "version" : "new"}
+              options={[
+                { value: "version", label: "保存为当前素材的新版本" },
+                { value: "new", label: "新建素材" },
+              ]}
+              onChange={setDestination}
               disabled={locked}
             />
-          </Field>
-          <Field>
-            资产类型
-            <Select
-              aria-label="资产类型"
-              value={pending?.local.kind ?? kind}
-              onChange={(event) => {
-                const next = event;
-                setKind(next);
-                setReferenceRole(rolesForAssetKind(next)[0] ?? "primary");
-              }}
-              disabled={locked}
-            >
-              {allowedKinds.map((option) => (
-                <option key={option} value={option}>
-                  {KIND_LABELS[option] ?? option}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          )}
+          {adoptingVersion ? (
+            <p data-testid="asset-adoption-target">
+              目标素材「{localName}」 · {assetKindLabel(localKind)}
+            </p>
+          ) : (
+            <>
+              <Field>
+                资产名称
+                <Input
+                  aria-label="资产名称"
+                  value={localName}
+                  onChange={(event) => setName(event.target.value)}
+                  disabled={locked}
+                />
+              </Field>
+              <Field>
+                资产类型
+                <Select
+                  aria-label="资产类型"
+                  value={localKind}
+                  onChange={(next) => {
+                    setKind(next);
+                    setReferenceRole(rolesForAssetKind(next)[0] ?? "primary");
+                  }}
+                  disabled={locked}
+                >
+                  {allowedKinds.map((option) => (
+                    <option key={option} value={option}>
+                      {option === "subtitle" ? "字幕" : assetKindLabel(option)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </>
+          )}
           <Field>
             参考角色
             <Select
               aria-label="参考角色"
-              value={pending?.local.reference_role ?? referenceRole}
+              value={localRole}
               onChange={(event) => setReferenceRole(event)}
               disabled={locked}
             >
-              {rolesForAssetKind(pending?.local.kind ?? kind).map((role) => (
+              {roles.map((role) => (
                 <option key={role} value={role}>
                   {roleLabel(role)}
                 </option>
@@ -285,17 +323,24 @@ export function AddArtifactToAssetDialog({
               onClick={() => {
                 if (pending) adoption.submit(pending);
                 else if (adoption.eligibility && canSubmit) {
+                  const local = {
+                    kind: localKind,
+                    name: target ? localName : localName.trim(),
+                    artifact_id: artifactId,
+                    description: description.trim(),
+                    metadata: { source_artifact_id: artifactId },
+                    reference_role: localRole,
+                  };
                   adoption.submit({
                     requestKey: `asset-from-artifact:${globalThis.crypto.randomUUID()}`,
                     eligibility: adoption.eligibility,
-                    local: {
-                      kind,
-                      name: name.trim(),
-                      artifact_id: artifactId,
-                      description: description.trim(),
-                      metadata: { source_artifact_id: artifactId },
-                      reference_role: referenceRole,
-                    },
+                    local: target
+                      ? {
+                          ...local,
+                          target_asset_id: target.id,
+                          expected_asset_version: target.version,
+                        }
+                      : local,
                     display: registration ? (display ?? undefined) : undefined,
                   });
                 }
@@ -305,7 +350,9 @@ export function AddArtifactToAssetDialog({
                 ? "核对本次采用"
                 : registration
                   ? "采用并登记到公共资产库"
-                  : "创建资产并将此版本设为正式"}
+                  : adoptingVersion
+                    ? "保存为项目正式版本"
+                    : "创建资产并将此版本设为正式"}
             </Button>
           </div>
         </>

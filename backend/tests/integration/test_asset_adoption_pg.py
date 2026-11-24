@@ -148,7 +148,7 @@ async def _media(
                 target = Asset(
                     project_id=w.project.id,
                     kind=media_type,
-                    name="生产目标夹具",
+                    name=f"生产目标夹具 {identity[:8]}",
                     status="draft",
                 )
                 db.add(target)
@@ -439,6 +439,152 @@ async def test_from_artifact_adoption_replays_original_publication_after_current
         )
         _failure(response, 409, "ASSET_CREATION_REQUEST_REUSED")
     assert await _counts(w) == after
+
+
+async def test_from_artifact_updates_only_the_named_existing_asset_and_keeps_each_receipt(world):
+    w = world
+    path = f"{w.assets}/from-artifact"
+    original_description = "用户已确认的原始素材说明"
+    original_metadata = {"private_notes": "沿用原项目说明"}
+    initial = await w.client.post(
+        w.assets,
+        json={
+            "kind": "video",
+            "name": "已有项目素材",
+            "description": original_description,
+            "metadata": original_metadata,
+        },
+    )
+    assert initial.status_code == 201, initial.text
+    target = initial.json()
+    target_id = UUID(target["id"])
+    card = f"{w.assets}/{target_id}/card"
+    original = (await w.client.get(card)).json()
+    assert original["current_version_status"] == "formal"
+
+    first_artifact = await _media(w)
+    second_artifact = await _media(w)
+    first_preview = await _eligibility(w, artifact_id=str(first_artifact.id))
+    second_preview = await _eligibility(w, artifact_id=str(second_artifact.id))
+    assert first_preview["status"] == second_preview["status"] == "available"
+    first_body = {
+        **_from_artifact(first_artifact),
+        **_display(first_preview),
+        "target_asset_id": str(target_id),
+        "expected_asset_version": target["version"],
+        "name": target["name"],
+    }
+    original_counts = await _counts(w)
+    for mismatch, status, code in (
+        ({"kind": "other"}, 422, "ASSET_ADOPTION_TARGET_MISMATCH"),
+        ({"name": "另一项素材"}, 422, "ASSET_ADOPTION_TARGET_MISMATCH"),
+        ({"expected_asset_version": target["version"] + 1}, 409, "ASSET_STALE_VERSION"),
+    ):
+        response = await w.client.post(
+            path, headers={"Idempotency-Key": "first-existing"}, json={**first_body, **mismatch}
+        )
+        _failure(response, status, code)
+        assert await _counts(w) == original_counts
+        assert (await w.client.get(card)).json()["current_version_id"] == original[
+            "current_version_id"
+        ]
+    for missing in ("target_asset_id", "expected_asset_version"):
+        partial_body = {key: value for key, value in first_body.items() if key != missing}
+        response = await w.client.post(
+            path, headers={"Idempotency-Key": "first-existing"}, json=partial_body
+        )
+        _failure(response, 422, "ASSET_ADOPTION_TARGET_REQUIRED")
+    assert await _counts(w) == original_counts
+
+    first_headers = {"Idempotency-Key": "first-existing"}
+    response = await w.client.post(path, headers=first_headers, json=first_body)
+    assert response.status_code == 201, response.text
+    first = response.json()
+    assert first["asset_id"] == str(target_id)
+    assert first["accepted_asset_revision"] == target["version"] + 1
+    assert first["asset_version_id"] != original["current_version_id"]
+    assert (await _publication(w, first, members={first_artifact.id}))["usable"]
+
+    before_collision = await _counts(w)
+    from_new = {
+        key: value
+        for key, value in first_body.items()
+        if key not in {"target_asset_id", "expected_asset_version"}
+    }
+    skipped = await w.client.post(path, headers=first_headers, json=from_new)
+    _failure(skipped, 409, "ASSET_CREATION_REQUEST_REUSED")
+    assert await _counts(w) == before_collision
+
+    new_headers = {"Idempotency-Key": "independent-new-asset"}
+    new_response = await w.client.post(
+        path, headers=new_headers, json={**from_new, "name": "独立命名的新素材"}
+    )
+    assert new_response.status_code == 201, new_response.text
+    assert new_response.json()["asset_id"] != first["asset_id"]
+    second_body = {
+        **first_body,
+        **_from_artifact(second_artifact),
+        **_display(second_preview),
+        "name": target["name"],
+        "description": "第二次采用保留的版本说明",
+        "metadata": {"private_notes": "这里属于新版本"},
+        "expected_asset_version": first["accepted_asset_revision"],
+    }
+    before_collision = await _counts(w)
+    skipped = await w.client.post(path, headers=new_headers, json=second_body)
+    _failure(skipped, 409, "ASSET_CREATION_REQUEST_REUSED")
+    assert await _counts(w) == before_collision
+
+    response = await w.client.post(
+        path, headers={"Idempotency-Key": "second-existing"}, json=second_body
+    )
+    assert response.status_code == 201, response.text
+    second = response.json()
+    assert second["asset_id"] == first["asset_id"]
+    assert second["accepted_asset_revision"] == first["accepted_asset_revision"] + 1
+    assert (await _publication(w, second, members={second_artifact.id}))["usable"]
+
+    async with w.admin() as db:
+        retained = await db.get(Asset, target_id)
+        assert (
+            retained is not None and str(retained.current_version_id) == second["asset_version_id"]
+        )
+        assert (
+            retained.description == original_description
+            and retained.metadata_json == original_metadata
+        )
+        versions = list(
+            await db.scalars(
+                select(AssetVersion)
+                .where(
+                    AssetVersion.asset_id == target_id,
+                )
+                .order_by(AssetVersion.version_number)
+            )
+        )
+        assert [str(version.id) for version in versions] == [
+            original["current_version_id"],
+            first["asset_version_id"],
+            second["asset_version_id"],
+        ]
+        assert [version.status for version in versions] == ["historical", "historical", "formal"]
+        assert versions[0].description == original_description
+        assert versions[0].metadata_json == original_metadata
+        assert versions[1].description == first_body["description"]
+        assert versions[1].metadata_json == first_body["metadata"]
+        assert versions[2].description == second_body["description"]
+        assert versions[2].metadata_json == second_body["metadata"]
+        first_provenance = await db.get(Artifact, first_artifact.id)
+        second_provenance = await db.get(Artifact, second_artifact.id)
+        assert first_provenance is not None and second_provenance is not None
+        assert first_provenance.produced_by_run_id == first_artifact.produced_by_run_id
+        assert second_provenance.produced_by_run_id == second_artifact.produced_by_run_id
+
+    stable = await _counts(w)
+    replay = await w.client.post(path, headers=first_headers, json=first_body)
+    assert replay.status_code == 200 and replay.json() == first, replay.text
+    assert await _counts(w) == stable
+    assert (await w.client.get(card)).json()["current_version_id"] == second["asset_version_id"]
 
 
 @pytest.mark.parametrize("source_can_share", [True, False], ids=["mixed", "restricted"])

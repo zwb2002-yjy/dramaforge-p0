@@ -654,6 +654,8 @@ class AssetFromArtifactBody(BaseModel):
     reference_role: str = Field(default="primary", min_length=1, max_length=40)
     public_display: PublicDisplayBody | None = None
     eligibility_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    target_asset_id: UUID | None = None
+    expected_asset_version: int | None = Field(default=None, ge=1)
 
 
 @router.get("/projects/{project_id}/asset-tags", response_model=list[AssetTagRead])
@@ -784,6 +786,8 @@ async def create_asset_from_artifact(
             description=body.description,
             metadata=body.metadata,
             reference_role=body.reference_role,
+            target_asset_id=body.target_asset_id,
+            expected_asset_version=body.expected_asset_version,
         ),
         request_key=idempotency_key,
         eligibility_fingerprint=body.eligibility_fingerprint,

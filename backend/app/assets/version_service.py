@@ -161,11 +161,14 @@ class AssetVersionService:
             project_id, asset_version_id=version_id,
         )
         require_adoption_display(eligibility, None)
-        await self._make_formal(asset, candidate, actor=actor)
+        await self.set_formal_version(asset, candidate, actor=actor)
         await self._session.flush()
         return candidate
 
-    async def _make_formal(self, asset: Asset, candidate: AssetVersion, *, actor: User) -> None:
+    async def set_formal_version(
+        self, asset: Asset, candidate: AssetVersion, *, actor: User,
+    ) -> None:
+        """Switch the formal pointer after the adoption caller has validated its decision."""
         if candidate.status != "candidate":
             raise ValidationAppError(
                 "only candidate versions can be promoted",
@@ -457,7 +460,7 @@ class AssetVersionService:
         require_adoption_display(
             eligibility, public_display, eligibility_fingerprint=eligibility_fingerprint,
         )
-        await self._make_formal(asset, candidate, actor=actor)
+        await self.set_formal_version(asset, candidate, actor=actor)
         asset.version += 1
         if candidate.base_public_asset_link_id is not None and asset.status == "draft":
             asset.status = "active"
