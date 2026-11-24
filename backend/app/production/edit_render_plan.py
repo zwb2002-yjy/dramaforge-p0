@@ -132,6 +132,8 @@ def build_render_plan(
             # silently dropping it from the film.
             raise _invalid("RENDER_CLIP_EMPTY", clip_id=clip_id)
         kind, transition_seconds = _transition(clip)
+        observed = clip.get("selection_snapshot")
+        still_image = isinstance(observed, dict) and observed.get("media_kind") == "image"
         instructions.append(
             TimelineClipInstructions(
                 clip_id=clip_id,
@@ -146,6 +148,7 @@ def build_render_plan(
                 duration_seconds=duration,
                 transition_kind=kind,
                 transition_duration_seconds=transition_seconds,
+                visual_media_kind="image" if still_image else "video",
             )
         )
     try:

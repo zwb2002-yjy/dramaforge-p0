@@ -27,6 +27,22 @@ export type FinalFilmPrepareRead = components["schemas"]["FinalFilmPrepareRead"]
 export type FinalFilmRead = components["schemas"]["FinalFilmRead"];
 export type FinalFilmJobRead = components["schemas"]["FinalFilmJobRead"];
 export type TimelinePreviewRead = components["schemas"]["TimelinePreviewRead"];
+export type EditAssetSourceRead = components["schemas"]["EditAssetSourceRead"];
+export type EditAssetSourcePage = components["schemas"]["EditAssetSourcePage"];
+
+export function fetchEditAssetSources(
+  projectId: string,
+  cursor: string | null,
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams({ limit: "30" });
+  if (cursor) params.set("cursor", cursor);
+  return apiGet<EditAssetSourcePage>(
+    `/api/v1/projects/${projectId}/editing/asset-sources?${params}`,
+    undefined,
+    signal,
+  );
+}
 
 /** Read-only draft compilation; no Save, tail preparation, Provider or Final Film. */
 export async function previewEditTimeline(

@@ -14,13 +14,26 @@
 .editing-source-preview > .df-card-header {
   margin-bottom: 0;
 }
-.editing-source-preview video {
+.editing-source-preview :is(video, img) {
   width: 100%;
   max-height: var(--df-edit-preview-height);
   background: var(--df-surface-screen);
   border-radius: var(--df-radius-container);
   object-fit: contain;
   height: var(--df-edit-preview-height);
+}
+.editing-project-assets-picker,
+.editing-project-asset-preview {
+  display: grid;
+  gap: var(--df-space-2);
+}
+.editing-project-asset-preview :is(video, img) {
+  width: 100%;
+  max-height: var(--df-edit-preview-height);
+  object-fit: contain;
+}
+.editing-project-asset-preview audio {
+  width: 100%;
 }
 .editing-cut-layout {
   display: grid;

@@ -92,24 +92,66 @@ async def get_artifact_content(
     user: CurrentUser,
     session: SessionDep,
     request: Request,
+    edit_asset_version_reference_id: UUID | None = None,
+    edit_content_hash: str | None = None,
+    edit_session_id: UUID | None = None,
+    edit_clip_id: str | None = None,
+    edit_audio: bool = False,
 ) -> Response:
     """Deliver authenticated Artifact bytes, including ranges for native media seek."""
     from app.storage.http_range import byte_range
     from app.storage.minio_store import get_object_store
 
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    art = await session.get(Artifact, artifact_id)
-    if (
-        art is None
-        or art.project_id != project_id
-        or art.storage_state != "available"
-        or art.deleted_at is not None
-    ):
-        raise NotFoundError("artifact not found")
+    from app.assets.from_artifact_service import MediaSource
+
+    art: Artifact | MediaSource
+    edit_preview = bool(
+        edit_asset_version_reference_id or edit_content_hash or edit_session_id
+        or edit_clip_id or edit_audio
+    )
+    if edit_preview:
+        from app.assets.private_edit_media import read_private_edit_media
+        from app.editing.timeline_schema import read_saved_edit_media
+
+        if edit_content_hash is None:
+            raise NotFoundError("edit media not found")
+        try:
+            if edit_session_id and edit_clip_id and edit_asset_version_reference_id is None:
+                art = await read_saved_edit_media(
+                    session, project_id=project_id, edit_session_id=edit_session_id,
+                    clip_id=edit_clip_id, audio=edit_audio, artifact_id=artifact_id,
+                    content_hash=edit_content_hash,
+                )
+            elif edit_asset_version_reference_id and not (edit_session_id or edit_clip_id):
+                verified = await read_private_edit_media(
+                    session, project_id=project_id, reference_id=edit_asset_version_reference_id,
+                    media_kinds=("image", "video", "audio"), purpose="creation",
+                )
+                art = verified.artifact
+            else:
+                raise NotFoundError("edit media not found")
+        except ValidationAppError as exc:
+            raise NotFoundError("edit media not found") from exc
+        if art.id != artifact_id or art.content_hash != edit_content_hash:
+            raise NotFoundError("edit media not found")
+    else:
+        artifact = await session.get(Artifact, artifact_id)
+        if (
+            artifact is None
+            or artifact.project_id != project_id
+            or artifact.storage_state != "available"
+            or artifact.deleted_at is not None
+        ):
+            raise NotFoundError("artifact not found")
+        art = artifact
     store = get_object_store()
     media = art.mime_type or "application/octet-stream"
     etag = f'"{art.content_hash}"'
-    headers = {"Accept-Ranges": "bytes", "ETag": etag, "Cache-Control": "private, max-age=0"}
+    headers = {
+        "Accept-Ranges": "bytes", "ETag": etag,
+        "Cache-Control": "private, no-store" if edit_preview else "private, max-age=0",
+    }
     total = art.byte_size or 0
     object_key = art.object_key
     # Authorization/metadata are settled before any object IO or response stream.

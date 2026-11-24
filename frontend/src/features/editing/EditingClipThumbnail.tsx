@@ -7,16 +7,19 @@ import { timelineCopy as copy } from "./timelineCopy";
 export function EditingClipThumbnail({
   projectId,
   artifactId,
+  imageUrl,
   label,
 }: {
   projectId: string;
   artifactId: string | null;
+  imageUrl?: string;
   label: string;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const src = artifactId ? artifactVideoFrameUrl(projectId, artifactId, "start") : null;
+  const src =
+    imageUrl ?? (artifactId ? artifactVideoFrameUrl(projectId, artifactId, "start") : null);
   useEffect(() => {
     if (!ref.current || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(([entry]) => {

@@ -21,7 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
-from app.editing.timeline_schema import public_render_inputs, resolve_public_render_inputs
+from app.editing.timeline_schema import (
+    private_render_inputs,
+    public_render_inputs,
+    resolve_private_render_input,
+    resolve_public_render_inputs,
+)
 from app.execution.models import Artifact
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -69,10 +74,10 @@ class SessionExports:
                 "unsupported export format",
                 details={"code": "EXPORT_FORMAT_UNSUPPORTED", "format": format},
             )
+        await self._session.scalar(
+            select(Project.id).where(Project.id == project_id).with_for_update()
+        )
         if idempotency_key is not None:
-            await self._session.scalar(
-                select(Project.id).where(Project.id == project_id).with_for_update()
-            )
             existing = await self._session.scalar(
                 select(Export).where(
                     Export.project_id == project_id,
@@ -101,6 +106,10 @@ class SessionExports:
             public_render_inputs(document, include_muted=format in SNAPSHOT_FORMATS),
         )
         clips = _clips_of(document)
+        if not clips:
+            raise ValidationAppError("no timeline clips", details={"code": "EMPTY_TIMELINE"})
+        for source in private_render_inputs(document, include_muted=format in SNAPSHOT_FORMATS):
+            await resolve_private_render_input(self._session, project_id, source)
         items: list[tuple[int, UUID, str, dict[str, Any]]] = []
         for ordinal, clip in enumerate(clips, start=1):
             artifact_id = _clip_source_artifact(clip)
@@ -113,11 +122,13 @@ class SessionExports:
                         "ordinal": ordinal,
                     },
                 )
+            saved = clip.get("selection_snapshot")
+            is_image = isinstance(saved, dict) and saved.get("media_kind") == "image"
             items.append(
                 (
                     ordinal,
                     artifact_id,
-                    "video",
+                    "image" if is_image else "video",
                     {
                         "clip_id": str(clip.get("id") or ""),
                         "timeline_version": edit_session.version,

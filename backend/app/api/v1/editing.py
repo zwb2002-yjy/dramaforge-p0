@@ -9,16 +9,17 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from sqlalchemy import select
 
 from app.access.models import User
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.assets.private_edit_media import EditAssetSourcePage, list_private_edit_media
 from app.delivery.models import Export
 from app.director.editing_repair import (
     EditingRepairRoutingRead,
@@ -48,6 +49,17 @@ from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 router = APIRouter(tags=["editing"], dependencies=[Depends(require_selected_workspace)])
 
 _DEFAULT_SESSION_NAME = "Long-form Edit"
+
+
+@router.get("/projects/{project_id}/editing/asset-sources", response_model=EditAssetSourcePage)
+async def get_edit_asset_sources(
+    project_id: UUID, user: CurrentUser, session: SessionDep,
+    slot: Literal["visual", "audio"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    cursor: UUID | None = None,
+) -> EditAssetSourcePage:
+    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    return await list_private_edit_media(session, project_id, slot=slot, limit=limit, cursor=cursor)
 
 
 class EditSessionSummaryRead(BaseModel):

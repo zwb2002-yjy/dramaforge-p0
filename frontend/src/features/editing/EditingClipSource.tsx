@@ -5,7 +5,7 @@ import { artifactContentUrl } from "../../lib/api";
 import { fetchOpenCutManifest, type OpenCutManifestRead } from "./api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { EditableClip } from "./useTimelineDraft";
-import { formalClipSource } from "./publicCutSource";
+import { formalClipSource } from "./cutSource";
 import { timelineCopy as copy } from "./timelineCopy";
 import "./editing-clip-source.css";
 

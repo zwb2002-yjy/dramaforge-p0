@@ -14,12 +14,18 @@ from app.assets.from_artifact_service import MediaSource
 from app.editing.models import EditSession
 from app.editing.timeline_schema import (
     PublicRenderInput,
+    private_render_inputs,
     public_render_inputs,
     resolve_public_render_inputs,
 )
 from app.execution.models import Artifact
 from app.production.edit_render_plan import build_render_plan
 from app.production.edit_session_render import resolve_render_sources, stage_verified_source
+from app.production.private_edit_provenance import (
+    check_private_render_grants,
+    freeze_private_render_grants,
+    private_grants,
+)
 from app.production.session_exports import timeline_hash
 from app.production.timeline_renderer import (
     TimelineRenderClip,
@@ -66,6 +72,13 @@ async def _inputs(
 
 
 async def freeze_typed_film(session: AsyncSession, edit: EditSession) -> dict[str, str]:
+    hashes, _grants = await freeze_typed_film_inputs(session, edit)
+    return hashes
+
+
+async def freeze_typed_film_inputs(
+    session: AsyncSession, edit: EditSession,
+) -> tuple[dict[str, str], list[dict[str, object]]]:
     document = dict(edit.timeline)
     plan = build_render_plan(
         edit_session_id=edit.id,
@@ -77,7 +90,10 @@ async def freeze_typed_film(session: AsyncSession, edit: EditSession) -> dict[st
     _, rows = await _inputs(
         session, edit.project_id, document, [asdict(c) for c in plan.instructions]
     )
-    return {str(media.id): media.content_hash for media in rows.values()}
+    grants = await freeze_private_render_grants(
+        session, edit.project_id, private_render_inputs(document),
+    )
+    return {str(media.id): media.content_hash for media in rows.values()}, grants
 
 
 async def render_typed_film(
@@ -103,6 +119,18 @@ async def render_typed_film(
     )
     instructions = [asdict(c) for c in plan.instructions]
     public, rows = await _inputs(session, project_id, document, instructions)
+    private_inputs = private_render_inputs(document)
+    if "private_source_grants" in snapshot:
+        private = private_grants(snapshot["private_source_grants"])
+        if [item.selection for item in private] != private_inputs:
+            raise ValidationAppError("冻结的项目素材选择不一致")
+        await check_private_render_grants(session, project_id, private)
+    else:
+        if any(item.source.asset_version_reference_id is not None for item in private_inputs):
+            raise ValidationAppError("缺少冻结的项目素材来源")
+        private = private_grants(
+            await freeze_private_render_grants(session, project_id, private_inputs)
+        )
     if {str(k): v.content_hash for k, v in rows.items()} != snapshot.get("source_hashes"):
         raise ValidationAppError("成片输入已变化")
     if sum(row.byte_size for row in rows.values()) > max_input_bytes or any(
@@ -116,6 +144,11 @@ async def render_typed_film(
         if grants:
             await set_node_run_rls_context(session, node_run_id=node_run_id)
             media = (await resolve_public_render_inputs(session, project_id, grants))[artifact_id]
+            await session.commit()
+        selected = [item for item in private if item.selection.artifact_id == artifact_id]
+        if selected:
+            await set_node_run_rls_context(session, node_run_id=node_run_id)
+            media = (await check_private_render_grants(session, project_id, selected))[artifact_id]
             await session.commit()
         path = directory / (str(artifact_id) + ".media")
         await stage_verified_source(store, media, path, snapshot["source_hashes"][str(artifact_id)])
@@ -149,5 +182,10 @@ async def render_typed_film(
         output_path=directory / "final.mp4",
         music_path=paths.get(str(metadata.get("music_artifact_id"))),
         music_volume=float(metadata.get("music_volume", 0.12)),
+        normalize_visual=any(
+            item.media_kind != "audio" and item.source.asset_version_reference_id is not None
+            for item in private_inputs
+        ),
+        local_inputs=bool(private_inputs),
     )
     return rendered, lineage, clips

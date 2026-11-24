@@ -28,6 +28,7 @@ from app.delivery.models import Export
 from app.editing.models import EditSession
 from app.editing.timeline_schema import (
     PublicRenderInput,
+    private_render_inputs,
     public_render_inputs,
     resolve_public_render_inputs,
 )
@@ -38,6 +39,12 @@ from app.production.application.events import append_delivery_facts_changed
 from app.production.delivery_graph import EDIT_RENDER_NODE, delivery_graph
 from app.production.edit_render_plan import build_render_plan
 from app.production.final_film_uploads import lock_active_render, sync_failed_export
+from app.production.private_edit_provenance import (
+    check_private_render_grants,
+    complete_private_render_grants,
+    freeze_private_render_grants,
+    private_grants,
+)
 from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
@@ -127,6 +134,9 @@ async def create_edit_session_render(
     instructions = [asdict(item) for item in plan.instructions]
     public_inputs = public_render_inputs(document)
     public_media = await resolve_public_render_inputs(session, project_id, public_inputs)
+    private_sources = await freeze_private_render_grants(
+        session, project_id, private_render_inputs(document),
+    )
     sources = await resolve_render_sources(session, project_id, instructions, public_media)
     for clip in document["clips"] if document.get("schema_version") == 2 else []:
         for field in ("selection_snapshot", "audio_selection_snapshot"):
@@ -151,6 +161,7 @@ async def create_edit_session_render(
         "public_source_grants": await freeze_public_render_grants(
             session, project_id, public_inputs
         ),
+        "private_source_grants": private_sources,
         "source_hashes": {str(key): row.content_hash for key, row in sources.items()},
     }
     input_hash = _snapshot_hash(snapshot)
@@ -211,7 +222,10 @@ async def resolve_render_sources(
     expected = [
         (UUID(str(item[field])), kind)
         for item in instructions
-        for field, kind in (("video_artifact_id", "video"), ("audio_artifact_id", "audio"))
+        for field, kind in (
+            ("video_artifact_id", item.get("visual_media_kind", "video")),
+            ("audio_artifact_id", "audio"),
+        )
         if item.get(field)
     ]
     ids = {key for key, _ in expected}
@@ -327,6 +341,24 @@ async def execute_edit_session_render(
     artifacts = await resolve_render_sources(
         session, run.project_id, raw_instructions, public_media
     )
+    private = private_grants(snapshot.get("private_source_grants", []))
+    if (
+        "private_source_grants" not in snapshot
+        and (export.manifest or {}).get("schema_version") == 2
+    ):
+        saved = await session.get(EditSession, export.edit_session_id)
+        if (
+            saved is None or saved.project_id != run.project_id
+            or timeline_hash(dict(saved.timeline or {})) != snapshot.get("timeline_hash")
+        ):
+            raise ValidationAppError(
+                "此旧渲染任务缺少可核对的冻结素材选择",
+                details={"code": "RENDER_PROVENANCE_UNAVAILABLE"},
+            )
+        private = private_grants(await freeze_private_render_grants(
+            session, run.project_id, private_render_inputs(dict(saved.timeline or {})),
+        ))
+    await check_private_render_grants(session, run.project_id, private)
     grants_by_artifact: dict[UUID, list[PublicRenderInput]] = {}
     for item in public_inputs:
         grants_by_artifact.setdefault(item.artifact_id, []).append(item)
@@ -342,6 +374,10 @@ async def execute_edit_session_render(
             if grants := grants_by_artifact.get(artifact.id):
                 refreshed = await resolve_public_render_inputs(session, run.project_id, grants)
                 artifact = refreshed[artifact.id]
+            selected = [item for item in private if item.selection.artifact_id == artifact.id]
+            if selected:
+                checked = await check_private_render_grants(session, run.project_id, selected)
+                artifact = checked[artifact.id]
             key = str(artifact.id)
             path = directory / key
             expected_hash = artifact.content_hash if hashes is None else hashes.get(key)
@@ -365,6 +401,12 @@ async def execute_edit_session_render(
                 clips,
                 lineage=str(snapshot.get("timeline_hash") or run.input_hash),
                 output_path=directory / "edit-session.mp4",
+                normalize_visual=any(
+                    item.selection.media_kind != "audio"
+                    and item.selection.source.asset_version_reference_id is not None
+                    for item in private
+                ),
+                local_inputs=bool(private),
             )
         except TimelineRenderError as exc:
             raise ValidationAppError(
@@ -429,6 +471,7 @@ async def execute_edit_session_render(
     mp4.duration_seconds = rendered.summary.get("rendered_duration_seconds")
     await session.flush()
     await complete_public_render_grants(session, run, mp4)
+    await complete_private_render_grants(session, run, mp4)
     deliverable = mp4
     subtitle_artifact_id: str | None = None
     if subtitle_stored is not None:

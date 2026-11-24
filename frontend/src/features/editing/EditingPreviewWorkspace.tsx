@@ -10,6 +10,7 @@ import { timelineGeometry } from "./timelineGeometry";
 import { timelineCopy as copy } from "./timelineCopy";
 import { ApiError } from "../../lib/api";
 import { editingClipLabel, timelineTime } from "./clipPresentation";
+import type { ProjectAssetSources } from "./cutSource";
 
 export function EditingPreviewWorkspace({
   projectId,
@@ -17,6 +18,7 @@ export function EditingPreviewWorkspace({
   baselineVersion,
   draft,
   dirty,
+  projectSources,
   selectedIndex,
   onSelectClip,
   onReorder,
@@ -27,6 +29,7 @@ export function EditingPreviewWorkspace({
   baselineVersion: number;
   draft: EditableTimeline;
   dirty: boolean;
+  projectSources?: ProjectAssetSources;
   selectedIndex: number;
   onSelectClip: (index: number) => void;
   onReorder: (from: number, to: number) => void;
@@ -173,6 +176,8 @@ export function EditingPreviewWorkspace({
               children: (
                 <EditingSourcePreview
                   projectId={projectId}
+                  sessionId={sessionId}
+                  projectSources={projectSources}
                   clips={draft.clips}
                   selectedIndex={selectedIndex}
                   seekRequest={sourceSeek}
@@ -213,6 +218,7 @@ export function EditingPreviewWorkspace({
                       key={plan.draft_fingerprint}
                       projectId={projectId}
                       plan={plan}
+                      draftClips={draft.clips}
                       seekRequest={seekRequest}
                       onPosition={setPlayhead}
                       playRequest={playRequest}
@@ -262,6 +268,8 @@ export function EditingPreviewWorkspace({
       </section>
       <EditingTimeline
         projectId={projectId}
+        sessionId={sessionId}
+        projectSources={projectSources}
         clips={draft.clips}
         selectedIndex={selectedIndex}
         plan={plan}

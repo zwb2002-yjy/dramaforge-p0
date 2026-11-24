@@ -6,7 +6,7 @@ import { queryKeys } from "../../lib/queryKeys";
 import { loadPublicLinks } from "../assets/publicLinks";
 import type { components } from "../../shared/api/generated";
 import type { EditableClip } from "./useTimelineDraft";
-import type { PublicCutSelection } from "./publicCutSource";
+import { clipRange, type PublicCutSelection } from "./cutSource";
 
 type Link = components["schemas"]["PublicLinkReadModel"];
 type Item = components["schemas"]["PublicItemRead"];
@@ -73,12 +73,7 @@ function Preview({ projectId, link, item, clip, onUse }: Props & { link: Link; i
   const [reset, setReset] = useState(false);
   const video = item.media_kind === "video";
   const url = projectPublicContentUrl(projectId, link.id, item.id);
-  const start = Number(clip?.source_in_seconds ?? clip?.trim_start_seconds ?? 0);
-  const end = Number(
-    clip?.source_out_seconds ??
-      clip?.trim_end_seconds ??
-      start + Number(clip?.duration_seconds ?? 0),
-  );
+  const { start, end } = clipRange(clip);
   const outside = !!clip && (start < 0 || end <= start || end > seconds + 0.001);
   const Media = video ? "video" : "audio";
   const usable = !failed && Number.isFinite(seconds) && seconds > 0;
@@ -93,6 +88,7 @@ function Preview({ projectId, link, item, clip, onUse }: Props & { link: Link; i
       },
       seconds,
       resetCrop: outside && reset,
+      mediaKind: video ? "video" : "audio",
     });
   }
   return (

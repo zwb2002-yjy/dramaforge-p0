@@ -8,13 +8,15 @@ import { timelineGeometry } from "./timelineGeometry";
 import { TimelineCropHandle } from "./TimelineCropHandle";
 import { timelineCopy as copy } from "./timelineCopy";
 import { editingClipLabel, timelineTime } from "./clipPresentation";
-import { localClipVideo } from "./publicCutSource";
+import { assetCutMedia, shotArtifactId, type ProjectAssetSources } from "./cutSource";
 import { EditingClipThumbnail } from "./EditingClipThumbnail";
 import "./editing-timeline.css";
 
 /** Linked media lanes over the sole EditSession draft; zoom and gestures are UI state. */
 export function EditingTimeline({
   projectId,
+  sessionId,
+  projectSources,
   clips,
   selectedIndex,
   onSelectClip,
@@ -26,6 +28,8 @@ export function EditingTimeline({
   playheadMs = 0,
 }: {
   projectId: string;
+  sessionId?: string;
+  projectSources?: ProjectAssetSources;
   clips: EditableClip[];
   selectedIndex: number;
   onSelectClip: (index: number) => void;
@@ -80,6 +84,10 @@ export function EditingTimeline({
   const geometry = timelineGeometry(clips, plan);
   const { items, durationMs: total } = geometry;
   const selected = clips[selectedIndex];
+  const visualClips = clips.map((clip) => {
+    const asset = assetCutMedia(projectId, sessionId, clip, "source", projectSources);
+    return { clip, stillUrl: asset?.kind === "image" ? asset.url : undefined };
+  });
   const pixels = (milliseconds: number) =>
     zoom === "fit" && viewport.width > 0 && total > 0
       ? `${(milliseconds / total) * viewport.width}px`
@@ -262,7 +270,7 @@ export function EditingTimeline({
               {copy.video}
             </strong>
             <div className="editing-track-body" style={{ width: pixels(total) }}>
-              {clips.map((clip, index) => (
+              {visualClips.map(({ clip, stillUrl }, index) => (
                 <div
                   key={String(clip.id ?? index)}
                   className="editing-timeline-cell"
@@ -304,7 +312,8 @@ export function EditingTimeline({
                   >
                     <EditingClipThumbnail
                       projectId={projectId}
-                      artifactId={localClipVideo(clip)}
+                      artifactId={shotArtifactId(clip)}
+                      imageUrl={stillUrl}
                       label={editingClipLabel(clip, index)}
                     />
                     <span className="editing-track-clip-label">
@@ -315,7 +324,8 @@ export function EditingTimeline({
                       <small>淡化 {(items[index].overlapMs / 1000).toFixed(3)} s</small>
                     )}
                   </button>
-                  {onUpdateClip &&
+                  {!stillUrl &&
+                    onUpdateClip &&
                     (["in", "out"] as const).map((edge) => (
                       <TimelineCropHandle
                         key={edge}
@@ -374,7 +384,7 @@ export function EditingTimeline({
                     {lane === "audio"
                       ? clip.muted === true
                         ? copy.mute
-                        : clip.audio_id
+                        : clip.audio_id || clip.audio_source
                           ? `音频 · ${Math.round(Number(clip.audio_volume ?? 1) * 100)}%`
                           : copy.defaultAudio
                       : clip.subtitle_enabled === false

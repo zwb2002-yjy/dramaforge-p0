@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { artifactContentUrl } from "../../lib/api";
 import type { EditableClip } from "./useTimelineDraft";
 import { timelineCopy as copy } from "./timelineCopy";
-import { localClipVideo, publicCutUrl } from "./publicCutSource";
+import { assetCutMedia, publicCutUrl, shotArtifactId, type ProjectAssetSources } from "./cutSource";
 import { editingClipLabel } from "./clipPresentation";
 import { Badge, SectionHeader } from "../../components/ui";
 import "./editing-source-preview.css";
@@ -21,6 +21,8 @@ function sourceBounds(clip: EditableClip | undefined) {
 /** Read-only source playback; it never claims to render an unsaved composition. */
 export function EditingSourcePreview({
   projectId,
+  sessionId,
+  projectSources,
   clips,
   selectedIndex,
   seekRequest,
@@ -28,6 +30,8 @@ export function EditingSourcePreview({
   onPosition,
 }: {
   projectId: string;
+  sessionId?: string;
+  projectSources?: ProjectAssetSources;
   clips: EditableClip[];
   selectedIndex?: number;
   seekRequest?: { progress: number; revision: number };
@@ -38,8 +42,10 @@ export function EditingSourcePreview({
   const chosen = selectedIndex ?? 0;
   const index = Math.min(chosen, Math.max(0, clips.length - 1));
   const clip = clips[index];
-  const artifactId = localClipVideo(clip);
+  const artifactId = shotArtifactId(clip);
+  const asset = assetCutMedia(projectId, sessionId, clip, "source", projectSources);
   const sourceUrl =
+    asset?.url ??
     publicCutUrl(projectId, clip, "source") ??
     (artifactId ? artifactContentUrl(projectId, artifactId) : undefined);
   useLayoutEffect(() => {
@@ -73,7 +79,9 @@ export function EditingSourcePreview({
       <SectionHeader title={clip ? editingClipLabel(clip, index) : copy.source}>
         <Badge>{copy.sourceNotice}</Badge>
       </SectionHeader>
-      {sourceUrl ? (
+      {asset?.kind === "image" ? (
+        <img src={asset.url} alt={`片段 ${index + 1} 原始图片预览`} />
+      ) : sourceUrl ? (
         <video
           key={sourceUrl}
           ref={videoRef}
@@ -90,7 +98,7 @@ export function EditingSourcePreview({
           aria-label={`片段 ${index + 1} 原始视频预览`}
         />
       ) : (
-        <p>暂无可播放的正式视频。请先在分镜中审查并选择正式版本。</p>
+        <p>暂无可预览的片段。可选用本项目的已采用素材。</p>
       )}
     </section>
   );

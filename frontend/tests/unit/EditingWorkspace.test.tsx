@@ -306,6 +306,114 @@ afterEach(() => {
 });
 
 describe("EditingWorkspace", () => {
+  it("selects exact adopted project members in the draft before a single explicit Save", async () => {
+    const assetRows = [
+      { id: "still-a", media: "image", caption: "红底" },
+      { id: "still-b", media: "image", caption: "绿底" },
+      { id: "voice", media: "audio", caption: "音轨" },
+    ].map(({ id, media, caption }) => ({
+      asset_id: `asset-${media}`,
+      asset_name: "本项目素材",
+      asset_version_id: `version-${media}`,
+      version_number: 4,
+      asset_version_reference_id: id,
+      artifact_id: `artifact-${id}`,
+      label: caption,
+      media_kind: media,
+      duration_seconds: media === "audio" ? 1.5 : null,
+      preview_url: `/api/v1/projects/${PROJECT_ID}/artifacts/artifact-${id}/content?edit_content_hash=${"a".repeat(64)}`,
+    }));
+    const writes: unknown[] = [];
+    mockEditingFetch((input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) {
+        return json(persistedSession({ clips: [], metadata: {} }));
+      }
+      if (url.includes("/editing/asset-sources?")) {
+        const params = new URL(url, "http://test").searchParams;
+        expect(params.get("limit")).toBe("30");
+        return params.get("cursor") === "after-filtered-page"
+          ? json({ items: assetRows, next_cursor: null })
+          : json({ items: [], next_cursor: "after-filtered-page" });
+      }
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+      if (init?.method === "PATCH") {
+        const patch = JSON.parse(String(init.body));
+        writes.push(patch);
+        return json(persistedSession(patch.timeline, 2));
+      }
+      return json({});
+    });
+    renderPersistedSession();
+    const choose = async (id: string) => {
+      fireEvent.click(await screen.findByRole("button", { name: "选用本项目素材" }));
+      await selectValue(await screen.findByLabelText("选择已采用素材成员"), id);
+    };
+    fireEvent.click(await screen.findByRole("button", { name: "选用本项目素材" }));
+    fireEvent.click(await screen.findByRole("button", { name: "加载更多素材" }));
+    await selectValue(await screen.findByLabelText("选择已采用素材成员"), "still-a");
+    const add = screen.getByRole("button", { name: "添加为新片段" });
+    const pictured = screen.getByAltText("已采用图片预览");
+    fireEvent.load(pictured);
+    expect(add).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("图片停留时长（秒）"), { target: { value: "1.25" } });
+    fireEvent.click(add);
+    expect(screen.getByAltText("片段 1 原始图片预览")).toHaveAttribute(
+      "src",
+      pictured.getAttribute("src"),
+    );
+
+    await choose("still-b");
+    fireEvent.load(screen.getByAltText("已采用图片预览"));
+    fireEvent.change(screen.getByLabelText("图片停留时长（秒）"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "替换当前片段画面" }));
+    expect(screen.getAllByTestId("edit-session-clip")).toHaveLength(1);
+    expect(screen.queryByLabelText("片段 1 入点")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("片段 1 时长")).toHaveValue(2);
+
+    await choose("voice");
+    const decoded = screen.getByLabelText("已采用音频试听");
+    Object.defineProperty(decoded, "duration", { value: 1.5 });
+    fireEvent.loadedMetadata(decoded);
+    fireEvent.click(screen.getByRole("button", { name: "用作当前片段音轨" }));
+    expect(screen.getByLabelText("片段 1 配音试听")).toHaveAttribute(
+      "src",
+      decoded.getAttribute("src"),
+    );
+    expect(writes).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("save-edit-timeline"));
+    const source = (media: string, reference: string) => ({
+      kind: "asset_version",
+      asset_id: `asset-${media}`,
+      asset_version_id: `version-${media}`,
+      asset_version_reference_id: reference,
+    });
+    await waitFor(() =>
+      expect(writes).toEqual([
+        {
+          expected_session_version: 1,
+          timeline: {
+            schema_version: 2,
+            metadata: {},
+            clips: [
+              {
+                id: expect.any(String),
+                order: 1,
+                duration_seconds: 2,
+                source_in_seconds: 0,
+                source_out_seconds: null,
+                source: source("image", "still-b"),
+                audio_source: source("audio", "voice"),
+                audio_id: null,
+                muted: false,
+              },
+            ],
+          },
+        },
+      ]),
+    );
+  });
+
   it.each(["append", "replace", "audio"] as const)(
     "selects linked public media in the draft before Save (%s)",
     async (action) => {

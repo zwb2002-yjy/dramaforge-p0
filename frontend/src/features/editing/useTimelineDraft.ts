@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef } from "react";
-import { formalClipSource, type PublicCutSelection } from "./publicCutSource";
+import { formalClipSource, type CutSourceSelection } from "./cutSource";
 import type { components } from "../../shared/api/generated";
 import type {
   EditSessionRead,
@@ -181,8 +181,8 @@ export function useTimelineDraft(
       ),
     }));
   }
-  function usePublicSource(selection: PublicCutSelection, selectedId: string) {
-    const { action, source, seconds, resetCrop } = selection;
+  function applyCutSource(selection: CutSourceSelection, selectedId: string) {
+    const { action, source, seconds, resetCrop, mediaKind } = selection;
     const id =
       action === "append"
         ? `clip-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`
@@ -209,13 +209,26 @@ export function useTimelineDraft(
         schema_version: 2,
         clips: draft.clips.map((clip, i) => {
           if (i !== index) return clip;
-          if (action === "audio")
-            return { ...clip, audio_source: source, audio_id: null, muted: false };
-          return {
-            ...clip,
-            source,
-            ...(resetCrop ? { source_in_seconds: 0, source_out_seconds: seconds } : {}),
-          };
+          if (action === "audio") {
+            const next: EditableClip = {
+              ...clip,
+              audio_source: source,
+              audio_id: null,
+              muted: false,
+            };
+            delete next.audio_selection_snapshot;
+            return next;
+          }
+          const next: EditableClip = { ...clip, source };
+          delete next.selection_snapshot;
+          if (mediaKind === "image")
+            return {
+              ...next,
+              duration_seconds: seconds,
+              source_in_seconds: 0,
+              source_out_seconds: null,
+            };
+          return resetCrop ? { ...next, source_in_seconds: 0, source_out_seconds: seconds } : next;
         }),
       };
     });
@@ -286,7 +299,7 @@ export function useTimelineDraft(
     isCurrentSave,
     acceptSaved,
     updateClipField,
-    usePublicSource,
+    applyCutSource,
     replaceClip,
     updateTimelineMetadata,
     moveClip,

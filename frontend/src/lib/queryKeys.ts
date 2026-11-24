@@ -174,6 +174,7 @@ export const queryKeys = {
   },
 
   editing: {
+    assetSources: (projectId: string) => ["editing-asset-sources", projectId] as const,
     episodeDeliveries: (projectId: string) => ["episode-deliveries", projectId] as const,
     audioLibraryRoot: (projectId: string) => ["editing-audio-library", projectId] as const,
     audioLibrary: (projectId: string, cursor: string | null) =>

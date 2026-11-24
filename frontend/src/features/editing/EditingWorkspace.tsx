@@ -22,8 +22,16 @@ import { AudioArtifactPicker } from "./AudioArtifactPicker";
 import { EditingDeliverables } from "./EditingDeliverables";
 import { SeriesDeliveryPanel } from "./SeriesDeliveryPanel";
 import "./editing-recovery.css";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { SetStudioSubject } from "../../components/workstation/StudioSelection";
 
 import { useEditingDirector } from "./useEditingDirector";
@@ -40,7 +48,14 @@ import { fetchScriptWorkspace } from "../script/api";
 import { EditingSessionPicker } from "./EditingSessionPicker";
 import { EditingClipSource } from "./EditingClipSource";
 import { PublicCutPicker } from "./PublicCutPicker";
-import { publicCutUrl } from "./publicCutSource";
+import { ProjectAssetCutPicker } from "./ProjectAssetCutPicker";
+import {
+  assetCutMedia,
+  formalClipSource,
+  isAssetSource,
+  publicCutUrl,
+  type CutSourceSelection,
+} from "./cutSource";
 import { EditingSourceInventory } from "./EditingSourceInventory";
 import { editingClipLabel } from "./clipPresentation";
 import { timelineCopy as copy } from "./timelineCopy";
@@ -51,6 +66,7 @@ import type { components } from "../../shared/api/generated";
 import {
   createEditSession,
   exportEditSession,
+  fetchEditAssetSources,
   fetchEditSession,
   saveEditTimeline,
   type EditExportRead,
@@ -253,9 +269,39 @@ export function EditingWorkspace({
   );
   const currentSessionVersion = persistedSession.data?.version;
   const [publicPickerOpen, setPublicPickerOpen] = useState(false);
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const projectAssets = useInfiniteQuery({
+    queryKey: queryKeys.editing.assetSources(projectId),
+    queryFn: ({ pageParam, signal }) => fetchEditAssetSources(projectId, pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    enabled: hasSession && projectPickerOpen,
+    retry: false,
+  });
+  const assetMembers = useMemo(
+    () => projectAssets.data?.pages.flatMap((page) => page.items) ?? [],
+    [projectAssets.data],
+  );
+  const projectSources = useMemo(
+    () => new Map(assetMembers.map((member) => [member.asset_version_reference_id, member])),
+    [assetMembers],
+  );
   const [directorSuggestionOpen, setDirectorSuggestionOpen] = useState(false);
   const timeline = useTimelineDraft(projectId, sessionId, persistedSession.data);
   const { draft, baseline, dirty, updateClipField, updateTimelineMetadata } = timeline;
+  const inspectorClips = draft?.clips.map((clip, index) => {
+    const isProjectAsset = isAssetSource(clip, "source");
+    return {
+      clip,
+      media: {
+        isProjectAsset,
+        label: `${isProjectAsset ? "片段" : "镜头"} ${index + 1}`,
+        still:
+          assetCutMedia(projectId, sessionId, clip, "source", projectSources)?.kind === "image",
+        audio: assetCutMedia(projectId, sessionId, clip, "audio_source", projectSources),
+      },
+    };
+  });
   useEffect(() => onDirtyStateChange?.(dirty), [dirty, onDirtyStateChange]);
   const clipIndex = Math.max(
     0,
@@ -269,6 +315,14 @@ export function EditingWorkspace({
       onSelectedClipChange?.(id);
     }
   };
+
+  function applyPickedSource(selection: CutSourceSelection) {
+    const id = timeline.applyCutSource(selection, String(draft?.clips[clipIndex]?.id ?? ""));
+    setSelectedClipId(id);
+    onSelectedClipChange?.(id);
+    setExported(null);
+    setFeedback("已更新剪辑草稿，请保存时间线。");
+  }
 
   const {
     filmHistory,
@@ -583,6 +637,7 @@ export function EditingWorkspace({
                 baselineVersion={timeline.baselineVersion!}
                 draft={draft}
                 dirty={dirty}
+                projectSources={projectSources}
                 selectedIndex={clipIndex}
                 onSelectClip={selectClip}
                 onUpdateClip={(index, clip) => {
@@ -607,6 +662,37 @@ export function EditingWorkspace({
                     )}
                   </header>
                   <Disclosure
+                    title="选用本项目素材"
+                    compact
+                    lazy
+                    open={projectPickerOpen}
+                    onOpenChange={setProjectPickerOpen}
+                  >
+                    {projectPickerOpen && (
+                      <ProjectAssetCutPicker
+                        key={sessionId}
+                        items={assetMembers}
+                        loading={projectAssets.isFetching && !projectAssets.isFetchingNextPage}
+                        unavailable={projectAssets.isError && !projectAssets.data}
+                        onRetry={() => void projectAssets.refetch()}
+                        nextPage={
+                          projectAssets.hasNextPage
+                            ? {
+                                loading: projectAssets.isFetchingNextPage,
+                                failed: projectAssets.isFetchNextPageError,
+                                load: () => void projectAssets.fetchNextPage(),
+                              }
+                            : undefined
+                        }
+                        clip={draft.clips[clipIndex]}
+                        onUse={(selection) => {
+                          applyPickedSource(selection);
+                          setProjectPickerOpen(false);
+                        }}
+                      />
+                    )}
+                  </Disclosure>
+                  <Disclosure
                     title="选用公共素材"
                     compact
                     lazy
@@ -619,42 +705,34 @@ export function EditingWorkspace({
                         projectId={projectId}
                         clip={draft.clips[clipIndex]}
                         onUse={(selection) => {
-                          const id = timeline.usePublicSource(
-                            selection,
-                            String(draft.clips[clipIndex]?.id ?? ""),
-                          );
-                          setSelectedClipId(id);
-                          onSelectedClipChange?.(id);
+                          applyPickedSource(selection);
                           setPublicPickerOpen(false);
-                          setExported(null);
-                          setFeedback("已更新剪辑草稿，请保存时间线。");
                         }}
                       />
                     )}
                   </Disclosure>
-                  {draft.clips[clipIndex] &&
-                    !publicCutUrl(projectId, draft.clips[clipIndex], "source") && (
-                      <EditingClipSource
-                        key={`${projectId}:${sessionId}:${String(draft.clips[clipIndex].id)}`}
-                        projectId={projectId}
-                        sessionId={sessionId!}
-                        clip={draft.clips[clipIndex]}
-                        onOpenShot={onOpenShot}
-                        onReplaced={() => saveButton.current?.focus()}
-                        onReplace={(replacement) => {
-                          timeline.replaceClip(clipIndex, replacement);
-                          setFeedback(copy.sourceReplaced);
-                          setExported(null);
-                        }}
-                      />
-                    )}
+                  {draft.clips[clipIndex] && formalClipSource(draft.clips[clipIndex]) && (
+                    <EditingClipSource
+                      key={`${projectId}:${sessionId}:${String(draft.clips[clipIndex].id)}`}
+                      projectId={projectId}
+                      sessionId={sessionId!}
+                      clip={draft.clips[clipIndex]}
+                      onOpenShot={onOpenShot}
+                      onReplaced={() => saveButton.current?.focus()}
+                      onReplace={(replacement) => {
+                        timeline.replaceClip(clipIndex, replacement);
+                        setFeedback(copy.sourceReplaced);
+                        setExported(null);
+                      }}
+                    />
+                  )}
                   {draft.clips.length === 0 ? (
                     <p className="muted" data-testid="edit-session-no-clips">
-                      当前剪辑为空。可选用已引用的公共视频添加第一个片段。
+                      选用本项目已采用的图片或视频，添加第一个片段。
                     </p>
                   ) : (
                     <ol>
-                      {draft.clips.map((clip, index) => (
+                      {inspectorClips?.map(({ clip, media }, index) => (
                         <Form
                           component="li"
                           layout="vertical"
@@ -696,44 +774,48 @@ export function EditingWorkspace({
                               type="number"
                               min="0"
                               step="0.001"
-                              aria-label={`镜头 ${index + 1} 时长`}
+                              aria-label={`${media.label} 时长`}
                               value={clipDuration(clip)}
                               onChange={(event) => updateClipDuration(index, event.target.value)}
                             />
                           </Field>
-                          <Field>
-                            入点（秒）
-                            <Input
-                              type="number"
-                              min="0"
-                              step="0.001"
-                              data-testid={`clip-source-in-${index}`}
-                              aria-label={`镜头 ${index + 1} 入点`}
-                              value={editableValue(clip, "source_in_seconds", "0")}
-                              onChange={(event) =>
-                                updateClipField(index, "source_in_seconds", event.target.value)
-                              }
-                            />
-                          </Field>
-                          <Field>
-                            出点（秒）
-                            <Input
-                              type="number"
-                              min="0"
-                              step="0.001"
-                              aria-label={`镜头 ${index + 1} 出点`}
-                              data-testid={`clip-source-out-${index}`}
-                              placeholder={copy.sourceEnd}
-                              value={editableValue(clip, "source_out_seconds")}
-                              onChange={(event) =>
-                                updateClipField(
-                                  index,
-                                  "source_out_seconds",
-                                  event.target.value === "" ? null : event.target.value,
-                                )
-                              }
-                            />
-                          </Field>
+                          {!media.still && (
+                            <Field>
+                              入点（秒）
+                              <Input
+                                type="number"
+                                min="0"
+                                step="0.001"
+                                data-testid={`clip-source-in-${index}`}
+                                aria-label={`${media.label} 入点`}
+                                value={editableValue(clip, "source_in_seconds", "0")}
+                                onChange={(event) =>
+                                  updateClipField(index, "source_in_seconds", event.target.value)
+                                }
+                              />
+                            </Field>
+                          )}
+                          {!media.still && (
+                            <Field>
+                              出点（秒）
+                              <Input
+                                type="number"
+                                min="0"
+                                step="0.001"
+                                aria-label={`${media.label} 出点`}
+                                data-testid={`clip-source-out-${index}`}
+                                placeholder={copy.sourceEnd}
+                                value={editableValue(clip, "source_out_seconds")}
+                                onChange={(event) =>
+                                  updateClipField(
+                                    index,
+                                    "source_out_seconds",
+                                    event.target.value === "" ? null : event.target.value,
+                                  )
+                                }
+                              />
+                            </Field>
+                          )}
                           <Field>
                             配音音量
                             <Input
@@ -741,7 +823,7 @@ export function EditingWorkspace({
                               min="0"
                               max="1"
                               step="0.01"
-                              aria-label={`镜头 ${index + 1} 配音音量`}
+                              aria-label={`${media.label} 配音音量`}
                               data-testid={`clip-audio-volume-${index}`}
                               value={editableValue(clip, "audio_volume", "1")}
                               onChange={(event) =>
@@ -754,7 +836,7 @@ export function EditingWorkspace({
                             <Textarea
                               rows={2}
                               data-testid={`clip-subtitle-${index}`}
-                              aria-label={`镜头 ${index + 1} 字幕`}
+                              aria-label={`${media.label} 字幕`}
                               value={editableValue(clip, "subtitle")}
                               onChange={(event) =>
                                 updateClipField(index, "subtitle", event.target.value)
@@ -764,15 +846,18 @@ export function EditingWorkspace({
                           <AudioArtifactPicker
                             key={`${projectId}:${sessionId}:${String(clip.id ?? index)}:audio`}
                             projectId={projectId}
-                            label={`镜头 ${index + 1} 配音`}
+                            label={`${media.label} 配音`}
                             testId={`clip-audio-${index}`}
                             value={editableValue(clip, "audio_id")}
                             defaultLabel={
-                              publicCutUrl(projectId, clip, "source")
-                                ? "无替代音轨"
-                                : "沿用镜头对白"
+                              media.isProjectAsset
+                                ? "未选用片段音轨"
+                                : publicCutUrl(projectId, clip, "source")
+                                  ? "无替代音轨"
+                                  : "沿用镜头对白"
                             }
                             publicPreviewUrl={publicCutUrl(projectId, clip, "audio_source")}
+                            assetPreviewUrl={media.audio?.url}
                             allowMute
                             muted={clip.muted === true}
                             onChange={(artifactId, muted) => {
@@ -782,6 +867,7 @@ export function EditingWorkspace({
                                 muted,
                               };
                               delete next.audio_source;
+                              delete next.audio_selection_snapshot;
                               timeline.replaceClip(index, next);
                             }}
                           />
@@ -789,7 +875,7 @@ export function EditingWorkspace({
                             转场
                             <Select
                               data-testid={`clip-transition-${index}`}
-                              aria-label={`镜头 ${index + 1} 转场`}
+                              aria-label={`${media.label} 转场`}
                               value={transitionKind(clip)}
                               onChange={(event) =>
                                 updateClipField(
@@ -1261,7 +1347,7 @@ export function EditingWorkspace({
     <div className="qc-project-page" data-testid="editing-workspace">
       <PageHeader
         title="剪辑成片"
-        description="选择已有剪辑，或用正式镜头和已引用的公共素材创建时间线。"
+        description="选择已有剪辑，或用正式镜头和已采用的素材创建时间线。"
       >
         <span data-testid="editing-read-only">{copy.readOnlySource}</span>
       </PageHeader>

@@ -1,0 +1,237 @@
+"""Project-local adopted media and the current private source-use basis."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal, cast
+from urllib.parse import urlencode
+from uuid import UUID
+
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.assets.from_artifact_service import (
+    MediaSource,
+    list_adopted_media_members,
+    read_adopted_media_member,
+    read_media_origin_snapshots,
+)
+from app.assets.render_lineage import render_origins_available
+from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
+from app.shared.errors import ValidationAppError
+
+EditMediaKind = Literal["image", "video", "audio"]
+EditUsePurpose = Literal["creation", "export"]
+
+
+class EditAssetSourceRead(BaseModel):
+    asset_id: UUID
+    asset_name: str
+    asset_version_id: UUID
+    version_number: int
+    asset_version_reference_id: UUID
+    label: str
+    media_kind: EditMediaKind
+    duration_seconds: float | None
+    artifact_id: UUID
+    preview_url: str
+
+
+class EditAssetSourcePage(BaseModel):
+    items: list[EditAssetSourceRead]
+    next_cursor: UUID | None
+
+
+@dataclass(frozen=True)
+class PrivateEditMedia:
+    artifact: MediaSource
+    revisions: dict[UUID, UUID]
+
+
+def edit_media_url(
+    project_id: UUID,
+    artifact_id: UUID,
+    content_hash: str,
+    *,
+    reference_id: UUID | None = None,
+    edit_session_id: UUID | None = None,
+    clip_id: str | None = None,
+    audio: bool = False,
+) -> str:
+    query = {"edit_content_hash": content_hash}
+    if reference_id is not None:
+        query["edit_asset_version_reference_id"] = str(reference_id)
+    if edit_session_id is not None and clip_id is not None:
+        query.update(edit_session_id=str(edit_session_id), edit_clip_id=clip_id)
+        if audio:
+            query["edit_audio"] = "true"
+    return f"/api/v1/projects/{project_id}/artifacts/{artifact_id}/content?{urlencode(query)}"
+
+
+async def list_private_edit_media(
+    session: AsyncSession,
+    project_id: UUID,
+    *,
+    slot: Literal["visual", "audio"] | None,
+    limit: int,
+    cursor: UUID | None,
+) -> EditAssetSourcePage:
+    rows = await list_adopted_media_members(
+        session, project_id, slot=slot, limit=limit + 1, cursor=cursor,
+    )
+    page = rows[:limit]
+    next_cursor = page[-1].reference_id if len(rows) > limit else None
+    result: list[EditAssetSourceRead] = []
+    for member in page:
+        artifact = member.media
+        try:
+            await private_source_revisions(session, project_id, artifact.id, purpose="creation")
+        except ValidationAppError:
+            continue
+        result.append(EditAssetSourceRead(
+            asset_id=member.asset_id,
+            asset_name=member.asset_name,
+            asset_version_id=member.version_id,
+            version_number=member.version_number,
+            asset_version_reference_id=member.reference_id,
+            label=member.label,
+            media_kind=cast(EditMediaKind, artifact.artifact_type),
+            duration_seconds=artifact.duration_seconds,
+            artifact_id=artifact.id,
+            preview_url=edit_media_url(
+                project_id, artifact.id, artifact.content_hash, reference_id=member.reference_id,
+            ),
+        ))
+    return EditAssetSourcePage(items=result, next_cursor=next_cursor)
+
+
+async def read_private_edit_media(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    reference_id: UUID | None,
+    media_kinds: tuple[str, ...],
+    purpose: EditUsePurpose,
+    asset_id: UUID | None = None,
+    version_id: UUID | None = None,
+    saved_artifact_id: UUID | None = None,
+    saved_hash: str | None = None,
+) -> PrivateEditMedia:
+    """Read one exact local member; historical versions require server-owned evidence."""
+    artifact = await read_adopted_media_member(
+        session, project_id=project_id, reference_id=reference_id, media_kinds=media_kinds,
+        asset_id=asset_id, version_id=version_id,
+        saved_artifact_id=saved_artifact_id, saved_hash=saved_hash,
+    )
+    revisions = await private_source_revisions(session, project_id, artifact.id, purpose=purpose)
+    return PrivateEditMedia(artifact, revisions)
+
+
+async def private_source_revisions(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID, *, purpose: EditUsePurpose,
+) -> dict[UUID, UUID]:
+    """Recheck the bounded, entirely private dependency closure for this purpose."""
+    def denied() -> ValidationAppError:
+        return ValidationAppError(
+            "素材的当前来源用途或引用范围不允许本次剪辑",
+            details={"code": "SOURCE_USE_BLOCKED"},
+        )
+
+    revisions: dict[UUID, UUID] = {}
+    visited: set[UUID] = set()
+    frontier = {artifact_id}
+    for _ in range(33):
+        if not frontier:
+            break
+        visited.update(frontier)
+        if len(visited) > 1024:
+            raise denied()
+        uses = list(await session.scalars(select(ArtifactSourceUse).where(
+            ArtifactSourceUse.project_id == project_id, ArtifactSourceUse.artifact_id.in_(frontier),
+        ).limit(1025)))
+        if len(uses) > 1024 or any(
+            use.source_project_id != project_id or use.source_access_kind != "private"
+            for use in uses
+        ):
+            raise denied()
+        required = {use.source_subject_id for use in uses}
+        rows = (await session.execute(
+            select(SourceUseSubject, SourceUseRevision)
+            .outerjoin(SourceUseRevision, (
+                (SourceUseSubject.current_revision_id == SourceUseRevision.id)
+                & (SourceUseSubject.id == SourceUseRevision.subject_id)
+                & (SourceUseRevision.project_id == project_id)
+            ))
+            .where(
+                SourceUseSubject.project_id == project_id,
+                (SourceUseSubject.artifact_id.in_(frontier)) | SourceUseSubject.id.in_(required),
+            )
+            .execution_options(populate_existing=True)
+            .limit(1025)
+        )).all()
+        if len(rows) > 1024 or required.difference(subject.id for subject, _ in rows):
+            raise denied()
+        subjects = {subject.id: subject for subject, _ in rows}
+        for subject, revision in rows:
+            if (
+                revision is None or revision.state != "declared"
+                or purpose not in revision.allowed_uses
+            ):
+                raise denied()
+            revisions[subject.id] = revision.id
+        originals = await read_media_origin_snapshots(session, project_id, frontier)
+        if set(originals) != frontier:
+            raise denied()
+        dependencies = {subject.artifact_id for subject in subjects.values() if subject.artifact_id}
+        for source_id, (run_id, snapshot) in originals.items():
+            if run_id is None:
+                continue
+            if snapshot is None:
+                raise denied()
+            origin_edges = [
+                edge for edge in uses
+                if edge.artifact_id == source_id and edge.consumer_node_run_id == run_id
+            ]
+            reflected = {subjects[edge.source_subject_id].artifact_id for edge in origin_edges}
+            try:
+                inputs, frozen_edges, local_sources = _origin_inputs(snapshot)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise denied() from exc
+            if not inputs.issubset(reflected) or not frozen_edges.issubset({
+                (edge.input_role, edge.source_subject_id, edge.source_revision_id)
+                for edge in origin_edges
+            }):
+                raise denied()
+            dependencies.update(local_sources)
+        frontier = dependencies - visited
+    if frontier or len(revisions) > 1024 or not await render_origins_available(
+        session, project_id, artifact_id,
+    ):
+        raise denied()
+    return revisions
+
+
+def _origin_inputs(
+    snapshot: dict[str, Any],
+) -> tuple[set[UUID], set[tuple[str, UUID, UUID]], set[UUID]]:
+    """Require recorded edges for known frozen inputs and retain local render ancestry."""
+    inputs: set[UUID] = set()
+    identity = snapshot.get("execution_identity")
+    if isinstance(identity, dict):
+        references = identity.get("resolved_references", [])
+        if not isinstance(references, list) or len(references) > 1024:
+            raise ValueError("invalid original media references")
+        inputs = {UUID(item["artifact_id"]) for item in references}
+    frozen = snapshot.get("private_source_grants", [])
+    if not isinstance(frozen, list) or len(frozen) > 1024:
+        raise ValueError("invalid original render sources")
+    frozen_edges: set[tuple[str, UUID, UUID]] = set()
+    local_sources: set[UUID] = set()
+    for grant in frozen:
+        item = grant["selection"]
+        local_sources.add(UUID(item["artifact_id"]))
+        role = f"edit_{item['media_kind']}:{item['clip_index']}"
+        for subject, revision in grant["source_revisions"].items():
+            frozen_edges.add((role, UUID(subject), UUID(revision)))
+    return inputs, frozen_edges, local_sources

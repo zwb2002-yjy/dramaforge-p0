@@ -248,19 +248,18 @@ async def _adopted_version(session: AsyncSession, *, project: Project, user: Use
     )
     session.add(media)
     await session.flush()
-    session.add(
-        AssetVersionReference(
-            project_id=project.id,
-            asset_version_id=version.id,
-            artifact_id=media.id,
-            reference_role="performance",
-            label="take",
-            sort_order=0,
-            metadata_json={},
-        )
+    reference = AssetVersionReference(
+        project_id=project.id,
+        asset_version_id=version.id,
+        artifact_id=media.id,
+        reference_role="performance",
+        label="take",
+        sort_order=0,
+        metadata_json={},
     )
+    session.add(reference)
     await session.flush()
-    return asset, version, media
+    return asset, version, media, reference
 
 
 @pytest.mark.asyncio
@@ -269,7 +268,7 @@ async def test_adopted_asset_version_clip_is_verified_and_snapshotted(
 ) -> None:
     project, user, shot, artifact = await _shot(session)
     assert artifact is not None
-    asset, version, media = await _adopted_version(session, project=project, user=user)
+    asset, version, media, reference = await _adopted_version(session, project=project, user=user)
     adapter = EditingAdapter(session)
     row = await adapter.create_session(project_id=project.id, user_id=user.id, name="Edit")
     clip = _clip(shot, artifact)
@@ -277,6 +276,7 @@ async def test_adopted_asset_version_clip_is_verified_and_snapshotted(
         "kind": "asset_version",
         "asset_id": str(asset.id),
         "asset_version_id": str(version.id),
+        "asset_version_reference_id": str(reference.id),
     }
     saved = await adapter.save_timeline(
         project_id=project.id,
@@ -294,7 +294,7 @@ async def test_adopted_asset_version_clip_is_verified_and_snapshotted(
 async def test_stale_or_medialess_asset_version_is_rejected(session: AsyncSession) -> None:
     project, user, shot, artifact = await _shot(session)
     assert artifact is not None
-    asset, version, _media = await _adopted_version(session, project=project, user=user)
+    asset, version, _media, reference = await _adopted_version(session, project=project, user=user)
     adapter = EditingAdapter(session)
     row = await adapter.create_session(project_id=project.id, user_id=user.id, name="Edit")
     clip = _clip(shot, artifact)
@@ -302,6 +302,7 @@ async def test_stale_or_medialess_asset_version_is_rejected(session: AsyncSessio
         "kind": "asset_version",
         "asset_id": str(asset.id),
         "asset_version_id": str(version.id),
+        "asset_version_reference_id": str(reference.id),
     }
     # A newer candidate takes over the asset: the pinned version is no longer current.
     version.status = "historical"
@@ -783,7 +784,7 @@ async def test_typed_soundtrack_observation_uses_the_adopted_audio(session: Asyn
 
     project, user, shot, video = await _shot(session)
     assert video is not None
-    asset, version, sound = await _adopted_version(session, project=project, user=user)
+    asset, version, sound, reference = await _adopted_version(session, project=project, user=user)
     sound.artifact_type = "audio"
     sound.mime_type = "audio/wav"
     await session.flush()
@@ -795,6 +796,7 @@ async def test_typed_soundtrack_observation_uses_the_adopted_audio(session: Asyn
             "kind": "asset_version",
             "asset_id": str(asset.id),
             "asset_version_id": str(version.id),
+            "asset_version_reference_id": str(reference.id),
         },
         audio_volume=0.25,
         source_in_seconds=0.2,

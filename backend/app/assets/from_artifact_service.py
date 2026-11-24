@@ -11,7 +11,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from sqlalchemy import Select, select
@@ -81,6 +81,15 @@ class MediaSource:
     object_key: str
     byte_size: int
     mime_type: str
+    duration_seconds: float | None = None
+
+
+def _media_source(row: Artifact) -> MediaSource:
+    return MediaSource(
+        row.id, row.project_id, row.content_hash, row.artifact_type, row.storage_state,
+        row.object_key, int(row.byte_size), row.mime_type,
+        float(row.duration_seconds) if row.duration_seconds is not None else None,
+    )
 
 
 async def read_media_shot_id(
@@ -294,37 +303,137 @@ async def scene_dialogue_tracks(
 async def read_media_source(
     session: AsyncSession,
     *,
-    artifact_id: UUID | None = None,
-    asset_version_id: UUID | None = None,
-    media_kind: str = "video",
+    artifact_id: UUID,
     lock: bool = False,
 ) -> MediaSource | None:
-    """Read an existing artifact or the first available matching item of an adopted version."""
-    if (artifact_id is None) == (asset_version_id is None):
-        raise ValueError("supply exactly one media source identity")
-    query = select(Artifact).where(Artifact.deleted_at.is_(None))
-    if asset_version_id is not None:
-        query = (
-            query.join(AssetVersionReference, AssetVersionReference.artifact_id == Artifact.id)
-            .where(
-                AssetVersionReference.asset_version_id == asset_version_id,
-                Artifact.artifact_type == media_kind,
-                Artifact.storage_state == "available",
-            )
-            .order_by(AssetVersionReference.sort_order, Artifact.id)
-            .limit(1)
-        )
-    else:
-        query = query.where(Artifact.id == artifact_id)
+    """Read one existing artifact by its exact identity."""
+    query = select(Artifact).where(Artifact.id == artifact_id, Artifact.deleted_at.is_(None))
     if lock:
         query = query.with_for_update(read=True)
     row = await session.scalar(query.execution_options(populate_existing=True))
-    if row is None:
-        return None
-    return MediaSource(
-        row.id, row.project_id, row.content_hash, row.artifact_type, row.storage_state,
-        row.object_key, int(row.byte_size), row.mime_type,
+    return _media_source(row) if row is not None else None
+
+
+@dataclass(frozen=True)
+class AdoptedMediaMember:
+    asset_id: UUID
+    asset_name: str
+    version_id: UUID
+    version_number: int
+    reference_id: UUID
+    label: str
+    media: MediaSource
+
+
+def _adopted_media_members(
+    project_id: UUID, *, historical: bool = False,
+) -> Select[tuple[Asset, AssetVersion, AssetVersionReference, Artifact]]:
+    query = (
+        select(Asset, AssetVersion, AssetVersionReference, Artifact)
+        .join(AssetVersion, AssetVersion.asset_id == Asset.id)
+        .join(AssetVersionReference, AssetVersionReference.asset_version_id == AssetVersion.id)
+        .join(Artifact, Artifact.id == AssetVersionReference.artifact_id)
+        .where(
+            Asset.project_id == project_id, Asset.status != "recycled",
+            AssetVersion.project_id == project_id,
+            AssetVersionReference.project_id == project_id,
+            Artifact.project_id == project_id,
+            Artifact.storage_state == "available", Artifact.deleted_at.is_(None),
+            Artifact.artifact_type.in_(("image", "video", "audio")),
+        )
+        .execution_options(populate_existing=True)
     )
+    if historical:
+        return query.where(AssetVersion.status.in_(("formal", "historical")))
+    return query.where(Asset.current_version_id == AssetVersion.id, AssetVersion.status == "formal")
+
+
+async def list_adopted_media_members(
+    session: AsyncSession,
+    project_id: UUID,
+    *,
+    slot: Literal["visual", "audio"] | None,
+    limit: int,
+    cursor: UUID | None,
+) -> list[AdoptedMediaMember]:
+    query = _adopted_media_members(project_id)
+    if cursor is not None:
+        query = query.where(AssetVersionReference.id > cursor)
+    if slot == "visual":
+        query = query.where(Artifact.artifact_type.in_(("image", "video")))
+    if slot == "audio":
+        query = query.where(Artifact.artifact_type == "audio")
+    rows = (await session.execute(query.order_by(AssetVersionReference.id).limit(limit))).all()
+    return [
+        AdoptedMediaMember(
+            asset.id, asset.name, version.id, version.version_number, reference.id,
+            reference.label, _media_source(artifact),
+        )
+        for asset, version, reference, artifact in rows
+    ]
+
+
+async def read_adopted_media_member(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    reference_id: UUID | None,
+    media_kinds: tuple[str, ...],
+    asset_id: UUID | None,
+    version_id: UUID | None,
+    saved_artifact_id: UUID | None,
+    saved_hash: str | None,
+) -> MediaSource:
+    """Resolve a current scoped member or a server-observed historical artifact."""
+    saved = saved_artifact_id is not None and saved_hash is not None
+    query = _adopted_media_members(project_id, historical=saved)
+    if version_id is not None:
+        version = select(AssetVersion.id).join(Asset, Asset.id == AssetVersion.asset_id).where(
+            AssetVersion.id == version_id, Asset.id == asset_id,
+            AssetVersion.project_id == project_id, Asset.project_id == project_id,
+            Asset.status != "recycled",
+        )
+        if saved:
+            version = version.where(AssetVersion.status.in_(("formal", "historical")))
+        else:
+            version = version.where(
+                AssetVersion.status == "formal", Asset.current_version_id == AssetVersion.id,
+            )
+        if await session.scalar(version) is None:
+            raise ValidationAppError(
+                "所选素材版本未在当前项目采用", details={"code": "EDIT_SOURCE_NOT_ADOPTED"},
+            )
+        query = query.where(AssetVersion.id == version_id, Asset.id == asset_id)
+    if reference_id is not None:
+        query = query.where(AssetVersionReference.id == reference_id)
+    elif not saved:
+        raise ValidationAppError(
+            "请选择素材版本中的具体成员", details={"code": "EDIT_TIMELINE_INVALID"},
+        )
+    if saved:
+        query = query.where(Artifact.id == saved_artifact_id, Artifact.content_hash == saved_hash)
+    matching = query.where(Artifact.artifact_type.in_(media_kinds))
+    result = (await session.execute(matching.limit(1))).first()
+    if result is None:
+        raise ValidationAppError(
+            "所选素材成员不属于该版本或不可用", details={"code": "EDIT_SOURCE_NO_MEDIA"},
+        )
+    return _media_source(result[3])
+
+
+async def read_media_origin_snapshots(
+    session: AsyncSession, project_id: UUID, artifact_ids: set[UUID],
+) -> dict[UUID, tuple[UUID | None, dict[str, Any] | None]]:
+    """Read the original same-project run and its immutable input facts for media."""
+    rows = (await session.execute(
+        select(Artifact.id, Artifact.produced_by_run_id, NodeRun.input_snapshot)
+        .outerjoin(NodeRun, (
+            (NodeRun.id == Artifact.produced_by_run_id)
+            & (NodeRun.project_id == project_id)
+        ))
+        .where(Artifact.project_id == project_id, Artifact.id.in_(artifact_ids))
+    )).all()
+    return {artifact_id: (run_id, snapshot) for artifact_id, run_id, snapshot in rows}
 
 
 @dataclass(frozen=True)

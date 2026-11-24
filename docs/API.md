@@ -1788,16 +1788,19 @@ batch stage同样扩为asset_image/asset_video/asset_voice判别，单批不混�
 
 ## 已采用素材进入剪辑
 
-工作台已接入公共视频和音频的选择、保存、预览与成片。HTTP 时间线的 `ClipSource.kind`
-取值为 `shot_formal`、`asset_version` 或 `public_material`。公共来源保存
-`publication_id`、`publication_item_id` 和 `public_asset_link_id`。
+HTTP 时间线的 `ClipSource.kind` 取值为 `shot_formal`、`asset_version` 或 `public_material`。
+本项目素材通过 `GET /projects/{p}/editing/asset-sources` 读取已采用版本中可用的具体成员。
+`slot=visual` 筛选图片和视频，`slot=audio` 筛选音频。`limit` 默认 30，上限 100。
+响应为 `{items,next_cursor}`，成员包含素材与版本 ID、版本号、具体 `asset_version_reference_id`、名称、用途标签、媒体类型、
+已知时长、Artifact ID 和受项目校验的 `preview_url`。当前用途过滤可产生空页，仍可用 `next_cursor` 读取后续成员。
+公共来源保存 `publication_id`、`publication_item_id` 和 `public_asset_link_id`。
 
 公共视频/音频的原样复用不能被实现成必须再调用模型，也不能通过复制Artifact或建立假镜头达到同项目检查。
-设计中的素材来源关系如下，实际请求字段以本节上方的 HTTP 合同和类型定义为准：
-`{kind:shot,shot_id,artifact_id}`；`{kind:asset_version,asset_version_id,
-reference:{kind:local,asset_version_reference_id}|{kind:base_public,publication_item_id}}`；
-`{kind:public_asset,public_asset_link_id,publication_item_id}`。
-视觉Clip只接实际image/video，audio_source可用同一受限资产引用指向可用音频；其它裁切/排序/音量/字幕字段沿已有时间线合同。
+镜头使用 `{kind:"shot_formal",shot_id,artifact_id}`。新选本项目素材使用
+`{kind:"asset_version",asset_id,asset_version_id,asset_version_reference_id}`，具体成员须属于所选项目和当前正式版本。
+公共引用使用 `{kind:"public_material",public_asset_link_id,publication_id,publication_item_id}`。
+视觉片段接受图片或视频，`audio_source` 接受音频。静态图片要求用户给出正显示时长，起点为 0 且没有裁切终点。
+视频裁切、排序、音量和字幕沿已有时间线合同。只读预览返回 `visual_media_kind` 和可用的私有 `visual_preview_url`、`audio_preview_url`。
 没有可用Shot时允许显式创建空剪辑草稿再加入已采用素材，空时间线仍不能导出。
 source为Shot时保持原Formal/Review与分集校验；asset分支要求用户已明确采用的固定版本，
 public分支要求当前消费项目固定Link及源已采用版本可用。元数据变体的base_public仍走同一窄解析器，不伪造本地Reference。
@@ -1808,7 +1811,9 @@ public分支要求当前消费项目固定Link及源已采用版本可用。元�
 服务在既有production_lineage的server-owned selection_snapshot中记录session_version、各clip source/hash、
 当时实际观察的Shot Formal或Asset采用身份与版本；保留原会话initial来源记录，不让客户端提交/覆盖这段证明。
 未改source的后续Save只沿用核验相同指纹的原选择证明，换source则重新验证当前资格；缺历史证明不伪造“曾正式”。
-因此已保存旧素材不会因当前Shot改选而被静默替换，渲染仍检查实际可用性和当前来源用途，旧观察不构成永久许可。
+已保存旧素材沿服务端原 Artifact 和哈希回读。历史 `asset_version` 来源缺成员 ID 时仅沿原观察核对仍存在的同一媒体。
+预览与 Save 核对当前 `creation` 用途，导出受理和 Worker 取材前核对 `export` 用途及冻结的素材、版本和哈希。
+已交付成片继续按原回执读取。新成片保留实际使用的私有来源声明修订。
 Shot对白/声音输入在当前保存的选用快照中明确冻结；准备旧剪辑时不偷偷读取新对白替换音轨，
 更新源、字幕与声音分别按用户选择保存。字幕改动本身不授权重新配音。
 Editing只写会话草稿/Save；原AssetVersion/Artifact/NodeRun/Shot Formal均不改挂。

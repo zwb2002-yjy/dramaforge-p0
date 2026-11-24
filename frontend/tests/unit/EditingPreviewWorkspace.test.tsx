@@ -20,6 +20,7 @@ const plan: TimelinePreviewRead = {
     {
       clip_id: "clip",
       video_artifact_id: "video",
+      visual_media_kind: "video",
       start_ms: 0,
       end_ms: 1000,
       source_in_ms: 0,

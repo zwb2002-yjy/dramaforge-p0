@@ -14,13 +14,16 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.models import Project
 from app.assets.models import Scene, Shot
 from app.editing.models import EditSession
 from app.editing.timeline_rules import clip_audio_volume
 from app.editing.timeline_schema import (
     declared_schema_version,
     normalize_timeline_for_save,
+    private_render_inputs,
     public_render_inputs,
+    resolve_private_render_input,
     resolve_public_render_inputs,
 )
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -103,6 +106,10 @@ class EditingAdapter:
         timeline: dict[str, object],
         expected_session_version: int,
     ) -> EditSession:
+        if declared_schema_version(timeline) == 2:
+            await self._session.scalar(
+                select(Project.id).where(Project.id == project_id).with_for_update()
+            )
         row = await self._session.scalar(
             select(EditSession)
             .where(
@@ -259,6 +266,8 @@ class EditingAdapter:
             self._session, project_id,
             public_render_inputs(dict(row.timeline or {}), include_muted=True),
         )
+        for source in private_render_inputs(dict(row.timeline or {}), include_muted=True):
+            await resolve_private_render_input(self._session, project_id, source)
         raw_clips = cast(list[object], (row.timeline or {}).get("clips", []))
         clips = [clip for clip in raw_clips if isinstance(clip, dict)]
         total = sum(float(clip.get("duration_seconds", 0)) for clip in clips)

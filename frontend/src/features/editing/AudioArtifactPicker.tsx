@@ -18,6 +18,7 @@ export function AudioArtifactPicker({
   muted = false,
   allowMute = false,
   publicPreviewUrl,
+  assetPreviewUrl,
   testId,
   onChange,
 }: {
@@ -28,6 +29,7 @@ export function AudioArtifactPicker({
   muted?: boolean;
   allowMute?: boolean;
   publicPreviewUrl?: string;
+  assetPreviewUrl?: string;
   testId: string;
   onChange: (artifactId: string, muted: boolean) => void;
 }) {
@@ -47,9 +49,10 @@ export function AudioArtifactPicker({
     staleTime: 60_000,
     retry: false,
   });
+  const chosenSource = assetPreviewUrl || publicPreviewUrl;
   const previewId = muted
     ? ""
-    : publicPreviewUrl || (value ? artifactContentUrl(projectId, value) : "");
+    : chosenSource || (value ? artifactContentUrl(projectId, value) : "");
 
   return (
     <div className="editing-audio-picker">
@@ -59,12 +62,12 @@ export function AudioArtifactPicker({
           id={id}
           aria-label={label}
           data-testid={testId}
-          value={muted ? MUTED : publicPreviewUrl ? "__public__" : value}
+          value={muted ? MUTED : chosenSource ? "__selected_source__" : value}
           onChange={(event) => onChange(event === MUTED ? "" : event, event === MUTED)}
         >
-          {publicPreviewUrl && (
-            <option value="__public__" disabled>
-              已选公共音轨
+          {chosenSource && (
+            <option value="__selected_source__" disabled>
+              {assetPreviewUrl ? "已选项目素材音轨" : "已选公共音轨"}
             </option>
           )}
           <option value="">{defaultLabel}</option>

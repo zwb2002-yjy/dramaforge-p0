@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Protocol
+from typing import Literal, Protocol
 
 
 class TimelineTimingError(ValueError):
@@ -24,6 +24,7 @@ class TimelineClipInstructions:
     audio_artifact_id: str | None = None
     source_out_seconds: float | None = None
     audio_volume: float = 1.0
+    visual_media_kind: Literal["video", "image"] = "video"
 
 
 class TimedClip(Protocol):

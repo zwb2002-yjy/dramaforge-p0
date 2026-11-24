@@ -39,6 +39,7 @@ from app.production.command_models import ProductionCommandAuthorization
 from app.production.delivery_graph import FINAL_FILM_FORMAT, FINAL_FILM_NODE, delivery_graph
 from app.production.media_egress import media_egress_preview
 from app.production.models import GraphVersion, ProductionGraph
+from app.production.private_edit_provenance import complete_private_render_grants
 from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
@@ -1364,6 +1365,9 @@ class TimelinePreviewClipRead(BaseModel):
 
     clip_id: str
     video_artifact_id: UUID | None
+    visual_media_kind: Literal["image", "video"] = "video"
+    visual_preview_url: str | None = None
+    audio_preview_url: str | None = None
     video_public_ref: PublicPlaybackRef | None = None
     audio_public_ref: PublicPlaybackRef | None = None
     start_ms: int
@@ -1400,7 +1404,7 @@ async def preview_timeline(
     from app.production.timeline_subtitles import TimelineClipInstructions
 
     if draft_timeline.get("schema_version") == 2:
-        from app.editing.timeline_schema import normalize_timeline_for_save
+        from app.editing.timeline_schema import normalize_timeline_for_save, private_preview_urls
         from app.production.edit_render_plan import build_render_plan
 
         row = await _versioned_session(
@@ -1451,7 +1455,8 @@ async def preview_timeline(
             else []
         )
         return _playback_plan(
-            row, draft_timeline, list(plan.instructions), states, unsupported_typed, sources
+            row, draft_timeline, list(plan.instructions), states, unsupported_typed, sources,
+            private_urls=private_preview_urls(row, document),
         )
 
     row, refs = await _load_timeline_refs(
@@ -1540,6 +1545,8 @@ def _playback_plan(
     audio_states: list[Literal["available", "muted", "none", "unavailable"]],
     unsupported: list[str],
     public_refs: dict[str, tuple[PublicPlaybackRef | None, PublicPlaybackRef | None]],
+    *,
+    private_urls: dict[str, tuple[str | None, str | None]] | None = None,
 ) -> TimelinePreviewRead:
     from app.production.timeline_subtitles import (
         TimelineTimingError,
@@ -1558,6 +1565,9 @@ def _playback_plan(
         TimelinePreviewClipRead(
             clip_id=clip.clip_id,
             video_artifact_id=None if video_ref else UUID(clip.video_artifact_id),
+            visual_media_kind=clip.visual_media_kind,
+            visual_preview_url=visual_url,
+            audio_preview_url=audio_url,
             video_public_ref=video_ref,
             audio_public_ref=audio_ref,
             start_ms=clock.start_ms,
@@ -1574,6 +1584,7 @@ def _playback_plan(
         )
         for clip, clock, audio_state in zip(instructions, timing.clips, audio_states, strict=True)
         for video_ref, audio_ref in [public_refs.get(clip.clip_id, (None, None))]
+        for visual_url, audio_url in [(private_urls or {}).get(clip.clip_id, (None, None))]
     ]
     fingerprint = hashlib.sha256(
         json.dumps(
@@ -1674,6 +1685,7 @@ async def queue_final_film_render(
             )
             if original.status != "failed" or current_version != expected_timeline_version:
                 return original
+    await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     await session.scalar(
         select(EditSession.id)
         .where(EditSession.project_id == project_id, EditSession.id == edit_session_id)
@@ -1831,14 +1843,17 @@ async def queue_final_film_render(
     typed_provenance: dict[str, Any] = {}
     if typed:
         from app.editing.timeline_schema import public_render_inputs
-        from app.production.typed_film import freeze_typed_film
+        from app.production.typed_film import freeze_typed_film_inputs
 
         inputs = public_render_inputs(timeline)
+        source_hashes, private_sources = await freeze_typed_film_inputs(session, edit_session)
         typed_provenance = {
-            "source_hashes": await freeze_typed_film(session, edit_session),
+            "source_hashes": source_hashes,
             "public_inputs": [item.model_dump(mode="json") for item in inputs],
             "public_source_grants": await freeze_public_render_grants(session, project_id, inputs),
         }
+        if private_sources:
+            typed_provenance["private_source_grants"] = private_sources
     snapshot = {
         **request_payload,
         "node_key": _FINAL_FILM_GRAPH_KEY,
@@ -2231,6 +2246,7 @@ async def _stage_final_film_delivery(
             allow_cross_run_reuse=True,
         )
     await complete_public_render_grants(session, run, artifact)
+    await complete_private_render_grants(session, run, artifact)
     if subtitle_artifact is not None:
         await complete_public_render_grants(session, run, subtitle_artifact)
     subtitle_delivery = {

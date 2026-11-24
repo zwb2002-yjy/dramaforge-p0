@@ -70,7 +70,7 @@ async def _run(command: list[str], *, timeout: float) -> tuple[bytes, bytes]:
     return stdout, stderr
 
 
-async def _probe(path: Path) -> dict[str, Any]:
+async def _probe(path: Path, *, local_input: bool = False) -> dict[str, Any]:
     ffprobe = shutil.which("ffprobe")
     if ffprobe is None:
         raise TimelineRenderError("ffprobe executable not found")
@@ -83,6 +83,7 @@ async def _probe(path: Path) -> dict[str, Any]:
             "format=duration,format_name:stream=index,codec_type,codec_name,width,height,channels,sample_rate",
             "-of",
             "json",
+            *(["-protocol_whitelist", "file,pipe"] if local_input else []),
             str(path),
         ],
         timeout=60.0,
@@ -93,14 +94,21 @@ async def _probe(path: Path) -> dict[str, Any]:
         raise TimelineRenderError("ffprobe returned invalid JSON") from exc
 
 
-async def _render_clip(clip: TimelineRenderClip, *, directory: Path, index: int) -> Path:
+async def _render_clip(
+    clip: TimelineRenderClip,
+    *,
+    directory: Path,
+    index: int,
+    canvas: tuple[int, int] | None = None,
+    local_inputs: bool = False,
+) -> Path:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise TimelineRenderError("ffmpeg executable not found")
     video = clip.video_path
     output = directory / f"timeline-clip-{index}.mp4"
 
-    command = [ffmpeg, "-y", "-ss", f"{clip.source_in_seconds:.3f}"]
+    command = [ffmpeg, "-y"]
     source_duration = (
         clip.source_out_seconds - clip.source_in_seconds
         if clip.source_out_seconds is not None
@@ -108,16 +116,36 @@ async def _render_clip(clip: TimelineRenderClip, *, directory: Path, index: int)
     )
     if source_duration <= 0 or clip.duration_seconds <= 0:
         raise TimelineRenderError("Timeline clip durations must be positive")
-    command.extend(["-t", f"{source_duration:.3f}", "-i", str(video)])
+    if local_inputs or canvas:
+        command.extend(["-protocol_whitelist", "file,pipe"])
+    still = clip.visual_media_kind == "image"
+    if not still:
+        command.extend(["-ss", f"{clip.source_in_seconds:.3f}", "-t", f"{source_duration:.3f}"])
+    command.extend(["-i", str(video)])
     if clip.audio_path is not None:
+        if local_inputs or canvas:
+            command.extend(["-protocol_whitelist", "file,pipe"])
         command.extend(["-ss", f"{clip.source_in_seconds:.3f}",
                         "-t", f"{source_duration:.3f}", "-i", str(clip.audio_path)])
     else:
         command.extend(["-f", "lavfi", "-i", "anullsrc=r=22050:cl=mono"])
-    if abs(source_duration - clip.duration_seconds) > 0.0005:
-        command.extend(
-            ["-vf", f"setpts=(PTS-STARTPTS)*{clip.duration_seconds / source_duration:.9f}"]
-        )
+    video_filters = []
+    if still:
+        video_filters.extend([
+            r"select=eq(n\,0)", "loop=loop=-1:size=1:start=0", "setpts=N/(30*TB)",
+        ])
+    elif abs(source_duration - clip.duration_seconds) > 0.0005:
+        video_filters.append(f"setpts=(PTS-STARTPTS)*{clip.duration_seconds / source_duration:.9f}")
+    if canvas:
+        width, height = canvas
+        video_filters.extend([
+            "fps=30",
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2",
+            "setsar=1",
+        ])
+    if video_filters:
+        command.extend(["-vf", ",".join(video_filters)])
     # Keep speech on the same source clock as video, including retiming.
     speed = source_duration / clip.duration_seconds
     audio_filters = ["asetpts=PTS-STARTPTS"]
@@ -144,6 +172,7 @@ async def _render_clip(clip: TimelineRenderClip, *, directory: Path, index: int)
             "yuv420p",
             "-c:a",
             "aac",
+            *(["-ar", "48000", "-ac", "2"] if canvas else []),
             "-metadata",
             f"comment=dramaforge-timeline-clip:{clip.clip_id}",
             "-movflags",
@@ -345,6 +374,8 @@ async def render_timeline(
     output_path: Path,
     music_path: Path | None = None,
     music_volume: float = 0.12,
+    normalize_visual: bool = False,
+    local_inputs: bool = False,
 ) -> TimelineRenderResult:
     """Render the supplied Timeline edits into one playable MP4."""
     if not clips:
@@ -372,10 +403,23 @@ async def render_timeline(
     if get_settings().app_env == "test":
         return _test_render(clips, lineage=lineage, output_path=output_path)
 
+    canvas = None
+    if normalize_visual or any(clip.visual_media_kind == "image" for clip in clips):
+        probe = await _probe(clips[0].video_path, local_input=True)
+        first = next(
+            (stream for stream in probe.get("streams", []) if stream.get("codec_type") == "video"),
+            None,
+        )
+        if first is None or not first.get("width") or not first.get("height"):
+            raise TimelineRenderError("Timeline visual has no decodable picture")
+        canvas = (max(2, first["width"] // 2 * 2), max(2, first["height"] // 2 * 2))
+
     with tempfile.TemporaryDirectory(prefix="timeline-", dir=output_path.parent) as temp:
         directory = Path(temp)
         paths = [
-            await _render_clip(clip, directory=directory, index=index)
+            await _render_clip(
+                clip, directory=directory, index=index, canvas=canvas, local_inputs=local_inputs,
+            )
             for index, clip in enumerate(clips, start=1)
         ]
         assembled = directory / "assembled.mp4"

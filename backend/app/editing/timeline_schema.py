@@ -24,8 +24,16 @@ from app.assets.from_artifact_service import (
     read_formal_clip_defaults,
     read_media_source,
 )
-from app.assets.models import Asset, AssetVersion, Scene, Shot
+from app.assets.models import Scene, Shot
+from app.assets.private_edit_media import (
+    EditMediaKind,
+    EditUsePurpose,
+    PrivateEditMedia,
+    edit_media_url,
+    read_private_edit_media,
+)
 from app.assets.public_edit_media import read_public_edit_media
+from app.editing.models import EditSession
 from app.editing.timeline_rules import clip_transition
 from app.shared.errors import ValidationAppError
 
@@ -46,6 +54,7 @@ class ClipSource(BaseModel):
     artifact_id: UUID | None = None
     asset_id: UUID | None = None
     asset_version_id: UUID | None = None
+    asset_version_reference_id: UUID | None = None
     publication_id: UUID | None = None
     publication_item_id: UUID | None = None
     public_asset_link_id: UUID | None = None
@@ -56,7 +65,7 @@ class TimelineClip(BaseModel):
 
     id: str = Field(min_length=1, max_length=80)
     order: int = Field(ge=1)
-    duration_seconds: float = Field(ge=0)
+    duration_seconds: float = Field(ge=0, allow_inf_nan=False)
     source_in_seconds: float = Field(default=0, ge=0)
     source_out_seconds: float | None = Field(default=None, gt=0)
     muted: bool = False
@@ -118,6 +127,7 @@ def _require_kind_fields(source: ClipSource, *, index: int) -> None:
             for value in (
                 source.asset_id,
                 source.asset_version_id,
+                source.asset_version_reference_id,
                 source.publication_id,
                 source.publication_item_id,
                 source.public_asset_link_id,
@@ -146,6 +156,7 @@ def _require_kind_fields(source: ClipSource, *, index: int) -> None:
         source.publication_id is None
         or source.publication_item_id is None
         or source.public_asset_link_id is None
+        or source.asset_version_reference_id is not None
     ):
         raise _invalid(
             "public_material source needs publication_id, publication_item_id "
@@ -173,7 +184,13 @@ def parse_schema2(timeline: dict[str, object]) -> TimelineDocument:
         if not isinstance(raw, dict):
             raise _invalid("clip must be an object", clip_index=index)
         source = _source_of(cast(dict[str, object], raw), index)
-        payload = {**cast(dict[str, object], raw), "source": source.model_dump(mode="json")}
+        omitted = (
+            {"asset_version_reference_id"} if source.asset_version_reference_id is None else set()
+        )
+        payload = {
+            **cast(dict[str, object], raw),
+            "source": source.model_dump(mode="json", exclude=omitted),
+        }
         try:
             clips.append(TimelineClip.model_validate(payload))
         except ValidationError as exc:
@@ -189,42 +206,46 @@ def parse_schema2(timeline: dict[str, object]) -> TimelineDocument:
     )
 
 
-async def _verify_asset_version(
+def _observed_artifact(source: ClipSource, previous: object) -> tuple[UUID, str] | None:
+    if not isinstance(previous, dict) or previous.get("identity") != source.model_dump(
+        mode="json", exclude_none=True,
+    ):
+        return None
+    artifact_id, content_hash = previous.get("artifact_id"), previous.get("artifact_hash")
+    if not isinstance(artifact_id, str) or not isinstance(content_hash, str):
+        return None
+    try:
+        return UUID(artifact_id), content_hash
+    except ValueError:
+        return None
+
+
+async def private_clip_media(
     session: AsyncSession,
     *,
     project_id: UUID,
     source: ClipSource,
     index: int,
-    media_kind: str,
-) -> MediaSource:
-    """An adopted asset version is usable only while its current formal media exists."""
-    assert source.asset_id is not None and source.asset_version_id is not None
-    version = await session.get(AssetVersion, source.asset_version_id)
-    asset = await session.get(Asset, source.asset_id)
-    if (
-        version is None
-        or asset is None
-        or version.project_id != project_id
-        or version.asset_id != asset.id
-        or asset.project_id != project_id
-        or asset.status == "recycled"
-    ):
-        raise ValidationAppError(
-            "clip asset version is not available in this project",
-            details={"code": "EDIT_SOURCE_NOT_ADOPTED", "clip_index": index},
+    audio: bool,
+    previous: object = None,
+    purpose: EditUsePurpose = "creation",
+) -> PrivateEditMedia:
+    _require_kind_fields(source, index=index)
+    observed = _observed_artifact(source, previous)
+    if source.kind != "asset_version" or (purpose == "export" and observed is None):
+        raise _invalid("缺少可核对的素材选择", clip_index=index)
+    expected_kinds = ("audio",) if audio else ("video", "image")
+    try:
+        return await read_private_edit_media(
+            session, project_id=project_id, asset_id=source.asset_id,
+            version_id=source.asset_version_id, reference_id=source.asset_version_reference_id,
+            media_kinds=expected_kinds, purpose=purpose,
+            saved_artifact_id=observed[0] if observed else None,
+            saved_hash=observed[1] if observed else None,
         )
-    if version.status != "formal" or asset.current_version_id != version.id:
-        raise ValidationAppError(
-            "clip asset version is not the current formal version",
-            details={"code": "EDIT_SOURCE_NOT_ADOPTED", "clip_index": index},
-        )
-    artifact = await read_media_source(session, asset_version_id=version.id, media_kind=media_kind)
-    if artifact is None:
-        raise ValidationAppError(
-            "clip asset version has no playable media",
-            details={"code": "EDIT_SOURCE_NO_MEDIA", "clip_index": index},
-        )
-    return artifact
+    except ValidationAppError as exc:
+        exc.details["clip_index"] = index
+        raise
 
 
 async def _verify_public_material(
@@ -314,6 +335,130 @@ async def resolve_public_render_inputs(
     return media
 
 
+class PrivateRenderInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: ClipSource
+    clip_index: int = Field(ge=0)
+    media_kind: EditMediaKind
+    artifact_id: UUID
+    artifact_hash: str
+
+    def observation(self) -> dict[str, object]:
+        return {
+            "identity": self.source.model_dump(mode="json", exclude_none=True),
+            "artifact_id": str(self.artifact_id),
+            "artifact_hash": self.artifact_hash,
+        }
+
+
+def private_render_inputs(
+    document: dict[str, Any], *, include_muted: bool = False,
+) -> list[PrivateRenderInput]:
+    if document.get("schema_version") != TIMELINE_SCHEMA_V2:
+        return []
+    selected: list[PrivateRenderInput] = []
+    for index, clip in enumerate(document.get("clips", [])):
+        if not isinstance(clip, dict):
+            continue
+        for audio, raw, observation in (
+            (False, clip.get("source"), clip.get("selection_snapshot")),
+            (True, clip.get("audio_source"), clip.get("audio_selection_snapshot")),
+        ):
+            if not isinstance(raw, dict) or raw.get("kind") != "asset_version":
+                continue
+            if audio and clip.get("muted") and not include_muted:
+                continue
+            try:
+                source = ClipSource.model_validate(raw)
+            except ValidationError as exc:
+                raise _invalid("已保存的素材选择格式无效", clip_index=index) from exc
+            observed = _observed_artifact(source, observation)
+            if observed is None or observation is None:
+                raise _invalid("缺少已保存的素材选择", clip_index=index)
+            kind = "audio" if audio else observation.get("media_kind", "video")
+            if (audio and kind != "audio") or (not audio and kind not in ("image", "video")):
+                raise _invalid("已保存的素材类型不匹配", clip_index=index)
+            selected.append(PrivateRenderInput(
+                source=source, clip_index=index, media_kind=cast(EditMediaKind, kind),
+                artifact_id=observed[0], artifact_hash=observed[1],
+            ))
+    return selected
+
+
+async def resolve_private_render_input(
+    session: AsyncSession, project_id: UUID, item: PrivateRenderInput,
+) -> PrivateEditMedia:
+    result = await private_clip_media(
+        session, project_id=project_id, source=item.source,
+        index=item.clip_index, audio=item.media_kind == "audio",
+        previous=item.observation(), purpose="export",
+    )
+    if result.artifact.artifact_type != item.media_kind:
+        raise _invalid("已保存的素材类型已变化", clip_index=item.clip_index)
+    return result
+
+
+def private_preview_urls(
+    edit: EditSession, document: dict[str, Any],
+) -> dict[str, tuple[str | None, str | None]]:
+    previous = _previous_snapshots(dict(edit.timeline))
+    clips = document["clips"]
+    urls: dict[str, dict[str, str]] = {}
+    for item in private_render_inputs(document):
+        clip_id = str(clips[item.clip_index]["id"])
+        audio = item.media_kind == "audio"
+        field = "audio_selection_snapshot" if audio else "selection_snapshot"
+        prior = previous.get(clip_id, {}).get(field)
+        saved = _observed_artifact(item.source, prior) == (item.artifact_id, item.artifact_hash)
+        url = edit_media_url(
+            edit.project_id, item.artifact_id, item.artifact_hash,
+            reference_id=None if saved else item.source.asset_version_reference_id,
+            edit_session_id=edit.id if saved else None, clip_id=clip_id, audio=audio,
+        )
+        urls.setdefault(clip_id, {})["audio" if audio else "visual"] = url
+    return {clip_id: (url.get("visual"), url.get("audio")) for clip_id, url in urls.items()}
+
+
+async def read_saved_edit_media(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    edit_session_id: UUID,
+    clip_id: str,
+    audio: bool,
+    artifact_id: UUID,
+    content_hash: str,
+) -> MediaSource:
+    edit = await session.scalar(select(EditSession).where(
+        EditSession.id == edit_session_id, EditSession.project_id == project_id,
+    ))
+    if edit is None or edit.timeline.get("schema_version") != TIMELINE_SCHEMA_V2:
+        raise _invalid("找不到已保存的剪辑来源")
+    clips = edit.timeline.get("clips")
+    if not isinstance(clips, list):
+        raise _invalid("找不到已保存的剪辑来源")
+    for index, clip in enumerate(clips):
+        if not isinstance(clip, dict) or clip.get("id") != clip_id:
+            continue
+        raw, snapshot = (
+            (clip.get("audio_source"), clip.get("audio_selection_snapshot"))
+            if audio else (clip.get("source"), clip.get("selection_snapshot"))
+        )
+        try:
+            source = ClipSource.model_validate(raw)
+        except ValidationError:
+            break
+        if _observed_artifact(source, snapshot) != (artifact_id, content_hash):
+            break
+        verified = await private_clip_media(
+            session, project_id=project_id, source=source, index=index,
+            audio=audio, previous=snapshot,
+        )
+        return verified.artifact
+    raise _invalid("找不到已保存的剪辑来源")
+
+
 async def _verify_source(
     session: AsyncSession,
     *,
@@ -339,9 +484,11 @@ async def _verify_source(
         assert source.artifact_id is not None
         return await read_media_source(session, artifact_id=source.artifact_id)
     if source.kind == "asset_version":
-        return await _verify_asset_version(
-            session, project_id=project_id, source=source, index=index, media_kind=media_kind
+        resolved = await private_clip_media(
+            session, project_id=project_id, source=source, index=index,
+            audio=media_kind == "audio", previous=previous,
         )
+        return resolved.artifact
     return await _verify_public_material(
         session, project_id=project_id, source=source, index=index, media_kind=media_kind
     )
@@ -421,6 +568,8 @@ async def _observe_source(
         "artifact_hash": media_artifact.content_hash if media_artifact else None,
         "artifact_id": str(media_artifact.id) if media_artifact else None,
         "confirmed_at": datetime.now(UTC).isoformat(),
+        **({"media_kind": media_artifact.artifact_type}
+           if source.kind == "asset_version" and media_artifact else {}),
     }
 
 
@@ -430,6 +579,7 @@ def _same_observation(previous: object, current: dict[str, Any]) -> bool:
     return bool(
         previous.get("kind") == current["kind"]
         and previous.get("identity") == current["identity"]
+        and previous.get("artifact_id") == current["artifact_id"]
         and previous.get("artifact_hash") == current["artifact_hash"]
     )
 
@@ -628,6 +778,11 @@ async def normalize_timeline_for_save(
                 media_kind=media_kind,
                 previous=previous,
             )
+            if verified is not None and verified.artifact_type == "image" and (
+                clip.duration_seconds <= 0 or clip.source_in_seconds != 0
+                or clip.source_out_seconds is not None
+            ):
+                raise _invalid("静态图片需要明确显示时长且不支持裁切", clip_index=index)
             observed = await _observe_source(
                 session,
                 clip_id=clip.id,

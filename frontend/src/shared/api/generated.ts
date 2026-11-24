@@ -1576,6 +1576,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/editing/asset-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Edit Asset Sources */
+        get: operations["get_edit_asset_sources_api_v1_projects__project_id__editing_asset_sources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/edit-sessions": {
         parameters: {
             query?: never;
@@ -6950,6 +6967,51 @@ export interface components {
              * Format: date-time
              */
             expected_dead_letter_at: string;
+        };
+        /** EditAssetSourcePage */
+        EditAssetSourcePage: {
+            /** Items */
+            items: components["schemas"]["EditAssetSourceRead"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** EditAssetSourceRead */
+        EditAssetSourceRead: {
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /** Asset Name */
+            asset_name: string;
+            /**
+             * Asset Version Id
+             * Format: uuid
+             */
+            asset_version_id: string;
+            /** Version Number */
+            version_number: number;
+            /**
+             * Asset Version Reference Id
+             * Format: uuid
+             */
+            asset_version_reference_id: string;
+            /** Label */
+            label: string;
+            /**
+             * Media Kind
+             * @enum {string}
+             */
+            media_kind: "image" | "video" | "audio";
+            /** Duration Seconds */
+            duration_seconds: number | null;
+            /**
+             * Artifact Id
+             * Format: uuid
+             */
+            artifact_id: string;
+            /** Preview Url */
+            preview_url: string;
         };
         /** EditExportRead */
         EditExportRead: {
@@ -13167,6 +13229,16 @@ export interface components {
             clip_id: string;
             /** Video Artifact Id */
             video_artifact_id: string | null;
+            /**
+             * Visual Media Kind
+             * @default video
+             * @enum {string}
+             */
+            visual_media_kind: "image" | "video";
+            /** Visual Preview Url */
+            visual_preview_url?: string | null;
+            /** Audio Preview Url */
+            audio_preview_url?: string | null;
             video_public_ref?: components["schemas"]["PublicPlaybackRef"] | null;
             audio_public_ref?: components["schemas"]["PublicPlaybackRef"] | null;
             /** Start Ms */
@@ -18203,6 +18275,46 @@ export interface operations {
             };
         };
     };
+    get_edit_asset_sources_api_v1_projects__project_id__editing_asset_sources_get: {
+        parameters: {
+            query?: {
+                slot?: ("visual" | "audio") | null;
+                limit?: number;
+                cursor?: string | null;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditAssetSourcePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_edit_sessions_api_v1_projects__project_id__edit_sessions_get: {
         parameters: {
             query?: {
@@ -18826,6 +18938,11 @@ export interface operations {
     get_artifact_content_api_v1_projects__project_id__artifacts__artifact_id__content_get: {
         parameters: {
             query?: {
+                edit_asset_version_reference_id?: string | null;
+                edit_content_hash?: string | null;
+                edit_session_id?: string | null;
+                edit_clip_id?: string | null;
+                edit_audio?: boolean;
                 workspace_id?: string | null;
             };
             header?: {
