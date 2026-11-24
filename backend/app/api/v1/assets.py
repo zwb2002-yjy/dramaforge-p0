@@ -36,8 +36,8 @@ from app.production.asset_commands import (
     list_asset_executions,
     submit_asset_execution,
     submit_asset_video_execution,
-    submit_asset_voice_execution,
     submit_asset_voice_batch,
+    submit_asset_voice_execution,
 )
 from app.production.asset_plan import (
     AssetExecutionBody,
@@ -361,7 +361,11 @@ async def submit_asset_execution_route(
             idempotency_key=idempotency_key,
         )
     if isinstance(body, AssetVoiceExecutionInput):
-        voice_submit = submit_asset_voice_batch if body.request.max_provider_operations > 1 else submit_asset_voice_execution
+        voice_submit = (
+            submit_asset_voice_batch
+            if body.request.max_provider_operations > 1
+            else submit_asset_voice_execution
+        )
         return await voice_submit(
             session,
             actor=user,

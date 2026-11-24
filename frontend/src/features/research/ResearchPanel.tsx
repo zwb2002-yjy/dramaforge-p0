@@ -51,7 +51,7 @@ import {
 } from "../knowledge/KnowledgePublicationDialog";
 
 function requestKey(prefix: string): string {
-  return `${prefix}-${Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("")}`;
+  return `${prefix}-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function modelIdOf(preview: AnalysisPreviewRead): string {
@@ -80,8 +80,15 @@ export function ResearchPanel({
   const [draftText, setDraftText] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [target, setTarget]=useState<{result_id:string;base_revision_id:string}|null>(null);
-  const [decision,setDecision]=useState<{revisionId:string;input:AnalysisInput;read:AnalysisPreviewRead;requestKey:string}|null>(null);
+  const [target, setTarget] = useState<{ result_id: string; base_revision_id: string } | null>(
+    null,
+  );
+  const [decision, setDecision] = useState<{
+    revisionId: string;
+    input: AnalysisInput;
+    read: AnalysisPreviewRead;
+    requestKey: string;
+  } | null>(null);
   const [sourceRevisionId, setSourceRevisionId] = useState<string | null>(source?.revision ?? null);
 
   const results = useQuery({
@@ -281,31 +288,55 @@ export function ResearchPanel({
     },
   });
 
-  const currentTarget=target && !selected?.archived_at && selected?.id===target.result_id &&
-    selected.current_revision_id===target.base_revision_id ? target : null;
-  const analysisInput:AnalysisInput|null=sourceFile?.current_extraction_id ? {
-    source_extraction_id:sourceFile.current_extraction_id, expected_file_version:sourceFile.version,
-    category_set:currentTarget && selected ? [selected.kind] : [],
-    target_results:currentTarget ? [currentTarget] : [],
-  }:null;
-  const preview=decision && decision.revisionId===sourceFile?.revision_id &&
-    JSON.stringify(decision.input)===JSON.stringify(analysisInput) ? decision.read : null;
+  const currentTarget =
+    target &&
+    !selected?.archived_at &&
+    selected?.id === target.result_id &&
+    selected.current_revision_id === target.base_revision_id
+      ? target
+      : null;
+  const analysisInput: AnalysisInput | null = sourceFile?.current_extraction_id
+    ? {
+        source_extraction_id: sourceFile.current_extraction_id,
+        expected_file_version: sourceFile.version,
+        category_set: currentTarget && selected ? [selected.kind] : [],
+        target_results: currentTarget ? [currentTarget] : [],
+      }
+    : null;
+  const preview =
+    decision &&
+    decision.revisionId === sourceFile?.revision_id &&
+    JSON.stringify(decision.input) === JSON.stringify(analysisInput)
+      ? decision.read
+      : null;
   const previewMutation = useMutation({
-    mutationFn: async() => {
-      if(!analysisInput || !sourceFile)throw new Error("请选择已完成本地解析的资料");
-      const read=await previewAnalysis(projectId,sourceFile.revision_id,analysisInput);
-      return {revisionId:sourceFile.revision_id,input:analysisInput,read,requestKey:requestKey("analysis")};
+    mutationFn: async () => {
+      if (!analysisInput || !sourceFile) throw new Error("请选择已完成本地解析的资料");
+      const read = await previewAnalysis(projectId, sourceFile.revision_id, analysisInput);
+      return {
+        revisionId: sourceFile.revision_id,
+        input: analysisInput,
+        read,
+        requestKey: requestKey("analysis"),
+      };
     },
-    onSuccess: value => {setError(null);setDecision(value);setNotice(null);},
+    onSuccess: (value) => {
+      setError(null);
+      setDecision(value);
+      setNotice(null);
+    },
     onError: (caught) => setError(caught instanceof Error ? caught.message : "预览失败"),
   });
 
   const accept = useMutation({
-    retry:false,
+    retry: false,
     mutationFn: () => {
-      if(!decision||!preview||preview.blockers.length)throw new Error("请先生成可执行的预览");
-      return acceptAnalysis(projectId,decision.revisionId,{requestKey:decision.requestKey,
-        preview:decision.input,previewFingerprint:decision.read.preview_fingerprint});
+      if (!decision || !preview || preview.blockers.length) throw new Error("请先生成可执行的预览");
+      return acceptAnalysis(projectId, decision.revisionId, {
+        requestKey: decision.requestKey,
+        preview: decision.input,
+        previewFingerprint: decision.read.preview_fingerprint,
+      });
     },
     onSuccess: (acceptance) => {
       setError(null);
@@ -569,14 +600,29 @@ export function ResearchPanel({
               ]}
             />
           </Field>
-          {selected?.current_revision_id && !selected.archived_at && <Field>
-            <Checkbox checked={!!currentTarget} disabled={accept.isPending} onChange={e=>{
-              setTarget(e.target.checked ? {result_id:selected.id,base_revision_id:selected.current_revision_id!}:null);
-              setDecision(null);
-            }}/>
-            对当前研究版本生成修改建议
-          </Field>}
-          {currentTarget && <p>再分析目标：{selected?.current?.summary} · 研究版本 {selected?.current?.number}。新建议保留为候选。</p>}
+          {selected?.current_revision_id && !selected.archived_at && (
+            <Field>
+              <Checkbox
+                checked={!!currentTarget}
+                disabled={accept.isPending}
+                onChange={(e) => {
+                  setTarget(
+                    e.target.checked
+                      ? { result_id: selected.id, base_revision_id: selected.current_revision_id! }
+                      : null,
+                  );
+                  setDecision(null);
+                }}
+              />
+              对当前研究版本生成修改建议
+            </Field>
+          )}
+          {currentTarget && (
+            <p>
+              再分析目标：{selected?.current?.summary} · 研究版本 {selected?.current?.number}
+              。新建议保留为候选。
+            </p>
+          )}
           <Button
             disabled={!sourceFile || previewMutation.isPending || accept.isPending}
             onClick={() => previewMutation.mutate()}
@@ -585,7 +631,7 @@ export function ResearchPanel({
           </Button>
           {preview && (
             <div aria-label="分析预览结果">
-              {preview.egress && <EgressSummary egress={preview.egress}/>}
+              {preview.egress && <EgressSummary egress={preview.egress} />}
               <MetadataList
                 items={[
                   { label: "指纹", value: preview.preview_fingerprint.slice(0, 12) },

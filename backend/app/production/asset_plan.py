@@ -18,9 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
+from app.assets.models import Asset, AssetVersionReference
 from app.assets.voice import VoiceExecutionSpec
 from app.contracts.egress_preview import EgressPreview
-from app.assets.models import Asset, AssetVersionReference
 from app.production.execution_plan import fingerprint_plan
 from app.production.media_egress import media_egress_preview
 from app.providers.catalog_models import ModelCatalogEntry
@@ -315,8 +315,15 @@ async def build_asset_image_plan(
     references = await _resolve_references(
         session, project=project, references=body.references, operation=operation
     )
-    egress=await media_egress_preview(session,project=project,binding_id=binding.id,purpose="image_generation",
-        artifact_ids=[ref.artifact_id for ref in references],text_count=1,lock=lock)
+    egress = await media_egress_preview(
+        session,
+        project=project,
+        binding_id=binding.id,
+        purpose="image_generation",
+        artifact_ids=[ref.artifact_id for ref in references],
+        text_count=1,
+        lock=lock,
+    )
     prompt = _compile_prompt(body.requirements, body.prompt_override)
     payload = {
         "resolution": resolution.model_dump(mode="json"),"egress":egress.model_dump(mode="json"),
@@ -665,8 +672,15 @@ async def build_asset_video_plan(
             "credential_revision_id": revision.credential_revision_id,
         }
     )
-    egress=await media_egress_preview(session,project=project,binding_id=binding.id,purpose="video_generation",
-        artifact_ids=[ref.artifact_id for ref in references],text_count=1,lock=lock)
+    egress = await media_egress_preview(
+        session,
+        project=project,
+        binding_id=binding.id,
+        purpose="video_generation",
+        artifact_ids=[ref.artifact_id for ref in references],
+        text_count=1,
+        lock=lock,
+    )
     prompt = _compile_prompt(body.requirements, body.prompt_override)
     raw_duration = body.parameters.get("duration_seconds")
     duration = float(raw_duration) if isinstance(raw_duration, (int, float)) else None

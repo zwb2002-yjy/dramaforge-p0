@@ -114,8 +114,14 @@ class ProductionCommands:
         command_input = execution_input(project_id, shot_id, body)
         plan = await service.build_plan(project=project, execution_input=command_input)
         if plan.egress is None or plan.egress.blockers:
-            raise ValidationAppError("项目外发策略或参考素材许可不允许本次生成",
-                details={"code":plan.egress.blockers[0] if plan.egress and plan.egress.blockers else "EGRESS_PREVIEW_REQUIRED"})
+            raise ValidationAppError(
+                "项目外发策略或参考素材许可不允许本次生成",
+                details={
+                    "code": plan.egress.blockers[0]
+                    if plan.egress and plan.egress.blockers
+                    else "EGRESS_PREVIEW_REQUIRED"
+                },
+            )
         if plan.plan_fingerprint != body.plan_fingerprint:
             raise ValidationAppError(
                 "plan fingerprint mismatch: inputs changed since preview",

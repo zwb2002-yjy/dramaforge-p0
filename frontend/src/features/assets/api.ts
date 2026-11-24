@@ -52,22 +52,66 @@ export function assetDecisionKey() {
   ).join("");
 }
 
-export type AssetPlanInput = components["schemas"]["AssetImagePlanInput"] | components["schemas"]["AssetVideoPlanInput"] | components["schemas"]["AssetVoicePlanInput"];
-export type AssetPlan = components["schemas"]["AssetExecutionPlanRead"] | components["schemas"]["AssetVideoPlanRead"] | components["schemas"]["AssetVoicePlanRead"];
-export function previewAssetProduction(projectId:string,assetId:string,input:AssetPlanInput):Promise<AssetPlan>{
-  return apiSend("POST",`/api/v1/projects/${projectId}/assets/${assetId}/execution-plan`,input);
+export type AssetPlanInput =
+  | components["schemas"]["AssetImagePlanInput"]
+  | components["schemas"]["AssetVideoPlanInput"]
+  | components["schemas"]["AssetVoicePlanInput"];
+export type AssetPlan =
+  | components["schemas"]["AssetExecutionPlanRead"]
+  | components["schemas"]["AssetVideoPlanRead"]
+  | components["schemas"]["AssetVoicePlanRead"];
+export function previewAssetProduction(
+  projectId: string,
+  assetId: string,
+  input: AssetPlanInput,
+): Promise<AssetPlan> {
+  return apiSend("POST", `/api/v1/projects/${projectId}/assets/${assetId}/execution-plan`, input);
 }
-export async function submitAssetProduction(projectId:string,assetId:string,input:AssetPlanInput,plan:AssetPlan):Promise<components["schemas"]["ExecutionReceipt"]>{
-  return apiSend("POST",`/api/v1/projects/${projectId}/assets/${assetId}/executions`,{
-    stage:input.stage, request:{...input.request,plan_fingerprint:plan.plan_fingerprint,
-      ...(input.stage==="asset_voice"?{max_provider_operations:plan.max_provider_operations}:{})}
-  },await fetchCsrf());
+export async function submitAssetProduction(
+  projectId: string,
+  assetId: string,
+  input: AssetPlanInput,
+  plan: AssetPlan,
+): Promise<components["schemas"]["ExecutionReceipt"]> {
+  return apiSend(
+    "POST",
+    `/api/v1/projects/${projectId}/assets/${assetId}/executions`,
+    {
+      stage: input.stage,
+      request: {
+        ...input.request,
+        plan_fingerprint: plan.plan_fingerprint,
+        ...(input.stage === "asset_voice"
+          ? { max_provider_operations: plan.max_provider_operations }
+          : {}),
+      },
+    },
+    await fetchCsrf(),
+  );
 }
-export function listAssetProduction(projectId:string,assetId:string,signal?:AbortSignal):Promise<components["schemas"]["AssetExecutionRead"][]>{
-  return apiGetList(`/api/v1/projects/${projectId}/assets/${assetId}/executions`,undefined,signal);
+export function listAssetProduction(
+  projectId: string,
+  assetId: string,
+  signal?: AbortSignal,
+): Promise<components["schemas"]["AssetExecutionRead"][]> {
+  return apiGetList(
+    `/api/v1/projects/${projectId}/assets/${assetId}/executions`,
+    undefined,
+    signal,
+  );
 }
-export async function createAssetDraft(projectId:string, key:string, name:string, kind:string):Promise<AssetRead>{
-  return apiSend("POST",`/api/v1/projects/${projectId}/assets`,{name,kind,request_key:key,status:"draft"},await fetchCsrf());
+export async function createAssetDraft(
+  projectId: string,
+  key: string,
+  name: string,
+  kind: string,
+): Promise<AssetRead> {
+  return apiSend(
+    "POST",
+    `/api/v1/projects/${projectId}/assets`,
+    { name, kind, request_key: key, status: "draft" },
+    await fetchCsrf(),
+  );
 }
 
 export async function createProjectVariant(

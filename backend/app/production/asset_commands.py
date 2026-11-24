@@ -144,7 +144,9 @@ async def submit_asset_execution(
         session, project=project, asset_id=asset.id, body=body, lock=True
     )
     if plan.egress.blockers:
-        raise ValidationAppError("项目策略或来源许可阻止本次生成",details={"code":plan.egress.blockers[0]})
+        raise ValidationAppError(
+            "项目策略或来源许可阻止本次生成", details={"code": plan.egress.blockers[0]}
+        )
     if plan.plan_fingerprint != body.plan_fingerprint:
         raise ValidationAppError(
             "plan fingerprint mismatch: inputs changed since preview",
@@ -296,8 +298,13 @@ async def list_asset_executions(
             select(NodeRun, GraphVersion.graph_id, Artifact.id, Artifact.artifact_type)
             .join(GraphVersion, GraphVersion.id == NodeRun.graph_version_id)
             .join(ProductionGraph, ProductionGraph.id == GraphVersion.graph_id)
-            .outerjoin(Artifact, (Artifact.id==NodeRun.result_artifact_id) & (Artifact.project_id==project.id)
-                       & (Artifact.storage_state=="available") & (Artifact.deleted_at.is_(None)))
+            .outerjoin(
+                Artifact,
+                (Artifact.id == NodeRun.result_artifact_id)
+                & (Artifact.project_id == project.id)
+                & (Artifact.storage_state == "available")
+                & (Artifact.deleted_at.is_(None)),
+            )
             .where(
                 NodeRun.project_id == project.id,
                 ProductionGraph.scope_type == "asset",
@@ -373,7 +380,9 @@ async def submit_asset_voice_execution(
         session, project=project, asset_id=asset.id, body=body, lock=True
     )
     if plan.egress.blockers:
-        raise ValidationAppError("项目策略或来源许可阻止本次生成",details={"code":plan.egress.blockers[0]})
+        raise ValidationAppError(
+            "项目策略或来源许可阻止本次生成", details={"code": plan.egress.blockers[0]}
+        )
     if plan.plan_fingerprint != body.plan_fingerprint:
         raise ValidationAppError(
             "plan fingerprint mismatch: inputs changed since preview",
@@ -523,7 +532,9 @@ async def submit_asset_video_execution(
         session, project=project, asset_id=asset.id, body=body, lock=True
     )
     if plan.egress.blockers:
-        raise ValidationAppError("项目策略或来源许可阻止本次生成",details={"code":plan.egress.blockers[0]})
+        raise ValidationAppError(
+            "项目策略或来源许可阻止本次生成", details={"code": plan.egress.blockers[0]}
+        )
     if plan.plan_fingerprint != body.plan_fingerprint:
         raise ValidationAppError(
             "plan fingerprint mismatch: inputs changed since preview",
@@ -679,14 +690,18 @@ async def submit_asset_voice_batch(
         session, project=project, asset_id=asset.id, body=body, lock=True
     )
     if plan.egress.blockers:
-        raise ValidationAppError("项目策略或来源许可阻止本次生成",details={"code":plan.egress.blockers[0]})
+        raise ValidationAppError(
+            "项目策略或来源许可阻止本次生成", details={"code": plan.egress.blockers[0]}
+        )
     if plan.plan_fingerprint != body.plan_fingerprint:
         raise ValidationAppError(
             "plan fingerprint mismatch: inputs changed since preview",
             details={"code": "PLAN_FINGERPRINT_MISMATCH"},
         )
     if plan.max_provider_operations != body.max_provider_operations:
-        raise ValidationAppError("分段语音的授权次数与预览不符",details={"code":"ASSET_VOICE_LIMIT_MISMATCH"})
+        raise ValidationAppError(
+            "分段语音的授权次数与预览不符", details={"code": "ASSET_VOICE_LIMIT_MISMATCH"}
+        )
     if len(plan.segments) < 2:
         raise ValidationAppError(
             "single-segment text uses the single voice command",

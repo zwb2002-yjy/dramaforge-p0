@@ -89,7 +89,9 @@ async def execute_voice_node_run(
             admitted=await media_egress_preview(session,project=project,binding_id=spec.binding_id,
                                               purpose="voice_generation",text_count=1,lock=True)
             if admitted.blockers or snapshot.get("egress")!=admitted.model_dump(mode="json"):
-                raise ValidationAppError("资产语音的来源或外发依据已变化",details={"code":"ASSET_EGRESS_CHANGED"})
+                raise ValidationAppError(
+                    "资产语音的来源或外发依据已变化", details={"code": "ASSET_EGRESS_CHANGED"}
+                )
         require_new_work()
         operation = ProviderOperation(
             node_run_id=run.id,
@@ -103,7 +105,11 @@ async def execute_voice_node_run(
             status="submission_started",
             request_summary={
                 "kind": "voice",
-                **({"egress":snapshot["egress"]} if snapshot.get("asset_id") and snapshot.get("egress") else {}),
+                **(
+                    {"egress": snapshot["egress"]}
+                    if snapshot.get("asset_id") and snapshot.get("egress")
+                    else {}
+                ),
                 "execution_path": path_version,
                 "voice_execution": spec.model_dump(mode="json"),
             },

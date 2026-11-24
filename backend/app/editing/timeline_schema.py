@@ -461,21 +461,34 @@ async def _preserve_clip_edits(
             clip["audio_id"] = None
         current = clip.get("source")
         restore_voice = (
-            "shot_id" not in clip and isinstance(current, dict) and current.get("kind") == "shot_formal"
-            and "audio_id" in clip and clip["audio_id"] is None
-            and not clip.get("audio_source") and not clip.get("muted")
-            and old.get("source") == current and (old.get("audio_source") or old.get("audio_id") or old.get("muted"))
+            "shot_id" not in clip
+            and isinstance(current, dict)
+            and current.get("kind") == "shot_formal"
+            and "audio_id" in clip
+            and clip["audio_id"] is None
+            and not clip.get("audio_source")
+            and not clip.get("muted")
+            and old.get("source") == current
+            and (old.get("audio_source") or old.get("audio_id") or old.get("muted"))
         )
         if restore_voice:
             ref = ClipSource.model_validate(current)
             if ref.shot_id is None or ref.artifact_id is None:
                 raise _invalid("缺少镜头音轨来源")
-            shot = await session.scalar(select(Shot).where(Shot.id==ref.shot_id, Shot.project_id==project_id))
+            shot = await session.scalar(
+                select(Shot).where(Shot.id == ref.shot_id, Shot.project_id == project_id)
+            )
             if shot is None:
                 raise _invalid("镜头无法核对")
             voice, spoken = await read_formal_clip_defaults(
-                session, project_id=project_id, shot_id=ref.shot_id, video_id=ref.artifact_id,
-                composite_id=shot.formal_composite_artifact_id if shot.formal_video_artifact_id==ref.artifact_id else None)
+                session,
+                project_id=project_id,
+                shot_id=ref.shot_id,
+                video_id=ref.artifact_id,
+                composite_id=shot.formal_composite_artifact_id
+                if shot.formal_video_artifact_id == ref.artifact_id
+                else None,
+            )
             if voice is None and spoken != "":
                 raise _invalid("此镜头原配音无法核对，请选择已有音轨或明确静音")
             clip["audio_id"]=voice

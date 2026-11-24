@@ -23,7 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.maintenance.backup_manifest import BackupManifestError
 from app.maintenance.backup_runner import pg_client_environment
-from app.maintenance.postgres_inventory import CATALOG, PENDING_IDENTITIES, PRIMARY_AUTHORITY, fingerprint
+from app.maintenance.postgres_inventory import (
+    CATALOG,
+    PENDING_IDENTITIES,
+    PRIMARY_AUTHORITY,
+    fingerprint,
+)
 from app.maintenance.recovery_drill import drill_recovery_state
 from app.maintenance.restore_target import BucketTarget, RestoreTargetConfig, validate_target_config
 from app.maintenance.restore_verification import (
@@ -360,8 +365,12 @@ def restore_resources(
                 != manifest["pending_identity_hash"]
             ):
                 raise fail("RESTORE_PENDING_IDENTITY_MISMATCH")
-            if (member["role"]=="primary" and manifest.get("primary_authority_hash")
-                and fingerprint(cursor.execute(PRIMARY_AUTHORITY))!=manifest["primary_authority_hash"]):
+            if (
+                member["role"] == "primary"
+                and manifest.get("primary_authority_hash")
+                and fingerprint(cursor.execute(PRIMARY_AUTHORITY))
+                != manifest["primary_authority_hash"]
+            ):
                 raise fail("RESTORE_DEFINER_AUTHORITY_MISMATCH")
             if target == mapped["proxy"]:
                 schema = manifest["deployment"].get("proxy_schema_version") or ""

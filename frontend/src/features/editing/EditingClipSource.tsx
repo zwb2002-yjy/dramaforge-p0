@@ -21,7 +21,9 @@ function sourceFor(
     .flatMap((track) => track.clips)
     .find(
       (source) =>
-        source.track_kind === "video" && source.shot_id === formalClipSource(clip)?.shotId && source.artifact_id,
+        source.track_kind === "video" &&
+        source.shot_id === formalClipSource(clip)?.shotId &&
+        source.artifact_id,
     );
 }
 
@@ -119,7 +121,13 @@ export function EditingClipSource({
       onReplace({
         ...captured.clip,
         ...(formalClipSource(captured.clip)?.typed
-          ? { source: {kind:"shot_formal", shot_id:captured.source.shot_id, artifact_id:captured.source.artifact_id!} }
+          ? {
+              source: {
+                kind: "shot_formal",
+                shot_id: captured.source.shot_id,
+                artifact_id: captured.source.artifact_id!,
+              },
+            }
           : { artifact_id: captured.source.artifact_id }),
         ...(resetCrop
           ? { source_in_seconds: 0, source_out_seconds: duration }
@@ -220,7 +228,10 @@ export function EditingClipSource({
           <p>{copy.replaceNotice}</p>
           <div className="editing-source-comparison">
             {[
-              { label: copy.currentVideo, artifactId: formalClipSource(comparison.clip)?.artifactId },
+              {
+                label: copy.currentVideo,
+                artifactId: formalClipSource(comparison.clip)?.artifactId,
+              },
               { label: copy.newVideo, artifactId: comparison.source.artifact_id },
             ].map(({ label, artifactId }) => (
               <figure key={label}>

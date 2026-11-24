@@ -19,8 +19,8 @@ from app.contracts.production_commands import ExecutionReceipt
 from app.production.asset_commands import (
     AssetVoiceExecutionBody,
     submit_asset_execution,
-    submit_asset_voice_execution,
     submit_asset_voice_batch,
+    submit_asset_voice_execution,
 )
 from app.production.asset_plan import (
     AssetExecutionBody,
@@ -115,7 +115,9 @@ async def preview_asset_batch(
                 plan_fingerprint = voice_plan.plan_fingerprint
                 operations=voice_plan.max_provider_operations
                 if voice_plan.egress.blockers:
-                    raise ValidationAppError("外发受限", details={"code":voice_plan.egress.blockers[0]})
+                    raise ValidationAppError(
+                        "外发受限", details={"code": voice_plan.egress.blockers[0]}
+                    )
                 binding_id = voice_plan.binding_id
                 model_id = voice_plan.model_id
             else:
@@ -125,7 +127,9 @@ async def preview_asset_batch(
                 plan_fingerprint = image_plan.plan_fingerprint
                 operations=image_plan.max_provider_operations
                 if image_plan.egress.blockers:
-                    raise ValidationAppError("外发受限", details={"code":image_plan.egress.blockers[0]})
+                    raise ValidationAppError(
+                        "外发受限", details={"code": image_plan.egress.blockers[0]}
+                    )
                 binding_id = image_plan.binding_id
                 model_id = image_plan.model_id
         except AppError as error:
@@ -207,7 +211,11 @@ async def dispatch_asset_batch(
                     **item.request.model_dump(),
                     plan_fingerprint=preview_item.plan_fingerprint,
                 )
-                submit = submit_asset_voice_batch if preview_item.max_provider_operations>1 else submit_asset_voice_execution
+                submit = (
+                    submit_asset_voice_batch
+                    if preview_item.max_provider_operations > 1
+                    else submit_asset_voice_execution
+                )
                 receipt = await submit(
                     session,
                     actor=actor,

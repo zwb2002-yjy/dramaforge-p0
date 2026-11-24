@@ -84,7 +84,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
   const [statusFilter, setStatusFilter] = useState("");
   const [nameFilter, setNameFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("");
-  const [newSetting,setNewSetting]=useState(false);
+  const [newSetting, setNewSetting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const assets = useQuery({
@@ -158,12 +158,28 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
       <PageHeader
         title="项目资产"
         description="让角色、画面与声音，在这里相遇。"
-        actions={<><Badge>{assets.isPending ? "读取中…" : `${rows.length} 项素材`}</Badge><Button onClick={()=>setNewSetting(true)}>新建素材设定</Button></>}
+        actions={
+          <>
+            <Badge>{assets.isPending ? "读取中…" : `${rows.length} 项素材`}</Badge>
+            <Button onClick={() => setNewSetting(true)}>新建素材设定</Button>
+          </>
+        }
       />
 
-      {newSetting && <NewAssetSetting projectId={projectId} onClose={()=>setNewSetting(false)} onCreated={()=>{
-        invalidate();setKindFilter("");setStatusFilter("");setNameFilter("");setTagFilter("");setNewSetting(false);
-      }}/>}
+      {newSetting && (
+        <NewAssetSetting
+          projectId={projectId}
+          onClose={() => setNewSetting(false)}
+          onCreated={() => {
+            invalidate();
+            setKindFilter("");
+            setStatusFilter("");
+            setNameFilter("");
+            setTagFilter("");
+            setNewSetting(false);
+          }}
+        />
+      )}
       <section className="qc-asset-filters" aria-label="筛选资产">
         <Field>
           名称
@@ -254,11 +270,22 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
                 >
                   {assetStatusLabel(asset.status)}
                 </span>
-                {["character","scene","image","video","audio"].includes(asset.kind) && asset.status !== "recycled" && (
-                  <Disclosure compact lazy title={asset.kind==="audio"?"制作语音":asset.kind==="video"?"制作视频":"制作图片"}>
-                    <AssetProductionPanel projectId={projectId} asset={asset}/>
-                  </Disclosure>
-                )}
+                {["character", "scene", "image", "video", "audio"].includes(asset.kind) &&
+                  asset.status !== "recycled" && (
+                    <Disclosure
+                      compact
+                      lazy
+                      title={
+                        asset.kind === "audio"
+                          ? "制作语音"
+                          : asset.kind === "video"
+                            ? "制作视频"
+                            : "制作图片"
+                      }
+                    >
+                      <AssetProductionPanel projectId={projectId} asset={asset} />
+                    </Disclosure>
+                  )}
                 <Disclosure compact title="管理素材">
                   <TagEditor
                     options={tagOptions}

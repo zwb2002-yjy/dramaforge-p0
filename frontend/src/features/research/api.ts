@@ -145,14 +145,30 @@ export function restoreResearchRevision(
 }
 
 export type AnalysisInput = components["schemas"]["AnalysisPreviewInput"];
-export function previewAnalysis(projectId:string,revisionId:string,input:AnalysisInput):Promise<AnalysisPreviewRead> {
-  return send("POST",`/api/v1/projects/${projectId}/file-revisions/${revisionId}/analysis-preview`,input);
+export function previewAnalysis(
+  projectId: string,
+  revisionId: string,
+  input: AnalysisInput,
+): Promise<AnalysisPreviewRead> {
+  return send(
+    "POST",
+    `/api/v1/projects/${projectId}/file-revisions/${revisionId}/analysis-preview`,
+    input,
+  );
 }
-export function acceptAnalysis(projectId:string,revisionId:string,decision:{
-  requestKey:string;preview:AnalysisInput;previewFingerprint:string
-}):Promise<ResearchAcceptanceRead>{
-  return send("POST",`/api/v1/projects/${projectId}/file-revisions/${revisionId}/analyses`,{
-    request_key:decision.requestKey,preview:decision.preview,preview_fingerprint:decision.previewFingerprint,
+export function acceptAnalysis(
+  projectId: string,
+  revisionId: string,
+  decision: {
+    requestKey: string;
+    preview: AnalysisInput;
+    previewFingerprint: string;
+  },
+): Promise<ResearchAcceptanceRead> {
+  return send("POST", `/api/v1/projects/${projectId}/file-revisions/${revisionId}/analyses`, {
+    request_key: decision.requestKey,
+    preview: decision.preview,
+    preview_fingerprint: decision.previewFingerprint,
   });
 }
 

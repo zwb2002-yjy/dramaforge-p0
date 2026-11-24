@@ -239,7 +239,7 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
                 retained.consumer_node_run_id == run.id
                 and retained.source_revision_id == admitted.id
             )
-            # Matched new selectors and grants still cannot reuse old bytes if the input hash differs.
+            # New grants cannot authorize reuse when the original inputs differ.
             changed = NodeRun(
                 id=uuid4(),
                 project_id=a.project_id,

@@ -37,13 +37,13 @@ from app.execution.shot_pipeline import (
     SHOT_PIPELINE_TEMPLATE_KEY,
     shot_pipeline_definition,
 )
-from app.production.media_egress import media_egress_preview
 from app.production.execution_plan import (
     PendingSuggestion,
     WorkbenchExecutionPlan,
     generation_intent_from_plan,
 )
 from app.production.formal_selection import require_formal_keyframe
+from app.production.media_egress import media_egress_preview
 from app.production.models import GraphVersion, ProductionGraph, ShotReferenceBinding
 from app.production.reference_intents import (
     PURPOSE_TO_ROLE,
@@ -1734,11 +1734,20 @@ class WorkbenchExecutionService:
             )
             prompt_override = override_str
 
-        egress = await media_egress_preview(self._session,project=project,
+        egress = await media_egress_preview(
+            self._session,
+            project=project,
             binding_id=resolution.provider_model_binding_id,
-            purpose="image_generation" if execution_input.stage=="image_keyframe" else "video_generation",
-            artifact_ids=[r.artifact_id for r in compiled.planned_references if r.artifact_id is not None and r.delivery!="unsupported"],
-            legacy_current=True)
+            purpose="image_generation"
+            if execution_input.stage == "image_keyframe"
+            else "video_generation",
+            artifact_ids=[
+                r.artifact_id
+                for r in compiled.planned_references
+                if r.artifact_id is not None and r.delivery != "unsupported"
+            ],
+            legacy_current=True,
+        )
         plan = WorkbenchExecutionPlan(
             egress=egress,
             project_id=project.id,

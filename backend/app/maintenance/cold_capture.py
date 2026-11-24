@@ -33,7 +33,12 @@ from app.maintenance.backup_manifest import (
 )
 from app.maintenance.backup_runner import BackupCommand, dump_database, run_backup
 from app.maintenance.object_staging import stage_objects
-from app.maintenance.postgres_inventory import CATALOG, PENDING_IDENTITIES, PRIMARY_AUTHORITY, fingerprint
+from app.maintenance.postgres_inventory import (
+    CATALOG,
+    PENDING_IDENTITIES,
+    PRIMARY_AUTHORITY,
+    fingerprint,
+)
 from app.maintenance.restic_repository import ResticRepository
 from app.maintenance.restore_verification import (
     PENDING_NODE_RUN_STATUSES,

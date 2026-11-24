@@ -12,7 +12,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.egress_models import ProviderDestinationRevision
-from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
 from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
@@ -33,6 +32,7 @@ from app.assets.research_models import (
     ResearchResult,
     ResearchResultRevision,
 )
+from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
 from app.director.research_import import ResearchAcceptance
 from app.director.text_transport import research_model_identity, resolve_agent_text_model
 from app.shared.errors import AppError
@@ -530,15 +530,28 @@ async def preview_research_analysis(
     raw_origin = (destination.route_manifest or {}).get("primary_origin") if destination else None
     eligible = preview.source_use_summary.get("allowed") is True
     loc = facts.get("processing_location")
-    summary = EgressPreview(mode=str(facts["mode"]),policy_revision=int(facts["policy_revision"]),
-        policy_revision_id=facts.get("policy_revision_id"),destination_revision_id=facts.get("destination_revision_id"),
-        actual_processing_location=loc if loc in ("local","external") else "unknown",
-        destination_host=urlsplit(raw_origin).hostname if isinstance(raw_origin,str) else None,
-        purpose=str(facts["purpose"]),required_purposes=facts["required_purposes"],
-        payload_summary=PayloadSummary(file_count=1,fragment_count=min(int(str(preview.input_versions["fragment_count"])),MAX_CONTEXT_FRAGMENTS)),
-        source_eligibility=SourceEligibility(allowed=eligible,status="eligible" if eligible else "blocked",
-                             eligibility_fingerprint=content_hash(preview.source_use_summary)),
-        blockers=preview.blockers)
+    summary = EgressPreview(
+        mode=str(facts["mode"]),
+        policy_revision=int(facts["policy_revision"]),
+        policy_revision_id=facts.get("policy_revision_id"),
+        destination_revision_id=facts.get("destination_revision_id"),
+        actual_processing_location=loc if loc in ("local", "external") else "unknown",
+        destination_host=urlsplit(raw_origin).hostname if isinstance(raw_origin, str) else None,
+        purpose=str(facts["purpose"]),
+        required_purposes=facts["required_purposes"],
+        payload_summary=PayloadSummary(
+            file_count=1,
+            fragment_count=min(
+                int(str(preview.input_versions["fragment_count"])), MAX_CONTEXT_FRAGMENTS
+            ),
+        ),
+        source_eligibility=SourceEligibility(
+            allowed=eligible,
+            status="eligible" if eligible else "blocked",
+            eligibility_fingerprint=content_hash(preview.source_use_summary),
+        ),
+        blockers=preview.blockers,
+    )
     return AnalysisPreviewRead(
         egress=summary,
         preview_fingerprint=preview.preview_fingerprint,

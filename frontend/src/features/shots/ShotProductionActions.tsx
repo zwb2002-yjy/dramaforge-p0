@@ -1180,7 +1180,7 @@ export function ShotProductionActions({
           <strong>模型适配：{referenceDeliveryLabel(delivery)}</strong>
           {displayedPlan && (
             <>
-              {displayedPlan.plan.egress && <EgressSummary egress={displayedPlan.plan.egress}/>}
+              {displayedPlan.plan.egress && <EgressSummary egress={displayedPlan.plan.egress} />}
               <p data-testid="shot-execution-plan-prompt">
                 最终提示词：{displayedPlan.plan.prompt}
               </p>
