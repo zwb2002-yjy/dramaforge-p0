@@ -24,6 +24,7 @@ from app.shared.errors import ValidationAppError
 
 EditMediaKind = Literal["image", "video", "audio"]
 EditUsePurpose = Literal["creation", "export"]
+_MAX_SOURCE_DEPTH = 32
 
 
 class EditAssetSourceRead(BaseModel):
@@ -141,8 +142,9 @@ async def private_source_revisions(
 
     revisions: dict[UUID, UUID] = {}
     visited: set[UUID] = set()
+    graph: dict[UUID, set[UUID]] = {}
     frontier = {artifact_id}
-    for _ in range(33):
+    for _ in range(_MAX_SOURCE_DEPTH + 1):
         if not frontier:
             break
         visited.update(frontier)
@@ -192,7 +194,11 @@ async def private_source_revisions(
             session, project_id, unproven,
         ):
             raise denied()
-        dependencies = {subject.artifact_id for subject in subjects.values() if subject.artifact_id}
+        dependencies: dict[UUID, set[UUID]] = {media_id: set() for media_id in frontier}
+        for edge in uses:
+            parent = subjects[edge.source_subject_id].artifact_id
+            if parent is not None:
+                dependencies[edge.artifact_id].add(parent)
         for source_id, (run_id, snapshot) in originals.items():
             if run_id is None:
                 continue
@@ -212,13 +218,39 @@ async def private_source_revisions(
                 for edge in origin_edges
             }):
                 raise denied()
-            dependencies.update(local_sources)
-        frontier = dependencies - visited
-    if frontier or len(revisions) > 1024 or not await render_origins_available(
-        session, project_id, artifact_id,
+            dependencies[source_id].update(local_sources)
+        graph.update(dependencies)
+        frontier = {parent for parents in dependencies.values() for parent in parents} - visited
+    if (
+        frontier or len(revisions) > 1024 or not _bounded_private_graph(graph)
+        or not await render_origins_available(session, project_id, artifact_id)
     ):
         raise denied()
     return revisions
+
+
+def _bounded_private_graph(graph: dict[UUID, set[UUID]]) -> bool:
+    """Check that all recorded parents exist and every origin path is finite and bounded."""
+    incoming = dict.fromkeys(graph, 0)
+    depth = dict.fromkeys(graph, 0)
+    for parents in graph.values():
+        for parent in parents:
+            if parent not in incoming:
+                return False
+            incoming[parent] += 1
+    ready = [media_id for media_id, count in incoming.items() if count == 0]
+    checked = 0
+    while ready:
+        media_id = ready.pop()
+        checked += 1
+        for parent in graph[media_id]:
+            depth[parent] = max(depth[parent], depth[media_id] + 1)
+            if depth[parent] > _MAX_SOURCE_DEPTH:
+                return False
+            incoming[parent] -= 1
+            if incoming[parent] == 0:
+                ready.append(parent)
+    return checked == len(graph)
 
 
 def _origin_inputs(
@@ -243,6 +275,9 @@ def _origin_inputs(
         item = grant["selection"]
         local_sources.add(UUID(item["artifact_id"]))
         role = f"edit_{item['media_kind']}:{item['clip_index']}"
-        for subject, revision in grant["source_revisions"].items():
+        revisions = grant["source_revisions"]
+        if not isinstance(revisions, dict):
+            raise ValueError("invalid original source revisions")
+        for subject, revision in revisions.items():
             frozen_edges.add((role, UUID(subject), UUID(revision)))
     return inputs, frozen_edges, local_sources

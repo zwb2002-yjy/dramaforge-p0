@@ -829,3 +829,25 @@ async def test_typed_soundtrack_observation_uses_the_adopted_audio(session: Asyn
     )
     assert plan.instructions[0].audio_artifact_id == str(sound.id)
     assert plan.instructions[0].audio_volume == 0.25
+
+
+def test_private_edit_origin_graph_distinguishes_shared_ancestors_from_cycles() -> None:
+    from app.assets.private_edit_media import _bounded_private_graph
+
+    latest, left, right, shared = (uuid4() for _ in range(4))
+    diamond = {latest: {left, right}, left: {shared}, right: {shared}, shared: set()}
+    assert _bounded_private_graph(diamond)
+    assert not _bounded_private_graph({**diamond, shared: {left}})
+    assert not _bounded_private_graph({**diamond, shared: {shared}})
+    assert not _bounded_private_graph({latest: {shared}})
+
+
+def test_private_edit_origin_graph_limits_long_paths_even_with_shortcuts() -> None:
+    from app.assets.private_edit_media import _bounded_private_graph
+
+    chain = [uuid4() for _ in range(34)]
+    graph = {item: {parent} for item, parent in zip(chain[:-1], chain[1:], strict=True)}
+    graph[chain[-1]] = set()
+    graph[chain[0]].update(chain[2:])
+    assert not _bounded_private_graph(graph)
+    assert _bounded_private_graph({**graph, chain[-2]: set()})
