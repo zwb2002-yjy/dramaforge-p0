@@ -37,6 +37,7 @@ _node_type = Enum(
     "video",
     "video_review",
     "voice",
+    "voice_concat",
     "subtitle",
     "composite",
     "continuity_review",

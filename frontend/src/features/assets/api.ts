@@ -5,6 +5,13 @@ import type { ProductionGoal, ProductionPlanRef } from "../director/api";
 
 export type AssetRead = components["schemas"]["AssetRead"];
 export type AssetAdoptionReceiptRead = components["schemas"]["AssetAdoptionReceiptRead"];
+export type AssetAdoptionEligibility = components["schemas"]["AssetAdoptionEligibilityRead"];
+export type AssetPublicDisplay = Required<components["schemas"]["PublicDisplayBody"]>;
+export type AssetPublicRegistration = {
+  eligibility_fingerprint: string;
+  public_display: AssetPublicDisplay;
+};
+export type AssetAdoptionTarget = { artifact_id: string } | { asset_version_id: string };
 export type AssetTagRead = components["schemas"]["AssetTagRead"];
 export type AssetVersionRead = components["schemas"]["AssetVersionRead"];
 export type AssetCardRead = components["schemas"]["AssetCardRead"];
@@ -51,6 +58,19 @@ export function assetDecisionKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+export function fetchAssetAdoptionEligibility(
+  projectId: string,
+  target: AssetAdoptionTarget,
+  signal?: AbortSignal,
+): Promise<AssetAdoptionEligibility> {
+  const params = new URLSearchParams(target);
+  return apiGet(
+    `/api/v1/projects/${projectId}/assets/adoption-eligibility?${params}`,
+    undefined,
+    signal,
+  );
 }
 
 export type AssetPlanInput =
@@ -166,7 +186,7 @@ export async function promoteAssetVersion(
   input: {
     request_key: string;
     expected_asset_version: number;
-  },
+  } & Partial<AssetPublicRegistration>,
 ): Promise<AssetAdoptionReceiptRead> {
   return apiSend(
     "POST",
@@ -269,7 +289,7 @@ export async function createAssetFromArtifact(
     reference_role: string;
   },
   requestKey: string,
-  publicDisplay?: { name: string; description?: string; style_labels?: string[] },
+  registration?: AssetPublicRegistration,
 ): Promise<AssetAdoptionReceiptRead> {
   const csrf = await fetchCsrf();
   return apiSend<AssetAdoptionReceiptRead>(
@@ -282,13 +302,7 @@ export async function createAssetFromArtifact(
       description: input.description ?? "",
       metadata: input.metadata ?? {},
       reference_role: input.reference_role,
-      public_display: publicDisplay
-        ? {
-            name: publicDisplay.name,
-            description: publicDisplay.description ?? "",
-            style_labels: publicDisplay.style_labels ?? [],
-          }
-        : null,
+      ...registration,
     },
     csrf,
     { "Idempotency-Key": requestKey },

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from app.shared.security import CSRF_HEADER
 from test_director_turn_api import _csrf, _project, _register
 from test_director_turn_api import api as api
+from tests.fixtures.public_asset_seed import seed_generated_artifact_lineage
 
 
 def _seed_public_link(client, factory) -> tuple[str, str, str, str, str]:
@@ -94,6 +95,9 @@ def _seed_public_link(client, factory) -> tuple[str, str, str, str, str]:
                 )
             )
             await session.flush()
+            await seed_generated_artifact_lineage(
+                session, project=project_row, owner=owner, artifact=artifact, asset_id=asset.id,
+            )
             from app.assets.source_use import SourceUseService
 
             await SourceUseService(session, actor=owner, project=project_row).declare(

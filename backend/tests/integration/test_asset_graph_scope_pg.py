@@ -17,6 +17,7 @@ from app.production.service import GraphService
 from app.shared.db import get_session
 from app.shared.errors import ValidationAppError
 from app.shared.security import CSRF_HEADER, hash_password
+from pg_support import alembic_head
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import HttpDatabase
@@ -42,7 +43,6 @@ async def test_migrated_asset_scope_keeps_one_receipt_and_retains_data_on_downgr
     http_database: HttpDatabase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    revision = "20261125_0137"
     previous = "20261125_0136"
     downgraded = _migrate(http_database.name, "downgrade", previous)
     assert downgraded.returncode == 0, downgraded.stderr
@@ -136,7 +136,9 @@ async def test_migrated_asset_scope_keeps_one_receipt_and_retains_data_on_downgr
         assert blocked.returncode != 0
         assert "Cannot downgrade while asset-scoped production graphs exist" in blocked.stderr
         async with admin() as db:
-            assert await db.scalar(text("SELECT version_num FROM alembic_version")) == revision
+            assert (
+                await db.scalar(text("SELECT version_num FROM alembic_version")) == alembic_head()
+            )
             graph = (await db.scalars(select(ProductionGraph))).one()
             assert str(graph.id) == receipt["graph_id"] and graph.scope_type == "asset"
             assert graph.project_id == project.id and graph.scope_entity_id == asset.id

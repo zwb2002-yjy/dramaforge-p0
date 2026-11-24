@@ -14,24 +14,10 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.shared.execution_branch import experiment_id, is_experiment_run
+
 if TYPE_CHECKING:
     from app.execution.models import NodeRun
-
-
-def experiment_id(snapshot: Mapping[str, Any] | None) -> str | None:
-    if not snapshot:
-        return None
-    value = snapshot.get("experiment_id")
-    if value is None:
-        return None
-    normalized = str(value).strip()
-    return normalized or None
-
-
-def is_experiment_run(snapshot: Mapping[str, Any] | None) -> bool:
-    return experiment_id(snapshot) is not None or (
-        snapshot is not None and snapshot.get("execution_branch") == "experiment"
-    )
 
 
 async def is_retired_experiment_run(session: AsyncSession, run: NodeRun) -> bool:

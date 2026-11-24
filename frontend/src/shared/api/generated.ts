@@ -181,12 +181,29 @@ export interface paths {
         put?: never;
         /**
          * Create Asset From Artifact
-         * @description Explicitly add a generated artifact as an asset card. Nothing is automatic.
-         *
-         *     Retrying the same submission with the same ``Idempotency-Key`` returns the
-         *     original card instead of creating a second one.
+         * @description Adopt one artifact and return its immutable first-adoption receipt.
          */
         post: operations["create_asset_from_artifact_api_v1_projects__project_id__assets_from_artifact_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/assets/adoption-eligibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Asset Adoption Eligibility
+         * @description Project-owner preview of the verified generated members and their availability.
+         */
+        get: operations["read_asset_adoption_eligibility_api_v1_projects__project_id__assets_adoption_eligibility_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4553,6 +4570,20 @@ export interface components {
              */
             artifact_id: string;
         };
+        /** AssetAdoptionEligibilityRead */
+        AssetAdoptionEligibilityRead: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "private" | "available" | "restricted";
+            /** Generated Member Count */
+            generated_member_count: number;
+            /** Generated Members */
+            generated_members: components["schemas"]["GeneratedAdoptionMemberRead"][];
+            /** Eligibility Fingerprint */
+            eligibility_fingerprint: string;
+        };
         /** AssetAdoptionReceiptRead */
         AssetAdoptionReceiptRead: {
             /**
@@ -4893,6 +4924,8 @@ export interface components {
              */
             reference_role: string;
             public_display?: components["schemas"]["PublicDisplayBody"] | null;
+            /** Eligibility Fingerprint */
+            eligibility_fingerprint?: string | null;
         };
         /** AssetImageBatchItem */
         AssetImageBatchItem: {
@@ -8290,6 +8323,15 @@ export interface components {
             /** Error Code */
             error_code?: string | null;
         };
+        /** GeneratedAdoptionMemberRead */
+        GeneratedAdoptionMemberRead: {
+            /** Media Kind */
+            media_kind: string;
+            /** Reference Role */
+            reference_role: string | null;
+            /** Available */
+            available: boolean;
+        };
         /** GeneratedStoryProposalRead */
         GeneratedStoryProposalRead: {
             proposal: components["schemas"]["StoryProposalRead"];
@@ -10387,6 +10429,8 @@ export interface components {
             /** Expected Asset Version */
             expected_asset_version: number;
             public_display?: components["schemas"]["PublicDisplayBody"] | null;
+            /** Eligibility Fingerprint */
+            eligibility_fingerprint?: string | null;
         };
         /** ProposalDecision */
         ProposalDecision: {
@@ -14457,8 +14501,8 @@ export interface operations {
             query?: {
                 workspace_id?: string | null;
             };
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string;
                 "X-Workspace-Id"?: string | null;
                 "X-CSRF-Token"?: string | null;
             };
@@ -14483,6 +14527,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AssetAdoptionReceiptRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_asset_adoption_eligibility_api_v1_projects__project_id__assets_adoption_eligibility_get: {
+        parameters: {
+            query?: {
+                artifact_id?: string | null;
+                asset_version_id?: string | null;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetAdoptionEligibilityRead"];
                 };
             };
             /** @description Validation Error */

@@ -31,7 +31,7 @@ from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import _async_url
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
-from fixtures.public_asset_seed import _seed_asset
+from fixtures.public_asset_seed import _seed_asset, seed_generated_artifact_lineage
 
 
 @pytest.mark.parametrize("kind", ["video", "audio"])
@@ -58,13 +58,16 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
                              aspect_ratio="16:9", budget_limit=0)
             db.add(source)
             await db.flush()
-            version, media = await _seed_asset(db, project=source, owner=owner)
-            media.artifact_type = kind
-            media.mime_type = "video/mp4" if kind == "video" else "audio/mpeg"
+            version, media = await _seed_asset(
+                db, project=source, owner=owner, media_kind=kind, seed_lineage=False,
+            )
             blob = await store.put_bytes(object_key=media.object_key, data=b"synthetic input",
                                          mime_type=media.mime_type)
             media.content_hash, media.byte_size = blob.content_hash, blob.byte_size
             await db.flush()
+            generated = await seed_generated_artifact_lineage(
+                db, project=source, owner=owner, artifact=media, asset_id=version.asset_id,
+            )
             subject = media
             if kind == "audio":
                 # Change the input's permission while the derived audio stays fully licensed.
@@ -87,7 +90,7 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
                 await uses.record_artifact_source_use(
                     artifact_id=media.id, source_subject_id=basis.subject_id,
                     source_project_id=source.id, source_revision_id=basis.id,
-                    consumer_node_run_id=uuid4(), input_role="audio",
+                    consumer_node_run_id=generated.id, input_role="audio",
                 )
             else:
                 basis = await SourceUseService(db, actor=owner, project=source).declare(

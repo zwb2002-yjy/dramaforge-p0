@@ -1290,9 +1290,8 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 
 ## 机构版API合同：公共资产、用途限制与外发（I5-01a已实施公共库与固定链接，其余待实施）
 
-实际读取assets.py、AssetVersionService、AssetFromArtifactService、provider_references.py、reference_delivery及egress.py。
-当前from-artifact有可选创建key，promote仅检查candidate并更新current，没有目标CAS/采用回执；
-当前reference token仍是既有同项目生产链，egress.py只管SSRF/连接地址，不等于项目内容授权。
+采用由 assets API、AssetVersionService 和 AssetFromArtifactService 经同一事务写入。
+引用令牌沿既有同项目生产链。网络目的地守卫和项目内容授权分别核验。
 目标须完整更新服务、RLS窄端口和所有引用消费者，不能仅加公共库页面或放宽project_id过滤。
 
 ### 采用与项目变体的唯一写入口
@@ -1301,13 +1300,16 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 
 | 路径 | 目标请求 | 回执/行为 |
 |---|---|---|
-| POST /projects/{p}/assets/from-artifact | 原body(kind/name/artifact_id/description/metadata/reference_role)+public_display；Idempotency-Key必填[1..160] | 201/重放200 AssetAdoptionReceipt；Asset创建/采用/符合条件的公共发布同事务 |
-| POST /projects/{p}/assets/{a}/versions/{v}/promote | `{request_key,expected_asset_version:int>=1,public_display?}` | AssetAdoptionReceipt；先读原采用回执再检查candidate/CAS，不将旧版本再次拨为current |
+| GET /projects/{p}/assets/adoption-eligibility | `artifact_id` 与 `asset_version_id` 二选一 | 返回生成成员的媒体类型、引用角色、可用性及资格指纹 |
+| POST /projects/{p}/assets/from-artifact | 原 Asset body 加 `public_display?` 和 `eligibility_fingerprint?`，Idempotency-Key 必填 1 至 160 字符 | 201／重放 200 AssetAdoptionReceipt。Asset 创建、采用及符合条件的公共登记同事务 |
+| POST /projects/{p}/assets/{a}/versions/{v}/promote | `{request_key,expected_asset_version:int>=1,public_display?,eligibility_fingerprint?}` | AssetAdoptionReceipt。先读原采用回执，再核对候选状态与 CAS |
 | POST /projects/{p}/assets/{a}/versions | 原候选body+`{request_key,expected_asset_version,base_public_asset_link_id?:UUID}` | CandidateReceipt；生成本地版本，不自动采用/公共发布 |
 | POST /projects/{p}/assets | 原创建body+`{request_key,base_public_asset_link_id?:UUID}` | AssetCreateReceipt；新建项目变体时引用固定公共链接，保持本项目Asset所有权 |
 
 `PublicDisplay={name:string[1..160],description:string<=2000,style_labels:string[]<=20}`，各label<=80，
-拒绝额外字段；media_kind/成员/安全原因由服务派生。AI生成版本采用时必须明确预览并提交此安全展示内容，
+拒绝额外字段。媒体类型、成员和可用性由服务派生。AI 生成版本采用时须提交安全展示内容和此次资格预览指纹。
+成员或可用性变化后返回 409 `ASSET_ADOPTION_ELIGIBILITY_CHANGED`。同键同决定重放原回执。
+服务
 不从全部metadata/Prompt/资料名自动复制。私有上传/手工元数据版本不要求PublicDisplay，
 也不能通过提供它把私有原件伪装成公共生成资产。仍按生成来源与真实Reference核验是否可发布。
 

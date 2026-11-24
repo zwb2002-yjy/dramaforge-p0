@@ -541,8 +541,9 @@ async def _published_material(session: AsyncSession, *, project: Project, user: 
         PublicAssetService,
         PublicDisplay,
     )
+    from tests.fixtures.public_asset_seed import _seed_asset
 
-    _asset, version, media = await _adopted_version(session, project=project, user=user)
+    version, media = await _seed_asset(session, project=project, owner=user, media_kind="video")
     from app.assets.source_use import SourceUseService
 
     await SourceUseService(session, actor=user, project=project).declare(

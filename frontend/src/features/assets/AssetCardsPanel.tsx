@@ -16,7 +16,7 @@ import { useId, useMemo, useState, useRef } from "react";
 
 import { apiGetList } from "../../lib/api";
 import { AssetProductionPanel, NewAssetSetting } from "./AssetProductionPanel";
-import { type AssetRead } from "./api";
+import { PromoteAssetVersionDialog } from "./PromoteAssetVersionDialog";
 import {
   ASSET_KIND_LABEL,
   ASSET_STATUS_LABEL,
@@ -30,12 +30,14 @@ import {
   fetchAssetCard,
   fetchAssetTags,
   fetchAssetVersions,
-  promoteAssetVersion,
   rejectAssetVersion,
   recycleAsset,
   restoreAsset,
   setAssetTags,
+  type AssetAdoptionReceiptRead,
+  type AssetRead,
 } from "./api";
+import { usePendingVersionAdoption } from "./useAssetAdoption";
 
 const ROLE_LABEL: Record<string, string> = {
   front_face: "正面",
@@ -128,14 +130,6 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
     mutationFn: ({ asset, name, key }: { asset: AssetRead; name: string; key: string }) =>
       createAssetCandidate(projectId, asset.id, {
         name,
-        expected_asset_version: asset.version,
-        request_key: key,
-      }),
-    onSuccess: invalidate,
-  });
-  const promote = useMutation({
-    mutationFn: ({ asset, versionId, key }: { asset: AssetRead; versionId: string; key: string }) =>
-      promoteAssetVersion(projectId, asset.id, versionId, {
         expected_asset_version: asset.version,
         request_key: key,
       }),
@@ -325,7 +319,15 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
                     asset={asset}
                     projectId={projectId}
                     onAddCandidate={(name, key) => addCandidate.mutateAsync({ asset, name, key })}
-                    onPromote={(versionId, key) => promote.mutate({ asset, versionId, key })}
+                    onAdopted={(receipt, restricted) => {
+                      invalidate();
+                      setFeedback(
+                        receipt.publication_id
+                          ? "已采用为正式版本，并登记到公共资产库。" +
+                              (restricted ? "本次登记受限。" : "")
+                          : "已采用为项目正式版本。",
+                      );
+                    }}
                     onReject={(versionId) => reject.mutate({ assetId: asset.id, versionId })}
                   />
                 </Disclosure>
@@ -334,8 +336,8 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
           </li>
         ))}
       </ul>
-      {(addCandidate.error || promote.error || reject.error) && (
-        <p role="alert">{(addCandidate.error ?? promote.error ?? reject.error)?.message}</p>
+      {(addCandidate.error || reject.error) && (
+        <p role="alert">{(addCandidate.error ?? reject.error)?.message}</p>
       )}
       {assets.isPending && (
         <p role="status" className="muted">
@@ -470,18 +472,22 @@ function VersionControls({
   asset,
   projectId,
   onAddCandidate,
-  onPromote,
+  onAdopted,
   onReject,
 }: {
   asset: AssetRead;
   projectId: string;
   onAddCandidate: (name: string, key: string) => Promise<unknown>;
-  onPromote: (versionId: string, key: string) => void;
+  onAdopted: (receipt: AssetAdoptionReceiptRead, restricted: boolean) => void;
   onReject: (versionId: string) => void;
 }) {
   const [showVersions, setShowVersions] = useState(false);
   const [candidateName, setCandidateName] = useState("");
   const [pendingAdd, setPendingAdd] = useState(false);
+  const [adoption, setAdoption] = useState<{ id: string; name: string; revision: number } | null>(
+    null,
+  );
+  const canResumeAdoption = usePendingVersionAdoption(projectId, showVersions);
   const decisionKeys = useRef(new Map<string, string>());
   function decisionKey(label: string) {
     const id = JSON.stringify([asset.id, asset.version, label]);
@@ -541,22 +547,27 @@ function VersionControls({
             </Button>
           </form>
           <ul>
-            {rows.map((version) => (
-              <li key={version.id}>
-                <span>
-                  v{version.version_number} · {version.name} ·{" "}
-                  {VERSION_STATUS_LABEL[version.status] ?? version.status}
-                </span>
-                {version.base_publication_id && <Badge>公共素材的项目变体</Badge>}
-                {version.status === "candidate" && (
-                  <>
+            {rows.map((version) => {
+              const pending = canResumeAdoption(version.id);
+              return (
+                <li key={version.id}>
+                  <span>
+                    v{version.version_number} · {version.name} ·{" "}
+                    {VERSION_STATUS_LABEL[version.status] ?? version.status}
+                  </span>
+                  {version.base_publication_id && <Badge>公共素材的项目变体</Badge>}
+                  {(pending || version.status === "candidate") && (
                     <Button
                       type="button"
                       data-testid="asset-version-promote"
-                      onClick={() => onPromote(version.id, decisionKey("promote:" + version.id))}
+                      onClick={() =>
+                        setAdoption({ id: version.id, name: version.name, revision: asset.version })
+                      }
                     >
-                      提升为正式
+                      {pending ? "核对采用结果" : "提升为正式"}
                     </Button>
+                  )}
+                  {version.status === "candidate" && !pending && (
                     <Button
                       type="button"
                       tone="danger"
@@ -565,10 +576,10 @@ function VersionControls({
                     >
                       拒绝候选
                     </Button>
-                  </>
-                )}
-              </li>
-            ))}
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {card.data?.missing_reference_roles?.length ? (
             <p className="muted" data-testid="asset-missing-roles">
@@ -579,6 +590,17 @@ function VersionControls({
             </p>
           ) : null}
         </div>
+      )}
+      {adoption && (
+        <PromoteAssetVersionDialog
+          projectId={projectId}
+          assetId={asset.id}
+          assetVersion={adoption.revision}
+          versionId={adoption.id}
+          versionName={adoption.name}
+          onAdopted={onAdopted}
+          onClose={() => setAdoption(null)}
+        />
       )}
     </div>
   );

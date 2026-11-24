@@ -17,6 +17,7 @@ from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 
 from fixtures.final_film_seed import _seed_renderable_final_film
+from fixtures.public_asset_seed import seed_generated_artifact_lineage
 
 
 @pytest.mark.parametrize("public", [False, True], ids=["private", "published"])
@@ -41,6 +42,11 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
     )
     db.add(derived)
     await db.flush()
+    producer = consumer
+    if public:
+        producer = await seed_generated_artifact_lineage(
+            db, project=project, owner=owner, artifact=derived,
+        )
     service = SourceUseService(db, project=project, actor=owner)
     declaration = await service.declare(
         artifact_id=source.id,
@@ -55,7 +61,7 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         source_subject_id=declaration.subject_id,
         source_project_id=project.id,
         source_revision_id=declaration.id,
-        consumer_node_run_id=consumer.id,
+        consumer_node_run_id=producer.id,
         input_role="test",
     )
     reference_scope = {}

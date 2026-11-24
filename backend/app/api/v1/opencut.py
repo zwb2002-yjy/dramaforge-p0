@@ -12,8 +12,8 @@ from sqlalchemy import select
 from app.access.projects import ProjectService
 from app.api.deps import CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import Episode, Scene, Shot
-from app.execution.branches import experiment_id as run_experiment_id
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.shared.execution_branch import experiment_id as run_experiment_id
 
 router = APIRouter(tags=["opencut"], dependencies=[Depends(require_selected_workspace)])
 

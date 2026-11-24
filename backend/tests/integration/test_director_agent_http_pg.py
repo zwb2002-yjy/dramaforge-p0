@@ -1095,7 +1095,7 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
     from app.assets.source_use import SourceUseService
     from app.execution.models import Artifact
 
-    from fixtures.public_asset_seed import _seed_asset
+    from fixtures.public_asset_seed import _seed_asset, seed_generated_artifact_lineage
 
     admin = create_async_engine(_async_url(agent.database.name))
     try:
@@ -1106,7 +1106,10 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
                           aspect_ratio="16:9", budget_limit=0)
             db.add(src)
             await db.flush()
-            version, media = await _seed_asset(db, project=src, owner=owner)
+            version, media = await _seed_asset(
+                db, project=src, owner=owner,
+                media_kind="video" if case == "public_video" else "image", seed_lineage=False,
+            )
             if case == "public_video":
                 output = tmp_path / "source.mp4"
                 subprocess.run([
@@ -1116,13 +1119,15 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
                 stored = await store.put_bytes(
                     object_key=media.object_key, data=output.read_bytes(), mime_type="video/mp4",
                 )
-                media.artifact_type = "video"
             else:
                 stored = await store.put_bytes(
                     object_key=media.object_key, data=png, mime_type="image/png",
                 )
             media.content_hash, media.byte_size = stored.content_hash, stored.byte_size
             media.mime_type = "video/mp4" if case == "public_video" else "image/png"
+            generated = await seed_generated_artifact_lineage(
+                db, project=src, owner=owner, artifact=media, asset_id=version.asset_id,
+            )
             uses = SourceUseService(db, actor=owner, project=src)
             subject = media
             if case == "public_revoked":
@@ -1142,7 +1147,7 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
                 await uses.record_artifact_source_use(
                     artifact_id=media.id, source_subject_id=revision.subject_id,
                     source_project_id=src.id, source_revision_id=revision.id,
-                    consumer_node_run_id=uuid4(), input_role="visual",
+                    consumer_node_run_id=generated.id, input_role="visual",
                 )
             use_version = revision.result_version
             publication = await PublicAssetService(db, actor=owner).publish(

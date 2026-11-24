@@ -15,11 +15,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.assets.from_artifact_service import historical_promotion_runs, matches_historical_promotion
 from app.assets.models import Shot
-from app.execution.branches import experiment_id, is_experiment_run
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.models import GraphVersion, ProductionGraph
 from app.shared.errors import ValidationAppError
+from app.shared.execution_branch import is_experiment_run
 
 _NO_FORMAL_KEYFRAME = (
     "shot has no formal keyframe; video execution requires a formal keyframe "
@@ -56,22 +57,6 @@ class _ShotVersionConflict(ValidationAppError):
         self.status_code = 409
 
 
-async def _promoted_runs(
-    session: AsyncSession, *, project_id: UUID, producers: list[NodeRun],
-) -> dict[UUID, list[NodeRun]]:
-    archived_ids = [run.id for run in producers if experiment_id(run.input_snapshot)]
-    if not archived_ids:
-        return {}
-    rows = await session.scalars(select(NodeRun).where(
-        NodeRun.project_id == project_id, NodeRun.reused_from_run_id.in_(archived_ids),
-    ).order_by(NodeRun.attempt_no.desc(), NodeRun.created_at.desc(), NodeRun.id.desc()))
-    promoted: dict[UUID, list[NodeRun]] = {}
-    for run in rows:
-        if run.reused_from_run_id is not None:
-            promoted.setdefault(run.reused_from_run_id, []).append(run)
-    return promoted
-
-
 def _matches_candidate(artifact: Artifact, run: NodeRun, node: GraphNode, shot_id: UUID) -> bool:
     expected_type = "image" if node.node_type == "keyframe" else "video"
     expected_stage = "image_keyframe" if node.node_type == "keyframe" else "video"
@@ -102,20 +87,9 @@ def _eligible_run(
         return None
     if not is_experiment_run(producer.input_snapshot):
         return producer
-    branch_id = experiment_id(producer.input_snapshot)
-    if branch_id is None or producer.result_artifact_id != artifact.id:
-        return None
     for run in promotions:
-        snap = run.input_snapshot or {}
         if (
-            not is_experiment_run(snap)
-            and snap.get("execution_branch") == "formal"
-            and run.reused_from_run_id == producer.id
-            and run.result_artifact_id == artifact.id
-            and run.graph_version_id == producer.graph_version_id
-            and run.graph_node_id == producer.graph_node_id
-            and snap.get("adopted_candidate_run_id") == str(producer.id)
-            and snap.get("adopted_from_experiment_id") == branch_id
+            matches_historical_promotion(artifact, producer, run)
             and _matches_candidate(artifact, run, node, shot_id)
         ):
             return run
@@ -164,7 +138,9 @@ async def _candidate_lineage(
     artifact, producer, node = row
     if artifact.artifact_type != expected_artifact_type:
         return None
-    promotions = await _promoted_runs(session, project_id=project_id, producers=[producer])
+    promotions = await historical_promotion_runs(
+        session, project_id=project_id, producers=[producer],
+    )
     run = _eligible_run(artifact, producer, node, shot_id, promotions.get(producer.id, []))
     return (artifact, run, node) if run is not None else None
 
@@ -206,7 +182,7 @@ async def list_candidate_facts(
             .order_by(Artifact.created_at.desc())
         )
     ).all()
-    promotions = await _promoted_runs(
+    promotions = await historical_promotion_runs(
         session, project_id=project_id, producers=[producer for _, producer, _, _ in rows],
     )
     for artifact, producer, node, graph in rows:

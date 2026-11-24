@@ -49,8 +49,7 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
             )
             s.add(source)
             await s.flush()
-            version, media = await _seed_asset(s, project=source, owner=owner)
-            media.artifact_type, media.mime_type = "video", "video/mp4"
+            version, media = await _seed_asset(s, project=source, owner=owner, media_kind="video")
             grants = SourceUseService(s, actor=owner, project=source)
             admitted = await grants.declare(
                 artifact_id=media.id,

@@ -597,6 +597,7 @@ class PromoteBody(BaseModel):
     request_key: str = Field(min_length=1, max_length=160)
     expected_asset_version: int = Field(ge=1)
     public_display: PublicDisplayBody | None = None
+    eligibility_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class AssetCandidateBody(BaseModel):
@@ -629,6 +630,21 @@ class AssetAdoptionReceiptRead(BaseModel):
     publication_id: UUID | None
 
 
+class GeneratedAdoptionMemberRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    media_kind: str
+    reference_role: str | None
+    available: bool
+
+
+class AssetAdoptionEligibilityRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    status: Literal["private", "available", "restricted"]
+    generated_member_count: int
+    generated_members: list[GeneratedAdoptionMemberRead]
+    eligibility_fingerprint: str
+
+
 class AssetFromArtifactBody(BaseModel):
     kind: str = Field(min_length=1, max_length=40)
     name: str = Field(min_length=1, max_length=160)
@@ -637,6 +653,7 @@ class AssetFromArtifactBody(BaseModel):
     metadata: dict[str, object] = Field(default_factory=dict)
     reference_role: str = Field(default="primary", min_length=1, max_length=40)
     public_display: PublicDisplayBody | None = None
+    eligibility_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 @router.get("/projects/{project_id}/asset-tags", response_model=list[AssetTagRead])
@@ -751,15 +768,9 @@ async def create_asset_from_artifact(
     session: SessionDep,
     _csrf: CsrfDep,
     response: Response,
-    idempotency_key: str | None = Header(
-        default=None, alias="Idempotency-Key", min_length=1, max_length=160
-    ),
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=160),
 ) -> AssetAdoptionReceiptRead:
-    """Explicitly add a generated artifact as an asset card. Nothing is automatic.
-
-    Retrying the same submission with the same ``Idempotency-Key`` returns the
-    original card instead of creating a second one.
-    """
+    """Adopt one artifact and return its immutable first-adoption receipt."""
     from app.assets.public_assets import PublicDisplay
     from app.director.creative_goal_flows import reconcile_asset_artifact_adoption
 
@@ -775,6 +786,7 @@ async def create_asset_from_artifact(
             reference_role=body.reference_role,
         ),
         request_key=idempotency_key,
+        eligibility_fingerprint=body.eligibility_fingerprint,
         public_display=(
             PublicDisplay(
                 name=body.public_display.name,
@@ -785,10 +797,13 @@ async def create_asset_from_artifact(
             else None
         ),
     )
-    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    await reconcile_asset_artifact_adoption(
-        session, project=project, actor=user, artifact_id=body.artifact_id,
-    )
+    if receipt.created:
+        project = await ProjectService(session).get_project_for_owner(
+            project_id=project_id, actor=user,
+        )
+        await reconcile_asset_artifact_adoption(
+            session, project=project, actor=user, artifact_id=body.artifact_id,
+        )
     await session.commit()
     if not receipt.created:
         response.status_code = 200
@@ -798,6 +813,26 @@ async def create_asset_from_artifact(
         accepted_asset_revision=receipt.accepted_asset_revision,
         publication_id=receipt.publication_id,
     )
+
+
+@router.get(
+    "/projects/{project_id}/assets/adoption-eligibility",
+    response_model=AssetAdoptionEligibilityRead,
+)
+async def read_asset_adoption_eligibility(
+    project_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    artifact_id: UUID | None = None,
+    asset_version_id: UUID | None = None,
+) -> AssetAdoptionEligibilityRead:
+    """Project-owner preview of the verified generated members and their availability."""
+    from app.assets.public_assets import PublicAssetService
+
+    eligibility = await PublicAssetService(session, actor=user).adoption_eligibility(
+        project_id, artifact_id=artifact_id, asset_version_id=asset_version_id,
+    )
+    return AssetAdoptionEligibilityRead.model_validate(eligibility)
 
 
 @router.get("/projects/{project_id}/assets/{asset_id}/card", response_model=AssetCardRead)
@@ -881,12 +916,6 @@ async def promote_asset_version(
         if body.public_display is not None
         else None
     )
-    request_hash = hashlib.sha256(
-        f"promote:{asset_id}:{version_id}:{body.expected_asset_version}:"
-        f"{display.name if display else ''}".encode()
-    ).hexdigest()
-    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    await session.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
     receipt = await AssetVersionService(session).promote_with_receipt(
         project_id=project_id,
         asset_id=asset_id,
@@ -894,10 +923,14 @@ async def promote_asset_version(
         actor=user,
         expected_asset_version=body.expected_asset_version,
         request_key=body.request_key,
-        request_hash=request_hash,
         public_display=display,
+        eligibility_fingerprint=body.eligibility_fingerprint,
     )
-    await reconcile_asset_adoption(session, project=project, actor=user, version_id=version_id)
+    if receipt.created:
+        project = await ProjectService(session).get_project_for_owner(
+            project_id=project_id, actor=user,
+        )
+        await reconcile_asset_adoption(session, project=project, actor=user, version_id=version_id)
     await session.commit()
     if not receipt.created:
         response.status_code = 200

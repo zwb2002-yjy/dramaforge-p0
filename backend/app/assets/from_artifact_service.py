@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import Select, select
@@ -17,10 +19,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.access.projects import ProjectService
+from app.assets.domain_events import emit
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
-from app.assets.public_assets import PublicAssetService, PublicDisplay
-from app.execution.models import Artifact, GraphNode, NodeRun
+from app.assets.public_asset_models import PublicAssetPublication
+from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
+from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun, ProviderOperation
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.execution_branch import experiment_id, is_experiment_run
+
+if TYPE_CHECKING:
+    from app.assets.public_assets import PublicDisplay
 
 # Reference roles per asset kind, using the repository's canonical vocabulary
 # (`assets/asset_card_service.py`, migration 20260826_0044). "Other" means the
@@ -329,6 +337,269 @@ class AssetFromArtifactRequest:
     reference_role: str = "primary"
 
 
+@dataclass(frozen=True)
+class GeneratedAssetArtifact:
+    artifact: Artifact
+    library_lineage_complete: bool = True
+
+
+async def historical_promotion_runs(
+    session: AsyncSession, *, project_id: UUID, producers: Sequence[NodeRun],
+) -> dict[UUID, list[NodeRun]]:
+    archived_ids = [run.id for run in producers if experiment_id(run.input_snapshot)]
+    if not archived_ids:
+        return {}
+    rows = await session.scalars(select(NodeRun).where(
+        NodeRun.project_id == project_id, NodeRun.reused_from_run_id.in_(archived_ids),
+    ).order_by(NodeRun.attempt_no.desc(), NodeRun.created_at.desc(), NodeRun.id.desc()))
+    promoted: dict[UUID, list[NodeRun]] = {}
+    for run in rows:
+        if run.reused_from_run_id is not None:
+            promoted.setdefault(run.reused_from_run_id, []).append(run)
+    return promoted
+
+
+def matches_historical_promotion(
+    artifact: Artifact, producer: NodeRun, promotion: NodeRun,
+) -> bool:
+    branch_id = experiment_id(producer.input_snapshot)
+    snap = promotion.input_snapshot
+    return (
+        branch_id is not None and producer.result_artifact_id == artifact.id
+        and not is_experiment_run(snap) and snap.get("execution_branch") == "formal"
+        and promotion.project_id == producer.project_id == artifact.project_id
+        and promotion.reused_from_run_id == producer.id
+        and promotion.result_artifact_id == artifact.id
+        and promotion.graph_version_id == producer.graph_version_id
+        and promotion.graph_node_id == producer.graph_node_id
+        and promotion.status in ("completed", "cached", "completed_after_cancel", "succeeded")
+        and snap.get("adopted_candidate_run_id") == str(producer.id)
+        and snap.get("adopted_from_experiment_id") == branch_id
+    )
+
+
+def _freezes_generated_model(
+    artifact: Artifact, run: NodeRun, operation: ProviderOperation,
+) -> bool:
+    snapshot = run.input_snapshot
+    if artifact.artifact_type == "audio" and operation.operation_kind == "voice.generate":
+        spec = snapshot.get("voice_execution")
+        return (
+            isinstance(spec, dict)
+            and spec.get("engine") == "voice_model"
+            and isinstance(spec.get("binding_id"), str)
+            and isinstance(spec.get("manifest_hash"), str)
+            and bool(spec["manifest_hash"])
+            and operation.provider_connection_revision_id is not None
+            and spec.get("connection_revision_id") == str(operation.provider_connection_revision_id)
+            and spec.get("provider_type") == operation.actual_provider
+            and spec.get("model_id") == operation.actual_model
+            and operation.request_summary.get("voice_execution") == spec
+            and operation.response_summary.get("voice_execution") == spec
+            and operation.response_summary.get("local") is False
+        )
+    if operation.operation_kind != {
+        "image": "keyframe.generate", "video": "video.generate",
+    }.get(artifact.artifact_type):
+        return False
+    identity = snapshot.get("execution_identity")
+    if not isinstance(identity, dict):
+        return False
+    contract = identity.get("execution_contract")
+    return (
+        identity == (operation.selection_plan or {}).get("execution_identity")
+        and identity == operation.request_summary.get("execution_identity")
+        and operation.model_binding_id is not None
+        and identity.get("provider_model_binding_id") == str(operation.model_binding_id)
+        and operation.connection_id is not None
+        and identity.get("connection_id") == str(operation.connection_id)
+        and operation.provider_connection_revision_id is not None
+        and identity.get("connection_revision_id") == str(operation.provider_connection_revision_id)
+        and identity.get("credential_revision_id") == (
+            str(operation.credential_revision_id) if operation.credential_revision_id else None
+        )
+        and operation.catalog_entry_id is not None
+        and identity.get("catalog_entry_id") == str(operation.catalog_entry_id)
+        and bool(operation.capability_manifest_hash)
+        and identity.get("manifest_hash") == operation.capability_manifest_hash
+        and identity.get("invoke_model_value") == operation.actual_model
+        and identity.get("request_fingerprint") == operation.request_fingerprint
+        and bool(operation.protocol_profile)
+        and (
+            contract is None or (
+                isinstance(contract, dict)
+                and contract.get("provider_type") == operation.actual_provider
+                and contract.get("protocol_profile") == operation.protocol_profile
+            )
+        )
+    )
+
+
+async def _direct_generated_artifacts(
+    session: AsyncSession, *, project_id: UUID, artifact_ids: Sequence[UUID],
+) -> dict[UUID, Artifact]:
+    """Read original producer and result facts for expressly adopted media."""
+    if not artifact_ids:
+        return {}
+    evidence = (await session.execute(
+        select(Artifact, NodeRun, ProviderOperation)
+        .join(NodeRun, NodeRun.id == Artifact.produced_by_run_id)
+        .join(ProviderOperation, ProviderOperation.node_run_id == NodeRun.id)
+        .where(
+            Artifact.id.in_(artifact_ids),
+            Artifact.project_id == project_id,
+            NodeRun.project_id == project_id,
+            NodeRun.result_artifact_id == Artifact.id,
+            NodeRun.status.in_(("completed", "completed_after_cancel")),
+            ProviderOperation.attempt_no == NodeRun.attempt_no,
+            ProviderOperation.purpose == "primary",
+            ProviderOperation.status == "succeeded",
+            ProviderOperation.completed_at.is_not(None),
+        )
+        .execution_options(populate_existing=True)
+    )).all()
+    promotions = await historical_promotion_runs(
+        session, project_id=project_id, producers=[run for _, run, _ in evidence],
+    )
+    return {
+        artifact.id: artifact
+        for artifact, run, operation in evidence
+        if run.output_summary.get("artifact_id") == str(artifact.id)
+        and run.output_summary.get("content_hash") == artifact.content_hash
+        and _freezes_generated_model(artifact, run, operation)
+        and (
+            not is_experiment_run(run.input_snapshot)
+            or any(
+                matches_historical_promotion(artifact, run, promotion)
+                for promotion in promotions.get(run.id, ())
+            )
+        )
+    }
+
+
+async def _generated_voice_concat(
+    session: AsyncSession, *, artifact: Artifact, run: NodeRun,
+) -> set[UUID] | None:
+    snapshot = run.input_snapshot
+    raw_ids = snapshot.get("segment_run_ids")
+    outputs = run.output_summary.get("segments")
+    target = snapshot.get("target")
+    if (
+        not isinstance(raw_ids, list) or not 2 <= len(raw_ids) <= 1000
+        or not isinstance(outputs, list) or len(outputs) != len(raw_ids)
+        or snapshot.get("segment_count") != len(raw_ids)
+        or run.output_summary.get("segment_count") != len(raw_ids)
+        or not isinstance(snapshot.get("plan_fingerprint"), str)
+        or not isinstance(target, dict) or target.get("kind") != "asset"
+    ):
+        return None
+    try:
+        ids = [UUID(str(value)) for value in raw_ids]
+    except ValueError:
+        return None
+    if len(set(ids)) != len(ids):
+        return None
+    rows = await session.execute(
+        select(NodeRun, Artifact)
+        .join(Artifact, Artifact.id == NodeRun.result_artifact_id)
+        .join(GraphNode, GraphNode.id == NodeRun.graph_node_id)
+        .join(GraphEdge, GraphEdge.upstream_node_id == GraphNode.id)
+        .where(
+            NodeRun.id.in_(ids), NodeRun.project_id == run.project_id,
+            NodeRun.graph_version_id == run.graph_version_id,
+            NodeRun.status.in_(("completed", "cached", "completed_after_cancel")),
+            Artifact.project_id == artifact.project_id, Artifact.artifact_type == "audio",
+            GraphNode.node_type == "voice",
+            GraphEdge.graph_version_id == run.graph_version_id,
+            GraphEdge.downstream_node_id == run.graph_node_id,
+            GraphEdge.required.is_(True),
+        )
+    )
+    segments = {segment.id: (segment, media) for segment, media in rows}
+    if set(segments) != set(ids):
+        return None
+    members = []
+    for index, identity in enumerate(ids):
+        segment, media = segments[identity]
+        segment_snapshot = segment.input_snapshot
+        spec = segment_snapshot.get("voice_execution")
+        if (
+            segment_snapshot.get("segment_index") != index
+            or segment_snapshot.get("plan_fingerprint") != snapshot["plan_fingerprint"]
+            or segment_snapshot.get("target") != target
+            or not isinstance(spec, dict) or spec.get("engine") != "voice_model"
+            or outputs[index] != {
+                "node_run_id": str(segment.id), "artifact_id": str(media.id),
+                "content_hash": media.content_hash,
+            }
+            or (
+                media.produced_by_run_id != segment.id
+                and (
+                    segment.status != "cached"
+                    or segment.reused_from_run_id != media.produced_by_run_id
+                )
+            )
+        ):
+            return None
+        members.append(media.id)
+    original = await _direct_generated_artifacts(
+        session, project_id=artifact.project_id, artifact_ids=members,
+    )
+    return set(members) if set(original) == set(members) else None
+
+
+async def generated_asset_artifacts(
+    session: AsyncSession, *, project_id: UUID, artifact_ids: Sequence[UUID],
+) -> dict[UUID, GeneratedAssetArtifact]:
+    """Include deterministic audio joins only when all frozen original inputs are proven."""
+    direct = await _direct_generated_artifacts(
+        session, project_id=project_id, artifact_ids=artifact_ids,
+    )
+    generated = {
+        identity: GeneratedAssetArtifact(artifact) for identity, artifact in direct.items()
+    }
+    candidates = set(artifact_ids) - generated.keys()
+    if not candidates:
+        return generated
+    rows = await session.execute(
+        select(Artifact, NodeRun)
+        .join(NodeRun, NodeRun.id == Artifact.produced_by_run_id)
+        .join(GraphNode, GraphNode.id == NodeRun.graph_node_id)
+        .where(
+            Artifact.id.in_(candidates), Artifact.project_id == project_id,
+            Artifact.artifact_type == "audio",
+            NodeRun.project_id == project_id, NodeRun.status == "completed",
+            NodeRun.result_artifact_id == Artifact.id,
+            GraphNode.node_type == "voice_concat", GraphNode.node_key == "voice_concat",
+        )
+        .execution_options(populate_existing=True)
+    )
+    for artifact, run in rows:
+        if (
+            run.output_summary.get("artifact_id") != str(artifact.id)
+            or run.output_summary.get("content_hash") != artifact.content_hash
+            or is_experiment_run(run.input_snapshot)
+        ):
+            continue
+        inputs = await _generated_voice_concat(session, artifact=artifact, run=run)
+        if inputs is None:
+            continue
+        inherited = set(await session.scalars(
+            select(SourceUseSubject.artifact_id)
+            .join(ArtifactSourceUse, ArtifactSourceUse.source_subject_id == SourceUseSubject.id)
+            .where(
+                ArtifactSourceUse.project_id == project_id,
+                ArtifactSourceUse.artifact_id == artifact.id,
+                SourceUseSubject.project_id == project_id,
+                SourceUseSubject.artifact_id.in_(inputs),
+            )
+        ))
+        generated[artifact.id] = GeneratedAssetArtifact(
+            artifact, library_lineage_complete=inputs <= inherited,
+        )
+    return generated
+
+
 def asset_creation_request_hash(
     *,
     artifact_id: UUID,
@@ -337,6 +608,8 @@ def asset_creation_request_hash(
     description: str,
     reference_role: str,
     metadata: dict[str, object] | None,
+    public_display: dict[str, object] | None = None,
+    eligibility_fingerprint: str | None = None,
 ) -> str:
     """Canonical identity of one creation submission.
 
@@ -357,6 +630,11 @@ def asset_creation_request_hash(
             "description": description,
             "reference_role": reference_role,
             "metadata": metadata_payload,
+            **({"public_display": public_display} if public_display is not None else {}),
+            **(
+                {"eligibility_fingerprint": eligibility_fingerprint}
+                if eligibility_fingerprint is not None else {}
+            ),
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -374,6 +652,46 @@ class AssetAdoptionReceipt:
     created: bool
 
 
+async def read_adoption_receipt(
+    session: AsyncSession, version: AssetVersion,
+) -> AssetAdoptionReceipt:
+    if version.adopted_asset_revision is None:
+        raise ConflictError(
+            "该历史素材缺少首次采用回执",
+            details={"code": "ASSET_ADOPTION_RECEIPT_UNAVAILABLE"},
+        )
+    publication_id = await session.scalar(
+        select(PublicAssetPublication.id).where(
+            PublicAssetPublication.source_project_id == version.project_id,
+            PublicAssetPublication.source_asset_version_id == version.id,
+        )
+    )
+    return AssetAdoptionReceipt(
+        asset_id=version.asset_id, asset_version_id=version.id,
+        accepted_asset_revision=version.adopted_asset_revision,
+        publication_id=publication_id, created=False,
+    )
+
+
+async def emit_adoption(
+    session: AsyncSession, *, project_id: UUID, actor: User, receipt: AssetAdoptionReceipt,
+) -> None:
+    await emit(
+        session,
+        project_id=project_id,
+        aggregate_type="AssetVersion",
+        aggregate_id=receipt.asset_version_id,
+        event_type="project.asset.adopted",
+        payload={
+            "asset_id": str(receipt.asset_id),
+            "asset_version_id": str(receipt.asset_version_id),
+            "accepted_asset_revision": receipt.accepted_asset_revision,
+            "publication_id": str(receipt.publication_id) if receipt.publication_id else None,
+        },
+        actor_id=actor.id,
+    )
+
+
 class AssetFromArtifactService:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -386,7 +704,31 @@ class AssetFromArtifactService:
         request: AssetFromArtifactRequest,
         request_key: str | None = None,
     ) -> Asset:
-        """Create the Asset/Version/Reference set, or return the original one."""
+        """Use the same adoption rules for internal callers that need the card."""
+        receipt = await self.create_with_receipt(
+            project_id=project_id, actor=actor, request=request, request_key=request_key,
+        )
+        asset = await self._session.get(Asset, receipt.asset_id)
+        assert asset is not None
+        return asset
+
+    async def create_with_receipt(
+        self,
+        *,
+        project_id: UUID,
+        actor: User,
+        request: AssetFromArtifactRequest,
+        request_key: str | None = None,
+        public_display: PublicDisplay | None = None,
+        eligibility_fingerprint: str | None = None,
+    ) -> AssetAdoptionReceipt:
+        """Create and adopt one original artifact, preserving its first receipt."""
+        from app.assets.public_assets import (
+            PublicAssetService,
+            require_adoption_display,
+            validate_display,
+        )
+
         await ProjectService(self._session).get_project_for_owner(
             project_id=project_id, actor=actor
         )
@@ -394,6 +736,7 @@ class AssetFromArtifactService:
         await self._session.scalar(
             select(Project.id).where(Project.id == project_id).with_for_update()
         )
+        canonical = validate_display(public_display) if public_display is not None else None
         request_hash = asset_creation_request_hash(
             artifact_id=request.artifact_id,
             kind=request.kind,
@@ -401,15 +744,41 @@ class AssetFromArtifactService:
             description=request.description,
             reference_role=request.reference_role,
             metadata=request.metadata,
+            public_display=canonical,
+            eligibility_fingerprint=eligibility_fingerprint,
         )
-        key = request_key.strip() if request_key else None
-        if key == "":
-            raise ValidationAppError("Idempotency-Key must not be blank")
+        key = request_key.strip() if request_key is not None else None
+        if key is not None and not 1 <= len(key) <= 160:
+            raise ValidationAppError("Idempotency-Key must contain 1 to 160 characters")
+        adoption_key = (
+            "adopt:" + hashlib.sha256(f"from-artifact:{project_id}:{key}".encode()).hexdigest()
+            if key is not None else None
+        )
 
         if key is not None:
             existing = await self._by_request_key(project_id=project_id, request_key=key)
             if existing is not None:
-                if existing.creation_request_hash != request_hash:
+                version = await self._session.scalar(
+                    select(AssetVersion).where(
+                        AssetVersion.asset_id == existing.id,
+                        AssetVersion.project_id == project_id,
+                        AssetVersion.adoption_request_key == adoption_key,
+                    )
+                )
+                if existing.creation_request_hash != request_hash and version is None:
+                    original_format_hash = asset_creation_request_hash(
+                        artifact_id=request.artifact_id, kind=request.kind, name=request.name,
+                        description=request.description, reference_role=request.reference_role,
+                        metadata=request.metadata,
+                    )
+                    if existing.creation_request_hash == original_format_hash:
+                        raise ConflictError(
+                            "该历史素材缺少首次采用回执",
+                            details={"code": "ASSET_ADOPTION_RECEIPT_UNAVAILABLE"},
+                        )
+                if existing.creation_request_hash != request_hash or (
+                    version is not None and version.adoption_request_hash != request_hash
+                ):
                     raise ConflictError(
                         "This creation request key was already used with a different request",
                         details={
@@ -417,11 +786,23 @@ class AssetFromArtifactService:
                             "asset_id": str(existing.id),
                         },
                     )
-                return existing
+                if version is None:
+                    raise ConflictError(
+                        "该历史素材缺少首次采用回执",
+                        details={"code": "ASSET_ADOPTION_RECEIPT_UNAVAILABLE"},
+                    )
+                return await read_adoption_receipt(self._session, version)
 
         artifact = await self._load_artifact(project_id=project_id, artifact_id=request.artifact_id)
         self._validate_kind_and_role(kind=request.kind, reference_role=request.reference_role)
         self._validate_artifact_kind(artifact=artifact, kind=request.kind)
+        public_assets = PublicAssetService(self._session, actor=actor)
+        eligibility = await public_assets.adoption_eligibility(project_id, artifact_id=artifact.id)
+        require_adoption_display(
+            eligibility, public_display, eligibility_fingerprint=eligibility_fingerprint,
+        )
+        if public_display is not None and adoption_key is None:
+            raise ValidationAppError("确认生成素材需要原请求键")
 
         # Unique (project_id, kind, name) is a real product rule: report it as a
         # conflict instead of surfacing a raw integrity error.
@@ -464,6 +845,9 @@ class AssetFromArtifactService:
             metadata_json=metadata_json,
             status="formal",
             created_by=actor.id,
+            adoption_request_key=adoption_key,
+            adoption_request_hash=request_hash if adoption_key else None,
+            adopted_asset_revision=1 if adoption_key else None,
         )
         self._session.add(version)
         await self._session.flush()
@@ -480,48 +864,19 @@ class AssetFromArtifactService:
             )
         )
         await self._session.flush()
-        return asset
-
-    async def create_with_receipt(
-        self,
-        *,
-        project_id: UUID,
-        actor: User,
-        request: AssetFromArtifactRequest,
-        request_key: str | None = None,
-        public_display: PublicDisplay | None = None,
-    ) -> AssetAdoptionReceipt:
-        """Create/adopt the asset and, when requested, publish it in the same transaction."""
-        key = request_key.strip() if request_key else None
-        existing = (
-            await self._by_request_key(project_id=project_id, request_key=key) if key else None
-        )
-        asset = await self.create(
-            project_id=project_id,
-            actor=actor,
-            request=request,
-            request_key=request_key,
-        )
-        version = (
-            await self._session.get(AssetVersion, asset.current_version_id)
-            if asset.current_version_id is not None
-            else None
-        )
-        if version is None:
-            raise ValidationAppError("Asset has no current version")
         publication_id: UUID | None = None
         if public_display is not None:
-            published = await PublicAssetService(self._session, actor=actor).publish(
-                version.id, display=public_display
-            )
+            published = await public_assets.publish(version.id, display=public_display)
             publication_id = published.id
-        return AssetAdoptionReceipt(
+        receipt = AssetAdoptionReceipt(
             asset_id=asset.id,
             asset_version_id=version.id,
             accepted_asset_revision=asset.version,
             publication_id=publication_id,
-            created=existing is None,
+            created=True,
         )
+        await emit_adoption(self._session, project_id=project_id, actor=actor, receipt=receipt)
+        return receipt
 
     async def _by_request_key(self, *, project_id: UUID, request_key: str) -> Asset | None:
         return (

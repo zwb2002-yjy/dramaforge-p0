@@ -90,6 +90,8 @@ export const queryKeys = {
   },
 
   asset: {
+    adoptionEligibility: (scope: string | null) => ["asset-adoption-eligibility", scope] as const,
+    publicLibraryRoot: () => ["public-library"] as const,
     publicLibrary: (projectId: string, q: string, status: string, offset: number) =>
       ["public-library", projectId, q, status, offset] as const,
     publicItemHash: (projectId: string, linkId: string, itemId: string, version: number) =>

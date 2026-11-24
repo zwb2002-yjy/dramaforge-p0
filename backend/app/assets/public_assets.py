@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
+from unicodedata import normalize
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, TextClause, func, select, text
@@ -22,13 +24,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.domain_events import emit
+from app.assets.from_artifact_service import generated_asset_artifacts, read_media_source
 from app.assets.models import Asset, AssetVersion, AssetVersionReference
 from app.assets.public_asset_models import (
     ProjectPublicAssetLink,
     PublicAssetPublication,
     PublicAssetPublicationItem,
 )
-from app.assets.render_lineage import sqlite_render_lineage
+from app.assets.render_lineage import render_origins_available, sqlite_render_lineage
 from app.shared.errors import AppError, NotFoundError, ValidationAppError
 
 
@@ -42,6 +45,21 @@ class PublicDisplay:
     name: str
     description: str
     style_labels: list[str]
+
+
+@dataclass(frozen=True)
+class GeneratedAdoptionMember:
+    media_kind: str
+    reference_role: str | None
+    available: bool
+
+
+@dataclass(frozen=True)
+class AssetAdoptionEligibility:
+    status: Literal["private", "available", "restricted"]
+    generated_member_count: int
+    generated_members: list[GeneratedAdoptionMember]
+    eligibility_fingerprint: str
 
 
 @dataclass(frozen=True)
@@ -177,26 +195,98 @@ def _hash(payload: object) -> str:
 
 
 def validate_display(display: PublicDisplay) -> dict[str, object]:
-    if not 1 <= len(display.name) <= 160:
+    name = normalize("NFC", display.name.strip())
+    description = normalize("NFC", display.description.strip())
+    labels = [normalize("NFC", label.strip()) for label in display.style_labels]
+    if not 1 <= len(name) <= 160:
         raise ValidationAppError(
             "Public display name is invalid", details={"code": "PUBLIC_DISPLAY_INVALID"}
         )
-    if len(display.description) > 2_000:
+    if len(description) > 2_000:
         raise ValidationAppError(
             "Public display description is too long",
             details={"code": "PUBLIC_DISPLAY_INVALID"},
         )
-    if len(display.style_labels) > 20 or any(
-        not 1 <= len(label) <= 80 for label in display.style_labels
-    ):
+    if len(labels) > 20 or any(not 1 <= len(label) <= 80 for label in labels):
         raise ValidationAppError(
             "Public display labels are invalid", details={"code": "PUBLIC_DISPLAY_INVALID"}
         )
     return {
-        "name": display.name,
-        "description": display.description,
-        "style_labels": sorted({label for label in display.style_labels}),
+        "name": name,
+        "description": description,
+        "style_labels": sorted(set(labels)),
     }
+
+
+def require_adoption_display(
+    eligibility: AssetAdoptionEligibility, display: PublicDisplay | None,
+    *, eligibility_fingerprint: str | None = None,
+) -> None:
+    if eligibility.generated_member_count and display is None:
+        raise ValidationAppError(
+            "请确认本次采用的公共展示内容",
+            details={"code": "PUBLIC_DISPLAY_REQUIRED"},
+        )
+    if not eligibility.generated_member_count and display is not None:
+        raise ValidationAppError(
+            "当前素材没有可核验的生成成员",
+            details={"code": "PUBLIC_DISPLAY_NOT_APPLICABLE"},
+        )
+    if eligibility.generated_member_count and eligibility_fingerprint is None:
+        raise ValidationAppError(
+            "请先核对本次采用的生成成员",
+            details={"code": "ASSET_ADOPTION_ELIGIBILITY_REQUIRED"},
+        )
+    if (
+        eligibility_fingerprint is not None
+        and eligibility_fingerprint != eligibility.eligibility_fingerprint
+    ):
+        raise PublicAssetConflictError(
+            "ASSET_ADOPTION_ELIGIBILITY_CHANGED",
+            "素材公开资格已变化，请重新预览",
+        )
+
+
+async def _library_source_available(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID,
+) -> bool:
+    """Use the same library-reference use and bounded lineage checks for preview."""
+    sqlite = session.get_bind().dialect.name == "sqlite"
+    root = ":artifact" if sqlite else "CAST(:artifact AS uuid)"
+    permits_library = (
+        "EXISTS (SELECT 1 FROM json_each(r.allowed_uses) WHERE value='library_reference')"
+        if sqlite else """r.allowed_uses @> '["library_reference"]'::jsonb"""
+    )
+    eligible = await session.scalar(text(f"""
+        WITH RECURSIVE media(id, depth) AS (
+            SELECT {root}, 0
+            UNION
+            SELECT s.artifact_id, m.depth + 1
+            FROM media m
+            JOIN artifact_source_uses u ON u.artifact_id = m.id
+            JOIN source_use_subjects s ON s.id = u.source_subject_id
+            WHERE s.artifact_id IS NOT NULL AND m.depth < 33
+        ), bounded AS (SELECT id, depth FROM media LIMIT 1025),
+        required(id) AS (
+            SELECT s.id FROM bounded m JOIN source_use_subjects s ON s.artifact_id = m.id
+            UNION
+            SELECT u.source_subject_id FROM bounded m
+            JOIN artifact_source_uses u ON u.artifact_id = m.id LIMIT 1025
+        )
+        SELECT EXISTS (SELECT 1 FROM required)
+          AND NOT EXISTS (SELECT 1 FROM bounded WHERE depth > 32)
+          AND (SELECT count(*) FROM bounded) <= 1024
+          AND (SELECT count(*) FROM required) <= 1024
+          AND NOT EXISTS (
+            SELECT 1 FROM required q
+            LEFT JOIN source_use_subjects s ON s.id = q.id
+            LEFT JOIN source_use_revisions r
+              ON r.id = s.current_revision_id AND r.subject_id = s.id
+              AND r.project_id = s.project_id
+            WHERE r.state IS NULL OR r.state <> 'declared' OR NOT ({permits_library})
+          )
+        """), {"artifact": artifact_id.hex if sqlite else artifact_id})
+    return bool(eligible) and await render_origins_available(session, project_id, artifact_id)
 
 
 class PublicAssetService:
@@ -205,6 +295,70 @@ class PublicAssetService:
     def __init__(self, session: AsyncSession, *, actor: User) -> None:
         self.session = session
         self.actor = actor
+
+    async def _references(
+        self, project_id: UUID, version_id: UUID,
+    ) -> list[AssetVersionReference]:
+        return list(await self.session.scalars(
+            select(AssetVersionReference).where(
+                AssetVersionReference.project_id == project_id,
+                AssetVersionReference.asset_version_id == version_id,
+            ).order_by(AssetVersionReference.sort_order, AssetVersionReference.id)
+            .execution_options(populate_existing=True)
+        ))
+
+    async def adoption_eligibility(
+        self, project_id: UUID, *, artifact_id: UUID | None = None,
+        asset_version_id: UUID | None = None,
+    ) -> AssetAdoptionEligibility:
+        await ProjectService(self.session).get_project_for_owner(
+            project_id=project_id, actor=self.actor,
+        )
+        if (artifact_id is None) == (asset_version_id is None):
+            raise ValidationAppError("请选择单个产物或素材版本")
+        if artifact_id is not None:
+            source = await read_media_source(self.session, artifact_id=artifact_id)
+            if source is None or source.project_id != project_id:
+                raise NotFoundError("artifact not found")
+            origins: list[tuple[UUID, str | None, UUID | None]] = [(artifact_id, None, None)]
+        else:
+            assert asset_version_id is not None
+            version = await self.session.scalar(select(AssetVersion).where(
+                AssetVersion.project_id == project_id, AssetVersion.id == asset_version_id,
+            ))
+            if version is None:
+                raise NotFoundError("asset version not found")
+            origins = [
+                (item.artifact_id, item.reference_role, item.id)
+                for item in await self._references(project_id, asset_version_id)
+            ]
+        generated = await generated_asset_artifacts(
+            self.session, project_id=project_id,
+            artifact_ids=[identity for identity, _, _ in origins],
+        )
+        lineage_complete = all(item.library_lineage_complete for item in generated.values())
+        members: list[GeneratedAdoptionMember] = []
+        evidence: list[object] = []
+        for identity, role, reference_id in origins:
+            media = generated.get(identity)
+            if media is None:
+                continue
+            artifact = media.artifact
+            available = (
+                lineage_complete and artifact.storage_state == "available"
+                and artifact.deleted_at is None
+                and await _library_source_available(self.session, project_id, identity)
+            )
+            members.append(GeneratedAdoptionMember(artifact.artifact_type, role, available))
+            evidence.append([
+                str(reference_id) if reference_id is not None else None,
+                str(identity), artifact.content_hash, artifact.artifact_type, role, available,
+            ])
+        fingerprint = _hash([str(project_id), str(artifact_id), str(asset_version_id), evidence])
+        status: Literal["private", "available", "restricted"] = "private"
+        if members:
+            status = "available" if all(member.available for member in members) else "restricted"
+        return AssetAdoptionEligibility(status, len(members), members, fingerprint)
 
     async def publish(
         self, asset_version_id: UUID, *, display: PublicDisplay
@@ -244,19 +398,22 @@ class PublicAssetService:
         )
         if existing is not None:
             return await self.read(existing.id)
-        references = list(
-            await self.session.scalars(
-                select(AssetVersionReference).where(
-                    AssetVersionReference.asset_version_id == version.id
-                )
-            )
+        references = await self._references(project.id, version.id)
+        generated = await generated_asset_artifacts(
+            self.session, project_id=project.id,
+            artifact_ids=[reference.artifact_id for reference in references],
         )
+        references = [reference for reference in references if reference.artifact_id in generated]
         if not references:
             raise PublicAssetConflictError(
-                "PUBLIC_ASSET_WITHOUT_MEDIA", "A publication needs at least one real media item"
+                "PUBLIC_DISPLAY_NOT_APPLICABLE", "A publication needs verified generated media"
             )
         publication_hash = _hash(
             [str(version.id), version.kind, canonical, [str(ref.id) for ref in references]]
+        )
+        status = (
+            "available" if all(media.library_lineage_complete for media in generated.values())
+            else "restricted"
         )
         publication = PublicAssetPublication(
             owner_user_id=self.actor.id,
@@ -267,9 +424,12 @@ class PublicAssetService:
             kind=version.kind,
             safe_name=str(canonical["name"]),
             safe_description=str(canonical["description"]),
-            safe_metadata={"style_labels": canonical["style_labels"]},
+            safe_metadata={
+                "style_labels": canonical["style_labels"],
+                **({"incomplete_origin_lineage": True} if status == "restricted" else {}),
+            },
             publication_hash=publication_hash,
-            status="available",
+            status=status,
             revision=1,
         )
         self.session.add(publication)
@@ -458,7 +618,10 @@ class PublicAssetService:
                     "PUBLIC_ASSET_SOURCE_UNAVAILABLE",
                     "The source version is no longer eligible",
                 )
-            publication.status = "available"
+            publication.status = (
+                "restricted" if publication.safe_metadata.get("incomplete_origin_lineage") is True
+                else "available"
+            )
             publication.withdrawn_at = None
         publication.revision += 1
         await self.session.flush()
