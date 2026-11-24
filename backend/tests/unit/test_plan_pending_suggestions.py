@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-from app.access.models import Project, User, Workspace
+from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.access.projects import ProjectService
 from app.director.creative_capabilities.creative_templates import get_creative_template
 from app.production.workbench_execution import (
@@ -13,11 +13,12 @@ from app.production.workbench_execution import (
     WorkbenchExecutionService,
 )
 from app.shared.security import hash_password
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def _project(
-    session: AsyncSession, *, start_type: str = "TEMPLATE", template_key: str | None = None
+    session: AsyncSession, *, template_key: str | None = None
 ) -> tuple[User, Project]:
     user = User(
         email=f"plan-{uuid4().hex[:8]}@example.com",
@@ -35,9 +36,23 @@ async def _project(
         name=f"P-{uuid4().hex[:6]}",
         aspect_ratio="9:16",
         actor=user,
-        start_type=start_type,
-        template_key=template_key,
     )
+    if template_key is not None:
+        template = get_creative_template(template_key)
+        assert template is not None
+        profile = await session.scalar(
+            select(ProjectCreativeProfile).where(ProjectCreativeProfile.project_id == project.id)
+        )
+        assert profile is not None
+        profile.start_type = "TEMPLATE"
+        profile.created_from_template_key = template.key
+        profile.template_version = template.version
+        profile.template_contract_hash = template.contract_hash
+        profile.selected_genre = template.recommended_genre
+        profile.selected_style_ids = list(template.recommended_style_ids)
+        profile.selected_skill_ids = list(template.recommended_skill_ids)
+        profile.selected_shot_language = template.recommended_shot_language
+        profile.strategy_snapshot = template.model_dump(mode="json")
     await session.commit()
     return user, project
 
@@ -113,7 +128,7 @@ async def test_consumed_skill_guidance_is_not_reported_as_pending(
 
 @pytest.mark.asyncio
 async def test_free_start_reports_no_template_suggestions(session: AsyncSession) -> None:
-    _user, project = await _project(session, start_type="FREE", template_key=None)
+    _user, project = await _project(session)
 
     suggestions = await _suggestions(session, project=project, semantic_intent={})
 

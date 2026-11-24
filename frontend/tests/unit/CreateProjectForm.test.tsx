@@ -82,9 +82,6 @@ it("creates with explicit defaults only after submission and trims the project n
       planned_duration_seconds: null,
       planned_episode_count: null,
       aspect_ratio: "9:16",
-      start_type: "FREE",
-      template_key: null,
-      director_autonomy: "ASSIST",
     },
   ]);
 });
@@ -103,19 +100,28 @@ it("preserves the draft on cancel/reopen and prevents whitespace-only submission
   expect(writes).toEqual([]);
 });
 
-it("submits the selected template and autonomy, not hidden defaults", async () => {
+it("shows goals and audience first and saves optional formatting choices", async () => {
   const { writes, props } = setup();
   await selectValue(screen.getByRole("combobox", { name: "作品类型" }), "single_comic");
+  fireEvent.change(screen.getByRole("textbox", { name: "想做什么" }), {
+    target: { value: "介绍灯会" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "给谁看" }), {
+    target: { value: "本地学生" },
+  });
+  expect(screen.queryByRole("combobox", { name: "画幅" })).not.toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "创作起点" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "创作起点与模式" }));
-  await selectValue(screen.getByLabelText("创作起点"), "TEMPLATE");
-  await selectValue(await screen.findByLabelText("创作模板"), "single_monologue_v1");
-  await selectValue(screen.getByLabelText("导演参与度"), "MANUAL");
+  fireEvent.click(screen.getByRole("button", { name: "作品规格与风格（可选）" }));
+  await selectValue(screen.getByRole("combobox", { name: "画幅" }), "16:9");
+  fireEvent.change(screen.getByRole("textbox", { name: "目标总时长" }), {
+    target: { value: "45" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "创建并进入工作台" }));
   await waitFor(() => expect(props.onCreated).toHaveBeenCalled());
   expect(writes[0]).toMatchObject({
-    start_type: "TEMPLATE",
-    template_key: "single_monologue_v1",
-    director_autonomy: "MANUAL",
+    creative_goal: "介绍灯会",
+    audience: "本地学生",
+    aspect_ratio: "16:9",
+    planned_duration_seconds: "45",
   });
 });

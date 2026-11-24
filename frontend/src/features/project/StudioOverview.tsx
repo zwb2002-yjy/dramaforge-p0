@@ -2,10 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useContext, useEffect, useRef, useState } from "react";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { ActionLink, Alert, Button, Field, Select, Disclosure } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import { fetchOpenCutManifest } from "../editing/api";
+import { fetchProjectAssets } from "../assets/api";
+import { fetchScriptWorkspace } from "../script/api";
 import { fetchProjectShots, fetchShotWorkbench } from "../shots/api";
 import { parseShotCandidates, isConfirmableShotCandidate } from "../shots/shotCandidates";
 import { WORK_TYPE_LABELS } from "./projectIntent";
@@ -33,6 +36,19 @@ export function StudioOverview({
     queryKey: queryKeys.shot.review(projectId),
     queryFn: () => fetchProjectShots(projectId),
   });
+  const noShots = shots.isSuccess && shots.data.length === 0;
+  const story = useQuery({
+    queryKey: queryKeys.script.workspace(projectId),
+    queryFn: () => fetchScriptWorkspace(projectId),
+    enabled: noShots,
+  });
+  const assets = useQuery({
+    queryKey: queryKeys.asset.list(projectId, "", "", "", ""),
+    queryFn: () => fetchProjectAssets(projectId),
+    enabled: noShots,
+  });
+  const hasStory = Boolean(story.data?.document || story.data?.episodes?.length);
+  const hasAssets = assets.data?.some((asset) => asset.status !== "recycled") ?? false;
   const [shotChoice, selectShot] = useState(initialShot ?? "");
   const shot = shotChoice ? shots.data?.find((row) => row.id === shotChoice) : shots.data?.[0];
   const workbench = useQuery({
@@ -68,7 +84,10 @@ export function StudioOverview({
       {initialArtifact && choice && shots.isSuccess && (!shot || (workbench.isSuccess && !id)) && (
         <Alert type="warning" description="原消息引用的候选已不可用。" />
       )}
-      {shots.isError || manifest.isError || workbench.isError ? (
+      {shots.isError ||
+      manifest.isError ||
+      workbench.isError ||
+      (noShots && (story.isError || assets.isError)) ? (
         <Alert
           type="error"
           description="部分作品信息读取失败。"
@@ -78,6 +97,10 @@ export function StudioOverview({
                 void shots.refetch();
                 void manifest.refetch();
                 if (shot) void workbench.refetch();
+                if (noShots) {
+                  void story.refetch();
+                  void assets.refetch();
+                }
               }}
             >
               重新读取
@@ -123,24 +146,39 @@ export function StudioOverview({
           ) : (
             <img src={media} alt="当前关键帧候选" />
           )
-        ) : shots.isPending || manifest.isPending || (shot && workbench.isPending) ? (
+        ) : shots.isPending ||
+          manifest.isPending ||
+          (shot && workbench.isPending) ||
+          (noShots && (story.isPending || assets.isPending)) ? (
           <p role="status">正在读取作品…</p>
         ) : (
           <div>
-            <h2>{shot ? "这个镜头还没有可预览的素材" : "从一个想法开始"}</h2>
-            <ActionLink to="/projects/$projectId/files" params={{ projectId }}>
-              加入项目资料
-            </ActionLink>{" "}
-            <Button
-              onClick={() => {
-                const input = document.getElementById("project-director-message");
-                if (!input?.getClientRects().length)
-                  document.getElementById("studio-chat-toggle")?.click();
-                requestAnimationFrame(() => input?.focus());
-              }}
-            >
-              和导演讨论
-            </Button>
+            {shot ? (
+              <h2>这个镜头还没有可预览的素材</h2>
+            ) : hasStory || hasAssets ? (
+              <h2>
+                已有{hasStory && hasAssets ? "故事和素材" : hasStory ? "故事" : "素材"}
+                ，尚未制作镜头
+              </h2>
+            ) : (
+              <h2>{story.isSuccess && assets.isSuccess ? "从一个想法开始" : "暂无可预览的画面"}</h2>
+            )}
+            {hasStory && (
+              <ActionLink to="/projects/$projectId/script" params={{ projectId }} search={{}}>
+                查看故事剧本
+              </ActionLink>
+            )}{" "}
+            {hasAssets && (
+              <ActionLink to="/projects/$projectId/assets" params={{ projectId }} search={{}}>
+                查看项目素材
+              </ActionLink>
+            )}{" "}
+            {!hasStory && !hasAssets && (
+              <ActionLink to="/projects/$projectId/files" params={{ projectId }}>
+                加入项目资料
+              </ActionLink>
+            )}{" "}
+            <Button onClick={focusProjectDirector}>和导演讨论</Button>
           </div>
         )}
       </div>
@@ -186,6 +224,7 @@ export function StudioOverview({
             artifactId: selected.artifactId,
             stage: video ? "formal_video" : "formal_keyframe",
             reviewKind: video ? "video_drift" : "identity",
+            from: "overview",
           }}
         >
           审查当前素材

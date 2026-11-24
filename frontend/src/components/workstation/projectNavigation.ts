@@ -10,7 +10,7 @@ export const GLOBAL_NAV_LABELS = {
 };
 
 export const PROJECT_VIEW_LABELS: Record<WorkspaceView, string> = {
-  production: "项目总览",
+  production: "制作进度",
   files: "项目资料",
   research: "文化研究",
   script: "故事剧本",
@@ -19,6 +19,13 @@ export const PROJECT_VIEW_LABELS: Record<WorkspaceView, string> = {
   review: "审片确认",
   edit: "剪辑成片",
 };
+
+export function focusProjectDirector() {
+  const input = document.getElementById("project-director-message");
+  if (input && !input.getClientRects().length)
+    document.getElementById("studio-chat-toggle")?.click();
+  requestAnimationFrame(() => input?.focus());
+}
 
 /** The existing shell owns navigation visibility; the project bar is its trigger. */
 export const ProjectNavigationContext = createContext<{

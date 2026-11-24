@@ -1,7 +1,8 @@
 import { Button, Field, Input, Select, PageHeader, ActionLink, Alert } from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { StudioSelection } from "../../components/workstation/StudioSelection";
 
 import { artifactContentUrl } from "../../lib/api";
 import {
@@ -15,7 +16,7 @@ import { queryKeys } from "../../lib/queryKeys";
 import { fetchShotWorkbench } from "../shots/api";
 import { isConfirmableShotCandidate, parseShotCandidates } from "../shots/shotCandidates";
 import { readRepair } from "./repairApi";
-import { parseReviewTarget, type ReviewTargetSearch } from "./reviewTarget";
+import { parseReviewTarget, type ReviewOrigin, type ReviewTargetSearch } from "./reviewTarget";
 import { HumanReviewDecisionPanel } from "./HumanReviewDecisionPanel";
 import { MediaReviewCanvas, type NormalizedRegion } from "./MediaReviewCanvas";
 import { ReviewEvidenceStrip } from "./ReviewEvidenceStrip";
@@ -25,6 +26,7 @@ import { VideoReviewTimeline, type VideoAnnotation } from "./VideoReviewTimeline
 type ReviewWorkspaceProps = {
   projectId: string;
   targetSearch?: ReviewTargetSearch;
+  origin?: ReviewOrigin;
 };
 
 function asNumber(value: string | null): number | null {
@@ -69,7 +71,7 @@ export function ReviewWorkspace(props: ReviewWorkspaceProps) {
   );
 }
 
-function ReviewWorkspaceSession({ projectId, targetSearch = {} }: ReviewWorkspaceProps) {
+function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: ReviewWorkspaceProps) {
   // A shot-only link is navigation, never an exact Artifact selection.
   // Extra fields, even malformed, preserve strict fail-closed review semantics.
   const explicitTarget =
@@ -77,6 +79,8 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {} }: ReviewWorkspac
     ("shotId" in targetSearch && !targetSearch.shotId);
   const target = parseReviewTarget(targetSearch);
   const queryClient = useQueryClient();
+  const showPreview = useContext(StudioSelection)?.show;
+  const player = useRef<HTMLVideoElement>(null);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [repairOpen, setRepairOpen] = useState(false);
@@ -179,6 +183,27 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {} }: ReviewWorkspac
       ? target.artifactId
       : null
     : shot?.formal_video_artifact_id;
+  const previewId = videoId ?? keyframeId;
+  const previewHash = candidates.find(
+    (candidate) => candidate.artifactId === previewId,
+  )?.contentHash;
+  const previewIsVideo = Boolean(videoId);
+  const previewShotId = shot?.id;
+  useEffect(() => {
+    showPreview?.(
+      previewId && previewShotId
+        ? {
+            id: previewId,
+            shotId: previewShotId,
+            url: artifactContentUrl(projectId, previewId),
+            video: previewIsVideo,
+            contentHash: previewHash,
+            player,
+          }
+        : null,
+    );
+    return () => showPreview?.(null);
+  }, [showPreview, projectId, previewId, previewShotId, previewIsVideo, previewHash]);
   const rows = (annotations.data ?? []).filter(
     (row) => !explicitTarget || row.artifact_id === target?.artifactId,
   );
@@ -287,6 +312,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {} }: ReviewWorkspac
                   to="/projects/$projectId/review"
                   params={{ projectId }}
                   search={{
+                    ...origin,
                     shotId: shot.id,
                     artifactId: candidate.artifactId,
                     stage: candidate.stage === "video" ? "formal_video" : "formal_keyframe",
@@ -350,6 +376,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {} }: ReviewWorkspac
                   <VideoReviewTimeline
                     key={`${shot.id}:${videoId}`}
                     videoUrl={artifactContentUrl(projectId, videoId)}
+                    previewPlayer={player}
                     seekToSeconds={evidenceTime}
                     mediaLabel={explicitTarget ? "指定视频" : "正式视频"}
                     durationSeconds={durationSeconds}

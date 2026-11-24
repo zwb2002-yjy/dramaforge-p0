@@ -154,12 +154,16 @@ export function ShotContinuityCompare({
 
   const reviewBoardHref =
     activeArtifactId && shotId
-      ? reviewTargetHref(projectId, {
-          shotId,
-          artifactId: activeArtifactId,
-          stage: activeIsVideo ? "formal_video" : "formal_keyframe",
-          reviewKind: activeIsVideo ? "video_drift" : "identity",
-        })
+      ? reviewTargetHref(
+          projectId,
+          {
+            shotId,
+            artifactId: activeArtifactId,
+            stage: activeIsVideo ? "formal_video" : "formal_keyframe",
+            reviewKind: activeIsVideo ? "video_drift" : "identity",
+          },
+          { from: "scene", sceneId: currentShot.scene_id },
+        )
       : null;
 
   return (

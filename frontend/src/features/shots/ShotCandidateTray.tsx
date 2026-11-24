@@ -288,16 +288,20 @@ export function ShotCandidateTray({
                       </Button>
                       <ExternalLink
                         type="link"
-                        href={reviewTargetHref(projectId, {
-                          shotId: shot.id,
-                          artifactId: candidate.artifactId,
-                          stage:
-                            candidate.stage === "image_keyframe"
-                              ? "formal_keyframe"
-                              : "formal_video",
-                          reviewKind:
-                            candidate.stage === "image_keyframe" ? "identity" : "video_drift",
-                        })}
+                        href={reviewTargetHref(
+                          projectId,
+                          {
+                            shotId: shot.id,
+                            artifactId: candidate.artifactId,
+                            stage:
+                              candidate.stage === "image_keyframe"
+                                ? "formal_keyframe"
+                                : "formal_video",
+                            reviewKind:
+                              candidate.stage === "image_keyframe" ? "identity" : "video_drift",
+                          },
+                          { from: "scene", sceneId: shot.scene_id },
+                        )}
                       >
                         审查
                       </ExternalLink>

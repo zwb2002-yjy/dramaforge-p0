@@ -35,11 +35,6 @@ const project: ProjectRead = {
   creative_profile: {
     id: "profile-1",
     project_id: "project-1",
-    start_type: "FREE",
-    created_from_template_key: null,
-    template_version: null,
-    template_contract_hash: null,
-    director_autonomy: "ASSIST",
     selected_genre: null,
     selected_style_ids: [],
     selected_skill_ids: [],

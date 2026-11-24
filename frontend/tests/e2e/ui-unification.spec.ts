@@ -61,6 +61,9 @@ test("real creation, model and script forms use one control recipe across lazy r
   const creation = page.getByRole("region", { name: "新建项目" });
   expect(await surfaceStyle(creation)).toEqual(cardRecipe);
   const input = creation.getByLabel("项目名", { exact: true });
+  await creation.getByRole("combobox", { name: "作品类型" }).click();
+  await page.getByRole("option", { name: "动画宣传片", exact: true }).click();
+  await creation.getByRole("button", { name: "作品规格与风格（可选）" }).click();
   const select = creation.getByLabel("画幅", { exact: true });
   await expect(input).toHaveClass(/ant-input/);
   await expect(
@@ -75,7 +78,7 @@ test("real creation, model and script forms use one control recipe across lazy r
   await expect(input).toBeFocused();
   expect(await input.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe("none");
   const primaryContrast = () =>
-    creation.getByRole("button", { name: "创建并进入剧本", exact: true }).evaluate((element) => {
+    creation.getByRole("button", { name: "创建并进入工作台", exact: true }).evaluate((element) => {
       const style = getComputedStyle(element);
       const luminance = (color: string) =>
         color
@@ -101,6 +104,7 @@ test("real creation, model and script forms use one control recipe across lazy r
   await expect.poll(() => controlStyle(address)).toEqual(expected);
   await page.keyboard.press("Escape");
   await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await expect(page.getByLabel("剧本文档名")).toHaveClass(/ant-input/);
   expect(await controlStyle(page.getByLabel("剧本文档名"))).toEqual(expected);
   await expect(page.getByLabel("剧本文本")).toHaveClass(/ant-input/);

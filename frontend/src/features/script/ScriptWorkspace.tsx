@@ -10,8 +10,9 @@ import {
   Alert,
 } from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { apiGet } from "../../lib/api";
 import type { components } from "../../shared/api/generated";
 import { queryKeys } from "../../lib/queryKeys";
@@ -30,14 +31,40 @@ import {
 import { ScriptImportPanel } from "./ScriptImportPanel";
 import { storyCreateIdempotencyKey } from "./createKey";
 import type { DirectorInvocationEvidence } from "../director/suggestion-types";
+import type { ProjectRead } from "../project/api";
+import { WORK_TYPE_LABELS } from "../project/projectIntent";
 import "./script-workspace.css";
 
 type ScriptWorkspaceProps = {
   arrangementPlan?: ArrangementPlanRef;
   projectId: string;
+  project?: Pick<ProjectRead, "workspace_id" | "work_type" | "creative_goal" | "audience">;
   /** Leave the Script workspace for one imported Scene. */
   onOpenScene?: (sceneId: string) => void;
 };
+
+const STORY_PROMPTS = {
+  animation_promo: "这部宣传片想让观众了解什么？希望他们看完后做什么？",
+  single_comic: "这个故事的主角是谁？他们经历了什么，又如何收尾？",
+  serial_comic: "这一集讲什么？它如何承接前情并推进整个系列？",
+};
+
+type ManualStoryDraft = { brief: string | null; filename: string; draftText: string };
+
+function readManualStoryDraft(key: string | null): ManualStoryDraft | null {
+  if (!key) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null") as ManualStoryDraft | null;
+    return saved &&
+      (saved.brief === null || typeof saved.brief === "string") &&
+      typeof saved.filename === "string" &&
+      typeof saved.draftText === "string"
+      ? saved
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 const PROPOSAL_STATUS_LABEL: Record<string, string> = {
   pending: "待确认",
@@ -290,7 +317,12 @@ function ProposalOperationDetails({ operation }: { operation: StoryProposalOpera
   return null;
 }
 
-export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: ScriptWorkspaceProps) {
+export function ScriptWorkspace({
+  projectId,
+  project,
+  arrangementPlan,
+  onOpenScene,
+}: ScriptWorkspaceProps) {
   const queryClient = useQueryClient();
   const destination = useQuery({
     queryKey: [...queryKeys.director.goals(projectId), arrangementPlan?.master_run_id],
@@ -310,9 +342,29 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
       destination.data.desired_state === "run" &&
       ["waiting", "running"].includes(destination.data.status));
 
-  const [brief, setBrief] = useState("");
-  const [filename, setFilename] = useState("story-draft.md");
-  const [draftText, setDraftText] = useState("");
+  const draftKey = project ? `df.story-draft.${project.workspace_id}.${projectId}` : null;
+  const restoredDraft = useMemo(() => readManualStoryDraft(draftKey), [draftKey]);
+  const [editedDraft, setEditedDraft] = useState<ManualStoryDraft | null>(null);
+  const [draftDirty, setDraftDirty] = useState(false);
+  const draft = editedDraft ??
+    restoredDraft ?? { brief: null, filename: "story-draft.md", draftText: "" };
+  const { filename, draftText } = draft;
+  const brief = draft.brief ?? project?.creative_goal ?? "";
+  const workType = project?.work_type;
+  const storyPrompt = workType ? STORY_PROMPTS[workType] : "描述想讲的故事和希望呈现的内容。";
+  const updateDraft = (change: Partial<ManualStoryDraft>) => {
+    setEditedDraft({ ...draft, ...change });
+    setDraftDirty(true);
+  };
+  useEffect(() => {
+    if (!draftKey || !editedDraft) return;
+    try {
+      if (draftDirty) sessionStorage.setItem(draftKey, JSON.stringify(editedDraft));
+      else sessionStorage.removeItem(draftKey);
+    } catch {
+      // Retain the in-memory draft when browser storage is unavailable.
+    }
+  }, [draftDirty, draftKey, editedDraft]);
   const [activeProposal, setActiveProposal] = useState<StoryProposalRead | null>(null);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -343,6 +395,8 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
   const invalidateScript = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.script.proposals(projectId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.script.workspace(projectId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.scene.summaries(projectId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.shot.review(projectId) });
   };
 
   const createMut = useMutation({
@@ -362,7 +416,8 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
       void queryClient.invalidateQueries({ queryKey: queryKeys.script.proposals(projectId) });
       setActiveProposal(proposal);
       setSelected(Object.fromEntries(proposal.operations.map((operation) => [operation.id, true])));
-      setFilename(effectiveFilename);
+      setEditedDraft({ brief, filename: effectiveFilename, draftText });
+      setDraftDirty(false);
       setProposedDraft({
         brief,
         filename: effectiveFilename,
@@ -389,8 +444,10 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
     onSuccess: (result) => {
       const effectiveFilename = filename.trim() || "generated-story.md";
       void queryClient.invalidateQueries({ queryKey: queryKeys.script.proposals(projectId) });
-      setDraftText(result.draft_text);
-      setFilename(effectiveFilename);
+      if (!draftText || (!draftDirty && !restoredDraft)) {
+        setEditedDraft({ brief, filename: effectiveFilename, draftText: result.draft_text });
+        setDraftDirty(false);
+      }
       setActiveProposal(result.proposal);
       setSelected(
         Object.fromEntries(result.proposal.operations.map((operation) => [operation.id, true])),
@@ -546,6 +603,18 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
 
   const hasParentEpisodeDependency = Boolean(activeSceneInfo?.episode.operation);
   const canApplyCurrentScene = !hasParentEpisodeDependency || includeParentEpisode;
+  const selectedByEpisode = Object.fromEntries(
+    tree.episodes.map((episode) => [
+      episode.episodeNumber,
+      [
+        ...(episode.operation ? [episode.operation.id] : []),
+        ...episode.scenes.flatMap((scene) => [
+          ...(scene.operation ? [scene.operation.id] : []),
+          ...scene.shots.map((shot) => shot.operation.id),
+        ]),
+      ].filter((id) => selected[id]),
+    ]),
+  );
 
   return (
     <div data-testid="project-script-page" className="qc-project-page">
@@ -574,102 +643,123 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
         />
       )}
 
-      {data?.document ? (
-        <>
-          <Disclosure
-            title={`当前正式剧本 · ${data.document.filename}`}
-            description="待确认提案不会覆盖这里；只有明确采用后才会更新"
-          >
+      {!!data?.episodes?.length ? (
+        <section data-testid="script-episodes">
+          {data.episodes.map((episode) => (
+            <article key={episode.id} className="qc-script-episode">
+              <h3>
+                第 {episode.episode_number} 集{episode.title ? ` · ${episode.title}` : ""}
+              </h3>
+              {episode.synopsis && <p className="muted">{episode.synopsis}</p>}
+              <ul>
+                {episode.scenes.map((scene) => (
+                  <li key={scene.id} className="qc-script-scene">
+                    <strong>
+                      {scene.scene_number}. {scene.location_name} ·{" "}
+                      {timeOfDayLabel(scene.time_of_day)}
+                    </strong>
+                    <span>{scene.shot_count} 镜头</span>
+                    {onOpenScene && (
+                      <Button
+                        tone="ghost"
+                        onClick={() => onOpenScene(scene.id)}
+                        aria-label={`打开第 ${episode.episode_number} 集第 ${scene.scene_number} 场分镜`}
+                      >
+                        打开分镜
+                      </Button>
+                    )}
+                    {scene.synopsis && <p className="muted">{scene.synopsis}</p>}
+                  </li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </section>
+      ) : workspace.isSuccess && !data?.document ? (
+        <p className="muted" data-testid="script-empty">
+          还没有正式剧本。可以先和导演讨论，或准备剧本提案供确认。
+        </p>
+      ) : null}
+
+      <section className="qc-settings-band" data-testid="story-proposal-composer">
+        <h2>{workType ? `${WORK_TYPE_LABELS[workType]}的故事方向` : "从一个故事开始"}</h2>
+        {project?.audience && <p>受众 · {project.audience}</p>}
+        <Button tone="primary" onClick={focusProjectDirector}>
+          和导演讨论
+        </Button>
+        <Field>
+          故事方向
+          <Textarea
+            aria-label="故事方向"
+            value={brief}
+            onChange={(event) => updateDraft({ brief: event.target.value })}
+            rows={3}
+            placeholder={storyPrompt}
+            disabled={createMut.isPending || generateMut.isPending}
+          />
+        </Field>
+        <Button
+          type="button"
+          data-testid="story-proposal-generate"
+          disabled={generateMut.isPending || createMut.isPending || !brief.trim()}
+          onClick={() => generateMut.mutate()}
+        >
+          {generateMut.isPending ? "模型正在写剧本提案…" : "生成剧本提案"}
+        </Button>
+        {currentDraftAlreadyProposed && (
+          <p className="muted" data-testid="story-proposal-saved-note">
+            {proposedDraft?.state === "decided"
+              ? "本次提案已经处理。"
+              : "提案已保存，请预览后选择采用。"}
+          </p>
+        )}
+        {generationEvidence && (
+          <p className="muted" data-testid="story-generation-evidence">
+            模型 {generationEvidence.actual_model ?? generationEvidence.model_id} ·
+            {generationEvidence.cost_status === "reported"
+              ? ` ${generationEvidence.reported_cost} ${generationEvidence.currency}`
+              : " 费用未返回"}
+          </p>
+        )}
+        {formError && <Alert role="alert" type="error" showIcon description={<>{formError}</>} />}
+      </section>
+
+      <Disclosure title="手工编辑或导入">
+        {data?.document && (
+          <Disclosure title={`当前正式剧本 · ${data.document.filename}`}>
             <section className="qc-script-document" data-testid="script-document">
               <h2>{data.document.filename}</h2>
               <code className="qc-script-raw">{data.document.raw_text}</code>
             </section>
           </Disclosure>
-          <section data-testid="script-episodes">
-            {data.episodes.map((episode) => (
-              <article key={episode.id} className="qc-script-episode">
-                <h3>
-                  第 {episode.episode_number} 集{episode.title ? ` · ${episode.title}` : ""}
-                </h3>
-                {episode.synopsis && <p className="muted">{episode.synopsis}</p>}
-                <ul>
-                  {episode.scenes.map((scene) => (
-                    <li key={scene.id} className="qc-script-scene">
-                      <strong>
-                        {scene.scene_number}. {scene.location_name} ·{" "}
-                        {timeOfDayLabel(scene.time_of_day)}
-                      </strong>
-                      <span>{scene.shot_count} 镜头</span>
-                      {onOpenScene && (
-                        <Button
-                          tone="ghost"
-                          onClick={() => onOpenScene(scene.id)}
-                          aria-label={`打开第 ${episode.episode_number} 集第 ${scene.scene_number} 场分镜`}
-                        >
-                          打开分镜
-                        </Button>
-                      )}
-                      {scene.synopsis && <p className="muted">{scene.synopsis}</p>}
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ))}
-          </section>
-        </>
-      ) : (
-        <p className="muted" data-testid="script-empty">
-          当前还没有正式剧本。创建并采用第一个剧本提案后，这里会显示集 / 场景 / 镜头结构。
-        </p>
-      )}
-
-      <section className="qc-settings-band" data-testid="story-proposal-composer">
-        <h2>从一个故事开始</h2>
-        <p className="muted">
-          描述人物、情节与预期时长。先生成建议，检查后再采用，不会直接制作视频。
-        </p>
+        )}
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (!currentDraftAlreadyProposed) createMut.mutate();
+            if (
+              !currentDraftAlreadyProposed &&
+              draftText.trim() &&
+              !createMut.isPending &&
+              !generateMut.isPending
+            )
+              createMut.mutate();
           }}
         >
-          <Field>
-            故事方向
-            <Textarea
-              aria-label="故事方向"
-              value={brief}
-              onChange={(event) => setBrief(event.target.value)}
-              rows={3}
-              placeholder="例如：双人冲突反转短剧"
-              disabled={createMut.isPending || generateMut.isPending}
-            />
-          </Field>
-          <Button
-            type="button"
-            tone="primary"
-            data-testid="story-proposal-generate"
-            disabled={generateMut.isPending || createMut.isPending || !brief.trim()}
-            onClick={() => generateMut.mutate()}
-          >
-            {generateMut.isPending ? "模型正在写剧本提案…" : "生成剧本提案"}
-          </Button>
           <Field>
             剧本文档名
             <Input
               aria-label="剧本文档名"
               value={filename}
-              onChange={(event) => setFilename(event.target.value)}
+              onChange={(event) => updateDraft({ filename: event.target.value })}
               disabled={createMut.isPending || generateMut.isPending}
             />
           </Field>
-          <p className="muted">这是正式剧本记录的名称；创建或采用提案不会生成本地 .md 文件。</p>
           <Field>
             Markdown 草稿
             <Textarea
               aria-label="剧本文本"
               value={draftText}
-              onChange={(event) => setDraftText(event.target.value)}
+              onChange={(event) => updateDraft({ draftText: event.target.value })}
               rows={12}
               placeholder={
                 "# 第 1 集 — 标题\n## 场景 1 — 地点 / 日间\n本场梗概\n### 镜头 1 — 中景\n画面: ...\n对白: ..."
@@ -688,63 +778,42 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
             </Button>
           )}
         </form>
-        {currentDraftAlreadyProposed && (
-          <p className="muted" data-testid="story-proposal-saved-note">
-            {proposedDraft?.state === "decided"
-              ? "本次提案已经处理；正式内容以顶部读取结果为准。修改 Markdown 后可创建新提案。"
-              : "生成成功，当前草稿已经保存为唯一提案，无需再次创建。请在下方预览并选择采用；修改 Markdown 后可创建新提案。"}
-          </p>
-        )}
-        {generationEvidence && (
-          <p className="muted" data-testid="story-generation-evidence">
-            模型 {generationEvidence.actual_model ?? generationEvidence.model_id} ·
-            {generationEvidence.cost_status === "reported"
-              ? ` ${generationEvidence.reported_cost} ${generationEvidence.currency}`
-              : " 费用未返回"}
-          </p>
-        )}
-        {formError && <Alert role="alert" type="error" showIcon description={<>{formError}</>} />}
-      </section>
-
-      {proposedDraft && (
-        <section
-          className="qc-settings-band qc-story-draft-preview"
-          data-testid="story-draft-preview"
-        >
-          <header>
-            <div>
+        {proposedDraft && (
+          <section
+            className="qc-settings-band qc-story-draft-preview"
+            data-testid="story-draft-preview"
+          >
+            <header>
               <h2>当前提案中的完整剧本</h2>
               <p className="muted">
-                剧本文档名：{proposedDraft.filename} ·
+                {proposedDraft.filename} ·
                 {proposedDraft.state === "pending" ? " 尚未写入正式剧本" : " 本次提案已处理"}
               </p>
-            </div>
-          </header>
-          <code className="qc-script-raw">{proposedDraft.draftText}</code>
-        </section>
-      )}
-
-      <Disclosure title="导入已有剧本" description="支持文本文件或粘贴结构化剧本">
-        <ScriptImportPanel
-          projectId={projectId}
-          onImported={async () => {
-            await Promise.all([
-              queryClient.invalidateQueries({ queryKey: queryKeys.script.workspace(projectId) }),
-              queryClient.invalidateQueries({ queryKey: queryKeys.scene.summaries(projectId) }),
-            ]);
-          }}
-          onOpenFirstShot={() => {
-            const firstScene = data?.episodes[0]?.scenes[0];
-            if (firstScene) onOpenScene?.(firstScene.id);
-          }}
-        />
+            </header>
+            <code className="qc-script-raw">{proposedDraft.draftText}</code>
+          </section>
+        )}
+        <Disclosure title="导入已有剧本" description="支持文本文件或粘贴结构化剧本" lazy>
+          <ScriptImportPanel
+            projectId={projectId}
+            onImported={async () => {
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: queryKeys.script.workspace(projectId) }),
+                queryClient.invalidateQueries({ queryKey: queryKeys.scene.summaries(projectId) }),
+                queryClient.invalidateQueries({ queryKey: queryKeys.shot.review(projectId) }),
+              ]);
+            }}
+            onOpenFirstShot={() => {
+              const firstScene = data?.episodes[0]?.scenes[0];
+              if (firstScene) onOpenScene?.(firstScene.id);
+            }}
+          />
+        </Disclosure>
       </Disclosure>
 
       {pendingProposals.length > 0 && (
-        <Disclosure
-          title="继续处理已保存的提案"
-          description="刷新或离开页面后，提案仍保留；不会再次调用模型"
-        >
+        <section className="qc-settings-band">
+          <h2>继续处理已保存的提案</h2>
           <ul>
             {pendingProposals.map((proposal) => (
               <li key={proposal.id}>
@@ -761,11 +830,10 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
                         proposal.operations.map((operation) => [operation.id, true]),
                       ),
                     );
-                    if (snapshot) {
-                      setBrief(snapshot.brief);
-                      setFilename(snapshot.filename);
-                      setDraftText(snapshot.draftText);
-                      setProposedDraft(snapshot);
+                    setProposedDraft(snapshot);
+                    if (snapshot && !draftDirty && (!restoredDraft || editedDraft)) {
+                      setEditedDraft(snapshot);
+                      setDraftDirty(false);
                     }
                     setGenerationEvidence(null);
                     setActiveSceneKey(null);
@@ -777,7 +845,7 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
               </li>
             ))}
           </ul>
-        </Disclosure>
+        </section>
       )}
       {proposals.isError && (
         <p role="alert">
@@ -885,6 +953,19 @@ export function ScriptWorkspace({ projectId, arrangementPlan, onOpenScene }: Scr
                       <div className="qc-proposal-tree-section-title">
                         第 {ep.episodeNumber} 集{ep.title ? ` · ${ep.title}` : ""}
                       </div>
+                    )}
+
+                    {(workType === "serial_comic" || tree.episodes.length > 1) && (
+                      <Button
+                        disabled={
+                          !bindingReady ||
+                          !selectedByEpisode[ep.episodeNumber]?.length ||
+                          applyMut.isPending
+                        }
+                        onClick={() => submitApply(selectedByEpisode[ep.episodeNumber] ?? [])}
+                      >
+                        采用第 {ep.episodeNumber} 集已选内容
+                      </Button>
                     )}
 
                     {/* Scenes List */}

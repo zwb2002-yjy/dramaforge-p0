@@ -73,14 +73,11 @@ test("a submitted creation form freezes popup choices and retains its draft afte
   await creation.getByLabel("项目名", { exact: true }).fill("保留我的故事");
   await creation.getByRole("combobox", { name: "作品类型", exact: true }).click();
   await page.getByRole("option", { name: "单集漫剧", exact: true }).click();
-  const start = creation.getByRole("combobox", { name: "创作起点", exact: true });
-  await start.click();
-  await page.getByRole("option", { name: "从模板开始", exact: true }).click();
-  await expect(creation.getByRole("combobox", { name: "创作模板", exact: true })).toBeVisible();
-  await creation.getByRole("button", { name: "风格与题材（可选）", exact: true }).click();
+  await expect(creation.getByRole("textbox", { name: "想做什么" })).toBeVisible();
+  await creation.getByRole("button", { name: "作品规格与风格（可选）", exact: true }).click();
   const genre = creation.getByRole("combobox", { name: "题材偏好", exact: true });
   await expect(genre).toBeEnabled();
-  await creation.getByRole("button", { name: "创建并进入剧本", exact: true }).click();
+  await creation.getByRole("button", { name: "创建并进入工作台", exact: true }).click();
   await expect.poll(() => submissions.length).toBe(1);
   await expect(creation.getByRole("button", { name: "正在创建…", exact: true })).toBeDisabled();
   for (const label of ["作品类型", "题材偏好", "画面风格"]) {
@@ -110,7 +107,7 @@ test("a submitted creation form freezes popup choices and retains its draft afte
     .locator("xpath=ancestor::*[contains(@class, 'ant-select')][1]")
     .boundingBox())!;
   expect(nameBox.width).toBeGreaterThan(ratioBox.width);
-  expect(ratioBox.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+  expect(ratioBox.y).toBeGreaterThan(nameBox.y + nameBox.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(submissions).toEqual([
     {
@@ -122,9 +119,6 @@ test("a submitted creation form freezes popup choices and retains its draft afte
       planned_duration_seconds: null,
       planned_episode_count: null,
       aspect_ratio: "9:16",
-      start_type: "TEMPLATE",
-      template_key: "dual_character_conflict_v1",
-      director_autonomy: "ASSIST",
     },
   ]);
 });
@@ -133,7 +127,7 @@ test("model and story confirmation actions use the library's primary variant", a
   await installProfessionalMock(page);
   await page.route("**/api/v1/model-slots", (route) =>
     route.fulfill({
-      json: ["planning.brief", "visual.character", "video.shot"].map((id) => ({
+      json: ["planning.brief", "planning.script", "planning.storyboard"].map((id) => ({
         id,
         display_name: id,
         capabilities: [],
@@ -142,13 +136,14 @@ test("model and story confirmation actions use the library's primary variant", a
     }),
   );
   await page.goto(`/settings/projects/${PROJECT_ID}`);
-  await expect(page.getByRole("button", { name: "保存模型选择", exact: true })).toHaveClass(
+  await expect(page.getByRole("button", { name: "保存媒体默认", exact: true })).toHaveClass(
     /ant-btn-primary/,
   );
-  await page.getByRole("button", { name: "按环节配置", exact: true }).click();
-  await expect(page.getByRole("button", { name: "保存高级模式", exact: true })).toHaveClass(
+  await page.getByRole("button", { name: "语言模型", exact: true }).click();
+  await expect(page.getByRole("button", { name: "保存语言模型", exact: true })).toHaveClass(
     /ant-btn-primary/,
   );
   await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await expect(page.getByTestId("story-proposal-create")).toHaveClass(/ant-btn-primary/);
 });

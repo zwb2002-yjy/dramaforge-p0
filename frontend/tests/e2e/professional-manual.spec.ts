@@ -104,13 +104,18 @@ for (const viewport of [
   });
 }
 
-test("AUTO delegates one frozen Shot plan to the Director runtime", async ({ page }) => {
+test("delegates one frozen Shot plan only after explicit confirmation", async ({ page }) => {
   const state = await installProfessionalMock(page);
-  state.directorAutonomy = "AUTO";
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   const inspector = page.getByTestId("shot-inspector");
   await inspector.getByTestId("shot-generate-more").getByRole("button").first().click();
   await inspector.getByTestId("delegate-keyframe-to-director").click();
+  const drawer = page.getByTestId("shot-preflight-drawer");
+  await expect(drawer.getByTestId("preflight-wire-fingerprint")).toHaveText("b".repeat(64));
+  expect(state.editing.requests.filter((request) => request.path.endsWith("/executions"))).toEqual(
+    [],
+  );
+  await drawer.getByRole("button", { name: "确认委托导演" }).click();
 
   // Wait for the delegation request before asserting the panel state: under a
   // loaded host the request can outlive the default attribute-retry window.
@@ -339,7 +344,7 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
 
   await page.goto(`/projects/${PROJECT_ID}/production`);
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
-  await expect(page.locator(".qc-project-mode")).toHaveText("项目总览");
+  await expect(page.locator(".qc-project-mode")).toHaveText("制作进度");
   await expect(page.locator(".qc-content-grid")).toHaveClass(/no-inspector/);
 
   // Keep the Asset page's own data requests isolated while asserting that the

@@ -1,5 +1,8 @@
 import { createRoute } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 
+import { fetchProject } from "../features/project/api";
+import { queryKeys } from "../lib/queryKeys";
 import { LazyScriptWorkspace } from "./pages";
 import { projectRoute } from "./projects.$projectId";
 
@@ -30,10 +33,17 @@ function ScriptPage() {
   const { projectId } = projectScriptRoute.useParams();
   const { goalId, planId, goalEpoch } = projectScriptRoute.useSearch();
   const navigate = projectScriptRoute.useNavigate();
+  const project = useQuery({
+    queryKey: queryKeys.project.detail(projectId),
+    queryFn: () => fetchProject(projectId),
+    staleTime: 30_000,
+    retry: false,
+  });
   return (
     <LazyScriptWorkspace
       key={projectId}
       projectId={projectId}
+      project={project.data}
       arrangementPlan={
         goalId && planId && goalEpoch !== undefined
           ? { master_run_id: goalId, plan_id: planId, control_epoch: goalEpoch }

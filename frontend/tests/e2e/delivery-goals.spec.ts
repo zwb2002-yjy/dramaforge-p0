@@ -86,6 +86,7 @@ test("从目标进入剧本后只将点选的分集采纳绑定到该计划", as
   await page.getByRole("link", { name: "按此计划采纳分集" }).click();
   await expect(page.getByText(/此次采纳的分集将作为交付核验依据/)).toBeVisible();
   await page.getByLabel("故事方向").fill("两集灯会");
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await page.getByLabel("剧本文本").fill("# 第 1 集 — 灯会");
   await page.getByTestId("story-proposal-create").click();
   await expect(page.getByTestId("story-proposal-preview")).toBeVisible();

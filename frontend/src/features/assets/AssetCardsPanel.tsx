@@ -157,7 +157,6 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
     <div data-testid="asset-cards-panel" className="qc-project-page">
       <PageHeader
         title="项目资产"
-        description="让角色、画面与声音，在这里相遇。"
         actions={
           <>
             <Badge>{assets.isPending ? "读取中…" : `${rows.length} 项素材`}</Badge>
@@ -169,10 +168,11 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
       {newSetting && (
         <NewAssetSetting
           projectId={projectId}
+          initialKind={kindFilter}
           onClose={() => setNewSetting(false)}
-          onCreated={() => {
+          onCreated={(asset) => {
             invalidate();
-            setKindFilter("");
+            if (kindFilter) setKindFilter(asset.kind);
             setStatusFilter("");
             setNameFilter("");
             setTagFilter("");

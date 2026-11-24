@@ -21,8 +21,6 @@ export async function updateWorkspaceState(
 
 export type ProjectCreativeProfileRead = components["schemas"]["ProjectCreativeProfileRead"];
 
-export type CreativeAutonomy = "AUTO" | "ASSIST" | "MANUAL";
-
 export function fetchProject(projectId: string, workspaceId?: string): Promise<ProjectRead> {
   return apiGet<ProjectRead>(`/api/v1/projects/${projectId}`, workspaceId);
 }
@@ -81,20 +79,6 @@ export async function resolveProjectWorkspace(
   );
 }
 
-export async function updateProjectCreativeProfile(
-  projectId: string,
-  expected_version: number,
-  director_autonomy: CreativeAutonomy,
-): Promise<ProjectCreativeProfileRead> {
-  const csrf = await fetchCsrf();
-  return apiSend<ProjectCreativeProfileRead>(
-    "PATCH",
-    `/api/v1/projects/${projectId}/creative-profile`,
-    { expected_version, director_autonomy },
-    csrf,
-  );
-}
-
 export async function createProject(
   input: Pick<
     components["schemas"]["ProjectCreate"],
@@ -108,9 +92,6 @@ export async function createProject(
     | "genre_key"
     | "style_key"
     | "aspect_ratio"
-    | "start_type"
-    | "template_key"
-    | "director_autonomy"
   >,
 ): Promise<components["schemas"]["ProjectRead"]> {
   const csrf = await fetchCsrf();

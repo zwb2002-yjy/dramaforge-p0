@@ -29,7 +29,7 @@ function show() {
       />
     </QueryClientProvider>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "风格与题材（可选）" }));
+  fireEvent.click(screen.getByRole("button", { name: "作品规格与风格（可选）" }));
   return onCreated;
 }
 it("submits the explicit type and style in the single creation request", async () => {

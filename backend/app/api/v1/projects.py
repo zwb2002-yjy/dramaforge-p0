@@ -1,9 +1,8 @@
-"""Project HTTP routes (S1.2 + V1 CreativeTemplate profile)."""
+"""Project and creative direction HTTP routes."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -36,9 +35,6 @@ class ProjectCreate(ProjectIntent):
     name: str = Field(min_length=1, max_length=160)
     aspect_ratio: str = Field(pattern="^(9:16|16:9)$")
     target_platform: str = Field(default="general", max_length=40)
-    start_type: Literal["TEMPLATE", "FREE"] = "FREE"
-    template_key: str | None = Field(default=None, max_length=80)
-    template_version: str | None = Field(default=None, max_length=40)
     genre_key: str | None = Field(default=None, max_length=80)
     style_key: str | None = Field(default=None, max_length=80)
 
@@ -58,10 +54,6 @@ class ProjectUpdate(BaseModel):
 class ProjectCreativeProfileRead(BaseModel):
     id: UUID
     project_id: UUID
-    start_type: str
-    created_from_template_key: str | None
-    template_version: str | None
-    template_contract_hash: str | None
     selected_genre: str | None
     selected_style_ids: list[str]
     selected_skill_ids: list[str]
@@ -94,16 +86,16 @@ def _profile_read(profile: ProjectCreativeProfile) -> ProjectCreativeProfileRead
     return ProjectCreativeProfileRead(
         id=profile.id,
         project_id=profile.project_id,
-        start_type=profile.start_type,
-        created_from_template_key=profile.created_from_template_key,
-        template_version=profile.template_version,
-        template_contract_hash=profile.template_contract_hash,
         selected_genre=profile.selected_genre,
         selected_style_ids=list(profile.selected_style_ids or []),
         selected_skill_ids=list(profile.selected_skill_ids or []),
         selected_shot_language=profile.selected_shot_language,
         asset_slot_requirements=dict(profile.asset_slot_requirements or {}),
-        strategy_snapshot=dict(profile.strategy_snapshot or {}),
+        strategy_snapshot={
+            key: value
+            for key, value in (profile.strategy_snapshot or {}).items()
+            if key in {"creative_capabilities", "creative_direction", "creative_direction_comparison"}
+        },
         version=profile.version,
     )
 
@@ -165,9 +157,6 @@ async def create_project(
         planned_duration_seconds=body.planned_duration_seconds,
         planned_episode_count=body.planned_episode_count,
         target_platform=body.target_platform,
-        start_type=body.start_type,
-        template_key=body.template_key,
-        template_version=body.template_version,
         genre_key=body.genre_key,
         style_key=body.style_key,
     )

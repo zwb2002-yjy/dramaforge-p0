@@ -1,48 +1,20 @@
+import type { ReactNode } from "react";
 import { Col, Disclosure, Form, Input, Row, Select, Textarea } from "../../components/ui";
 import { WORK_TYPE_LABELS, type ProjectIntentValues, type ProjectWorkType } from "./projectIntent";
 
 export function ProjectIntentFields({
   expanded = false,
   allowUnconfirmed = false,
+  additionalOptions,
 }: {
   expanded?: boolean;
   allowUnconfirmed?: boolean;
+  additionalOptions?: ReactNode;
 }) {
   const form = Form.useFormInstance<ProjectIntentValues>();
   const workType = Form.useWatch("workType", form) ?? "";
-  const details = (
+  const plan = (
     <>
-      <Form.Item
-        label="想做什么"
-        name="creativeGoal"
-        rules={[
-          {
-            validator: async (_, value: string | undefined) => {
-              if ([...(value ?? "")].length > 16000) throw new Error("创作目标最多16000字");
-            },
-          },
-        ]}
-      >
-        <Textarea
-          rows={3}
-          maxLength={32000}
-          aria-label="想做什么"
-          placeholder="例如：介绍古城传统节庆，让观众愿意来体验。"
-        />
-      </Form.Item>
-      <Form.Item
-        label="给谁看"
-        name="audience"
-        rules={[
-          {
-            validator: async (_, value: string | undefined) => {
-              if ([...(value ?? "")].length > 2000) throw new Error("受众描述最多2000字");
-            },
-          },
-        ]}
-      >
-        <Input maxLength={4000} aria-label="给谁看" placeholder="例如：社区居民、游客或青少年" />
-      </Form.Item>
       <Row gutter={["var(--df-space-4)", "var(--df-space-4)"]}>
         <Col xs={24} sm={12}>
           <Form.Item
@@ -106,6 +78,7 @@ export function ProjectIntentFields({
           </Col>
         )}
       </Row>
+      {additionalOptions}
     </>
   );
   return (
@@ -124,7 +97,38 @@ export function ProjectIntentFields({
           ))}
         </Select>
       </Form.Item>
-      {expanded ? details : <Disclosure title="创作目标与计划（可选）">{details}</Disclosure>}
+      <Form.Item
+        label="想做什么"
+        name="creativeGoal"
+        rules={[
+          {
+            validator: async (_, value: string | undefined) => {
+              if ([...(value ?? "")].length > 16000) throw new Error("创作目标最多16000字");
+            },
+          },
+        ]}
+      >
+        <Textarea
+          rows={3}
+          maxLength={32000}
+          aria-label="想做什么"
+          placeholder="例如：介绍古城传统节庆，让观众愿意来体验。"
+        />
+      </Form.Item>
+      <Form.Item
+        label="给谁看"
+        name="audience"
+        rules={[
+          {
+            validator: async (_, value: string | undefined) => {
+              if ([...(value ?? "")].length > 2000) throw new Error("受众描述最多2000字");
+            },
+          },
+        ]}
+      >
+        <Input maxLength={4000} aria-label="给谁看" placeholder="例如：社区居民、游客或青少年" />
+      </Form.Item>
+      {expanded ? plan : <Disclosure title="作品规格与风格（可选）">{plan}</Disclosure>}
     </>
   );
 }

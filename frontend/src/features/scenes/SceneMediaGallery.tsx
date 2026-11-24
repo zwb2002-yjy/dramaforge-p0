@@ -190,7 +190,7 @@ export function SceneMediaGallery({
                       </a>
                       {(frameId || videoId) && (
                         <a
-                          href={`/projects/${encodeURIComponent(projectId)}/review?shotId=${encodeURIComponent(shot.id)}`}
+                          href={`/projects/${encodeURIComponent(projectId)}/review?shotId=${encodeURIComponent(shot.id)}&from=scenes`}
                           aria-label={`审片镜头 ${shot.shot_number}`}
                         >
                           审片

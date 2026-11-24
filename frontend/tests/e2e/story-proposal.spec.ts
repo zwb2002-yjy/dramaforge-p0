@@ -87,6 +87,15 @@ async function installStoryMock(page: Page) {
     const method = request.method();
     const path = url.pathname;
     if (path === "/api/v1/auth/csrf") return json(route, { csrf_token: "csrf-e2e" });
+    if (path === "/api/v1/auth/me" && method === "GET") {
+      return json(route, { id: "owner-story", display_name: "创作者", email: "story@example.com" });
+    }
+    if (path === "/api/v1/status" && method === "GET") {
+      return json(route, { runtime_admission_mode: "normal" });
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/director/threads` && method === "GET") {
+      return json(route, null);
+    }
     if (path === `/api/v1/projects/${PROJECT_ID}/script`) {
       return json(route, scriptWorkspace(acceptedEpisodeOnly));
     }
@@ -198,6 +207,7 @@ test("Story proposal: create typed diff, partial accept only the episode", async
   await expect(page.getByTestId("story-proposal-composer")).toBeVisible();
 
   await page.getByLabel("故事方向").fill("双人冲突反转短剧");
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await page.getByLabel("剧本文本").fill(DRAFT);
   await page.getByTestId("story-proposal-create").click();
 
@@ -212,7 +222,9 @@ test("Story proposal: create typed diff, partial accept only the episode", async
   await shotCheckbox.uncheck();
   await page.getByTestId("story-proposal-apply-selected").click();
 
-  await expect(page.getByRole("status")).toContainText("故事更新完成");
+  await expect(page.getByTestId("project-script-page").getByRole("status")).toContainText(
+    "故事更新完成",
+  );
   await expect(page.getByTestId("script-episodes")).toContainText("双人冲突");
   await expect(page.getByTestId("script-episodes")).not.toContainText("咖啡厅");
   expect(state.unmatched).toEqual([]);
@@ -229,6 +241,8 @@ test("Story proposal: a brief generates an audited draft and reject-all keeps St
 
   await expect(page.getByTestId("story-proposal-preview")).toBeVisible();
   await expect(page.getByLabel("剧本文本")).toHaveValue(DRAFT);
+  await expect(page.getByLabel("剧本文本")).not.toBeVisible();
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await expect(page.getByTestId("story-proposal-create")).toHaveCount(0);
   await expect(page.getByTestId("story-draft-preview").locator(".qc-script-raw")).toHaveText(DRAFT);
   await expect(page.getByTestId("story-generation-evidence")).toContainText("upstream/story-e2e");
@@ -240,7 +254,7 @@ test("Story proposal: a brief generates an audited draft and reject-all keeps St
   });
 
   await page.getByTestId("story-proposal-reject-all").click();
-  await expect(page.getByRole("status")).toContainText("拒绝 3");
+  await expect(page.getByTestId("project-script-page").getByRole("status")).toContainText("拒绝 3");
   await expect(page.getByTestId("script-empty")).toBeVisible();
   await expect(page.getByTestId("script-episodes")).toHaveCount(0);
 

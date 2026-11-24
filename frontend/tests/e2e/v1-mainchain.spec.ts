@@ -121,6 +121,7 @@ test("unified main chain: Story proposal apply reaches the same Scene Workbench"
   await page.goto(`/projects/${PROJECT_ID}/script`);
   await page.getByTestId("story-proposal-composer").waitFor();
   await page.getByLabel("故事方向").fill("双人冲突反转短剧");
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await page.getByLabel("剧本文本").fill(DRAFT);
   await page.getByTestId("story-proposal-create").click();
   await page.getByTestId("story-proposal-preview").waitFor();

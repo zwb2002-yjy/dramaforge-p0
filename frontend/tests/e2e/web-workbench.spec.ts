@@ -128,11 +128,10 @@ test("lobby, creation and workspace management are separate tasks", async ({ pag
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await expect(page.getByRole("heading", { name: "新建项目", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();
-  const startType = page.getByRole("combobox", { name: "创作起点" });
-  await expect(startType).not.toBeVisible();
+  await expect(page.getByRole("combobox", { name: "作品类型" })).toBeVisible();
   await expect(page.getByRole("button", { name: "创建并进入工作台" })).toBeInViewport();
-  await page.getByRole("button", { name: "创作起点与模式" }).click();
-  await expect(startType).toBeVisible();
+  await page.getByRole("button", { name: "作品规格与风格（可选）" }).click();
+  await expect(page.getByRole("combobox", { name: "画幅" })).toBeVisible();
   await page.goto("/?panel=workspace");
   await expect(page.getByRole("heading", { name: "工作空间", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();

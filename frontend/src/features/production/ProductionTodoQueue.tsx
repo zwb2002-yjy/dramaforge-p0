@@ -30,12 +30,16 @@ function TodoLink({
   if (!rejected && item.category === "awaiting_review" && item.artifact_id) {
     return (
       <a
-        href={reviewTargetHref(projectId, {
-          shotId: item.shot_id,
-          artifactId: item.artifact_id,
-          stage: item.stage === "image_keyframe" ? "formal_keyframe" : "formal_video",
-          reviewKind: item.stage === "image_keyframe" ? "identity" : "video_drift",
-        })}
+        href={reviewTargetHref(
+          projectId,
+          {
+            shotId: item.shot_id,
+            artifactId: item.artifact_id,
+            stage: item.stage === "image_keyframe" ? "formal_keyframe" : "formal_video",
+            reviewKind: item.stage === "image_keyframe" ? "identity" : "video_drift",
+          },
+          { from: "production" },
+        )}
       >
         {children}
       </a>

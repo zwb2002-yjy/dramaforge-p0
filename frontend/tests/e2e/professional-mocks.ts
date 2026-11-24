@@ -471,10 +471,6 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         creative_profile: {
           id: "profile-professional",
           project_id: PROJECT_ID,
-          start_type: "FREE",
-          created_from_template_key: null,
-          template_version: null,
-          template_contract_hash: null,
           selected_genre: null,
           selected_style_ids: [],
           selected_skill_ids: [],
@@ -891,7 +887,17 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
       });
     }
     if (path.endsWith("/model-profile") && method === "GET") {
-      return json(route, { id: "project-profile", name: "当前项目", bindings: {}, version: 1 });
+      return json(route, {
+        id: null,
+        project_id: PROJECT_ID,
+        workspace_id: WORKSPACE_ID,
+        version: 0,
+        initialized: false,
+        migration_state: "ready",
+        media: { image: null, video: null, voice: null },
+        bindings: {},
+        configuration_conflicts: [],
+      });
     }
     if (path.endsWith("/assets") && method === "GET") return json(route, state.assets);
     if (path.endsWith("/assets") && method === "POST") {

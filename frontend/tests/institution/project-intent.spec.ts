@@ -28,15 +28,17 @@ for (const [kind, label, episodes] of [
   ["serial_comic", "多集连续漫剧", 3],
 ] as const) {
   test(`${label}: create, preview, confirm and reload real project intent`, async ({ page }) => {
+    if (kind === "serial_comic") test.setTimeout(120_000);
     await register(page);
     const name = `${label}-${randomUUID().slice(0, 8)}`;
     await page.goto("/?create=true");
     await expect(page.getByRole("textbox", { name: "项目名", exact: true })).toBeEnabled();
     await page.getByRole("textbox", { name: "项目名", exact: true }).fill(name);
     await selectValue(page.getByRole("combobox", { name: "作品类型", exact: true }), kind);
-    await page.getByRole("button", { name: "创作目标与计划（可选）" }).click();
     await page.getByRole("textbox", { name: "想做什么" }).fill("介绍地方节庆文化");
     await page.getByRole("textbox", { name: "给谁看" }).fill("社区居民");
+    await expect(page.getByRole("combobox", { name: "创作起点" })).toHaveCount(0);
+    await page.getByRole("button", { name: "作品规格与风格（可选）" }).click();
     await page.getByRole("textbox", { name: "目标总时长", exact: true }).fill("60");
     if (episodes !== null)
       await page.getByRole("textbox", { name: "计划集数" }).fill(String(episodes));
@@ -55,9 +57,21 @@ for (const [kind, label, episodes] of [
     expect(typeof created.planned_duration_seconds).toBe("string");
     expect(Number(created.planned_duration_seconds)).toBe(60);
     expect(created.planned_episode_count).toBe(episodes);
+    expect(created.creative_profile).not.toHaveProperty("created_from_template_key");
     await expect(page).toHaveURL(new RegExp(`/projects/${created.id}/?$`));
     await expect(page.getByRole("region", { name: "项目概览" })).toContainText("介绍地方节庆文化");
     await expect(page.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
+    if (kind === "animation_promo") {
+      await page.getByRole("link", { name: "视频素材", exact: true }).click();
+      await page.getByRole("button", { name: "新建素材设定" }).click();
+      const assetDialog = page.getByRole("dialog", { name: "新建素材设定" });
+      await expect(assetDialog.locator('[data-selected-value="video"]')).toBeVisible();
+      await assetDialog.getByRole("textbox").fill("地方节庆原始画面");
+      await assetDialog.getByRole("button", { name: "保存设定草稿" }).click();
+      await expect(assetDialog).toHaveCount(0);
+      await page.getByRole("link", { name: "返回项目概览" }).click();
+      await expect(page.getByRole("heading", { name: "已有素材，尚未制作镜头" })).toBeVisible();
+    }
     // An empty project already has a direction; the first script remains a proposal until Apply.
     await page.getByRole("button", { name: "创作方向", exact: true }).click();
     const direction = "用祖孙两代讲述元宵灯会，只取可核对的地方习俗。";
@@ -69,6 +83,9 @@ for (const [kind, label, episodes] of [
       .getByRole("link", { name: "内容", exact: true })
       .click();
     await expect(page.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: `${label}的故事方向` })).toBeVisible();
+    await expect(page.getByLabel("故事方向")).toHaveValue("介绍地方节庆文化");
+    await expect(page.getByLabel("剧本文本")).not.toBeVisible();
     const formal = async () => {
       const result = await page.request.get(`/api/v1/projects/${created.id}/script`, {
         headers: { "X-Workspace-Id": created.workspace_id },
@@ -86,11 +103,25 @@ for (const [kind, label, episodes] of [
 画面：孙女提起彩灯
 对白：这盏灯是谁做的？`;
       await page.getByLabel("故事方向").fill("从古城灯会开始讲述。");
+      const manualEntry = page.getByRole("button", { name: "手工编辑或导入" });
+      await manualEntry.click();
       await page.getByLabel("剧本文本").fill(draft);
+      if (episode === 1) {
+        await page.reload();
+        await expect(page.getByLabel("剧本文本")).not.toBeVisible();
+        await manualEntry.click();
+        await expect(page.getByLabel("剧本文本")).toHaveValue(draft);
+      }
       await page.getByTestId("story-proposal-create").click();
       await expect(page.getByTestId("story-proposal-preview")).toBeVisible();
       expect((await formal()).episodes).toHaveLength(episode - 1);
-      await page.getByTestId("story-proposal-apply-all").click();
+      if (kind === "serial_comic") {
+        if (episode === 1) {
+          await page.reload();
+          await page.getByRole("button", { name: "查看并确认提案" }).click();
+        }
+        await page.getByRole("button", { name: `采用第 ${episode} 集已选内容` }).click();
+      } else await page.getByTestId("story-proposal-apply-all").click();
       await expect.poll(async () => (await formal()).episodes.length).toBe(episode);
       await page.reload();
       await expect(page.getByTestId("project-script-page")).toBeVisible();

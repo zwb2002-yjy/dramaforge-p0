@@ -54,7 +54,7 @@ function mockHomeAuth(ownerInitialized: boolean) {
   });
 }
 
-function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true) {
+function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true, hasContent = false) {
   vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
     const url = String(input);
     if (!sessionValid() && url.includes("/api/v1/projects/")) {
@@ -97,6 +97,10 @@ function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true) {
     )
       return json([]);
     if (url.endsWith("/opencut-manifest")) return json({ tracks: [], shots: [] });
+    if (url.endsWith("/script"))
+      return json({ document: null, episodes: hasContent ? [{ episode_number: 1 }] : [] });
+    if (url.endsWith("/assets"))
+      return json(hasContent ? [{ id: "image-1", status: "draft" }] : []);
     if (url.includes("/production-history/runs?")) return json({ items: [], next_cursor: null });
     if (url.endsWith("/scenes/scene-1/workspace"))
       return json({
@@ -119,11 +123,6 @@ function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true) {
         creative_profile: {
           id: "profile-1",
           project_id: "project-1",
-          start_type: "FREE",
-          created_from_template_key: null,
-          template_version: null,
-          template_contract_hash: null,
-          director_autonomy: "ASSIST",
           selected_genre: null,
           selected_style_ids: [],
           selected_skill_ids: [],
@@ -434,7 +433,7 @@ describe("Workstation shell", () => {
     renderApp("/projects/project-1/production");
     const panel = await screen.findByTestId("production-mode");
     expect(panel).toBeInTheDocument();
-    expect(panel).toHaveTextContent("项目总览");
+    expect(panel).toHaveTextContent("制作进度");
     const projectShell = screen.getByTestId("project-workspace-shell");
     expect(projectShell).toBeInTheDocument();
     expect(projectShell).toHaveTextContent("乌镇宣传片");
@@ -475,6 +474,16 @@ describe("Workstation shell", () => {
       "href",
       "/projects/project-1/script",
     );
+  });
+
+  it("shows existing story and assets even if the project has no shots", async () => {
+    mockAuthenticatedHome(1, () => true, true);
+    renderApp("/projects/project-1");
+    const overview = within(await screen.findByRole("region", { name: "项目概览" }));
+    expect(await overview.findByText("已有故事和素材，尚未制作镜头")).toBeVisible();
+    expect(overview.getByRole("link", { name: "查看故事剧本" })).toBeVisible();
+    expect(overview.getByRole("link", { name: "查看项目素材" })).toBeVisible();
+    expect(overview.queryByText("从一个想法开始")).not.toBeInTheDocument();
   });
 
   it("opens the default-model settings section at its stable route", async () => {

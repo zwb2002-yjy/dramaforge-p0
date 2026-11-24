@@ -27,8 +27,6 @@ def test_duplicate_project_name_returns_business_conflict(client: TestClient) ->
         "workspace_id": workspace_id,
         "name": "新短剧",
         "aspect_ratio": "9:16",
-        "start_type": "FREE",
-        "director_autonomy": "ASSIST",
     }
 
     created = client.post(

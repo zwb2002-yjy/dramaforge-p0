@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { resolveProjectWorkspace } from "../../features/project/api";
+import { reviewOriginSearch } from "../../features/review/reviewTarget";
 import { ApiError } from "../../lib/api";
 import {
   getSelectedWorkspaceId,
@@ -336,22 +337,54 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const creationView = creationViewFromPath(pathname);
   // Return links use a stable parent (or the validated settings origin), not
   // browser history, so they also work after a refresh or a direct visit.
-  const backTarget = pathname.startsWith("/settings/projects/")
-    ? { to: "/settings/models", search: settingsSearch, label: "返回模型设置" }
-    : primary === "settings"
-      ? {
-          to: returnUrl.pathname,
-          search: returnSearch,
-          hash: returnUrl.hash.slice(1),
-          label: navigationProjectId ? "返回工作台" : "返回我的项目",
-        }
-      : projectId && /^\/projects\/[^/]+\/scenes\/[^/]+$/.test(pathname)
-        ? { to: `/projects/${projectId}/scenes`, search: {}, label: "返回场景" }
-        : projectId && creationViewFromPath(pathname) === "review" && pathname.endsWith("/review")
-          ? { to: `/projects/${projectId}/production`, search: {}, label: "返回项目总览" }
-          : projectId || location.search.panel || location.search.create
-            ? { to: "/", search: {}, label: "返回我的项目" }
-            : null;
+  let backTarget: {
+    to: string;
+    search: Record<string, unknown>;
+    hash?: string;
+    label: string;
+  } | null = null;
+  if (pathname.startsWith("/settings/projects/")) {
+    backTarget = { to: "/settings/models", search: settingsSearch, label: "返回模型设置" };
+  } else if (primary === "settings") {
+    backTarget = {
+      to: returnUrl.pathname,
+      search: returnSearch,
+      hash: returnUrl.hash.slice(1),
+      label: navigationProjectId ? "返回工作台" : "返回我的项目",
+    };
+  } else if (projectId && !projectOverview) {
+    const projectPath = `/projects/${projectId}`;
+    const origin = creationView === "review" ? reviewOriginSearch(location.search) : {};
+    const shotSearch =
+      typeof location.search.shotId === "string" ? { shotId: location.search.shotId } : {};
+    if (/^\/projects\/[^/]+\/scenes\/[^/]+$/.test(pathname) || origin.from === "scenes") {
+      backTarget = { to: `${projectPath}/scenes`, search: {}, label: "返回场景" };
+    } else if (origin.from === "scene") {
+      backTarget = {
+        to: `${projectPath}/scenes/${origin.sceneId}`,
+        search: shotSearch,
+        label: "返回分镜",
+      };
+    } else if (origin.from === "production") {
+      backTarget = { to: `${projectPath}/production`, search: {}, label: "返回制作进度" };
+    } else if (origin.from === "review") {
+      backTarget = { to: `${projectPath}/review`, search: shotSearch, label: "返回审片" };
+    } else {
+      backTarget = {
+        to: projectPath,
+        search:
+          origin.from === "overview"
+            ? {
+                previewShot: location.search.shotId,
+                previewArtifact: location.search.artifactId,
+              }
+            : {},
+        label: "返回项目概览",
+      };
+    }
+  } else if (location.search.panel || location.search.create) {
+    backTarget = { to: "/", search: {}, label: "返回我的项目" };
+  }
   const pageReturn = backTarget && (
     <nav
       className={primary === "project" ? "studio-parent-return" : "df-workspace-return"}
@@ -503,7 +536,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                 <nav aria-label="创作导航">
                   <ContextLink
                     active={pathname.replace(/\/$/, "") === `/projects/${projectId}`}
-                    label="项目"
+                    label="项目概览"
                     to={`/projects/${projectId}`}
                     icon={Clapperboard}
                   />
@@ -590,7 +623,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     />
                     <ContextLink
                       active={creationView === "production"}
-                      label="制作进度"
+                      label={PROJECT_VIEW_LABELS.production}
                       to={`/projects/${projectId}/production`}
                       icon={Clapperboard}
                     />

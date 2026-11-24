@@ -17,6 +17,7 @@ Owner提供的[首版交互参考图](prototypes/owner-reference.png)为原样�
 每个区域一个主操作，结构容器通过留白而非重复描边分层。全局画布为纯色，只有素材占位封面可使用 Token 定义的低对比渐变；真实媒体不加滤镜、色偏或装饰覆盖。
 机构版Owner N08明确采用左侧项目/资产导航、中央作品、右侧持续Director聊天，替代此前“不引入常驻聊天层”的旧布局约束。
 右侧对话与中央结果使用同一候选身份，不创建另一套正式内容；具体信息架构见FRONTEND_WORKBENCH机构版D6合同。
+建项先展示项目名、作品类型、创作目标与受众，其余规格收进可选折叠区。故事页以已保存内容、讨论和候选提案为主，手工剧本与结构化导入通过折叠区进入。项目概览是工作区根页，制作进度从制作工具进入。空视图按当前已有内容显示状态和下一步入口。
 
 ### 1.1 强调色分工（强制）
 
@@ -75,7 +76,7 @@ Material 视觉语言及 Emotion 样式层。比较依据为各库官方安装�
   用 `RecordList / RecordItem`。这些展示组件沿用既有表面、字级和间距，不在业务 CSS
   复制原语配方。次要技术信息用 `Disclosure`（记录行内使用 `compact`）。
 - 正常界面优先短标题、状态、摘要及动作；文件大小 / 时长使用可读格式。
-- 项目总览的内容导航使用 `Tabs type="line"` 及库的 `items / activeKey` API；方向键、Home / End
+- 制作进度的内容导航使用 `Tabs type="line"` 及库的 `items / activeKey` API；方向键、Home / End
   定位，Enter / Space 激活，页签与面板关系由库维护。本地互斥筛选使用 `SegmentedControl`
   （Ant Design Segmented），方向键改变选择；长选项使用 Ant Design Select 弹层。
   顶栏标签与控件用 `Field layout="inline"`（Form.Item）对齐，视觉统一由库主题管理。

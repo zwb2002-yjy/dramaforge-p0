@@ -1,5 +1,5 @@
 import { Button, Field, Select, Input } from "../../components/ui";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import "./video-review.css";
 
 export interface VideoAnnotation {
@@ -17,6 +17,7 @@ export interface VideoReviewTimelineProps {
   pending?: boolean;
   onAddAnnotation?: (startSeconds: number, endSeconds: number | null) => Promise<void>;
   seekToSeconds?: number | null;
+  previewPlayer?: MutableRefObject<HTMLVideoElement | null>;
 }
 
 /** Playback and selection are local; only the explicit Save button persists a note. */
@@ -29,8 +30,16 @@ export function VideoReviewTimeline({
   note = "",
   pending = false,
   onAddAnnotation,
+  previewPlayer,
 }: VideoReviewTimelineProps) {
-  const video = useRef<HTMLVideoElement>(null);
+  const video = useRef<HTMLVideoElement | null>(null);
+  const setVideo = useCallback(
+    (element: HTMLVideoElement | null) => {
+      video.current = element;
+      if (previewPlayer) previewPlayer.current = element;
+    },
+    [previewPlayer],
+  );
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
   const [position, setPosition] = useState(0);
   const [start, setStart] = useState("0");
@@ -78,7 +87,7 @@ export function VideoReviewTimeline({
         <>
           <video
             key={videoUrl}
-            ref={video}
+            ref={setVideo}
             src={videoUrl}
             aria-label={`${mediaLabel}审片播放器`}
             className="review-video-player"
@@ -92,7 +101,13 @@ export function VideoReviewTimeline({
                 setMediaError(false);
               } else setMediaError(true);
             }}
-            onPlay={() => setPlaying(true)}
+            onPlay={(event) => {
+              if (previewPlayer) previewPlayer.current = event.currentTarget;
+              setPlaying(true);
+            }}
+            onSeeking={(event) => {
+              if (previewPlayer) previewPlayer.current = event.currentTarget;
+            }}
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}
             onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}

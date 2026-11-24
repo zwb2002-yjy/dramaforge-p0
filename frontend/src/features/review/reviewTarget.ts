@@ -18,6 +18,28 @@ export type ReviewTarget = {
   repairStepId?: string;
 };
 
+export type ReviewOrigin = {
+  from?: "overview" | "production" | "scenes" | "scene" | "review";
+  sceneId?: string;
+};
+
+export function reviewOriginSearch(search: Record<string, unknown>): ReviewOrigin {
+  if (
+    search.from === "overview" ||
+    search.from === "production" ||
+    search.from === "scenes" ||
+    search.from === "review"
+  )
+    return { from: search.from };
+  if (
+    search.from === "scene" &&
+    typeof search.sceneId === "string" &&
+    /^[a-zA-Z0-9-]+$/.test(search.sceneId)
+  )
+    return { from: "scene", sceneId: search.sceneId };
+  return {};
+}
+
 export function reviewTargetSearch(search: Record<string, unknown>): ReviewTargetSearch {
   const result: ReviewTargetSearch = {};
   for (const key of [
@@ -49,9 +71,13 @@ export function parseReviewTarget(search: ReviewTargetSearch): ReviewTarget | nu
   return search as ReviewTarget;
 }
 
-export function reviewTargetHref(projectId: string, target: ReviewTarget): string {
+export function reviewTargetHref(
+  projectId: string,
+  target: ReviewTarget,
+  origin?: ReviewOrigin,
+): string {
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(target)) {
+  for (const [key, value] of Object.entries({ ...target, ...origin })) {
     if (value !== undefined) query.set(key, value);
   }
   return `/projects/${encodeURIComponent(projectId)}/review?${query}`;

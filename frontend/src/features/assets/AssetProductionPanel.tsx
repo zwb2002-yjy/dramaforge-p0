@@ -4,6 +4,7 @@ import { Button, Dialog, Field, Input, Select, Textarea } from "../../components
 import { EgressSummary } from "../../components/EgressSummary";
 import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindingSelect";
 import { artifactContentUrl } from "../../lib/api";
+import { ASSET_KIND_LABEL } from "../../lib/assetLabels";
 import { nodeRunStatusLabel } from "../../lib/runLabels";
 import {
   assetDecisionKey,
@@ -18,15 +19,17 @@ import {
 
 export function NewAssetSetting({
   projectId,
+  initialKind,
   onClose,
   onCreated,
 }: {
   projectId: string;
+  initialKind?: string;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (asset: AssetRead) => void;
 }) {
   const [name, setName] = useState(""),
-    [kind, setKind] = useState("character"),
+    [kind, setKind] = useState(initialKind || "character"),
     [key, setKey] = useState(assetDecisionKey);
   const create = useMutation({
     mutationFn: () => createAssetDraft(projectId, key, name.trim(), kind),
@@ -72,13 +75,7 @@ export function NewAssetSetting({
             setKind(v);
             setKey(assetDecisionKey());
           }}
-          options={[
-            { value: "character", label: "人物" },
-            { value: "scene", label: "场景" },
-            { value: "image", label: "图片" },
-            { value: "video", label: "视频" },
-            { value: "audio", label: "声音" },
-          ]}
+          options={Object.entries(ASSET_KIND_LABEL).map(([value, label]) => ({ value, label }))}
         />
       </Field>
       {create.isError && <p role="alert">{create.error.message}</p>}

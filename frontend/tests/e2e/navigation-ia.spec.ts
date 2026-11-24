@@ -130,7 +130,7 @@ test("global navigation owns projects and settings; the project top bar controls
 test("Project navigation survives losing tab-scoped context", async ({ page }) => {
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/script`);
-  await expect(page.getByLabel("剧本文本")).toBeVisible();
+  await expect(page.getByLabel("故事方向")).toBeVisible();
 
   await page.evaluate(() => sessionStorage.clear());
   await page.getByRole("link", { name: "平台设置", exact: true }).click();
@@ -138,7 +138,7 @@ test("Project navigation survives losing tab-scoped context", async ({ page }) =
   await page.getByRole("link", { name: "返回工作台", exact: true }).click();
 
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}/script`);
-  await expect(page.getByLabel("剧本文本")).toBeVisible();
+  await expect(page.getByLabel("故事方向")).toBeVisible();
   await expect(page.getByText(/workspace context required/)).toHaveCount(0);
 });
 
@@ -270,7 +270,7 @@ test("mobile Production prioritizes the cross-scene overview and progressively d
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/projects/${PROJECT_ID}/production`);
 
-  await expect(page.getByRole("heading", { level: 1, name: "项目总览" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "制作进度" })).toBeVisible();
   const monitor = page.getByTestId("production-monitor");
   await expect(monitor).toBeVisible();
   await expect(page.getByRole("tab", { name: "作品进度", exact: true })).toHaveAttribute(
@@ -520,25 +520,23 @@ test("new project keeps essentials visible and retains collapsed options without
   await expect(page.getByRole("region", { name: "新建项目" })).toBeVisible();
   await expect(page.getByLabel("项目名", { exact: true })).toBeFocused();
   await expect(page.getByLabel("新项目工作空间")).toHaveCount(0);
-  await expect(page.getByLabel("创作起点", { exact: true })).not.toBeVisible();
+  await expect(page.getByLabel("想做什么", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("给谁看", { exact: true })).toBeVisible();
   await page.getByLabel("项目名", { exact: true }).fill("未提交的作品");
-  const options = page.getByRole("button", { name: "创作起点与模式", exact: true });
+  const options = page.getByRole("button", { name: "作品规格与风格（可选）", exact: true });
   await options.focus();
   await page.keyboard.press("Enter");
-  await selectValue(page.getByLabel("创作起点", { exact: true }), "TEMPLATE");
-  await selectValue(page.getByLabel("创作模板", { exact: true }), "single_monologue_v1");
-  await selectValue(page.getByLabel("导演参与度", { exact: true }), "MANUAL");
+  await selectValue(page.getByLabel("画幅", { exact: true }), "16:9");
   await options.click();
-  await expect(page.getByLabel("创作模板", { exact: true })).not.toBeVisible();
+  await expect(page.getByLabel("画幅", { exact: true })).not.toBeVisible();
   await options.click();
-  await expectSelectValue(page.getByLabel("创作模板", { exact: true }), "single_monologue_v1");
-  await expectSelectValue(page.getByLabel("导演参与度", { exact: true }), "MANUAL");
+  await expectSelectValue(page.getByLabel("画幅", { exact: true }), "16:9");
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await expect(page.getByRole("region", { name: "新建项目" })).not.toBeVisible();
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await expect(page.getByLabel("项目名", { exact: true })).toHaveValue("未提交的作品");
   await options.click();
-  await expectSelectValue(page.getByLabel("创作模板", { exact: true }), "single_monologue_v1");
+  await expectSelectValue(page.getByLabel("画幅", { exact: true }), "16:9");
   expect(state.editing.requests.filter((request) => request.method !== "GET")).toEqual([]);
 });
 

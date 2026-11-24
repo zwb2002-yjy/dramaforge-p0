@@ -129,7 +129,9 @@ test("create=false is normalized without logging out; only explicit logout chang
   expect(errors).toEqual([]);
 });
 
-test("creation navigation and model settings work without a Director mode control", async ({ page }) => {
+test("creation navigation and model settings work without a Director mode control", async ({
+  page,
+}) => {
   const { writes, errors } = await setup(page);
   await page.setViewportSize({ width: 760, height: 730 });
   await page.goto(`/projects/${PROJECT_ID}/production`);
@@ -190,14 +192,13 @@ test("project model fields fit a narrow window without overlapping or overflowin
   );
   await page.setViewportSize({ width: 600, height: 730 });
   await page.goto(`/settings/projects/${PROJECT_ID}`);
-  // The settings drawer starts closed at this width.
-  // Simple mode groups the text stages; each project media default is an independent binding.
+  // Project media defaults are visible before optional language settings.
   const controls = page.getByTestId("model-profile-settings").getByRole("combobox");
-  await expect(controls).toHaveCount(4);
-  for (const name of ["默认语言模型", "图片默认", "视频默认", "语音默认"]) {
+  await expect(controls).toHaveCount(3);
+  for (const name of ["图片默认", "视频默认", "语音默认"]) {
     await expect(page.getByRole("combobox", { name, exact: true })).toBeVisible();
   }
-  await expect(page.getByTestId("model-picker-audio.tts")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "语言模型", exact: true })).toBeVisible();
   const bounds = await controls.evaluateAll((elements) =>
     elements.map((element) => {
       const parent = element.closest(".ant-form-item")!.getBoundingClientRect();
@@ -281,7 +282,7 @@ test("primary navigation has one selection across the list, project and settings
   await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
   await page.getByTestId("project-navigation-toggle").click();
   const projectNav = page.getByRole("navigation", { name: "创作导航" });
-  await expect(projectNav.getByRole("link", { name: "项目", exact: true })).toHaveAttribute(
+  await expect(projectNav.getByRole("link", { name: "项目概览", exact: true })).toHaveAttribute(
     "aria-current",
     "page",
   );
@@ -351,7 +352,17 @@ test("return links respect production and model parents instead of relying on br
   await home.click();
   await expect(page).toHaveURL("/");
   for (const [path, label, target] of [
-    [`/projects/${PROJECT_ID}/review`, "返回项目总览", `/projects/${PROJECT_ID}/production`],
+    [`/projects/${PROJECT_ID}/review`, "返回项目概览", `/projects/${PROJECT_ID}`],
+    [
+      `/projects/${PROJECT_ID}/review?from=production`,
+      "返回制作进度",
+      `/projects/${PROJECT_ID}/production`,
+    ],
+    [
+      `/projects/${PROJECT_ID}/review?from=scene&sceneId=${SCENE_ID}`,
+      "返回分镜",
+      `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`,
+    ],
     [`/settings/projects/${PROJECT_ID}`, "返回模型设置", "/settings/models"],
   ]) {
     await page.goto(path);

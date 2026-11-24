@@ -54,8 +54,9 @@ test("project cards have equal frames and creation asks for type and style", asy
     (await page.locator(".df-project-card .df-project-cover").last().boundingBox())!.width,
   ).toBeLessThan(boxes[1].width / 3);
   await page.goto("/?create=true");
-  await expect(page.getByRole("combobox", { name: "创作起点", exact: true })).toBeVisible();
-  await page.getByText("风格与题材（可选）", { exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "作品类型", exact: true })).toBeVisible();
+  await expect(page.getByLabel("想做什么")).toBeVisible();
+  await page.getByText("作品规格与风格（可选）", { exact: true }).click();
   await expect(page.getByRole("combobox", { name: "题材偏好", exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "画面风格", exact: true })).toBeVisible();
   await selectValue(page.getByRole("combobox", { name: "题材偏好", exact: true }), "drama");

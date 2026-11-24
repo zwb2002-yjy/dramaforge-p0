@@ -83,14 +83,19 @@ function StepHistory({
             ) &&
             (step.stage === "keyframe_regenerate" || step.stage === "video_rerun") && (
               <a
-                href={reviewTargetHref(projectId, {
-                  shotId,
-                  artifactId: step.result_artifact_id,
-                  stage: step.stage === "keyframe_regenerate" ? "formal_keyframe" : "formal_video",
-                  reviewKind: step.stage === "keyframe_regenerate" ? "identity" : "video_drift",
-                  repairRequestId: request.id,
-                  repairStepId: step.id,
-                })}
+                href={reviewTargetHref(
+                  projectId,
+                  {
+                    shotId,
+                    artifactId: step.result_artifact_id,
+                    stage:
+                      step.stage === "keyframe_regenerate" ? "formal_keyframe" : "formal_video",
+                    reviewKind: step.stage === "keyframe_regenerate" ? "identity" : "video_drift",
+                    repairRequestId: request.id,
+                    repairStepId: step.id,
+                  },
+                  { from: "review" },
+                )}
               >
                 审查本步候选
               </a>
@@ -474,7 +479,7 @@ function ActiveRepair({
       {(request.next_action === "wait" || unknown || pending) && (
         <p>
           <a href={`/projects/${encodeURIComponent(projectId)}/production`}>
-            前往制作总览，在“生成任务”查看原运行及取消入口
+            前往制作进度，在“生成任务”查看原运行及取消入口
           </a>
         </p>
       )}

@@ -6,7 +6,7 @@ test("the overview keeps engine details behind one disclosure and one project na
 }) => {
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/production`);
-  await expect(page.getByRole("heading", { name: "项目总览", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "制作进度", exact: true })).toBeVisible();
   // Only one project navigation exists; there is no second in-page step map.
   await expect(page.getByRole("navigation", { name: "创作流程" })).toHaveCount(0);
   const nav = page.getByRole("navigation", { name: "创作导航", exact: true });
@@ -26,7 +26,7 @@ test("each creative workspace can reach the next stage through studio navigation
     ["assets", "分镜制作", "scenes", true],
     ["scenes", "审片确认", "review", true],
     ["review", "交付", "edit", false],
-    ["edit", "项目", "", false],
+    ["edit", "项目概览", "", false],
   ] as const) {
     await page.goto(`/projects/${PROJECT_ID}/${view}`);
     const navigation = page.getByRole("navigation", { name: "创作导航", exact: true });

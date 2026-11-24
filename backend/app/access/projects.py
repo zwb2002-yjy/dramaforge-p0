@@ -23,7 +23,6 @@ from app.access.project_intent import ProjectIntent, ProjectUpdateImpact, WorkTy
 from app.assets.models import Episode
 from app.delivery.models import Export
 from app.director.creative_capabilities.creative_compiler import CreativeCapabilityCompiler
-from app.director.creative_capabilities.creative_templates import get_creative_template
 from app.director.creative_capabilities.freeze import serialize_compiled_creative_intent
 from app.director.creative_capabilities.packs_library import GENRE_PROFILES, STYLE_PACKS
 from app.shared.db import set_rls_context
@@ -112,9 +111,6 @@ class ProjectService:
         budget_limit: Decimal = Decimal("0"),
         budget_currency: str = "USD",
         target_platform: str = "general",
-        start_type: str = "FREE",
-        template_key: str | None = None,
-        template_version: str | None = None,
         genre_key: str | None = None,
         style_key: str | None = None,
     ) -> Project:
@@ -133,13 +129,6 @@ class ProjectService:
         name = name.strip()
         if not name or len(name) > 160:
             raise ValidationAppError("项目名必须为1至160个字符")
-        if start_type not in {"TEMPLATE", "FREE"}:
-            raise ValidationAppError("start_type must be TEMPLATE or FREE")
-        if start_type == "TEMPLATE" and not template_key:
-            raise ValidationAppError(
-                "template start requires template_key",
-                details={"code": "TEMPLATE_KEY_REQUIRED"},
-            )
         if aspect_ratio not in {"9:16", "16:9"}:
             raise ValidationAppError("aspect_ratio must be 9:16 or 16:9")
         if budget_limit < 0:
@@ -195,49 +184,16 @@ class ProjectService:
             )
         )
         await self._session.flush()
-        template = None
-        if start_type == "TEMPLATE" and template_key:
-            template = get_creative_template(template_key, template_version)
         profile = ProjectCreativeProfile(
             project_id=project.id,
-            start_type=start_type,
-            created_from_template_key=template.key if template else None,
-            template_version=template.version if template else None,
-            template_contract_hash=template.contract_hash if template else None,
-            selected_genre=template.recommended_genre if template else None,
-            selected_style_ids=(list(template.recommended_style_ids) if template else []),
-            selected_skill_ids=(list(template.recommended_skill_ids) if template else []),
-            selected_shot_language=(template.recommended_shot_language if template else None),
-            asset_slot_requirements=(
-                {
-                    "required": list(template.required_asset_slots),
-                    "optional": list(template.optional_asset_slots),
-                }
-                if template
-                else {"required": [], "optional": []}
-            ),
-            strategy_snapshot=(
-                dict(template.model_dump(mode="json"))
-                if template
-                else {
-                    "source": "free",
-                    "shot_planning": "user_directed",
-                    "generation": "keyframe_then_video",
-                    "review": "user_review",
-                    "editing": "user_timeline",
-                }
-            ),
+            selected_genre=genre.genre_key if genre is not None else None,
+            selected_style_ids=[style.style_key] if style is not None else [],
+            asset_slot_requirements={"required": [], "optional": []},
+            strategy_snapshot={},
             version=1,
         )
-        # Only choices explicitly submitted by the creator become execution defaults.
-        # A template's recommendations alone retain their existing proposal-only meaning.
         if genre is not None or style is not None:
-            if genre is not None:
-                profile.selected_genre = genre.genre_key
-            if style is not None:
-                profile.selected_style_ids = [style.style_key]
             profile.strategy_snapshot = {
-                **dict(profile.strategy_snapshot or {}),
                 "creative_capabilities": serialize_compiled_creative_intent(
                     CreativeCapabilityCompiler().compile(genre=genre, style=style)
                 ),
