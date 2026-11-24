@@ -105,7 +105,7 @@ for (const viewport of [
 
     await expectPrimaryVisible(page);
     const secondary = page.locator("#project-navigation");
-    for (const name of ["项目", "资料", "研究", "内容", "素材", "交付"]) {
+    for (const name of ["项目概览", "资料", "研究", "内容", "素材", "交付"]) {
       await expect(secondary.getByRole("link", { name, exact: true })).toBeInViewport({
         ratio: 1,
       });

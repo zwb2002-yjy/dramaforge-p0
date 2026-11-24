@@ -56,7 +56,9 @@ test("project model drilldown preserves the exact saved editing session without 
   const origin = `/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`;
   await page.goto(origin);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
-  await page.getByRole("link", { name: "设置", exact: true }).click();
+  await page.getByRole("link", { name: "平台设置", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/models\?/);
+  expect(new URL(page.url()).searchParams.get("returnTo")).toBe(origin);
   await page.goto(`/settings/projects/${PROJECT_ID}?returnTo=${encodeURIComponent(origin)}`);
   await expect(page.getByTestId("project-settings-page")).toBeVisible();
   expect(new URL(page.url()).searchParams.get("returnTo")).toBe(origin);
