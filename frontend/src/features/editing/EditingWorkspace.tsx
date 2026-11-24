@@ -290,7 +290,6 @@ export function EditingWorkspace({
     rejectionPending,
     repairPending,
     submitSuggestion,
-    submitProactiveSuggestion,
     submitRepairRouting,
     rejectSuggestion,
     clearAfterSave,
@@ -917,14 +916,6 @@ export function EditingWorkspace({
                       建议只形成待审核
                       Proposal，不会应用到时间线；应用后的时间线仍由下方手动编辑和显式保存控制。
                     </p>
-                    <Button
-                      type="button"
-                      data-testid="request-proactive-editing-suggestion"
-                      onClick={submitProactiveSuggestion}
-                      disabled={suggestionPending || !isSessionVersion(currentSessionVersion)}
-                    >
-                      {suggestionPending ? "正在分析…" : "主动分析剪辑节奏"}
-                    </Button>
                     <Field htmlFor="editing-director-suggestion-instruction">
                       导演要求
                       <Textarea

@@ -692,6 +692,10 @@ describe("ShotProductionActions", () => {
     renderActions([], [], onDirectorDelegated);
 
     fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
+    const confirm = await screen.findByRole("button", { name: "确认委托导演" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(calls.some((call) => call.url.endsWith("/executions"))).toBe(false);
+    fireEvent.click(confirm);
 
     await waitFor(() => expect(onDirectorDelegated).toHaveBeenCalledOnce());
     const delegated = calls.find((call) => call.url.includes("/director/runtime/shots/"));
@@ -734,11 +738,8 @@ describe("ShotProductionActions", () => {
     });
     renderActions();
     fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
-    await waitFor(() =>
-      expect(screen.getByTestId("shot-production-error")).toHaveTextContent(
-        "导演委托缺少有效的编译请求确认指纹",
-      ),
-    );
+    await screen.findByTestId("shot-execution-plan-preview");
+    expect(screen.getByRole("button", { name: "确认委托导演" })).toBeDisabled();
     expect(calls.some((url) => url.includes("/director/runtime/shots/"))).toBe(false);
   });
 
@@ -765,8 +766,14 @@ describe("ShotProductionActions", () => {
     renderActions();
 
     fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
+    let confirm = await screen.findByRole("button", { name: "确认委托导演" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
     expect(await screen.findByTestId("shot-production-error")).toHaveTextContent("response lost");
     fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
+    confirm = await screen.findByRole("button", { name: "确认委托导演" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(screen.getByTestId("shot-production-status")).toHaveTextContent("已交给导演执行"),
     );

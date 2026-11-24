@@ -147,21 +147,6 @@ export async function requestEditingDirectorSuggestion(
   );
 }
 
-export async function requestProactiveEditingDirectorSuggestion(
-  projectId: string,
-  sessionId: string,
-  expected_session_version: number,
-  request_key: string,
-): Promise<EditingDirectorSuggestionRead> {
-  const csrf = await fetchCsrf();
-  return apiSend<EditingDirectorSuggestionRead>(
-    "POST",
-    editSessionPath(projectId, `/${encodeURIComponent(sessionId)}/director-proactive-suggestion`),
-    { expected_session_version, request_key },
-    csrf,
-  );
-}
-
 /**
  * Ask the server-side Director whether the current editing issue must go to
  * production Repair.  A can_fix_in_timeline=True response means the caller

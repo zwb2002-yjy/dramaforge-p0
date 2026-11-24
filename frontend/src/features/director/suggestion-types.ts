@@ -7,6 +7,3 @@ export type DirectorInvocationEvidence = components["schemas"]["DirectorInvocati
 
 /** Canonical one-shot Director suggestion preview. */
 export type ShotDirectorSuggestion = components["schemas"]["ShotDirectorSuggestion"];
-export type DirectorRecommendationOperation =
-  components["schemas"]["DirectorRecommendationOperation"];
-export type DirectorRecommendation = components["schemas"]["DirectorRecommendation"];

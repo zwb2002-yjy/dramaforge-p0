@@ -32,6 +32,8 @@ export interface ShotPreflightDrawerProps {
   dirty?: boolean;
   onSaveAndRecompute?: () => void | Promise<void>;
   onConfirmGenerate: () => void | Promise<void>;
+  confirmLabel?: string;
+  confirmationBlocked?: boolean;
   isGenerating?: boolean;
   onAcceptApproximationsChange?: (accepted: boolean) => void;
   approximationsAccepted?: boolean;
@@ -50,6 +52,8 @@ export function ShotPreflightDrawer({
   dirty = false,
   onSaveAndRecompute,
   onConfirmGenerate,
+  confirmLabel = "确认生成",
+  confirmationBlocked = false,
   isGenerating = false,
   onAcceptApproximationsChange,
   approximationsAccepted = false,
@@ -84,6 +88,7 @@ export function ShotPreflightDrawer({
     /^[0-9a-f]{64}$/.test(compilerPreview.wire_fingerprint);
   const canConfirm =
     !dirty &&
+    !confirmationBlocked &&
     !isLoading &&
     !error &&
     Boolean(plan) &&
@@ -115,7 +120,7 @@ export function ShotPreflightDrawer({
           disabled={!canConfirm}
           data-testid="confirm-generate-button"
         >
-          {isGenerating ? "提交中..." : "确认生成"}
+          {isGenerating ? "提交中..." : confirmLabel}
         </AntButton>
       )}
     </div>
@@ -381,15 +386,17 @@ export function ShotPreflightDrawer({
                             {r.purpose}: {r.reason || "格式或尺寸适配"}
                           </div>
                         ))}
-                      <div style={{ marginTop: "8px" }}>
-                        <Checkbox
-                          checked={approximationsAccepted}
-                          onChange={(e) => onAcceptApproximationsChange?.(e.target.checked)}
-                          data-testid="accept-approximations-checkbox"
-                        >
-                          我理解并接受以上模型近似适配
-                        </Checkbox>
-                      </div>
+                      {onAcceptApproximationsChange && (
+                        <div style={{ marginTop: "8px" }}>
+                          <Checkbox
+                            checked={approximationsAccepted}
+                            onChange={(e) => onAcceptApproximationsChange(e.target.checked)}
+                            data-testid="accept-approximations-checkbox"
+                          >
+                            我理解并接受以上模型近似适配
+                          </Checkbox>
+                        </div>
+                      )}
                     </div>
                   }
                 />

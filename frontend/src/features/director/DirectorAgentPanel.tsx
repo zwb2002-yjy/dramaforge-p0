@@ -43,7 +43,6 @@ type Props = {
   shot: ShotLite;
   dirty: boolean;
   onApplied: () => void;
-  visible?: boolean;
 };
 
 const ACTIVE = new Set(["queued", "thinking", "awaiting_user", "awaiting_execution"]);
@@ -70,7 +69,6 @@ export function DirectorAgentPanel(props: Props) {
   const user = useQuery({
     queryKey: queryKeys.auth.currentUser(),
     queryFn: fetchCurrentUser,
-    enabled: props.visible !== false,
     staleTime: 0,
     refetchOnMount: "always",
     retry: false,
@@ -97,7 +95,6 @@ function AgentPanelScope({
   shot,
   dirty,
   onApplied,
-  visible = true,
   userId,
   workspaceId,
 }: Props & { userId: string; workspaceId: string }) {
@@ -119,11 +116,10 @@ function AgentPanelScope({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [activityOffset, setActivityOffset] = useState(0);
   const [error, setError] = useState<unknown>(null);
-  const pageVisible = useSyncExternalStore(
+  const enabled = useSyncExternalStore(
     subscribeVisibility,
     () => document.visibilityState !== "hidden",
   );
-  const enabled = visible && pageVisible;
   const base = useMemo(
     () => [...queryKeys.director.turns(projectId, "shot", shot.id), userId, workspaceId, "agent"],
     [projectId, shot.id, userId, workspaceId],
@@ -334,40 +330,52 @@ function AgentPanelScope({
   });
   const activityRows =
     scopeVerified && Array.isArray(activity.data?.tools) ? activity.data.tools : [];
+  const canSend =
+    enabled &&
+    !dirty &&
+    !send.isPending &&
+    !recovery.pending &&
+    !active &&
+    !agentTurns.some((turn) => ACTIVE.has(turn.status)) &&
+    turns.isSuccess &&
+    (!threadId || threadVerified) &&
+    Boolean(recovery.draft.trim());
   return (
-    <section data-testid="director-agent-panel" data-shot-id={shot.id} aria-label="导演对话协作">
-      <SectionHeader title="对话协作" />
-      <p>围绕当前镜头读取资料、分析和提出修改建议，采纳前不会改写镜头。</p>
+    <section data-testid="director-agent-panel" data-shot-id={shot.id} aria-label="当前镜头对话">
       {dirty && (
         <p role="status" data-testid="director-agent-dirty-guard">
           镜头有未保存修改，请先保存后发送或采纳。
         </p>
       )}
       <Field>
-        导演要求
+        给导演的想法
         <Textarea
-          aria-label="导演要求"
+          id="project-director-message"
+          aria-label="给导演的想法"
+          placeholder="给导演留言，Enter 发送，Shift+Enter 换行"
           value={recovery.draft}
+          rows={3}
           maxLength={16000}
           disabled={send.isPending || Boolean(recovery.pending)}
           onChange={(event) => saveRecovery({ ...recovery, draft: event.target.value })}
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Enter" ||
+              event.shiftKey ||
+              event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229
+            )
+              return;
+            event.preventDefault();
+            if (canSend && !event.repeat) send.mutate();
+          }}
         />
       </Field>
       <div className="df-section-actions">
         <Button
           tone="primary"
           data-testid="director-agent-send"
-          disabled={
-            dirty ||
-            send.isPending ||
-            Boolean(recovery.pending) ||
-            active ||
-            agentTurns.some((turn) => ACTIVE.has(turn.status)) ||
-            !turns.isSuccess ||
-            Boolean(threadId && !threadVerified) ||
-            !recovery.draft.trim() ||
-            !enabled
-          }
+          disabled={!canSend}
           onClick={() => send.mutate()}
         >
           {send.isPending ? "发送中…" : "发送给导演"}

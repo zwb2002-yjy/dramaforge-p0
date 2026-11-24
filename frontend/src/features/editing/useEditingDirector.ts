@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   requestEditingDirectorSuggestion,
   rejectEditingDirectorSuggestion,
-  requestProactiveEditingDirectorSuggestion,
   routeEditingDirectorRepair,
   type EditSessionRead,
   type EditingRepairRoutingRead,
@@ -16,7 +15,6 @@ type EditingSuggestionMutationInput = {
   expectedSessionVersion: number;
   userInstruction: string;
   requestKey: string;
-  proactive?: boolean;
   sequence: number;
 };
 type EditingSuggestionPreviewContext = {
@@ -91,20 +89,12 @@ export function useEditingDirector({
       expectedSessionVersion,
       userInstruction,
       requestKey,
-      proactive = false,
     }) =>
-      proactive
-        ? requestProactiveEditingDirectorSuggestion(
-            requestProjectId,
-            requestSessionId,
-            expectedSessionVersion,
-            requestKey,
-          )
-        : requestEditingDirectorSuggestion(requestProjectId, requestSessionId, {
-            expected_session_version: expectedSessionVersion,
-            user_instruction: userInstruction,
-            request_key: requestKey,
-          }),
+      requestEditingDirectorSuggestion(requestProjectId, requestSessionId, {
+        expected_session_version: expectedSessionVersion,
+        user_instruction: userInstruction,
+        request_key: requestKey,
+      }),
     onSuccess: (result, variables) => {
       const currentIdentity = suggestionIdentityRef.current;
       if (
@@ -286,30 +276,6 @@ export function useEditingDirector({
     setSelectedSuggestionOps({});
   }
 
-  function submitProactiveSuggestion() {
-    if (suggestionRejection.isPending) return;
-    if (!sessionId || !session || !isSessionVersion(currentSessionVersion)) {
-      setSuggestionError("无法主动分析：当前 EditSession 版本尚未加载。");
-      return;
-    }
-    const sequence = suggestionSequenceRef.current + 1;
-    suggestionSequenceRef.current = sequence;
-    setSuggestionPreview(null);
-    setSuggestionPreviewContext(null);
-    setSuggestionStale(false);
-    setSuggestionError(null);
-    suggestionRequest.mutate({
-      projectId,
-      sessionId,
-      expectedSessionVersion: currentSessionVersion,
-      userInstruction: "",
-      requestKey: `editing-proactive:${globalThis.crypto.randomUUID()}`,
-      proactive: true,
-      sequence,
-    });
-    setSelectedSuggestionOps({});
-  }
-
   function submitRepairRouting() {
     if (!sessionId || !session || !isSessionVersion(currentSessionVersion)) {
       setRepairError("无法判定修复路由：当前 EditSession 版本尚未加载。");
@@ -362,7 +328,6 @@ export function useEditingDirector({
     rejectionPending: suggestionRejection.isPending,
     repairPending: repairRoutingMutation.isPending,
     submitSuggestion,
-    submitProactiveSuggestion,
     submitRepairRouting,
     rejectSuggestion,
     clearAfterSave,

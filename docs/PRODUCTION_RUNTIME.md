@@ -171,8 +171,7 @@ Artifact 内容端点对整文件及大 Range 使用 64 KiB 分块流式读取�
 ## 边界
 
 - Review/Repair/EditSession 只读取生产事实并显式提案，不反写 Production。
-- 媒体执行不依赖导演服务存活；MANUAL 路径在 worker-director 停止时完成
-  全流程。
+- 用户直接确认的媒体执行与交付在 `worker-director` 停止时仍可完成。
 - 单次手工主链没有旧 Director budget gate；批量 API 的操作数授权是 Owner 授权边界与
   审计事实，不涉及金额，也不进入 Worker 内部另建预算状态机。
 - 已有 remote task 的 poll / download / resume / recovery 使用创建时冻结的执行事实，
@@ -201,12 +200,10 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
 读取时刷新 NodeRun、RepairStep 与 Shot 的持久事实，复用数据库会话也不得因旧 ORM 状态继续显示等待或漏判未知提交。
 关闭或放弃修复只结束修复流程，不能取消远端执行或改写旧 Artifact。
 
-## 创作体验改进目标（RT-01 至 RT-08，待实现）
+## 主链运行时要求（RT-01 至 RT-08）
 
-本节是 [ARCHITECTURE_MAPPING.md §6](ARCHITECTURE_MAPPING.md#creation-improvement-contract)
-开发合同中 D2 / D5 的 Runtime 需求，**不是当前实现或已通过验收的声明**。
-对应跨域验收为 AC-07 / AC-08 / AC-15 / AC-17；所有资源负载、数值阈值与默认并发值
-只以该合同 §6.6 为准，本节不复制另一组数值。
+对应行为回归为 AC-07 / AC-08 / AC-15 / AC-17。资源负载、阈值与默认并发值见
+[ARCHITECTURE_MAPPING.md §6.3](ARCHITECTURE_MAPPING.md#creation-resource-baselines)。
 
 当前事实：`execution/provider_execution.py` 每个短作业只观察一次远端任务，非终态通过
 `next_attempt_at` 与事务 Outbox 让出 Worker；dispatcher 另有独立恢复扫描。
@@ -235,7 +232,7 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
 - **边界**：逻辑 NodeRun / ProviderOperation 始终是同一次执行；短作业切换不能把
   远端 running 伪装成用户尚未提交的新任务。保留现有 Scheduler / Outbox 作为调度入口，
   不增加平行任务事实。Provider 同步返回产物的操作不必虚构 poll；远端查询自身仍需限流。
-- **离线验收**：按主合同 §6.6 的远端等待与本地编码混合负载，用可控时钟和 mock
+- **离线验收**：按 §6.3 的远端等待与本地编码混合负载，用可控时钟和 mock
   Provider 维持 running，证明等待中的 poll 占用本地编码槽为零；本地编码在约定调度窗口
   获得资格，远端 create 数不增加。重启后从持久化时间恢复，无忙轮询或丢失待查询任务。
 
@@ -258,7 +255,7 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
 
 - **需求**：Provider create 的并发控制以 connection 身份为作用域，在所有项目、
   API/Worker 进程间共享；同一 connection 的修订变化不能重置并发计数。
-  本地编码使用部署范围内共享的独立并发上限。默认值与允许配置范围依据主合同 §6.6
+  本地编码使用部署范围内共享的独立并发上限。默认值与允许配置范围依据 §6.3
   及 Provider 合同；超出容量的工作保留为可观察的排队任务，不以失败或丢弃代替排队。
 - **边界**：create 并发是正在提交的网络操作数量，不自动等同于远端 running 总数；
   若 Provider 另有账户级在途任务限制，须按显式合同增加约束，不靠名称或 Key 猜测。
@@ -298,7 +295,7 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
 - **需求**：远端下载、存储上传及必要的 Provider 参考上传使用受限缓冲和流式/文件句柄
   传递，避免整文件累积、重复转换 bytes 或以 base64 常驻内存。传输过程中累计实际
   字节数并计算内容哈希；只有完整校验通过的媒体才能登记为成功 Artifact。
-- **边界**：主合同 §6.6 的大媒体 RSS 指标只测下载/上传阶段，相对于对应 Worker 暖态，
+- **边界**：§6.3 的大媒体 RSS 指标只测下载/上传阶段，相对于对应 Worker 暖态，
   不把解码/FFmpeg 进程混入该传输指标；解码与编码仍须分别记录峰值，不能借此隐藏占用。
   保留当前 HTTPS、公开地址校验、DNS pinning、禁止重定向、大小、Content-Length、
   MIME/魔数及媒体元数据验证。流式重构不能降低这些安全约束，也不能以测试 transport
@@ -342,13 +339,13 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
 - **边界**：实际支持的文本路径由 [MODEL_PROVIDER.md](MODEL_PROVIDER.md) 定义；
   Proxy 是可选传输/部署组成，不拥有第二套 NodeRun、媒体 Runtime 或预算事实。
   未实测前不承诺固定全栈内存、节省比例或第三方排队时长。
-- **离线验收**：在主合同 §6.6 固定环境下分别使用直接兼容 mock 端点和本地 Proxy
+- **离线验收**：在 §6.3 固定环境下分别使用直接兼容 mock 端点和本地 Proxy
   mock 模型，记录各进程资源、create 次数及所选身份。Proxy 关闭时不存在对其隐含依赖；
   Proxy 开启时同一请求的错误、恢复和身份约束仍成立。隐藏面板的按需查询属于前端验收，
   不以停止后端必要恢复扫描换取“零后台请求”。
 
 本节的离线测试与资源驱动需要随实现补入现有测试/脚本，不能当成现在已有的命令。
-通过离线门只证明合同、调度与资源行为；真实制作和作品质量仍按主合同 AC-18 单独验收。
+三类真实作品和作品评审按[机构版验收矩阵](implementation/TEST_EVIDENCE.md)的 T15、T16 验收。
 不在本节新增运行部署、付费操作或迁移授权。
 
 ## 机构业务流程的生产交接目标（D3，未实施）

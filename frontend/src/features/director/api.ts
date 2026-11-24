@@ -1,10 +1,6 @@
 import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
 import type { components, paths } from "../../shared/api/generated";
-import type {
-  DirectorRecommendation,
-  DirectorTurnRead,
-  ShotDirectorSuggestion,
-} from "./suggestion-types";
+import type { DirectorTurnRead, ShotDirectorSuggestion } from "./suggestion-types";
 
 /**
  * Director request routes, kept in the generated OpenAPI contract's own
@@ -15,7 +11,6 @@ import type {
  */
 export const DIRECTOR_ROUTE_TEMPLATES = {
   suggestion: "/api/v1/projects/{project_id}/director/shots/{shot_id}/suggestion",
-  recommendation: "/api/v1/projects/{project_id}/director/shots/{shot_id}/recommendation",
   turns: "/api/v1/projects/{project_id}/director/turns",
   turn: "/api/v1/projects/{project_id}/director/turns/{turn_id}",
   runtimeTurnDecision: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/decision",
@@ -80,26 +75,6 @@ export async function suggestShotDesign(
 ): Promise<ShotDirectorSuggestion> {
   const csrf = await fetchCsrf();
   return apiSend("POST", directorPath(projectId, "suggestion", { shot_id: shotId }), input, csrf);
-}
-
-/** Request one proactive server-fact recommendation without a user instruction. */
-export async function recommendShotDesign(
-  projectId: string,
-  shotId: string,
-  input: {
-    scene_id: string;
-    shot_id: string;
-    expected_shot_version: number;
-    request_key: string;
-  },
-): Promise<DirectorRecommendation> {
-  const csrf = await fetchCsrf();
-  return apiSend(
-    "POST",
-    directorPath(projectId, "recommendation", { shot_id: shotId }),
-    input,
-    csrf,
-  );
 }
 
 export async function listDirectorTurns(

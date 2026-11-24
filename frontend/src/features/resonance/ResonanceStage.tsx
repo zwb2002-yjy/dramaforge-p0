@@ -345,7 +345,7 @@ export function ResonanceStage({
         />
         <Button
           type="submit"
-          aria-label="与导演讨论这个意图"
+          aria-label="用这个意图填写镜头建议要求"
           disabled={!selected || !instruction.trim()}
         >
           <ArrowUp size={20} />

@@ -60,54 +60,13 @@ function suggestion(baseShotVersion = 5) {
   };
 }
 
-function recommendation() {
-  return {
-    base_shot_version: 5,
-    scope: "shot",
-    category: "PERFORMANCE",
-    current_state: "medium static：A turns",
-    suggested_change: "先停顿再抬眼看",
-    reason: "当前没有可被情绪消化的内部反应节拍。",
-    expected_effect: "表演更可信。",
-    risk: "需要稍长的镜头时长。",
-    affected_facts: ["shot.director_state.performance"],
-    typed_operations: [
-      {
-        op: "update_director_state",
-        field: "performance",
-        value: { beat: "breath_hold", gaze: "down_then_up" },
-      },
-    ],
-    director_evidence: {
-      turn_id: "22222222-2222-4222-8222-222222222222",
-      request_key: "recommendation:shot-1:test",
-      context_hash: "c".repeat(64),
-      output_hash: "d".repeat(64),
-      slot: "planning.storyboard",
-      model_id: "litellm/script-quality",
-      model_binding_ref: "production-model-profile:p@1:planning.storyboard",
-      actual_model: null,
-      transport_status: "succeeded",
-      token_usage: {},
-      reported_cost: null,
-      cost_status: "unknown",
-      currency: "USD",
-      schema_repair_count: 0,
-    },
-  };
-}
-
 function directorTurn(
-  task: "shot_director_suggestion" | "shot_director_recommendation",
+  task: "shot_director_suggestion",
   output: Record<string, unknown>,
   overrides: Partial<DirectorTurnRead> = {},
 ): DirectorTurnRead {
-  const id =
-    task === "shot_director_recommendation"
-      ? "22222222-2222-4222-8222-222222222222"
-      : "11111111-1111-4111-8111-111111111111";
   return {
-    id,
+    id: "11111111-1111-4111-8111-111111111111",
     project_id: "project-1",
     workspace_id: "workspace-1",
     actor_id: "actor-1",
@@ -119,10 +78,7 @@ function directorTurn(
     request_key: `${task}:shot-1:test`,
     context_hash: "a".repeat(64),
     input_versions: { shot: 5 },
-    intent_snapshot:
-      task === "shot_director_suggestion"
-        ? { user_instruction: "让情绪更克制，镜头缓慢推进" }
-        : { kind: "proactive_shot_analysis" },
+    intent_snapshot: { user_instruction: "让情绪更克制，镜头缓慢推进" },
     model_resolution: {
       slot: "planning.storyboard",
       model_id: "litellm/script-quality",
@@ -160,12 +116,6 @@ function directorTurn(
 
 const suggestionOutput = () => {
   const output = { ...suggestion() } as Record<string, unknown>;
-  delete output.director_evidence;
-  return output;
-};
-
-const recommendationOutput = () => {
-  const output = { ...recommendation() } as Record<string, unknown>;
   delete output.director_evidence;
   return output;
 };
@@ -293,76 +243,6 @@ describe("ShotDirectorSuggestionPanel", () => {
       });
       expect(calls.some((call) => call.url.includes("/director/runtime/"))).toBe(false);
     });
-  });
-
-  it("generates a proactive recommendation without instruction and partially applies selected operations", async () => {
-    const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
-    const turn = directorTurn("shot_director_recommendation", recommendationOutput());
-    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      calls.push({
-        url,
-        method,
-        body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined,
-      });
-      if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
-      if (url.includes("/director/turns?")) return Promise.resolve(json([]));
-      if (url.endsWith(`/turns/${turn.id}`)) return Promise.resolve(json(turn));
-      if (url.endsWith(`/runtime/turns/${turn.id}/decision`)) {
-        return Promise.resolve(
-          json({
-            ...turn,
-            revision: 4,
-            response_summary: { user_decision: { decision: "accept" } },
-          }),
-        );
-      }
-      if (url.endsWith("/recommendation")) return Promise.resolve(json(recommendation()));
-      return Promise.resolve(json({}));
-    });
-    const onApplyDraft = vi.fn();
-    renderPanel(onApplyDraft);
-
-    fireEvent.click(screen.getByTestId("request-proactive-director-recommendation"));
-    expect(await screen.findByTestId("director-recommendation-preview")).toBeInTheDocument();
-    expect(screen.getByText(/medium static/)).toBeInTheDocument();
-    expect(screen.getByTestId("recommendation-model-evidence")).toHaveTextContent(
-      "litellm/script-quality",
-    );
-    expect(screen.getByTestId("recommendation-model-evidence")).toHaveTextContent("22222222");
-    expect(screen.getByTestId("recommendation-model-evidence")).toHaveTextContent(
-      "自动格式修复 0/1",
-    );
-    const request = calls.find((call) => call.url.endsWith("/recommendation"));
-    expect(`${request?.method} ${request?.url}`).toBe(
-      "POST /api/v1/projects/project-1/director/shots/shot-1/recommendation",
-    );
-
-    fireEvent.click(screen.getByTestId("recommendation-operation-0"));
-    expect(screen.getByTestId("apply-director-recommendation")).toBeDisabled();
-    fireEvent.click(screen.getByTestId("recommendation-operation-0"));
-    fireEvent.click(screen.getByTestId("apply-director-recommendation"));
-    await waitFor(() =>
-      expect(onApplyDraft).toHaveBeenCalledWith({
-        image_prompt: "old image prompt",
-        video_prompt: "old video prompt",
-        director_state: {
-          action: { description: "turns" },
-          performance: { beat: "breath_hold", gaze: "down_then_up" },
-        },
-      }),
-    );
-    const decision = calls.find((call) => call.url.endsWith("/decision"));
-    expect(decision?.body).toEqual({
-      expected_revision: 3,
-      expected_runtime_revision: 2,
-      signal_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-      decision: "accept",
-      accepted_operation_indices: [0],
-    });
-    expect(calls.some((call) => call.url.endsWith("/design"))).toBe(false);
-    expect(calls.some((call) => call.url.endsWith("/execution-plan"))).toBe(false);
   });
 
   it("requests the selected shot, renders old/new diff, and applies only to draft", async () => {

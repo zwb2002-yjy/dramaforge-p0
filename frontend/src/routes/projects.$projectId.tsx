@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, createRoute, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 
-import { CreativeAutonomySwitcher } from "../features/project/CreativeAutonomySwitcher";
 import { ProjectWorkspaceShell } from "../components/workstation/ProjectWorkspaceShell";
 import { useProjectWorkspaceState, workspaceViewFromPath } from "../hooks/useProjectWorkspaceState";
 import { ApiError } from "../lib/api";
@@ -99,11 +98,6 @@ function ProjectLayout() {
       goal={projectRead?.creative_goal}
       projectName={projectRead?.name ?? "短剧项目"}
       activeView={activeView}
-      creationControls={
-        projectRead?.creative_profile ? (
-          <CreativeAutonomySwitcher key={projectId} project={projectRead} compact />
-        ) : undefined
-      }
     >
       {projectUnavailable && (
         <Alert

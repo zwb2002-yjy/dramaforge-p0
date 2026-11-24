@@ -8,9 +8,7 @@ import { DIRECTOR_ROUTE_TEMPLATES, directorPath } from "../../src/features/direc
 /**
  * The generated contract is the backend's published route table. Reading its
  * emitted literals keeps this check honest at runtime while `vitest` runs from
- * `frontend/`; it fails when a director request path stops matching the served
- * surface (the proactive recommendation once silently pointed at
- * `/api/v1/projects/{project_id}/shots/{shot_id}/recommendation`).
+ * `frontend/`; it fails when a Director request path stops matching.
  */
 const generatedSource = readFileSync("src/shared/api/generated.ts", "utf-8");
 const emittedPaths = new Set(
@@ -28,15 +26,9 @@ describe("director API routes match the generated OpenAPI contract", () => {
     }
   });
 
-  it("routes the proactive Shot recommendation through /director", () => {
-    expect(DIRECTOR_ROUTE_TEMPLATES.recommendation).toBe(
-      "/api/v1/projects/{project_id}/director/shots/{shot_id}/recommendation",
-    );
-  });
-
   it("substitutes every placeholder when building a request path", () => {
-    expect(directorPath("project-1", "recommendation", { shot_id: "shot-1" })).toBe(
-      "/api/v1/projects/project-1/director/shots/shot-1/recommendation",
+    expect(directorPath("project-1", "suggestion", { shot_id: "shot-1" })).toBe(
+      "/api/v1/projects/project-1/director/shots/shot-1/suggestion",
     );
     expect(directorPath("project-1", "turns")).toBe("/api/v1/projects/project-1/director/turns");
     expect(directorPath("project-1", "runtimeTurnStop", { turn_id: "turn-9" })).toBe(
@@ -44,8 +36,7 @@ describe("director API routes match the generated OpenAPI contract", () => {
     );
   });
 
-  it("exposes the recommendation request used by the Shot panel", () => {
-    expect(typeof directorApi.recommendShotDesign).toBe("function");
+  it("exposes the suggestion request used by the Shot panel", () => {
     expect(typeof directorApi.suggestShotDesign).toBe("function");
   });
 });

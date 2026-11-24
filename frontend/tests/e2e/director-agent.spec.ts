@@ -360,16 +360,28 @@ async function installAgentMock(
   return { professional, requests, rounds, state };
 }
 
-async function openAgent(page: Page, shotId = SHOT_ID) {
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${shotId}&tool=director`);
-  await page.getByRole("radio", { name: "对话协作", exact: true }).locator("..").click();
-  await expect(page.getByRole("radio", { name: "对话协作", exact: true })).toBeChecked();
-  await expect(page.getByTestId("director-agent-panel")).toHaveAttribute("data-shot-id", shotId);
-  await expect(page.getByLabel("导演要求", { exact: true })).toBeVisible();
+async function revealProjectDirector(page: Page) {
+  await expect(page.getByTestId("project-workspace-shell")).toBeVisible();
+  const toggle = page.locator("#studio-chat-toggle");
+  if ((await toggle.isVisible()) && (await toggle.getAttribute("aria-expanded")) === "false")
+    await toggle.click();
+}
+
+async function openAgent(page: Page) {
+  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}`);
+  await revealProjectDirector(page);
+  const rail = page.locator("#project-chat-rail");
+  await expect(rail.getByTestId("director-agent-panel")).toHaveAttribute("data-shot-id", SHOT_ID);
+  const composer = page.getByLabel("给导演的想法", { exact: true });
+  await expect(composer).toHaveCount(1);
+  await expect(composer).toBeVisible();
+  await expect(page.getByRole("radio", { name: "对话协作", exact: true })).toHaveCount(0);
 }
 
 async function sendInstruction(page: Page) {
-  await page.getByLabel("导演要求", { exact: true }).fill("先核对当前镜头，再建议更克制的提示词。");
+  await page
+    .getByLabel("给导演的想法", { exact: true })
+    .fill("先核对当前镜头，再建议更克制的提示词。");
   await page.getByTestId("director-agent-send").click();
 }
 
@@ -511,7 +523,7 @@ test("lost Agent response is recovered by the same request key using only GET, i
   await expect(page.getByTestId("director-agent-proposal")).toBeVisible();
   const writes = mock.requests.filter((item) => item.method === "POST").length;
   await page.reload();
-  await page.getByRole("radio", { name: "对话协作", exact: true }).locator("..").click();
+  await revealProjectDirector(page);
   await expect(page.getByTestId("director-agent-proposal")).toBeVisible();
   expect(mock.requests.filter((item) => item.method === "POST")).toHaveLength(writes);
   expect(
@@ -531,9 +543,13 @@ test("restored Agent identity never follows another shot or workspace", async ({
   await sendInstruction(page);
   await expect(page.getByTestId("director-agent-proposal")).toBeVisible();
   const writes = mock.requests.filter((item) => item.method === "POST").length;
-  await openAgent(page, SECOND_SHOT_ID);
+  await page.getByTestId(`shot-strip-card-${SECOND_SHOT_ID}`).click();
+  await expect(page.getByTestId("director-agent-panel")).toHaveAttribute(
+    "data-shot-id",
+    SECOND_SHOT_ID,
+  );
   await expect(page.getByTestId("director-agent-proposal")).toHaveCount(0);
-  await expect(page.getByLabel("导演要求", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("给导演的想法", { exact: true })).toHaveValue("");
   expect(mock.requests.filter((item) => item.method === "POST")).toHaveLength(writes);
   await openAgent(page);
   await expect(page.getByTestId("director-agent-proposal")).toBeVisible();
@@ -543,7 +559,7 @@ test("restored Agent identity never follows another shot or workspace", async ({
     window.dispatchEvent(new Event("dramaforge:selected-workspace-changed"));
   });
   await expect(page.getByTestId("director-agent-proposal")).toHaveCount(0);
-  await expect(page.getByLabel("导演要求", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("给导演的想法", { exact: true })).toHaveValue("");
   expect(
     mock.requests.filter(
       (item) =>
@@ -580,7 +596,7 @@ test("Agent controls and proposal comparison remain accessible in a narrow workb
   await page.setViewportSize({ width: 768, height: 1000 });
   await installAgentMock(page);
   await openAgent(page);
-  const input = page.getByRole("textbox", { name: "导演要求", exact: true });
+  const input = page.getByRole("textbox", { name: "给导演的想法", exact: true });
   await input.fill("检查角色的镜头表现。");
   const send = page.getByTestId("director-agent-send");
   await expect(send).toHaveAccessibleName(/发送|导演|建议/);

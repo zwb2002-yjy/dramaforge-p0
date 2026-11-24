@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   AssetReferencePicker,
   type ReferenceResolutionState,
 } from "../../components/assets/AssetReferencePicker";
-import { Button, Disclosure, SegmentedControl } from "../../components/ui";
+import { Button, Disclosure } from "../../components/ui";
+import { SetShotDirectorScope } from "../../components/workstation/ShotDirectorScope";
 import { CreativeCapabilitiesPanel } from "../production/CreativeCapabilitiesPanel";
 import { ShotDirectorSuggestionPanel } from "../director/ShotDirectorSuggestionPanel";
-import { DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import {
   ShotDesignPanel,
   type ShotDesignDraft,
@@ -45,8 +45,6 @@ type ShotInspectorProps = {
   intentSeed?: { text: string; revision: number } | null;
   /** Bumps whenever something asks for a section; the latest request wins. */
   focusRequest?: { focus: InspectorFocus; revision: number } | null;
-  /** Open model settings in a drawer without leaving the canvas. */
-  onOpenModelSettings?: () => void;
   onBackToPreview?: () => void;
 };
 
@@ -54,8 +52,8 @@ type ShotInspectorProps = {
  * The single right-hand inspector of the selected Shot.
  *
  * Organised around the Shot, not around tools: what the frame shows, who is
- * in it, how the camera moves, then one primary next step. Prompts, the local
- * AI director, voice and execution details are on-demand disclosures. All
+ * in it, how the camera moves, then one primary next step. Prompts, suggestions,
+ * voice and execution details are on-demand disclosures. All
  * facts still come from the SceneWorkspace read; drafts stay Scene-owned.
  */
 export function ShotInspector({
@@ -80,18 +78,37 @@ export function ShotInspector({
   onFactsChanged,
   intentSeed,
   focusRequest,
-  onOpenModelSettings,
   onBackToPreview,
 }: ShotInspectorProps) {
   const root = useRef<HTMLElement>(null);
   const design = useRef<ShotDesignPanelHandle>(null);
   const [directorOpen, setDirectorOpen] = useState(false);
-  const [directorMode, setDirectorMode] = useState<"suggestion" | "agent">("suggestion");
-  const [agentVisited, setAgentVisited] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [promptsOpen, setPromptsOpen] = useState(focusRequest?.focus === "prompts");
   const handledFocus = useRef<number | null>(null);
   const previousShotId = useRef(shot?.id);
+  const currentShotId = useRef(shot?.id);
+  currentShotId.current = shot?.id;
+  const setShotDirectorScope = useContext(SetShotDirectorScope);
+
+  const handleSaved = useCallback(async () => {
+    onApplySuggestionDraft(null);
+    await onDesignSaved();
+  }, [onApplySuggestionDraft, onDesignSaved]);
+
+  useLayoutEffect(() => {
+    if (!setShotDirectorScope || !shot) return;
+    setShotDirectorScope({
+      shot,
+      dirty: designDirty,
+      onApplied: () => {
+        if (currentShotId.current !== shot.id) return;
+        if (design.current?.acceptExternalSave()) void handleSaved();
+        else void onFactsChanged();
+      },
+    });
+    return () => setShotDirectorScope(null);
+  }, [setShotDirectorScope, shot, designDirty, handleSaved, onFactsChanged]);
 
   useEffect(() => {
     setDirectorOpen(false);
@@ -135,11 +152,6 @@ export function ShotInspector({
     );
   }
 
-  const handleSaved = async () => {
-    onApplySuggestionDraft(null);
-    await onDesignSaved();
-  };
-
   return (
     <aside
       ref={root}
@@ -176,7 +188,6 @@ export function ShotInspector({
         applyDraft={suggestionDraft}
         onSaved={handleSaved}
         onDirtyChange={onDesignDirtyChange}
-        onOpenModelSettings={onOpenModelSettings}
         lastFrameCount={references.filter((reference) => reference.purpose === "last_frame").length}
         references={
           <AssetReferencePicker
@@ -209,76 +220,37 @@ export function ShotInspector({
             onReviewCandidates={onReviewCandidates}
             onOpenDetails={() => setDetailsOpen(true)}
             onDirectorDelegated={() => setDirectorOpen(true)}
-            onOpenModelSettings={onOpenModelSettings}
           />
         )}
       />
 
       <Disclosure
         compact
-        title="AI 导演"
-        description="分析这个镜头，给出可应用的修改"
+        title="镜头建议"
+        description="查看本镜头的建议和执行回执"
         testId="shot-inspector-director"
         open={directorOpen}
         onOpenChange={setDirectorOpen}
       >
-        <>
-          {directorOpen && (
-            <>
-              <SegmentedControl
-                label="协作方式"
-                value={directorMode}
-                options={[
-                  { value: "suggestion", label: "镜头设计" },
-                  { value: "agent", label: "对话协作" },
-                ]}
-                onChange={(mode) => {
-                  setDirectorMode(mode);
-                  if (mode === "agent") setAgentVisited(true);
-                }}
-              />
-              {directorMode === "suggestion" && (
-                <ShotDirectorSuggestionPanel
-                  key={`suggestion:${shot.id}`}
-                  projectId={projectId}
-                  shot={shot}
-                  dirty={designDirty}
-                  onApplyDraft={onApplySuggestionDraft}
-                  intentSeed={intentSeed}
-                />
-              )}
-            </>
-          )}
-          {agentVisited && (
-            <div hidden={!directorOpen || directorMode !== "agent"}>
-              <DirectorAgentPanel
-                key={`agent:${projectId}:${shot.id}`}
+        {directorOpen && (
+          <>
+            <ShotDirectorSuggestionPanel
+              key={`suggestion:${shot.id}`}
+              projectId={projectId}
+              shot={shot}
+              dirty={designDirty}
+              onApplyDraft={onApplySuggestionDraft}
+              intentSeed={intentSeed}
+            />
+            <Disclosure compact className="df-inspector-subsection" title="创作手法">
+              <CreativeCapabilitiesPanel
+                key={`methods:${shot.id}`}
                 projectId={projectId}
-                shot={shot}
-                dirty={designDirty}
-                visible={directorOpen && directorMode === "agent"}
-                onApplied={() => {
-                  if (design.current?.acceptExternalSave()) {
-                    void handleSaved();
-                  } else {
-                    void onFactsChanged();
-                  }
-                }}
+                shotId={shot.id}
               />
-            </div>
-          )}
-          {directorOpen && (
-            <>
-              <Disclosure compact className="df-inspector-subsection" title={<>创作手法</>}>
-                <CreativeCapabilitiesPanel
-                  key={`methods:${shot.id}`}
-                  projectId={projectId}
-                  shotId={shot.id}
-                />
-              </Disclosure>
-            </>
-          )}
-        </>
+            </Disclosure>
+          </>
+        )}
       </Disclosure>
 
       <Disclosure

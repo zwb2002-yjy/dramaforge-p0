@@ -21,7 +21,7 @@ test("spatial focus and group intent preserve the canonical write gates", async 
   await page.getByRole("button", { name: "共同关注镜头 1", exact: true }).click();
   await page.getByRole("button", { name: "共同关注镜头 2", exact: true }).click();
   await page.getByRole("textbox", { name: "此刻的创作意图" }).fill("让沉默更有力量");
-  await page.getByRole("button", { name: "与导演讨论这个意图" }).click();
+  await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).click();
   await expect(page.getByRole("textbox", { name: "导演要求", exact: true })).toHaveValue(
     "参考本场景镜头 1、2，为当前镜头 2 提出建议：让沉默更有力量",
   );
@@ -80,7 +80,7 @@ test("touch-size controls, keyboard focus and reduced motion at 390px", async ({
   expect(layout.scroll).toBeLessThanOrEqual(layout.width);
   expect(layout.form.bottom).toBeLessThanOrEqual(layout.stage.bottom);
   expect(layout.form.right).toBeLessThanOrEqual(layout.width);
-  const send = await page.getByRole("button", { name: "与导演讨论这个意图" }).boundingBox();
+  const send = await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).boundingBox();
   expect(send!.width).toBeGreaterThanOrEqual(44);
   expect(send!.height).toBeGreaterThanOrEqual(44);
 });
@@ -137,7 +137,7 @@ test("contextual intent reaches the existing director endpoint once and errors s
   });
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await page.getByRole("textbox", { name: "此刻的创作意图" }).fill("先让她犹豫，再抬起头");
-  await page.getByRole("button", { name: "与导演讨论这个意图" }).click();
+  await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).click();
   await page.getByTestId("request-shot-director-suggestion").click();
   await expect(page.getByTestId("shot-director-suggestion-panel")).toContainText("建议生成失败");
   await expect(page.locator(".rs-presence")).toHaveAttribute("data-status", "failed");
@@ -201,7 +201,7 @@ test("keyboard can connect two moments without dragging or writing", async ({ pa
   ).toEqual([]);
 });
 
-test("the AI director sits beside the shot editor and never drops its draft", async ({ page }) => {
+test("opening shot suggestions preserves the design draft", async ({ page }) => {
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await page.getByTestId("director-companion").click();
@@ -219,7 +219,7 @@ test("changing shots isolates both the intention and Director entry", async ({ p
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await page.getByRole("textbox", { name: "此刻的创作意图" }).fill("只用于第一个镜头");
-  await page.getByRole("button", { name: "与导演讨论这个意图" }).click();
+  await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).click();
   await expect(page.getByRole("textbox", { name: "导演要求", exact: true })).toHaveValue(
     "只用于第一个镜头",
   );

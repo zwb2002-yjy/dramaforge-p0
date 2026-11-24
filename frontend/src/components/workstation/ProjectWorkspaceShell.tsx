@@ -1,9 +1,11 @@
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { Button } from "../ui";
+import { DirectorAgentPanel } from "../../features/director/DirectorAgentPanel";
 import { CreativeDirectionPanel } from "../../features/script/CreativeDirectionPanel";
 import "./institution-studio.css";
 import { ProjectNavigationContext, PROJECT_VIEW_LABELS } from "./projectNavigation";
+import { SetShotDirectorScope, type ShotDirectorScope } from "./ShotDirectorScope";
 
 import "./project-shell.css";
 import "./project-shell-visual.css";
@@ -25,13 +27,11 @@ type ProjectWorkspaceShellProps = {
   projectName: string;
   activeView: ProjectWorkspaceView;
   children: ReactNode;
-  modeLabel?: string;
   goal?: string;
-  creationControls?: ReactNode;
 };
 
 const VIEW_LABELS: Record<ProjectWorkspaceView, string> = {
-  overview: "项目总览",
+  overview: "项目概览",
   ...PROJECT_VIEW_LABELS,
 };
 
@@ -40,13 +40,15 @@ export function ProjectWorkspaceShell({
   projectName,
   activeView,
   children,
-  modeLabel,
-  creationControls,
   goal,
 }: ProjectWorkspaceShellProps) {
-  const displayModeLabel = modeLabel ?? VIEW_LABELS[activeView];
   const navigation = useContext(ProjectNavigationContext);
   const [chatExpanded, setChatExpanded] = useState(false);
+  const [shotDirectorScope, setShotDirectorScope] = useState<ShotDirectorScope | null>(null);
+  const activeShot =
+    activeView === "scenes" && shotDirectorScope?.shot.project_id === projectId
+      ? shotDirectorScope
+      : null;
   const shellRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLElement | null>(null);
 
@@ -110,14 +112,32 @@ export function ProjectWorkspaceShell({
         >
           {chatExpanded ? "返回作品" : "创意助手"}
         </Button>
-        <span className="qc-project-mode">{displayModeLabel}</span>
-
-        {activeView !== "overview" && creationControls}
+        <span className="qc-project-mode">{VIEW_LABELS[activeView]}</span>
       </header>
 
       <div className="institution-stage">
-        <main className="qc-main-canvas qc-project-canvas">{children}</main>
-        <CreativeDirectionPanel key={projectId} projectId={projectId} goal={goal} />
+        <main className="qc-main-canvas qc-project-canvas">
+          <SetShotDirectorScope.Provider value={setShotDirectorScope}>
+            {children}
+          </SetShotDirectorScope.Provider>
+        </main>
+        <CreativeDirectionPanel
+          key={projectId}
+          projectId={projectId}
+          goal={goal}
+          shotDiscussion={
+            activeShot && {
+              number: activeShot.shot.shot_number,
+              content: (
+                <DirectorAgentPanel
+                  key={activeShot.shot.id}
+                  projectId={projectId}
+                  {...activeShot}
+                />
+              ),
+            }
+          }
+        />
       </div>
     </div>
   );

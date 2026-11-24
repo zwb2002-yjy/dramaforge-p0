@@ -64,7 +64,7 @@ export function DirectorCompanion({
     <Button
       type="button"
       className="rs-companion"
-      aria-label="与导演一起创作"
+      aria-label="查看镜头建议和回执"
       data-testid="director-companion"
       data-state={status}
       data-active={active}
