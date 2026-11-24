@@ -1,14 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
 
-// No route.fulfill or API mocks: persist through the application role, then
-// let the resident dispatcher parse a synthetic source from real MinIO.
-test("real project/source persistence, browser readback and owner isolation", async ({
-  page,
-  playwright,
-}) => {
-  const request = page.request;
+const sourceText = "合成资料：示例古城的灯会每年举行。本段不含真实机构资料。";
+
+async function createInstitutionProject(request: APIRequestContext) {
   const suffix = randomUUID();
   const registration = await request.post("/api/v1/auth/register", {
     data: {
@@ -36,7 +32,24 @@ test("real project/source persistence, browser readback and owner isolation", as
   expect(projectResponse.status()).toBe(201);
   const project = await projectResponse.json();
   const files = `/api/v1/projects/${project.id}/files`;
-  const sourceText = "合成资料：示例古城的灯会每年举行。本段不含真实机构资料。";
+  return { suffix, name, workspace, project, headers, files };
+}
+
+async function expectNoExternalDispatch(request: APIRequestContext) {
+  const upstream = await request.get("http://institution-upstream-quality:9000/events");
+  expect(upstream.ok()).toBeTruthy();
+  expect(await upstream.json()).toEqual([]);
+}
+
+// Both journeys use the real application role, object store and dispatcher.
+test("real source upload, local analysis preview and owner isolation", async ({
+  page,
+  playwright,
+  baseURL,
+}) => {
+  const request = page.request;
+  const { suffix, name, workspace, project, headers, files } =
+    await createInstitutionProject(request);
   await page.goto("/");
   await page.getByRole("combobox", { name: "工作空间筛选" }).click();
   await page.getByRole("option", { name: workspace.name, exact: true }).click();
@@ -78,16 +91,68 @@ test("real project/source persistence, browser readback and owner isolation", as
   expect(fragments.items[0].locator.paragraph_start).toBe(0);
   await page.getByRole("link", { name: "预览该资料的研究分析" }).click();
   await expect(page.getByText(/synthetic.txt · 原件第 1 版/)).toBeVisible();
-  const previewRequest = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" && new URL(request.url()).pathname.endsWith("/analysis-preview"),
+  const previewResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/analysis-preview"),
   );
   await page.getByRole("button", { name: "分析预览" }).click();
-  const sent = await previewRequest;
+  const response = await previewResponse;
+  expect(response.ok()).toBeTruthy();
+  const sent = response.request();
   expect(new URL(sent.url()).pathname).toContain(`/file-revisions/${file.revision_id}/`);
   expect(sent.postDataJSON().source_extraction_id).toBe(extracted.extraction.id);
   await expect(page.getByRole("button", { name: "确认分析" })).toHaveCount(0);
-  await page.goBack();
+  const other = await playwright.request.newContext({ baseURL });
+  try {
+    const registered = await other.post("/api/v1/auth/register", {
+      data: {
+        email: `other-${suffix}@example.com`,
+        password: "Other-synthetic-password-2026",
+        display_name: "另一个用户",
+      },
+    });
+    expect(registered.status()).toBe(201);
+    const denied = await other.get(files, { headers: { "X-Workspace-Id": workspace.id } });
+    expect(denied.status()).toBe(404);
+    const otherWorkspacesResponse = await other.get("/api/v1/workspaces");
+    expect(otherWorkspacesResponse.ok()).toBeTruthy();
+    const [otherWorkspace] = await otherWorkspacesResponse.json();
+    expect(otherWorkspace.id).toBeTruthy();
+    for (const path of [
+      files,
+      `/api/v1/projects/${project.id}/file-revisions/${file.revision_id}`,
+      `/api/v1/projects/${project.id}/file-revisions/${file.revision_id}/original`,
+    ]) {
+      const inaccessible = await other.get(path, {
+        headers: { "X-Workspace-Id": otherWorkspace.id },
+      });
+      expect(inaccessible.status()).toBe(404);
+      expect(await inaccessible.text()).not.toContain(sourceText);
+    }
+  } finally {
+    await other.dispose();
+  }
+  await expectNoExternalDispatch(request);
+});
+
+test("real research revision, exact citation and explicit knowledge publication", async ({
+  page,
+}) => {
+  const request = page.request;
+  const { workspace, project, headers, files } = await createInstitutionProject(request);
+  const uploaded = await request.post(files, {
+    params: { filename: "synthetic.txt", request_key: randomUUID() },
+    headers: { ...headers, "Content-Type": "text/plain" },
+    data: Buffer.from(sourceText),
+  });
+  expect(uploaded.status()).toBe(201);
+  const file = await uploaded.json();
+  await page.addInitScript(
+    (id) => sessionStorage.setItem("dramaforge.selected-workspace-id", id),
+    workspace.id,
+  );
+  await page.goto(`/projects/${project.id}/files`);
   await page.getByRole("link", { name: "引用此段进行研究" }).first().click();
   await expect(page.getByLabel("待引用原文")).toHaveText(sourceText);
   const note = "灯会是当地每年举行的活动。";
@@ -184,40 +249,5 @@ test("real project/source persistence, browser readback and owner isolation", as
   expect(view.allowed_uses).toEqual(["research"]);
   expect(view.shared_content_state).toEqual("complete");
   expect(JSON.stringify(view)).not.toContain(file.revision_id);
-
-  const other = await playwright.request.newContext({ baseURL: "http://127.0.0.1:4173" });
-  try {
-    const response = await other.post("/api/v1/auth/register", {
-      data: {
-        email: `other-${suffix}@example.com`,
-        password: "Other-synthetic-password-2026",
-        display_name: "另一个用户",
-      },
-    });
-    expect(response.status()).toBe(201);
-    const denied = await other.get(files, { headers: { "X-Workspace-Id": workspace.id } });
-    expect(denied.status()).toBe(404);
-    // A valid workspace owned by the attacker must not unlock foreign project
-    // records, source text or stored originals by supplying their identifiers.
-    const otherWorkspacesResponse = await other.get("/api/v1/workspaces");
-    expect(otherWorkspacesResponse.ok()).toBeTruthy();
-    const [otherWorkspace] = await otherWorkspacesResponse.json();
-    expect(otherWorkspace.id).toBeTruthy();
-    for (const path of [
-      files,
-      `/api/v1/projects/${project.id}/file-revisions/${file.revision_id}`,
-      `/api/v1/projects/${project.id}/file-revisions/${file.revision_id}/original`,
-    ]) {
-      const inaccessible = await other.get(path, {
-        headers: { "X-Workspace-Id": otherWorkspace.id },
-      });
-      expect(inaccessible.status()).toBe(404);
-      expect(await inaccessible.text()).not.toContain(sourceText);
-    }
-  } finally {
-    await other.dispose();
-  }
-  const upstream = await request.get("http://institution-upstream-quality:9000/events");
-  expect(upstream.ok()).toBeTruthy();
-  expect(await upstream.json()).toEqual([]);
+  await expectNoExternalDispatch(request);
 });
