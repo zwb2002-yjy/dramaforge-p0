@@ -115,6 +115,13 @@ def test_compose_defines_required_boot0_services() -> None:
         assert "DATABASE_SSL" in env
     assert "ARQ_HEAVY_MAX_JOBS" in services["worker-heavy"]["environment"]
     assert services["dispatcher"]["command"] == ["python", "-m", "app.workers.dispatcher"]
+    for kind in ("default", "heavy"):
+        # Keep startup validation before the queue and hand PID 1 to Arq for stop signals.
+        assert services[f"worker-{kind}"]["command"] == [
+            "sh",
+            "-c",
+            f"python -m app.workers.main {kind} && exec arq app.workers.{kind}.WorkerSettings",
+        ]
     externally_published = {
         name: service.get("ports", []) for name, service in services.items()
     }

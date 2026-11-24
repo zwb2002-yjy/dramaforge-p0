@@ -466,7 +466,7 @@ services:
       [
         "sh",
         "-c",
-        "python -m app.workers.main default && arq app.workers.default.WorkerSettings",
+        "python -m app.workers.main default && exec arq app.workers.default.WorkerSettings",
       ]
     restart: unless-stopped
 
@@ -584,7 +584,7 @@ services:
       [
         "sh",
         "-c",
-        "python -m app.workers.main heavy && arq app.workers.heavy.WorkerSettings",
+        "python -m app.workers.main heavy && exec arq app.workers.heavy.WorkerSettings",
       ]
     restart: unless-stopped
 
