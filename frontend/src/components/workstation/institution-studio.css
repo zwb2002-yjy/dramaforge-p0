@@ -9,11 +9,8 @@
 }
 .institution-director {
   position: sticky;
-  top: var(--df-project-topbar-height, 48px);
   display: flex;
   flex-direction: column;
-  min-height: 380px;
-  height: calc(100dvh - var(--df-project-topbar-height, 48px) - 25px);
   padding: var(--df-space-4);
   border-inline-start: 1px solid var(--df-border-subtle);
   background: var(--df-surface-1);
@@ -96,6 +93,10 @@
 }
 
 .df-global-shell[data-primary-section="project"] {
+  --df-institution-brandbar-height: 58px;
+  --df-institution-nav-top: calc(
+    var(--df-production-stream-status-height, 0px) + var(--df-institution-brandbar-height)
+  );
   --df-project-nav-width: clamp(198px, 20.8vw, 348px);
   --df-surface-0: #0d1819;
   --df-surface-1: #102021;
@@ -104,18 +105,37 @@
   --df-text-primary: #edf3ef;
   --df-text-secondary: #bdcbc6;
   background: #0d1819;
-  grid-template-rows: 58px minmax(calc(100dvh - 58px), auto);
+  grid-template-rows: var(--df-institution-brandbar-height) minmax(
+      max(0px, calc(100dvh - var(--df-institution-nav-top))),
+      auto
+    );
 }
 .institution-brandbar {
+  position: sticky;
+  top: var(--df-production-stream-status-height, 0px);
+  height: var(--df-institution-brandbar-height);
+  box-sizing: border-box;
+  z-index: var(--df-z-sticky);
   grid-column: 1/-1;
   grid-row: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--df-space-3);
   padding: 0 clamp(14px, 2vw, 34px);
   border-bottom: 1px solid #293837;
   background: #0f1a1a;
   color: #e8f1eb;
+}
+.df-global-shell[data-primary-section="project"] .qc-project-shell {
+  --df-institution-chrome-height: calc(
+    var(--df-institution-nav-top) + var(--df-project-topbar-height)
+  );
+}
+.df-global-shell[data-primary-section="project"] .qc-project-bar {
+  top: var(--df-institution-nav-top);
+}
+.df-global-shell[data-primary-section="project"] .df-inspector {
+  --df-inspector-topbar-height: var(--df-institution-chrome-height);
 }
 .institution-brandbar a {
   display: inline-flex;
@@ -124,8 +144,28 @@
   color: inherit;
   text-decoration: none;
 }
+.institution-brandbar > a:first-child {
+  min-width: 0;
+  margin-inline-end: auto;
+}
+.institution-brandbar > a:last-child,
+.institution-brandbar .studio-brand-icon {
+  flex: none;
+}
 .institution-brandbar strong {
   font-size: clamp(15px, 1.35vw, 22px);
+}
+.studio-parent-return a {
+  min-height: var(--df-control-height);
+  padding-inline: var(--df-space-2);
+  border-radius: var(--df-radius-control);
+  font-size: var(--df-text-md);
+}
+.studio-parent-return a:hover {
+  background: var(--df-surface-2);
+}
+.studio-parent-return svg {
+  flex: none;
 }
 .studio-brand-icon {
   display: grid;
@@ -144,14 +184,11 @@
   grid-row: 2;
   background: #0c1718;
 }
-.df-global-shell[data-primary-section="project"] .df-workspace-return {
-  display: none;
-}
 .df-global-shell[data-primary-section="project"] .df-context-sidebar {
   grid-column: 2;
   grid-row: 2;
   top: 0;
-  height: calc(100dvh - 58px);
+  height: max(0px, calc(100dvh - var(--df-institution-nav-top)));
   background: #101c1c;
 }
 .df-global-shell[data-primary-section="project"] {
@@ -188,7 +225,7 @@
 }
 .institution-stage {
   grid-template-columns: minmax(0, 1.65fr) minmax(270px, 1fr);
-  min-height: calc(100dvh - 58px);
+  min-height: max(0px, calc(100dvh - var(--df-institution-nav-top)));
   background: #0c1718;
 }
 .institution-stage .studio-overview {
@@ -257,9 +294,9 @@
   margin: 10px 9px 12px 0;
   padding: clamp(12px, 1.35vw, 22px);
   background: #102020;
-  min-height: 400px;
-  height: calc(100dvh - 82px);
-  top: 8px;
+  min-height: min(400px, max(0px, calc(100dvh - var(--df-institution-chrome-height) - 24px)));
+  height: calc(100dvh - var(--df-institution-chrome-height) - 24px);
+  top: calc(var(--df-institution-chrome-height) + 8px);
   gap: 8px;
 }
 .institution-director h2 {
@@ -311,7 +348,7 @@
 }
 .studio-suggestions button {
   padding: 2px 8px;
-  height: 26px;
+  min-height: var(--df-control-height);
   font-size: 12px;
   border: 1px solid #365046;
   background: #1a3029;
@@ -364,6 +401,9 @@
   .institution-brandbar a > span:last-child:not(.studio-brand-icon) {
     font-size: 12px;
   }
+  .institution-brandbar:has(.studio-parent-return) > a:first-child > span:last-child {
+    display: none;
+  }
   .studio-overview {
     width: 100%;
   }
@@ -375,6 +415,7 @@
   }
   .df-global-shell[data-primary-section="project"] .df-context-sidebar {
     position: sticky;
+    top: var(--df-institution-nav-top);
     transform: none;
     left: auto;
     width: 100%;
@@ -386,6 +427,10 @@
     .qc-project-shell:has(.studio-overview)
     .qc-project-bar {
     display: none;
+  }
+  .df-global-shell[data-primary-section="project"].secondary-open
+    .qc-project-shell:has(.studio-overview) {
+    --df-institution-chrome-height: var(--df-institution-nav-top);
   }
   .df-global-shell[data-primary-section="project"]:not(.secondary-open)
     .qc-project-shell:has(.studio-overview)
@@ -474,7 +519,7 @@
   .qc-project-shell[data-chat-expanded="true"] .institution-director {
     display: flex;
     position: fixed;
-    top: var(--df-project-topbar-height, 54px);
+    top: var(--df-institution-chrome-height);
     bottom: 0;
     right: 0;
     width: min(100%, 400px);

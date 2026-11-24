@@ -22,6 +22,14 @@ body:has(#root .df-session-recovery) > :not(#root) {
   margin: 0 auto;
 }
 
+.df-production-stream-status {
+  position: sticky;
+  top: 0;
+  z-index: var(--df-z-sticky);
+  padding-inline: var(--df-space-4);
+  background: var(--df-surface-1);
+}
+
 .workstation {
   min-height: 100vh;
   display: flex;

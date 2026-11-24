@@ -18,8 +18,8 @@
 .df-primary-sidebar,
 .df-context-sidebar {
   position: sticky;
-  top: 0;
-  height: 100vh;
+  top: var(--df-production-stream-status-height, 0px);
+  height: max(0px, calc(100dvh - var(--df-production-stream-status-height, 0px)));
   min-height: 0;
   background: var(--df-surface-1);
   border-right: 1px solid var(--df-border-subtle);

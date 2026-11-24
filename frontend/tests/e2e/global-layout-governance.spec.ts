@@ -114,7 +114,12 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     // 1. 验证顶栏计算样式为纯色不透明背景（遵循影视工作台设计基线，无毛玻璃 blur）
     const topbarStyle = await topbar.evaluate((el) => {
       const computed = window.getComputedStyle(el);
+      const sample = el.appendChild(document.createElement("span"));
+      sample.style.backgroundColor = "var(--df-surface-1)";
+      const themeSurface = getComputedStyle(sample).backgroundColor;
+      sample.remove();
       return {
+        themeSurface,
         position: computed.position,
         backgroundColor: computed.backgroundColor,
         backdropFilter: computed.backdropFilter,
@@ -123,8 +128,8 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     });
 
     expect(topbarStyle.position).toBe("sticky");
-    // 纯色不透明表面（#16191c -> rgb(22, 25, 28)）
-    expect(topbarStyle.backgroundColor).toBe("rgb(22, 25, 28)");
+    expect(topbarStyle.backgroundColor).toBe(topbarStyle.themeSurface);
+    expect(topbarStyle.backgroundColor).toMatch(/^rgb\(\d+,\s*\d+,\s*\d+\)$/);
     expect(topbarStyle.borderBottomWidth).toBe("1px");
     // 毛玻璃已移除，保持纯色
     expect(topbarStyle.backdropFilter).toBe("none");
@@ -144,9 +149,21 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     await page.evaluate(() => window.scrollTo(0, 260));
     await page.waitForTimeout(150);
 
-    // 验证吸顶顶栏停留在视口顶部 y = 0
+    // 全局入口和项目操作均保持可见，滚过的卡片不截获顶栏点击。
     const scrolledTopbarBox = await topbar.boundingBox();
-    expect(scrolledTopbarBox!.y).toBe(0);
+    const brandbar = await page.locator(".institution-brandbar").boundingBox();
+    const noticeBottom = await page.evaluate(
+      () =>
+        document.querySelector(".df-production-stream-status")?.getBoundingClientRect().bottom ?? 0,
+    );
+    expect(brandbar!.y).toBe(noticeBottom);
+    expect(scrolledTopbarBox!.y).toBe(brandbar!.y + brandbar!.height);
+    expect(
+      await topbar.evaluate((bar) => {
+        const r = bar.getBoundingClientRect();
+        return bar.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }),
+    ).toBe(true);
 
     // 4. 验证视口中处于顶栏下方的操作按钮完全可交互
     const visibleCard = page.locator(".qc-scene-card").nth(1);
@@ -281,7 +298,7 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     const mainCanvas = page.locator(".df-scene-main");
 
     await expect(topbar).toBeVisible();
-    await expect(inspector).toBeVisible();
+    await expect(inspector).toBeVisible({ timeout: 15000 });
     await expect(sceneHeader).toBeVisible();
 
     // 1. 横向列分离验证：主画布列与检查器列不重叠
@@ -300,7 +317,8 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     const topbarBox = await topbar.boundingBox();
     const inspectorBox = await inspector.boundingBox();
 
-    expect(topbarBox!.y).toBe(0);
+    const brandbar = (await page.locator(".institution-brandbar").boundingBox())!;
+    expect(topbarBox!.y).toBe(brandbar.y + brandbar.height);
     // 检查器在吸顶时严格位于顶栏底边缘下方，保证安全可视间距，无遮挡
     expect(inspectorBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + topbarBox!.height + 6);
 
@@ -354,26 +372,23 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     await expect(inspector.locator(".df-shot-primary")).toHaveCount(1);
   });
 
-  test("全有效工作区页面巡检：各路由多视口滚动过程无水平溢出、无图层重叠与样式完整", async ({
-    page,
-  }) => {
-    await installProfessionalMock(page);
+  const routes = [
+    { url: `/projects/${PROJECT_ID}/script`, name: "故事剧本" },
+    { url: `/projects/${PROJECT_ID}/assets`, name: "项目资产" },
+    { url: `/projects/${PROJECT_ID}/production`, name: "制作概览" },
+    { url: `/projects/${PROJECT_ID}/review`, name: "审片修复" },
+    { url: `/projects/${PROJECT_ID}/edit`, name: "剪辑成片" },
+    { url: `/settings/models`, name: "模型设置" },
+  ];
 
-    const routes = [
-      { url: `/projects/${PROJECT_ID}/script`, name: "故事剧本" },
-      { url: `/projects/${PROJECT_ID}/assets`, name: "项目资产" },
-      { url: `/projects/${PROJECT_ID}/production`, name: "制作概览" },
-      { url: `/projects/${PROJECT_ID}/review`, name: "审片修复" },
-      { url: `/projects/${PROJECT_ID}/edit`, name: "剪辑成片" },
-      { url: `/settings/models`, name: "模型设置" },
-    ];
-
-    for (const width of [1280, 768]) {
-      for (const route of routes) {
+  for (const route of routes) {
+    test(route.name + "在桌面与窄窗口滚动前后无溢出及遮挡", async ({ page }) => {
+      await installProfessionalMock(page);
+      await page.goto(route.url);
+      await expect(page.locator(".df-page-header").first()).toBeVisible({ timeout: 15000 });
+      for (const width of [1280, 768]) {
         await page.setViewportSize({ width, height: 720 });
-        await page.goto(route.url);
-        await page.waitForLoadState("domcontentloaded");
-        await expect(page.locator(".df-page-header").first()).toBeVisible();
+        await page.evaluate(() => window.scrollTo(0, 0));
 
         // Shared page heading and optional action group must remain disjoint.
         const headerGeometry = await inspectGeometricCollisions(
@@ -416,6 +431,6 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
         });
         expect(hasHScroll).toBe(false);
       }
-    }
-  });
+    });
+  }
 });

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchCurrentUser } from "../../features/access/api";
 import { Button } from "../ui";
 import { ApiError, openEventStream } from "../../lib/api";
@@ -23,7 +23,24 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
   const queryClient = useQueryClient();
   const [reconnect, setReconnect] = useState(0);
   const [disconnected, setDisconnected] = useState(false);
+  const statusRef = useRef<HTMLDivElement>(null);
   const missed = useRef(false);
+  useLayoutEffect(() => {
+    const status = statusRef.current;
+    const app = status?.parentElement;
+    if (!status || !app) return;
+    const updateHeight = () =>
+      app.style.setProperty("--df-production-stream-status-height", `${status.offsetHeight}px`);
+    // The workbench's sticky bars reserve the notice's measured, wrapping height.
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateHeight);
+    updateHeight();
+    observer?.observe(status);
+    return () => {
+      observer?.disconnect();
+      app.style.removeProperty("--df-production-stream-status-height");
+    };
+  }, [disconnected]);
   useEffect(() => {
     if (!workspaceId) return;
     const source = openEventStream(workspaceId);
@@ -103,7 +120,7 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
     };
   }, [queryClient, workspaceId, reconnect]);
   return disconnected ? (
-    <div role="status" className="df-section-actions">
+    <div ref={statusRef} role="status" className="df-section-actions df-production-stream-status">
       制作状态连接中断，恢复连接后将刷新进度。
       <Button tone="ghost" onClick={() => setReconnect((v) => v + 1)}>
         重新连接
