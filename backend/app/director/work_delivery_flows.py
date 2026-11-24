@@ -336,7 +336,8 @@ async def reconcile_work_delivery(
     reference_scope = await story_reference_basis(story, run.project_id, read_references)
     if steps["produce_shots"].status == "succeeded":
         attempts = await flows.attempts(steps["produce_shots"].id)
-        previous = attempts[0].receipt_ref.get("reference_scope") if len(attempts) == 1 else None
+        receipt = attempts[0].receipt_ref if len(attempts) == 1 else None
+        previous = receipt.get("reference_scope") if receipt is not None else None
         if not isinstance(previous, dict):
             return WorkDeliveryWait("WORK_STORY_SCOPE_UNAVAILABLE")
         changed = tuple(

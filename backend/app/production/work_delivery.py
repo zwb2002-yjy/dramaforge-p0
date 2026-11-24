@@ -65,11 +65,11 @@ async def observe_shot_production(
         shots = list(await session.scalars(select(Shot).where(
             Shot.project_id == project_id, Shot.id.in_(shot_ids),
         )))
-        candidates = await list_candidate_facts(
+        observed_candidates = await list_candidate_facts(
             session, project_id=project_id, shot_ids=[shot.id for shot in shots],
         )
         overview = await load_shot_overview(
-            session, project_id=project_id, shots=shots, candidate_admissions=candidates,
+            session, project_id=project_id, shots=shots, candidate_admissions=observed_candidates,
         )
         formal = tuple(
             (shot.id, shot.formal_video_artifact_id) for shot in shots
@@ -85,7 +85,7 @@ async def observe_shot_production(
             elif observed["generating"]:
                 state = "producing"
             elif observed["pending_review"] or (
-                shot.id not in ready_shots and candidates.get(shot.id)
+                shot.id not in ready_shots and observed_candidates.get(shot.id)
             ):
                 state = "review_required"
             elif shot.id in ready_shots:
