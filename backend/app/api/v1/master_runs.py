@@ -2,7 +2,6 @@
 
 from contextlib import suppress
 from datetime import datetime
-from functools import partial
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -20,7 +19,6 @@ from app.director.business_flows import series_flow
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposalItem
-from app.production.series_delivery import verify_bound_exports, verify_delivery_target
 
 router = APIRouter(
     prefix="/projects/{project_id}/director/master-runs",
@@ -41,6 +39,7 @@ class CompletionCheck(BaseModel):
 
 class VerificationRead(BaseModel):
     model_config = ConfigDict(extra="allow")
+    source: Literal["system", "historical"]
     satisfied: bool
     checks: list[CompletionCheck]
 
@@ -138,7 +137,6 @@ class ControlReceipt(BaseModel):
     desired_state: str
     control_epoch: int
     unresolved_external_count: int | None
-    verification: VerificationRead | None = None
     reason: str | None = None
 
 
@@ -160,8 +158,6 @@ async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRea
         "running": ["pause", "cancel"],
         "paused": ["resume", "cancel"],
     }.get(run.status, [])
-    if run.status == "waiting" and run.desired_state == "run" and plan:
-        actions.append("verify")
     return RunRead.model_validate(
         {
             **{
@@ -246,7 +242,7 @@ async def read_plan(run_id: UUID, plan_id: UUID, service: Service, session: Sess
 
 
 async def _control(
-    operation: Literal["pause", "resume", "cancel", "verify"],
+    operation: Literal["pause", "resume", "cancel"],
     run_id: UUID,
     body: ControlRequest,
     service: MasterRunService,
@@ -257,19 +253,10 @@ async def _control(
         operation=operation,
         expected_revision=body.expected_revision,
         reason=body.reason,
-        delivery_verifier=partial(verify_delivery_target, session),
-        slot_verifier=partial(verify_bound_exports, session),
     )
     receipt = ControlReceipt.model_validate(result)
     await session.commit()
     return receipt
-
-
-@router.post("/{run_id}/verify")
-async def verify(
-    run_id: UUID, body: ControlRequest, service: Service, session: SessionDep, _: CsrfDep
-) -> ControlReceipt:
-    return await _control("verify", run_id, body, service, session)
 
 
 @router.post("/{run_id}/pause")

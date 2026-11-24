@@ -22,6 +22,7 @@ from app.assets.models import Episode
 from app.contracts.delivery_verification import (
     COMPLETION_RULES,
     BoundDeliveryOutput,
+    CompletionGoal,
     DeliveryPlanRef,
     DeliverySlotVerifier,
     DeliveryVerifier,
@@ -76,7 +77,7 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "cancelled": frozenset(),
 }
 
-CONTROL_OPERATIONS = frozenset({"pause", "resume", "cancel", "verify"})
+CONTROL_OPERATIONS = frozenset({"pause", "resume", "cancel"})
 
 
 class PlanConfirmation(BaseModel):
@@ -693,8 +694,6 @@ class MasterRunService:
         operation: str,
         expected_revision: int,
         reason: str = "",
-        delivery_verifier: DeliveryVerifier | None = None,
-        slot_verifier: DeliverySlotVerifier | None = None,
     ) -> dict[str, object]:
         if operation not in CONTROL_OPERATIONS:
             raise ValidationAppError("不支持的控制操作")
@@ -721,8 +720,6 @@ class MasterRunService:
             run,
             operation=operation,
             reason=reason,
-            delivery_verifier=delivery_verifier,
-            slot_verifier=slot_verifier,
         )
         run.revision += 1
         run.updated_at = datetime.now(UTC)
@@ -758,8 +755,6 @@ class MasterRunService:
         *,
         operation: str,
         reason: str,
-        delivery_verifier: DeliveryVerifier | None,
-        slot_verifier: DeliverySlotVerifier | None,
     ) -> dict[str, object]:
         if operation == "pause":
             self._require_edge(run, "paused")
@@ -784,37 +779,6 @@ class MasterRunService:
             run.status = "cancelled"
             run.finished_at = datetime.now(UTC)
             run.wait_reason = None
-        else:  # verify
-            if run.desired_state != "run" or run.status != "waiting" or run.current_plan_id is None:
-                raise _state_conflict(
-                    "MASTER_RUN_STATE_CONFLICT",
-                    "只有运行中且等待的已确认计划可以核对完成条件",
-                    status=run.status,
-                )
-            plan = await self.current_plan(run)
-            assert plan is not None
-            flows = self._flows()
-            flow_result = await flows.completion(run=run, plan=plan)
-            verification = await self._verify_plan(
-                run, plan, flow_result, delivery_verifier, slot_verifier
-            )
-            if verification["satisfied"] and verification.get("delivery_checked"):
-                self._require_edge(run, "succeeded")
-                run.status = "succeeded"
-                run.wait_reason = None
-                run.finished_at = datetime.now(UTC)
-            progress = await flows.progress(run.id)
-            return {
-                "master_run_id": str(run.id),
-                "operation": operation,
-                "expected_revision": run.revision,
-                "result_revision": run.revision + 1,
-                "status": run.status,
-                "desired_state": run.desired_state,
-                "control_epoch": run.control_epoch,
-                "unresolved_external_count": progress["unresolved_external_count"],
-                "verification": verification,
-            }
         return {
             "master_run_id": str(run.id),
             "operation": operation,
@@ -826,6 +790,61 @@ class MasterRunService:
             "unresolved_external_count": None,
             "reason": reason or None,
         }
+
+    async def verify_delivery(
+        self,
+        *,
+        scope: DeliveryPlanRef,
+        delivery_verifier: DeliveryVerifier,
+        slot_verifier: DeliverySlotVerifier,
+    ) -> dict[str, object] | None:
+        """Observe current committed delivery evidence for one approved plan epoch."""
+        run = await self._locked(scope.master_run_id)
+        if (
+            run.desired_state != "run"
+            or run.status not in {"waiting", "running"}
+            or run.actor_id != self._actor.id
+            or run.control_epoch != scope.control_epoch
+            or run.current_plan_id != scope.plan_id
+        ):
+            return None
+        plan = await self.current_plan(run)
+        if plan is None or plan.master_run_id != run.id:
+            return None
+        try:
+            goals = COMPLETION_RULES.validate_python(plan.plan_data.get("completion"))
+        except ValidationError:
+            return None
+        if all(isinstance(goal, FlowCompletionGoal) for goal in goals):
+            return None
+        flows = self._flows()
+        verification = await self._verify_plan(
+            run, plan, goals, await flows.completion(run=run, plan=plan),
+            delivery_verifier, slot_verifier,
+        )
+        result = cast(dict[str, object], json.loads(_canonical({
+            **verification, "control_epoch": scope.control_epoch, "source": "system",
+        })))
+        if run.delivery_verification == result:
+            return result
+        now = datetime.now(UTC)
+        if verification["satisfied"]:
+            self._require_edge(run, "succeeded")
+            run.status = "succeeded"
+            run.wait_reason = None
+            run.finished_at = now
+        run.delivery_verification = result
+        run.revision += 1
+        run.updated_at = now
+        await self._session.flush()
+        await append_master_run_notice(
+            self._session, project_id=self._project.id, actor_id=self._actor.id,
+            notice=MasterRunChanged(
+                run_id=run.id, revision=run.revision, status=run.status,
+                desired_state=run.desired_state, control_epoch=run.control_epoch,
+            ),
+        )
+        return result
 
     async def _plan_confirmed(self, plan: DirectorMasterRunPlan) -> bool:
         decision = await self._session.scalar(
@@ -891,26 +910,11 @@ class MasterRunService:
         self,
         run: DirectorMasterRun,
         plan: DirectorMasterRunPlan,
+        goals: list[CompletionGoal],
         flow_result: dict[str, object],
-        reader: DeliveryVerifier | None,
-        slot_reader: DeliverySlotVerifier | None,
+        reader: DeliveryVerifier,
+        slot_reader: DeliverySlotVerifier,
     ) -> dict[str, object]:
-        try:
-            goals = COMPLETION_RULES.validate_python(plan.plan_data.get("completion"))
-        except ValidationError:
-            return {
-                "satisfied": False,
-                "checks": [
-                    {
-                        "rule_id": "plan_completion",
-                        "satisfied": False,
-                        "reason_code": "MASTER_RUN_COMPLETION_SHAPE",
-                    }
-                ],
-            }
-        deliveries = [goal for goal in goals if not isinstance(goal, FlowCompletionGoal)]
-        if not deliveries:
-            return flow_result
         flow_checks = cast(list[dict[str, object]], flow_result["checks"])
         has_flows = bool(plan.plan_data.get("flows"))
         declared_rules = {goal.rule_id for goal in goals}
@@ -939,7 +943,9 @@ class MasterRunService:
                     "reason_code": None if current_inputs else "PLAN_INPUT_CHANGED",
                 }
             )
-        for goal in deliveries:
+        for goal in goals:
+            if isinstance(goal, FlowCompletionGoal):
+                continue
             targets = goal.targets if isinstance(goal, ProjectDeliveryGoal) else [goal.target]
             reasons: list[str] = []
             evidence: list[dict[str, Any]] = []
@@ -981,7 +987,7 @@ class MasterRunService:
                 assert count is not None
                 flows = self._flows()
                 binding = await flows.delivery_output(run, plan, goal.output_slot, count)
-                if binding is None or slot_reader is None:
+                if binding is None:
                     reasons.append("DELIVERY_OUTPUT_SLOT_UNAVAILABLE")
                 else:
                     output = await slot_reader(binding=binding, episode_count=count)
@@ -1002,8 +1008,6 @@ class MasterRunService:
                         gate_results = cast(list[dict[str, object]], refreshed["checks"])
                         replacements = {c["rule_id"]: c for c in gate_results}
                         checks = [replacements.get(c["rule_id"], c) for c in checks]
-            elif reader is None:
-                reasons.append("DELIVERY_VERIFIER_UNAVAILABLE")
             else:
                 for target in targets:
                     package = await reader(
@@ -1039,7 +1043,6 @@ class MasterRunService:
         return {
             "satisfied": all(check["satisfied"] is True for check in checks),
             "checks": checks,
-            "delivery_checked": True,
             "plan_id": str(plan.id),
             "plan_revision": plan.revision,
             "plan_hash": plan.plan_hash,
@@ -1127,6 +1130,14 @@ class MasterRunService:
         return run
 
     async def last_verification(self, run: DirectorMasterRun) -> dict[str, object] | None:
+        current = run.delivery_verification
+        if current is not None:
+            if (
+                current.get("plan_id") == str(run.current_plan_id)
+                and current.get("control_epoch") == run.control_epoch
+            ):
+                return current
+            return None
         data = await self._session.scalar(select(DirectorMasterRunControlReceipt.result_data).where(
             DirectorMasterRunControlReceipt.master_run_id == run.id,
             DirectorMasterRunControlReceipt.project_id == self._project.id,
@@ -1134,7 +1145,7 @@ class MasterRunService:
         ).order_by(DirectorMasterRunControlReceipt.result_revision.desc()).limit(1))
         result = data.get("verification") if isinstance(data, dict) else None
         if isinstance(result, dict) and result.get("plan_id") == str(run.current_plan_id):
-            return result
+            return {**result, "source": "historical"}
         return None
 
     async def summary(self, run: DirectorMasterRun) -> dict[str, Any]:

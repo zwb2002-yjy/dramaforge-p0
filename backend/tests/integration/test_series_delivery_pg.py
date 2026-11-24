@@ -1,21 +1,22 @@
 """Both render writers contribute exact episode receipts to the read-only series summary."""
 
 from datetime import UTC, datetime
-from functools import partial
 
 import pytest
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode
+from app.contracts.delivery_verification import DeliveryPlanRef
 from app.director.assistant_models import DirectorThread
 from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalService
 from app.editing.adapter import EditingAdapter
 from app.execution.models import Artifact, GraphNode, NodeRun
+from app.production.application.facts import ProductionFacts
 from app.production.edit_session_render import (
     create_edit_session_render,
     execute_edit_session_render,
 )
 from app.production.final_film import execute_final_film_node_run, queue_final_film_render
-from app.production.series_delivery import series_delivery_summary, verify_delivery_target
+from app.production.series_delivery import series_delivery_summary
 from app.production.service import GraphService
 from app.production.session_exports import SessionExports
 from app.runtime.scheduler import NodeRunScheduler
@@ -27,6 +28,16 @@ from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 from tests.unit.test_master_runs import _plan, _plan_proposal, _turn
 
 from fixtures.final_film_seed import _fake_enqueue, _seed_renderable_final_film
+
+
+async def observe_delivery(db, service, run):
+    scope = DeliveryPlanRef(
+        master_run_id=run.id, plan_id=run.current_plan_id, control_epoch=run.control_epoch,
+    )
+    reader, slot_reader = ProductionFacts(db).delivery_verifiers()
+    return await service.verify_delivery(
+        scope=scope, delivery_verifier=reader, slot_verifier=slot_reader,
+    )
 
 
 async def test_current_series_needs_two_complete_matching_packages(pg_session, monkeypatch):
@@ -183,7 +194,6 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
     db.add(thread)
     await db.flush()
     service = MasterRunService(db, project=project, actor=user)
-    verifier = partial(verify_delivery_target, db)
 
     async def goal_for(targets):
         turn = await _turn(db, project, user, thread)
@@ -231,14 +241,10 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
         },
     ]
     goal = await goal_for(good)
-    incomplete_receipt = await service.control(
-        run_id=goal.id,
-        operation="verify",
-        expected_revision=goal.revision,
-        delivery_verifier=verifier,
-    )
-    assert incomplete_receipt["status"] == "waiting"
-    evidence = incomplete_receipt["verification"]["checks"][-1]["evidence_refs"]
+    incomplete_receipt = await observe_delivery(db, service, goal)
+    assert goal.status == "waiting"
+    assert incomplete_receipt["source"] == "system"
+    evidence = incomplete_receipt["checks"][-1]["evidence_refs"]
     assert evidence[0]["export_id"] == str(first_package.export_id)
     assert evidence[1]["blockers"] == ["DELIVERY_CURRENT_EXPORT_MISSING"]
     await execute_edit_session_render(
@@ -256,25 +262,16 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
     assert complete.ready and complete.ready_episodes == 2, complete
     assert complete.episodes[0] == first_package
     episode_two = complete.episodes[1]
-    revision = goal.revision
-    success = await service.control(
-        run_id=goal.id, operation="verify", expected_revision=revision, delivery_verifier=verifier
-    )
-    assert success["status"] == "succeeded" and success["verification"]["satisfied"]
-    assert {p["export_id"] for p in success["verification"]["checks"][-1]["evidence_refs"]} == {
+    success = await observe_delivery(db, service, goal)
+    assert goal.status == "succeeded" and success["satisfied"]
+    assert {p["export_id"] for p in success["checks"][-1]["evidence_refs"]} == {
         str(first_package.export_id),
         str(receipt.id),
     }
     stale_goal = await goal_for(good)
     wrong_scope = await goal_for([good[0], {**good[1], "export_id": str(first_package.export_id)}])
-    denied = await service.control(
-        run_id=wrong_scope.id,
-        operation="verify",
-        expected_revision=wrong_scope.revision,
-        delivery_verifier=verifier,
-    )
-    assert denied["status"] == "waiting"
-    from app.contracts.delivery_verification import DeliveryPlanRef
+    denied = await observe_delivery(db, service, wrong_scope)
+    assert wrong_scope.status == "waiting" and not denied["satisfied"]
     from app.director.story_proposal import create_story_proposal
 
     turn = await _turn(db, project, user, thread)
@@ -315,14 +312,9 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
         ),
     )
     assert decision.accepted == [i.id for i in episode_items]
-    result = await service.control(
-        run_id=story_goal.id,
-        operation="verify",
-        expected_revision=story_goal.revision,
-        delivery_verifier=verifier,
-    )
-    assert result["status"] == "succeeded", result
-    proof = result["verification"]["checks"][-1]
+    result = await observe_delivery(db, service, story_goal)
+    assert story_goal.status == "succeeded", result
+    proof = result["checks"][-1]
     assert {r["episode_id"] for r in proof["story_receipts"]} == {str(first.id), str(second.id)}
     assert {r["export_id"] for r in proof["evidence_refs"]} == {
         str(first_package.export_id),
@@ -344,23 +336,11 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
     revised = await series_delivery_summary(db, project)
     assert not revised.ready and revised.episodes[0] == first_package
     assert revised.episodes[1].blockers == ["DELIVERY_CURRENT_EXPORT_MISSING"]
-    outdated = await service.control(
-        run_id=stale_goal.id,
-        operation="verify",
-        expected_revision=stale_goal.revision,
-        delivery_verifier=verifier,
-    )
-    assert outdated["status"] == "waiting"
-    assert outdated["verification"]["checks"][-1]["reason_code"] == "DELIVERY_TIMELINE_CHANGED"
-    assert (
-        await service.control(
-            run_id=goal.id,
-            operation="verify",
-            expected_revision=revision,
-            delivery_verifier=verifier,
-        )
-        == success
-    )
+    outdated = await observe_delivery(db, service, stale_goal)
+    assert stale_goal.status == "waiting"
+    assert outdated["checks"][-1]["reason_code"] == "DELIVERY_TIMELINE_CHANGED"
+    assert await observe_delivery(db, service, goal) is None
+    assert await service.last_verification(goal) == success
 
 
 @pytest.mark.parametrize("work_type", ["animation_promo", "single_comic"])
@@ -427,14 +407,9 @@ async def test_goal_checks_the_exact_work_scope_and_saved_inputs(
             }
         ),
     )
-    outcome = await service.control(
-        run_id=goal.id,
-        operation="verify",
-        expected_revision=goal.revision,
-        delivery_verifier=partial(verify_delivery_target, db),
-    )
-    assert outcome["status"] == "succeeded", outcome
-    ref = outcome["verification"]["checks"][-1]["evidence_refs"][0]
+    outcome = await observe_delivery(db, service, goal)
+    assert goal.status == "succeeded", outcome
+    ref = outcome["checks"][-1]["evidence_refs"][0]
     assert ref["episode_id"] == (str(scoped) if scoped else None)
     assert ref["edit_session_id"] == str(edit.id) and ref["render_node_run_id"] == str(render.id)
     assert len(ref["srt_content_hash"]) == len(ref["mp4_content_hash"]) == 64

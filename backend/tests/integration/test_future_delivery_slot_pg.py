@@ -8,12 +8,14 @@ from app.assets.models import Episode, Scene
 from app.contracts.delivery_verification import DeliveryPlanRef
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.inbox import receive_production_event
 from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalService
+from app.director.wakeup import apply_director_wakeup
 from app.editing.adapter import EditingAdapter
+from app.events.models import EventLog
 from app.execution.models import GraphNode, NodeRun
 from app.production.final_film import execute_final_film_node_run
-from app.production.series_delivery import verify_bound_exports
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
@@ -21,14 +23,13 @@ from app.storage.minio_store import get_object_store
 from sqlalchemy import func, select, text
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from test_series_delivery_pg import observe_delivery
 from tests.unit.test_master_runs import _turn
 
 from fixtures.final_film_seed import _fake_enqueue, _seed_renderable_final_film
 
 
 async def test_only_exports_started_for_current_slot_can_complete_series(pg_session, monkeypatch):
-    from functools import partial
-
     db = pg_session
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", _fake_enqueue)
     project, owner, first_cut, shots, _ = await _seed_renderable_final_film(db, shot_count=2)
@@ -110,28 +111,23 @@ async def test_only_exports_started_for_current_slot_can_complete_series(pg_sess
     await accept(other_plan, other_proposal)
 
     async def verify():
-        result = await service.control(
-            run_id=run.id,
-            operation="verify",
-            expected_revision=run.revision,
-            slot_verifier=partial(verify_bound_exports, db),
-        )
-        return result, result["verification"]["checks"][-1]
+        result = await observe_delivery(db, service, run)
+        return result["checks"][-1]
 
-    pending, check = await verify()
-    assert pending["status"] == "waiting" and check["missing_episode_ranges"] == [(2, 2)]
+    check = await verify()
+    assert run.status == "waiting" and check["missing_episode_ranges"] == [[2, 2]]
     await finish(await queue(first_cut, "ordinary", None))
     with pytest.raises(ConflictError):
         await queue(first_cut, "ordinary", ref)
     await finish(await queue(first_cut, "other-plan", other_ref))
-    pending, check = await verify()
-    assert pending["status"] == "waiting"
+    check = await verify()
+    assert run.status == "waiting"
     assert check["evidence_refs"][0]["export_id"] is None
     first_job = await queue(first_cut, "first-bound", ref)
     await finish(first_job)
-    pending, check = await verify()
+    check = await verify()
     assert check["evidence_refs"][0]["render_node_run_id"] == str(first_job.node_run_id)
-    assert pending["status"] == "waiting" and check["missing_episode_ranges"] == [(2, 2)]
+    assert run.status == "waiting" and check["missing_episode_ranges"] == [[2, 2]]
 
     await EditingAdapter(db).save_timeline(
         project_id=project.id,
@@ -139,8 +135,8 @@ async def test_only_exports_started_for_current_slot_can_complete_series(pg_sess
         expected_session_version=first_cut.version,
         timeline={**first_cut.timeline, "metadata": {"note": "New first cut"}},
     )
-    pending, check = await verify()
-    assert pending["status"] == "waiting" and check["evidence_refs"][0]["export_id"] is None
+    check = await verify()
+    assert run.status == "waiting" and check["evidence_refs"][0]["export_id"] is None
     original_job = first_job
     first_job = await queue(first_cut, "first-revised", ref)
     await finish(first_job)
@@ -191,25 +187,30 @@ async def test_only_exports_started_for_current_slot_can_complete_series(pg_sess
         await queue(second_cut, "stale-epoch", ref)
     ref = ref.model_copy(update={"control_epoch": run.control_epoch})
     second_job = await queue(second_cut, "second-bound", ref)
-    pending, check = await verify()
-    assert pending["status"] == "waiting" and check["evidence_refs"][1]["export_id"] is None
+    check = await verify()
+    assert run.status == "waiting" and check["evidence_refs"][1]["export_id"] is None
     await finish(second_job)
-    rev = run.revision
-    success, check = await verify()
-    assert success["status"] == "succeeded", success
+    notice = await db.scalar(select(EventLog).where(
+        EventLog.project_id == project.id, EventLog.event_type == "delivery_facts_changed",
+    ).order_by(EventLog.occurred_at.desc(), EventLog.id.desc()).limit(1))
+    assert notice is not None
+    inbox_id = await receive_production_event(db, project_id=project.id, event_id=notice.event_id)
+    assert await apply_director_wakeup(db, inbox_id=inbox_id)
+    assert not await apply_director_wakeup(db, inbox_id=inbox_id)
+    result = await service.last_verification(run)
+    assert result is not None and result["source"] == "system"
+    check = result["checks"][-1]
+    assert run.status == "succeeded", check
     assert [p["render_node_run_id"] for p in check["evidence_refs"]] == [
         str(first_job.node_run_id),
         str(second_job.node_run_id),
     ]
     assert check["evidence_refs"][1]["episode_id"] == str(second.id)
     assert (await queue(first_cut, "first-revised", first_ref)).node_run_id == first_job.node_run_id
-    replay = await service.control(
-        run_id=run.id,
-        operation="verify",
-        expected_revision=rev,
-        slot_verifier=partial(verify_bound_exports, db),
-    )
-    assert replay == success
+    revision = run.revision
+    assert await observe_delivery(db, service, run) is None
+    assert run.revision == revision
+    assert (await service.last_verification(run))["checks"][-1] == check
     assert (
         await db.scalar(
             select(func.count())

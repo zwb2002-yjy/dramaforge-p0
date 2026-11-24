@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.contracts.delivery_verification import DeliveryPlanRef
-from app.contracts.domain_events import ProposalDecided
+from app.contracts.domain_events import DeliveryFactsChanged, ProposalDecided
 from app.director.business_flows import BusinessFlowService
 from app.director.master_runs import MasterRunService
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
@@ -114,6 +114,7 @@ class ProposalService:
                     project=project,
                 ).bind_plan_step(arrangement_plan, story=True)
         changed = False
+        delivery_changed = False
         for decision in apply_input.decisions:
             item = by_id.get(decision.item_id)
             if item is None:
@@ -142,7 +143,6 @@ class ProposalService:
                         command=item.command,
                         payload=item.payload,
                         expected_target_version=item.expected_target_version,
-                        command_key=f"proposal-item-{item.id}",
                         selected_item_id=item.id,
                     )
                     if bound_episode:
@@ -169,6 +169,7 @@ class ProposalService:
             item.status = "accepted"
             item.decided_at = datetime.now(UTC)
             result.accepted.append(item.id)
+            delivery_changed |= item.command.startswith("story.")
 
         if changed:
             pending_items = [it for it in items if it.status == "pending"]
@@ -183,4 +184,9 @@ class ProposalService:
                 )
             else:
                 await self._session.flush()
+        if delivery_changed:
+            await append_production_notice(
+                self._session, project_id=project.id, actor_id=self._actor.id,
+                notice=DeliveryFactsChanged(project_id=project.id),
+            )
         return result

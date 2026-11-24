@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ActionLink, Alert, Badge, Button, Disclosure } from "../../components/ui";
-import { apiGet, apiSend, fetchCsrf } from "../../lib/api";
+import { apiGet } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
 import { applyDirectorAgentProposal } from "./api";
@@ -10,11 +10,10 @@ import { BusinessFlowPanel } from "./BusinessFlowPanel";
 type Goal = components["schemas"]["RunRead"];
 type Plan = components["schemas"]["PlanRead"];
 type Page = components["schemas"]["RunPage"];
-type Receipt = components["schemas"]["ControlReceipt"];
 
 const statuses: Record<string, string> = {
   planning: "等待计划",
-  waiting: "等待核验",
+  waiting: "待交付",
   running: "进行中",
   paused: "已暂停",
   succeeded: "已完成",
@@ -41,6 +40,7 @@ const reasons: Record<string, string> = {
   DELIVERY_WORK_TYPE_CHANGED: "项目作品类型已改变",
   DELIVERY_EPISODE_COUNT_MISMATCH: "项目计划集数已改变",
   PLAN_INPUT_CHANGED: "计划所依据的版本已变化",
+  PLAN_CONFIRMATION_UNAVAILABLE: "原交付确认已失效",
   DELIVERY_EPISODE_CHANGED: "分集安排已变化",
 };
 const base = (projectId: string) => `/api/v1/projects/${projectId}/director/master-runs`;
@@ -55,15 +55,14 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
   });
   const plan = plans.data?.[0];
   const check = plan?.delivery_check;
+  const activePlan =
+    plan?.decision_status === "accepted" &&
+    goal.current_plan_id === plan.id &&
+    goal.desired_state === "run" &&
+    ["waiting", "running"].includes(goal.status);
+  const verification = goal.last_verification;
   const decide = useMutation({
-    mutationFn: async (action: "accepted" | "rejected" | "verify") => {
-      if (action === "verify")
-        return apiSend<Receipt>(
-          "POST",
-          `${base(projectId)}/${goal.id}/verify`,
-          { expected_revision: goal.revision },
-          await fetchCsrf(),
-        );
+    mutationFn: async (action: "accepted" | "rejected") => {
       if (!plan) throw new Error("请先读取计划");
       const result = await applyDirectorAgentProposal(projectId, plan.proposal_id, {
         decisions: [{ item_id: plan.decision_ref, decision: action }],
@@ -80,9 +79,9 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
       {plans.isError && <p role="alert">无法读取计划</p>}
       {check && (
         <p>
-          计划 v{plan.revision} · 核对 MP4 和字幕 ·{" "}
+          计划 v{plan.revision} · 交付范围 ·{" "}
           {check.output_slot?.field === "episode_ids"
-            ? `按剧本中实际采纳的第 1 至 ${check.planned_episode_count} 集核对交付`
+            ? `交付剧本中实际采纳的第 1 至 ${check.planned_episode_count} 集`
             : check.output_slot
               ? `依次交付第 1 至 ${check.planned_episode_count} 集，逐集关联本计划导出`
               : (check.targets ?? [])
@@ -101,7 +100,7 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
         !["cancelled", "succeeded", "failed"].includes(goal.status) && (
           <>
             <Button disabled={decide.isPending} onClick={() => decide.mutate("accepted")}>
-              确认核验计划
+              确认交付范围
             </Button>
             <Button disabled={decide.isPending} onClick={() => decide.mutate("rejected")}>
               拒绝计划
@@ -109,26 +108,20 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
           </>
         )}
       {plan?.decision_status === "rejected" && <p>此计划已拒绝</p>}
-      {plan &&
-        check?.output_slot?.field === "episode_exports" &&
-        plan.decision_status === "accepted" &&
-        goal.current_plan_id === plan.id &&
-        goal.available_actions.includes("verify") && (
-          <ActionLink
-            tone="ghost"
-            to="/projects/$projectId/edit"
-            params={{ projectId }}
-            search={{ sessionId: undefined, goalId: goal.id, planId: plan.id }}
-          >
-            按此计划导出分集
-          </ActionLink>
-        )}
+      {plan && check?.output_slot?.field === "episode_exports" && activePlan && (
+        <ActionLink
+          tone="ghost"
+          to="/projects/$projectId/edit"
+          params={{ projectId }}
+          search={{ sessionId: undefined, goalId: goal.id, planId: plan.id }}
+        >
+          按此计划导出分集
+        </ActionLink>
+      )}
       {plan &&
         check?.output_slot?.field === "episode_ids" &&
         goal.progress.completed_steps < goal.progress.required_steps &&
-        plan.decision_status === "accepted" &&
-        goal.current_plan_id === plan.id &&
-        goal.available_actions.includes("verify") && (
+        activePlan && (
           <ActionLink
             tone="ghost"
             to="/projects/$projectId/script"
@@ -138,16 +131,18 @@ function GoalDetail({ projectId, goal }: { projectId: string; goal: Goal }) {
             按此计划采纳分集
           </ActionLink>
         )}
-      {goal.available_actions.includes("verify") && (
-        <Button disabled={decide.isPending} onClick={() => decide.mutate("verify")}>
-          核验已确认计划
-        </Button>
-      )}
       {decide.isError && <Alert type="error" role="alert" description={String(decide.error)} />}
-      {goal.last_verification && (
-        <div aria-label="上次核验结果">
-          <strong>{goal.last_verification.satisfied ? "交付核验通过" : "交付核验待补齐"}</strong>
-          {goal.last_verification.checks.map((entry, index) => (
+      {activePlan && verification?.source !== "system" && <p>等待系统核对交付</p>}
+      {verification && (
+        <div aria-label={verification.source === "historical" ? "历史交付记录" : "交付结果"}>
+          <strong>
+            {verification.source === "historical"
+              ? "历史交付核验"
+              : verification.satisfied
+                ? "交付已完成"
+                : "交付待补齐"}
+          </strong>
+          {verification.checks.map((entry, index) => (
             <div key={index}>
               {entry.reason_code && <p>{reasons[entry.reason_code] ?? entry.reason_code}</p>}
               {entry.missing_episode_ranges?.map(([first, last]) => (

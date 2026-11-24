@@ -11,6 +11,7 @@ from app.director.master_runs import MasterRunService
 from app.shared.db import set_rls_context
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from test_delivery_goal_http_pg import process_delivery_notices
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
@@ -97,12 +98,10 @@ async def test_only_new_accepted_episodes_enter_the_selected_plan(http_agent):
 
     async def check(plan):
         path = goals + "/" + plan["master_run_id"]
-        rev = (await agent.client.get(path)).json()["revision"]
-        result = await agent.client.post(
-            path + "/verify", headers=agent.headers, json={"expected_revision": rev}
-        )
+        await process_delivery_notices(agent)
+        result = await agent.client.get(path)
         assert result.status_code == 200, result.text
-        return result.json()["verification"]["checks"][-1]
+        return result.json()["last_verification"]["checks"][-1]
 
     proposal, items = await candidate("first")
     assert (await check(main))["missing_episode_ranges"] == [[1, 2]]

@@ -6,14 +6,22 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.models import Project, User, Workspace
+from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.contracts.domain_events import (
+    DeliveryFactsChanged,
     ExecutionChanged,
     FormalSelected,
+    MasterRunChanged,
+    MasterRunPlanApplied,
     ProductionEvent,
+    ProjectChanged,
     ProposalDecided,
 )
 from app.director.inbox_models import DirectorInbox, DirectorWakeup
+from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
+from app.director.master_runs import MasterRunService
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
@@ -99,9 +107,76 @@ async def _update_checkpoint(session: AsyncSession, *, wakeup: DirectorWakeup) -
             "payload": log.payload.get("notice"),
         }
     )
+    await _observe_delivery(session, event=event)
     await _enqueue_runtime_event(session, event=event)
     wakeup.completed_at = datetime.now(UTC)
     await session.flush()
+
+
+async def _delivery_scopes(session: AsyncSession, event: ProductionEvent) -> list[DeliveryPlanRef]:
+    notice = event.payload
+    runs = select(DirectorMasterRun).where(
+        DirectorMasterRun.project_id == event.project_id,
+        DirectorMasterRun.current_plan_id.is_not(None),
+        DirectorMasterRun.status.in_(("waiting", "running")),
+        DirectorMasterRun.desired_state == "run",
+    )
+    if isinstance(notice, MasterRunPlanApplied):
+        runs = runs.where(
+            DirectorMasterRun.id == notice.run_id,
+            DirectorMasterRun.current_plan_id == notice.plan_id,
+            DirectorMasterRun.control_epoch == notice.control_epoch,
+        )
+    elif isinstance(notice, MasterRunChanged):
+        if notice.status != "waiting" or notice.desired_state != "run":
+            return []
+        # Delivery progress emits this notice too. Only an explicit resume
+        # receipt may wake a fresh check at the newly authorized epoch.
+        resumed = await session.scalar(select(DirectorMasterRunControlReceipt.id).where(
+            DirectorMasterRunControlReceipt.master_run_id == notice.run_id,
+            DirectorMasterRunControlReceipt.project_id == event.project_id,
+            DirectorMasterRunControlReceipt.result_revision == notice.revision,
+            DirectorMasterRunControlReceipt.operation == "resume",
+        ))
+        if resumed is None:
+            return []
+        runs = runs.where(
+            DirectorMasterRun.id == notice.run_id,
+            DirectorMasterRun.control_epoch == notice.control_epoch,
+        )
+    elif (
+        not isinstance(notice, (DeliveryFactsChanged, ProjectChanged))
+        or notice.project_id != event.project_id
+    ):
+        return []
+    return [
+        DeliveryPlanRef(
+            master_run_id=run.id, plan_id=run.current_plan_id, control_epoch=run.control_epoch,
+        )
+        for run in await session.scalars(runs.order_by(DirectorMasterRun.id))
+        if run.current_plan_id is not None
+    ]
+
+
+async def _observe_delivery(session: AsyncSession, *, event: ProductionEvent) -> None:
+    scopes = await _delivery_scopes(session, event)
+    if not scopes:
+        return
+    owner = (await session.execute(
+        select(Project, User)
+        .join(Workspace, Workspace.id == Project.workspace_id)
+        .join(User, User.id == Workspace.owner_user_id)
+        .where(Project.id == event.project_id, Project.deleted_at.is_(None))
+    )).one_or_none()
+    if owner is None:
+        return
+    project, actor = owner
+    service = MasterRunService(session, actor=actor, project=project)
+    delivery_verifier, slot_verifier = ProductionFacts(session).delivery_verifiers()
+    for scope in scopes:
+        await service.verify_delivery(
+            scope=scope, delivery_verifier=delivery_verifier, slot_verifier=slot_verifier,
+        )
 
 
 async def _enqueue_runtime_event(

@@ -1,16 +1,48 @@
 """An explicit goal Turn proposes, owner applies, and only real receipts can verify it."""
 
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from app.access.models import Project
 from app.assets.models import Episode
+from app.director.event_consumer import DirectorEventConsumer
+from app.director.inbox import DIRECTOR_CONSUMER_ID
+from app.director.inbox_models import DirectorInbox
+from app.director.master_run_models import DirectorMasterRunControlReceipt
+from app.director.wakeup import process_director_wakeup
+from app.events.models import EventLog
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_director_agent_http_pg import _accept, _execute
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+
+
+async def consume_delivery_notice(agent, event_id):
+    consumer = DirectorEventConsumer(agent.factory, AsyncMock(), consumer_name="delivery-test")
+    inbox_id = await consumer.receive(message_id="1-1", event_id=event_id)
+    return await process_director_wakeup(agent.factory, inbox_id=inbox_id)
+
+
+async def process_delivery_notices(agent):
+    with Session(agent.database.engine) as db:
+        events = list(db.scalars(select(EventLog.event_id).where(
+            EventLog.project_id == agent.project_id,
+            EventLog.event_type.in_((
+                "master_run_plan_applied", "master_run_changed", "proposal_decided",
+                "project_changed", "delivery_facts_changed",
+            )),
+            ~select(DirectorInbox.id).where(
+                DirectorInbox.event_id == EventLog.event_id,
+                DirectorInbox.consumer_id == DIRECTOR_CONSUMER_ID,
+            ).exists(),
+        ).order_by(EventLog.occurred_at, EventLog.id)))
+    for event_id in events:
+        assert await consume_delivery_notice(agent, event_id), event_id
+    return events
 
 
 @pytest.mark.parametrize("mode", ["existing", "future", "story_apply"])
@@ -102,40 +134,52 @@ async def test_delivery_goal_via_project_conversation(http_agent, monkeypatch, m
     )
     assert apply.json()["accepted"] == [plan["decision_ref"]], apply.text
     current = (await agent.client.get(path)).json()
-    assert current["current_plan_id"] == plan["id"] and "verify" in current["available_actions"]
-    body = {"expected_revision": current["revision"]}
-    assert (await agent.client.post(path + "/verify", json=body)).status_code == 403
-    forged = await agent.client.post(
-        path + "/verify", headers=agent.headers, json={**body, "satisfied": True}
+    assert current["current_plan_id"] == plan["id"] and "verify" not in current["available_actions"]
+    assert current["last_verification"] is None
+    assert (await agent.client.get(path)).json() == current
+    retired = await agent.client.post(
+        path + "/verify", headers=agent.headers, json={"expected_revision": current["revision"]},
     )
-    assert forged.status_code == 422
-    response = await agent.client.post(path + "/verify", headers=agent.headers, json=body)
-    assert response.status_code == 200, response.text
-    receipt = response.json()
-    assert receipt["status"] == "waiting" and not receipt["verification"]["satisfied"]
-    evidence = receipt["verification"]["checks"][-1]["evidence_refs"]
-    ranges = receipt["verification"]["checks"][-1]["missing_episode_ranges"]
+    assert retired.status_code == 404
+    events = await process_delivery_notices(agent)
+    assert events and not await consume_delivery_notice(agent, events[-1])
+    observed = (await agent.client.get(path)).json()
+    verification = observed["last_verification"]
+    assert observed["status"] == "waiting" and observed["revision"] == current["revision"] + 1
+    assert verification["source"] == "system" and not verification["satisfied"]
+    evidence = verification["checks"][-1]["evidence_refs"]
+    ranges = verification["checks"][-1]["missing_episode_ranges"]
     assert ranges == ([[1, 2]] if mode == "story_apply" else [[2, 2]] if future else [])
     assert len(evidence) == (0 if mode == "story_apply" else 1 if future else 2) and all(
         p["blockers"] == ["DELIVERY_SESSION_MISSING"] for p in evidence
     )
-    assert (
-        await agent.client.post(path + "/verify", headers=agent.headers, json=body)
-    ).json() == receipt
+    with Session(agent.database.engine) as db:
+        assert db.scalar(select(DirectorMasterRunControlReceipt).where(
+            DirectorMasterRunControlReceipt.project_id == agent.project_id,
+        )) is None
     assert len(calls) == 1
-    assert (await agent.client.get(path)).json()["last_verification"] == receipt["verification"]
+    revision = observed["revision"]
     for operation, status in (("pause", "paused"), ("resume", "waiting"), ("cancel", "cancelled")):
-        command = {"expected_revision": receipt["result_revision"], "reason": "Synthetic control"}
+        command = {"expected_revision": revision, "reason": "Synthetic control"}
         result = await agent.client.post(
             path + "/" + operation, headers=agent.headers, json=command
         )
         assert result.status_code == 200, result.text
         receipt = result.json()
         assert receipt["status"] == status and receipt["reason"] == command["reason"]
+        await process_delivery_notices(agent)
+        after = (await agent.client.get(path)).json()
+        revision = after["revision"]
+        if operation == "resume":
+            assert revision == receipt["result_revision"] + 1
+            assert after["last_verification"]["control_epoch"] == receipt["control_epoch"]
+        else:
+            assert revision == receipt["result_revision"]
+            assert after["last_verification"] is None
     archived = await agent.client.patch(
         path,
         headers=agent.headers,
-        json={"expected_revision": receipt["result_revision"], "archived": True},
+        json={"expected_revision": revision, "archived": True},
     )
     assert archived.status_code == 200 and archived.json()["archived_at"]
     assert (await agent.client.get(root)).json()["items"] == []

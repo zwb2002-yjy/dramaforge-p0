@@ -347,10 +347,12 @@ ResearchAnalysis是结果覆盖清单，KnowledgeRevision是发布内容，Publi
   `cancel_run` 取消未完成步骤并保留成功事实。
 - 槽位：`(step_id)` 部分唯一索引覆盖活动状态与 `unresolved_external`；unknown_submission
   必有 unresolved_external，取消但远端未决仍占槽，不自动重发。
-- 计划接线：`MasterRunService.apply_plan` 在同一事务写指针、处置旧实例并创建新实例；
-  `control(verify)` 用注册完成规则给出 satisfied/checks；`control(cancel)` 取消未完成流程；
+- 计划接线：`MasterRunService.apply_plan` 在同一事务写指针、处置旧实例并创建新实例。
+  `control(cancel)` 取消未完成流程。
   `summary` 返回真实计数。生产/修复类动作只登记为 `waiting_execution`，不在此批次提交
   Provider Create（授权受理端口属 I6b）。
+- 交付核对由 Director Worker 消费持久事件。计划接受、目标恢复、分集采纳、项目意图、剪辑及导出事实变化触发复核。
+  确认范围与控制代次在项目锁内重验，暂停、取消和终态拒绝推进。结果更新与 Flow/Run 完成在同一事务提交，同一结果重放不新建控制回执。
 - 边界（不冒称）：本批次没有新增Worker驱动循环；`advance` 由调用方（后续 I6b 的
   Worker/受理端口）驱动，测试用注入执行器验证真实步骤链。读投影HTTP仍属D7设计未实施。
 

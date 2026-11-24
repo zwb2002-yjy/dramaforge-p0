@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
+from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.domain_events import MasterRunPlanApplied, MasterRunPlanProposed
 from app.director.assistant_models import DirectorThread
 from app.director.master_run_models import (
@@ -363,7 +365,7 @@ async def test_control_receipts_are_idempotent_and_state_machine_stays_closed(
     await session.refresh(run)
     assert run.finished_at is not None
     terminal_revision = run.revision
-    for operation in ("pause", "resume", "verify"):
+    for operation in ("pause", "resume"):
         with pytest.raises(ConflictError):
             await service.control(
                 run_id=run.id, operation=operation, expected_revision=terminal_revision,
@@ -383,14 +385,15 @@ async def test_control_receipts_are_idempotent_and_state_machine_stays_closed(
     assert restored.archived_at is None
 
 
-async def test_verify_records_evidence_without_declaring_success(session: AsyncSession):
+async def test_non_delivery_plan_and_historical_verification_do_not_start_a_check(
+    session: AsyncSession,
+):
     project, user, thread = await _seed(session)
     service = MasterRunService(session, actor=user, project=project)
     turn = await _turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="整理古城资料")
-    with pytest.raises(ConflictError) as not_waiting:
+    with pytest.raises(ValidationAppError):
         await service.control(run_id=run.id, operation="verify", expected_revision=1)
-    assert not_waiting.value.details["code"] == "MASTER_RUN_STATE_CONFLICT"
     proposal = await _plan_proposal(session, project, user, thread)
     plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
     await session.refresh(run)
@@ -400,21 +403,31 @@ async def test_verify_records_evidence_without_declaring_success(session: AsyncS
         expected_control_epoch=run.control_epoch,
     )
     await session.refresh(run)
-    receipt = await service.control(
-        run_id=run.id, operation="verify", expected_revision=run.revision,
+    readers = AsyncMock()
+    revision = run.revision
+    assert await service.verify_delivery(
+        scope=DeliveryPlanRef(
+            master_run_id=run.id, plan_id=plan.id, control_epoch=run.control_epoch,
+        ),
+        delivery_verifier=readers, slot_verifier=readers,
+    ) is None
+    readers.assert_not_awaited()
+    assert await service.last_verification(run) is None
+    # A historic control receipt remains readable, while the worker's current
+    # projection never treats it as proof that this epoch was checked.
+    legacy = {"plan_id": str(plan.id), "satisfied": False, "checks": []}
+    session.add(
+        DirectorMasterRunControlReceipt(
+            project_id=project.id, master_run_id=run.id, actor_id=user.id,
+            operation="verify", expected_revision=revision, request_hash="a" * 64,
+            result_revision=revision + 1, result_data={"verification": legacy},
+        ),
     )
-    verification = receipt["verification"]
-    assert verification["satisfied"] is False
-    assert {check["rule_id"] for check in verification["checks"]} == {
-        "all_required_steps_succeeded",
-        "no_unresolved_external",
-        "business_flow_completed_v1",
-    }
-    assert receipt["unresolved_external_count"] == 0
+    await session.flush()
+    assert await service.last_verification(run) == {**legacy, "source": "historical"}
     await session.refresh(run)
-    # An unmet predicate keeps the goal waiting; it never becomes success.
     assert run.status == "waiting" and run.finished_at is None
-    assert run.revision == receipt["result_revision"]
+    assert run.revision == revision and run.delivery_verification is None
 
 
 async def test_unknown_run_and_plan_are_project_scoped(session: AsyncSession):

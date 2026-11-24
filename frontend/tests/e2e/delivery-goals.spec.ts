@@ -13,7 +13,7 @@ test("从目标进入剧本后只将点选的分集采纳绑定到该计划", as
     desired_state: "run",
     current_plan_id: "plan",
     control_epoch: 3,
-    available_actions: ["verify"],
+    available_actions: ["pause", "cancel"],
     revision: 5,
   };
   await page.route(
@@ -107,7 +107,7 @@ test("从已确认的未来分集计划进入剪辑，显式导出绑定同一�
     desired_state: "run",
     current_plan_id: "plan",
     control_epoch: 1,
-    available_actions: ["verify"],
+    available_actions: ["pause", "cancel"],
     revision: 2,
   };
   const plan = {
@@ -179,23 +179,17 @@ test("从已确认的未来分集计划进入剪辑，显式导出绑定同一�
   await expect.poll(() => rendered).toBe(1);
 });
 
-test("持续目标在用户确认后核验并保留缺集原因", async ({ page }) => {
+test("用户确认交付范围后查看系统核对结果和缺集原因", async ({ page }) => {
   await installProfessionalMock(page);
   const prefix = `/api/v1/projects/${PROJECT_ID}/director`;
   let created = false,
-    confirmed = false,
-    verified = false;
+    confirmed = false;
   const targets = [1, 2].map((n) => ({ episode_id: `e${n}`, episode_number: n }));
   await page.route(
     (url) => url.pathname.startsWith(prefix + "/master-runs"),
     (route) => {
       const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/verify")) {
-        expect(confirmed).toBe(true);
-        expect(route.request().postDataJSON()).toEqual({ expected_revision: 2 });
-        verified = true;
-        return route.fulfill({ json: { status: "waiting", result_revision: 3 } });
-      }
+      expect(route.request().method()).toBe("GET");
       if (path.endsWith("/plans"))
         return route.fulfill({
           json: [
@@ -217,10 +211,13 @@ test("持续目标在用户确认后核验并保留缺集原因", async ({ page 
         id: "run",
         goal: "核对灯会两集交付",
         status: confirmed ? "waiting" : "planning",
-        revision: verified ? 3 : confirmed ? 2 : 1,
-        available_actions: confirmed ? ["verify"] : [],
-        last_verification: verified
+        current_plan_id: confirmed ? "p" : null,
+        desired_state: "run",
+        revision: confirmed ? 3 : 1,
+        available_actions: ["pause", "cancel"],
+        last_verification: confirmed
           ? {
+              source: "system",
               satisfied: false,
               checks: [
                 {
@@ -271,13 +268,12 @@ test("持续目标在用户确认后核验并保留缺集原因", async ({ page 
   const panel = page.getByRole("complementary", { name: "项目导演对话" });
   await panel.getByRole("button", { name: "持续目标" }).click();
   await expect(panel.getByText("暂无持续目标")).toBeVisible();
-  await panel.getByRole("checkbox", { name: "将本条消息建立为持续目标" }).check();
   await panel.getByRole("textbox", { name: "给导演的想法" }).fill("核对灯会两集交付");
-  await panel.getByRole("button", { name: "发送给导演" }).click();
+  await panel.getByRole("button", { name: "按这次要求持续推进" }).click();
   await expect(panel.getByText(/计划 v1.*第 1 集、第 2 集/)).toBeVisible();
-  expect(confirmed || verified).toBe(false);
-  await panel.getByRole("button", { name: "确认核验计划" }).click();
-  await panel.getByRole("button", { name: "核验已确认计划" }).click();
+  expect(confirmed).toBe(false);
+  await panel.getByRole("button", { name: "确认交付范围" }).click();
+  await expect(panel.getByRole("button", { name: "核验已确认计划" })).toHaveCount(0);
   await expect(panel.getByText("第 2 集 · 当前剪辑尚无对应成片")).toBeVisible();
   await page.reload();
   await panel.getByRole("button", { name: "持续目标" }).click();

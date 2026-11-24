@@ -62,3 +62,20 @@ it("invalidates only scoped project metadata for a project change notice", () =>
     expect(productionQueryAffected(query, [change])).toBe(affected);
   }
 });
+
+it("refreshes delivery goal reads only for the project that published the result", () => {
+  const client = new QueryClient();
+  for (const [key, affected] of [
+    [["director-goals", "p1", "page", 0], true],
+    [["director-goals", "p1", "goal-1", "plans"], true],
+    [["director-goals", "p2", "page", 0], false],
+    [["edit-session", "p1", "s1"], false],
+  ] as const) {
+    client.setQueryData(key, {});
+    const query = client.getQueryCache().find({ queryKey: key });
+    if (!query) throw new Error("Missing test query");
+    expect(productionQueryAffected(query, [{ projectId: "p1", kind: "master_run_changed" }])).toBe(
+      affected,
+    );
+  }
+});

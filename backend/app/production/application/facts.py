@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from functools import partial
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.contracts.delivery_verification import DeliverySlotVerifier, DeliveryVerifier
 from app.contracts.production_facts import ExecutionFact, ExecutionTrackingFact
 from app.execution.models import NodeRun
 from app.production.models import GraphVersion, ProductionGraph
+from app.production.series_delivery import verify_bound_exports, verify_delivery_target
 from app.shared.errors import ValidationAppError
 
 
@@ -18,6 +21,12 @@ class ProductionFacts:
         # Callers establish authenticated workspace scope before constructing
         # this reader. Explicit project/shot predicates supplement database RLS.
         self._session = session
+
+    def delivery_verifiers(self) -> tuple[DeliveryVerifier, DeliverySlotVerifier]:
+        return (
+            partial(verify_delivery_target, self._session),
+            partial(verify_bound_exports, self._session),
+        )
 
     async def tracking(self, *, project_id: UUID, run_id: UUID) -> ExecutionTrackingFact:
         result = await self._session.execute(
