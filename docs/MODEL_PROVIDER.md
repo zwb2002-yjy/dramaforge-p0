@@ -482,10 +482,10 @@ JSON 修复仍单独记录 Invocation，不能由传输错误触发。
    尚未发送 HTTP 请求时，才可尝试同次解析中的其他已验证地址，不重新解析或重发请求。
 
 由运维直接配置的内部 LiteLLM Proxy 地址保持其独立部署信任边界；工作空间文本
-连接使用以上 egress 门。测试 `test_v1_preview_matrix.py` 从活跃目录和模式声明
-检查回归用例覆盖，分别断言编译成功、缺少参考和不支持的输入，并要求每个活跃
-模型至少有一个成功用例。此矩阵不覆盖所有参数取值或全部素材组合，也不证明账号、
-网络和真实生成可用。
+连接使用以上 egress 门。`test_v1_preview_matrix.py` 从活跃的 schema-1 图片和视频目录
+及模式声明检查 Workbench 预览覆盖，分别断言编译成功、缺少参考和不支持的输入，
+并要求每个图片和视频模型至少有一个成功用例。语音冻结和请求合同由
+`test_speech_runtime.py` 验证。真实账号、网络及生成能力按实际执行证据确认。
 
 `@contract/agnes-video-openai-async-v2` 已通过目录发布事件退役：没有任何
 AgnesVideoCompiler 分支接受该 schema-1 方言（2.5 输出约束且无 input_contracts），

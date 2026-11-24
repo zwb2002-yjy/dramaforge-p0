@@ -1,13 +1,14 @@
 """V1 compiler regression matrix (offline, no account or deployment acceptance).
 
-Freezes the joint-review V1 contract: for every active catalog model and
-every Workbench mode, the preview either validates with a wire fingerprint
+Freezes the joint-review V1 contract: for every active Workbench image and
+video model and mode, the preview either validates with a wire fingerprint
 or blocks early with a stable, specific code. The expectations below are
 facts probed against the real catalog + real compilers; when a model gains
 or loses a capability, the matrix must be updated deliberately, never
 silently.
 
-Coverage derives active schema-1 models and declared or legacy preview modes.
+Coverage derives active schema-1 image and video models and their declared or legacy modes.
+Speech has its own freeze and wire tests in ``test_speech_runtime.py``.
 The coverage gate fails on unpinned models/modes, duplicate or stale cases.
 Expected compiler successes, unsupported inputs and missing references are
 separate outcomes; every active model must have a successful case. This does
@@ -132,7 +133,7 @@ def _case(
 
 
 # (model_id, mode, with_reference, expected readiness, expected error subset)
-# Complete over the active schema-1 catalog: one entry per legal combination.
+# One entry per legal combination in the active schema-1 Workbench catalog.
 MATRIX: list[object] = [
     # China Flash input contracts. Names frozen in plans and Workbench modes
     # share the same preview mapping; missing media remains a blocked input.
@@ -544,12 +545,16 @@ MATRIX: list[object] = [
 
 
 def _derived_combinations() -> set[tuple[str, str, bool]]:
-    """Required input-shape probes for each active manifest and preview mode."""
+    """Required input-shape probes for each active Workbench preview mode."""
 
     combinations: set[tuple[str, str, bool]] = set()
     for entry in ModelCatalogLoader().load():
         raw = entry.as_dict()
-        if entry.publication_lifecycle != "active" or raw.get("schema_version", "1") != "1":
+        if (
+            entry.publication_lifecycle != "active"
+            or raw.get("schema_version", "1") != "1"
+            or raw.get("media_kind") not in LEGACY_WORKBENCH_MODES
+        ):
             continue
         manifest = ModelCapabilityManifest.model_validate(raw)
         specs = to_v3_model_manifest(manifest, transport_profile_id="preview").capability_specs
@@ -570,8 +575,8 @@ def _derived_combinations() -> set[tuple[str, str, bool]]:
     return combinations
 
 
-def test_matrix_covers_the_whole_active_catalog() -> None:
-    """A new active model or mode cannot silently miss acceptance coverage."""
+def test_matrix_covers_active_workbench_models_and_modes() -> None:
+    """A new Workbench preview model or mode requires an acceptance case."""
 
     active = [
         entry for entry in ModelCatalogLoader().load() if entry.publication_lifecycle == "active"
@@ -593,7 +598,7 @@ def test_matrix_covers_the_whole_active_catalog() -> None:
     assert not stale, f"matrix entries without an active catalog model: {stale}"
 
 
-def test_every_active_model_has_a_compilable_case() -> None:
+def test_every_active_workbench_model_has_a_compilable_case() -> None:
     active = {model_id for model_id, _, _ in _derived_combinations()}
     validated = {
         param.values[0]  # type: ignore[attr-defined]
