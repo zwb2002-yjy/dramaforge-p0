@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.access.projects import ProjectService
 from app.assets.models import Episode, Scene, SceneMergeHistory, Shot
+from app.assets.scene_copy import editable_copy
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 
@@ -100,13 +101,15 @@ class SceneStructureService:
         scene = await self._require_scene(project_id=project_id, scene_id=scene_id, actor=actor)
         siblings = await self._episode_scene_numbers(episode_id=scene.episode_id)
         max_number = max((item.scene_number for item in siblings), default=0)
+        if max_number == 2147483647:
+            raise ValidationAppError("场景序号超过上限，无法复制")
         new_scene = Scene(
             episode_id=scene.episode_id,
             scene_number=max_number + 1,
-            location_name=f"{scene.location_name}（副本）",
+            location_name=f"{scene.location_name[:156]}（副本）",
             time_of_day=scene.time_of_day,
             synopsis=scene.synopsis,
-            design_state=dict(scene.design_state or {}),
+            design_state=editable_copy(scene.design_state or {}, scene=True),
         )
         self._session.add(new_scene)
         await self._session.flush()
@@ -123,7 +126,7 @@ class SceneStructureService:
                     duration_seconds=shot.duration_seconds,
                     status="draft",
                     sort_order=shot.sort_order,
-                    director_state=dict(shot.director_state or {}),
+                    director_state=editable_copy(shot.director_state or {}, scene=False),
                     image_prompt=shot.image_prompt,
                     video_prompt=shot.video_prompt,
                 )

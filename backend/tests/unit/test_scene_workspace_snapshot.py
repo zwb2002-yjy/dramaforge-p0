@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from app.access.models import Project, User, Workspace
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
+from app.assets.scene_service import SceneStructureService
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.models import ProductionGraph, ShotReferenceBinding
 from app.production.service import GraphService
@@ -179,6 +180,67 @@ async def test_shot_workbench_exposes_exact_media_candidates() -> None:
     finally:
         await session.close()
         await engine.dispose()  # type: ignore[union-attr]
+
+
+async def test_scene_copy_is_an_independent_editable_draft(session: AsyncSession) -> None:
+    user, project, _, scene, shot = await _seed(session)
+    run = await _add_node_run(
+        session, project_id=project.id, shot_id=shot.id, user=user, status="completed"
+    )
+    artifact_id = run.result_artifact_id
+    session.add(ShotReferenceBinding(
+        project_id=project.id, shot_id=shot.id, stage="both", artifact_id=artifact_id,
+        resolution_mode="direct_artifact", purpose="identity", label="Lead", created_by=user.id,
+    ))
+    scene.design_state = {
+        "visual_override": {"palette": ["blue"], "asset_id": str(artifact_id)},
+        "continuity_context": {"scene_id": str(scene.id), "story_exit_target": "rain stops"},
+        "creative_capabilities": {"snapshot_hash": "original"},
+        "blocking_2d": {"lead": {"x": 0.5, "y": 1, "binding_id": "old"}},
+    }
+    shot.director_state = {
+        "camera": {"movement": "pan", "source_run": str(run.id)},
+        "generation_settings": {"video": {"mode_id": "old", "native_options": {"seed": 42}}},
+        "model_overrides": {"video_model_id": "old-provider/model"},
+        "voice": {"voice_id": "old-voice", "rate_percent": 10},
+        "video_reference_risk": {"artifact_id": str(artifact_id)},
+        "gaze": {"target_type": "asset", "target": str(artifact_id)},
+        "workflow_participations": [{"workflow_id": "old"}],
+    }
+    shot.formal_keyframe_artifact_id = artifact_id
+    shot.status = "completed"
+    await session.flush()
+    copy = await SceneStructureService(session).copy(
+        project_id=project.id, scene_id=scene.id, actor=user
+    )
+    duplicate = (await session.scalars(select(Shot).where(Shot.scene_id == copy.id))).one()
+    assert copy.id != scene.id and duplicate.id != shot.id
+    assert copy.design_state == {
+        "visual_override": {"palette": ["blue"]},
+        "continuity_context": {"story_exit_target": "rain stops"},
+        "blocking_2d": {"lead": {"x": 0.5, "y": 1}},
+    }
+    assert duplicate.director_state == {
+        "camera": {"movement": "pan"}, "voice": {"rate_percent": 10}
+    }
+    assert duplicate.dialogue == shot.dialogue and duplicate.image_prompt == shot.image_prompt
+    assert duplicate.status == "draft" and duplicate.formal_keyframe_artifact_id is None
+    new_workspace = await ShotWorkbenchService(session).get_workbench(
+        project_id=project.id, shot_id=duplicate.id, actor=user
+    )
+    assert new_workspace["candidates"] == [] and new_workspace["references"] == []
+    copy.design_state = {}
+    duplicate.dialogue = "separate draft"
+    await session.flush()
+    await session.refresh(scene)
+    await session.refresh(shot)
+    assert scene.design_state["creative_capabilities"] == {"snapshot_hash": "original"}
+    assert shot.dialogue == "Hi" and shot.formal_keyframe_artifact_id == artifact_id
+    assert "generation_settings" in shot.director_state
+    original = await ShotWorkbenchService(session).get_workbench(
+        project_id=project.id, shot_id=shot.id, actor=user
+    )
+    assert original["references"][0]["artifact_id"] == artifact_id
 
 async def test_trace_marks_unknown_provider_submission_for_manual_reconciliation() -> None:
     """A possibly-billed submission must be visible instead of inviting a retry."""
