@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -17,7 +18,7 @@ import { updateShotDesign } from "./api";
 import { fetchShotWorkbench } from "./api";
 import type { ShotLite, ShotVoiceSettings as ShotVoiceSettingsValue } from "./api";
 import { ShotVoiceSettings } from "./ShotVoiceSettings";
-import { AssetMentionInput } from "../../components/assets/AssetMentionInput";
+import { AssetMentionInput, containsAssetMention } from "../../components/assets/AssetMentionInput";
 import { ShotGenerationSettings } from "./ShotGenerationSettings";
 import { defaultVideoMode, type ShotVideoMode } from "./shotNextAction";
 
@@ -68,6 +69,8 @@ export type ShotDesignDraft = {
   /** Preserve an in-progress JSON edit, including temporarily invalid text. */
   director_state_text?: string;
 };
+
+type PromptReferenceState = { prompt: string; ready: boolean };
 
 function serializeDirectorState(state: Record<string, unknown> | null | undefined): string {
   return JSON.stringify(state ?? {}, null, 2);
@@ -177,8 +180,8 @@ function ShotDesignPanelContent(
     currentDirty.current = true;
     syncAfterExplicitSave.current = false;
   };
-  const [imageReferencesReady, setImageReferencesReady] = useState(true);
-  const [videoReferencesReady, setVideoReferencesReady] = useState(true);
+  const [imageReferenceState, setImageReferenceState] = useState<PromptReferenceState | null>(null);
+  const [videoReferenceState, setVideoReferenceState] = useState<PromptReferenceState | null>(null);
   const [visual, setVisual] = useState(shot.visual_description);
   // Canvas facts: stored on the Shot itself and written through the CanvasRevision
   // gate (`PATCH /shots/{id}/canvas`), which is the only endpoint that advances
@@ -190,11 +193,39 @@ function ShotDesignPanelContent(
   const [message, setMessage] = useState("");
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
   const draft = controlledDraft ?? localDraft;
+  const imagePrompt = draft.image_prompt;
+  const videoPrompt = draft.video_prompt;
+  const imageHasMentions = containsAssetMention(imagePrompt);
+  const videoHasMentions = containsAssetMention(videoPrompt);
+  const setImageReferencesReady = useCallback(
+    (ready: boolean) => {
+      if (!imageHasMentions) return;
+      setImageReferenceState((state) =>
+        state?.prompt === imagePrompt && state.ready === ready
+          ? state
+          : { prompt: imagePrompt, ready },
+      );
+    },
+    [imageHasMentions, imagePrompt],
+  );
+  const setVideoReferencesReady = useCallback(
+    (ready: boolean) => {
+      if (!videoHasMentions) return;
+      setVideoReferenceState((state) =>
+        state?.prompt === videoPrompt && state.ready === ready
+          ? state
+          : { prompt: videoPrompt, ready },
+      );
+    },
+    [videoHasMentions, videoPrompt],
+  );
   const dialogue = draft.dialogue ?? shot.dialogue ?? "";
   const directorStateText =
     draft.director_state_text ?? serializeDirectorState(draft.director_state);
   const updateDraft = (next: ShotDesignDraft, fromServer = false) => {
     if (!fromServer) markEdited();
+    if (next.image_prompt !== imagePrompt) setImageReferenceState(null);
+    if (next.video_prompt !== videoPrompt) setVideoReferenceState(null);
     if (onDraftChange) {
       onDraftChange(next);
       return;
@@ -555,8 +586,12 @@ function ShotDesignPanelContent(
           dirty,
           saving: save.isPending,
           promptReferencesReady: {
-            image_keyframe: imageReferencesReady,
-            video: videoReferencesReady,
+            image_keyframe:
+              !imageHasMentions ||
+              (imageReferenceState?.prompt === imagePrompt && imageReferenceState.ready),
+            video:
+              !videoHasMentions ||
+              (videoReferenceState?.prompt === videoPrompt && videoReferenceState.ready),
           },
           save: () => save.mutate(),
           videoMode,
@@ -588,6 +623,7 @@ function ShotDesignPanelContent(
 
       <Disclosure
         compact
+        lazy={!imageHasMentions && !videoHasMentions}
         title="提示词"
         testId="shot-design-prompts"
         open={promptsOpen}

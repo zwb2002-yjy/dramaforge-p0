@@ -24,8 +24,6 @@ function Workspace() {
         showAttachment,
         media: null,
         show: () => undefined,
-        subject: null,
-        showSubject: () => {},
       }}
     >
       <ProjectKnowledgeReferences projectId="p" />

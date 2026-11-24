@@ -1,5 +1,5 @@
 import { createRoute, useBlocker } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import { UnsavedChangesDialog } from "../features/scenes/UnsavedChangesDialog";
 import { LazySceneWorkspace } from "./pages";
@@ -39,6 +39,22 @@ function SceneWorkspacePage() {
     disabled: !hasUnsavedDesign,
     withResolver: true,
   });
+  const handleDirtyState = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty;
+    setHasUnsavedDesign(dirty);
+  }, []);
+  const handleSelectedShot = useCallback(
+    (selected: string) => {
+      handleDirtyState(false);
+      void navigate({
+        to: "/projects/$projectId/scenes/$sceneId",
+        params: { projectId, sceneId },
+        search: (previous) => ({ ...previous, shotId: selected }),
+        replace: true,
+      });
+    },
+    [handleDirtyState, navigate, projectId, sceneId],
+  );
   return (
     <>
       <LazySceneWorkspace
@@ -50,20 +66,8 @@ function SceneWorkspacePage() {
         openPrompts={tool === "prompts"}
         openGenerate={tool === "generate"}
         openCandidates={review}
-        onDirtyStateChange={(dirty) => {
-          dirtyRef.current = dirty;
-          setHasUnsavedDesign(dirty);
-        }}
-        onSelectedShotChange={(selected) => {
-          dirtyRef.current = false;
-          setHasUnsavedDesign(false);
-          void navigate({
-            to: "/projects/$projectId/scenes/$sceneId",
-            params: { projectId, sceneId },
-            search: (previous) => ({ ...previous, shotId: selected }),
-            replace: true,
-          });
-        }}
+        onDirtyStateChange={handleDirtyState}
+        onSelectedShotChange={handleSelectedShot}
         onOpenOverview={() =>
           void navigate({
             to: "/projects/$projectId/scenes",

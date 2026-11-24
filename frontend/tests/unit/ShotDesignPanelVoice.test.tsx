@@ -285,6 +285,7 @@ describe("ShotDesignPanel dialogue and voice gates", () => {
     expect(screen.getByLabelText("对白／旁白文本")).toHaveValue("新的镜头旁白");
     expectSelectValue(screen.getByLabelText("配音音色"), "voice:voice-b");
     expect(screen.getByLabelText("配音语速")).toHaveAttribute("aria-valuenow", "6");
+    fireEvent.click(screen.getByRole("button", { name: /^提示词$/ }));
     expect(screen.getByLabelText("图片提示词")).toHaveValue("suggested image");
     expect(writes()).toEqual([]);
   });

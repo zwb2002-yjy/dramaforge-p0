@@ -3,7 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AssetReferencePicker } from "../../src/components/assets/AssetReferencePicker";
+import {
+  AssetReferencePicker,
+  type ReferenceResolutionState,
+} from "../../src/components/assets/AssetReferencePicker";
 
 const PROJECT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SHOT_ID = "11111111-1111-4111-8111-111111111111";
@@ -72,13 +75,17 @@ function mockApi(resolved: unknown[]) {
   });
 }
 
-function renderPicker() {
+function renderPicker(onResolutionStateChange?: (state: ReferenceResolutionState) => void) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <AssetReferencePicker projectId={PROJECT_ID} shotId={SHOT_ID} />
+      <AssetReferencePicker
+        projectId={PROJECT_ID}
+        shotId={SHOT_ID}
+        onResolutionStateChange={onResolutionStateChange}
+      />
     </QueryClientProvider>,
   );
 }
@@ -93,10 +100,28 @@ describe("AssetReferencePicker recycled assets and empty resolution", () => {
     await waitFor(() => expect(screen.getByTestId("asset-reference-picker")).toBeInTheDocument());
     fireEvent.click(await screen.findByRole("button", { name: "添加" }));
     const options = await screen.findByLabelText("选择资产");
-    const values = selectOptions(options).map((option) => option.value);
-    expect(values).toContain(ACTIVE_ASSET);
-    expect(values).not.toContain(RECYCLED_ASSET);
+    await waitFor(() => {
+      const values = selectOptions(options).map((option) => option.value);
+      expect(values).toContain(ACTIVE_ASSET);
+      expect(values).not.toContain(RECYCLED_ASSET);
+    });
     expect(await screen.findByText(/@林墨/)).toBeInTheDocument();
+  });
+
+  it("treats a confirmed empty binding list as ready without opening the library or resolving it", async () => {
+    const state = vi.fn();
+    const requests: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      requests.push(new URL(String(input), window.location.origin).pathname);
+      return json([]);
+    });
+    renderPicker(state);
+
+    await waitFor(() => expect(state).toHaveBeenLastCalledWith("ready"));
+    expect(requests).toEqual([expect.stringMatching(/\/shots\/[^/]+\/references$/)]);
+    fireEvent.click(screen.getByRole("button", { name: "添加角色或参考" }));
+    await waitFor(() => expect(requests).toContain(`/api/v1/projects/${PROJECT_ID}/assets`));
+    expect(requests).not.toContainEqual(expect.stringMatching(/\/references\/resolve$/));
   });
 
   it("marks a binding that resolves to nothing and explains what to do", async () => {

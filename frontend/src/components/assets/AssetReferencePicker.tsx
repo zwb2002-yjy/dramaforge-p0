@@ -103,28 +103,30 @@ export function AssetReferencePicker({
   const assets = useQuery({
     queryKey: queryKeys.asset.picker(projectId),
     queryFn: () => fetchProjectAssets(projectId),
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && (adding || editingId !== null),
   });
   const bindings = useQuery({
     queryKey: queryKeys.asset.shotReferences(projectId, shotId),
     queryFn: () => fetchShotReferences(projectId, shotId),
     enabled: Boolean(shotId),
   });
+  const rows = useMemo(() => (Array.isArray(bindings.data) ? bindings.data : []), [bindings.data]);
+  const bindingsLoaded = bindings.isSuccess && Array.isArray(bindings.data);
+  const needsResolution = bindingsLoaded && rows.length > 0;
 
   // Resolution is a POST in the existing API because it is a server-side
-  // binding resolution operation.  Keep it query-backed here so a selected
-  // Shot immediately receives its persisted references without requiring a
-  // second manual click.
+  // binding resolution operation. An empty authoritative binding list already
+  // determines the result; bound Shots still resolve their exact references.
   const resolution = useQuery({
     queryKey: queryKeys.asset.referenceResolution(projectId, shotId),
     queryFn: () => resolveShotReferences(projectId, shotId),
-    enabled: Boolean(projectId) && Boolean(shotId),
+    enabled: Boolean(projectId) && Boolean(shotId) && needsResolution,
   });
 
   const resolutionQueryKey = queryKeys.asset.referenceResolution(projectId, shotId);
 
   const clearResolvedReferences = () => {
-    setResolvedReferences([]);
+    setResolvedReferences((current) => (current.length ? [] : current));
     queryClient.setQueryData<ResolvedReferenceRead[] | undefined>(resolutionQueryKey, undefined);
     onReferencesChange?.([]);
   };
@@ -234,7 +236,6 @@ export function AssetReferencePicker({
   // bindings that still point at one stay readable (labelled below).
   const allAssets = Array.isArray(assets.data) ? assets.data : [];
   const assetOptions = allAssets.filter((asset) => asset.status !== "recycled");
-  const rows = useMemo(() => (Array.isArray(bindings.data) ? bindings.data : []), [bindings.data]);
 
   useEffect(() => {
     // A Shot switch must clear the previous Shot's concrete references before
@@ -243,28 +244,30 @@ export function AssetReferencePicker({
     setSelectedAssetId("");
     setSelectedPurpose(purpose);
     clearResolvedReferences();
-    onResolutionStateChange?.("loading");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only reset on identity change
   }, [projectId, shotId, purpose]);
 
+  const failed = bindings.isError || (needsResolution && resolution.isError);
+  const waiting =
+    !bindingsLoaded ||
+    bindings.isFetching ||
+    (needsResolution && (!resolution.isSuccess || resolution.isFetching));
+  const resolutionState = failed ? "error" : waiting ? "loading" : "ready";
   useEffect(() => {
-    onResolutionStateChange?.(
-      resolution.isFetching
-        ? "loading"
-        : resolution.isError
-          ? "error"
-          : resolution.isSuccess
-            ? "ready"
-            : "loading",
-    );
-  }, [onResolutionStateChange, resolution.isError, resolution.isFetching, resolution.isSuccess]);
+    onResolutionStateChange?.(resolutionState);
+  }, [onResolutionStateChange, projectId, shotId, resolutionState]);
 
   useEffect(() => {
-    if (!Array.isArray(resolution.data)) return;
+    if (!needsResolution) {
+      setResolvedReferences((current) => (current.length ? [] : current));
+      onReferencesChange?.([]);
+      return;
+    }
+    if (resolutionState !== "ready" || !Array.isArray(resolution.data)) return;
     const next = resolution.data as ResolvedReferenceRead[];
     setResolvedReferences(next);
     onReferencesChange?.(next.map(toExecutionReference));
-  }, [onReferencesChange, resolution.data, rows]);
+  }, [needsResolution, onReferencesChange, resolution.data, resolutionState]);
 
   const resolved = resolvedReferences;
   // A binding that produced no resolved reference does not reach generation even
@@ -496,11 +499,14 @@ export function AssetReferencePicker({
             : "已绑定的参考当前解析不到内容：素材换版后没有可用素材，或素材已被回收。"}
         </p>
       )}
-      {resolution.isError && (
+      {failed && (
         <p className="df-ref-note err" role="alert">
           引用解析失败：
-          {resolution.error instanceof Error ? resolution.error.message : String(resolution.error)}
-          <Button tone="ghost" onClick={() => void resolution.refetch()}>
+          {(bindings.error ?? resolution.error)?.message}
+          <Button
+            tone="ghost"
+            onClick={() => void (bindings.isError ? bindings.refetch() : resolution.refetch())}
+          >
             重试
           </Button>
         </p>

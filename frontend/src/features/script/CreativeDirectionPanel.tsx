@@ -18,7 +18,10 @@ import {
   publicVisionPreviewUrl,
 } from "../../lib/api";
 import { Sparkles, Send } from "lucide-react";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
+import {
+  StudioSelection,
+  StudioSubjectContext,
+} from "../../components/workstation/StudioSelection";
 import type { ShotDirectorScope } from "../../components/workstation/ShotDirectorScope";
 import {
   ActionLink,
@@ -95,13 +98,14 @@ export function CreativeDirectionPanel({
   const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
   const workspaceMatches = !projectWorkspaceId || workspaceId === projectWorkspaceId;
   const studio = useContext(StudioSelection);
+  const selectedSubject = useContext(StudioSubjectContext);
   const selection = workspaceMatches ? studio?.attachment : null;
   const selectedPart = selection && "part" in selection ? selection.part : null;
   const discussion =
     selection && ("research_ref" in selection || "knowledge_ref" in selection) ? selection : null;
   const knowledge = discussion && "knowledge_ref" in discussion ? discussion : null;
   const research = discussion && "research_ref" in discussion ? discussion : null;
-  const subject = workspaceMatches ? studio?.subject : null;
+  const subject = workspaceMatches ? selectedSubject : null;
   const scopedShot = subject?.context.selected_refs?.find((ref) => ref.kind === "shot")?.id;
   const media =
     !workspaceMatches || (subject && studio?.media?.shotId !== scopedShot) ? null : studio?.media;

@@ -50,7 +50,13 @@ function renderPanel() {
   const handle = createRef<ShotDesignPanelHandle>();
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <ShotDesignPanel ref={handle} projectId={PROJECT_ID} shot={SHOT} onSaved={onSaved} />
+      <ShotDesignPanel
+        ref={handle}
+        projectId={PROJECT_ID}
+        shot={SHOT}
+        onSaved={onSaved}
+        promptsOpen
+      />
     </QueryClientProvider>,
   );
   return {
@@ -59,7 +65,13 @@ function renderPanel() {
     rerenderShot: (shot: ShotLite) =>
       view.rerender(
         <QueryClientProvider client={queryClient}>
-          <ShotDesignPanel ref={handle} projectId={PROJECT_ID} shot={shot} onSaved={onSaved} />
+          <ShotDesignPanel
+            ref={handle}
+            projectId={PROJECT_ID}
+            shot={shot}
+            onSaved={onSaved}
+            promptsOpen
+          />
         </QueryClientProvider>,
       ),
   };
@@ -71,6 +83,37 @@ function editImagePrompt(value: string) {
 
 describe("ShotDesignPanel save feedback", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("defers closed plain-text prompt controls and still gates unresolved mentions", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) =>
+      String(input).endsWith("/auth/csrf") ? json({ csrf_token: "test" }) : json([]),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const panel = (shot: ShotLite) => (
+      <QueryClientProvider client={client}>
+        <ShotDesignPanel
+          projectId={PROJECT_ID}
+          shot={shot}
+          promptsOpen={false}
+          production={(control) => (
+            <button type="button" disabled={!control.promptReferencesReady.image_keyframe}>
+              生成预检
+            </button>
+          )}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(panel(SHOT));
+    const preflight = screen.getByRole("button", { name: "生成预检" });
+    expect(screen.queryByLabelText("图片提示词")).not.toBeInTheDocument();
+    expect(preflight).toBeEnabled();
+
+    view.rerender(panel({ ...SHOT, version: 5, image_prompt: "@不存在的参考" }));
+    const prompt = await screen.findByLabelText("图片提示词");
+    expect(prompt).not.toBeVisible();
+    expect(prompt).toHaveValue("@不存在的参考");
+    expect(preflight).toBeDisabled();
+  });
 
   it("shows the saved version when the draft matches the server value", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(() => json({}));

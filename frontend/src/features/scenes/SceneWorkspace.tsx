@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { SetStudioSubject } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 
 import type { ReferenceResolutionState } from "../../components/assets/AssetReferencePicker";
@@ -62,6 +62,9 @@ type ShotReferenceContext = {
 };
 
 const EMPTY_REFERENCE_CONTEXT: ShotReferenceContext = { references: [], ready: false };
+const EMPTY_TRACE: unknown[] = [];
+const EMPTY_SHOTS: SceneWorkspaceRead["shots"] = [];
+const EMPTY_BINDINGS: NonNullable<SceneWorkspaceRead["references"]>[string] = [];
 
 function sameReferences(left: ShotExecutionReference[], right: ShotExecutionReference[]): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
@@ -146,6 +149,7 @@ export function SceneWorkspace({
         ? SCENE_ACTIVE_REFETCH_MS
         : false,
   });
+  const refreshWorkspace = workspace.refetch;
 
   useEffect(() => {
     setSelectedShotId(initialShotId ?? null);
@@ -169,14 +173,14 @@ export function SceneWorkspace({
   }, [designDirty, onDirtyStateChange]);
 
   const data = workspace.data as SceneWorkspaceRead | undefined;
-  const shots = data?.shots ?? [];
+  const shots = data?.shots ?? EMPTY_SHOTS;
   const selected = (
     selectedShotId !== null
       ? (shots.find((shot) => shot.id === selectedShotId) ?? null)
       : (shots[0] ?? null)
   ) as ShotLite | null;
   const selectedShotKey = selected?.id ?? null;
-  const selectedBindingRows = selected ? (data?.references?.[selected.id] ?? []) : [];
+  const selectedBindingRows = (selected && data?.references?.[selected.id]) || EMPTY_BINDINGS;
   const selectedShotHasBindings = selectedBindingRows.length > 0;
 
   // A fallback first Shot is still a selected Shot from the user's point of
@@ -248,8 +252,12 @@ export function SceneWorkspace({
     // Generate fired: surface the Candidate review surface without leaving the
     // Canvas. The tray re-reads candidates from the refreshed workspace.
     setTrayExpanded(true);
-    await workspace.refetch();
-  }, [workspace]);
+    await refreshWorkspace();
+  }, [refreshWorkspace]);
+
+  const handleFactsChanged = useCallback(async () => {
+    await refreshWorkspace();
+  }, [refreshWorkspace]);
 
   const handleDesignSaved = useCallback(async () => {
     if (selectedShotKey !== null) {
@@ -262,8 +270,8 @@ export function SceneWorkspace({
     }
     setDesignDirty(false);
     setSuggestionDraft(null);
-    await workspace.refetch();
-  }, [selectedShotKey, workspace, projectId]);
+    await refreshWorkspace();
+  }, [selectedShotKey, refreshWorkspace, projectId]);
 
   const updateDesignDraft = useCallback(
     (draft: ShotDesignDraft) => {
@@ -345,7 +353,7 @@ export function SceneWorkspace({
         candidate.artifactId === previewCandidate?.artifactId &&
         candidate.stage === previewCandidate?.stage,
     ) ?? null;
-  const showSubject = useContext(StudioSelection)?.showSubject;
+  const showSubject = useContext(SetStudioSubject);
   const scene = data?.scene;
   useLayoutEffect(() => {
     if (!showSubject) return;
@@ -371,8 +379,77 @@ export function SceneWorkspace({
       });
     return () => showSubject(null);
   }, [showSubject, scene, sceneId, selected, designDirty]);
-  const trace = selected ? (data?.trace?.[selected.id] ?? []) : [];
-  const designDraft = selected ? (designDrafts[selected.id] ?? draftFromShot(selected)) : undefined;
+  const trace = (selected && data?.trace?.[selected.id]) || EMPTY_TRACE;
+  const localDraft = selected ? designDrafts[selected.id] : undefined;
+  const designDraft = useMemo(
+    () => (selected ? (localDraft ?? draftFromShot(selected)) : undefined),
+    [localDraft, selected],
+  );
+  const updateReferenceLabel = useCallback(
+    (before: string, after: string) => {
+      if (!selected) return;
+      setDesignDrafts((current) => {
+        const draft = current[selected.id] ?? draftFromShot(selected);
+        return {
+          ...current,
+          [selected.id]: {
+            ...draft,
+            image_prompt: replaceMentionLabel(draft.image_prompt, before, after),
+            video_prompt: replaceMentionLabel(draft.video_prompt, before, after),
+          },
+        };
+      });
+    },
+    [selected],
+  );
+  const backToPreview = useCallback(() => {
+    sceneHeader.current?.scrollIntoView({ block: "start" });
+    sceneHeader.current
+      ?.querySelector<HTMLButtonElement>('[data-testid="scene-inspector-jump"]')
+      ?.focus({ preventScroll: true });
+  }, []);
+  const canvas = useMemo(
+    () => (
+      <ResonanceStage
+        key={`${projectId}:${sceneId}:${selectedShotKey}`}
+        projectId={projectId}
+        shots={shots}
+        selectedShotId={selectedShotKey}
+        subjects={selectedBindingRows}
+        onOpenDirector={focusProjectDirector}
+        onSelectShot={selectShot}
+        onIntent={(text) => {
+          setIntentSeed((current) => ({
+            text,
+            revision: (current?.revision ?? 0) + 1,
+            shotId: selectedShotKey,
+          }));
+          requestFocus("director");
+        }}
+      >
+        <CinematicCanvas
+          projectId={projectId}
+          shot={selected}
+          candidates={candidates}
+          selectedCandidate={currentPreview}
+          trace={trace}
+        />
+      </ResonanceStage>
+    ),
+    [
+      candidates,
+      currentPreview,
+      projectId,
+      requestFocus,
+      sceneId,
+      selectShot,
+      selected,
+      selectedBindingRows,
+      selectedShotKey,
+      shots,
+      trace,
+    ],
+  );
 
   const [recoverableDraft, setRecoverableDraft] = useState<StoredShotDraft | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -610,31 +687,7 @@ export function SceneWorkspace({
 
       <div className="df-scene-layout" data-selected-shot-id={selectedShotKey ?? undefined}>
         <div className="df-scene-main" data-testid="scene-stage">
-          <ResonanceStage
-            key={`${projectId}:${sceneId}:${selectedShotKey}`}
-            projectId={projectId}
-            shots={shots}
-            selectedShotId={selectedShotKey}
-            subjects={selectedBindingRows}
-            onOpenDirector={focusProjectDirector}
-            onSelectShot={selectShot}
-            onIntent={(text) => {
-              setIntentSeed((current) => ({
-                text,
-                revision: (current?.revision ?? 0) + 1,
-                shotId: selectedShotKey,
-              }));
-              requestFocus("director");
-            }}
-          >
-            <CinematicCanvas
-              projectId={projectId}
-              shot={selected}
-              candidates={candidates}
-              selectedCandidate={currentPreview}
-              trace={trace}
-            />
-          </ResonanceStage>
+          {canvas}
           <ShotContinuityCompare
             projectId={projectId}
             shots={shots}
@@ -683,32 +736,14 @@ export function SceneWorkspace({
           onDesignDirtyChange={updateDesignDirty}
           designDraft={designDraft}
           onDesignDraftChange={updateDesignDraft}
-          onReferenceLabelChanged={(before, after) => {
-            if (!selected) return;
-            setDesignDrafts((current) => {
-              const draft = current[selected.id] ?? draftFromShot(selected);
-              return {
-                ...current,
-                [selected.id]: {
-                  ...draft,
-                  image_prompt: replaceMentionLabel(draft.image_prompt, before, after),
-                  video_prompt: replaceMentionLabel(draft.video_prompt, before, after),
-                },
-              };
-            });
-          }}
+          onReferenceLabelChanged={updateReferenceLabel}
           suggestionDraft={suggestionDraft}
           onApplySuggestionDraft={setSuggestionDraft}
           onDesignSaved={handleDesignSaved}
-          onFactsChanged={() => workspace.refetch().then(() => undefined)}
+          onFactsChanged={handleFactsChanged}
           intentSeed={intentSeed?.shotId === selectedShotKey ? intentSeed : null}
           focusRequest={focusRequest}
-          onBackToPreview={() => {
-            sceneHeader.current?.scrollIntoView({ block: "start" });
-            sceneHeader.current
-              ?.querySelector<HTMLButtonElement>('[data-testid="scene-inspector-jump"]')
-              ?.focus({ preventScroll: true });
-          }}
+          onBackToPreview={backToPreview}
         />
       </div>
       {pendingShotId !== null && (

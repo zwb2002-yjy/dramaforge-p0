@@ -277,6 +277,7 @@ export function ShotProductionActions({
     queryKey: queryKeys.model.catalog(workspaceId),
     queryFn: ({ signal }) => listModels(undefined, workspaceId, signal),
     enabled: Boolean(projectId),
+    staleTime: 60_000,
     retry: false,
   });
   const modelPreflight = useQuery({
@@ -1076,7 +1077,7 @@ export function ShotProductionActions({
         </p>
       )}
 
-      <Disclosure compact title="本次模型选择">
+      <Disclosure compact lazy title="本次模型选择">
         {(["image_keyframe", "video"] as const).map((stage) => (
           <ExecutionBindingSelect
             key={stage}
@@ -1367,7 +1368,7 @@ export function ShotProductionActions({
         </p>
       )}
 
-      <Disclosure compact title="更多设置" testId="shot-generate-more">
+      <Disclosure compact lazy title="更多设置" testId="shot-generate-more">
         <Field>
           视频方式
           <Select

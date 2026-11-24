@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   AssetReferencePicker,
@@ -56,7 +56,7 @@ type ShotInspectorProps = {
  * voice and execution details are on-demand disclosures. All
  * facts still come from the SceneWorkspace read; drafts stay Scene-owned.
  */
-export function ShotInspector({
+export const ShotInspector = memo(function ShotInspector({
   projectId,
   shot,
   references,
@@ -266,4 +266,4 @@ export function ShotInspector({
       </Disclosure>
     </aside>
   );
-}
+});

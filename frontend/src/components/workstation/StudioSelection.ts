@@ -36,8 +36,9 @@ export type StudioAttachment =
 export const StudioSelection = createContext<{
   media: StudioMedia | null;
   attachment: StudioAttachment | null;
-  subject: StudioSubject | null;
   showAttachment: (value: StudioAttachment | null) => void;
   show: (value: StudioMedia | null) => void;
-  showSubject: (value: StudioSubject | null) => void;
 } | null>(null);
+
+export const StudioSubjectContext = createContext<StudioSubject | null>(null);
+export const SetStudioSubject = createContext<((value: StudioSubject | null) => void) | null>(null);

@@ -17,7 +17,7 @@ import {
   UserRound,
   Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { resolveProjectWorkspace } from "../../features/project/api";
 import { reviewOriginSearch } from "../../features/review/reviewTarget";
@@ -31,7 +31,9 @@ import {
 import { queryKeys } from "../../lib/queryKeys";
 import { ContextNavigation } from "./ContextNavigation";
 import {
+  SetStudioSubject,
   StudioSelection,
+  StudioSubjectContext,
   type StudioAttachment,
   type StudioMedia,
   type StudioSubject,
@@ -47,6 +49,26 @@ import "./navigation-shell.css";
 type WorkstationShellProps = {
   children: ReactNode;
 };
+
+function StudioSubjectProvider({
+  pathname,
+  children,
+}: WorkstationShellProps & { pathname: string }) {
+  const [selection, setSelection] = useState<{
+    path: string;
+    subject: StudioSubject | null;
+  } | null>(null);
+  const showSubject = useCallback(
+    (subject: StudioSubject | null) => setSelection({ path: pathname, subject }),
+    [pathname],
+  );
+  const subject = selection?.path === pathname ? selection.subject : null;
+  return (
+    <SetStudioSubject.Provider value={showSubject}>
+      <StudioSubjectContext.Provider value={subject}>{children}</StudioSubjectContext.Provider>
+    </SetStudioSubject.Provider>
+  );
+}
 
 type PrimarySection = "projects" | "project" | "knowledge" | "settings";
 
@@ -187,15 +209,10 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   );
   const attachment =
     selectedAttachment?.project === projectId ? selectedAttachment.attachment : null;
-  const [selectedSubject, setSelectedSubject] = useState<{
-    path: string;
-    subject: StudioSubject | null;
-  } | null>(null);
-  const showSubject = useCallback(
-    (subject: StudioSubject | null) => setSelectedSubject({ path: pathname, subject }),
-    [pathname],
+  const studioSelection = useMemo(
+    () => ({ media, show, attachment, showAttachment }),
+    [media, show, attachment, showAttachment],
   );
-  const subject = selectedSubject?.path === pathname ? selectedSubject.subject : null;
   const hasContext = primary !== "projects";
   const drawerWidth = primary === "project" ? 800 : 1100;
   const [narrow, setNarrow] = useState(() => window.innerWidth < drawerWidth);
@@ -234,6 +251,21 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
       if (trigger) requestAnimationFrame(restoreProjectFocus);
     },
     [restoreProjectFocus],
+  );
+  const projectNavigation = useMemo(
+    () =>
+      primary === "project"
+        ? {
+            open: secondaryOpen,
+            toggle: () => {
+              restoreFocusPending.current = false;
+              focusOverviewCollapse.current = !secondaryOpen && !narrow && projectOverview;
+              setSecondaryOpen((open) => !open);
+            },
+            triggerRef: registerProjectTrigger,
+          }
+        : null,
+    [primary, secondaryOpen, narrow, projectOverview, registerProjectTrigger],
   );
   const closeNavigation = useCallback(() => {
     if (primary === "project" && openRef.current) restoreFocusPending.current = true;
@@ -677,26 +709,12 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
 
       <div className="df-shell-content">
         {primary !== "project" && pageReturn}
-        <StudioSelection.Provider
-          value={{ media, show, subject, showSubject, attachment, showAttachment }}
-        >
-          <ProjectNavigationContext.Provider
-            value={
-              primary === "project"
-                ? {
-                    open: secondaryOpen,
-                    toggle: () => {
-                      restoreFocusPending.current = false;
-                      focusOverviewCollapse.current = !secondaryOpen && !narrow && projectOverview;
-                      setSecondaryOpen((open) => !open);
-                    },
-                    triggerRef: registerProjectTrigger,
-                  }
-                : null
-            }
-          >
-            {projectContent}
-          </ProjectNavigationContext.Provider>
+        <StudioSelection.Provider value={studioSelection}>
+          <StudioSubjectProvider pathname={pathname}>
+            <ProjectNavigationContext.Provider value={projectNavigation}>
+              {projectContent}
+            </ProjectNavigationContext.Provider>
+          </StudioSubjectProvider>
         </StudioSelection.Provider>
       </div>
     </div>

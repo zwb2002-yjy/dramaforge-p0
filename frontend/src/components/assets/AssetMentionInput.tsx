@@ -29,6 +29,10 @@ type AssetMentionInputProps = {
 
 const TOKEN = /@[\p{L}\p{N}_-]*/gu;
 
+export function containsAssetMention(value: string): boolean {
+  return value.search(TOKEN) !== -1;
+}
+
 /** A confirmed suggestion writes the existing binding; text alone never resolves an Asset. */
 export function AssetMentionInput({
   projectId,

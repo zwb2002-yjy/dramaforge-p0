@@ -202,6 +202,16 @@ async function confirmPreviewReady(): Promise<void> {
   expect(screen.getByTestId("preflight-wire-fingerprint")).toBeInTheDocument();
 }
 
+function openMoreSettings() {
+  const toggle = screen.getByRole("button", { name: /^更多设置$/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+}
+
+function directorDelegate(stage: "keyframe" | "video") {
+  openMoreSettings();
+  return screen.getByTestId(`delegate-${stage}-to-director`);
+}
+
 describe("ShotProductionActions", () => {
   it.each(["completed", "failed"])(
     "reconciles the same command when the server trace finishes as %s without a reload",
@@ -312,6 +322,7 @@ describe("ShotProductionActions", () => {
     });
     try {
       renderActions();
+      expect(screen.queryByLabelText("本次图片模型")).not.toBeInTheDocument();
       fireEvent.click(await screen.findByText("本次模型选择"));
       await selectValue(screen.getByLabelText("本次图片模型"), bindingId);
       fireEvent.click(screen.getByTestId("generate-keyframe"));
@@ -397,13 +408,14 @@ describe("ShotProductionActions", () => {
     renderActions([], [], undefined, false);
     // Without a formal frame the default next step is the frame itself.
     expect(screen.queryByTestId("generate-video")).not.toBeInTheDocument();
+    openMoreSettings();
     await selectValue(screen.getByLabelText("视频方式"), "text_to_video");
     await waitFor(() => expect(screen.getByTestId("generate-video")).toBeEnabled());
     expect(screen.getByTestId("production-stage-indicator")).toHaveTextContent(
       "视频生成 (仅用文字)",
     );
     expect(screen.queryByTestId("production-preflight-source-frame")).not.toBeInTheDocument();
-    expect(screen.getByTestId("delegate-video-to-director")).toBeDisabled();
+    expect(directorDelegate("video")).toBeDisabled();
   });
 
   it("offers Ref2VA without a formal keyframe and freezes selected references", async () => {
@@ -450,12 +462,13 @@ describe("ShotProductionActions", () => {
       fingerprint: "hash-1",
     };
     renderActions([reference]);
+    openMoreSettings();
     await selectValue(screen.getByLabelText("视频方式"), "omni_reference");
     await waitFor(() => expect(screen.getByTestId("generate-video")).toBeEnabled());
     expect(screen.getByTestId("production-preflight-video")).toHaveTextContent(
       "SGLang H3 多素材参考 (Ref2VA) · v2",
     );
-    expect(screen.getByTestId("delegate-video-to-director")).toBeDisabled();
+    expect(directorDelegate("video")).toBeDisabled();
     fireEvent.click(screen.getByTestId("generate-video"));
     await waitFor(() =>
       expect(calls.some((call) => call.url.endsWith("/execution-plan"))).toBe(true),
@@ -507,6 +520,7 @@ describe("ShotProductionActions", () => {
     };
     renderActions([unrelated, lastFrame], [], undefined, true, formalFrame);
     expect(label).toBeTruthy();
+    openMoreSettings();
     await selectValue(screen.getByLabelText("视频方式"), mode);
     await waitFor(() => expect(screen.getByTestId("generate-video")).toBeEnabled());
     fireEvent.click(screen.getByTestId("generate-video"));
@@ -691,7 +705,7 @@ describe("ShotProductionActions", () => {
     const onDirectorDelegated = vi.fn();
     renderActions([], [], onDirectorDelegated);
 
-    fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
+    fireEvent.click(directorDelegate("keyframe"));
     const confirm = await screen.findByRole("button", { name: "确认委托导演" });
     await waitFor(() => expect(confirm).toBeEnabled());
     expect(calls.some((call) => call.url.endsWith("/executions"))).toBe(false);
@@ -737,7 +751,7 @@ describe("ShotProductionActions", () => {
       return json({});
     });
     renderActions();
-    fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
+    fireEvent.click(directorDelegate("keyframe"));
     await screen.findByTestId("shot-execution-plan-preview");
     expect(screen.getByRole("button", { name: "确认委托导演" })).toBeDisabled();
     expect(calls.some((url) => url.includes("/director/runtime/shots/"))).toBe(false);
@@ -765,12 +779,12 @@ describe("ShotProductionActions", () => {
     });
     renderActions();
 
-    fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
+    fireEvent.click(directorDelegate("keyframe"));
     let confirm = await screen.findByRole("button", { name: "确认委托导演" });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
     expect(await screen.findByTestId("shot-production-error")).toHaveTextContent("response lost");
-    fireEvent.click(screen.getByTestId("delegate-keyframe-to-director"));
+    fireEvent.click(directorDelegate("keyframe"));
     confirm = await screen.findByRole("button", { name: "确认委托导演" });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
@@ -862,6 +876,7 @@ describe("ShotProductionActions", () => {
     );
     expect(screen.getByTestId("generate-keyframe")).toHaveTextContent("生成画面");
     expect(screen.queryByRole("button", { name: "生成视频" })).not.toBeInTheDocument();
+    openMoreSettings();
     expect(screen.getByText("视频从正式画面开始，不会自动改用其他图片。")).toBeInTheDocument();
     expect(fetchSpy).not.toHaveBeenCalledWith(
       expect.stringContaining("/execution-plan"),
@@ -1266,7 +1281,7 @@ describe("ShotProductionActions", () => {
     expect(screen.getByTestId("shot-primary-unknown")).toHaveTextContent("状态待同步");
     expect(screen.queryByTestId("generate-keyframe")).not.toBeInTheDocument();
     expect(screen.queryByTestId("secondary-generate-keyframe")).not.toBeInTheDocument();
-    expect(screen.getByTestId("delegate-keyframe-to-director")).toBeDisabled();
+    expect(directorDelegate("keyframe")).toBeDisabled();
     expect(screen.getByTestId("shot-production-outcome-unknown")).toHaveTextContent("以免重复计费");
     // Video remains blocked by the independent formal-keyframe prerequisite.
     expect(screen.queryByTestId("generate-video")).not.toBeInTheDocument();
@@ -1291,8 +1306,8 @@ describe("ShotProductionActions", () => {
 
     renderActions();
 
-    await waitFor(() => expect(screen.getByTestId("delegate-keyframe-to-director")).toBeDisabled());
-    expect(screen.getByTestId("delegate-video-to-director")).toBeDisabled();
+    await waitFor(() => expect(directorDelegate("keyframe")).toBeDisabled());
+    expect(directorDelegate("video")).toBeDisabled();
     expect(screen.getByTestId("shot-production-director-blocked")).toHaveTextContent("legacy");
     // Manual generation stays available: MANUAL never depends on the Director.
     expect(screen.getByTestId("generate-keyframe")).toBeEnabled();
@@ -1317,7 +1332,7 @@ describe("ShotProductionActions", () => {
 
     renderActions();
 
-    await waitFor(() => expect(screen.getByTestId("delegate-keyframe-to-director")).toBeEnabled());
+    await waitFor(() => expect(directorDelegate("keyframe")).toBeEnabled());
     expect(screen.queryByTestId("shot-production-director-blocked")).not.toBeInTheDocument();
   });
 

@@ -129,6 +129,11 @@ function mockBackend() {
   return calls;
 }
 
+function openPrompts() {
+  const toggle = screen.getByRole("button", { name: /^提示词$/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+}
+
 describe("SceneWorkspace", () => {
   it("does not navigate again while an explicit route Shot is waiting for its workspace snapshot", async () => {
     let release!: (value: Response) => void;
@@ -248,6 +253,7 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
+    openPrompts();
     const image = await screen.findByLabelText("图片提示词");
     fireEvent.change(image, { target: { value: "close up, eye level" } });
     // An unsaved design makes saving the one primary action.
@@ -293,6 +299,7 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
+    openPrompts();
     fireEvent.change(screen.getByLabelText("图片提示词"), {
       target: { value: "A unsaved keyframe" },
     });
@@ -310,6 +317,7 @@ describe("SceneWorkspace", () => {
     await waitFor(() =>
       expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute("data-shot-id", "shot-2"),
     );
+    openPrompts();
     expect(screen.getByLabelText("图片提示词")).toHaveValue("second keyframe");
     expect(screen.getByLabelText("图片提示词")).not.toHaveValue("A unsaved keyframe");
   });
@@ -353,6 +361,7 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
+    openPrompts();
     fireEvent.change(screen.getByLabelText("图片提示词"), {
       target: { value: "keep after failure" },
     });
@@ -397,6 +406,7 @@ describe("SceneWorkspace", () => {
                       stage: "image_keyframe",
                       status: "completed",
                       artifact_type: "image",
+                      storage_state: "available",
                     },
                   ],
                 }
@@ -429,7 +439,8 @@ describe("SceneWorkspace", () => {
     });
     expect(reads).toBe(2);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(4_000);
+      // Flush the observer's notification after the terminal poll resolves.
+      await vi.advanceTimersByTimeAsync(4_001);
     });
     expect(reads).toBe(3);
     expect(screen.getByTestId("shot-candidate-preview-artifact-completed")).toBeInTheDocument();
@@ -840,6 +851,7 @@ describe("SceneWorkspace", () => {
     expect(screen.getByTestId("cinematic-canvas")).toHaveTextContent("B looks back");
     const inspector = screen.getByTestId("shot-inspector");
     expect(inspector).toHaveAttribute("data-shot-id", "shot-2");
+    openPrompts();
     expect(screen.getByLabelText("图片提示词")).toHaveValue("second keyframe");
     await waitFor(() =>
       expect(screen.getByTestId("asset-reference-picker")).toHaveAttribute(
@@ -894,7 +906,9 @@ describe("Contextual Director entry", () => {
         />
       </QueryClientProvider>,
     );
-    expect(await screen.findByRole("button", { name: "主动分析当前镜头" })).toBeEnabled();
+    const suggestion = await screen.findByTestId("shot-director-suggestion-panel");
+    expect(suggestion).toHaveAttribute("data-shot-id", "shot-1");
+    expect(within(suggestion).getByRole("textbox", { name: "导演要求" })).toBeVisible();
     expect(screen.getByRole("button", { name: "生成镜头建议" })).toBeDisabled();
     // Only reads: the reference resolution POST is a read-only resolve.
     expect(
@@ -915,7 +929,7 @@ describe("Contextual Director entry", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByText("目标镜头不在此场景，请重新选择镜头。")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "主动分析当前镜头" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("shot-director-suggestion-panel")).not.toBeInTheDocument();
     expect(calls.every((call) => call.method === "GET")).toBe(true);
   });
 });
@@ -936,12 +950,6 @@ it("uses route-owned editing navigation instead of reloading a cached HTML route
 
 it("keeps dialogue and voice drafts and guards shot switches without generating", async () => {
   const calls: Array<{ url: string; method: string; body: unknown }> = [];
-  // The existing character reference picker uses a read-only POST to resolve
-  // saved bindings. This is not a save, execution plan, probe, or generation.
-  const readOnlyResolutionUrls = new Set([
-    "/api/v1/projects/project-1/shots/shot-1/references/resolve",
-    "/api/v1/projects/project-1/shots/shot-2/references/resolve",
-  ]);
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -950,7 +958,6 @@ it("keeps dialogue and voice drafts and guards shot switches without generating"
     if (url.endsWith("/auth/csrf") && method === "GET") {
       return json({ csrf_token: "csrf-test" });
     }
-    if (readOnlyResolutionUrls.has(url) && method === "POST") return json([]);
     if (url.endsWith("/references") && method === "GET") return json([]);
     if (url.endsWith("/workspace")) {
       return json({
@@ -1024,28 +1031,12 @@ it("keeps dialogue and voice drafts and guards shot switches without generating"
   );
   expectSelectValue(screen.getByLabelText("配音音色"), "");
   expect(screen.getByLabelText("配音语速")).toHaveAttribute("aria-valuenow", "0");
-  expect(calls).toContainEqual({
-    url: "/api/v1/projects/project-1/shots/shot-1/references/resolve",
-    method: "POST",
-    body: {},
-  });
-  const nonReadRequests = calls.filter(
-    (call) =>
-      call.method !== "GET" && !(call.method === "POST" && readOnlyResolutionUrls.has(call.url)),
-  );
-  // Fail with the concrete request list rather than a boolean: no Save,
-  // reference mutation, or production command may hide among allowed reads.
-  expect(nonReadRequests).toEqual([]);
-  for (const call of calls.filter((request) => request.method === "POST")) {
-    expect(call.body).toEqual({});
+  for (const shotId of ["shot-1", "shot-2"]) {
+    expect(calls).toContainEqual({
+      url: `/api/v1/projects/project-1/shots/${shotId}/references`,
+      method: "GET",
+      body: undefined,
+    });
   }
-  expect(
-    calls.filter(
-      (call) =>
-        call.method !== "GET" &&
-        ["final-film", "/execution-plan", "/executions", "/probe"].some((path) =>
-          call.url.includes(path),
-        ),
-    ),
-  ).toEqual([]);
+  expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
 });

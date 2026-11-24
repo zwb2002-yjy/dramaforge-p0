@@ -24,7 +24,7 @@ import { SeriesDeliveryPanel } from "./SeriesDeliveryPanel";
 import "./editing-recovery.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { SetStudioSubject } from "../../components/workstation/StudioSelection";
 
 import { useEditingDirector } from "./useEditingDirector";
 import { useFinalFilmExport } from "./useFinalFilmExport";
@@ -206,7 +206,7 @@ export function EditingWorkspace({
   const episodeLabel = contextEpisode
     ? `第 ${contextEpisode.episode_number} 集${contextEpisode.title ? ` · ${contextEpisode.title}` : ""}`
     : selectedSession?.name;
-  const showSubject = useContext(StudioSelection)?.showSubject;
+  const showSubject = useContext(SetStudioSubject);
   useLayoutEffect(() => {
     if (!showSubject) return;
     if (episodeId) {

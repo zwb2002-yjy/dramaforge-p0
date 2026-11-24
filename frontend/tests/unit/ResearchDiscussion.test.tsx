@@ -23,8 +23,6 @@ function Workbench() {
         showAttachment,
         media: null,
         show: () => {},
-        subject: null,
-        showSubject: () => {},
       }}
     >
       <ResearchPanel projectId={project} />
