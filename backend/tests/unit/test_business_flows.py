@@ -703,7 +703,6 @@ async def test_completion_requires_every_registered_rule(session: AsyncSession) 
 
 def test_default_registry_carries_the_domain_flows() -> None:
     from app.director.business_flows import (
-        DEFAULT_DEFINITIONS,
         PROJECT_ASSET_AUDIT_V1,
         RESEARCH_IMPORT_V1,
         SCENE_PROMPT_REVIEW_V1,
@@ -712,9 +711,11 @@ def test_default_registry_carries_the_domain_flows() -> None:
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         SHOT_PROMPT_REVIEW_V1,
         SOURCE_EXTRACT_V1,
+        definition_registry,
     )
 
-    assert set(DEFAULT_DEFINITIONS.keys()) == {
+    registry = definition_registry()
+    assert set(registry.keys()) == {
         SHOT_PROMPT_REVIEW_V1.flow_key,
         SCENE_PROMPT_REVIEW_V1.flow_key,
         SERIES_ARRANGEMENT.flow_key,
@@ -723,6 +724,9 @@ def test_default_registry_carries_the_domain_flows() -> None:
         PROJECT_ASSET_AUDIT_V1.flow_key,
         RESEARCH_IMPORT_V1.flow_key,
         SOURCE_EXTRACT_V1.flow_key,
+        "animation_promo_v1",
+        "single_comic_v1",
+        "serial_comic_v1",
     }
     for definition in (
         SHOT_PROMPT_REVIEW_V1,
@@ -734,7 +738,7 @@ def test_default_registry_carries_the_domain_flows() -> None:
         RESEARCH_IMPORT_V1,
         SOURCE_EXTRACT_V1,
     ):
-        registered = DEFAULT_DEFINITIONS.require(
+        registered = registry.require(
             definition.definition_key, definition.definition_version
         )
         assert registered.contract_hash == definition.contract_hash
@@ -748,15 +752,15 @@ def test_default_registry_carries_the_domain_flows() -> None:
 def test_domain_flow_tools_exist_in_the_worker_registry() -> None:
     from app.director.agent_tools import ToolRegistry
     from app.director.business_flows import (
-        DEFAULT_DEFINITIONS,
         RESEARCH_IMPORT_V1,
         SERIES_ARRANGEMENT,
         SERIES_EXPORTS,
         SOURCE_EXTRACT_V1,
+        definition_registry,
     )
 
     names = {spec.name for spec in ToolRegistry(include_model_tools=True).specs()}
-    for definition in DEFAULT_DEFINITIONS.definitions():
+    for definition in definition_registry().definitions():
         for step in definition.steps:
             if definition == SERIES_ARRANGEMENT:
                 assert step.action_kind == "apply" and step.tool_name not in names
@@ -768,5 +772,8 @@ def test_domain_flow_tools_exist_in_the_worker_registry() -> None:
                 assert step.action_kind == "apply"
                 assert step.domain_receipt in {"source_extraction", "research_analysis"}
                 assert step.tool_name not in names
+                continue
+            if step.domain_receipt == "work_delivery":
+                assert step.action_kind == "review" and step.tool_name not in names
                 continue
             assert step.tool_name in names, (definition.flow_key, step.tool_name)
