@@ -143,8 +143,8 @@ export function detectDraftConflicts(
   }
 
   // Check generation settings differences
-  const localDirector = (stored.draft.director_state ?? {}) as Record<string, unknown>;
-  const serverDirector = (serverShot.director_state ?? {}) as Record<string, unknown>;
+  const localDirector = editableDirectorState(stored.draft.director_state);
+  const serverDirector = editableDirectorState(serverShot.director_state);
 
   const localGen = (localDirector.generation_settings ?? {}) as Record<string, unknown>;
   const serverGen = (serverDirector.generation_settings ?? {}) as Record<string, unknown>;
@@ -238,24 +238,33 @@ function same(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function editableDirectorState(state: Record<string, unknown> | null | undefined) {
+  const editable = { ...state };
+  delete editable.model_overrides;
+  delete editable.image_model_id;
+  delete editable.video_model_id;
+  return editable;
+}
+
 function editableInputs(draft: ShotDesignDraft): Record<string, unknown> {
   return {
     image_prompt: draft.image_prompt,
     video_prompt: draft.video_prompt,
     ...(draft.dialogue === undefined ? {} : { dialogue: draft.dialogue }),
-    director_state: draft.director_state,
+    director_state: editableDirectorState(draft.director_state),
   };
 }
 
 export function shotDraftFromServer(
   shot: Pick<ShotLite, "dialogue" | "image_prompt" | "video_prompt" | "director_state">,
 ): ShotDesignDraft {
+  const directorState = editableDirectorState(shot.director_state);
   return {
     dialogue: shot.dialogue ?? "",
     image_prompt: shot.image_prompt ?? "",
     video_prompt: shot.video_prompt ?? "",
-    director_state: structuredClone(shot.director_state ?? {}),
-    director_state_text: JSON.stringify(shot.director_state ?? {}, null, 2),
+    director_state: structuredClone(directorState),
+    director_state_text: JSON.stringify(directorState, null, 2),
   };
 }
 

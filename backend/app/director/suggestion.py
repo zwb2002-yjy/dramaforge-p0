@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import User
 from app.access.projects import ProjectService
 from app.assets.models import Scene, Shot
-from app.assets.schemas import ShotDirectorState
+from app.assets.schemas import ShotDirectorState, editable_shot_director_state
 from app.config import get_settings
 from app.director.forbidden_fields import reject_forbidden_fields
 from app.director.runtime.capabilities import require_director_runtime_available
@@ -207,7 +207,9 @@ class ShotDirectorSuggestionService:
             )
 
         try:
-            current_state = SuggestionDirectorState.model_validate(dict(shot.director_state or {}))
+            current_state = SuggestionDirectorState.model_validate(
+                editable_shot_director_state(shot.director_state or {})
+            )
         except ValidationError as exc:
             raise ValidationAppError(
                 "current shot director state is invalid",

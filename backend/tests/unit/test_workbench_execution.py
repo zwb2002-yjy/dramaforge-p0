@@ -1774,9 +1774,13 @@ async def test_project_creative_snapshot_is_inherited_and_shot_override_wins(
     )
     assert "Soft morning light" in scene_plan.prompt
     assert style.lighting not in scene_plan.prompt
+    history = {"video_model_id": "old-provider/old-video"}
     shot.director_state = {
+        "model_overrides": history,
         "creative_capabilities": serialize_compiled_creative_intent(
-            CreativeCapabilityCompiler().compile(user_intent={"lighting": "Only candlelight"})
+            CreativeCapabilityCompiler().compile(
+                user_intent={"lighting": "Only candlelight", "model_overrides": history}
+            )
         )
     }
     await session.flush()
@@ -1787,6 +1791,9 @@ async def test_project_creative_snapshot_is_inherited_and_shot_override_wins(
         ),
     )
     assert changed.semantic_intent["effective_creative_intent"]["lighting"] == "Only candlelight"
+    assert "model_overrides" not in changed.semantic_intent["director_state"]
+    assert "model_overrides" not in changed.semantic_intent["effective_creative_intent"]
+    assert shot.director_state["model_overrides"] == history
     assert style.lighting not in changed.prompt
     assert await session.scalar(select(func.count()).select_from(ProviderOperation)) == 0
 

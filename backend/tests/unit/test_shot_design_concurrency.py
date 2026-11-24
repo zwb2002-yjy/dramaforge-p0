@@ -107,6 +107,31 @@ def test_shot_design_patch_stale_version_returns_409(client: TestClient) -> None
     assert stale.json()["details"]["actual_version"] == 2
 
 
+def test_retired_shot_model_fields_fail_the_http_write_without_advancing_version(
+    client: TestClient,
+) -> None:
+    project_id, shot_id = _project_with_shot(client)
+    path = f"/api/v1/projects/{project_id}/shots/{shot_id}/design"
+    headers = {CSRF_HEADER: _csrf(client)}
+    attempt = client.patch(
+        path, headers=headers,
+        json={
+            "expected_version": 1,
+            "director_state": {"model_overrides": {"image_model_id": "obsolete"}},
+            "image_prompt": "discarded with the rejected write",
+        },
+    )
+    assert attempt.status_code == 422, attempt.text
+    clean = client.patch(
+        path, headers=headers,
+        json={"expected_version": 1, "director_state": {"action": {"description": "turn"}}},
+    )
+    assert clean.status_code == 200, clean.text
+    assert clean.json()["version"] == 2
+    assert clean.json()["image_prompt"] != "discarded with the rejected write"
+    assert "model_overrides" not in clean.json()["director_state"]
+
+
 def test_shot_design_patch_requires_project_ownership(client: TestClient) -> None:
     project_id, shot_id = _project_with_shot(client)
     intruder = client.post(

@@ -95,6 +95,9 @@ def _request(
 @pytest.mark.asyncio
 async def test_suggestion_reads_server_truth_and_does_not_mutate(session: AsyncSession) -> None:
     user, project, scene, shot = await _seed(session)
+    history = {"video_model_id": "old-video"}
+    shot.director_state = {**shot.director_state, "model_overrides": history}
+    await session.flush()
     result = await ShotDirectorSuggestionService(
         session, transport=DeterministicShotDirectorSuggestionTransport()
     ).suggest(
@@ -112,8 +115,10 @@ async def test_suggestion_reads_server_truth_and_does_not_mutate(session: AsyncS
     assert shot.version == 5
     assert shot.image_prompt == "A cinematic keyframe"
     assert shot.video_prompt == "A slow turn toward the window"
+    assert "model_overrides" not in result.suggested_director_state.root
     stored = (await session.execute(select(Shot).where(Shot.id == shot.id))).scalar_one()
     assert stored.version == 5
+    assert stored.director_state["model_overrides"] == history
 
 
 @pytest.mark.asyncio

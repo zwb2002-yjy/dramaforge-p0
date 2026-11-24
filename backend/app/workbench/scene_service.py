@@ -11,6 +11,7 @@ from app.access.models import User
 from app.access.projects import ProjectService
 from app.assets.from_artifact_service import scene_dialogue_tracks
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
+from app.assets.schemas import editable_shot_director_state
 from app.execution.models import Artifact
 from app.production.formal_selection import list_formal_candidates
 from app.production.models import ShotReferenceBinding
@@ -37,7 +38,7 @@ def _shot_dict(shot: Shot) -> dict[str, object]:
         "status": shot.status,
         "sort_order": shot.sort_order,
         "version": shot.version,
-        "director_state": dict(shot.director_state or {}),
+        "director_state": editable_shot_director_state(shot.director_state or {}),
         "image_prompt": shot.image_prompt,
         "video_prompt": shot.video_prompt,
         "formal_keyframe_artifact_id": shot.formal_keyframe_artifact_id,
@@ -283,7 +284,7 @@ class ShotWorkbenchService:
                 "visual_description": shot.visual_description,
                 "image_prompt": shot.image_prompt,
                 "video_prompt": shot.video_prompt,
-                "director_state": dict(shot.director_state or {}),
+                "director_state": editable_shot_director_state(shot.director_state or {}),
             },
             "references": [
                 {

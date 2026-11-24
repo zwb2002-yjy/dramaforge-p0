@@ -23,7 +23,7 @@ from app.providers.capabilities import Capability
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.catalog_publication import effective_publication_lifecycle
 from app.providers.errors import ProviderError
-from app.providers.manifest import ParameterSpec
+from app.providers.manifest import CapabilitySpec, InputModeSpec, ParameterSpec
 from app.providers.model_profiles.errors import (
     profile_not_found,
     profile_slot_unknown,
@@ -354,7 +354,8 @@ class ProductionModelProfileService:
             return {}
         parameters: dict[str, list[ParameterSpec]] = {}
         for spec in model.manifest.capability_specs.values():
-            for contract in (spec, *spec.modes.values()):
+            contracts: tuple[CapabilitySpec | InputModeSpec, ...] = (spec, *spec.modes.values())
+            for contract in contracts:
                 options = chain(contract.common_options.items(), contract.native_options.items())
                 for name, parameter in options:
                     parameters.setdefault(name, []).append(parameter)

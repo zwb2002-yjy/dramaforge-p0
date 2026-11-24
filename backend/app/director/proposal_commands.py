@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.assets.episodes import lock_episode_project, require_new_episode_capacity
 from app.assets.models import Asset, Episode, Scene, ScriptDocument, Shot
+from app.assets.schemas import save_shot_director_state
 from app.assets.version_service import AssetVersionService
 from app.editing.models import EditSession
 from app.editing.proposal_plan import (
@@ -571,7 +572,11 @@ async def _apply_shot_update(
         expected_target_version=expected_target_version,
     )
     if command == "shot.update_director_state":
-        shot.director_state = dict(payload.get("director_state") or {})
+        edited = dict(payload.get("director_state") or {})
+        try:
+            shot.director_state = save_shot_director_state(shot.director_state or {}, edited)
+        except ValueError as exc:
+            raise ProposalCommandError(str(exc)) from exc
     elif command == "shot.update_image_prompt":
         shot.image_prompt = str(payload.get("image_prompt", ""))
     elif command == "shot.update_video_prompt":

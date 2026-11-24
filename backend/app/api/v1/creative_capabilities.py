@@ -16,6 +16,7 @@ from app.access.models import ProjectCreativeProfile
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import Episode, Scene, Shot
+from app.assets.schemas import editable_shot_director_state, reject_retired_shot_model_fields
 from app.director.creative_capabilities.composer import (
     CreativeSkillComposer,
     ResolutionStatus,
@@ -82,6 +83,9 @@ class FreezeCreativeBody(BaseModel):
     def validate_exactly_one_target(self) -> FreezeCreativeBody:
         if (self.scene_id is None) == (self.shot_id is None):
             raise ValueError("freeze requires exactly one of scene_id or shot_id")
+        if self.shot_id is not None:
+            reject_retired_shot_model_fields(self.user_intent)
+            reject_retired_shot_model_fields(self.accepted_proposal)
         return self
 
 
@@ -304,7 +308,7 @@ async def freeze_creative_capabilities(
         shot = await session.get(Shot, body.shot_id)
         if shot is None or shot.project_id != project_id:
             raise NotFoundError("shot not found", details={"code": "SHOT_NOT_FOUND"})
-        saved_user_intent = dict(shot.director_state or {})
+        saved_user_intent = editable_shot_director_state(shot.director_state or {})
         saved_user_intent.update(
             {
                 "image_prompt": shot.image_prompt,

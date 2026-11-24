@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep
 from app.api.v1.schemas.workbench import ShotWorkbenchRead
-from app.assets.schemas import ShotDirectorState
+from app.assets.schemas import ShotDirectorState, editable_shot_director_state
 from app.assets.voice import VoiceOptionsRead
 from app.contracts.domain_events import FormalSelected
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
@@ -142,7 +142,7 @@ async def update_shot_design(
         scene_id=shot.scene_id,
         shot_number=shot.shot_number,
         version=shot.version,
-        director_state=dict(shot.director_state or {}),
+        director_state=editable_shot_director_state(shot.director_state or {}),
         image_prompt=shot.image_prompt,
         video_prompt=shot.video_prompt,
         updated_at=shot.updated_at,

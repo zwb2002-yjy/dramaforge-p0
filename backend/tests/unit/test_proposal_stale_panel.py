@@ -8,6 +8,7 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.models import Asset, Shot
+from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.production.models import ExperimentBranch, ShotReferenceBinding
@@ -47,6 +48,31 @@ async def _seed(session: AsyncSession) -> tuple[Project, Shot, User]:
     session.add(shot)
     await session.flush()
     return project, shot, user
+
+
+async def test_proposal_shot_edit_rejects_new_model_overrides_and_retains_history(
+    session: AsyncSession,
+) -> None:
+    project, shot, user = await _seed(session)
+    history = {"model_overrides": {"video_model_id": "old"}}
+    shot.director_state = {**shot.director_state, **history}
+    await session.flush()
+    registry = ProposalCommandRegistry(session, actor_id=user.id)
+    with pytest.raises(ProposalCommandError, match="binding ID"):
+        await registry.apply(
+            project_id=project.id,
+            command="shot.update_director_state",
+            payload={"shot_id": str(shot.id), "director_state": {"model_overrides": {}}},
+            expected_target_version=1,
+        )
+    await registry.apply(
+        project_id=project.id,
+        command="shot.update_director_state",
+        payload={"shot_id": str(shot.id), "director_state": {"camera": "low"}},
+        expected_target_version=1,
+    )
+    assert shot.version == 2
+    assert shot.director_state == {"camera": "low", **history}
 
 
 async def _proposal_with_items(

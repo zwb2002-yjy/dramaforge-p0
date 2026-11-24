@@ -2,9 +2,30 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from collections.abc import Mapping
+
+from pydantic import BaseModel, Field, model_validator
 
 from app.assets.voice import ShotVoiceSettings
+
+_RETIRED_SHOT_MODEL_FIELDS = frozenset({"model_overrides", "image_model_id", "video_model_id"})
+
+
+def reject_retired_shot_model_fields(state: object) -> None:
+    if isinstance(state, Mapping) and _RETIRED_SHOT_MODEL_FIELDS.intersection(state):
+        raise ValueError("Select a model by binding ID in the current execution preview")
+
+
+def editable_shot_director_state(stored: Mapping[str, object]) -> dict[str, object]:
+    return {key: value for key, value in stored.items() if key not in _RETIRED_SHOT_MODEL_FIELDS}
+
+
+def save_shot_director_state(
+    stored: Mapping[str, object], edited: dict[str, object]
+) -> dict[str, object]:
+    reject_retired_shot_model_fields(edited)
+    historical = {key: stored[key] for key in _RETIRED_SHOT_MODEL_FIELDS if key in stored}
+    return {**edited, **historical}
 
 
 class SceneDesignState(BaseModel):
@@ -47,11 +68,6 @@ class ShotCompositionState(BaseModel):
     description: str = Field(default="", max_length=2000)
 
 
-class ShotModelOverrides(BaseModel):
-    image_model_id: str | None = Field(default=None, max_length=240)
-    video_model_id: str | None = Field(default=None, max_length=240)
-
-
 class StageGenerationSettings(BaseModel):
     """Scoped parameter overrides and mode selection for a generation stage."""
 
@@ -86,7 +102,12 @@ class ShotDirectorState(BaseModel):
     gaze: ShotGazeState = Field(default_factory=ShotGazeState)
     composition: ShotCompositionState = Field(default_factory=ShotCompositionState)
     continuity_constraints: list[dict[str, object]] = Field(default_factory=list)
-    model_overrides: ShotModelOverrides = Field(default_factory=ShotModelOverrides)
     voice: ShotVoiceSettings = Field(default_factory=ShotVoiceSettings)
     video_reference_risk: dict[str, object] | None = Field(default=None)
     generation_settings: ShotGenerationSettings | None = Field(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_retired_model_fields(cls, value: object) -> object:
+        reject_retired_shot_model_fields(value)
+        return value

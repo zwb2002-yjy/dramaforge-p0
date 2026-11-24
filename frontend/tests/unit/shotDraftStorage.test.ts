@@ -207,6 +207,35 @@ describe("shotDraftStorage", () => {
     expect(restored.director_state).toEqual(server.director_state);
   });
 
+  it("restores ordinary edits from old drafts whose shot model field has retired", () => {
+    const baseline = {
+      ...shotDraftFromServer(mockShot),
+      director_state: { model_overrides: { video_model_id: "old-model" } },
+    };
+    const stored: StoredShotDraft = {
+      projectId: "p1",
+      shotId: mockShot.id,
+      baselineVersion: 2,
+      baseline,
+      draft: {
+        ...baseline,
+        image_prompt: "local image",
+        director_state: { action: { description: "turn" }, model_overrides: {} },
+        director_state_text: JSON.stringify({
+          action: { description: "turn" },
+          model_overrides: {},
+        }),
+      },
+      updatedAt: "now",
+    };
+    const current = { ...mockShot, version: 3 };
+    const restored = restoreShotDraft(current, stored);
+    expect(restored.image_prompt).toBe("local image");
+    expect(restored.director_state).toEqual({ action: { description: "turn" } });
+    expect(JSON.parse(restored.director_state_text!)).toEqual(restored.director_state);
+    expect(stored.baseline?.director_state).toEqual(baseline.director_state);
+  });
+
   it("requires per-field choices and preserves explicit zero and removed overrides", () => {
     const base = {
       ...mockShot,

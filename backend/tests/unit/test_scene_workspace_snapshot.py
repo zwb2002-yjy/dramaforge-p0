@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
 from app.assets.scene_service import SceneStructureService
@@ -14,7 +15,9 @@ from app.production.models import ProductionGraph, ShotReferenceBinding
 from app.production.service import GraphService
 from app.shared.base import Base
 from app.shared.enums import ProjectStage
+from app.shared.errors import ValidationAppError
 from app.workbench.scene_service import SceneWorkspaceService, ShotWorkbenchService
+from app.workbench.shot_service import ShotDesignService
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -241,6 +244,42 @@ async def test_scene_copy_is_an_independent_editable_draft(session: AsyncSession
         project_id=project.id, shot_id=shot.id, actor=user
     )
     assert original["references"][0]["artifact_id"] == artifact_id
+
+
+async def test_historical_shot_model_fields_are_hidden_from_editing_and_preserved_on_save(
+    session: AsyncSession,
+) -> None:
+    user, project, _, scene, shot = await _seed(session)
+    history = {"model_overrides": {"video_model_id": "old-provider/model"}}
+    shot.director_state = {**history, "action": {"description": "before"}}
+    await session.flush()
+    original_version = shot.version
+    workspace = await SceneWorkspaceService(session).get_workspace(
+        project_id=project.id, scene_id=scene.id, actor=user
+    )
+    workbench = await ShotWorkbenchService(session).get_workbench(
+        project_id=project.id, shot_id=shot.id, actor=user
+    )
+    draft = workspace["shots"][0]["director_state"]
+    assert draft == {"action": {"description": "before"}}
+    assert workbench["shot"]["director_state"] == draft
+    assert workbench["prompt"]["director_state"] == draft
+
+    service = ShotDesignService(session)
+    with pytest.raises(ValidationAppError, match="binding ID"):
+        await service.update_shot_design(
+            project_id=project.id, shot_id=shot.id, actor=user,
+            expected_version=original_version, director_state=history,
+        )
+    updated = await service.update_shot_design(
+        project_id=project.id, shot_id=shot.id, actor=user, expected_version=original_version,
+        director_state={**draft, "action": {"description": "after"}},
+        video_prompt="an ordinary edit",
+    )
+    assert updated.version == original_version + 1
+    await session.refresh(shot)
+    assert shot.director_state == {**history, "action": {"description": "after"}}
+    assert shot.video_prompt == "an ordinary edit"
 
 async def test_trace_marks_unknown_provider_submission_for_manual_reconciliation() -> None:
     """A possibly-billed submission must be visible instead of inviting a retry."""

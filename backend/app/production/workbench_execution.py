@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, ProjectCreativeProfile
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode, Scene, Shot
+from app.assets.schemas import editable_shot_director_state
 from app.config import get_settings
 from app.consistency.identity_policy import identity_evidence_policy_snapshot
 from app.contracts.shot_reference import ShotReferenceIntent
@@ -938,15 +939,17 @@ class WorkbenchExecutionService:
             _mapping(profile.strategy_snapshot if profile else {}).get("creative_capabilities")
         )
         scene_design = _mapping(scene.design_state)
-        shot_state = _mapping(shot.director_state)
+        shot_state = editable_shot_director_state(shot.director_state or {})
         scene_snapshot = _mapping(scene_design.get("creative_capabilities"))
         shot_snapshot = _mapping(shot_state.get("creative_capabilities"))
-        effective_intent = _deep_merge(
+        effective_intent = editable_shot_director_state(
             _deep_merge(
-                _mapping(project_snapshot.get("effective_intent")),
-                _mapping(scene_snapshot.get("effective_intent")),
-            ),
-            _mapping(shot_snapshot.get("effective_intent")),
+                _deep_merge(
+                    _mapping(project_snapshot.get("effective_intent")),
+                    _mapping(scene_snapshot.get("effective_intent")),
+                ),
+                _mapping(shot_snapshot.get("effective_intent")),
+            )
         )
         value_sources = {
             **{
