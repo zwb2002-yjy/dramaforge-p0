@@ -11,16 +11,27 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
+from app.contracts.director_runtime import RuntimeScope
 from app.director.assistant_models import DirectorThread
+from app.director.business_flow_models import (
+    DirectorBusinessFlowInstance,
+    DirectorBusinessFlowStep,
+    DirectorBusinessFlowStepAttempt,
+)
+from app.director.business_flows import content_hash
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
 )
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
+from app.director.proposal_service import PartialApplyInput, ProposalService
+from app.director.runtime.control import DirectorRuntimeControlService
+from app.director.runtime.fence import lock_workflow_scope
+from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.shared.db import set_rls_context
-from app.shared.errors import NotFoundError
+from app.shared.errors import ConflictError, NotFoundError
 from pg_support import alembic_head
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
@@ -121,6 +132,123 @@ def _plan(run, **overrides):
     }
     data.update(overrides)
     return data
+
+
+async def test_retained_flow_accepts_only_the_new_run_epoch_after_replacement():
+    async with master_database() as (_name, _engine, factory), factory() as session:
+        owner, _, workspace, _, project, _, thread, origin, proposal = await _seed(session)
+        scope = RuntimeScope(
+            workspace_id=workspace.id, project_id=project.id, actor_id=owner.id,
+        )
+
+        async def enter_scope():
+            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
+            await set_rls_context(
+                session, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
+            )
+            session.info["selected_workspace_id"] = workspace.id
+
+        await session.commit()
+        await enter_scope()
+        service = MasterRunService(session, actor=owner, project=project)
+        run = await service.create_for_origin_turn(turn_id=origin.id, goal="整理已采用素材")
+        spec = {
+            "flow_key": "project_asset_audit", "definition_key": "project_asset_audit",
+            "definition_version": "1", "scope_type": "project",
+            "scope_entity_id": str(project.id), "input": {"limit": 2},
+        }
+
+        async def apply(proposal_id, data):
+            plan = await service.append_plan(run_id=run.id, proposal_id=proposal_id, plan_data=data)
+            result = await ProposalService(session, actor=owner).partial_apply(
+                project=project, proposal_id=proposal_id,
+                apply_input=PartialApplyInput.model_validate({
+                    "decisions": [{"item_id": str(plan.decision_ref), "decision": "accepted"}],
+                }),
+            )
+            assert result.accepted == [plan.decision_ref]
+            return plan
+
+        first = await apply(proposal.id, _plan(run, flows=[spec]))
+        instance = (await session.scalars(select(DirectorBusinessFlowInstance))).one()
+        list_step = (await session.scalars(select(DirectorBusinessFlowStep).where(
+            DirectorBusinessFlowStep.step_key == "list_assets",
+        ))).one()
+        controls = DirectorRuntimeControlService(session)
+
+        async def bind_attempt(step, number):
+            attempt = DirectorBusinessFlowStepAttempt(
+                project_id=project.id, step_id=step.id, instance_id=instance.id,
+                supervisor_run_id=run.id, plan_id=first.id, plan_revision=first.revision,
+                scope_type=step.scope_type, scope_entity_id=step.scope_entity_id,
+                attempt_no=number, control_epoch=run.control_epoch, status="pending",
+                input_snapshot=step.input_refs, input_hash=content_hash(step.input_refs),
+                payload_hash=content_hash({"step": step.step_key}),
+                action_kind="read", action_key="assets_list", command_key=f"fixture-{number}",
+                revision=1,
+            )
+            session.add(attempt)
+            await session.flush()
+            turn = DirectorTurn(
+                workspace_id=workspace.id, project_id=project.id, actor_id=owner.id,
+                thread_id=thread.id, turn_kind="workflow", scope_type=step.scope_type,
+                scope_entity_id=step.scope_entity_id, request_key=f"fixture-work-{number}",
+                context_hash="b" * 64, status="thinking",
+                master_run_id=run.id, plan_revision=first.revision,
+                business_flow_step_attempt_id=attempt.id,
+                intent_snapshot={"master_run_epoch": run.control_epoch},
+            )
+            session.add(turn)
+            await session.flush()
+            control = await controls.bind(
+                project_id=project.id, turn_id=turn.id,
+                engine_version=engine_version(WORKFLOW_V2), state_schema_version=WORKFLOW_V2,
+            )
+            return attempt, turn, control
+
+        attempt, original, old_control = await bind_attempt(list_step, 1)
+        assert (await lock_workflow_scope(
+            session, scope, turn_id=original.id, execution_id=old_control.runtime_execution_id,
+        )).id == original.id
+        lease = await controls.claim(
+            project_id=project.id, runtime_execution_id=old_control.runtime_execution_id,
+            worker_id="frozen-before-replacement",
+        )
+        ticket = await controls.begin_step(lease)
+        await session.commit()
+        await enter_scope()
+        replacement = DirectorProposal(
+            project_id=project.id, thread_id=thread.id, scope_type="project",
+            scope_entity_id=project.id, created_by=owner.id,
+        )
+        session.add(replacement)
+        await session.flush()
+        second = await apply(replacement.id, _plan(
+            run, flows=[spec], supersedes_plan_id=str(first.id),
+            decision_basis={
+                "expected_run_revision": run.revision, "expected_control_epoch": run.control_epoch,
+                "current_plan_id": str(first.id), "current_plan_revision": first.revision,
+            },
+            flow_dispositions={str(instance.id): "retain"},
+        ))
+        assert run.current_plan_id == second.id and instance.plan_id == first.id
+        with pytest.raises(ConflictError) as fenced:
+            await lock_workflow_scope(
+                session, scope, turn_id=original.id, execution_id=old_control.runtime_execution_id,
+            )
+        assert fenced.value.details["code"] == "MASTER_RUN_CONTROL_FENCED"
+        assert await controls.begin_step(lease) == ticket
+        assert old_control.checkpoint_ref is None and original.status == "thinking"
+        assert attempt.control_epoch + 1 == run.control_epoch
+
+        attempt.status = "failed"
+        fresh, updated, new_control = await bind_attempt(list_step, 2)
+        assert (await lock_workflow_scope(
+            session, scope, turn_id=updated.id, execution_id=new_control.runtime_execution_id,
+        )).id == updated.id
+        assert fresh.instance_id == attempt.instance_id and fresh.control_epoch == run.control_epoch
+        assert updated.plan_revision == first.revision and updated.plan_revision < second.revision
+        await session.commit()
 
 
 async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
