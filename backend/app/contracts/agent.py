@@ -8,6 +8,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
+MAX_AGENT_DEADLINE_SECONDS = 120
+
 
 class AgentToolCall(BaseModel):
     model_config = ConfigDict(extra="forbid")

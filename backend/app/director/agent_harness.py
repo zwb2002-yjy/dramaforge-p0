@@ -11,7 +11,12 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
+from app.contracts.agent import (
+    MAX_AGENT_DEADLINE_SECONDS,
+    AgentMessage,
+    AgentModelResponse,
+    AgentToolCall,
+)
 from app.director.agent_context import (
     AgentContext,
     AgentContextInvalid,
@@ -28,7 +33,9 @@ class AgentLimits(BaseModel):
 
     model_calls: int = Field(default=6, ge=1, le=6)
     tool_calls: int = Field(default=12, ge=1, le=12)
-    deadline_seconds: int = Field(default=120, ge=1, le=120)
+    deadline_seconds: int = Field(
+        default=MAX_AGENT_DEADLINE_SECONDS, ge=1, le=MAX_AGENT_DEADLINE_SECONDS
+    )
     context_bytes: int = Field(default=64000, ge=4096, le=128000)
 
 

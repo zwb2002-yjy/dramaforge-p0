@@ -351,6 +351,7 @@ async def test_stop_and_read_preserve_links_and_do_not_cancel_media(session: Asy
 async def test_independent_worker_runs_director_restart_recovery(monkeypatch) -> None:
     from unittest.mock import AsyncMock
 
+    from app.contracts.agent import MAX_AGENT_DEADLINE_SECONDS
     from app.workers import director
     from app.workers.default import WorkerSettings as ProductionWorker
     from app.workers.jobs import (
@@ -358,18 +359,25 @@ async def test_independent_worker_runs_director_restart_recovery(monkeypatch) ->
         reconcile_waiting_director_turns,
         recover_interrupted_director_turns,
     )
+    from arq.worker import func
 
     assert recover_interrupted_director_turns not in JOB_FUNCTIONS
     assert reconcile_waiting_director_turns not in JOB_FUNCTIONS
-    assert not getattr(ProductionWorker, "on_startup", None)
     assert not getattr(ProductionWorker, "cron_jobs", [])
     assert recover_interrupted_director_turns in director.WorkerSettings.functions
     assert reconcile_waiting_director_turns in director.WorkerSettings.functions
+    agent_job = next(
+        job for registered in director.WorkerSettings.functions
+        if (job := func(registered)).coroutine is director.execute_agent_turn
+    )
+    assert (agent_job.timeout_s or director.WorkerSettings.job_timeout) > MAX_AGENT_DEADLINE_SECONDS
     assert reconcile_waiting_director_turns in [
         job.coroutine for job in director.WorkerSettings.cron_jobs
     ]
     recovery = AsyncMock()
     monkeypatch.setattr(director, "recover_interrupted_director_turns", recovery)
+    await ProductionWorker.on_startup({})
+    recovery.assert_not_awaited()
     checkpoint = AsyncMock()
     monkeypatch.setattr(
         "app.director.runtime.checkpoint.verify_checkpoint_store",

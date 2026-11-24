@@ -257,7 +257,8 @@ PROPOSE 只能幂等创建真实 typed Proposal，不能 Apply 或执行生产�
    permission_denied 终止，不再请求模型或执行同批后续工具，不能通过改参扩大 scope。ModelUnavailable 或
    malformed 响应不换模型，仅执行已允许的同模型修复；未知模型提交阻塞并查 journal。
 4. 初始工程上限仍待校准：每 Turn 6 次模型请求、12 次工具调用、120 秒总时限；单工具
-   默认 5 秒且受总 deadline 约束；schema repair 最多一次并计入模型请求数。同工具、
+   默认 5 秒且受总 deadline 约束。Agent Turn 从受理时开始计时，排队与上下文准备占用同一
+   时间额度；队列为该任务另留 30 秒写入终态回执。schema repair 最多一次并计入模型请求数。同工具、
    规范化参数及观察版本连续重复 3 次即停止；参数纠正后的调用仍允许。
 5. 工具去重绑定 turn_id + step + call_id + args_hash + tool_version；同 call_id 异参数冲突。
    READ 明确未执行或瞬时失败可有界重试；PROPOSE 超时先查 receipt。可能计费或

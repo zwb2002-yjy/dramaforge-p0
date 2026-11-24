@@ -889,7 +889,12 @@ class DirectorAgentService:
             tools=tools,
         )
         try:
-            async with asyncio.timeout(limits.deadline_seconds):
+            time_left = (
+                (context.deadline - _now()).total_seconds()
+                if context.deadline is not None
+                else limits.deadline_seconds
+            )
+            async with asyncio.timeout(max(0, time_left)):
                 state = await harness.run(
                     messages=messages,
                     checkpoint_key=f"dramaforge:{self.project_id}:{turn_id}",

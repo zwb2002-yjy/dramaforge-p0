@@ -14,6 +14,7 @@ from arq.connections import RedisSettings
 from sqlalchemy import text
 
 from app.config import get_settings
+from app.contracts.agent import MAX_AGENT_DEADLINE_SECONDS
 from app.director.event_consumer import DirectorEventConsumer
 from app.director.wakeup import process_director_wakeup
 from app.runtime.resources import shutdown_runtime_resources
@@ -265,7 +266,11 @@ class WorkerSettings:
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     functions = (
-        _normal_jobs if get_settings().runtime_admission_mode == "normal"
+        [
+            # Give the agent time to persist its terminal receipt after its business deadline.
+            func(job, timeout=MAX_AGENT_DEADLINE_SECONDS + 30) if job is execute_agent_turn else job
+            for job in _normal_jobs
+        ] if get_settings().runtime_admission_mode == "normal"
         else [func(hold_director_job, name=job.__name__) for job in _normal_jobs]
     )
     if get_settings().runtime_admission_mode != "normal":

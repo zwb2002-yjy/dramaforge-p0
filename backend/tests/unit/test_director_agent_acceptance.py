@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -251,6 +252,31 @@ async def test_expired_queue_wait_fails_without_execution(agent_world: AgentWorl
     assert model.calls == []
     saved = await _turn(world, acceptance.turn_id)
     assert saved.status == "failed" and saved.agent_lease_token is None
+
+
+async def test_running_model_stops_at_deadline_frozen_before_queue_wait(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    acceptance = await accept_turn(
+        world,
+        thread.id,
+        AgentRequest(content="灯会", request_key="queued-wait"),
+        model=ScriptedModel(),
+    )
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, acceptance.turn_id)
+        turn.deadline = datetime.now(UTC) + timedelta(seconds=1)
+        await session.commit()
+
+    class WaitingModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            await asyncio.Event().wait()
+
+    model = WaitingModel()
+    async with asyncio.timeout(5):
+        result = await execute(world, acceptance, model=model)
+    assert result.stop_reason == "deadline_exceeded" and len(model.calls) == 1
 
 
 async def test_worker_scan_finds_queued_work_without_any_published_wakeup(
