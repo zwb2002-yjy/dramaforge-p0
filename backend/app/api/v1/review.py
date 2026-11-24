@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
@@ -249,7 +250,7 @@ class ReviewDecisionBody(BaseModel):
     artifact_id: UUID
     review_node_run_id: UUID
     review_kind: str = Field(pattern="^(identity|video_drift|continuity)$")
-    decision: str = Field(pattern="^(approved|rejected|demo_confirmed)$")
+    decision: Literal["approved", "rejected"]
     reason: str = Field(min_length=1, max_length=4000)
     expected_shot_version: int | None = Field(default=None, ge=1)
 
@@ -410,8 +411,6 @@ async def read_review_summary(
         actions.append("approve")
     if requirement.decision != "rejected":
         actions.append("reject")
-    if requirement.decision != "demo_confirmed":
-        actions.append("demo_confirm")
     if admission.allowed:
         actions.append("set_formal")
     return ReviewSummaryRead(
@@ -474,7 +473,7 @@ async def create_review_decision(
         artifact_id=body.artifact_id,
         review_node_run_id=body.review_node_run_id,
         review_kind=body.review_kind,  # type: ignore[arg-type]
-        decision=body.decision,  # type: ignore[arg-type]
+        decision=body.decision,
         reason=body.reason,
         actor_id=user.id,
         shot_version=shot.version or 1,

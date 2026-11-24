@@ -31,9 +31,7 @@ Workbench execution-plan preview → executions dispatch → Outbox → Arq Work
   冻结的 `text_to_video`、`last_frame` 与 `omni_reference` 模式不消费正式首帧，
   Worker 只在模式与冻结能力同时匹配时免除 keyframe 上游依赖。
 - voice → 冻结 `VoiceExecutionSpec` → 对应语音实现 → Artifact。
-  当前默认配置为 Edge TTS 神经配音，身份为 `edge-voice-v1`；显式 eSpeak 旧版身份为
-  `local-voice-v2`，无对白的 PCM 静音身份为 `silent-voice-v1`。音色、语速、引擎版本在
-  计划中冻结，失败不自动换引擎；配置读取不构成联网服务验证。
+  新语音任务采用本次明确选定或项目默认的精确 Binding，按已确认的文本、音色和支持的参数受理。已声明静音可用本地 PCM。历史 Edge/eSpeak 身份仅供原任务核对。模型或音色缺失时向用户指出所缺配置。
 - review / subtitle / composite → 零成本本地节点 → Artifact。
 
 执行模块位于 `backend/app/execution/`，按实际副作用与恢复职责分工：

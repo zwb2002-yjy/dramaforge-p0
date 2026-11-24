@@ -160,3 +160,43 @@ test("asset empty and failure states do not misrepresent loading or missing resu
   await expect(page.getByText(/无法读取资产/)).toBeVisible();
   await expect(page.locator(".df-empty-state")).toHaveCount(0);
 });
+
+test("the same two shot candidates remain comparable from the overview through review without a production write", async ({
+  page,
+}) => {
+  const state = await installProfessionalMock(page);
+  const ids = ["c0e1ec73-be55-4328-8a86-123456789001", "c0e1ec73-be55-4328-8a86-123456789002"];
+  state.candidates = ids.map((artifact_id, index) => ({
+    artifact_id,
+    node_run_id: "run-" + index,
+    node_key: "keyframe",
+    stage: "image_keyframe",
+    status: "completed",
+    artifact_type: "image",
+    mime_type: "image/png",
+    storage_state: "available",
+    content_hash: String(index + 1).repeat(64),
+  }));
+  const writes: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().includes("/api/"))
+      writes.push(new URL(req.url()).pathname);
+  });
+  await page.goto("/projects/" + PROJECT_ID);
+  for (const surface of ["overview", "review"]) {
+    if (surface === "review") {
+      await page.locator('a[href*="/review?"]').filter({ hasText: "当前素材" }).click();
+      await expect(page).toHaveURL(new RegExp("artifactId=" + ids[0]));
+    }
+    await page.getByRole("button", { name: "比较同镜头候选", exact: true }).click();
+    await expect(page.getByRole("img", { name: "当前候选图", exact: true })).toHaveAttribute(
+      "src",
+      new RegExp(ids[0]),
+    );
+    await expect(page.getByRole("img", { name: "对照候选图", exact: true })).toHaveAttribute(
+      "src",
+      new RegExp(ids[1]),
+    );
+  }
+  expect(writes).toEqual([]);
+});

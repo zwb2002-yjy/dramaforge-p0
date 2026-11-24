@@ -1,3 +1,4 @@
+import { CompareCandidates } from "../shots/CompareCandidates";
 import { Button, Field, Input, Select, PageHeader, ActionLink, Alert } from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -184,6 +185,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
       : null
     : shot?.formal_video_artifact_id;
   const previewId = videoId ?? keyframeId;
+  const activeMedia = candidates.find((candidate) => candidate.artifactId === previewId);
   const previewHash = candidates.find(
     (candidate) => candidate.artifactId === previewId,
   )?.contentHash;
@@ -302,6 +304,17 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
         <p>当前没有可审查的镜头。</p>
       ) : (
         <>
+          {activeMedia && (
+            <CompareCandidates
+              key={projectId + ":" + shotId + ":" + activeMedia.artifactId}
+              projectId={projectId}
+              current={activeMedia}
+              alternatives={candidates.filter(
+                (item) =>
+                  item.artifactId !== activeMedia.artifactId && item.stage === activeMedia.stage,
+              )}
+            />
+          )}
           {!explicitTarget && alternatives.length > 0 && (
             <section aria-label="可选择的审片候选">
               <h2>候选素材</h2>

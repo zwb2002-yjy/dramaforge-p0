@@ -25,6 +25,44 @@ function mount() {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Bounded production history", () => {
+  it("opens historical candidate branches on demand with no production commands", async () => {
+    const requests: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "http://test");
+      requests.push((init?.method ?? "GET") + " " + url.pathname);
+      if (url.pathname.endsWith("/candidate-branches"))
+        return json({
+          items: [
+            {
+              id: "branch-1",
+              name: "旧镜头的候选版本",
+              status: "accepted",
+              idempotency_key: "original-command",
+              source_shot_id: "shot-1",
+              selected_model: null,
+              source_artifact_ids: [],
+              candidate_artifact_ids: ["image-1"],
+              adopted_shot_ids: [],
+              parameters: {},
+              comparison: {},
+              downstream_run_ids: [],
+              runs: [],
+            },
+          ],
+          next_cursor: null,
+        });
+      return json({ items: [], next_cursor: null });
+    });
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "查看任务历史与媒体结果" }));
+    await screen.findByText("暂无历史记录。");
+    expect(requests.some((path) => path.endsWith("candidate-branches"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "候选分支历史" }));
+    await screen.findByText("旧镜头的候选版本");
+    fireEvent.click(screen.getByRole("button", { name: "查看原始分支记录" }));
+    expect(await screen.findByText("original-command")).toBeVisible();
+    expect(requests.every((path) => path.startsWith("GET "))).toBe(true);
+  });
   it("downloads no history until expanded and pages exact cursors without full snapshots", async () => {
     const calls: URL[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

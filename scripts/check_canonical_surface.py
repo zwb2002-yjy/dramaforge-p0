@@ -28,6 +28,25 @@ FORBIDDEN_TEXT = (
     "/director/turns/{turn_id}/" + "decision",
     "/director/turns/{turn_id}/" + "resume",
     "/director/turns/{turn_id}/" + "stop",
+    "director_" + "autonomy",
+    "ShotModel" + "Overrides",
+    "/projects/{project_id}/" + "workflow-overview",
+    "/projects/{project_id}/shots/{shot_id}/" + "workflow-state",
+    "Workflow" + "OverviewResponse",
+    "ShotWorkflow" + "StateResponse",
+    "CreativeProfile" + "UpdateBody",
+    "CreativeAutonomy" + "Switcher",
+    "/projects/{project_id}/" + "creative-profile",
+    "/projects/{project_id}/director/shots/{shot_id}/" + "recommendation",
+    "/api/v1/projects/{project_id}/director/master-runs/{run_id}/" + "verify",
+    "/projects/{project_id}/edit-sessions/{session_id}/director-" + "proactive-suggestion",
+    "/projects/{project_id}/provider-bindings/" + "{purpose}",
+    "/projects/{project_id}/" + "experiments",
+    "/projects/{project_id}/shots/{shot_id}/" + "director-board",
+    "Experiment" + "CreateBody",
+    "DirectorBoard" + "Body",
+    "experiment." + "create",
+    "shot.set_" + "model_override",
     "litellm/text-" + "llm",
     "shot_" + "experiment_id",
     "translate_" + "v2",
@@ -87,6 +106,9 @@ FORBIDDEN_FILES = (
     / "provider"
     / "WorkspaceTextCredentialSettings.tsx",
     ROOT / "backend" / "app" / "api" / "v1" / "shot_ops.py",
+    ROOT / "backend" / "app" / "api" / "v1" / "experiments.py",
+    ROOT / "backend" / "app" / "api" / "v1" / "director_board.py",
+    ROOT / "backend" / "app" / "production" / "experiment_service.py",
     ROOT / "backend" / "app" / "director" / "business_checkpoints.py",
     ROOT / "backend" / "app" / "director" / "next_action.py",
     ROOT / "backend" / "app" / "director" / "legacy_guard.py",
@@ -99,9 +121,14 @@ FORBIDDEN_FILES = (
     ROOT / "backend" / "app" / "delivery" / "export_service.py",
     ROOT / "backend" / "app" / "delivery" / "export_local.py",
     ROOT / "scripts" / "rerun_drift_blocks.py",
+    ROOT / "scripts" / "prove_professional_agnes_golden.py",
+    ROOT / "scripts" / "prove_v1_r7_acceptance.py",
     ROOT / "frontend" / "src" / "routes" / "projects.$projectId.quick.tsx",
 )
 FORBIDDEN_PATH_TEXT = {
+    ROOT / "backend" / "app" / "api" / "v1" / "master_runs.py": (
+        '"/{run_id}/' + 'verify"',
+    ),
     ROOT / "backend" / "app" / "production" / "models.py": (
         "Graph = Production" + "Graph",
     ),
@@ -120,9 +147,6 @@ FORBIDDEN_PATH_TEXT = {
     ),
     ROOT / "backend" / "app" / "execution" / "media_submission.py": (
         "_binding_pricing_" + "currency",
-    ),
-    ROOT / "backend" / "app" / "api" / "v1" / "experiments.py": (
-        "accepted_" + "without_candidate",
     ),
     ROOT / "backend" / "app" / "editing" / "proposal_plan.py": (
         '"session_' + 'id"',
@@ -379,9 +403,11 @@ def code_references(source: str, suffix: str) -> set[str]:
 
 def contains_reference(references: set[str], token: str) -> bool:
     expected = _policy_reference(token)
-    return expected in references or (
-        expected.startswith("app.")
-        and any(value.startswith(expected + ".") for value in references)
+    return (
+        expected in references
+        or (expected.startswith("app.") and any(value.startswith(expected + ".") for value in references))
+        # OpenAPI includes the version prefix omitted by the FastAPI decorators.
+        or (expected.startswith("/") and f"/api/v1{expected}" in references)
     )
 
 

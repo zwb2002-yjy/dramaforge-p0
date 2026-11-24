@@ -69,7 +69,7 @@ function ReviewDecisionSession({
   });
 
   const decide = useMutation({
-    mutationFn: (decision: "approved" | "rejected" | "demo_confirmed") =>
+    mutationFn: (decision: "approved" | "rejected") =>
       createReviewDecision(
         projectId,
         shotId,
@@ -332,17 +332,6 @@ function ReviewDecisionSession({
           tone="default"
         >
           人工拒绝此素材
-        </Button>
-        <Button
-          type="button"
-          data-testid={`review-demo-confirm-${reviewKind}`}
-          disabled={
-            approveAndFormal.isPending || decide.isPending || !reason.trim() || !hasEvidence
-          }
-          onClick={() => decide.mutate("demo_confirmed")}
-          tone="default"
-        >
-          仅确认演示流程（不放行）
         </Button>
       </div>
       {!hasEvidence && (

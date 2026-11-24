@@ -9,7 +9,7 @@ import {
   fetchCreativeProvenance,
   freezeCreativeCapabilities,
   type CreativeCapabilityCatalogItem,
-} from "./workflow-api";
+} from "./creative-capabilities-api";
 
 export type CreativeCapabilitiesPanelProps = {
   active?: boolean;

@@ -572,23 +572,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/director/master-runs/{run_id}/verify": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Verify */
-        post: operations["verify_api_v1_projects__project_id__director_master_runs__run_id__verify_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/projects/{project_id}/director/master-runs/{run_id}/pause": {
         parameters: {
             query?: never;
@@ -1046,23 +1029,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/creative-profile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Update Project Creative Profile */
-        patch: operations["update_project_creative_profile_api_v1_projects__project_id__creative_profile_patch"];
-        trace?: never;
-    };
     "/api/v1/projects/{project_id}/egress-policy": {
         parameters: {
             query?: never;
@@ -1409,23 +1375,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/director/shots/{shot_id}/recommendation": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Recommend Shot Design */
-        post: operations["recommend_shot_design_api_v1_projects__project_id__director_shots__shot_id__recommendation_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/projects/{project_id}/director/turns": {
         parameters: {
             query?: never;
@@ -1569,24 +1518,6 @@ export interface paths {
         put?: never;
         /** Stop Director Runtime Turn */
         post: operations["stop_director_runtime_turn_api_v1_projects__project_id__director_runtime_turns__turn_id__stop_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/projects/{project_id}/shots/{shot_id}/director-board": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Director Board */
-        get: operations["get_director_board_api_v1_projects__project_id__shots__shot_id__director_board_get"];
-        /** Save Director Board */
-        put: operations["save_director_board_api_v1_projects__project_id__shots__shot_id__director_board_put"];
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1805,23 +1736,6 @@ export interface paths {
         put?: never;
         /** Reject Editing Suggestion */
         post: operations["reject_editing_suggestion_api_v1_projects__project_id__edit_sessions__session_id__director_suggestions__proposal_id__reject_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/projects/{project_id}/edit-sessions/{session_id}/director-proactive-suggestion": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Create Editing Proactive Suggestion */
-        post: operations["create_editing_proactive_suggestion_api_v1_projects__project_id__edit_sessions__session_id__director_proactive_suggestion_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2077,6 +1991,23 @@ export interface paths {
         };
         /** Production Artifact History */
         get: operations["production_artifact_history_api_v1_projects__project_id__production_history_artifacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/production-history/candidate-branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Production Candidate Branch History */
+        get: operations["production_candidate_branch_history_api_v1_projects__project_id__production_history_candidate_branches_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2891,27 +2822,10 @@ export interface paths {
         };
         /**
          * List Project Bindings
-         * @description Read-only view of the project's Provider bindings (one row per purpose).
+         * @description Historical project bindings retained for configuration review.
          */
         get: operations["list_project_bindings_api_v1_projects__project_id__provider_bindings_get"];
         put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/projects/{project_id}/provider-bindings/{purpose}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Put Project Binding */
-        put: operations["put_project_binding_api_v1_projects__project_id__provider_bindings__purpose__put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3589,23 +3503,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/workspaces/{workspace_id}/model-profiles/{profile_id}/simple-mode": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Apply Simple Mode */
-        post: operations["apply_simple_mode_api_v1_workspaces__workspace_id__model_profiles__profile_id__simple_mode_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/projects/{project_id}/model-profile": {
         parameters: {
             query?: never;
@@ -3665,58 +3562,6 @@ export interface paths {
         get: operations["get_execution_model_preflight_api_v1_projects__project_id__execution_models_preflight_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/workspaces/{workspace_id}/model-profiles/{profile_id}/media-config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Media Config */
-        get: operations["get_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_get"];
-        /** Update Media Config */
-        put: operations["update_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/workspaces/{workspace_id}/model-profiles/{profile_id}/media-config/review": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Review Media Config */
-        get: operations["review_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_review_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/workspaces/{workspace_id}/model-profiles/{profile_id}/media-config/reconcile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Reconcile Media Config */
-        post: operations["reconcile_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_reconcile_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3788,58 +3633,6 @@ export interface paths {
         get: operations["event_stream_api_v1_events_stream_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/projects/{project_id}/experiments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Experiments */
-        get: operations["list_experiments_api_v1_projects__project_id__experiments_get"];
-        put?: never;
-        /** Create Experiment */
-        post: operations["create_experiment_api_v1_projects__project_id__experiments_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/projects/{project_id}/experiments/{experiment_id}/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Start Experiment */
-        post: operations["start_experiment_api_v1_projects__project_id__experiments__experiment_id__start_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/projects/{project_id}/experiments/{experiment_id}/decision": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Decide Experiment */
-        post: operations["decide_experiment_api_v1_projects__project_id__experiments__experiment_id__decision_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4031,7 +3824,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/shots/{shot_id}/workflow-state": {
+    "/api/v1/projects/{project_id}/shots/{shot_id}/production-workflow": {
         parameters: {
             query?: never;
             header?: never;
@@ -4039,14 +3832,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get Shot Workflow State
+         * Get Shot Production Workflow
          * @description Wire-visible workflow state for one shot (read-only aggregation).
          *
          *     Resolves the workspace keyframe manifest so ``capability_assessment`` is a
          *     deterministic read (mirrors the domain planning freeze), letting the UI
          *     surface EXACT / APPROXIMATE / UNSUPPORTED honestly without a provider call.
          */
-        get: operations["get_shot_workflow_state_api_v1_projects__project_id__shots__shot_id__workflow_state_get"];
+        get: operations["get_shot_production_workflow_api_v1_projects__project_id__shots__shot_id__production_workflow_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4055,7 +3848,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/workflow-overview": {
+    "/api/v1/projects/{project_id}/production-workflow/overview": {
         parameters: {
             query?: never;
             header?: never;
@@ -4063,10 +3856,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get Workflow Overview
+         * Get Project Production Overview
          * @description Episode → Scene → Shot workflow state + scene production statuses.
          */
-        get: operations["get_workflow_overview_api_v1_projects__project_id__workflow_overview_get"];
+        get: operations["get_project_production_overview_api_v1_projects__project_id__production_workflow_overview_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5664,8 +5457,6 @@ export interface components {
              * @default both
              */
             stage: string;
-            /** Experiment Branch Id */
-            experiment_branch_id?: string | null;
             /** Asset Id */
             asset_id?: string | null;
             /** Asset Version Id */
@@ -5714,8 +5505,6 @@ export interface components {
             expected_version: number;
             /** Stage */
             stage?: string | null;
-            /** Experiment Branch Id */
-            experiment_branch_id?: string | null;
             /** Asset Id */
             asset_id?: string | null;
             /** Asset Version Id */
@@ -5830,6 +5619,124 @@ export interface components {
             /** Result Refs */
             result_refs: components["schemas"]["PublicResultRef"][];
         };
+        /** CandidateBranchHistoryPage */
+        CandidateBranchHistoryPage: {
+            /** Items */
+            items: components["schemas"]["CandidateBranchHistoryRead"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * CandidateBranchHistoryRead
+         * @description Persisted candidate branch and its recorded production lineage.
+         */
+        CandidateBranchHistoryRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Source Shot Id */
+            source_shot_id: string | null;
+            /**
+             * Created By
+             * Format: uuid
+             */
+            created_by: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Name */
+            name: string;
+            /** Branch Type */
+            branch_type: string;
+            /** Status */
+            status: string;
+            /** Source Artifact Ids */
+            source_artifact_ids: string[];
+            /** Candidate Artifact Ids */
+            candidate_artifact_ids: string[];
+            /** Comparison */
+            comparison: {
+                [key: string]: unknown;
+            };
+            /** Adopted Shot Ids */
+            adopted_shot_ids: string[];
+            /** Parameters */
+            parameters: {
+                [key: string]: unknown;
+            };
+            /** Selected Model */
+            selected_model: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decided At */
+            decided_at: string | null;
+            /** Run Ids */
+            run_ids: string[];
+            /** Promoted Run Id */
+            promoted_run_id: string | null;
+            /** Promoted Artifact Id */
+            promoted_artifact_id: string | null;
+            /** Downstream Run Ids */
+            downstream_run_ids: string[];
+            /** Runs */
+            runs: components["schemas"]["CandidateBranchRunRead"][];
+        };
+        /** CandidateBranchOperationRead */
+        CandidateBranchOperationRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Status */
+            status: string;
+            /** Provider Request Id */
+            provider_request_id: string | null;
+        };
+        /** CandidateBranchRunRead */
+        CandidateBranchRunRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Status */
+            status: string;
+            /** Result Artifact Id */
+            result_artifact_id: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Node Key */
+            node_key: string;
+            /** Attempt No */
+            attempt_no: number;
+            /** Shot Id */
+            shot_id: string | null;
+            /** Execution Branch */
+            execution_branch: string;
+            /** Experiment Id */
+            experiment_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Error Summary */
+            error_summary: string | null;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Provider Operations */
+            provider_operations: components["schemas"]["CandidateBranchOperationRead"][];
+        };
         /** CandidateIssueRead */
         CandidateIssueRead: {
             /** Code */
@@ -5899,7 +5806,7 @@ export interface components {
             /** Required Subject References */
             required_subject_references: number;
             /** Max Subject References */
-            max_subject_references: number;
+            max_subject_references: number | null;
             /** Reason */
             reason: string;
             /** Approximate Strategy Id */
@@ -6334,7 +6241,6 @@ export interface components {
             control_epoch: number;
             /** Unresolved External Count */
             unresolved_external_count: number | null;
-            verification?: components["schemas"]["VerificationRead"] | null;
             /** Reason */
             reason?: string | null;
         };
@@ -6386,16 +6292,6 @@ export interface components {
             /** Direction */
             direction: string;
             comparison?: components["schemas"]["StoryDirectionComparison"] | null;
-        };
-        /** CreativeProfileUpdateBody */
-        CreativeProfileUpdateBody: {
-            /** Expected Version */
-            expected_version: number;
-            /**
-             * Director Autonomy
-             * @enum {string}
-             */
-            director_autonomy: "AUTO" | "ASSIST" | "MANUAL";
         };
         /** CreativeStateResponse */
         CreativeStateResponse: {
@@ -6664,59 +6560,6 @@ export interface components {
              */
             scope_entity_id: string;
         };
-        /** DirectorBoardBody */
-        DirectorBoardBody: {
-            /** Expected Version */
-            expected_version?: number | null;
-            /** Mode */
-            mode: string;
-            /** Camera */
-            camera?: {
-                [key: string]: unknown;
-            };
-            /** Characters */
-            characters?: {
-                [key: string]: unknown;
-            }[];
-            /** Scene */
-            scene?: {
-                [key: string]: unknown;
-            };
-        };
-        /** DirectorBoardRead */
-        DirectorBoardRead: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Shot Id
-             * Format: uuid
-             */
-            shot_id: string;
-            /** Mode */
-            mode: string;
-            /** Camera */
-            camera: {
-                [key: string]: unknown;
-            };
-            /** Characters */
-            characters: {
-                [key: string]: unknown;
-            }[];
-            /** Scene */
-            scene: {
-                [key: string]: unknown;
-            };
-            /** Version */
-            version: number;
-            /**
-             * Updated At
-             * Format: date-time
-             */
-            updated_at: string;
-        };
         /**
          * DirectorCapabilitiesRead
          * @description Secret-free description of what this deployment can actually run.
@@ -6788,76 +6631,6 @@ export interface components {
             currency: string;
             /** Schema Repair Count */
             schema_repair_count: number;
-        };
-        /** DirectorRecommendation */
-        DirectorRecommendation: {
-            /** Base Shot Version */
-            base_shot_version: number;
-            /**
-             * Scope
-             * @default shot
-             * @constant
-             */
-            scope: "shot";
-            /**
-             * Category
-             * @enum {string}
-             */
-            category: "PERFORMANCE" | "BLOCKING" | "SHOT_SIZE" | "CAMERA_ANGLE" | "CAMERA_MOTION" | "PACING";
-            /** Current State */
-            current_state: string;
-            /** Suggested Change */
-            suggested_change: string;
-            /** Reason */
-            reason: string;
-            /** Expected Effect */
-            expected_effect: string;
-            /** Risk */
-            risk: string;
-            /** Affected Facts */
-            affected_facts?: string[];
-            /** Typed Operations */
-            typed_operations?: components["schemas"]["DirectorRecommendationOperation"][];
-            director_evidence?: components["schemas"]["DirectorInvocationEvidence"] | null;
-        };
-        /**
-         * DirectorRecommendationOperation
-         * @description The only operation a Shot recommendation may place in a draft.
-         */
-        DirectorRecommendationOperation: {
-            /**
-             * Op
-             * @constant
-             */
-            op: "update_director_state";
-            /**
-             * Field
-             * @enum {string}
-             */
-            field: "framing" | "camera" | "action" | "expression" | "gaze" | "composition" | "continuity_constraints" | "video_reference_risk" | "performance";
-            /** Value */
-            value: {
-                [key: string]: unknown;
-            } | {
-                [key: string]: unknown;
-            }[];
-        };
-        /** DirectorRecommendationRequest */
-        DirectorRecommendationRequest: {
-            /**
-             * Scene Id
-             * Format: uuid
-             */
-            scene_id: string;
-            /**
-             * Shot Id
-             * Format: uuid
-             */
-            shot_id: string;
-            /** Expected Shot Version */
-            expected_shot_version: number;
-            /** Request Key */
-            request_key: string;
         };
         /** DirectorRuntimeDecisionBody */
         DirectorRuntimeDecisionBody: {
@@ -7279,16 +7052,6 @@ export interface components {
             /** Request Key */
             request_key: string;
         };
-        /**
-         * EditingProactiveSuggestionRequest
-         * @description No user instruction; the server analyzes the current timeline.
-         */
-        EditingProactiveSuggestionRequest: {
-            /** Expected Session Version */
-            expected_session_version: number;
-            /** Request Key */
-            request_key: string;
-        };
         /** EditingRepairRoutingRead */
         EditingRepairRoutingRead: {
             /**
@@ -7520,6 +7283,27 @@ export interface components {
             /** Blockers */
             blockers: string[];
         };
+        /**
+         * EpisodeProductionWorkflowSummary
+         * @description Episode totals shown by the project workflow overview.
+         */
+        EpisodeProductionWorkflowSummary: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Episode Number */
+            episode_number: number;
+            /** Title */
+            title: string;
+            /** Synopsis */
+            synopsis: string;
+            /** Scene Count */
+            scene_count: number;
+            /** Total Shots */
+            total_shots: number;
+        };
         /** EpisodeRead */
         EpisodeRead: {
             /**
@@ -7537,27 +7321,6 @@ export interface components {
             scenes: components["schemas"]["SceneRead"][];
             /** Version */
             version: number;
-        };
-        /**
-         * EpisodeWorkflowSummary
-         * @description Episode totals shown by the project workflow overview.
-         */
-        EpisodeWorkflowSummary: {
-            /**
-             * Episode Id
-             * Format: uuid
-             */
-            episode_id: string;
-            /** Episode Number */
-            episode_number: number;
-            /** Title */
-            title: string;
-            /** Synopsis */
-            synopsis: string;
-            /** Scene Count */
-            scene_count: number;
-            /** Total Shots */
-            total_shots: number;
         };
         /** EvidenceOverride */
         EvidenceOverride: {
@@ -7606,8 +7369,6 @@ export interface components {
             };
             /** Mode Id */
             mode_id: string;
-            /** Requested Model Id */
-            requested_model_id?: string | null;
             /** Requested Binding Id */
             requested_binding_id?: string | null;
             /**
@@ -7726,8 +7487,6 @@ export interface components {
             };
             /** Mode Id */
             mode_id: string;
-            /** Requested Model Id */
-            requested_model_id?: string | null;
             /** Requested Binding Id */
             requested_binding_id?: string | null;
             /**
@@ -7849,103 +7608,6 @@ export interface components {
             artifact?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
-        };
-        /** ExperimentCreateBody */
-        ExperimentCreateBody: {
-            /** Idempotency Key */
-            idempotency_key: string;
-            /** Name */
-            name: string;
-            /**
-             * Branch Type
-             * @default model_experiment
-             */
-            branch_type: string;
-            /** Source Shot Id */
-            source_shot_id?: string | null;
-            /** Source Artifact Ids */
-            source_artifact_ids?: string[];
-            /** Parameters */
-            parameters?: {
-                [key: string]: unknown;
-            };
-            /** Selected Model */
-            selected_model?: string | null;
-        };
-        /** ExperimentDecisionBody */
-        ExperimentDecisionBody: {
-            /**
-             * Decision
-             * @enum {string}
-             */
-            decision: "accepted" | "rejected" | "kept";
-            /** Adoption Scope */
-            adoption_scope?: ("current_node" | "keyframe_keep_video" | "keyframe_rerun_downstream") | null;
-            /** Candidate Artifact Id */
-            candidate_artifact_id?: string | null;
-            /** Adopted Shot Ids */
-            adopted_shot_ids?: string[];
-        };
-        /** ExperimentRead */
-        ExperimentRead: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Project Id
-             * Format: uuid
-             */
-            project_id: string;
-            /** Source Shot Id */
-            source_shot_id: string | null;
-            /** Name */
-            name: string;
-            /** Branch Type */
-            branch_type: string;
-            /** Status */
-            status: string;
-            /** Source Artifact Ids */
-            source_artifact_ids: string[];
-            /** Candidate Artifact Ids */
-            candidate_artifact_ids: string[];
-            /** Comparison */
-            comparison: {
-                [key: string]: unknown;
-            };
-            /** Adopted Shot Ids */
-            adopted_shot_ids: string[];
-            /** Parameters */
-            parameters: {
-                [key: string]: unknown;
-            };
-            /** Selected Model */
-            selected_model: string | null;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /** Decided At */
-            decided_at: string | null;
-        };
-        /** ExperimentStartBody */
-        ExperimentStartBody: {
-            /**
-             * Target Node Key
-             * @default video
-             * @enum {string}
-             */
-            target_node_key: "keyframe" | "video";
-        };
-        /** ExperimentStartRead */
-        ExperimentStartRead: {
-            experiment: components["schemas"]["ExperimentRead"];
-            /** Run Ids */
-            run_ids: string[];
-            /** Job Ids */
-            job_ids: string[];
         };
         /** ExportReceiptRead */
         ExportReceiptRead: {
@@ -8996,63 +8658,52 @@ export interface components {
                 [key: string]: components["schemas"]["CapabilitySpec"];
             };
         };
-        /** MediaConfigRead */
-        MediaConfigRead: {
-            /** Media Config Version */
-            media_config_version: number;
-            /** Image Model Binding Id */
-            image_model_binding_id: string | null;
-            /** Video Model Binding Id */
-            video_model_binding_id: string | null;
-            /** Voice Model Binding Id */
-            voice_model_binding_id: string | null;
-            /** Voice Options */
-            voice_options: {
-                [key: string]: unknown;
+        /** MediaConfigurationConflict */
+        MediaConfigurationConflict: {
+            /** Purpose */
+            purpose: string;
+            /** Reason */
+            reason: string;
+            /** Model Id */
+            model_id?: string | null;
+            /** Model Binding Id */
+            model_binding_id?: string | null;
+            /** Parameters */
+            parameters?: {
+                [key: string]: string | number | boolean;
             };
+            /**
+             * Has Saved Parameters
+             * @default false
+             */
+            has_saved_parameters: boolean;
         };
-        /** MediaConfigReconcileWrite */
-        MediaConfigReconcileWrite: {
-            /** Expected Version */
-            expected_version: number;
-            /** Review Fingerprint */
-            review_fingerprint: string;
-            /** Image Model Binding Id */
-            image_model_binding_id?: string | null;
-            /** Video Model Binding Id */
-            video_model_binding_id?: string | null;
-            /** Voice Model Binding Id */
-            voice_model_binding_id?: string | null;
-            /** Voice Options */
-            voice_options?: {
-                [key: string]: unknown;
-            };
+        /** MediaDefaultInput */
+        MediaDefaultInput: {
+            /**
+             * Model Binding Id
+             * Format: uuid
+             */
+            model_binding_id: string;
         };
-        /** MediaConfigReviewRead */
-        MediaConfigReviewRead: {
-            /** Media Config Version */
-            media_config_version: number;
-            /** Review Fingerprint */
-            review_fingerprint: string;
-            /** Conflicts */
-            conflicts: {
-                [key: string]: unknown;
-            }[];
-        };
-        /** MediaConfigWrite */
-        MediaConfigWrite: {
-            /** Expected Version */
-            expected_version: number;
-            /** Image Model Binding Id */
-            image_model_binding_id?: string | null;
-            /** Video Model Binding Id */
-            video_model_binding_id?: string | null;
-            /** Voice Model Binding Id */
-            voice_model_binding_id?: string | null;
-            /** Voice Options */
-            voice_options?: {
-                [key: string]: unknown;
-            };
+        /** MediaDefaultRead */
+        MediaDefaultRead: {
+            /**
+             * Model Binding Id
+             * Format: uuid
+             */
+            model_binding_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Connection Display Name */
+            connection_display_name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "configured" | "unavailable";
+            /** Blockers */
+            blockers?: string[];
         };
         /** MediaNodeRunReplayRequest */
         MediaNodeRunReplayRequest: {
@@ -10173,6 +9824,52 @@ export interface components {
             /** Artifact Id */
             artifact_id?: string | null;
         };
+        /**
+         * ProductionWorkflowOverview
+         * @description Project-wide wire-visible workflow overview (episodes → scenes → shots).
+         */
+        ProductionWorkflowOverview: {
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Episodes */
+            episodes?: components["schemas"]["EpisodeProductionWorkflowSummary"][];
+            /** Scenes */
+            scenes?: components["schemas"]["SceneProductionWorkflowView"][];
+            /**
+             * Total Shots
+             * @default 0
+             */
+            total_shots: number;
+            /**
+             * Formal Shots
+             * @default 0
+             */
+            formal_shots: number;
+            /**
+             * Blocked Scenes
+             * @default 0
+             */
+            blocked_scenes: number;
+            /**
+             * Review Required Scenes
+             * @default 0
+             */
+            review_required_scenes: number;
+            /**
+             * Unsupported Capability Shots
+             * @default 0
+             */
+            unsupported_capability_shots: number;
+            /** Available Staged Strategies */
+            available_staged_strategies?: string[];
+        };
+        /** ProductionWorkflowOverviewResponse */
+        ProductionWorkflowOverviewResponse: {
+            overview: components["schemas"]["ProductionWorkflowOverview"];
+        };
         /** ProfileCreate */
         ProfileCreate: {
             /** Name */
@@ -10302,42 +9999,6 @@ export interface components {
             /** Model Binding Enabled */
             model_binding_enabled?: boolean | null;
         };
-        /** ProjectBindingRead */
-        ProjectBindingRead: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Project Id
-             * Format: uuid
-             */
-            project_id: string;
-            /** Purpose */
-            purpose: string;
-            /**
-             * Model Binding Id
-             * Format: uuid
-             */
-            model_binding_id: string;
-            /** Selection Strategy */
-            selection_strategy: string;
-        };
-        /** ProjectBindingWrite */
-        ProjectBindingWrite: {
-            /**
-             * Model Binding Id
-             * Format: uuid
-             */
-            model_binding_id: string;
-            /**
-             * Selection Strategy
-             * @default explicit_binding
-             * @constant
-             */
-            selection_strategy: "explicit_binding";
-        };
         /** ProjectCreate */
         ProjectCreate: {
             /**
@@ -10373,22 +10034,6 @@ export interface components {
              * @default general
              */
             target_platform: string;
-            /**
-             * Start Type
-             * @default FREE
-             * @enum {string}
-             */
-            start_type: "TEMPLATE" | "FREE";
-            /** Template Key */
-            template_key?: string | null;
-            /** Template Version */
-            template_version?: string | null;
-            /**
-             * Director Autonomy
-             * @default ASSIST
-             * @enum {string}
-             */
-            director_autonomy: "AUTO" | "ASSIST" | "MANUAL";
             /** Genre Key */
             genre_key?: string | null;
             /** Style Key */
@@ -10406,16 +10051,6 @@ export interface components {
              * Format: uuid
              */
             project_id: string;
-            /** Start Type */
-            start_type: string;
-            /** Created From Template Key */
-            created_from_template_key: string | null;
-            /** Template Version */
-            template_version: string | null;
-            /** Template Contract Hash */
-            template_contract_hash: string | null;
-            /** Director Autonomy */
-            director_autonomy: string;
             /** Selected Genre */
             selected_genre: string | null;
             /** Selected Style Ids */
@@ -10498,6 +10133,62 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** ProjectMediaDefaults */
+        ProjectMediaDefaults: {
+            image?: components["schemas"]["MediaDefaultRead"] | null;
+            video?: components["schemas"]["MediaDefaultRead"] | null;
+            voice?: components["schemas"]["VoiceDefaultRead"] | null;
+        };
+        /** ProjectMediaUpdate */
+        ProjectMediaUpdate: {
+            image?: components["schemas"]["MediaDefaultInput"] | null;
+            video?: components["schemas"]["MediaDefaultInput"] | null;
+            voice?: components["schemas"]["VoiceDefaultInput"] | null;
+        };
+        /** ProjectProfileRead */
+        ProjectProfileRead: {
+            /** Id */
+            id: string | null;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            /** Version */
+            version: number;
+            /** Initialized */
+            initialized: boolean;
+            /**
+             * Migration State
+             * @enum {string}
+             */
+            migration_state: "ready" | "needs_review";
+            media: components["schemas"]["ProjectMediaDefaults"];
+            /** Bindings */
+            bindings: {
+                [key: string]: components["schemas"]["app__providers__model_profiles__schemas__BindingRead"];
+            };
+            /** Review Fingerprint */
+            review_fingerprint?: string | null;
+            /** Configuration Conflicts */
+            configuration_conflicts?: components["schemas"]["MediaConfigurationConflict"][];
+        };
+        /** ProjectProfileUpdate */
+        ProjectProfileUpdate: {
+            /** Expected Version */
+            expected_version: number;
+            media?: components["schemas"]["ProjectMediaUpdate"] | null;
+            /** Bindings */
+            bindings?: {
+                [key: string]: components["schemas"]["BindingInput"];
+            } | null;
+            resolve_configuration?: components["schemas"]["ResolveConfiguration"] | null;
         };
         /** ProjectRead */
         ProjectRead: {
@@ -11559,6 +11250,11 @@ export interface components {
             /** Citations */
             citations?: components["schemas"]["CitationWrite"][];
         };
+        /** ResolveConfiguration */
+        ResolveConfiguration: {
+            /** Review Fingerprint */
+            review_fingerprint: string;
+        };
         /** ResolvedReferenceRead */
         ResolvedReferenceRead: {
             /**
@@ -11624,8 +11320,11 @@ export interface components {
             review_node_run_id: string;
             /** Review Kind */
             review_kind: string;
-            /** Decision */
-            decision: string;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "approved" | "rejected";
             /** Reason */
             reason: string;
             /** Expected Shot Version */
@@ -12085,6 +11784,35 @@ export interface components {
             /** Reasons */
             reasons?: string[];
         };
+        /**
+         * SceneProductionWorkflowView
+         * @description Scene-level view: production status + per-shot workflow states.
+         */
+        SceneProductionWorkflowView: {
+            /**
+             * Scene Id
+             * Format: uuid
+             */
+            scene_id: string;
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Episode Number */
+            episode_number: number;
+            /** Scene Number */
+            scene_number: number;
+            /** Location Name */
+            location_name: string;
+            /** Time Of Day */
+            time_of_day: string;
+            /** Synopsis */
+            synopsis: string;
+            production_status: components["schemas"]["SceneProductionStatus"];
+            /** Shots */
+            shots?: components["schemas"]["ShotProductionWorkflowState"][];
+        };
         /** SceneRead */
         SceneRead: {
             /**
@@ -12164,35 +11892,6 @@ export interface components {
             /** Unknown Count */
             unknown_count: number;
             representative_artifact: components["schemas"]["ArtifactSummaryRead"] | null;
-        };
-        /**
-         * SceneWorkflowView
-         * @description Scene-level view: production status + per-shot workflow states.
-         */
-        SceneWorkflowView: {
-            /**
-             * Scene Id
-             * Format: uuid
-             */
-            scene_id: string;
-            /**
-             * Episode Id
-             * Format: uuid
-             */
-            episode_id: string;
-            /** Episode Number */
-            episode_number: number;
-            /** Scene Number */
-            scene_number: number;
-            /** Location Name */
-            location_name: string;
-            /** Time Of Day */
-            time_of_day: string;
-            /** Synopsis */
-            synopsis: string;
-            production_status: components["schemas"]["SceneProductionStatus"];
-            /** Shots */
-            shots?: components["schemas"]["ShotWorkflowState"][];
         };
         /**
          * SceneWorkspaceRead
@@ -12528,7 +12227,6 @@ export interface components {
             continuity_constraints?: {
                 [key: string]: unknown;
             }[];
-            model_overrides?: components["schemas"]["ShotModelOverrides"];
             voice?: components["schemas"]["ShotVoiceSettings"];
             /** Video Reference Risk */
             video_reference_risk?: {
@@ -12663,13 +12361,6 @@ export interface components {
             /** Formal Composite Artifact Id */
             formal_composite_artifact_id: string | null;
         };
-        /** ShotModelOverrides */
-        ShotModelOverrides: {
-            /** Image Model Id */
-            image_model_id?: string | null;
-            /** Video Model Id */
-            video_model_id?: string | null;
-        };
         /** ShotOverviewRead */
         ShotOverviewRead: {
             /** Pending Review */
@@ -12680,6 +12371,56 @@ export interface components {
             generation_failed: boolean;
             /** Outcome Unknown */
             outcome_unknown: boolean;
+        };
+        /**
+         * ShotProductionWorkflowState
+         * @description Wire-visible workflow state for one shot (planning + frozen identity).
+         */
+        ShotProductionWorkflowState: {
+            /**
+             * Shot Id
+             * Format: uuid
+             */
+            shot_id: string;
+            /**
+             * Scene Id
+             * Format: uuid
+             */
+            scene_id: string;
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Shot Number */
+            shot_number: number;
+            /** Status */
+            status: string;
+            /** Production Template Key */
+            production_template_key: string | null;
+            /** Template Version */
+            template_version: string | null;
+            /** Template Contract Hash */
+            template_contract_hash: string | null;
+            /** Template Resolution Status */
+            template_resolution_status: string;
+            /** Quality Policy Id */
+            quality_policy_id: string | null;
+            /** Repair Policy Id */
+            repair_policy_id: string | null;
+            /** Required Reference Roles */
+            required_reference_roles?: string[];
+            /** Supported Character Count */
+            supported_character_count?: number[];
+            /** Intent Tags */
+            intent_tags?: string[];
+            /** Participations */
+            participations?: components["schemas"]["ParticipationEntry"][];
+            capability_assessment?: components["schemas"]["CapabilityAssessmentSummary"] | null;
+        };
+        /** ShotProductionWorkflowStateResponse */
+        ShotProductionWorkflowStateResponse: {
+            production_workflow_state: components["schemas"]["ShotProductionWorkflowState"];
         };
         /** ShotPromptRead */
         ShotPromptRead: {
@@ -12828,70 +12569,6 @@ export interface components {
             old_version_warnings: {
                 [key: string]: unknown;
             }[];
-        };
-        /**
-         * ShotWorkflowState
-         * @description Wire-visible workflow state for one shot (planning + frozen identity).
-         */
-        ShotWorkflowState: {
-            /**
-             * Shot Id
-             * Format: uuid
-             */
-            shot_id: string;
-            /**
-             * Scene Id
-             * Format: uuid
-             */
-            scene_id: string;
-            /**
-             * Episode Id
-             * Format: uuid
-             */
-            episode_id: string;
-            /** Shot Number */
-            shot_number: number;
-            /** Status */
-            status: string;
-            /** Workflow Template Key */
-            workflow_template_key: string | null;
-            /** Template Version */
-            template_version: string | null;
-            /** Template Contract Hash */
-            template_contract_hash: string | null;
-            /** Template Resolution Status */
-            template_resolution_status: string;
-            /** Quality Policy Id */
-            quality_policy_id: string | null;
-            /** Repair Policy Id */
-            repair_policy_id: string | null;
-            /** Required Reference Roles */
-            required_reference_roles?: string[];
-            /** Supported Character Count */
-            supported_character_count?: number[];
-            /** Intent Tags */
-            intent_tags?: string[];
-            /** Participations */
-            participations?: components["schemas"]["ParticipationEntry"][];
-            capability_assessment?: components["schemas"]["CapabilityAssessmentSummary"] | null;
-        };
-        /** ShotWorkflowStateResponse */
-        ShotWorkflowStateResponse: {
-            workflow_state: components["schemas"]["ShotWorkflowState"];
-        };
-        /**
-         * SimpleModeApply
-         * @description Simple-mode batch patch (spec §30/§77). ``bindings`` stays the truth.
-         */
-        SimpleModeApply: {
-            /** Llm Model Id */
-            llm_model_id?: string | null;
-            /** Image Model Id */
-            image_model_id?: string | null;
-            /** Video Model Id */
-            video_model_id?: string | null;
-            /** Expected Version */
-            expected_version?: number | null;
         };
         /** SourceCapabilitiesRead */
         SourceCapabilitiesRead: {
@@ -13712,6 +13389,11 @@ export interface components {
         };
         /** VerificationRead */
         VerificationRead: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "system" | "historical";
             /** Satisfied */
             satisfied: boolean;
             /** Checks */
@@ -13753,6 +13435,38 @@ export interface components {
              * @default 0
              */
             rate_percent: number;
+        };
+        /** VoiceDefaultInput */
+        VoiceDefaultInput: {
+            /**
+             * Model Binding Id
+             * Format: uuid
+             */
+            model_binding_id: string;
+            options?: components["schemas"]["VoiceOptions"];
+        };
+        /** VoiceDefaultRead */
+        VoiceDefaultRead: {
+            /**
+             * Model Binding Id
+             * Format: uuid
+             */
+            model_binding_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Connection Display Name */
+            connection_display_name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "configured" | "unavailable";
+            /** Blockers */
+            blockers?: string[];
+            /** Options */
+            options?: {
+                [key: string]: unknown;
+            };
         };
         /**
          * VoiceExecutionSpec
@@ -13804,6 +13518,11 @@ export interface components {
             label: string;
             /** Locale */
             locale: string;
+        };
+        /** VoiceOptions */
+        VoiceOptions: {
+            /** Voice Id */
+            voice_id?: string | null;
         };
         /**
          * VoiceOptionsRead
@@ -13937,52 +13656,6 @@ export interface components {
              */
             role: string;
         };
-        /**
-         * WorkflowOverview
-         * @description Project-wide wire-visible workflow overview (episodes → scenes → shots).
-         */
-        WorkflowOverview: {
-            /**
-             * Project Id
-             * Format: uuid
-             */
-            project_id: string;
-            /** Episodes */
-            episodes?: components["schemas"]["EpisodeWorkflowSummary"][];
-            /** Scenes */
-            scenes?: components["schemas"]["SceneWorkflowView"][];
-            /**
-             * Total Shots
-             * @default 0
-             */
-            total_shots: number;
-            /**
-             * Formal Shots
-             * @default 0
-             */
-            formal_shots: number;
-            /**
-             * Blocked Scenes
-             * @default 0
-             */
-            blocked_scenes: number;
-            /**
-             * Review Required Scenes
-             * @default 0
-             */
-            review_required_scenes: number;
-            /**
-             * Unsupported Capability Shots
-             * @default 0
-             */
-            unsupported_capability_shots: number;
-            /** Available Staged Strategies */
-            available_staged_strategies?: string[];
-        };
-        /** WorkflowOverviewResponse */
-        WorkflowOverviewResponse: {
-            overview: components["schemas"]["WorkflowOverview"];
-        };
         /** WorkspaceCreate */
         WorkspaceCreate: {
             /** Name */
@@ -14051,8 +13724,6 @@ export interface components {
              * Format: uuid
              */
             shot_id: string;
-            /** Experiment Branch Id */
-            experiment_branch_id: string | null;
             /** Public Asset Link Id */
             public_asset_link_id: string | null;
             /** Publication Item Id */
@@ -15717,50 +15388,6 @@ export interface operations {
             };
         };
     };
-    verify_api_v1_projects__project_id__director_master_runs__run_id__verify_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                run_id: string;
-                project_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ControlRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ControlReceipt"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     pause_api_v1_projects__project_id__director_master_runs__run_id__pause_post: {
         parameters: {
             query?: {
@@ -16958,49 +16585,6 @@ export interface operations {
             };
         };
     };
-    update_project_creative_profile_api_v1_projects__project_id__creative_profile_patch: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreativeProfileUpdateBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProjectCreativeProfileRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     read_egress_policy_api_v1_projects__project_id__egress_policy_get: {
         parameters: {
             query?: {
@@ -17943,50 +17527,6 @@ export interface operations {
             };
         };
     };
-    recommend_shot_design_api_v1_projects__project_id__director_shots__shot_id__recommendation_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-                shot_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DirectorRecommendationRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DirectorRecommendation"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_director_turns_api_v1_projects__project_id__director_turns_get: {
         parameters: {
             query?: {
@@ -18346,88 +17886,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DirectorTurnRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_director_board_api_v1_projects__project_id__shots__shot_id__director_board_get: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-            };
-            path: {
-                project_id: string;
-                shot_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DirectorBoardRead"] | null;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    save_director_board_api_v1_projects__project_id__shots__shot_id__director_board_put: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-                shot_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DirectorBoardBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DirectorBoardRead"];
                 };
             };
             /** @description Validation Error */
@@ -18979,50 +18437,6 @@ export interface operations {
             };
         };
     };
-    create_editing_proactive_suggestion_api_v1_projects__project_id__edit_sessions__session_id__director_proactive_suggestion_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-                session_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["EditingProactiveSuggestionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EditingDirectorSuggestionRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     route_editing_director_repair_api_v1_projects__project_id__edit_sessions__session_id__director_repair_routing_post: {
         parameters: {
             query?: {
@@ -19558,6 +18972,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProductionArtifactPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    production_candidate_branch_history_api_v1_projects__project_id__production_history_candidate_branches_get: {
+        parameters: {
+            query?: {
+                shot_id?: string | null;
+                limit?: number;
+                cursor?: string | null;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateBranchHistoryPage"];
                 };
             };
             /** @description Validation Error */
@@ -21718,50 +21172,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectBindingDetailRead"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    put_project_binding_api_v1_projects__project_id__provider_bindings__purpose__put: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-                purpose: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProjectBindingWrite"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProjectBindingRead"];
                 };
             };
             /** @description Validation Error */
@@ -24019,50 +23429,6 @@ export interface operations {
             };
         };
     };
-    apply_simple_mode_api_v1_workspaces__workspace_id__model_profiles__profile_id__simple_mode_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                workspace_id: string;
-                profile_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SimpleModeApply"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProfileRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     get_project_profile_api_v1_projects__project_id__model_profile_get: {
         parameters: {
             query?: {
@@ -24086,7 +23452,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProfileRead"];
+                    "application/json": components["schemas"]["ProjectProfileRead"];
                 };
             };
             /** @description Validation Error */
@@ -24119,7 +23485,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ProfileUpdate"];
+                "application/json": components["schemas"]["ProjectProfileUpdate"];
             };
         };
         responses: {
@@ -24129,7 +23495,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProfileRead"];
+                    "application/json": components["schemas"]["ProjectProfileRead"];
                 };
             };
             /** @description Validation Error */
@@ -24205,170 +23571,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExecutionModelPreflightRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_get: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-            };
-            path: {
-                workspace_id: string;
-                profile_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MediaConfigRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_put: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                workspace_id: string;
-                profile_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MediaConfigWrite"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MediaConfigRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    review_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_review_get: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-            };
-            path: {
-                workspace_id: string;
-                profile_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MediaConfigReviewRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reconcile_media_config_api_v1_workspaces__workspace_id__model_profiles__profile_id__media_config_reconcile_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                workspace_id: string;
-                profile_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MediaConfigReconcileWrite"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MediaConfigRead"];
                 };
             };
             /** @description Validation Error */
@@ -24512,174 +23714,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_experiments_api_v1_projects__project_id__experiments_get: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-            };
-            path: {
-                project_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExperimentRead"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_experiment_api_v1_projects__project_id__experiments_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ExperimentCreateBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExperimentRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_experiment_api_v1_projects__project_id__experiments__experiment_id__start_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-                experiment_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ExperimentStartBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExperimentStartRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    decide_experiment_api_v1_projects__project_id__experiments__experiment_id__decision_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-                experiment_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ExperimentDecisionBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExperimentRead"];
                 };
             };
             /** @description Validation Error */
@@ -25091,7 +24125,7 @@ export interface operations {
             };
         };
     };
-    get_shot_workflow_state_api_v1_projects__project_id__shots__shot_id__workflow_state_get: {
+    get_shot_production_workflow_api_v1_projects__project_id__shots__shot_id__production_workflow_get: {
         parameters: {
             query?: {
                 workspace_id?: string | null;
@@ -25115,7 +24149,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ShotWorkflowStateResponse"];
+                    "application/json": components["schemas"]["ShotProductionWorkflowStateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -25129,7 +24163,7 @@ export interface operations {
             };
         };
     };
-    get_workflow_overview_api_v1_projects__project_id__workflow_overview_get: {
+    get_project_production_overview_api_v1_projects__project_id__production_workflow_overview_get: {
         parameters: {
             query?: {
                 workspace_id?: string | null;
@@ -25152,7 +24186,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkflowOverviewResponse"];
+                    "application/json": components["schemas"]["ProductionWorkflowOverviewResponse"];
                 };
             };
             /** @description Validation Error */

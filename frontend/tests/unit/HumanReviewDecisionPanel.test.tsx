@@ -185,30 +185,16 @@ describe("HumanReviewDecisionPanel", () => {
     );
   });
 
-  it("records demo confirmation without presenting it as a quality approval", async () => {
-    const decisions: string[] = [];
+  it("shows a historical demonstration receipt without offering it as a new judgement", async () => {
+    const writes: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-      const url = String(input);
-      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-test" });
-      if (url.includes("/review-summary")) return json(summary());
-      if (url.includes("/review-decisions")) {
-        const body = JSON.parse(String(init?.body)) as { decision: string };
-        decisions.push(body.decision);
-        return json({ ...summary(), decision: "demo_confirmed", reason: "演示链路完成" }, 201);
-      }
-      return json({});
+      if (init?.method === "POST") writes.push(String(input));
+      return json({ ...summary(), decision: "demo_confirmed", decision_reason: "历史演练" });
     });
     renderPanel();
-
-    fireEvent.change(await screen.findByLabelText("关键帧身份审查判断理由"), {
-      target: { value: "演示链路完成" },
-    });
-    fireEvent.click(screen.getByTestId("review-demo-confirm-identity"));
-
-    await waitFor(() => expect(decisions).toEqual(["demo_confirmed"]));
-    expect(await screen.findByTestId("review-decision-feedback")).toHaveTextContent(
-      "不会放行正式素材",
-    );
+    expect(await screen.findByText("仅演示流程确认（未质检放行）")).toBeVisible();
+    expect(screen.queryByTestId("review-demo-confirm-identity")).not.toBeInTheDocument();
+    expect(writes).toEqual([]);
   });
 
   it("refuses to record a decision when no automatic evidence exists", async () => {

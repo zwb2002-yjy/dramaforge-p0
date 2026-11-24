@@ -12,12 +12,11 @@ const PROJECT_FACTS = new Set([
   "production-summary",
   "production-run-history",
   "production-artifact-history",
-  "workflow-overview",
+  "production-workflow-overview",
   "scenes",
   "scene-summaries",
   "shots",
   "review-shots",
-  "experiments",
   "project-workspace-context",
   "edit-final-films",
 ]);
@@ -69,10 +68,19 @@ export function productionQueryAffected(query: Query, changes: ProductionChange[
       if (root === "workspace-projects") return projectId === change.workspaceId;
       return (
         change.projectId === projectId &&
-        (root === "project" || root === "project-workspace-context" || root === "workflow-overview")
+        (root === "project" ||
+          root === "project-workspace-context" ||
+          root === "production-workflow-overview")
       );
     }
     if (change.projectId !== projectId) return false;
+    if (
+      root === "director-goals" &&
+      ["master_run_changed", "master_run_plan_applied", "master_run_plan_proposed"].includes(
+        change.kind,
+      )
+    )
+      return true;
     if (PROJECT_FACTS.has(root)) return true;
     if (root === "scene-workspace") {
       const shots = record(query.state.data)?.shots;

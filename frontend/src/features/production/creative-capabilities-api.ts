@@ -1,31 +1,5 @@
-/** Production-owned workflow / creative-capability API read models (WF13 / CC10). */
 import { apiGet, apiSend, fetchCsrf } from "../../lib/api";
 import type { components } from "../../shared/api/generated";
-
-export type CapabilityAssessmentRead = components["schemas"]["CapabilityAssessmentSummary"];
-export type ParticipationRead = components["schemas"]["ParticipationEntry"];
-export type ShotWorkflowStateRead = components["schemas"]["ShotWorkflowState"];
-export type SceneProductionStatusRead = components["schemas"]["SceneProductionStatus"];
-export type SceneWorkflowViewRead = components["schemas"]["SceneWorkflowView"];
-export type EpisodeWorkflowSummaryRead = components["schemas"]["EpisodeWorkflowSummary"];
-export type WorkflowOverviewRead = components["schemas"]["WorkflowOverview"];
-
-export function fetchWorkflowOverview(projectId: string): Promise<WorkflowOverviewRead> {
-  return apiGet<components["schemas"]["WorkflowOverviewResponse"]>(
-    `/api/v1/projects/${projectId}/workflow-overview`,
-  ).then((body) => {
-    if (
-      !body.overview ||
-      !Array.isArray(body.overview.episodes) ||
-      !Array.isArray(body.overview.scenes)
-    ) {
-      throw new Error("生成任务回执不完整，请重新读取。");
-    }
-    return body.overview;
-  });
-}
-
-// --- CC10 creative capability functional UI -----------------------------------
 
 export type CreativeProvenanceRead =
   components["schemas"]["CreativeStateResponse"]["creative_capabilities"];

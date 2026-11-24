@@ -192,6 +192,7 @@ export async function exerciseContextualDirector(
   expect(writes()).toHaveLength(0);
   await page.goto(target);
   await expect(page).toHaveURL(new RegExp(`${SCENE_ID}\\?shotId=${SHOT_ID}&tool=director$`));
+  await expect(page.getByTestId("scene-workspace")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("shot-design-panel")).toHaveAttribute("data-shot-id", SHOT_ID);
   await expect(page.getByTestId("request-shot-director-suggestion")).toBeVisible();
   expect(writes()).toHaveLength(0);

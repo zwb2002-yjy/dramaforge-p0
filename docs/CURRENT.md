@@ -31,7 +31,7 @@ Compiler / Runtime 与冻结 Binding。通用 Images 合同支持配置不同服
 
 DramaForge 已启动机构版转型，目标用户是地方文化研究机构工作人员；专业版与主动
 开源生态建设暂缓，既有授权不变。机构版目标、实现边界与交付顺序见
-[PRODUCT](PRODUCT.md#institution-product)。现有实现仍以专业创作工作台为基础，
+[PRODUCT](PRODUCT.md#institution-product)。机构版复用已有镜头、素材与生产能力，
 不能把目标用户定位等同于机构能力已验收。既有主链为
 （**摘要**；canonical 定义见 [CREATION_FLOW.md](CREATION_FLOW.md)）：
 
@@ -43,7 +43,7 @@ DramaForge 已启动机构版转型，目标用户是地方文化研究机构工
 Director Runtime 负责提案和编排；Production Runtime 负责真实生产执行。
 用户通过显式 Apply / Save / Formal / Export 门决定哪些内容进入正式生产事实。
 
-机构版完整设计与工程任务正在按 Owner 指定的主合同12、次合同11推进。产品与旅程合同分别回填
+机构版按主合同 12 和次合同 11 推进；本版实际沿用的宪法规定、产品合同和退役边界见[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)。产品与旅程合同分别回填
 [PRODUCT](PRODUCT.md) 和 [CREATION_FLOW](CREATION_FLOW.md)，不另建机构版架构宪法。
 当前阶段、未完成工作及实际证据的唯一执行入口为
 [implementation/EXECUTION_STATUS.md](implementation/EXECUTION_STATUS.md)。该目录是本次长期任务
@@ -99,23 +99,9 @@ Director Runtime 负责提案和编排；Production Runtime 负责真实生产�
 新增债务不能靠重建 baseline 消除；参考方案、待决设计不自动成为硬门或新任务。
 完成报告区分已实施、已验证、未完成和明确不采用；局部门通过不代表整个治理计划完成。
 
-## 创作体验改进：开发入口
+## 机构版实施依据
 
-“先做顺创作流程与模型接入，再补 LibTV 能力”的开发合同位于
-[ARCHITECTURE_MAPPING.md 第 6 节](ARCHITECTURE_MAPPING.md#creation-improvement-contract)。
-其中给出 D0–D6 交付顺序、AC-01–AC-18 验收、资源基准和真实样片的作品评审要求。
-产品需求 PR、模型接入 MP、界面交互 UI、执行资源 RT 分别归属上表相应领域文档；
-API 与数据模型的目标扩展节约束接口演进和迁移。
-
-这些章节属于**目标合同，完整验收未完成**；已具备的基础能力和仍有缺口的部分，以
-各领域「当前实现」及源码为准，不能把整份目标合同当作已实现的功能清单，
-也不自动改写 V1 发布状态。开发时按对应切片读取相关章节，不另建平行 PRD 或历史流水。
-
-创作者关键节点的需求、设计、实施边界与 TC-01–05 细化入口为
-[ARCHITECTURE_MAPPING §6.10](ARCHITECTURE_MAPPING.md#creator-workflow-delivery)：
-第一阶段动态参数/同源预检/草稿恢复，第二阶段连续性质检，第三阶段分镜试听/剧本提案树；
-已有剪辑源替换按回归完善。该方案仍是待实施目标，详细设计归属既有 PRODUCT、
-FRONTEND_WORKBENCH、MODEL_PROVIDER、API、DATA_MODEL，不新增平行权威文档。
+先按[机构版宪法适用表](CANONICAL_ARCHITECTURE.md#institution-scope)确定业务归属，再查上表的领域权威。阶段依赖、冻结身份及当前证据在[执行状态](implementation/EXECUTION_STATUS.md)。历史专业版交付计划、旧界面快照和旧接口测试只能解释来历，不能规定机构版应建什么。
 
 ## 历史 Phase / 「本轮」标记
 

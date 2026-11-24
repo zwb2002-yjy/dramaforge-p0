@@ -1,18 +1,13 @@
 # V1_STATUS — 当前 V1 / 发布状态
 
 Status: current
-源码与文档同步日期：2026-10-07。运行实例版本必须另行核对，不能从 `dev` 的提交推断。
+机构版范围按主合同 12 和当前宪法适用表；运行实例、源码与验收候选分别记录。
 迁移头及合并后的迁移历史统一见 [DATA_MODEL.md](DATA_MODEL.md)，以候选本身的
 `alembic heads` 为准。
 
 ## 当前结论
 
-**首版尚未正式发布完成。** 运行候选、集成 PR 和发布基线必须分开看；本地质量门通过不等于真实双路径验收或正式发布完成。
-
-创作体验改进见 [开发合同](ARCHITECTURE_MAPPING.md#creation-improvement-contract)。
-PR/MP/UI/RT 与 AC-01–AC-18 是目标要求，文档完成不代表开发、制作验收或发布完成。
-新目标不能直接复用历史 `complete=true` 结论；最终候选须覆盖实际改动及新增验收。
-该开发合同不自动扩张已有发布候选，纳入哪一个发布版本须在该候选范围中明确。
+**机构版尚未发布。** 三类作品分别走资料、研究、方向确认、生产、审片、剪辑和导出。合同适用范围见[架构宪法](CANONICAL_ARCHITECTURE.md#institution-scope)；已实施和实际验证到哪一步见[执行状态](implementation/EXECUTION_STATUS.md)。
 
 本文件**不钉死** PR 编号、测试计数或 Base SHA 作为长期事实（与 CURRENT.md「计数/SHA 不作当前事实」一致）。下表只描述**状态性质**；最终候选 SHA、门结果与证据路径在发布条件勾选表中由 Owner 落笔。
 
@@ -22,7 +17,7 @@ PR/MP/UI/RT 与 AC-01–AC-18 是目标要求，文档完成不代表开发、�
 | 运行实例 | 8080 上的 gateway/API/workers 与迁移头构成「当前运行候选」；健康状态不证明创作链完成。实例身份、迁移头与源码 SHA 必须分别核对 |
 | 开发源码 | 工作台 UI、模型目录、模型系统 expand 与本地 H3 接入已整合到 `dev`；功能分支已清理。源码整合不等于运行实例部署或发布候选验收 |
 | 本地质量门 | 完整 backend/PostgreSQL/migration、frontend（含完整 Playwright）与固定 LiteLLM mock-proxy 容器门可重复执行；命令见 [DEVELOPMENT.md](DEVELOPMENT.md) |
-| 真实制作验收 | 双路径真实验收 driver 可达 `complete=true`（模板与自由创作 MP4/SRT；一次授权 Editing 文本建议显式采用/保存/导出）。历史媒体/恢复证据仅在「候选等价边界」内复用（见条件 3） |
+| 真实制作验收 | 宣传片、单集漫剧、多集连续漫剧在同一候选独立留证。隔离演练、实际 Provider 调用和人工作品评审分别记录。 |
 
 当前快速开发模式下，CI 仅监听指向 `main` 的 PR 与手动 dispatch；`dev` push 本身不是
 质量门证明。Owner 授权的开发任务可提交或整合到 `dev`；受保护的 `dev -> main` PR
@@ -34,17 +29,17 @@ PR/MP/UI/RT 与 AC-01–AC-18 是目标要求，文档完成不代表开发、�
 DEVELOPMENT 的生命周期清理；本文的历史验收描述不要求永久保留这些文件，
 删除后不得再引用其通过结论证明当前实例。当前发布条件仍须针对有效候选满足。
 
-- 代码回归、部署与双路径制作验收分别留证；任一项通过不自动证明最新开发源码已正式发布。
+- 代码回归、部署与三类作品验收分别留证；任一项通过不自动证明最新开发源码已正式发布。
 - Owner 的历史付费授权不延续；没有当前任务的 Owner 明确授权时不得扩大 probe/production/repair。
 - 不重跑已有图像/视频，不重试历史 `unknown_submission`。新的用户重生成意图必须作为新操作独立授权。
 - 后续进入 Owner 候选审阅与发布流程。
 
-## 已确定的首版产品边界
+## 机构版交付边界
 
-- `quality_gated` 表示质量认证/正式支持证据，不是普通执行与实验的硬准入；绑定、连接、能力不匹配仍失败关闭。
-- 项目 Provider Binding 已有显式绑定与来源回显；Provider Connection 可启用/停用，连接删除延期。多连接与来源隔离的目标改造见 MODEL_PROVIDER。
-- 无生产者旧表面已清退：Shot Change Proposal 面板和前端客户端已删除；服务端 `change-proposals` API 暂保留且无前端消费者。ModelPicker/uiStore/DirectorBoard 前端死代码删除；video-frames 保留；DirectorBoard 后端暂保留；V2 bootstrap stub fail-closed 为类型化 `unsupported_capability`（HTTP 422），不再以 500 暴露。产品运行时无 demo Project ID 特判，测试使用普通 Project fixture。
-- 镜头旧视频提交仍须按 `unknown_submission` 保留证据，禁止技术盲重试。
+- 一处项目导演对话支持讨论、持续目标和直接编辑。项目私有资料、独立文化知识库和固定公共素材分别执行各自的许可。
+- 候选审片、版本比较、正式采用、剪辑保存与逐作品导出各有真实回执。历史分支在生产历史中只读查看；已退役的制作桌面和独立导演板不再对外注册。
+- 三类作品分别沿确认的计划完成技术验收。真实模型的效果和作品观感由有权限的评审另行记录。
+- 模型连接、项目默认、任务选项和执行身份按当前[模型合同](MODEL_PROVIDER.md)核对。未知提交只核对原任务。
 
 ## 尚需闭合的发布条件（Owner 勾选表）
 

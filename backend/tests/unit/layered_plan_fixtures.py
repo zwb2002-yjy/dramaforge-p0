@@ -34,7 +34,7 @@ async def seed_scene_storyboard(
              visual_description=shot.visual_description, dialogue=shot.dialogue,
              duration_seconds=shot.duration_seconds, sort_order=shot.sort_order,
              status="draft", director_state=(
-                 {"workflow_template_key": shot.template_key} if shot.template_key else {}
+                 {"production_template_key": shot.template_key} if shot.template_key else {}
              ))
         for shot in storyboard.shots
     ]

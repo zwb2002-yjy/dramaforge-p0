@@ -30,6 +30,21 @@ domain's named API module). `lib/api.ts` owns transport, CSRF, errors, health
 and Artifact/SSE URL construction. Query hooks consume those domain clients;
 request and response shapes derive from generated OpenAPI schemas.
 
+### 机构版公开入口与退役边界
+
+方法和路径以本候选生成的 OpenAPI 为准。以下旧名称仅供识别退役入口。
+
+| 退出当前产品的表面 | 机构版仍可完成的业务 |
+|---|---|
+| 项目三档的 `PATCH …/creative-profile`、建项档位与旧主动建议写口 | 一个项目导演接受明确请求；计划、提案、单次制作授权及历史回执各有独立身份 |
+| 旧短剧模板建项轴及其请求／返回字段 | 项目保存作品类型、目标、受众、时长或集数；风格与生产模板按实际使用场景冻结 |
+| 旧项目 `PUT …/provider-bindings/{purpose}`、workspace 媒体继承和字符串选模 writer | 平台管理精确连接及 Binding，项目读写当前模型配置，单次选择锁定实际目的地与参数；旧身份仅供核对 |
+| `…/workflow-overview`、`…/shots/{s}/workflow-state` 和旧投影类型 | `…/production-workflow/overview` 和 `…/shots/{s}/production-workflow` 是生产事实只读投影；流程编排由 BusinessFlow 承担 |
+| `…/experiments` 系列、独立导演板 `…/director-board` | 当前镜头内比较候选、审片与 Formal；已发生的分支和运行从受项目权限保护的生产历史查看，原导演板状态保留在备份范围内 |
+| 普通审片写入 `demo_confirmed`、手工启动交付核验 | 人工通过／拒绝及显式采用；系统基于已确认的范围核对成片、字幕和回执，早期演练／验收记录可解释 |
+
+分集或镜头范围的就绪统计、编译后的批量执行预览承担不同职责。只有经当前执行预览确认的指纹、项目范围和操作上限可受理批量生产。保存剪辑、准备素材、确认导出及下载已经完成的成片同样是不同操作；只读访问不隐式提交制作任务。
+
 ### Retained surfaces without a current browser producer
 
 Runtime route registration and generated OpenAPI are compared by method/path;
@@ -40,7 +55,6 @@ HTTP endpoints. None of these classifications authorizes deleting stored facts.
 
 | Surface | Consumer/lifecycle decision |
 |---|---|
-| `GET/PUT …/shots/{shot_id}/director-board` | Retained board domain contract and persistent history; no current repository UI/Worker HTTP producer. Any retirement requires an external-consumer migration decision first. |
 | `POST/GET …/shots/{shot_id}/change-proposals`, `POST …/change-proposals/{proposal_id}/confirm` | Retained typed proposal/version-checked confirmation and history contracts; no current browser producer. Confirmation remains explicit. |
 | `GET …/shots/{shot_id}/canvas-revisions`, `GET …/story/proposals/{proposal_id}` | Exact historical lookup; current UI uses current Canvas or proposal collection. Unused client wrapper removed. |
 | `POST/PATCH …/assets[/{asset_id}]`, `POST …/asset-tags` | Asset/tag management contracts; UI currently uses extraction/promotion, candidates and tag assignment. Unused tag-create client removed. |
@@ -49,12 +63,12 @@ HTTP endpoints. None of these classifications authorizes deleting stored facts.
 | `POST …/scenes/{scene_id}/{reorder,split,merge}` | 原预览参数及必填 `preview_fingerprint`。服务在同一项目、分集和内容行锁内核对指纹后应用，过期返回 409 `SCENE_PREVIEW_STALE`。排序可移动到已有序号，保留中间场景的相对顺序。场景墙拖放只打开排序差异预览，确认后提交。拆分和合并保留为管理 API。|
 | `GET /projects/{project_id}/episodes/{episode_id}/scene-merge-history` | 经所属项目授权的分页历史，limit 默认 20，上限 100，可传 offset。按时间倒序返回合并时保留／吸收场景的原文、设计、版本、镜头原归属与顺序，及原场次排列。合并回执含 `merge_history_id`。|
 | `GET /workspaces/{workspace_id}`, `GET …/provider-connections/{connection_id}`, `DELETE …/model-profiles/{profile_id}` | Exact management operations; UI uses scoped collections and profile save. Unused profile-delete client removed. |
-| `PUT …/provider-bindings/{purpose}` | Explicit legacy management contract; current UI writes Profiles and reads the labelled legacy source. Existing execution identity is never rewritten. |
+| `GET /projects/{project_id}/provider-bindings` | Read-only historical project binding records. Current project media selections are written through `PUT …/model-profile`. |
 | `POST …/model-bindings/{model_binding_id}/quality-evidence` | Exact Binding/NodeRun/Artifact quality evidence management; no current browser writer and no paid probe. Unused client removed. |
 | `POST …/director/runtime/turns`, `POST …/turns/{turn_id}/resume` | Headless Director protocol; UI uses scoped Shot suggestion/delegation into the same Runtime. |
 | `GET/HEAD /provider-references/{token}` | External Provider reference delivery via expiring opaque grants; not a browser command. |
 | `GET …/snapshot`, `POST …/compile-preview`, `GET …/generations/{run_id}/snapshot` | Read-only production/compile/frozen-execution diagnostics; browser uses bounded summaries and execution-plan preview. |
-| `GET /capabilities`, `GET /models/{model_id:path}`, `GET …/shots/{shot_id}/workflow-state` | Read-only inspection; browser uses scoped Binding/capability and workflow-overview projections. Unused workflow client removed. |
+| `GET /capabilities`, `GET /models/{model_id:path}`, `GET …/shots/{shot_id}/production-workflow` | Read-only inspection; browser uses scoped Binding/capability and workflow-overview projections. Unused workflow client removed. |
 | `POST /worker/tick`, `GET /status`, `GET /metrics` | Development-token tick and operational reads; gateway/internal-listener policy applies, not browser production dispatch. |
 
 The table uses `/api/v1` and project/workspace prefixes where omitted. Common
@@ -134,14 +148,12 @@ project count, are the reason a used workspace stays undeletable.
 | References | references.py | explicit ShotReferenceBinding CRUD and `@Asset` resolution |
 | Scenes | scenes.py, workflow_overview.py | scene structure, workspace snapshot, structural commands, read-only project workflow view |
 | Workbench | workbench.py | workspace state, Shot design, execution-plan preview, execution dispatch, formal selection, trace, staged repair (`repair-plan`, `repairs`, `repairs/{id}`, `repairs/{id}/step-plan`, `repairs/{id}/steps`, `repairs/{id}/close`) |
-| Director Assistant | director.py | proposal-only Shot suggestion and recommendation (`/director/shots/{shot_id}/...`), bounded Director turns, runtime start/control/resume signals, read-only runtime capabilities |
-| Director board | director_board.py | per-shot 2D and rough-3D director board state — the only authoritative director-board writer |
+| Director Assistant | director.py | proposal-only Shot suggestion (`/director/shots/{shot_id}/suggestion`), bounded Director turns, runtime start/control/resume signals, read-only runtime capabilities |
 | Review | review.py | evidence annotations and annotation decisions, plus the human review decision (`review-summary`, `review-decisions`) that admits an exact Artifact |
 | Batch production / todo | batch_production.py | read-only per-Shot plan preview, explicit bounded Owner dispatch through the canonical command path, and server-fact-driven production todo / consistency risk projection |
 | Production monitor | production.py | Artifact bytes/frames and project snapshot; queue dispatch belongs to Workers, not a second user command |
 | Providers | provider_connections.py, provider_references.py, generations.py, model_profiles.py, model_candidates.py, model_inspection.py | read-only model catalog/capabilities/manifest, connection/credential revisions, capability probe, reference delivery, model profiles (binding validation is an invariant of the save path, not a separate endpoint) and read-only candidates; media generation has no second write surface |
-| Experiments | experiments.py | isolated Shot experiment branches; adoption is the ExperimentBranch decision, never a second adopt endpoint |
-| Editing | editing.py, opencut.py, final_film.py | EditSession timeline, suggestion, export, OpenCut manifest, Final Film bound to a timeline version |
+| Editing | editing.py, opencut.py, final_film.py | EditSession timeline, user-directed suggestion, export, OpenCut manifest, Final Film bound to a timeline version |
 | Creative capabilities | creative_capabilities.py, workflow_planning.py | provider-neutral intent/capability planning and the read-only workflow-state aggregation; workflow/participation freeze is a domain action for Director/Workbench, not an HTTP surface |
 | Events | events.py | SSE subscription with Last-Event-ID resume |
 | Maintenance | maintenance.py | Owner-only recovery: list persisted failures; replay one Director wakeup, Outbox dead letter, or `POST /maintenance/media-node-runs/{node_run_id}/replay` with the expected failure identity. Media replay reuses the frozen operation/result and never creates a new paid generation. |
@@ -204,8 +216,6 @@ internal caller still needs it:
 | `PUT/GET …/provider-credentials` | the current ProviderConnection credential revision path, plus explicitly configured deployment-level LiteLLM text sources; no retired credential writer |
 | legacy `shot_ids` experiment creation DTO | `ExperimentCreateBody` -> shared ExperimentBranch draft service (also used by Director); no old creation response union |
 | `POST …/dispatch`, `POST …/node-runs/{id}/enqueue` | Workbench executions / staged Repair for user intent; dispatcher, Worker and qualified maintenance recovery for delivery/recovery |
-| `POST …/experiments/{experiment_id}/adopt` | the `ExperimentBranch` `decision` endpoint |
-| `PATCH …/scenes/{scene_id}/shots/{shot_id}/director-board` | `DirectorBoardState` `GET`/`PUT` |
 | `POST …/shots/{shot_id}/workflow-template`, `POST …/shots/{shot_id}/participation-plan` | the workflow/participation domain used by Director and Workbench |
 | `POST /model-profiles/validate` | `validate_bindings`, enforced on the profile save path |
 | `POST`/`GET`/`cancel /projects/{id}/generations` | the Workbench execution path (`execution-plan` -> `executions` -> NodeRun) is the only media generation writer; `generations.py` keeps only the read-only catalog |
@@ -237,8 +247,7 @@ validated server-side; a disabled button is never the only guard.
 | `POST …/repairs/{id}/steps` | mandatory displayed `expected_plan_fingerprint`, `expected_step_ordinal` and `idempotency_key`; previous exact candidate must pass human review and explicit Formal adoption | 409 stale plan/step or reused command; 422 `REPAIR_STEP_REQUIRES_REVIEW` |
 | `POST …/repairs/{id}/close` | `completed` requires final reviewed/Formal candidate; `abandoned` ends only this repair, not remote work; neither closes an active or unknown-submission run | 409 `REPAIR_NOT_COMPLETE` / `REPAIR_RUN_ACTIVE` / `REPAIR_SUBMISSION_UNKNOWN` |
 
-`demo_confirmed` is a stored review decision for walkthrough confirmation only. It remains
-blocked by the Formal gate and never aliases `approved`.
+机构审片的新判断仅接受 `approved`、`rejected`。历史 `demo_confirmed` 可读，表示演练，始终不满足 Formal 或真实媒体放行。工程验收不在普通审片页面提供新的演练写入。
 
 `GET …/batch-production/preview` is side-effect free. It classifies every Shot in scope as
 `ready`, `skipped` (`ALREADY_FORMAL`, `STAGE_ALREADY_ACTIVE`, `CANDIDATE_AWAITING_REVIEW`,
@@ -319,7 +328,7 @@ source initialization and native orchestration checks follow DEVELOPMENT's host-
 ## 创作体验改进：目标 API 扩展
 
 **状态：待实现/待验收。** 本节是开发约束，不是当前 OpenAPI；语义字段清单不预先
-宣称具体 DTO 或 endpoint 已存在。需求来源见 [开发合同](ARCHITECTURE_MAPPING.md#creation-improvement-contract)、
+宣称具体 DTO 或 endpoint 已存在。需求与回归见 [主链工程约束](ARCHITECTURE_MAPPING.md#creation-improvement-contract)、
 MODEL_PROVIDER 的 MP-01–MP-12 和 FRONTEND_WORKBENCH 的 UI-01–UI-13。
 优先演进 Route ownership 中的现有领域入口，禁止另建通用生成/任务/模型代理 API。
 
@@ -429,8 +438,7 @@ Editing 继续使用既有 EditSession timeline 和乐观版本。预览和导�
 | video-frames / 视频采样证据 | 需要，人工审片需比较时间上的变化 | 已由相邻镜头对照消费首/末帧；下节仍含待完成的深入审片目标 |
 | 项目 dispatch / NodeRun enqueue HTTP | 需要生成/修复/恢复，不需要控制队列 | 退役这两个 HTTP helper；保留内部 scheduler 与 Worker 调用，使用既有 executions/receipt、repairs、maintenance recovery |
 | worker/tick、provider-reference token、status/metrics | Worker、Provider、运维需要，不是创作页面 | 保留；不为了制造消费者而增加前端按钮 |
-| per-shot director-board `GET`/`PUT` | 当前创作链无前端消费者 | 端点与 `director_board_states` 存储暂保留；前端 helper 已退役（见 FRONTEND_WORKBENCH），是否清退由后端领域单独裁定 |
-| `PUT …/provider-bindings/{purpose}` | 创作 UI 通过 model-profile 写入，不需要第二个写面 | 端点仅由验收/运维脚本使用；保留其合同但不再新增前端调用，是否合并进 model-profile 写面由后端领域单独裁定 |
+| 旧项目 Provider Binding 写入 | 当前媒体绑定归项目模型配置 | 写入端点已移除；`GET …/provider-bindings` 提供旧记录核对 |
 | TEXT_LLM_* 与旧文本凭证写面 | 需要文本模型，不需要旧凭证入口 | 当前文本 HTTP adapter 消费部署配置或空间连接；沿用 ProviderConnection 与模型选择，不恢复旧环境变量/写面；来源隔离缺口见 MODEL_PROVIDER |
 | 旧实验 ORM / DTO | 需要隔离实验，但不需要旧生产轨 | 当前 ExperimentBranch；旧表仅历史映射，不重新给 UI 提供旧入口 |
 
@@ -535,11 +543,9 @@ review 节点在生成证据时将帧作为不可变派生 Artifact 物化，复
 
 ### 镜头配音配置与成片准备身份
 
-以下三条记录当前旧实例语音实现。N06/N08目标替换见本文末尾D6三级模型配置节，
-不能将实例默认引擎描述作为新项目语音模型的实现依据。
-
-- GET /api/v1/projects/{project_id}/voice-options：经过当前工作空间与项目 Owner 授权，只返回实例配置、默认音色、可选音色与服务说明；不探测服务、不发送对白。status=configured 只代表配置有效，不代表已经联网验证。
-- ShotDirectorState.voice 使用 ShotVoiceSettings：voice_id=null 表示沿用实例默认，rate_percent 范围 -30 到 30；经既有镜头 design PATCH 与 expected_version 保存。未知/不兼容音色在写入变更或生成冻结时拒绝，不自动替换。
+- 当前语音配置见[项目语音能力](#project-voice-options)。镜头通过 design PATCH 与 `expected_version`
+  保存 `ShotVoiceSettings`。省略 `voice_id` 时使用已配置的项目默认音色，`rate_percent` 范围为 -30 到 30。
+  生成前核对项目语音绑定和实际音色，所需配置缺失或音色不匹配时拒绝执行。
 - FinalFilmPrepareRead.preparation_fingerprint 表示本次实际准备的尾部素材身份（包含相关 NodeRun）。客户端将该指纹和剪辑会话/时间线版本一起用于显式 render 的幂等键；缺少此回执时不盲目重试或渲染旧素材。
 
 ## 生产运行取消（受控写）
@@ -659,46 +665,49 @@ pending/parsed/failed 是**原文提取**状态。TXT、CSV/TSV 和受支持的 
 阻塞其它文件。attempt 随显式重试递增，旧尝试的迟到结果不能覆盖新尝试。
 机构研究摘要、人物、事件等语义结果及用户修正尚未接入这些接口。
 
-## D6三级模型配置API目标（未实施，D7继续完整合同核对）
+## 机构版三级模型配置 API
 
 依据Owner N06/N08，持久字段唯一归[DATA_MODEL](DATA_MODEL.md#d6回填三级配置的项目唯一来源未实施)，
-选择/解析规则归[MODEL_PROVIDER](MODEL_PROVIDER.md#机构版三级模型配置收敛d6设计选择待d8交叉冻结未实施)。
+选择/解析规则归[MODEL_PROVIDER](MODEL_PROVIDER.md#机构版三级模型配置收敛)。
 复用原model-profile及生产预览/提交路径，不新增可直接生成的“模型管理API”。
-下列形状是目标，与上文现有ProfileRead/旧voice-options事实有意区分；尚未生成OpenAPI或改代码。
+工作空间的 model-profiles 路径管理语言模型方案。项目默认及旧媒体核对通过如下项目路径读写。
 
 ### 项目默认读写
 
-`GET /api/v1/projects/{project_id}/model-profile`目标返回：
+`GET /api/v1/projects/{project_id}/model-profile` 返回
 `{id: UUID|null, project_id: UUID, workspace_id: UUID, version: integer>=0,
 initialized: boolean, migration_state: "ready"|"needs_review", media: ProjectMediaDefaults,
 bindings: Record<planning-slot, BindingRead>}`。存在项目但无配置时返回initialized=false/version=0/三个media项null，
-不copy workspace，不把读取失败当未配置。不可见项目仍404。`needs_review`时media只显示已核对项，
-另外返回`review_fingerprint`与`configuration_conflicts: [{purpose, reason, choices:[{binding_id, display_name, source}]}]`；
-不得泄露跨Workspace/用户不可见候选，不允许靠直接提交未核对参数绕过服务端阻断。
+媒体项为空，可见性检查失败返回404。`needs_review` 返回 `review_fingerprint` 和
+`configuration_conflicts: [{purpose, reason, model_id?, model_binding_id?, parameters, has_saved_parameters}]`，
+供用户对照旧槽或绑定。旧槽的参数值须通过当前可见目录的非敏感数值、布尔值或枚举校验才会显示。
+初期媒体绑定和旧槽并存的项目也要完成核对。原槽与参数归档在原项目配置行，单次生成使用已确认的当次参数。
+已核对配置和旧记录各自保留；`GET …/provider-bindings` 可读旧绑定。项目核对仅展示当前工作空间可见的绑定身份。
 
 `ProjectMediaDefaults = {image: MediaDefault|null, video: MediaDefault|null, voice: VoiceDefault|null}`；
 `MediaDefault = {model_binding_id:UUID, display_name:string, connection_display_name:string,
 status:"configured"|"unavailable", blockers:string[]}`；
-`VoiceDefault = MediaDefault & {options:{voice_id?:string, speed?:number, response_format?:string, instructions?:string}}`。
+`VoiceDefault = MediaDefault & {options:{voice_id?:string}}`。既有额外选项随历史配置保留。
+当前语速使用单次任务参数，WAV 格式由已接入的语音协议冻结。项目级语速和指令默认仍待接入对应合同与运行时。
 状态表示配置资格，不表示真实生成成功；展示的名称/状态为读投影，数据库只保存引用与选项。
 
-原`PUT …/model-profile`目标请求为：
+原 `PUT …/model-profile` 接收
 `{expected_version:integer>=0, media?:{image?:{model_binding_id:UUID}|null,
 video?:{model_binding_id:UUID}|null, voice?:{model_binding_id:UUID, options:VoiceOptions}|null},
 bindings?:Record<planning-slot,BindingInput>, resolve_configuration?:{review_fingerprint:string}}`。
 额外字段拒绝，媒体slot键不能再放入bindings。
 字段缺省不改，null明确清空，voice.options缺省为空对象；空模型为合法未配置，不自动选择第一个模型。
-创建要求expected_version=0，更新要求当前version；一次事务校验授权/归属/三类绑定/所有patch，单次递增原version。
+创建要求expected_version=0，响应版本1。更新要求当前version，在一次事务中校验授权、归属和所提交的选择并递增一个版本。
 Binding存在但已停用不能作为新选择保存；已保存选择后来失效时GET仍保留身份并显示unavailable，不用null掩盖。
 同请求重复旧版本返回409，不增加版本；首次创建响应丢失只GET核对，不重复创建配置行。
 待核对旧项目通过同一个PUT提交resolve_configuration：必须包含三个media项的明确选择或null，
 并匹配GET给出的旧配置/冲突来源指纹与expected_version。服务端重新核对来源与权限，全部解决才切换到ready。
 它不是忽略迁移冲突的开关；漏项、陈旧指纹或不可见/失效绑定保持needs_review并返回409/422。
-转换/历史证据保留按数据迁移合同完成，不在此创建另一配置写面或自动替用户选择。
+核对后旧记录继续保留作证据。原工作空间路径下的 media-config、review、reconcile 与 simple-mode，
+以及旧项目 Provider Binding PUT 已退役。工作空间方案可复制原语言模型槽。项目首次写入未提交语言配置时可保留工作空间语言设置。
 
-400/422：形状、未知字段/媒体用途、非法voice选项；404：项目或Binding不可见；
-409：expected_version冲突/迁移待核对/连接或能力修订变化；401/403沿现有会话/CSRF规则。
-错误响应带稳定code与安全的field_path/current_version，可见字段可用于差异合并；不回显凭据或私有Provider响应。
+无效形状、未知字段、旧媒体槽及非法音色返回422；项目或Binding不可见返回404；版本或核对冲突返回409。
+401/403 沿现有会话及 CSRF 规则。结构化错误包括领域 code、相关 field_path 或 actual_version。
 每次保存不调用Provider；配置保存成功与连接检查/生成成功不可混为一种toast。
 
 ### 生产就绪（I8b）
@@ -723,11 +732,11 @@ scenes/shots/media_defaults/formal_media）与`blockers`；纯读，不建Graph/
 导演线程中的助手回复。两者随同一次版本校验保存并回读。普通方向写入清除旧的比较关联。
 故事生成使用已保存的 `direction` 作为上下文。
 
-### 平台管理、推荐与单次选择
+### 平台管理与单次选择
 
 平台沿既有`/workspaces/{workspace_id}/provider-connections`、Binding/Catalog/能力检查读取及版本化写入，
 增加voice的media_type/purpose枚举和协议合同验证。目录读取/连接检查仍与新生成隔离，真实付费探测不随UI重构开放。
-新`GET /api/v1/projects/{project_id}/model-recommendations?purpose=image|video|voice&limit=1..20`
+规划中的 `GET /api/v1/projects/{project_id}/model-recommendations?purpose=image|video|voice&limit=1..20`
 是零生成读模型，返回`{project_configuration_version, requirements_fingerprint, items:[{model_binding_id,
 display_name, suitability_reasons:string[], capability_summary, blockers:string[], evidence_level}]}`。
 候选只取已接入且当前用户可见的本Workspace绑定，排序依据版本化能力/项目需求，结果不自动保存。
@@ -736,27 +745,27 @@ display_name, suitability_reasons:string[], capability_summary, blockers:string[
 响应增加ranking_version，不保存第二套“推荐默认模型”；界面列明推荐理由与证据不足项，用户仍须明确选择。
 证据不足标未知，不捏造画质/费用/速度；接受推荐仍需项目PUT或本次预览确认。
 
-单次图片/视频仍扩展既有execution-plan请求的显式选择字段，语音在既有voice_execution路径加入同语义。
-`requested_binding_id?:UUID`省略则取项目对应默认；不得把模型名字当精确身份。模型选择、参数和参考改动后重新预览。
+单次图片、视频和语音沿用各自生产预览、语音选择和提交路径。图像和视频接受 `requested_binding_id?:UUID`，
+省略时取项目对应默认。由旧 `requested_model_id` 提交的媒体请求返回422，冻结结果继续记录已解析的模型名和绑定身份。
+模型选择、参数和参考改动后重新预览。
 返回`configuration_source:"request_override"|"project_profile"`、`project_profile_version`、
 完整冻结身份、supported_controls、incompatibilities、送出范围及preview_fingerprint。
 unsupported控件不呈现为可填写，但已有草稿不兼容项明确返回field_path/reason/allowed_values，不自动丢弃。
 提交沿已有用户授权与幂等命令，校验指纹、权限、限额和当前准入；未知提交仅查原回执，不用新Binding重发。
 这些字段的最终生产DTO与路由由D7按现有调用链完整核对，不能据本节建第二条媒体提交路径。
 
-I8a-02c已实施：`GET /projects/{p}/voice-options`改为项目语音Binding的只读能力投影，返回
+<a id="project-voice-options"></a>
+
+`GET /projects/{p}/voice-options` 返回当前工作空间与项目 Owner 可读的项目语音 Binding 能力投影
 `{status:configured|unavailable|missing,binding_id,model_id,provider_type,reason_code,default_voice,
 voices[{id,label,locale}],supported_controls,notice}`；音色/控件来自binding对应catalog entry的
-`option_schema`，无binding为missing、停用/错配为unavailable并带原因；不再读取实例TTS_ENGINE、不探测Provider。
-旧响应字段`engine/enabled/network/service_notice`已移除，前端语音组件按新状态显示。生产语音路径
-（experiment/formal tail/FinalFilm）按项目语音Binding冻结`voice_model`身份并由`speech_runtime`一次调用；
-历史`edge-tts/espeak-ng`冻结Spec只读，执行即`ProviderNotConfiguredError`，不再有实例引擎或兜底。
+`option_schema`。未配置绑定返回 `missing`，停用或错配返回 `unavailable` 并说明原因，
+`configured` 表示该项目配置可解析。读取只查询本地绑定和目录。
 
-`GET …/voice-options`目标改为项目/本次所选语音Binding的只读能力投影，返回binding身份、可用音色/参数、
-configured/unavailable/missing与原因；不再把实例TTS_ENGINE视作配置。仅列合同中确有依据的音色，不调用合成探测。
-同项目和当前Workspace授权；旧已冻结voice任务读取其原Spec而非这个实时接口。
+配音受理时按项目选择或本次明确指定的模型冻结 `voice_model` 身份，由 `speech_runtime` 发送一次。
+历史回执按其当时冻结的 Spec 读取。
 
-### 配置事件与前端状态
+### 待接入的配置事件与前端状态
 
 复用现有project EventLog/Outbox：`project.model_configuration.changed`，payload为
 `{project_id, profile_id, previous_version, version, changed_purposes:('image'|'video'|'voice'|'planning')[]}`。
@@ -764,7 +773,9 @@ configured/unavailable/missing与原因；不再把实例TTS_ENGINE视作配置�
 不把事件当新默认事实，不发新生成。发布者必须持项目scope；按既有权限向Owner投递，跨项目缓存键不得复用。
 MC01–08对应GET/PUT/CAS/推荐零调用/预览失效/错误恢复的API、PG与浏览器测试，D7落到具体文件；目前未运行。
 
-## 机构版API合同：项目、资料、研究与知识（D7设计，未实施）
+## 机构版 API 合同：项目、资料、研究与知识
+
+建项以作品类型、目标、受众与创作约束为输入。普通建项和 ProjectRead 不接受或返回旧导演档位、短剧模板起点或其初始化标识。
 
 本节补充目标合同，不声称已注册路由。现有实现仍以上文源码/OpenAPI为准；未来实施直接更新同一路由和全部调用方，
 不长期保留两套DTO/事实源。来源为DATA_MODEL D2/D4、ARCHITECTURE D4、DIRECTOR_RUNTIME D3及Owner N02/N05/N08。
@@ -827,7 +838,7 @@ I4-01已实施`GET /projects/{p}/source-capabilities`（实际组件探测、格
 陈旧basis 409 `SOURCE_STALE_ACCEPTANCE`、状态不符409 `SOURCE_STATE_CONFLICT`。上传事件改为
 schema2，冻结`action/accepted_attempt/file_version/processor_profile_revision/request_hash`；
 Worker只在该冻结合同下执行，旧无profile记录以`source_profile_legacy`失败并等待显式retry。
-仍属目标未实施：analysis_mode、processing摘要与current_analysis_id（随I4-02研究分析接线）。
+资料处理状态和当前分析修订由对应的 Source / Research 读模型返回。
 
 `GET /projects/{project_id}/source-capabilities`返回`{profile_revision,formats:[{format,extensions,
 available,max_bytes,max_duration_ms?,max_pixels?,supported_processing,limitations}],
@@ -891,8 +902,7 @@ I4-02已实施研究结果与用户决定（迁移0110）：`GET/POST /projects/
 `request_key`回执、`expected_version`+`base_revision_id` CAS、`origin=accept|restore`新增修订而非改写历史；
 错误码`RESEARCH_REQUEST_KEY_REUSED`/`RESEARCH_STALE_VERSION`/`RESEARCH_STALE_BASE`/
 `RESEARCH_RESULT_ARCHIVED`/`RESEARCH_CANDIDATE_ALREADY_APPLIED`。
-仍属目标未实施：analysis-preview/analyses受理与执行（固定`research_import_v1` Flow、Invocation与六类覆盖清单）、
-research search_text生成列与GIN索引（随I4-03检索切片）；当前`q`为参数化body文本匹配。
+已保存的文件修订可通过 `analysis-preview` 核对来源与目的地，再显式创建 `analyses`；研究检索只返回当前项目可读的修订。
 
 I4-02b已实施分析预览：`POST /projects/{p}/file-revisions/{r}/analysis-preview`
 （`{source_extraction_id,expected_file_version,category_set,target_results,requested_text_model_id?}`）返回
@@ -1153,11 +1163,10 @@ I2a-01已实施：`director_master_runs`/`_plans`/`_control_receipts`三表与Tu
 真实线程内Agent Turn建立（`MasterRunService.create_for_origin_turn`，普通问答不建Run），
 计划为不可变快照并按`(run,plan_hash)`去重、按decision_basis核验，确认走typed
 `director.master_run_plan_apply`（CAS revision/epoch，写current指针并使epoch+revision前移）；
-控制提供pause/resume/cancel/verify与归档CAS，回执按`(run,expected_revision,operation)`幂等、
+控制提供pause/resume/cancel与归档CAS，回执按`(run,expected_revision,operation)`幂等、
 异载荷409。**已实施（服务层）**：计划Apply同事务处置旧流程并创建新流程实例；
-`progress`与`unresolved_external_count`由原Flow/Step/Attempt事实计算；`verify`用注册完成规则
-返回 `satisfied` 与逐条 `checks`。目标、计划、流程、步骤、尝试已有项目内只读 HTTP 入口。
-显式 pause/resume/cancel/verify 和终态归档已接 HTTP；cancel 的远端处置核对仍待完成。
+`progress`与`unresolved_external_count`由原Flow/Step/Attempt事实计算。目标、计划、流程、步骤、尝试已有项目内只读 HTTP 入口。
+显式 pause/resume/cancel 和终态归档已接 HTTP。cancel 的远端处置核对仍待完成。
 create_goal 在 202 受理事务内建立来源 Run，普通问答保持原有行为。
 
 没有独立可任意提交origin_turn_id的Run创建端点；建立只沿上面的create_goal或固定用户操作受理。
@@ -1166,7 +1175,7 @@ create_goal 在 202 受理事务内建立来源 Run，普通问答保持原有�
 `MasterRunRead={id,project_id,source_thread_id,origin_turn_id,goal,status,desired_state,revision,control_epoch,
 current_plan_id:UUID|null,current_plan_revision:int|null,wait_reason:string|null,deadline_at,finished_at,archived_at,
 progress:{required_steps,completed_steps,waiting_user,waiting_execution,blocked_steps},
-unresolved_external_count:int,available_actions:(pause|resume|cancel|verify)[]}`。
+unresolved_external_count:int,available_actions:(pause|resume|cancel)[],last_verification}`。
 所有计数来自原Flow/Step/Attempt/NodeRun事实，缓存不得独立授权；字段unknown不等于0。
 各status/desired_state严格使用D3已列有限枚举；revision/epoch/计数整数，deadline_at/finished_at/archived_at为UTC|null。
 暂无法取得计数时progress或unresolved_external_count返回null并带read_blockers，不能把暂缺证据序列化成零。
@@ -1175,21 +1184,19 @@ unresolved_external_count:int,available_actions:(pause|resume|cancel|verify)[]}`
 | 方法/路径（/projects/{p}/director下） | 输入 | 输出/限制 |
 |---|---|---|
 | GET /master-runs | status?、include_archived=false、limit/cursor | Page<MasterRunRead> |
-| GET /master-runs/{r} | 无 | MasterRunRead，严格只读，不因GET触发verify或唤醒 |
+| GET /master-runs/{r} | 无 | MasterRunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
 | GET /master-runs/{r}/plans | limit/cursor | PlanSummary[]分页，保留所有历史计划 |
 | GET /master-runs/{r}/plans/{plan} | 无 | MasterRunPlanRead，客户端不能提交任意Graph/函数/完成表达式 |
 | POST /master-runs/{r}/pause | {expected_revision:int>=1,reason?:string<=1000} | ControlReceipt，停止新推进并封锁旧epoch，已发远端任务仍需核对 |
 | POST /master-runs/{r}/resume | 同上 | 重新核对当前计划/授权，未知任务不重新Create |
 | POST /master-runs/{r}/cancel | 同上 | 持久取消意图，cancelled不表示远端已取消或成功产物被删除 |
-| POST /master-runs/{r}/verify | {expected_revision:int>=1} | 记录真实完成谓词核对回执；不足时保持waiting，不由模型回答决定成功 |
 | PATCH /master-runs/{r} | {expected_revision:int>=1,archived:boolean} | 仅终态归档元数据CAS，无request_key回执，不删除任务/产物 |
 
 `ControlReceipt={master_run_id,operation,expected_revision,result_revision,status,desired_state,control_epoch,
-unresolved_external_count,verification?:{satisfied:boolean,checks:[{rule_id,scope_ref,satisfied,reason_code,evidence_refs}]}}`。
+unresolved_external_count,reason}`。
 键为DATA_MODEL已有`(run,expected_revision,operation)`，不是新request_key列；同键同hash先返回原result_data，
 即使当前已终态也允许读取本人的既有回执。异hash409；新控制命令在非法状态409且无写入。
-成功无变化命令仍按D3保留回执与revision增量；不把“未满足完成条件”当HTTP失败而诱发重做。
-verify仅desired_state=run、waiting且已有确认非空计划时合法；终态没有新的恢复/重启操作。
+成功无变化命令仍按D3保留回执与revision增量。终态没有新的恢复或重启操作。
 
 `MasterRunPlanRead={id,master_run_id,revision,schema_version,plan_hash,decision_ref,created_at,
 plan_data:{goal,flows,dependencies,completion,input_versions,limits,decision_basis,flow_dispositions?}}`。
@@ -1209,16 +1216,16 @@ PartialApplyResult继续accepted/rejected/failed，但failed目标收敛为`{ite
 直接目标规则使用 `episode_export_ready_v1` 的 `target` 或 `project_delivery_ready_v1` 的
 `work_type,targets`。每项冻结 episode_id（项目级宣传片为 null），可指定 episode_number、
 edit_session_id、timeline_version 和 export_id。仅同范围内有效的已保存剪辑及完整的 MP4/SRT 交付可满足。
-verify 在同一事务内核验确认项、计划哈希、已声明的输入版本、当前有效 Flow 和未解决操作，再锁定交付依据；
-成功回执包含计划、剪辑版本及哈希、导出、渲染、视频和字幕 ID 与文件哈希。缺项保持等待，
-控制回执按原键重放。目标详情返回当前计划最近一次交付核验结果。项目目标列表使用 limit/offset
+Director Worker 消费持久事件，在同一事务内核对确认项、计划哈希、控制代次、已声明的输入版本、当前有效 Flow、未解决操作及交付依据。
+结果包含计划、剪辑版本及哈希、导出、渲染、视频和字幕 ID 与文件哈希。缺项保持等待。
+目标详情以 `last_verification.source` 区分当前系统核对 `system` 和旧手动记录 `historical`。项目目标列表使用 limit/offset
 并返回 items、next_offset；计划列表使用 limit/offset，详情按 plan_id 定位。未实现的谓词不会作为成功依据。
 连续剧已确定计划集数、分集尚未建齐时，技术交付计划冻结 `planned_episode_count` 与
 `output_slot={flow_key:"episode_delivery",step_key:"collect_exports",field:"episode_exports"}`。
 确认该计划只建立等待交付的步骤。用户从计划进入剪辑后，现有 final-film/render 可随显式导出提交
 `delivery_plan={master_run_id,plan_id,control_epoch}`。服务在项目锁内复核已接受的确认项、计划与分集范围，
 把步骤、定义哈希、当前控制代次和计划身份绑定到渲染指纹、NodeRun 快照及最终 Export。
-verify 只从匹配的正式导出取得分集 ID 和 Export ID，再复核当前剪辑版本与 MP4/SRT。
+系统从匹配的正式导出取得分集 ID 和 Export ID，再复核当前剪辑版本与 MP4/SRT。
 普通导出和其他计划的交付保留原用途。暂停会封锁新提交，恢复后同一计划已有的有效交付仍可核对。
 历史任务重放沿原绑定读取。显式创作目标的计划工具选择 `scope_source: story_apply` 时，确认清单来自已注册的
 `episode_arrangement/apply_episodes/episode_ids` 步骤。工作台 Story Apply 可携带
@@ -1280,21 +1287,6 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 当前from-artifact有可选创建key，promote仅检查candidate并更新current，没有目标CAS/采用回执；
 当前reference token仍是既有同项目生产链，egress.py只管SSRF/连接地址，不等于项目内容授权。
 目标须完整更新服务、RLS窄端口和所有引用消费者，不能仅加公共库页面或放宽project_id过滤。
-
-I8a-01a已实施D6项目媒体配置：`GET/PUT /workspaces/{w}/model-profiles/{p}/media-config`，
-`{expected_version,image_model_binding_id,video_model_binding_id,voice_model_binding_id,voice_options}`→
-`MediaConfigRead{media_config_version,三binding,voice_options}`；一行CAS覆盖三默认与语音选项，陈旧409
-`MODEL_PROFILE_VERSION_CONFLICT`；binding须同workspace且media_type/purpose匹配（image/keyframe、
-video/video、voice/voice），否则422 `MODEL_MEDIA_BINDING_KIND|MODEL_MEDIA_BINDING_SCOPE`；
-workspace-level profile不得携带媒体默认（422 `MODEL_MEDIA_WORKSPACE_SCOPE`）；无voice binding时voice_options
-必须为空（422 `MODEL_VOICE_OPTIONS_WITHOUT_BINDING`）；version=1旧配置经同一命令显式核对后置2。
-I8a-01b已实施旧配置核对与前端媒体组件：`GET …/media-config/review`返回
-`{media_config_version,review_fingerprint,conflicts:[{slot,model_id}]}`；`POST …/media-config/reconcile`
-提交`{expected_version,review_fingerprint,三binding,voice_options}`，服务端重算指纹（版本+bindings）不符409
-`MODEL_MEDIA_REVIEW_CHANGED`、非version=1 422 `MODEL_MEDIA_ALREADY_RECONCILED`；通过后剥离旧`visual.*`/`video.*`
-绑定、校验剩余文本绑定并在同事务置version=2。新增`GET /workspaces/{w}/model-bindings`（按media_type/purpose
-过滤，供媒体默认选择器）。前端`MediaConfigSection`嵌入项目模型设置：三默认+语音选项JSON、旧配置警示与
-「核对并迁移」按钮、保存带expected_version。
 
 ### 采用与项目变体的唯一写入口
 
@@ -1366,7 +1358,7 @@ I5-01c已实施from-artifact采用回执：`POST /projects/{p}/assets/from-artif
 `AssetAdoptionReceipt={asset_id,asset_version_id,accepted_asset_revision,publication_id|null}`；
 提供`public_display`时同一事务内创建公共发布（仅formal版本、至少一个真实媒体引用），
 私有/手工版本publication_id为null；同key异载荷仍409 `ASSET_CREATION_REQUEST_REUSED`。
-promote/version-create/asset-create的采用/候选回执尚未实施。
+候选创建、版本采用和提升分别以各自的业务回执判断。
 
 I5-01a已实施（迁移0114）：`GET /public-assets`（q/kind/status/limit/offset，owner跨Workspace）、
 `GET /public-assets/{pub}`、`GET /public-assets/{pub}/items`、`PATCH /public-assets/{pub}`
@@ -1427,8 +1419,7 @@ I5-02a已实施（迁移0115）：`POST /projects/{p}/shots/{s}/references`支�
 `REFERENCE_SOURCE_AMBIGUOUS`，缺公共字段422 `REFERENCE_PUBLIC_SOURCE_REQUIRED`；绑定写
 `resolution_mode=public_link`，`GET …/references`返回公共两列；`POST …/references/resolve`对公共绑定
 实时重验链接/publication/源版本formal/artifact，返回`source:"public_link"`与真实mime/hash；失效不返回该引用。
-私有分支与既有行为不变。**尚未实施**：project_use内容流、Provider下载token六列身份、promote/version-create
-回执与目标CAS。
+项目固定链接与 Provider 下载令牌按各自允许用途核验；采用、创建版本与新建素材的状态以对应写入回执为准。
 
 现有Shot引用请求扩展为判别联合：
 `{source:"private",asset_id?,asset_version_id?,artifact_id?,purpose,order}`沿原同项目精确检查；
@@ -1458,7 +1449,7 @@ I4前置切片已实施：GET/PUT `/projects/{p}/file-revisions/{r}/source-use`�
 `/projects/{p}/artifacts/{a}/source-use`（UsePurpose已按本文件research/creation/library_reference/
 external_processing/export校正；artifact必须属于当前项目）；GET无subject返回version0/unreviewed且零写入；
 PUT先按request_key回执、再CAS expected_version，declared要求非空声明与用途、revoked用途必须为空。
-`GET /source-use-subjects/{s}/impact`已实施（仅当前项目、游标分页，返回artifact/usage/status）；跨项目owner授权计数仍未实施。
+`GET /source-use-subjects/{s}/impact` 返回本项目逐项影响。同一 Owner 的跨项目影响以受限聚合计数返回，其他项目的私有正文不进入此页。
 
 PUT expected0在Project锁下建立subject内部version1并应用声明为version2；后续按当前版本CAS，
 key/hash回执先于版本检查，重放返回`{subject_id,revision_id,result_version,state,content_hash}`。
@@ -1482,8 +1473,7 @@ configuration_hash，客户端必须先证明读过configuration_hash；`local`�
 （current/local_only/allowlisted、required_purposes、目的地处理位置、SourceUse交集），
 导演文本出口在写Invocation前调用并把`egress_admission`冻结进`request_snapshot`；拒绝时
 HTTP 422 code=EGRESS_*且零远端调用。来源用途三表与声明/撤回服务（`assets/source_use.py`）
-已实现，尚无HTTP入口。仍未实施：reference_delivery与生产发送入口接入同一准入、
-执行/研究预览的egress摘要、来源用途HTTP（随I4/I8接线）。
+由本节列出的项目策略、来源用途与目标修订共同约束；实际发送前按冻结请求及当时的许可复核。
 
 以下purpose与UsePurpose不同：`EgressPurpose=director_text|research_text|vision_input|image_generation|
 video_generation|voice_generation|reference_delivery|result_download|remote_recovery|external_storage`。
@@ -1545,7 +1535,7 @@ API-S03：伪local/Proxy转云/配置漂移/未知结果origin/策略撤销拒�
 API-S04：原current兼容与新机构准入不可伪装，Edge退役入口零发送，明确语音绑定同链执行。
 以上需真实PG/RLS、mock transport请求计数、流式HTTP和浏览器测试；当前设计不代表任何出口已实现或已安全验收。
 
-## 机构版API合同：分集剪辑、成片与交付（D7设计，未实施）
+## 机构版 API 合同：分集剪辑、成片与交付
 
 已读取editing.py/final_film.py及工作区中原有未提交FinalFilm实现，不覆盖该代码。
 当前EditSession无episode_id，create只有name；FinalFilm prepare会调用queue_branch_nodes准备语音/字幕/合成，
@@ -1635,30 +1625,20 @@ API-F03：准备预览零调用、缺语音无兜底、每授权最多一个原�
 API-F04：导出重放先于当前版本检查、原timeline绑定、MP4/SRT字节/时长/字幕与逐集完整性。
 测试需受限PG、请求计数、FFmpeg解码和浏览器；已有dirty FinalFilm测试不能直接当机构分集能力验收。
 
-## O2旧Workflow表面的正式命名（D8收敛，未实施）
+## 项目生产历史和退役表面
 
-已读workflow_overview.py、workflow_planning.py、workflow_read_models.py与frontend workflow-api/导航调用。
-这些是现有生产/创意读投影，不是新BusinessFlow实例；名称必须区分，不能恢复旧Workflow运行表。
+`GET /projects/{p}/production-history/candidate-branches` 是既有生产历史的一种只读分页，支持按镜头筛选。它返回候选分支原 ID、来源与候选、原模型和参数、幂等键、决定、提升记录、下游 Run 及已存在的 Operation。读取按项目和工作空间授权，未完成及未知操作保持原身份。机构版没有独立实验室的创建、启动或决定命令。新制作由普通镜头/素材的冻结预览和有界授权受理，采用仍由真实审片与 Formal 门处理。
 
-| 当前公开表面 | 目标唯一表面 | 行为与调用方 |
-|---|---|---|
-| GET /projects/{p}/workflow-overview | GET /projects/{p}/production-workflow/overview | 保留项目授权与只读聚合；返回ProductionWorkflowOverviewResponse `{overview:ProductionWorkflowOverview}` |
-| GET /projects/{p}/shots/{s}/workflow-state | GET /projects/{p}/shots/{s}/production-workflow | 返回ShotProductionWorkflowStateResponse `{production_workflow_state:ShotProductionWorkflowState}`，同project/episode验证 |
-| WorkflowOverview/SceneWorkflowView/EpisodeWorkflowSummary/ShotWorkflowState | ProductionWorkflowOverview/SceneProductionWorkflowView/EpisodeProductionWorkflowSummary/ShotProductionWorkflowState | 名称与schema替换，实际状态/参与/能力评估事实不另存一份 |
-| DTO workflow_template_key | production_template_key | 新DTO唯一字段；template_version/contract_hash/quality/repair/能力字段保持实际语义 |
+原先的外部保留说明未记录必须维持的接入方或期限。按本次机构版裁决，独立 2D／粗 3D 导演板读写退出机构 HTTP 和 OpenAPI；原有状态、项目归属、外键及版本仍在持久化与备份中。此决定与创作镜头的 framing、场景设计和历史产物读取分别处理。
 
-WorkflowNavigator→ProductionWorkflowNavigator，production-page导入/QueryKey/SSE失效及generated.ts同时更新。
-workflow-api拆为production-workflow-api（上述只读端点）与creative-capabilities-api（现有catalog/provenance/freeze）；
-创意能力端点路径不因文件旧名而改成BusinessFlow，前端仅从各域公开API入口消费。
-新版本输入键使用production_template_key/production_participations；已有冻结snapshot只在原schema版本解读
-workflow_template_key/workflow_participations，不重算旧hash或自动恢复执行。新保存必须完整校验再形成新版本，
-不同时写两组键，旧HTTP路径移除后404，不留同义DTO alias或重定向兼容层。
-turn_kind='workflow'表示原固定Runtime Flow这个不同事实/冻结协议标记，不是BusinessFlow，
-保留它不授权新建旧DirectorWorkflowRun/Workflow表。不得用字符串一刀切删除历史身份或新的production-workflow描述。
-两个读端点不能吞掉模型读取异常并宣称兼容：能力无法确认时返回显式assessment_unavailable与安全reason，
-允许显示其余业务事实，不把未知变成“支持”。细节诊断不带凭据或上游正文。
-验证：旧端点404、新读端点零写入/零模型调用、所有前端消费者/生成类型迁完、历史hash保持、
-新schema无旧键；归T07/T10/T14和现有canonical/import/API门，当前没有代码改名已完成声明。
+## O2 生产工作流与业务步骤
+
+| 只读 HTTP 合同 | 投影 |
+|---|---|
+| `GET /projects/{p}/production-workflow/overview` | `ProductionWorkflowOverviewResponse.overview` 按集、场景、镜头汇总现有制作事实 |
+| `GET /projects/{p}/shots/{s}/production-workflow` | `ShotProductionWorkflowStateResponse.production_workflow_state` 按当前项目归属读取该镜头 |
+
+两个端点沿用项目授权。生产模板的公开键为 `production_template_key`；新版角色参与计划写入 `production_participations`。已冻结的早期版本按原始字段只读解释，摘要、运行身份和历史文件不重写。模型资料缺失时，涉及多人参考的能力投影明确返回 `assessment_unavailable` 和原因。生产投影和创意能力客户端分属各自接口。BusinessFlow 按已确认计划追踪业务步骤，固定 Runtime Turn 仍按自身协议恢复。
 
 ## 运行准入只读状态
 
@@ -1703,9 +1683,7 @@ items:[{item_id,stage:"asset_image"|"asset_voice",asset_id,request}]}`（1..20�
 `batch_fingerprint/request_key/max_provider_operations`，逐item经单命令入口受理并返回原Receipt/拒绝原因，
 部分成功如实呈现。asset run已用fake runtime/compiler验证经原Worker完成并产出Artifact候选。
 
-实际源码：ProductionCommands/WorkbenchExecutionService及ProductionCommandAuthorization目前以shot_id为目标，
-GraphService只接受shot/episode/shot_experiment/project；assets接口是管理/候选/采用，没有独立资产图像生产入口。
-不能把“已有图片模型”和“可保存Artifact为资产”等同于已可在分镜前生成资产，也不能为此创建假Scene/Shot。
+独立资产计划绑定目标资产及版本，预览和实际受理采用同一媒体合同。生成候选与明确采用分开记录，不能为资产另造虚拟镜头。
 
 目标扩展原Production命令与Graph registry，加入asset执行目标，图片/视频/配音素材仍用NodeRun→ProviderOperation→Artifact，
 原Worker/Outbox/ExecutionReceipt和外发准入；不加GenerationTask、AssetRun或第二Runtime。

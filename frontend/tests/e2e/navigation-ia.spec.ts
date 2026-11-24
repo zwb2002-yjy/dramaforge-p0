@@ -482,18 +482,11 @@ test("production stays focused and preserves drafts across desktop widths", asyn
       await expect(page.getByTestId("monitor-stats").locator(":scope > div")).toHaveCount(4);
       await expect(page.getByTestId("professional-workbench")).not.toBeVisible();
       await expect(page.getByTestId("stat-completed")).not.toBeVisible();
-      await page.getByRole("tab", { name: "版本尝试", exact: true }).click();
-      await expect(page.getByTestId("professional-workbench")).toBeVisible();
-      await page.getByLabel("实验名称", { exact: true }).fill("还没有提交的版本尝试");
-      await page.getByRole("tab", { name: "作品进度", exact: true }).click();
+      await expect(page.getByRole("tab", { name: "版本尝试", exact: true })).toHaveCount(0);
+      await page.getByRole("tab", { name: "生成任务", exact: true }).click();
       await page.setViewportSize({ width: 700, height: 900 });
       await page.setViewportSize({ width, height: 900 });
-      await page.getByRole("tab", { name: "版本尝试", exact: true }).click();
-      await expect(page.getByLabel("实验名称", { exact: true })).toHaveValue(
-        "还没有提交的版本尝试",
-      );
       await page.getByRole("tab", { name: "作品进度", exact: true }).click();
-      await page.getByRole("radio", { name: "仅看风险" }).locator("..").click();
       await expect(page.getByRole("radio", { name: "仅看风险" })).toBeChecked();
       // Route restoration persists UI navigation, never production facts.
       expect(state.editing.requests.filter((request) => request.method !== "GET")).toEqual([

@@ -23,7 +23,7 @@ from app.execution.models import Artifact, GraphNode, NodeRun
 from app.shared.errors import ConflictError, ValidationAppError
 
 ReviewKind = Literal["identity", "video_drift", "continuity"]
-ReviewDecision = Literal["approved", "rejected", "demo_confirmed"]
+ReviewDecision = Literal["approved", "rejected"]
 
 # Review NodeRun node keys, in the vocabulary of the canonical shot pipeline.
 REVIEW_NODE_KEYS: dict[ReviewKind, str] = {
@@ -490,6 +490,8 @@ async def record_human_decision(
     request_key: str,
 ) -> HumanReviewDecision:
     """Append one human decision; a retry with the same key returns the original."""
+    if decision not in {"approved", "rejected"}:
+        raise ValidationAppError("Unsupported human review decision")
     if await session.scalar(select(Project.id).where(Project.id == project_id)
                             .with_for_update()) is None:
         raise ValidationAppError("project not found")

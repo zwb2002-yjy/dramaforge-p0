@@ -24,6 +24,12 @@
   DEVELOPMENT's lifecycle; do not silently adapt
   an old execution into the new contract or re-submit a possibly billed operation.
 
+- Finish a replacement in one batch. Remove its superseded routes, writers, UI
+  entry points, fixtures, scripts and current instructions, and regenerate any
+  changed public API from the new backend. Keep reads of frozen historical facts
+  scoped to their original identity. Extend the existing canonical-surface check
+  when an exact retired public identifier or path can guard against recurrence.
+
 - Complete the requested outcome and relevant fixes; do not expand product
   scope, rewrite intended behavior to make a failing test pass, or create
   unrelated follow-up work.

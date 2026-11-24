@@ -2,7 +2,7 @@
  * Shared Playwright API mock for the professional V1 E2E suites (P10-07).
  *
  * Mirrors the professional pages' API surface: scene workspace, production
- * snapshot/shots, workbench assets/experiments/review/OpenCut, and
+ * snapshot/shots, workbench assets/review/OpenCut, and
  * professional shot dispatch. No backend required.
  */
 import type { Page, Route } from "@playwright/test";
@@ -68,7 +68,6 @@ type EditingMockState = {
 
 export type ProfessionalMockState = {
   assets: Array<Record<string, unknown>>;
-  experiments: Array<Record<string, unknown>>;
   candidates: Array<Record<string, unknown>>;
   annotations: Array<Record<string, unknown>>;
   revisions: Array<Record<string, unknown>>;
@@ -412,7 +411,6 @@ function opencutManifest() {
 export async function installProfessionalMock(page: Page): Promise<ProfessionalMockState> {
   const state: ProfessionalMockState = {
     assets: [],
-    experiments: [],
     candidates: [],
     annotations: [],
     revisions: [],
@@ -457,6 +455,13 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
       if (method !== "GET") throw new Error("CSRF token fetch must use GET");
       assertExactJson(body, {}, "CSRF token request body");
       return json(route, { csrf_token: "csrf-e2e" });
+    }
+    if (path === "/api/v1/auth/me" && method === "GET") {
+      return json(route, {
+        id: "director-owner",
+        email: "owner@example.test",
+        display_name: "项目创作者",
+      });
     }
     if (path === `/api/v1/projects/${PROJECT_ID}` && method === "GET") {
       return json(route, {
@@ -938,42 +943,8 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         revision_number: revision.revision_number,
       });
     }
-    if (path.endsWith("/experiments") && method === "GET") return json(route, state.experiments);
-    if (path.endsWith("/experiments") && method === "POST") {
-      const experiment = {
-        id: `experiment-${state.experiments.length + 1}`,
-        project_id: PROJECT_ID,
-        source_shot_id: body.source_shot_id,
-        name: body.name,
-        branch_type: "model_experiment",
-        status: "draft",
-        source_artifact_ids: [],
-        parameters: body.parameters ?? {},
-        selected_model: body.selected_model,
-        candidate_artifact_ids: ["candidate-video-1"],
-        comparison: { run_states: [] },
-        created_at: new Date().toISOString(),
-        decided_at: null,
-      };
-      state.experiments.push(experiment);
-      return json(route, experiment, 201);
-    }
-    if (path.includes("/experiments/") && path.endsWith("/start") && method === "POST") {
-      const experiment = state.experiments.find((item) => path.includes(String(item.id)));
-      if (experiment) {
-        experiment.status = "running";
-        experiment.comparison = { run_states: [{ run_id: "run-exp-1", status: "completed" }] };
-      }
-      return json(route, { status: "queued", run_ids: ["run-exp-1"] });
-    }
-    if (path.includes("/experiments/") && path.endsWith("/decision") && method === "POST") {
-      const experiment = state.experiments.find((item) => path.includes(String(item.id)));
-      if (experiment) {
-        experiment.status = String(body.decision === "accepted" ? "accepted" : "rejected");
-        experiment.decided_at = new Date().toISOString();
-      }
-      return json(route, { status: "decided" });
-    }
+    if (path.endsWith("/production-history/candidate-branches") && method === "GET")
+      return json(route, { items: [], next_cursor: null });
     if (path.endsWith("/annotations") && method === "GET") return json(route, state.annotations);
     if (path.endsWith("/annotations") && method === "POST") {
       const annotation = {

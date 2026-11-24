@@ -364,3 +364,19 @@
   border-radius: var(--df-radius-control);
   border: 1px solid var(--df-border-subtle);
 }
+
+.shot-candidate-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+.shot-candidate-comparison figure {
+  margin: 0;
+  min-width: 0;
+}
+.shot-candidate-comparison img,
+.shot-candidate-comparison video {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+}

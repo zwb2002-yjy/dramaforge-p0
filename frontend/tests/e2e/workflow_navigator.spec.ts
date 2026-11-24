@@ -53,7 +53,7 @@ function overviewBody() {
             episode_id: EPISODE_ID,
             shot_number: 3,
             status: "in_production",
-            workflow_template_key: "two-character-dialogue-v1",
+            production_template_key: "two-character-dialogue-v1",
             template_version: "1.0.0",
             template_contract_hash:
               "a42277423ffb20f7dbff736967e35c6f4f393e800367366ab5412f6377972b2b",
@@ -128,7 +128,7 @@ function overviewBody() {
             episode_id: EPISODE_ID,
             shot_number: 4,
             status: "in_production",
-            workflow_template_key: "action-motion-shot-v1",
+            production_template_key: "action-motion-shot-v1",
             template_version: "1.0.0",
             template_contract_hash:
               "b52277423ffb20f7dbff736967e35c6f4f393e800367366ab5412f6377972b2c",
@@ -167,7 +167,7 @@ function workflowStateBody() {
       episode_id: EPISODE_ID,
       shot_number: 3,
       status: "in_production",
-      workflow_template_key: "two-character-dialogue-v1",
+      production_template_key: "two-character-dialogue-v1",
       template_version: "1.0.0",
       template_contract_hash: "a42277423ffb20f7dbff736967e35c6f4f393e800367366ab5412f6377972b2b",
       template_resolution_status: "RESOLVED",
@@ -226,8 +226,9 @@ async function installMock(page: Page) {
     const path = url.pathname;
     if (path === "/health") return json(route, { status: "ok", db: "up" });
     if (path.endsWith("/auth/csrf")) return json(route, { csrf_token: "csrf-e2e" });
-    if (path.endsWith("/workflow-overview")) return json(route, { overview: overviewBody() });
-    if (path.endsWith("/workflow-state")) return json(route, workflowStateBody());
+    if (path.endsWith("/production-workflow/overview"))
+      return json(route, { overview: overviewBody() });
+    if (path.endsWith("/production-workflow")) return json(route, workflowStateBody());
     // ProductionPage also fetches a flat shot list + snapshot; provide arrays so
     // the ProfessionalWorkbench does not crash on a non-array value.
     if (path.endsWith("/shots") && request.method() === "GET") {
@@ -255,7 +256,6 @@ async function installMock(page: Page) {
     }
     if (path.endsWith("/scenes")) return json(route, []);
     if (path.endsWith("/assets") && request.method() === "GET") return json(route, []);
-    if (path.endsWith("/experiments") && request.method() === "GET") return json(route, []);
     if (path.endsWith("/models")) return json(route, []);
     if (path.endsWith("/opencut-manifest"))
       return json(route, { schema_version: "opencut-manifest-v1", tracks: [], shots: [] });

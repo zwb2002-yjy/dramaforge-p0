@@ -81,14 +81,21 @@ def assess_reference_capacity(
     )
 
 
+def production_participations(snapshot: Mapping[str, object]) -> object:
+    """Read the current shape, or an unchanged pre-institution snapshot."""
+    if "production_participations" in snapshot or snapshot.get("production_planning_version") == 2:
+        return snapshot.get("production_participations")
+    return snapshot.get("workflow_participations")
+
+
 def visible_subject_count_from_snapshot(snapshot: Mapping[str, object]) -> int:
-    """Count visible controlled subjects from a frozen ``workflow_participations``.
+    """Count visible controlled subjects from the frozen participation plan.
 
     Returns 0 when the snapshot carries no participation plan, so a shot without
     a plan is never gated (it resolves to the single canonical reference the
     pipeline already handles).
     """
-    raw = snapshot.get("workflow_participations")
+    raw = production_participations(snapshot)
     if raw is None:
         return 0
     entries = raw if isinstance(raw, list) else None

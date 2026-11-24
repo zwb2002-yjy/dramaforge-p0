@@ -126,6 +126,7 @@ export const queryKeys = {
     batchPreviewRoot: (projectId: string) => ["batch-production-preview", projectId] as const,
     todos: (projectId: string) => ["production-todos", projectId] as const,
     runHistory: (projectId: string) => ["production-run-history", projectId] as const,
+    candidateHistory: (projectId: string) => ["candidate-branch-history", projectId] as const,
     artifactHistory: (projectId: string) => ["production-artifact-history", projectId] as const,
     productionWorkflowOverview: (projectId: string) =>
       ["production-workflow-overview", projectId] as const,
@@ -136,10 +137,6 @@ export const queryKeys = {
     ) => ["creative-provenance", projectId, scope, targetId] as const,
     creativeCatalog: (projectId: string) => ["creative-capability-catalog", projectId] as const,
     opencutManifest: (projectId: string) => ["opencut-manifest", projectId] as const,
-  },
-
-  experiment: {
-    list: (projectId: string) => ["experiments", projectId] as const,
   },
 
   director: {

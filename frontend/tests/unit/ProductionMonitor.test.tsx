@@ -113,13 +113,7 @@ const summary = {
 describe("ProductionMonitor", () => {
   it("renders cross-scene summary stats and per-scene rows", () => {
     render(
-      <ProductionMonitor
-        projectId="project-1"
-        scenes={scenes}
-        shots={shots}
-        summary={summary}
-        experimentCount={3}
-      />,
+      <ProductionMonitor projectId="project-1" scenes={scenes} shots={shots} summary={summary} />,
     );
 
     expect(screen.getByTestId("production-monitor")).toBeInTheDocument();
@@ -133,7 +127,7 @@ describe("ProductionMonitor", () => {
     expect(screen.getByTestId("stat-failed").textContent).toBe("1");
     expect(screen.getByTestId("stat-risks").textContent).toBe("2");
     expect(screen.getByTestId("stat-artifacts").textContent).toBe("1");
-    expect(screen.getByTestId("stat-experiments").textContent).toBe("3");
+    expect(screen.queryByTestId("stat-experiments")).toBeNull();
 
     expect(screen.getByTestId("monitor-scene-table")).toBeInTheDocument();
     expect(screen.getByText(/夜晚 ·/)).toBeInTheDocument();
@@ -147,15 +141,7 @@ describe("ProductionMonitor", () => {
   });
 
   it("renders empty state when no scenes exist", () => {
-    render(
-      <ProductionMonitor
-        projectId="project-1"
-        scenes={[]}
-        shots={[]}
-        summary={undefined}
-        experimentCount={0}
-      />,
-    );
+    render(<ProductionMonitor projectId="project-1" scenes={[]} shots={[]} summary={undefined} />);
     expect(screen.getByText("尚无场景。请在场景工作区创建场景与镜头。")).toBeInTheDocument();
   });
 
@@ -173,7 +159,6 @@ describe("ProductionMonitor", () => {
           failed_runs: 0,
           recent_failures: [],
         }}
-        experimentCount={0}
       />,
     );
 
@@ -184,13 +169,7 @@ describe("ProductionMonitor", () => {
 
 it("filters risk scenes locally without changing the overview totals", () => {
   render(
-    <ProductionMonitor
-      projectId="project-1"
-      scenes={scenes}
-      shots={shots}
-      summary={summary}
-      experimentCount={0}
-    />,
+    <ProductionMonitor projectId="project-1" scenes={scenes} shots={shots} summary={summary} />,
   );
   fireEvent.click(screen.getByRole("radio", { name: "仅看风险" }));
   expect(screen.queryByTestId("monitor-scene-scene-1")).not.toBeInTheDocument();

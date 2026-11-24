@@ -251,36 +251,12 @@ Owner 发布门禁；不会运行真实 Provider 生成。
 
 ## 运行健康检查与真实验收驱动的区别
 
-`/health`、`/gateway-health` 和容器状态仅证明运行与来源信息，不能证明创作、Provider
-或作品质量。不能将所有 `scripts/prove_*.py` 统称为“零成本 smoke”，也不能假设它们
-都有 `--real` 或金额预算开关。以下是当前源码中的主要差异：
+`/health`、`/gateway-health` 和容器状态用于核对运行状态与来源。机构版生产与成片验证使用
+[真实隔离旅程及目标机验收](implementation/TEST_EVIDENCE.md)中的 T15、T16。
 
-| 脚本 | 实际边界 | 使用要求 |
-|---|---|---|
-| [prove_formal_live_chain.py](../scripts/prove_formal_live_chain.py) | 有注册/创建工作空间、项目和 executions 写入；paid dispatch 需 `--real` 确认，无数字预算参数 | 注册/导入/预览不付费；`--real` 前先核对实例、身份、具体调用及逐操作授权 |
-| [prove_professional_agnes_golden.py](../scripts/prove_professional_agnes_golden.py) | 创建并生成真实关键帧/视频；无 `--real` / 数字预算参数 | 是真实 Provider 驱动，不能以脚本名称代替预算/授权 |
-| [prove_v1_r7_acceptance.py](../scripts/prove_v1_r7_acceptance.py) | 付费阶段有 `--real`/candidate 检查；preflight 无 Provider 调用但会写 profile、项目、绑定 | preflight 也需要明确的测试环境与写入范围；`--real` 不是 Owner 授权或费用上限 |
-
-第三个脚本当前默认 base URL 是 8088，并非产品网关 8080；执行时必须核对并显式指定
-已经安排的目标实例，不能只把端口改成当前可访问实例。脚本支持的参数以 argparse 为准，
-不向没有该参数的脚本追加 `--real` 并声称安全。源码阅读可以发现边界，不代表脚本在新
-候选上已验证；恢复与脱敏仍需在相应候选上用证据确认。
-
-`prove_v1_r7_acceptance.py` 的 `--recovery-proof` / `--runtime-proof` / `--browser-proof`
-是操作者提供的 JSON 证明。其中的 worker 停止/重启、Provider 操作计数和远端 ID 哈希
-在仓库内没有程序化生产者，因此这些字段是**操作者证明（attestation）**，不是机器验证：
-脚本会交叉核对 candidate、repair_run_id、entry_port、migration head 与项目身份，
-但无法证明这些事件真的发生。它们只能作为发布评审的输入，不能单独充当发布授权或
-“机器已验证”结论；需要强绑定时应另建带产生器与签名的证明合同。
-
-`prove_v1_r7_acceptance.py` 的 delivery 阶段会独立调用本机 `ffprobe` 检查下载到的
-Final Film 字节（视频+音频流、时长与渲染结果一致），不再只依赖渲染节点自报的 probe
-字典；运行该阶段需要宿主安装 FFmpeg/ffprobe，缺失时脚本 fail-closed。
-
-上述 proof 脚本与 live acceptance spec 默认使用一次性本地合成账号
-（`professional-proof@example.com` 与合成口令），并支持
-`DRAMAFORGE_PROOF_EMAIL` / `DRAMAFORGE_PROOF_PASSWORD` 覆盖。这些默认值只服务于
-本地临时实例，不是可复用的生产凭据，也不得用于任何公开或共享实例；执行前应显式覆盖。
+[prove_formal_live_chain.py](../scripts/prove_formal_live_chain.py) 用于单镜头诊断，默认地址为
+`http://127.0.0.1:8080`。注册、创建项目和导入会写入目标实例。执行前显式指定已安排的
+隔离实例；`--real` 所触发的 Provider Create 仍须取得当前任务的逐操作授权。
 
 ## 真实 Provider 证据（付费边界）
 
@@ -293,10 +269,10 @@ Final Film 字节（视频+音频流、时长与渲染结果一致），不再�
 - 证据写入 `tmp/p0-evidence/<source-commit>/`（gitignored，不入库）；
 - 不提交从 dirty worktree 生成的正式证据。
 
-## 创作体验开发合同的验证分层
+## 主链回归与机构版验收
 
-需求与断言唯一索引见 [ARCHITECTURE_MAPPING.md §6](ARCHITECTURE_MAPPING.md#creation-improvement-contract)。
-以下不是新增脚本清单，也不表示本次文档编写已完成产品测试。
+主链的行为断言与资源基准见 [ARCHITECTURE_MAPPING.md §6](ARCHITECTURE_MAPPING.md#creation-improvement-contract)，
+机构版首发验收见[机构版矩阵](implementation/TEST_EVIDENCE.md)和 [V1 发布条件](V1_STATUS.md)。
 
 | 层级 | 覆盖内容 | 通过能说明什么 |
 |---|---|---|
@@ -305,7 +281,7 @@ Final Film 字节（视频+音频流、时长与渲染结果一致），不再�
 | 数据与恢复集成 | PostgreSQL 前向迁移/RLS、冻结历史、Outbox/租约/重启与未知提交 | 身份、隔离、单次提交及恢复正确；不能以 SQLite 替代 |
 | 容器完整门 | 现有权威质量脚本及 CI required checks | 当前候选满足代码、契约、构建和集成门；不证明作品可接受 |
 | 体验与资源 | AC-10/11/14/17 固定视口、媒体 fixture、时间精度、RSS/并发/查询测量 | 在声明硬件与负载上达标；不推广成任意设备性能保证 |
-| 真实样片与作品评审 | AC-18 精确模型/模式、逐操作授权、人工评审与一次受控修改 | 该候选/模型组合能完成并打磨样片；不保证所有提示词或所有供应商 |
+| 真实作品与评审 | T16 三类作品、精确模型/模式、逐操作授权、人工评审及局部修改 | 该候选与相应模型组合的实际作品交付和修改结果 |
 
 开发切片按本页风险表执行受影响回归；Provider/API/Worker 等路径名或前后端联合修改
 本身不触发本地 Full。main PR、手动 Full 和发布仍执行既定完整门。离线测试与 CI 门不得真实调用外部模型；mock 只覆盖协议与
@@ -321,7 +297,7 @@ Final Film 字节（视频+音频流、时长与渲染结果一致），不再�
 目标位置与实际位置；无溢出的单镜头记为不适用。滚动不得改变当前镜头，采样结果用于
 建立该环境的基线，不冒称输入到屏幕呈现的完整延迟或真实后端性能。
 
-仅对本任务明确纳入的 AC，在现有对话中记录通过/失败/未运行及必要证据位置；正式合同整体验收才逐项核对全部适用 AC，不为普通切片建立全量 AC 台账。技术错误、交互阻断和作品判断分开：
+日常开发按本页风险表核对受影响的判据，在对话中记录结果及必要证据位置。机构版正式验收按其矩阵逐项核对。技术错误、交互阻断和作品判断分开：
 FFmpeg 解码成功不证明叙事成立，人工喜欢画面不放行重复扣费或身份错误。作品评审缺少
 预算、真实素材或 Owner 判断时保留未验收状态；不通过改写初始创作目标获得通过。
 

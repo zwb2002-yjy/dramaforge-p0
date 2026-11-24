@@ -543,7 +543,6 @@ describe("Workstation shell", () => {
       if (url.endsWith("/health")) return json({ status: "ok", db: "up" });
       if (url.includes("/shots")) return json([]);
       if (url.includes("/assets")) return json([]);
-      if (url.includes("/experiments")) return json([]);
       if (url.includes("/opencut-manifest"))
         return json({ schema_version: "opencut-manifest-v2", tracks: [], shots: [] });
       if (url.includes("/annotations")) return json([]);
@@ -568,15 +567,9 @@ describe("Workstation shell", () => {
 
     await screen.findByTestId("production-mode");
     expect(screen.queryByTestId("professional-workbench")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "版本尝试" }));
-    const workbench = await screen.findByTestId("professional-workbench");
-    expect(workbench).toBeInTheDocument();
-    expect(workbench).toHaveTextContent("尝试不同版本");
-    expect(workbench).not.toHaveTextContent("场景与镜头");
-    expect(workbench).not.toHaveTextContent("剪辑交接");
-    expect(workbench).not.toHaveTextContent("预算");
-    expect(workbench).not.toHaveTextContent("计费");
-    expect(workbench).not.toHaveTextContent("费用");
+    expect(screen.queryByRole("tab", { name: "版本尝试" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "作品进度" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "生成任务" })).toBeVisible();
   });
 });
 

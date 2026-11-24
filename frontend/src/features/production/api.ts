@@ -122,47 +122,16 @@ export function productionReadErrorMessage(error: unknown): string {
 
 export type ProjectSnapshot = components["schemas"]["ProjectSnapshot"];
 
-export type ExperimentRead = components["schemas"]["ExperimentRead"];
-
-export function fetchExperiments(projectId: string): Promise<ExperimentRead[]> {
-  return apiGet(`/api/v1/projects/${projectId}/experiments`);
-}
-
-export async function createExperiment(
+export function fetchCandidateBranchHistory(
   projectId: string,
-  input: Omit<components["schemas"]["ExperimentCreateBody"], "branch_type"> &
-    Partial<Pick<components["schemas"]["ExperimentCreateBody"], "branch_type">>,
-): Promise<ExperimentRead> {
-  const csrf = await fetchCsrf();
-  return apiSend("POST", `/api/v1/projects/${projectId}/experiments`, input, csrf);
-}
-
-export type ExperimentStartRead = components["schemas"]["ExperimentStartRead"];
-
-export async function startExperiment(
-  projectId: string,
-  experimentId: string,
-  targetNodeKey: "keyframe" | "video",
-): Promise<ExperimentStartRead> {
-  const csrf = await fetchCsrf();
-  return apiSend(
-    "POST",
-    `/api/v1/projects/${projectId}/experiments/${experimentId}/start`,
-    { target_node_key: targetNodeKey },
-    csrf,
-  );
-}
-
-export async function decideExperiment(
-  projectId: string,
-  experimentId: string,
-  input: components["schemas"]["ExperimentDecisionBody"],
-): Promise<ExperimentRead> {
-  const csrf = await fetchCsrf();
-  return apiSend(
-    "POST",
-    `/api/v1/projects/${projectId}/experiments/${experimentId}/decision`,
-    input,
-    csrf,
+  cursor: string | null,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ limit: "25" });
+  if (cursor) query.set("cursor", cursor);
+  return apiGet<components["schemas"]["CandidateBranchHistoryPage"]>(
+    projectPath(projectId) + "/production-history/candidate-branches?" + query,
+    undefined,
+    signal,
   );
 }

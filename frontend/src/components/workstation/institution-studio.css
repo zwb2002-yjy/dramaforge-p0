@@ -306,8 +306,7 @@
   font-size: 18px;
   margin: 0;
 }
-.institution-director h2 svg,
-.studio-suggestions svg {
+.institution-director h2 svg {
   color: #b6e3b8;
 }
 .studio-chat-intro {
@@ -340,19 +339,6 @@
   aspect-ratio: 16/9;
   object-fit: cover;
   border-radius: 7px;
-}
-.studio-suggestions {
-  display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-.studio-suggestions button {
-  padding: 2px 8px;
-  min-height: var(--df-control-height);
-  font-size: 12px;
-  border: 1px solid #365046;
-  background: #1a3029;
-  border-radius: 15px;
 }
 .institution-director form {
   display: flex;

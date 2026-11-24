@@ -111,7 +111,7 @@ test("portrait footage leaves the intention within the mobile first screen", asy
       .bottom,
     sections: Array.from(
       document.querySelectorAll(
-        ".qc-project-bar, .project-stage-guide, .qc-scene-focus-header, .rs-stage, .rs-intent, .qc-cinematic-canvas",
+        ".qc-project-bar, .qc-scene-focus-header, .rs-stage, .rs-intent, .qc-cinematic-canvas",
       ),
     ).map((element) => ({
       name: element.className,

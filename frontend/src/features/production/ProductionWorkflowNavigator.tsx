@@ -5,19 +5,21 @@ import { queryKeys } from "../../lib/queryKeys";
 import { timeOfDayLabel } from "../../lib/sceneLabels";
 import { shotStatusLabel } from "../../lib/shotLabels";
 import {
-  fetchWorkflowOverview,
-  type SceneWorkflowViewRead,
-  type ShotWorkflowStateRead,
-  type WorkflowOverviewRead,
-} from "./workflow-api";
+  fetchProductionWorkflowOverview,
+  type SceneProductionWorkflowViewRead,
+  type ShotProductionWorkflowStateRead,
+  type ProductionWorkflowOverviewRead,
+} from "./production-workflow-api";
 
 const CAPABILITY_LABEL: Record<string, string> = {
+  assessment_unavailable: "能力未核实",
   EXACT: "可双人",
   APPROXIMATE: "近似双人",
   UNSUPPORTED: "不可双人",
 };
 
 const CAPABILITY_TONE: Record<string, string> = {
+  assessment_unavailable: "attention",
   EXACT: "done",
   APPROXIMATE: "running",
   UNSUPPORTED: "attention",
@@ -63,7 +65,7 @@ function productionStateTone(state: string): string {
   );
 }
 
-function ShotWorkflowRow({ shot }: { shot: ShotWorkflowStateRead }) {
+function ShotWorkflowRow({ shot }: { shot: ShotProductionWorkflowStateRead }) {
   const cap = shot.capability_assessment;
   return (
     <li className="workflow-shot-row" data-testid={`workflow-shot-${shot.shot_number}`}>
@@ -88,7 +90,7 @@ function ShotWorkflowRow({ shot }: { shot: ShotWorkflowStateRead }) {
   );
 }
 
-function SceneWorkflowGroup({ scene }: { scene: SceneWorkflowViewRead }) {
+function SceneWorkflowGroup({ scene }: { scene: SceneProductionWorkflowViewRead }) {
   const status = scene.production_status;
   return (
     <section className="scene-group" data-testid={`workflow-scene-${scene.scene_number}`}>
@@ -111,7 +113,7 @@ function SceneWorkflowGroup({ scene }: { scene: SceneWorkflowViewRead }) {
   );
 }
 
-export type WorkflowNavigatorProps = {
+export type ProductionWorkflowNavigatorProps = {
   active?: boolean;
   projectId: string;
 };
@@ -123,13 +125,16 @@ export type WorkflowNavigatorProps = {
  * multi-subject capability assessment (EXACT / APPROXIMATE / UNSUPPORTED).
  * No provider call and no mutation is performed here.
  */
-export function WorkflowNavigator({ projectId, active = true }: WorkflowNavigatorProps) {
+export function ProductionWorkflowNavigator({
+  projectId,
+  active = true,
+}: ProductionWorkflowNavigatorProps) {
   const overview = useQuery({
-    queryKey: queryKeys.production.workflowOverview(projectId),
-    queryFn: () => fetchWorkflowOverview(projectId),
+    queryKey: queryKeys.production.productionWorkflowOverview(projectId),
+    queryFn: () => fetchProductionWorkflowOverview(projectId),
     enabled: active && Boolean(projectId),
   });
-  const data = overview.data as WorkflowOverviewRead | undefined;
+  const data = overview.data as ProductionWorkflowOverviewRead | undefined;
   const episodes = data?.episodes ?? [];
   const scenes = data?.scenes ?? [];
 

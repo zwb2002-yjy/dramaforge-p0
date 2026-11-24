@@ -68,7 +68,7 @@ function json(body: unknown, status = 200) {
   );
 }
 
-function renderTray(onPreviewCandidate = vi.fn()) {
+function renderTray(onPreviewCandidate = vi.fn(), candidates: unknown[] = CANDIDATES) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -77,7 +77,7 @@ function renderTray(onPreviewCandidate = vi.fn()) {
       <ShotCandidateTray
         projectId={SHOT.project_id}
         shot={SHOT}
-        candidates={CANDIDATES}
+        candidates={candidates}
         onPreviewCandidate={onPreviewCandidate}
       />
     </QueryClientProvider>,
@@ -86,6 +86,25 @@ function renderTray(onPreviewCandidate = vi.fn()) {
 
 describe("ShotCandidateTray", () => {
   afterEach(() => vi.restoreAllMocks());
+  it("compares two saved image candidates without adopting or submitting either", async () => {
+    const fetcher = vi.spyOn(globalThis, "fetch");
+    renderTray(vi.fn(), [
+      CANDIDATES[0],
+      { ...CANDIDATES[0], artifact_id: "other-keyframe", node_run_id: "other-run" },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "比较同镜头候选" }));
+    expect(await screen.findByAltText("当前候选图")).toHaveAttribute(
+      "src",
+      expect.stringContaining("artifact-keyframe"),
+    );
+    expect(screen.getByAltText("对照候选图")).toHaveAttribute(
+      "src",
+      expect.stringContaining("other-keyframe"),
+    );
+    expect(
+      fetcher.mock.calls.filter(([, init]) => init?.method && init.method !== "GET"),
+    ).toHaveLength(0);
+  });
 
   it("collapses to a single candidate count bar that reopens the tray", () => {
     const onToggleExpanded = vi.fn();

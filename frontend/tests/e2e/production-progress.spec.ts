@@ -10,7 +10,7 @@ test("hidden panels perform no reads for 60 seconds and retain an advanced draft
     const path = new URL(request.url()).pathname;
     if (path.endsWith("/experiments")) reads.experiments += 1;
     if (path.endsWith("/model-candidates")) reads.candidates += 1;
-    if (path.endsWith("/workflow-overview")) reads.workflow += 1;
+    if (path.endsWith("/production-workflow/overview")) reads.workflow += 1;
     if (path.includes("/creative-capabilities/")) reads.creative += 1;
     if (path.endsWith("/production-todos")) reads.todos += 1;
   });
@@ -162,21 +162,7 @@ test("overview keeps primary progress ahead of details and shares aligned choice
   await page.goto(`/projects/${PROJECT_ID}/production`);
   for (const width of [1440, 1024, 760]) {
     await page.setViewportSize({ width, height: 900 });
-    const control = page.getByRole("combobox", { name: "导演参与度", exact: true });
-    const field = control.locator(
-      "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' ant-form-item ')][1]",
-    );
-    await expect(field).toHaveClass(/ant-form-item-horizontal/);
-    const fieldBox = (await field.boundingBox())!;
-    const controlBox = (await control
-      .locator(
-        "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' ant-select ')][1]",
-      )
-      .boundingBox())!;
-    expect(fieldBox.height).toBeCloseTo(controlBox.height, 0);
-    const scenesBox = (await page.locator(".monitor-scenes").boundingBox())!;
-    const flowBox = (await page.getByTestId("production-flow").boundingBox())!;
-    expect(scenesBox.y + scenesBox.height).toBeLessThanOrEqual(flowBox.y);
+    await expect(page.getByRole("combobox", { name: "导演参与度" })).toHaveCount(0);
     const tabsBox = (await page
       .getByRole("region", { name: "制作内容", exact: true })
       .getByRole("tablist")

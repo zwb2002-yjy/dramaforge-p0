@@ -1,6 +1,6 @@
 # CREATION_FLOW — 唯一创作主链权威
 
-Status: current / Updated: 2026-10-07（发布与运行身份另见 V1_STATUS.md）
+Status: current / Updated: 2026-11-24（发布与运行身份另见 V1_STATUS.md）
 （入口见 [CURRENT.md](CURRENT.md)）
 
 本文件是**产品路径的唯一 canonical 定义**。CURRENT / CANONICAL_ARCHITECTURE /
@@ -8,7 +8,7 @@ PRODUCT / RELEASE 中的主链句子均为摘要，不得与本文件冲突后�
 
 ## Product chain
 
-Project (Template Start / Free Start)
+Project (作品类型、目标与受众)
 → Story Proposal / Script Draft
 → ScriptDocument / Episode / Scene / Shot
 → AssetVersionReference / ProjectCreativeProfile
@@ -17,11 +17,7 @@ Project (Template Start / Free Start)
 → Candidate / Formal → Review / Experiment / Repair
 → EditSession / Timeline (EditingAdapter / OpenCut handoff) → Final Film (MP4 + SRT) → Export.
 
-There is one product path. Template / Free Start and AUTO / ASSIST / MANUAL only
-affect initialization and Director behavior; they never create a second runtime
-or change the Project, Scene/Shot, Candidate/Formal, Production Runtime,
-Artifact lineage, or EditingAdapter semantics. Director autonomy never bypasses
-the explicit Apply / Save / Formal / Export gates.
+This chain describes media production. Research, independent published knowledge, assets and project discussions have their own entry points. The Director proposes changes; Apply, Save, Formal and Export remain explicit user decisions.
 
 镜头视频在同一 WorkbenchExecutionPlan 与 ProductionGraph 主链内有明确输入模式：
 `first_frame` 使用已审查并显式设为正式的关键帧；`last_frame` 使用一条已保存
@@ -38,7 +34,7 @@ the explicit Apply / Save / Formal / Export gates.
 不创建虚构Scene/Shot；生成结果是候选，明确采用才成为资产正式版本。已采用本项目/公共素材可明确加入
 Editing草稿，保留固定来源与用途校验，Save/Export仍独立；这不把资产采用变成Shot Formal，也不改源Artifact/NodeRun。
 三类作品主旅程验收仍覆盖真实故事/分集/场镜及生产，不用一个素材直接导出的快捷路径冒充完整创作能力。
-精确资产与剪辑source接口见API的D8补齐合同，代码尚未实施。
+资产和剪辑来源使用 API.md 的机构版公开合同。
 
 - `/` — Project Lobby and `POST /projects`;
 - `/projects/$projectId` — project workspace shell (script / assets / scenes /
@@ -99,8 +95,9 @@ evaluator is unavailable.
 
 ## 创作体验开发目标：主链内的预览与修改
 
-**目标合同，待实施及验收。** 需求范围见 [PRODUCT.md](PRODUCT.md)，统一完成判定见
+主链行为见 [PRODUCT.md](PRODUCT.md)，工程回归见
 [ARCHITECTURE_MAPPING.md §6](ARCHITECTURE_MAPPING.md#creation-improvement-contract)。
+机构版作品交付范围见[产品合同](PRODUCT.md#institution-product)。
 下述预览增强不会新增主链、正式产物类别或收费触发方式。上文的 OpenCut handoff
 表示现有适配/交接，不表示当前已内嵌完整 OpenCut 可视编辑器。
 
@@ -132,7 +129,7 @@ evaluator is unavailable.
 
 ## 机构版研究与创作旅程（D1目标合同）
 
-本节扩展现有单一主链，尚未实施；业务范围与验收见[PRODUCT](PRODUCT.md#institution-d1)。
+本节定义机构版创作旅程；业务范围与验收见[PRODUCT](PRODUCT.md#institution-d1)。
 资料、研究与独立文化知识作为受权限约束的输入，仍进入既有Story/Script、Asset、Shot和Production链。
 知识研究可独立使用，不必生成作品；它不构成第二条媒体生产路径。
 连续系列是同一项目下多Episode，不通过复制项目实现分集。

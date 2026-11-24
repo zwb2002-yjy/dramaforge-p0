@@ -178,11 +178,11 @@ test("page headings retain the same typography and navigation tabs retain drafts
   await first.focus();
   await page.keyboard.press("ArrowRight");
   await expect(tabs.filter({ hasText: "生成任务" })).toBeFocused();
-  await page.getByRole("tab", { name: "版本尝试", exact: true }).click();
-  await page.getByLabel("实验名称").fill("未保存的尝试");
-  await page.getByRole("tab", { name: "版本尝试", exact: true }).focus();
+  const methods = page.getByRole("tab", { name: "导演手法", exact: true });
+  await methods.click();
+  await expect(methods).toHaveAttribute("aria-selected", "true");
+  await methods.focus();
   await page.keyboard.press("Home");
   await expect(first).toBeFocused();
-  await page.getByRole("tab", { name: "版本尝试", exact: true }).click();
-  await expect(page.getByLabel("实验名称")).toHaveValue("未保存的尝试");
+  await expect(page.getByRole("tab", { name: "版本尝试" })).toHaveCount(0);
 });

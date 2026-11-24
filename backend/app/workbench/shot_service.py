@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import User
 from app.access.projects import ProjectService
 from app.assets.models import Shot
+from app.assets.schemas import save_shot_director_state
 from app.assets.voice import ShotVoiceSettings
 from app.director.turn_service import DirectorTurnService
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -70,7 +71,12 @@ class ShotDesignService:
                 # Shape is validated above; the voice binding is enforced at
                 # generation time so saving never requires a configured model.
                 pass
-            shot.director_state = dict(director_state)
+            try:
+                shot.director_state = save_shot_director_state(
+                    shot.director_state or {}, director_state
+                )
+            except ValueError as exc:
+                raise ValidationAppError(str(exc)) from exc
         if image_prompt is not None:
             shot.image_prompt = image_prompt
         if video_prompt is not None:

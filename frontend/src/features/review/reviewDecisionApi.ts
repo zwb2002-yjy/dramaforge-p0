@@ -22,7 +22,7 @@ export type ReviewStage = "formal_keyframe" | "formal_video" | "delivery";
 
 export type ReviewDecisionWrite = components["schemas"]["ReviewDecisionBody"] & {
   review_kind: ReviewDecisionKind;
-  decision: "approved" | "rejected" | "demo_confirmed";
+  decision: "approved" | "rejected";
 };
 
 export function fetchReviewSummary(

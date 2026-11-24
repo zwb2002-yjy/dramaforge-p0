@@ -32,7 +32,6 @@ type ProductionMonitorProps = {
     status: string;
   }>;
   summary?: ProductionSummary;
-  experimentCount?: number;
   scenesLoading?: boolean;
   scenesError?: boolean;
   shotsLoading?: boolean;
@@ -68,7 +67,6 @@ export function ProductionMonitor({
   scenes,
   shots,
   summary,
-  experimentCount,
   scenesLoading = false,
   scenesError = false,
   shotsLoading = false,
@@ -408,10 +406,6 @@ export function ProductionMonitor({
               <dd data-testid="stat-artifacts">
                 {!summaryError ? (summary?.artifact_count ?? "—") : "—"}
               </dd>
-            </div>
-            <div>
-              <dt>实验</dt>
-              <dd data-testid="stat-experiments">{experimentCount ?? "—"}</dd>
             </div>
           </dl>
         </Disclosure>

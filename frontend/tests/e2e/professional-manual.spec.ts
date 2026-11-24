@@ -307,9 +307,9 @@ test("manual professional production: Scene Workbench design → candidate previ
   await expect(page.getByTestId("stat-scenes")).toHaveText("1");
   await expect(page.getByTestId("monitor-scene-table")).toBeVisible();
 
-  // Version experiments have a separate view; scene authoring is not duplicated.
-  await page.getByRole("tab", { name: "版本尝试", exact: true }).click();
-  await expect(page.getByTestId("professional-workbench")).toBeVisible();
+  // Candidate comparison stays with the shot being authored.
+  await expect(page.getByRole("tab", { name: "版本尝试", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("production-monitor")).toBeVisible();
   expect(state.shotVersion).toBeGreaterThanOrEqual(1);
 });
 
@@ -402,9 +402,7 @@ test("Scene draft survives collapsing its section and guards route departure", a
 test("production monitor never surfaces legacy budget UI", async ({ page }) => {
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/production`);
-  await page.getByRole("tab", { name: "版本尝试", exact: true }).click();
-  await expect(page.getByTestId("professional-workbench")).toBeVisible();
-  await expect(page.getByTestId("professional-workbench").getByText(/预算|计费|费用/)).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("tab", { name: "版本尝试", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("production-monitor")).toBeVisible();
+  await expect(page.getByTestId("production-monitor").getByText(/预算|计费|费用/)).toHaveCount(0);
 });

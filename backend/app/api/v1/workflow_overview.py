@@ -9,7 +9,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 
 from app.access.models import Project
@@ -17,26 +17,27 @@ from app.access.projects import ProjectService
 from app.api.deps import CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import Episode, Scene, Shot
 from app.director.workflows.workflow_read_models import (
-    WorkflowOverview,
-    build_project_workflow_overview,
+    ProductionWorkflowOverview,
+    build_project_production_overview,
 )
+from app.shared.errors import ValidationAppError
 
-router = APIRouter(tags=["workflow-planning"], dependencies=[Depends(require_selected_workspace)])
+router = APIRouter(tags=["production-workflow"], dependencies=[Depends(require_selected_workspace)])
 
 
-class WorkflowOverviewResponse(BaseModel):
-    overview: WorkflowOverview
+class ProductionWorkflowOverviewResponse(BaseModel):
+    overview: ProductionWorkflowOverview
 
 
 @router.get(
-    "/projects/{project_id}/workflow-overview",
-    response_model=WorkflowOverviewResponse,
+    "/projects/{project_id}/production-workflow/overview",
+    response_model=ProductionWorkflowOverviewResponse,
 )
-async def get_workflow_overview(
+async def get_project_production_overview(
     project_id: UUID,
     user: CurrentUser,
     session: SessionDep,
-) -> WorkflowOverviewResponse:
+) -> ProductionWorkflowOverviewResponse:
     """Episode → Scene → Shot workflow state + scene production statuses."""
     from app.production.model_contract import resolve_project_keyframe_manifest
     from app.providers.manifest import ModelManifest
@@ -79,12 +80,12 @@ async def get_workflow_overview(
             if isinstance(manifest, ModelManifest):
                 scene_ids = {scene.id for _, scene in rows}
                 manifests_by_scene = {sid: manifest for sid in scene_ids}
-    except Exception:  # noqa: BLE001 - a read model must never fail a page
+    except (ValidationError, ValidationAppError):
         manifests_by_scene = {}
-    overview = build_project_workflow_overview(
+    overview = build_project_production_overview(
         project_id=project_id,
         scenes=list(rows),
         shots_by_scene=shots_by_scene,
         manifests_by_scene=manifests_by_scene,
     )
-    return WorkflowOverviewResponse(overview=overview)
+    return ProductionWorkflowOverviewResponse(overview=overview)

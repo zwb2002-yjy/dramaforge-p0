@@ -93,7 +93,8 @@ async def test_participation_plan_round_trip(session: AsyncSession) -> None:
     )
     assert plan.visible_controlled_count == 1
     state = participation_director_state(plan)
-    assert state["workflow_participations"][0]["asset_id"] == str(char_a)
+    assert "workflow_participations" not in state
+    assert state["production_participations"][0]["asset_id"] == str(char_a)
     assert state["max_visible_controlled_characters"] == 4
 
 

@@ -4,14 +4,13 @@ import { LazyProductionPage } from "./pages";
 import { projectRoute } from "./projects.$projectId";
 
 /**
- * Cross-scene overview: progress, workflow, explicit experiment branches and
+ * Cross-scene overview: progress, production history and
  * creative settings. Shot creation and the Editing export keep their own routes.
  */
 export const projectProductionRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/production",
   validateSearch: (search: Record<string, unknown>) => ({
-    view: search.view === "experiments" ? ("experiments" as const) : undefined,
     shotId: typeof search.shotId === "string" ? search.shotId : undefined,
   }),
   component: ProductionRoutePage,
@@ -19,12 +18,11 @@ export const projectProductionRoute = createRoute({
 
 function ProductionRoutePage() {
   const { projectId } = projectProductionRoute.useParams();
-  const { view, shotId } = projectProductionRoute.useSearch();
+  const { shotId } = projectProductionRoute.useSearch();
   return (
     <LazyProductionPage
-      key={`${projectId}:${view}:${shotId}`}
+      key={`${projectId}:${shotId}`}
       projectId={projectId}
-      initialView={view}
       initialShotId={shotId}
     />
   );

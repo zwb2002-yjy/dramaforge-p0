@@ -2,10 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { WorkflowNavigator } from "../../src/features/production/WorkflowNavigator";
-import type { WorkflowOverviewRead } from "../../src/features/production/workflow-api";
+import { ProductionWorkflowNavigator } from "../../src/features/production/ProductionWorkflowNavigator";
+import type { ProductionWorkflowOverviewRead } from "../../src/features/production/production-workflow-api";
 
-function overview(status: string): WorkflowOverviewRead {
+function overview(status: string): ProductionWorkflowOverviewRead {
   return {
     project_id: "project-1",
     episodes: [
@@ -45,7 +45,7 @@ function overview(status: string): WorkflowOverviewRead {
             episode_id: "episode-1",
             shot_number: 1,
             status,
-            workflow_template_key: null,
+            production_template_key: null,
             template_version: null,
             template_contract_hash: null,
             template_resolution_status: "NONE",
@@ -79,14 +79,14 @@ function mount(status: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <WorkflowNavigator projectId="project-1" />
+      <ProductionWorkflowNavigator projectId="project-1" />
     </QueryClientProvider>,
   );
 }
 
 afterEach(() => vi.restoreAllMocks());
 
-describe("WorkflowNavigator stored shot states", () => {
+describe("ProductionWorkflowNavigator stored shot states", () => {
   it.each([
     ["in_production", "制作中"],
     ["review_passed", "审查已通过"],

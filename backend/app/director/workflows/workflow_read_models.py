@@ -2,7 +2,7 @@
 
 Aggregates the *existing* execution truth (Shot.director_state / Scene.design_state /
 NodeRun.input_snapshot / formal artifacts) into typed read models for the API and
-the Professional workbench UI.  Pure reads: no persistence is created here and no
+the institution workbench.  Pure reads: no persistence is created here and no
 Provider request can ever originate from this module.
 """
 
@@ -13,7 +13,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.assets.models import Episode, Scene, Shot
-from app.contracts.reference_capability import REGISTERED_STAGED_STRATEGIES
+from app.contracts.reference_capability import (
+    REGISTERED_STAGED_STRATEGIES,
+    production_participations,
+)
 from app.director.workflows.contracts import (
     TemplateResolveSource,
     TemplateResolveStatus,
@@ -60,12 +63,12 @@ class CapabilityAssessmentSummary(BaseModel):
 
     status: str
     required_subject_references: int
-    max_subject_references: int
+    max_subject_references: int | None
     reason: str
     approximate_strategy_id: str | None = None
 
 
-class ShotWorkflowState(BaseModel):
+class ShotProductionWorkflowState(BaseModel):
     """Wire-visible workflow state for one shot (planning + frozen identity)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -75,7 +78,7 @@ class ShotWorkflowState(BaseModel):
     episode_id: UUID
     shot_number: int
     status: str
-    workflow_template_key: str | None
+    production_template_key: str | None
     template_version: str | None
     template_contract_hash: str | None
     template_resolution_status: str
@@ -89,13 +92,13 @@ class ShotWorkflowState(BaseModel):
 
     @property
     def has_frozen_template(self) -> bool:
-        return self.workflow_template_key is not None
+        return self.production_template_key is not None
 
 
 def _load_participations(
     director_state: dict[str, object],
 ) -> tuple[list[ParticipationEntry], bool]:
-    raw = director_state.get("workflow_participations")
+    raw = production_participations(director_state)
     entries: list[ParticipationEntry] = []
     invalid = raw is not None and not isinstance(raw, list)
     if isinstance(raw, list):
@@ -150,13 +153,13 @@ def _resolve_template(
     return resolution, spec
 
 
-def build_shot_workflow_state(
+def build_shot_production_workflow(
     *,
     shot: Shot,
     episode_id: UUID,
     assessment_manifest: ModelManifest | None = None,
     registry: WorkflowTemplateRegistry | None = None,
-) -> ShotWorkflowState:
+) -> ShotProductionWorkflowState:
     """Build the wire-visible workflow state for one shot.
 
     ``assessment_manifest`` is an optional V3 ``ModelManifest`` of the resolved
@@ -164,7 +167,9 @@ def build_shot_workflow_state(
     multi-subject capability assessment is recomputed deterministically.
     """
     state = dict(shot.director_state or {})
-    template_key_raw = state.get("workflow_template_key")
+    template_key_raw = state.get("production_template_key")
+    if "production_template_key" not in state and state.get("production_planning_version") != 2:
+        template_key_raw = state.get("workflow_template_key")
     template_key = (
         str(template_key_raw)
         if isinstance(template_key_raw, str) and template_key_raw
@@ -196,6 +201,13 @@ def build_shot_workflow_state(
         plan = ShotParticipationPlan(participations=[])
 
     assessment: CapabilityAssessmentSummary | None = None
+    if assessment_manifest is None and (visible_count > 0 or invalid_participations):
+        assessment = CapabilityAssessmentSummary(
+            status="assessment_unavailable",
+            required_subject_references=visible_count,
+            max_subject_references=None,
+            reason="当前模型能力资料不可用，无法核对人物参考数量。",
+        )
     if assessment_manifest is not None and (visible_count > 0 or invalid_participations):
         from app.providers.capabilities import Capability
 
@@ -216,13 +228,13 @@ def build_shot_workflow_state(
                                      else result.approximate_strategy_id),
         )
 
-    return ShotWorkflowState(
+    return ShotProductionWorkflowState(
         shot_id=shot.id,
         scene_id=shot.scene_id,
         episode_id=episode_id,
         shot_number=shot.shot_number,
         status=str(shot.status),
-        workflow_template_key=(
+        production_template_key=(
             template_key if resolution is not None and template_key else template_key
         ),
         template_version=(spec.template_version if spec is not None else None),
@@ -244,7 +256,7 @@ def build_shot_workflow_state(
     )
 
 
-class SceneWorkflowView(BaseModel):
+class SceneProductionWorkflowView(BaseModel):
     """Scene-level view: production status + per-shot workflow states."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -257,10 +269,10 @@ class SceneWorkflowView(BaseModel):
     time_of_day: str
     synopsis: str
     production_status: SceneProductionStatus
-    shots: list[ShotWorkflowState] = Field(default_factory=list)
+    shots: list[ShotProductionWorkflowState] = Field(default_factory=list)
 
 
-class EpisodeWorkflowSummary(BaseModel):
+class EpisodeProductionWorkflowSummary(BaseModel):
     """Episode totals shown by the project workflow overview."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -273,14 +285,14 @@ class EpisodeWorkflowSummary(BaseModel):
     total_shots: int
 
 
-class WorkflowOverview(BaseModel):
+class ProductionWorkflowOverview(BaseModel):
     """Project-wide wire-visible workflow overview (episodes → scenes → shots)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     project_id: UUID
-    episodes: list[EpisodeWorkflowSummary] = Field(default_factory=list)
-    scenes: list[SceneWorkflowView] = Field(default_factory=list)
+    episodes: list[EpisodeProductionWorkflowSummary] = Field(default_factory=list)
+    scenes: list[SceneProductionWorkflowView] = Field(default_factory=list)
     total_shots: int = 0
     formal_shots: int = 0
     blocked_scenes: int = 0
@@ -291,16 +303,16 @@ class WorkflowOverview(BaseModel):
     )
 
 
-def build_project_workflow_overview(
+def build_project_production_overview(
     *,
     project_id: UUID,
     scenes: list[tuple[Episode, Scene]],
     shots_by_scene: dict[UUID, list[Shot]],
     manifests_by_scene: dict[UUID, ModelManifest] | None = None,
     registry: WorkflowTemplateRegistry | None = None,
-) -> WorkflowOverview:
+) -> ProductionWorkflowOverview:
     """Aggregate episode → scene → shot workflow views (pure read)."""
-    views: list[SceneWorkflowView] = []
+    views: list[SceneProductionWorkflowView] = []
     # episode.id -> [scene_count, total_shots]; insertion order follows episode order.
     episode_counts: dict[UUID, list[int]] = {}
     # episode.id -> first-seen metadata, so ordering stays deterministic.
@@ -315,7 +327,7 @@ def build_project_workflow_overview(
         status = scene_production_status(scene, shots)
         manifest = (manifests_by_scene or {}).get(scene.id)
         shot_states = [
-            build_shot_workflow_state(
+            build_shot_production_workflow(
                 shot=shot,
                 episode_id=episode.id,
                 assessment_manifest=manifest,
@@ -324,7 +336,7 @@ def build_project_workflow_overview(
             for shot in shots
         ]
         views.append(
-            SceneWorkflowView(
+            SceneProductionWorkflowView(
                 scene_id=scene.id,
                 episode_id=episode.id,
                 episode_number=episode.episode_number,
@@ -362,11 +374,11 @@ def build_project_workflow_overview(
             and item.capability_assessment.status == "UNSUPPORTED"
         )
 
-    episodes: list[EpisodeWorkflowSummary] = []
+    episodes: list[EpisodeProductionWorkflowSummary] = []
     for episode_id, meta in episode_meta.items():
         counts = episode_counts[episode_id]
         episodes.append(
-            EpisodeWorkflowSummary.model_validate(
+            EpisodeProductionWorkflowSummary.model_validate(
                 {
                     **meta,
                     "scene_count": counts[0],
@@ -375,7 +387,7 @@ def build_project_workflow_overview(
             )
         )
 
-    return WorkflowOverview(
+    return ProductionWorkflowOverview(
         project_id=project_id,
         episodes=episodes,
         scenes=views,

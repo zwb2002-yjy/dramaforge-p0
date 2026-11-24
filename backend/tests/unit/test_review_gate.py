@@ -366,7 +366,7 @@ async def test_a_rejection_blocks_and_a_later_approval_supersedes_it(
 
 
 @pytest.mark.asyncio
-async def test_demo_confirmation_is_recorded_but_never_admits_formal_media(
+async def test_historical_demo_confirmation_never_admits_formal_media(
     session: AsyncSession,
 ) -> None:
     user, project, shot = await _env(session)
@@ -387,12 +387,14 @@ async def test_demo_confirmation_is_recorded_but_never_admits_formal_media(
         artifact_id=artifact.id,
         review_node_run_id=run.id,
         review_kind="identity",
-        decision="demo_confirmed",
+        decision="rejected",
         reason="只验证演示流程，不代表完成视觉质检。",
         actor_id=user.id,
         shot_version=shot.version,
         request_key="review:demo",
     )
+    # A stored receipt from before the institution review contract.
+    saved.decision = "demo_confirmed"
     await session.flush()
 
     admission = await evaluate_artifact_admission(
@@ -760,3 +762,12 @@ def test_subject_fingerprint_ignores_shot_version_but_tracks_evidence() -> None:
     assert first != subject_fingerprint(**{**base, "artifact_content_hash": "c" * 64})  # type: ignore[arg-type]
     assert first != subject_fingerprint(**{**base, "review_kind": "continuity"})  # type: ignore[arg-type]
     assert first != subject_fingerprint(**{**base, "review_evidence_hash": "d" * 64})  # type: ignore[arg-type]
+
+
+def test_current_review_contract_refuses_the_retired_demo_write():
+    from app.api.v1.review import ReviewDecisionBody
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ReviewDecisionBody(artifact_id=uuid4(), review_node_run_id=uuid4(), review_kind="identity",
+                           decision="demo_confirmed", reason="历史演练")

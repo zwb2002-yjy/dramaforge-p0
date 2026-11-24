@@ -777,11 +777,7 @@ async def prepare_media_submission(
                 # gate, so dispatch proceeds exactly as before.
                 shot_row = None
             if shot_row is not None:
-                participation_snapshot = {
-                    "workflow_participations": (shot_row.director_state or {}).get(
-                        "workflow_participations"
-                    )
-                }
+                participation_snapshot = shot_row.director_state or {}
         gate = dispatch_capability_gate(
             snapshot=participation_snapshot,
             operations=cast(Mapping[str, object], manifest.operations),

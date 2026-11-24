@@ -114,7 +114,6 @@ explicit user value > accepted proposal > project override > pack default
 | **DirectorDecision** | 用户对导演提案的显式接受、部分接受或拒绝；不合并 Save / Formal / Export 等其他领域操作 | `director/proposal_commands.py` |
 | **DirectorInbox** | 传给导演的事件收件箱 | `director/inbox_models.py::DirectorInbox`、`inbox.py` |
 | **DirectorWakeup** | 唤醒导演的信号（含重放） | `director/inbox_models.py::DirectorWakeup`、`wakeup.py`、`wakeup_replay.py` |
-| **Director autonomy** | AUTO / ASSIST / MANUAL：**只是 Director 参与模式**，不创建第二条生产链 | `ProjectCreativeProfile.director_autonomy`（`backend/app/access/models.py`）；消费点见 `DIRECTOR_RUNTIME.md` |
 | **Checkpoint** | Director 轮次的可恢复检查点 | `director/runtime/checkpoint.py`；旧 BusinessCheckpoints 已退役 |
 
 **用户门（不可绕过）：** Apply / Save / Formal / Export。Director 自主度任何时候都
@@ -151,7 +150,7 @@ explicit user value > accepted proposal > project override > pack default
 | **Provider** | Production Runtime 的外部执行能力。**不是 Runtime**，无 Worker/Queue/Checkpoint | `providers/` |
 | **ModelManifest** | 模型能力冻结身份：能力、输入槽、轮询规格等。无静默回退 | `providers/manifest.py::ModelManifest`、`InputSlotSpec` |
 | **ModelCapability** | 模型声明的能力与输入槽约束 | `providers/capabilities.py::Capability`、`providers/manifest.py` |
-| **ModelSlot** | 语义槽位到模型能力的映射 | `providers/model_profiles/slots.py::ModelSlot`、`node_snapshot.py::NODE_SLOT_MAP` |
+| **ModelSlot** | 语义槽位到模型能力的映射 | `providers/model_profiles/slots.py::ModelSlot` |
 | **ProviderConnection** | 用户 BYOK 连接及其修订 | `providers/models.py::ProviderConnection`、`connection_service.py` |
 | **EffectiveProviderRequest** | CreativeIntent + ModelCapability 编译后的最终 Provider 请求 | `providers/` compiler/runtime（`unified-v1`） |
 | **ArtifactReferenceToken** | 提供给 Provider 的临时引用令牌（不泄露凭据） | `providers/models.py::ArtifactReferenceToken`、`reference_delivery.py` |

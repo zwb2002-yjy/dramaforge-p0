@@ -1,4 +1,4 @@
-"""Pydantic schemas for professional workspace asset states."""
+"""Validated scene and shot design for the creation workbench."""
 
 from __future__ import annotations
 
@@ -10,6 +10,11 @@ from app.assets.voice import ShotVoiceSettings
 
 _RETIRED_SHOT_MODEL_FIELDS = frozenset({"model_overrides", "image_model_id", "video_model_id"})
 
+_PLANNING_FIELDS = {
+    "workflow_template_key": "production_template_key",
+    "workflow_participations": "production_participations",
+}
+
 
 def reject_retired_shot_model_fields(state: object) -> None:
     if isinstance(state, Mapping) and _RETIRED_SHOT_MODEL_FIELDS.intersection(state):
@@ -17,13 +22,31 @@ def reject_retired_shot_model_fields(state: object) -> None:
 
 
 def editable_shot_director_state(stored: Mapping[str, object]) -> dict[str, object]:
-    return {key: value for key, value in stored.items() if key not in _RETIRED_SHOT_MODEL_FIELDS}
+    result = {key: value for key, value in stored.items() if key not in _RETIRED_SHOT_MODEL_FIELDS}
+    for legacy, current in _PLANNING_FIELDS.items():
+        if legacy in result:
+            old = result.pop(legacy)
+            if stored.get("production_planning_version") != 2:
+                result.setdefault(current, old)
+    if any(field in result for field in _PLANNING_FIELDS.values()):
+        result["production_planning_version"] = 2
+    return result
 
 
 def save_shot_director_state(
     stored: Mapping[str, object], edited: dict[str, object]
 ) -> dict[str, object]:
     reject_retired_shot_model_fields(edited)
+    if _PLANNING_FIELDS.keys() & edited.keys():
+        raise ValueError("Use the current production planning fields")
+    # Formal production planning is not cleared by an edit to framing or dialogue.
+    previous = editable_shot_director_state(stored)
+    edited = dict(edited)
+    for field in _PLANNING_FIELDS.values():
+        if field in previous:
+            edited.setdefault(field, previous[field])
+    if any(field in edited for field in _PLANNING_FIELDS.values()):
+        edited["production_planning_version"] = 2
     historical = {key: stored[key] for key in _RETIRED_SHOT_MODEL_FIELDS if key in stored}
     return {**edited, **historical}
 

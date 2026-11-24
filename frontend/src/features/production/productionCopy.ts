@@ -2,7 +2,6 @@ export const productionCopy = {
   views: [
     { id: "progress", label: "作品进度" },
     { id: "workflow", label: "生成任务" },
-    { id: "experiments", label: "版本尝试" },
     { id: "advanced", label: "导演手法" },
   ],
   sceneFilters: [

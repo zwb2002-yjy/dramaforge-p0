@@ -1,3 +1,4 @@
+import { CompareCandidates } from "../shots/CompareCandidates";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -182,6 +183,16 @@ export function StudioOverview({
           </div>
         )}
       </div>
+      {selected && (
+        <CompareCandidates
+          key={projectId + ":" + selected.artifactId}
+          projectId={projectId}
+          current={selected}
+          alternatives={candidates.filter(
+            (item) => item.artifactId !== selected.artifactId && item.stage === selected.stage,
+          )}
+        />
+      )}
       {candidates.length > 0 && (
         <section className="studio-results">
           <h2>

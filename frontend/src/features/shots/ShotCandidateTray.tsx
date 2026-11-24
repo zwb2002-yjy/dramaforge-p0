@@ -1,3 +1,4 @@
+import { CompareCandidates } from "./CompareCandidates";
 import { reviewTargetHref } from "../review/reviewTarget";
 import { nodeRunStatusLabel } from "../../lib/runLabels";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -87,6 +88,9 @@ export function ShotCandidateTray({
     () => parseShotCandidates(candidates).filter(isConfirmableShotCandidate),
     [candidates],
   );
+  const current =
+    parsedCandidates.find((item) => item.artifactId === selectedCandidate?.artifactId) ??
+    parsedCandidates[0];
   const reviewCandidate = parsedCandidates.find(
     (candidate) => candidate.artifactId === reviewArtifactId,
   );
@@ -182,12 +186,7 @@ export function ShotCandidateTray({
           候选 <span className="df-num muted">{parsedCandidates.length}</span>
         </strong>
         <span className="muted">预览 → 审查通过 → 设为正式</span>
-        <a
-          className="df-candidates-link"
-          href={`/projects/${projectId}/production?view=experiments&shotId=${shot.id}`}
-        >
-          多版本尝试
-        </a>
+
         {onToggleExpanded && (
           <Button
             type="button"
@@ -201,6 +200,16 @@ export function ShotCandidateTray({
           </Button>
         )}
       </header>
+      {current && (
+        <CompareCandidates
+          key={shot.id + ":" + current.artifactId}
+          projectId={projectId}
+          current={current}
+          alternatives={parsedCandidates.filter(
+            (item) => item.stage === current.stage && item.artifactId !== current.artifactId,
+          )}
+        />
+      )}
 
       {parsedCandidates.length === 0 ? (
         <p className="df-candidates-empty" data-testid="shot-candidate-empty">

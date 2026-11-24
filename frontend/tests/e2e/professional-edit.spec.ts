@@ -159,7 +159,6 @@ test("professional edit: formal manifest → persisted session → proposal-only
     shotVersion: state.shotVersion,
     visual: state.visual,
     assets: clone(state.assets),
-    experiments: clone(state.experiments),
     annotations: clone(state.annotations),
     revisions: clone(state.revisions),
   };
@@ -376,7 +375,6 @@ test("professional edit: formal manifest → persisted session → proposal-only
     shotVersion: state.shotVersion,
     visual: state.visual,
     assets: state.assets,
-    experiments: state.experiments,
     annotations: state.annotations,
     revisions: state.revisions,
   }).toEqual(initialProductionFacts);

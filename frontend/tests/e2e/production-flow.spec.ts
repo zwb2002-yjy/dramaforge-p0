@@ -149,7 +149,7 @@ test("generation-task read failure never masquerades as a project with no tasks"
   page,
 }) => {
   await setup(page);
-  await page.route(`**/projects/${PROJECT_ID}/workflow-overview`, (route) =>
+  await page.route(`**/projects/${PROJECT_ID}/production-workflow/overview`, (route) =>
     route.fulfill({ status: 503, json: { detail: "temporarily unavailable" } }),
   );
   await page.goto(`/projects/${PROJECT_ID}/production`);

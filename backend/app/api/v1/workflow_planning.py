@@ -12,7 +12,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 
 from app.access.models import Project
@@ -20,16 +20,16 @@ from app.access.projects import ProjectService
 from app.api.deps import CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import Episode, Scene, Shot
 from app.director.workflows.workflow_read_models import (
-    ShotWorkflowState,
-    build_shot_workflow_state,
+    ShotProductionWorkflowState,
+    build_shot_production_workflow,
 )
-from app.shared.errors import NotFoundError
+from app.shared.errors import NotFoundError, ValidationAppError
 
-router = APIRouter(tags=["workflow-planning"], dependencies=[Depends(require_selected_workspace)])
+router = APIRouter(tags=["production-workflow"], dependencies=[Depends(require_selected_workspace)])
 
 
-class ShotWorkflowStateResponse(BaseModel):
-    workflow_state: ShotWorkflowState
+class ShotProductionWorkflowStateResponse(BaseModel):
+    production_workflow_state: ShotProductionWorkflowState
 
 
 async def _shot_with_episode(
@@ -51,15 +51,15 @@ async def _shot_with_episode(
 
 
 @router.get(
-    "/projects/{project_id}/shots/{shot_id}/workflow-state",
-    response_model=ShotWorkflowStateResponse,
+    "/projects/{project_id}/shots/{shot_id}/production-workflow",
+    response_model=ShotProductionWorkflowStateResponse,
 )
-async def get_shot_workflow_state(
+async def get_shot_production_workflow(
     project_id: UUID,
     shot_id: UUID,
     user: CurrentUser,
     session: SessionDep,
-) -> ShotWorkflowStateResponse:
+) -> ShotProductionWorkflowStateResponse:
     """Wire-visible workflow state for one shot (read-only aggregation).
 
     Resolves the workspace keyframe manifest so ``capability_assessment`` is a
@@ -83,11 +83,11 @@ async def get_shot_workflow_state(
         )
         if isinstance(manifest, ModelManifest):
             assessment_manifest = manifest
-    except Exception:  # noqa: BLE001 - a read model must never fail a page
+    except (ValidationError, ValidationAppError):
         assessment_manifest = None
-    state = build_shot_workflow_state(
+    state = build_shot_production_workflow(
         shot=shot,
         episode_id=episode_id,
         assessment_manifest=assessment_manifest,
     )
-    return ShotWorkflowStateResponse(workflow_state=state)
+    return ShotProductionWorkflowStateResponse(production_workflow_state=state)

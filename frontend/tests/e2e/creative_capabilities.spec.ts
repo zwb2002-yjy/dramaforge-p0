@@ -143,7 +143,6 @@ async function installMock(
           : [],
       );
     if (path.endsWith("/assets") && method === "GET") return json(route, []);
-    if (path.endsWith("/experiments") && method === "GET") return json(route, []);
     if (path.endsWith("/models")) return json(route, []);
     if (path.endsWith("/opencut-manifest"))
       return json(route, { schema_version: "v1", tracks: [], shots: [] });

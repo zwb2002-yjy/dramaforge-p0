@@ -26,53 +26,50 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 
 ---
 
-## 一、只有一条产品主流程
+<a id="institution-scope"></a>
+## 机构版适用范围与合同裁决
 
-**产品路径的 canonical 定义在 [CREATION_FLOW.md](CREATION_FLOW.md)。** 下表是同一主链的
-**概念层摘要**（13 个概念节点），不是第二条路径；CURRENT / PRODUCT / RELEASE 中的
-主链句也只是摘要。
+合同 12 §1、§2、§11 确定机构版的交付范围、O1–O7 和验收门，合同 11 用于续接 D0–D8。
+D8-20261117-r1 是冻结当日的设计证据。2026-11-24 Owner 明确退役项目级导演三档。现行机构版按下表判断旧能力是否仍有业务职责。
+
+| 业务问题 | 现行规则 | 约束与领域权威 |
+|---|---|---|
+| 谁使用、交付什么 | 地方文化研究机构；动画宣传片、单集漫剧、多集连续漫剧分别验收 | 主合同 12 §1、§11；[产品](PRODUCT.md#institution-product) |
+| 从哪里开始创作 | 可从资料或想法开始，也可独立研究、维护知识。用户在三栏工作台操作当前作品，导演跟随当前项目和对象 | D1、D4、D6、N02/N08/N10；[用户旅程](CREATION_FLOW.md)、[工作台](FRONTEND_WORKBENCH.md) |
+| 导演在什么时候行动 | 普通对话使用有界 Turn。用户明确建立持续目标后由 MasterRun 关联已确认的计划，BusinessFlow 按步骤推进。暂停、取消、恢复分别作用于相应任务 | O1、O2、O3、O5、O6；[导演](DIRECTOR_RUNTIME.md) |
+| 谁能改变正式内容 | Director 提出有类型的 Proposal。用户明确 Apply、Save、Formal、Export；局部采纳只改变所选对象 | 主合同 12 §2；[创作主链](CREATION_FLOW.md)、[产品](PRODUCT.md) |
+| 谁能产生媒体副作用 | Production Runtime 按实际目标、预览、模型身份、许可及具体授权接受命令。ProductionGraph、NodeRun、ProviderOperation、Artifact 各自记录唯一事实，未知提交只核对原身份 | 本宪法 §2、§4–§6；[生产](PRODUCTION_RUNTIME.md)、[执行图](PRODUCTION_GRAPH.md) |
+| 如何使用研究资料和资产 | 私有资料、固定来源、已发布知识、已采用公共资产各有边界；新写入、外发及实际取材分别复核用途。不得借共享读取私有原件 | O4、O5、O7、D4–D5；[数据](DATA_MODEL.md)、[接口](API.md) |
+| 如何选模型 | 平台配置受支持连接与 Binding，项目选定默认值，本次任务可明确覆盖；实际执行身份冻结，模型缺失或来源不合格时明确提示 | N06/N08、D5/E04；[模型](MODEL_PROVIDER.md) |
+| 如何上线 | 同一候选通过 Full、Windows/WSL2、三类作品及恢复验收；真实费用、真实资料外发、现用实例变更和发布遵守 Owner 硬门 | 主合同 12 §8、§11；[验收](DEVELOPMENT.md)、[部署](DEPLOYMENT.md)、[发布](RELEASE.md) |
+
+退役范围包括专业版的项目级导演参与档、对应切换接口、模板自动／自由手动双路径的发布指标，以及与机构版媒体配置重复的旧写入入口。独立实验室和 2D／粗 3D 导演板退出机构版 HTTP 与默认工作台，原分支关系、运行身份、导演板数据及已发生的回执保留。旧 Workflow 的生产读投影按 O2 使用 production-workflow 命名；固定运行流程、BusinessFlow 与生产图各有独立语义。分镜精修、候选比较与回执查询仍按其业务职责使用。历史决定、历史运行快照及冻结哈希按原版本追溯，不成为新请求的默认授权。
+
+## 一、媒体生产的唯一事实链
+
+机构用户可以从资料、研究、已有资产或一段创作意图开始。镜头制作的一条典型路径如下，独立资产生产可以直接以资产为目标。
 
 ```text
-Project
-  ↓
-Creative Profile
-  ↓
-Story / Script
-  ↓
-Scene
-  ↓
-Shot
-  ↓
-Director
-  ↓
-CreativeIntent
-  ↓
-Production
-  ↓
-Candidate
-  ↓
-Formal
-  ↓
-Review / Repair
-  ↓
-Editing
-  ↓
-Final Film
+项目与当前创作意图 → 故事 / 剧本 → 场景 / 镜头
+→ 冻结生产计划 → ProductionGraph / NodeRun → ProviderOperation → 候选 Artifact
+→ Review → 显式 Formal → 剪辑 Save → 成片 Export（MP4 + SRT）
 ```
+
+局部 Repair 回到原目标的已确认生产流程。领域定义见 [CREATION_FLOW.md](CREATION_FLOW.md)。
 
 以下内容**不是**独立主流程，只是主链上的模式或能力：
 
 | 概念 | 真实身份 |
 |---|---|
-| Template Start / Free Start | 项目初始化方式 |
-| AUTO / ASSIST / MANUAL | Director 参与模式 |
+| 项目初始化 | 记录作品类型和创作目标 |
+| 项目导演对话与持续目标 | 按用户意图和具体任务授权参与创作 |
 | Style / Skill / Creative Pack | Creative Layer 的创作能力 |
 | Provider | Production Runtime 的外部执行能力 |
 | Editing | 成片领域，不建立新 Runtime |
 | Repair | 重新形成 CreativeIntent / ProductionCommand 后回到 Production |
-| Experiment | 隔离的 Shot 分支，复用同一图引擎，不是第二条生产链 |
+| 已有实验分支 | 历史制作事实，保留其原来与正式素材的隔离关系；普通镜头工作台承载新的候选比较 |
 
-创作与生产能力应服务于这条主链，不建立第二条生产事实链。十三个节点是概念摘要，
+创作与生产能力应服务于这条主链，不建立第二条生产事实链。上图是镜头制作示例，
 不要求每个请求依次经过所有节点，也不要求每个新功能新增对应模块。
 账号、连接配置、安装、运维和工程工具属于支持能力，按自身领域合同工作；它们不需要
 包装成 CreativeIntent 或生产任务。新增产品范围仍由当前用户任务与产品权威决定。
@@ -325,9 +322,9 @@ Frontend UI 经统一 API Client 访问 Backend API；API 与 Worker 是不同�
 
 ---
 
-## 七、完整系统只用六句话解释
+## 七、媒体生产事实归属摘要
 
-> **Director 决定做什么。**
+> **Director 提出可执行的创作建议，用户决定目标、采用和授权范围。**
 > **Creative Layer 把创意决定编译成 CreativeIntent。**
 > **ProductionGraph 决定为了实现 CreativeIntent 需要执行哪些生产步骤。**
 > **NodeRun 记录每一个生产步骤的执行事实。**

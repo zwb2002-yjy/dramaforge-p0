@@ -17,6 +17,7 @@ import { queryKeys } from "../../lib/queryKeys";
 import { zhNode } from "../../lib/zh";
 import {
   fetchArtifactHistory,
+  fetchCandidateBranchHistory,
   fetchRunHistory,
   requestCancelProductionRun,
   type ProductionRunPage,
@@ -36,7 +37,7 @@ export function ProductionHistoryPanel({
 function ProjectHistory({ projectId, active }: { projectId: string; active: boolean }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"runs" | "artifacts">("runs");
+  const [kind, setKind] = useState<"runs" | "artifacts" | "branches">("runs");
   const [cursors, setCursors] = useState<Array<string | null>>([null]);
   const [page, setPage] = useState(0);
   const [confirm, setConfirm] = useState<{ id: string; label: string } | null>(null);
@@ -90,9 +91,14 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
     queryFn: ({ signal }) => fetchArtifactHistory(projectId, cursor, signal),
     enabled: active && open && kind === "artifacts" && Boolean(projectId),
   });
-  const current = kind === "runs" ? runs : artifacts;
+  const branches = useQuery({
+    queryKey: [...queryKeys.production.candidateHistory(projectId), cursor],
+    queryFn: ({ signal }) => fetchCandidateBranchHistory(projectId, cursor, signal),
+    enabled: active && open && kind === "branches" && Boolean(projectId),
+  });
+  const current = { runs, artifacts, branches }[kind];
   const receiptStatus = runs.data?.items.find((run) => run.id === receiptId)?.status;
-  function changeKind(next: "runs" | "artifacts") {
+  function changeKind(next: "runs" | "artifacts" | "branches") {
     setKind(next);
     setPage(0);
     setCursors([null]);
@@ -116,15 +122,20 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
             <Button aria-pressed={kind === "artifacts"} onClick={() => changeKind("artifacts")}>
               {copy.artifacts}
             </Button>
+            <Button aria-pressed={kind === "branches"} onClick={() => changeKind("branches")}>
+              候选分支历史
+            </Button>
             <Button
               onClick={() => {
                 setPage(0);
                 setCursors([null]);
                 void queryClient.invalidateQueries({
                   queryKey: [
-                    ...(kind === "runs"
-                      ? queryKeys.production.runHistory(projectId)
-                      : queryKeys.production.artifactHistory(projectId)),
+                    ...{
+                      runs: queryKeys.production.runHistory,
+                      artifacts: queryKeys.production.artifactHistory,
+                      branches: queryKeys.production.candidateHistory,
+                    }[kind](projectId),
                     null,
                   ],
                   exact: true,
@@ -237,6 +248,45 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
                         { label: copy.hash, value: artifact.content_hash },
                       ]}
                     />
+                  </Disclosure>
+                </RecordItem>
+              ))}
+            </RecordList>
+          )}
+          {kind === "branches" && (
+            <RecordList aria-label="候选分支历史">
+              {branches.data?.items.map((branch) => (
+                <RecordItem key={branch.id} title={branch.name} meta={branch.status}>
+                  <Disclosure title="查看原始分支记录" compact>
+                    <MetadataList
+                      items={[
+                        { label: "分支身份", value: branch.id },
+                        { label: "原始镜头", value: branch.source_shot_id ?? "—" },
+                        { label: "原提交标识", value: branch.idempotency_key ?? "—" },
+                        { label: "原模型", value: branch.selected_model ?? "—" },
+                        { label: "来源素材", value: branch.source_artifact_ids.join("、") || "—" },
+                        {
+                          label: "候选素材",
+                          value: branch.candidate_artifact_ids.join("、") || "—",
+                        },
+                        { label: "采纳镜头", value: branch.adopted_shot_ids.join("、") || "—" },
+                        { label: "决定时间", value: branch.decided_at ?? "—" },
+                      ]}
+                    />
+                    <pre>
+                      {JSON.stringify(
+                        {
+                          parameters: branch.parameters,
+                          comparison: branch.comparison,
+                          promoted_run_id: branch.promoted_run_id,
+                          promoted_artifact_id: branch.promoted_artifact_id,
+                          downstream_run_ids: branch.downstream_run_ids,
+                          runs: branch.runs,
+                        },
+                        null,
+                        2,
+                      )}
+                    </pre>
                   </Disclosure>
                 </RecordItem>
               ))}

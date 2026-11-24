@@ -1,43 +1,27 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Field, Select, SegmentedControl, Tabs, PageHeader } from "../components/ui";
+import { PROJECT_VIEW_LABELS } from "../components/workstation/projectNavigation";
 import { useState } from "react";
 
 import { fetchProductionSummary } from "../features/production/api";
 import { ProductionHistoryPanel } from "../features/production/ProductionHistoryPanel";
 import { ProductionMonitor } from "../features/production/ProductionMonitor";
 import { BatchFillActions, ProductionTodoQueue } from "../features/production";
-import { ExperimentBranchPanel } from "../features/production/ExperimentBranchPanel";
-import { WorkflowNavigator } from "../features/production/WorkflowNavigator";
+import { ProductionWorkflowNavigator } from "../features/production/ProductionWorkflowNavigator";
 import { CreativeCapabilitiesPanel } from "../features/production/CreativeCapabilitiesPanel";
-import { listModelCandidates } from "../features/production/modelCandidatesApi";
-import { fetchShotWorkbench } from "../features/shots/api";
-import { stageOutcomeUnknown } from "../features/production/sceneRunState";
 import { fetchScenes } from "../features/scenes/api";
-import { ApiError } from "../lib/api";
-import { getSelectedWorkspaceId } from "../lib/navigationPreferences";
-import {
-  createExperiment,
-  decideExperiment,
-  fetchExperiments,
-  startExperiment,
-} from "../features/production/api";
 import { fetchProjectShots } from "../features/shots/api";
-import { listModels } from "../features/model-controls/api";
 import { queryKeys } from "../lib/queryKeys";
 import { productionCopy as copy } from "../features/production/productionCopy";
 
 export function ProductionPage({
   projectId,
-  initialView,
   initialShotId,
 }: {
   projectId: string;
-  initialView?: "experiments";
   initialShotId?: string;
 }) {
-  const workspaceId = getSelectedWorkspaceId();
-  const qc = useQueryClient();
-  const [view, setView] = useState(initialView ?? "progress");
+  const [view, setView] = useState("progress");
   const [overrideScope, setOverrideScope] = useState<"scene" | "shot">("scene");
   const [selectedShotId, setSelectedShotId] = useState<string | null>(initialShotId ?? null);
 
@@ -66,33 +50,12 @@ export function ProductionPage({
   const [chosenSceneId, setChosenSceneId] = useState<string | null>(null);
   const firstSceneId = scenes.data?.[0]?.id ?? null;
   const sceneCapabilityId = chosenSceneId ?? selectedSceneId ?? firstSceneId ?? null;
-  const experiments = useQuery({
-    queryKey: queryKeys.experiment.list(projectId),
-    queryFn: () => fetchExperiments(projectId),
-    enabled: Boolean(projectId) && view === "experiments",
-  });
-  const availableModels = useQuery({
-    queryKey: queryKeys.model.catalog(workspaceId),
-    queryFn: ({ signal }) => listModels(undefined, workspaceId, signal),
-    enabled: view === "experiments",
-  });
-  // Eligibility is per stage: an image model has a keyframe binding, a video
-  // model has a video binding, and an experiment may branch either stage. Both
-  // views come from the same engine the runtime resolver uses.
-  const keyframeCandidates = useQuery({
-    queryKey: queryKeys.model.candidates(projectId, "image.generate"),
-    queryFn: () => listModelCandidates(projectId, "image.generate"),
-    enabled: Boolean(projectId) && view === "experiments",
-  });
-  const videoCandidates = useQuery({
-    queryKey: queryKeys.model.candidates(projectId, "video.generate"),
-    queryFn: () => listModelCandidates(projectId, "video.generate"),
-    enabled: Boolean(projectId) && view === "experiments",
-  });
-
   return (
     <div className="production-workspace" data-testid="production-mode">
-      <PageHeader title="项目总览" actions={<BatchFillActions projectId={projectId} />} />
+      <PageHeader
+        title={PROJECT_VIEW_LABELS.production}
+        actions={<BatchFillActions projectId={projectId} />}
+      />
 
       <Tabs
         label="制作内容"
@@ -111,7 +74,6 @@ export function ProductionPage({
                   scenes={Array.isArray(scenes.data) ? scenes.data : []}
                   shots={shots.data ?? []}
                   summary={summary.data}
-                  experimentCount={experiments.data?.length}
                   scenesLoading={scenes.isPending}
                   scenesError={scenes.isError}
                   shotsLoading={shots.isPending}
@@ -130,7 +92,7 @@ export function ProductionPage({
             ),
             workflow: (
               <section>
-                <WorkflowNavigator projectId={projectId} active={view === "workflow"} />
+                <ProductionWorkflowNavigator projectId={projectId} active={view === "workflow"} />
               </section>
             ),
             advanced: (
@@ -199,97 +161,6 @@ export function ProductionPage({
                 {!sceneCapabilityId && !revisionShotId && (
                   <p>先在剧本页准备故事，再到这里调整具体画面。</p>
                 )}
-              </section>
-            ),
-            experiments: (
-              <section>
-                <Field>
-                  尝试哪个镜头
-                  <Select
-                    aria-label="实验目标镜头"
-                    value={revisionShotId ?? ""}
-                    onChange={(event) => setSelectedShotId(event)}
-                  >
-                    {(shots.data ?? []).map((shot) => (
-                      <option key={shot.id} value={shot.id}>
-                        镜头 {shot.shot_number}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <ExperimentBranchPanel
-                  key={revisionShotId ?? "no-shot"}
-                  projectId={projectId}
-                  experiments={
-                    Array.isArray(experiments.data)
-                      ? experiments.data.filter((item) => item.source_shot_id === revisionShotId)
-                      : []
-                  }
-                  models={Array.isArray(availableModels.data) ? availableModels.data : []}
-                  modelCandidates={{
-                    // `undefined` keeps "not loaded yet" distinct from "no binding".
-                    keyframe: keyframeCandidates.data,
-                    video: videoCandidates.data,
-                  }}
-                  onCreateExperiment={async (input) => {
-                    // The key is derived from the experiment's identity, not from the
-                    // clock: the server treats a repeated key as the same draft, so a
-                    // double click or a retry cannot create a second branch that would
-                    // later run (and bill) twice. A genuinely new experiment changes the
-                    // name, stage, model or target shot.
-                    const identity = [
-                      revisionShotId ?? "no-shot",
-                      input.targetNodeKey,
-                      input.selected_model,
-                      input.name,
-                      input.promptOverride ?? "saved-shot-prompt",
-                    ].join("|");
-                    await createExperiment(projectId, {
-                      idempotency_key: `experiment:${identity}`,
-                      name: input.name,
-                      source_shot_id: revisionShotId,
-                      selected_model: input.selected_model,
-                      // The stage is part of the experiment's identity: it selects the
-                      // model purpose and which adoption scopes the branch can offer.
-                      parameters: {
-                        target_node_key: input.targetNodeKey,
-                        ...(input.promptOverride ? { prompt_override: input.promptOverride } : {}),
-                      },
-                    });
-                    await qc.invalidateQueries({ queryKey: queryKeys.experiment.list(projectId) });
-                  }}
-                  onStartExperiment={async (experimentId, targetNodeKey) => {
-                    const experiment = experiments.data?.find((item) => item.id === experimentId);
-                    if (!experiment?.source_shot_id) throw new Error("实验目标镜头不可用");
-                    // A new variant is not a way around an unresolved paid submission.
-                    // Re-read immediately before dispatch; a failed read fails closed.
-                    const workbench = await fetchShotWorkbench(
-                      projectId,
-                      experiment.source_shot_id,
-                    );
-                    if (
-                      stageOutcomeUnknown(
-                        workbench.trace,
-                        targetNodeKey === "keyframe" ? "image_keyframe" : "video",
-                      )
-                    ) {
-                      throw new ApiError("该阶段提交结果待对账", 409, "SUBMISSION_OUTCOME_UNKNOWN");
-                    }
-                    await startExperiment(projectId, experimentId, targetNodeKey);
-                    await qc.invalidateQueries({ queryKey: queryKeys.experiment.list(projectId) });
-                    await qc.invalidateQueries({
-                      queryKey: queryKeys.production.summary(projectId),
-                    });
-                  }}
-                  onDecideExperiment={async (experimentId, input) => {
-                    await decideExperiment(projectId, experimentId, input);
-                    await qc.invalidateQueries({ queryKey: queryKeys.experiment.list(projectId) });
-                    await qc.invalidateQueries({
-                      queryKey: queryKeys.production.summary(projectId),
-                    });
-                    await qc.invalidateQueries({ queryKey: queryKeys.shot.list(projectId) });
-                  }}
-                />
               </section>
             ),
           }[item.id],
