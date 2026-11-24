@@ -133,7 +133,7 @@ async def test_legacy_review_requires_fingerprint_and_all_three_choices(session,
         resolve_configuration={"review_fingerprint": review.review_fingerprint},
     )
     assert updated.media_config_version == 2
-    assert updated.bindings == historical
+    assert updated.bindings == {"historical_media_slots": historical}
     read = await service.read_project_configuration(project)
     assert read.migration_state == "ready"
     assert read.media.image.model_binding_id == image.id

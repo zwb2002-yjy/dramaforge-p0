@@ -33,9 +33,12 @@ async def test_explicit_model_query_uses_only_the_projects_workspace_binding_reg
         )
 
 
-async def test_generation_options_expose_profile_defaults_and_compiler_owned_editability(session):
+async def test_old_media_options_require_review_then_use_current_compiler_contract(session):
     from app.providers.model_profiles.orm import ProductionModelProfile
+    from app.providers.model_profiles.schemas import ProjectProfileUpdate
+    from app.providers.model_profiles.service import ProductionModelProfileService
     from app.providers.model_profiles.slots import ModelSlot
+    from app.shared.errors import ValidationAppError
     from tests.unit.test_workbench_execution import _video_manifest_with_contract
 
     project, binding, owner = await _seed(
@@ -53,7 +56,10 @@ async def test_generation_options_expose_profile_defaults_and_compiler_owned_edi
                 ModelSlot.VIDEO_SHOT.value: {
                     "slot": ModelSlot.VIDEO_SHOT.value,
                     "model_id": f"binding:{binding.id}",
-                    "native_options": {"resolution": "720p"},
+                    "native_options": {
+                        "resolution": "720p",
+                        "prompt_override": "private old prompt",
+                    },
                     "enabled": True,
                 }
             },
@@ -62,16 +68,43 @@ async def test_generation_options_expose_profile_defaults_and_compiler_owned_edi
         )
     )
     await session.commit()
-    result = await ModelInspectionService(session, actor=owner).get_model_capabilities(
-        project_id=project.id,
-        stage="video",
-        mode_id="first_frame",
+    profiles = ProductionModelProfileService(session)
+    review = await profiles.read_project_configuration(project)
+    assert review.migration_state == "needs_review"
+    old_choice = next(
+        item for item in review.configuration_conflicts if item.reason == "video.shot"
+    )
+    assert old_choice.has_saved_parameters
+    assert old_choice.parameters == {"resolution": "720p"}
+    service = ModelInspectionService(session, actor=owner)
+    with pytest.raises(ValidationAppError) as blocked:
+        await service.get_model_capabilities(
+            project_id=project.id, stage="video", mode_id="first_frame"
+        )
+    assert blocked.value.details["code"] == "MODEL_MEDIA_REVIEW_REQUIRED"
+    await profiles.save_project_configuration(
+        project=project,
+        actor_id=owner.id,
+        body=ProjectProfileUpdate.model_validate(
+            {
+                "expected_version": review.version,
+                "media": {
+                    "image": None,
+                    "video": {"model_binding_id": binding.id},
+                    "voice": None,
+                },
+                "resolve_configuration": {"review_fingerprint": review.review_fingerprint},
+            }
+        ),
+    )
+    result = await service.get_model_capabilities(
+        project_id=project.id, stage="video", mode_id="first_frame"
     )
     assert result.resolution.source == "project_profile"
     assert result.connection_label == "Agnes"
     assert result.generation_options["resolution"].editable
-    assert result.generation_options["resolution"].inherited_value == "720p"
-    assert result.generation_options["resolution"].inherited_source == "project_profile"
+    assert result.generation_options["resolution"].inherited_value is None
+    assert result.generation_options["resolution"].inherited_source == "contract_default"
     assert not result.generation_options["fps"].editable
     assert result.generation_options["fps"].reason == "compiler_unavailable"
 

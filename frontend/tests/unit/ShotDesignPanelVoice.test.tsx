@@ -243,7 +243,7 @@ describe("ShotDesignPanel dialogue and voice gates", () => {
       director_state: { voice: { voice_id: "voice-b", rate_percent: 10 } },
     });
     openVoice();
-    await findSelectOption(screen.getByLabelText("配音音色"), "沿用实例默认（目录声音甲）");
+    await findSelectOption(screen.getByLabelText("配音音色"), "沿用项目默认音色（目录声音甲）");
     await selectValue(screen.getByLabelText("配音音色"), "");
     save();
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));

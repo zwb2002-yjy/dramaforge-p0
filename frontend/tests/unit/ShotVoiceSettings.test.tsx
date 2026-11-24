@@ -72,7 +72,7 @@ describe("ShotVoiceSettings", () => {
     expect(screen.getByText(OPTIONS.notice!)).toBeInTheDocument();
     expectSelectValue(screen.getByLabelText("配音音色"), "");
     expect(
-      getSelectOption(screen.getByLabelText("配音音色"), "沿用实例默认（目录女声）"),
+      getSelectOption(screen.getByLabelText("配音音色"), "沿用项目默认音色（目录女声）"),
     ).toBeInTheDocument();
     expect(changed).not.toHaveBeenCalled();
 
@@ -148,7 +148,10 @@ describe("ShotVoiceSettings", () => {
   it.each(["unavailable", "missing"] as const)(
     "shows %s configuration without changing saved settings",
     async (status) => {
-      const notice = "本地配置说明：尚未连接或验证服务。";
+      const notice =
+        status === "missing"
+          ? "项目未配置语音模型；请在项目设置中选择语音模型后再生成配音。"
+          : "本地配置说明：尚未连接或验证服务。";
       vi.spyOn(globalThis, "fetch").mockImplementation(() =>
         json({
           ...OPTIONS,
@@ -158,6 +161,10 @@ describe("ShotVoiceSettings", () => {
       );
       const { changed } = renderSettings({ voice_id: "catalog-man", rate_percent: 5 });
       expect(await screen.findByText(notice)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "配置项目语音模型" })).toHaveAttribute(
+        "href",
+        "/settings/projects/project-1#project-voice-default",
+      );
       expect(
         screen.getByText(
           status === "unavailable" ? /已保存的语音模型当前不可用/ : /项目未配置语音模型/,

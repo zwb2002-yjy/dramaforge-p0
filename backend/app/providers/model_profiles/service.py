@@ -10,6 +10,7 @@ import hashlib
 import json
 from datetime import datetime
 from functools import lru_cache
+from itertools import chain
 from typing import Any, cast
 from uuid import UUID
 
@@ -21,6 +22,8 @@ from app.access.models import Project
 from app.providers.capabilities import Capability
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.catalog_publication import effective_publication_lifecycle
+from app.providers.errors import ProviderError
+from app.providers.manifest import ParameterSpec
 from app.providers.model_profiles.errors import (
     profile_not_found,
     profile_slot_unknown,
@@ -54,6 +57,7 @@ from app.providers.validator import validate_parameter
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 _MEDIA_PURPOSES = {"image": "keyframe", "video": "video", "voice": "voice"}
+_HISTORICAL_MEDIA_SLOTS = "historical_media_slots"
 
 
 @lru_cache(maxsize=1)
@@ -125,6 +129,14 @@ def parse_planning_bindings(raw: dict[str, object]) -> dict[ModelSlot, ModelSlot
     return parse_bindings(
         {slot: value for slot, value in raw.items() if slot.startswith("planning.")}
     )
+
+
+def _legacy_media_slots(profile: ProductionModelProfile) -> dict[str, object]:
+    return {
+        key: value
+        for key, value in profile.bindings.items()
+        if key.startswith(("visual.", "video."))
+    }
 
 
 class ProfileValidationReport:
@@ -252,7 +264,7 @@ class ProductionModelProfileService:
         self, project: Project, profile: ProductionModelProfile | None
     ) -> bool:
         if profile is not None:
-            return profile.media_config_version == 1
+            return profile.media_config_version == 1 or bool(_legacy_media_slots(profile))
         return bool(await self._legacy_project_bindings(project))
 
     async def _legacy_project_bindings(self, project: Project) -> list[ProjectProviderBinding]:
@@ -270,7 +282,8 @@ class ProductionModelProfileService:
     async def _project_configuration_review(
         self, project: Project, profile: ProductionModelProfile | None
     ) -> tuple[str, list[MediaConfigurationConflict]] | None:
-        if profile is not None and profile.media_config_version != 1:
+        slots = _legacy_media_slots(profile) if profile is not None else {}
+        if profile is not None and profile.media_config_version != 1 and not slots:
             return None
         legacy_bindings = await self._legacy_project_bindings(project)
         if profile is None and not legacy_bindings:
@@ -283,15 +296,22 @@ class ProductionModelProfileService:
                 )
             )
         ) if legacy_bindings else set()
-        conflicts = [
-            MediaConfigurationConflict(
-                purpose="image" if slot.startswith("visual.") else "video",
-                reason=slot,
-                model_id=raw.get("model_id") if isinstance(raw, dict) else None,
+        conflicts = []
+        if slots:
+            await self._ensure_workspace_registry(project.workspace_id)
+        for slot, raw in sorted(slots.items()):
+            data = raw if isinstance(raw, dict) else {}
+            model_id = data.get("model_id")
+            options = data.get("native_options")
+            conflicts.append(
+                MediaConfigurationConflict(
+                    purpose="image" if slot.startswith("visual.") else "video",
+                    reason=slot,
+                    model_id=model_id if isinstance(model_id, str) else None,
+                    parameters=self._review_parameters(model_id, options),
+                    has_saved_parameters=isinstance(options, dict) and bool(options),
+                )
             )
-            for slot, raw in sorted(profile.bindings.items() if profile else [])
-            if slot.startswith(("visual.", "video."))
-        ]
         conflicts.extend(
             MediaConfigurationConflict(
                 purpose="image" if row.purpose == "keyframe" else row.purpose,
@@ -302,17 +322,60 @@ class ProductionModelProfileService:
             )
             for row in legacy_bindings
         )
+        if profile is not None and profile.media_config_version == 2:
+            for purpose in _MEDIA_PURPOSES:
+                binding_id = getattr(profile, f"{purpose}_model_binding_id")
+                if binding_id is not None:
+                    conflicts.append(
+                        MediaConfigurationConflict(
+                            purpose=purpose,
+                            reason="saved_project_default",
+                            model_binding_id=binding_id,
+                        )
+                    )
         canonical = json.dumps(
             {
                 "project_id": str(project.id),
                 "version": profile.version if profile else 0,
                 "conflicts": [conflict.model_dump(mode="json") for conflict in conflicts],
+                "legacy_media_slots": slots,
                 "legacy_bindings": [str(row.id) for row in legacy_bindings],
             },
             sort_keys=True,
             separators=(",", ":"),
         )
         return hashlib.sha256(canonical.encode()).hexdigest(), conflicts
+
+    def _review_parameters(
+        self, model_id: object, raw: object
+    ) -> dict[str, str | int | float | bool]:
+        model = self._registry.get_or_none(model_id) if isinstance(model_id, str) else None
+        if model is None or not isinstance(raw, dict):
+            return {}
+        parameters: dict[str, list[ParameterSpec]] = {}
+        for spec in model.manifest.capability_specs.values():
+            for contract in (spec, *spec.modes.values()):
+                options = chain(contract.common_options.items(), contract.native_options.items())
+                for name, parameter in options:
+                    parameters.setdefault(name, []).append(parameter)
+        values = {}
+        for name, value in raw.items():
+            definitions = parameters.get(name, [])
+            if not definitions or any(parameter.sensitive for parameter in definitions):
+                continue
+            if not isinstance(value, (str, int, float, bool)):
+                continue
+            for parameter in definitions:
+                # Only catalog enums can expose a prior string value to the review UI.
+                if isinstance(value, str) and parameter.enum is None:
+                    continue
+                try:
+                    validate_parameter(name, value, parameter)
+                except ProviderError:
+                    continue
+                values[name] = value
+                break
+        return values
 
     async def _media_binding_projection(
         self, workspace_id: UUID, binding_id: UUID, *, media_type: str, purpose: str
@@ -530,11 +593,22 @@ class ProductionModelProfileService:
                     else {}
                 )
         if resolution is not None:
+            self._archive_legacy_media_slots(profile)
             profile.media_config_version = 2
         profile.updated_by = actor_id
         profile.updated_at = _now()
         await self._session.flush()
         return profile
+
+    @staticmethod
+    def _archive_legacy_media_slots(profile: ProductionModelProfile) -> None:
+        legacy_slots = _legacy_media_slots(profile)
+        if not legacy_slots:
+            return
+        profile.bindings = {
+            **{key: value for key, value in profile.bindings.items() if key not in legacy_slots},
+            _HISTORICAL_MEDIA_SLOTS: legacy_slots,
+        }
 
     @staticmethod
     def _require_planning_bindings(bindings: dict[ModelSlot, ModelSlotBinding]) -> None:

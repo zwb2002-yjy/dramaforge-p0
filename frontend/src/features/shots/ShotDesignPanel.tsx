@@ -617,7 +617,12 @@ function ShotDesignPanelContent(
       </Disclosure>
       <Disclosure compact title="配音" testId="shot-design-voice" lazy>
         {voiceSettings ? (
-          <ShotVoiceSettings projectId={projectId} value={voiceSettings} onChange={updateVoice} />
+          <ShotVoiceSettings
+            projectId={projectId}
+            returnTo={`/projects/${projectId}/scenes/${shot.scene_id}?shotId=${shot.id}`}
+            value={voiceSettings}
+            onChange={updateVoice}
+          />
         ) : (
           <p role="alert">配音设置无效，请联系管理员修复后再调整。</p>
         )}

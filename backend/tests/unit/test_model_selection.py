@@ -188,7 +188,7 @@ async def test_profile_binding_without_concrete_binding_fails_closed(
     await session.flush()
     with pytest.raises(ValidationAppError) as exc_info:
         await ModelSelectionService(session).select_video(project=project, intent=_intent())
-    assert exc_info.value.details["code"] == "MODEL_BINDING_MISSING"
+    assert exc_info.value.details["code"] == "MODEL_MEDIA_REVIEW_REQUIRED"
     assert exc_info.value.details["source"] == "project_profile"
 
 

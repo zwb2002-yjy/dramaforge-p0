@@ -15,6 +15,7 @@ const BATCH_REASON_LABELS: Record<string, string> = {
   NO_FORMAL_KEYFRAME: "缺少正式画面",
   SHOT_PROMPT_REQUIRED: "缺少画面描述",
   MODEL_BINDING_MISSING: "未选择模型",
+  MODEL_MEDIA_REVIEW_REQUIRED: "需要核对项目旧模型配置",
   MODEL_BINDING_UNAVAILABLE: "模型当前不可用",
   MODEL_UNAVAILABLE: "模型当前不可用",
   MODEL_CAPABILITY_UNSUPPORTED: "模型不支持此方式",

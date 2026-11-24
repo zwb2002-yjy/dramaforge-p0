@@ -280,7 +280,7 @@ async def test_missing_project_media_default_does_not_inherit_workspace_slot(
                 name="project",
                 version=1,
                 is_default=False,
-                bindings=_bindings(ModelSlot.VISUAL_KEYFRAME, "missing/image"),
+                bindings={},
                 created_by=user.id,
                 updated_by=user.id,
             ),

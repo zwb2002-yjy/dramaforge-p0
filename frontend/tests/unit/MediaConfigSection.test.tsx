@@ -98,10 +98,16 @@ describe("MediaConfigSection", () => {
       migration_state: "needs_review",
       review_fingerprint: FINGERPRINT,
       configuration_conflicts: [
-        { purpose: "image", reason: "visual.keyframe", model_id: "legacy-image" },
+        {
+          purpose: "image",
+          reason: "visual.keyframe",
+          model_id: "legacy-image",
+          parameters: { resolution: "720p" },
+          has_saved_parameters: true,
+        },
       ],
     });
-    expect(await screen.findByText(/legacy-image/)).toBeInTheDocument();
+    expect(await screen.findByText(/legacy-image/)).toHaveTextContent(/分辨率.*720p/);
     const reconcile = screen.getByRole("button", { name: "确认并保存三项默认" });
     expect(reconcile).toBeDisabled();
     await selectValue(screen.getByRole("combobox", { name: "图片默认" }), IMAGE_BINDING);

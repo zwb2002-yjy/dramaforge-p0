@@ -113,6 +113,8 @@ class MediaConfigurationConflict(BaseModel):
     reason: str
     model_id: str | None = None
     model_binding_id: UUID | None = None
+    parameters: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    has_saved_parameters: bool = False
 
 
 class ProjectProfileRead(BaseModel):

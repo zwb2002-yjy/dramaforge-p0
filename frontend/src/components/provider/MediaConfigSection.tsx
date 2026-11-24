@@ -10,6 +10,7 @@ import {
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import { Alert, Button, Card, ExternalLink, Field, Input, Select } from "../ui";
+import { literalLabel, parameterLabel } from "./modelKnowledge";
 
 const PURPOSES = [
   { id: "image", bindingPurpose: "keyframe", label: "图片默认" },
@@ -104,12 +105,24 @@ export function MediaConfigSection({
               <p>请核对旧配置，逐项选择模型或明确留下空项。</p>
               {Boolean(profile.configuration_conflicts?.length) && (
                 <ul>
-                  {profile.configuration_conflicts?.map((item, index) => (
-                    <li key={index}>
-                      {PURPOSES.find(({ id }) => id === item.purpose)?.label ?? item.purpose}
-                      {item.model_id ? ` · ${item.model_id}` : ""}
-                    </li>
-                  ))}
+                  {profile.configuration_conflicts?.map((item, index) => {
+                    const binding = bindings.data?.find(({ id }) => id === item.model_binding_id);
+                    const name = binding
+                      ? [binding.model_id, binding.connection_name].filter(Boolean).join(" · ")
+                      : item.model_id;
+                    const parameters = Object.entries(item.parameters ?? {});
+                    return (
+                      <li key={index}>
+                        {PURPOSES.find(({ id }) => id === item.purpose)?.label ?? item.purpose}
+                        {item.reason === "saved_project_default" ? "（已保存）" : "（旧记录）"}
+                        {name ? ` · ${name}` : ""}
+                        {parameters.map(
+                          ([key, value]) => ` · ${parameterLabel(key)} ${literalLabel(value)}`,
+                        )}
+                        {item.has_saved_parameters && "。请在需要的镜头重新核对并保存参数。"}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </>

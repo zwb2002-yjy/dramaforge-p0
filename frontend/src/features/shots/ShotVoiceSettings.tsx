@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 
-import { Button, Field, Select, Slider } from "../../components/ui";
+import { Button, ExternalLink, Field, Select, Slider } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import { fetchVoiceOptions, type ShotVoiceSettings as VoiceSettings } from "./api";
 import "./shot-voice-settings.css";
@@ -9,10 +9,12 @@ import "./shot-voice-settings.css";
 /** Configuration only: changing these controls never synthesizes or previews audio. */
 export function ShotVoiceSettings({
   projectId,
+  returnTo,
   value,
   onChange,
 }: {
   projectId: string;
+  returnTo?: string;
   value: VoiceSettings;
   onChange: (value: VoiceSettings) => void;
 }) {
@@ -35,6 +37,8 @@ export function ShotVoiceSettings({
   const defaultVoice = voices.find((voice) => voice.id === config?.default_voice);
   const rateLabel =
     rate === 0 ? "正常（0%）" : rate < 0 ? "放慢 " + -rate + "%" : "加快 " + rate + "%";
+  const settingsPath = `/settings/projects/${encodeURIComponent(projectId)}`;
+  const settingsHref = `${settingsPath}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}#project-voice-default`;
 
   return (
     <div className="shot-voice-settings" data-testid="shot-voice-settings">
@@ -67,8 +71,10 @@ export function ShotVoiceSettings({
               ）；不会自动切换到其他引擎。
             </p>
           )}
-          {config.status === "missing" && (
-            <p role="status">项目未配置语音模型；请在项目设置中选择后再生成配音。</p>
+          {config.status !== "configured" && (
+            <ExternalLink type="link" href={settingsHref}>
+              配置项目语音模型
+            </ExternalLink>
           )}
           {voices.length === 0 && config.status === "configured" && (
             <p role="status">当前语音模型未提供可选音色，已有设置不会被清空。</p>
@@ -90,7 +96,7 @@ export function ShotVoiceSettings({
           }
         >
           <option value="">
-            沿用实例默认
+            沿用项目默认音色
             {config?.default_voice
               ? "（" + (defaultVoice?.label ?? config.default_voice) + "）"
               : ""}

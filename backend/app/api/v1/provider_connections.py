@@ -823,18 +823,14 @@ async def list_project_bindings(
     details: list[ProjectBindingDetailRead] = []
     for row in rows:
         model = await session.get(ProviderModelBinding, row.model_binding_id)
-        if model is not None and model.workspace_id != project.workspace_id:
+        if model is None or model.workspace_id != project.workspace_id:
             continue
         entry = (
             await session.get(ModelCatalogEntry, model.catalog_entry_id)
-            if model is not None and model.catalog_entry_id is not None
+            if model.catalog_entry_id is not None
             else None
         )
-        connection = (
-            await session.get(ProviderConnection, model.connection_id)
-            if model is not None
-            else None
-        )
+        connection = await session.get(ProviderConnection, model.connection_id)
         if connection is not None and connection.workspace_id != project.workspace_id:
             continue
         details.append(
@@ -844,14 +840,10 @@ async def list_project_bindings(
                 purpose=row.purpose,
                 model_binding_id=row.model_binding_id,
                 selection_strategy=row.selection_strategy,
-                model_id=model.model_id if model is not None else None,
-                display_name=(
-                    entry.display_name
-                    if entry is not None
-                    else (model.model_id if model is not None else None)
-                ),
+                model_id=model.model_id,
+                display_name=entry.display_name if entry is not None else model.model_id,
                 provider_type=connection.provider_type if connection is not None else None,
-                model_binding_enabled=model.enabled if model is not None else None,
+                model_binding_enabled=model.enabled,
             )
         )
     return details
