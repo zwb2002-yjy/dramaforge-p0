@@ -14,6 +14,7 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
 from app.config import clear_settings_cache, get_settings
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.events.models import EventLog, OutboxEvent
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.main import create_app
 from app.production.models import GraphVersion, ProductionGraph
@@ -560,6 +561,22 @@ async def _formal_snapshot(
         }
 
 
+async def _delivery_notices(
+    factory: async_sessionmaker[AsyncSession], project_id: str,
+) -> list[tuple[EventLog, OutboxEvent]]:
+    async with factory() as session:
+        rows = await session.execute(
+            select(EventLog, OutboxEvent)
+            .join(OutboxEvent, OutboxEvent.event_id == EventLog.event_id)
+            .where(
+                EventLog.project_id == UUID(project_id),
+                EventLog.event_type == "delivery_facts_changed",
+                OutboxEvent.topic == "production.facts.v1",
+            )
+        )
+        return [(event, outbox) for event, outbox in rows]
+
+
 def test_editing_http_lifecycle_preserves_formal_facts(
     api: tuple[TestClient, async_sessionmaker[AsyncSession]],
 ) -> None:
@@ -649,6 +666,42 @@ def test_editing_http_lifecycle_preserves_formal_facts(
     assert exported.json()["duration_seconds"] == 1.25
     assert exported.json()["production_lineage"] == created_body["production_lineage"]
     assert _run(factory, _formal_snapshot(factory, project_id)) == before
+    unchanged = client.patch(
+        f"/api/v1/projects/{project_id}/edit-sessions/{session_id}/episode",
+        json={"episode_id": None, "expected_session_version": 2},
+        headers={CSRF_HEADER: _csrf(client)},
+    )
+    assert unchanged.status_code == 200 and unchanged.json()["version"] == 2
+    notices = _run(factory, _delivery_notices(factory, project_id))
+    assert len(notices) == 2
+    for event, outbox in notices:
+        assert event.aggregate_type == "project" and event.aggregate_id == UUID(project_id)
+        assert outbox.payload == event.payload == {
+            "project_id": project_id,
+            "actor_id": str(event.actor_id),
+            "notice": {"kind": "delivery_facts_changed", "project_id": project_id},
+        }
+
+
+def test_new_episode_import_notifies_once_after_success(
+    api: tuple[TestClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    client, factory = api
+    _register(client)
+    project_id = _create_project(client, name="Episode fact notices")
+    url = f"/api/v1/projects/{project_id}/scripts/import"
+    body = {
+        "filename": "episode.md",
+        "text": "# Episode 1 — A Day\n## Scene 1 — Studio / night\n### Shot 1 — medium\n"
+        "Visual: The lantern lights the room.\nDialogue: Welcome.\n",
+    }
+    first = client.post(url, json=body, headers={CSRF_HEADER: _csrf(client)})
+    replay = client.post(url, json=body, headers={CSRF_HEADER: _csrf(client)})
+    assert first.status_code == replay.status_code == 200, (first.text, replay.text)
+    assert first.json()["import_outcome"] == "created"
+    assert replay.json()["import_outcome"] == "reused"
+    assert first.json()["episode_id"] == replay.json()["episode_id"]
+    assert len(_run(factory, _delivery_notices(factory, project_id))) == 1
 
 
 def test_editing_http_rejects_lineage_and_missing_csrf(

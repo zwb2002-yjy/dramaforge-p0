@@ -34,6 +34,7 @@ from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.branches import branch_priority
 from app.execution.experiment_nodes import queue_branch_nodes
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.production.application.events import append_delivery_facts_changed
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.delivery_graph import FINAL_FILM_FORMAT, FINAL_FILM_NODE, delivery_graph
 from app.production.media_egress import media_egress_preview
@@ -2329,6 +2330,9 @@ async def _stage_final_film_delivery(
                 },
             )
         )
+    await append_delivery_facts_changed(
+        session, project_id=run.project_id, actor_id=run.created_by,
+    )
     return artifact
 
 

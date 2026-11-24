@@ -34,6 +34,7 @@ from app.editing.timeline_schema import (
 from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.run_state import ExecuteNodeResult
+from app.production.application.events import append_delivery_facts_changed
 from app.production.delivery_graph import EDIT_RENDER_NODE, delivery_graph
 from app.production.edit_render_plan import build_render_plan
 from app.production.final_film_uploads import lock_active_render, sync_failed_export
@@ -467,7 +468,9 @@ async def execute_edit_session_render(
     run.result_artifact_id = mp4.id
     run.status = "completed"
     run.finished_at = datetime.now(UTC)
-    await session.flush()
+    await append_delivery_facts_changed(
+        session, project_id=run.project_id, actor_id=run.created_by,
+    )
     return ExecuteNodeResult(
         node_run_id=run.id,
         artifact_id=mp4.id,

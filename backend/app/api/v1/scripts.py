@@ -21,7 +21,8 @@ from app.assets.models import (
     Shot,
     ShotChangeProposal,
 )
-from app.assets.script_import import import_script
+from app.assets.script_import import IMPORT_OUTCOME_CREATED, import_script
+from app.production.application.events import append_delivery_facts_changed
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 router = APIRouter(tags=["scripts"], dependencies=[Depends(require_selected_workspace)])
@@ -298,6 +299,8 @@ async def import_project_script(
         actor=user,
     )
     # Canonical references are intentionally not fabricated during import.
+    if result.outcome == IMPORT_OUTCOME_CREATED:
+        await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return ScriptImportResponse(
         script_document_id=result.script_document_id,

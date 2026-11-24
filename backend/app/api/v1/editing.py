@@ -37,6 +37,7 @@ from app.director.turn_service import DirectorTurnService
 from app.editing.adapter import EditingAdapter
 from app.editing.models import EditSession
 from app.editing.timeline_builder import build_edit_session_for_project
+from app.production.application.events import append_delivery_facts_changed
 from app.production.edit_session_render import create_edit_session_render
 from app.production.episode_delivery import EpisodeDeliveryItem, EpisodeDeliveryService
 from app.production.final_film import TimelinePreviewRead, preview_timeline
@@ -237,6 +238,7 @@ async def create_edit_session(
         project_id=project_id,
         session_id=UUID(str(built["session_id"])),
     )
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return _edit_session_read(row)
 
@@ -312,6 +314,7 @@ async def save_edit_timeline(
         scope_entity_id=saved.id,
         reason=f"User saved EditSession version {saved.version}.",
     )
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return _edit_session_read(saved)
 
@@ -348,6 +351,8 @@ async def switch_edit_session_episode(
         episode_id=body.episode_id,
         expected_session_version=body.expected_session_version,
     )
+    if updated.version != body.expected_session_version:
+        await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return _edit_session_read(updated)
 

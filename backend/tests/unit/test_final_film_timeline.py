@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User
-from app.assets.models import Shot
+from app.assets.models import Episode, Shot
+from app.contracts.delivery_verification import BoundDeliveryOutput, EpisodeExportSlot
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
+from app.events.models import EventLog
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.final_film import (
     _load_timeline_refs,
@@ -22,10 +24,16 @@ from app.runtime.scheduler import NodeRunScheduler
 from app.shared.base import Base
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.storage.minio_store import get_object_store, reset_object_store_for_tests
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from fixtures.final_film_seed import _fake_enqueue, _seed_project, _seed_renderable_final_film
+
+
+async def _delivery_notice_count(session: AsyncSession, project_id: UUID) -> int:
+    return int(await session.scalar(select(func.count()).select_from(EventLog).where(
+        EventLog.project_id == project_id, EventLog.event_type == "delivery_facts_changed",
+    )) or 0)
 
 
 @pytest.fixture
@@ -858,13 +866,16 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
 
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", _fake_enqueue)
     project, user, edit, _shots, _videos = await _seed_renderable_final_film(session, shot_count=2)
+    episode = await session.scalar(select(Episode).where(Episode.project_id == project.id))
+    assert episode is not None
+    edit.episode_id = episode.id
     clips = [dict(clip) for clip in edit.timeline["clips"]]
     for index, clip in enumerate(clips):
         clip["subtitle"] = f"字幕 {index + 1}"
     edit.timeline = {"clips": clips, "metadata": {}}
     await session.commit()
 
-    async def render(key):
+    async def render(key: str, binding: BoundDeliveryOutput | None = None):
         queued = await queue_final_film_render(
             session,
             project_id=project.id,
@@ -873,6 +884,7 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
             actor_id=user.id,
             idempotency_key=key,
             name="Re-export",
+            delivery_output=binding,
         )
         run = await session.get(NodeRun, queued.node_run_id)
         run.status = "running"
@@ -884,13 +896,41 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
     first = await render("reexport:first")
     assert first.result.subtitle_artifact_id is not None
     assert first.result.subtitle_cue_count > 0
+    assert await _delivery_notice_count(session, project.id) == 1
 
-    # Same timeline version, deliberately exported again.
-    second = await render("reexport:second")
+    # Same timeline and bytes, with a new receipt bound to the approved plan slot.
+    plan = BoundDeliveryOutput(
+        master_run_id=uuid4(), plan_id=uuid4(), control_epoch=1, project_id=project.id,
+        flow_instance_id=uuid4(), step_id=uuid4(), plan_revision=1,
+        plan_hash="a" * 64, definition_hash="b" * 64,
+        slot=EpisodeExportSlot(
+            flow_key="episode_delivery", step_key="collect_exports", field="episode_exports",
+        ),
+    )
+    second = await render("reexport:second", plan)
     assert second.result is not None, "a re-export must stay readable"
     assert second.result.artifact_id == first.result.artifact_id
     assert second.result.subtitle_artifact_id == first.result.subtitle_artifact_id
     assert second.result.subtitle_cue_count == first.result.subtitle_cue_count
+    receipt = await session.scalar(
+        select(Export).where(Export.render_node_run_id == second.node_run_id)
+    )
+    assert receipt is not None
+    assert receipt.manifest["delivery_output"] == plan.model_dump(mode="json")
+    assert await _delivery_notice_count(session, project.id) == 2
+
+    replay = await queue_final_film_render(
+        session,
+        project_id=project.id,
+        edit_session_id=edit.id,
+        expected_timeline_version=edit.version,
+        actor_id=user.id,
+        idempotency_key="reexport:second",
+        name="Re-export",
+        delivery_output=plan,
+    )
+    assert replay.node_run_id == second.node_run_id
+    assert await _delivery_notice_count(session, project.id) == 2
 
 
 @pytest.mark.asyncio
@@ -926,6 +966,7 @@ async def test_subtitle_store_failure_does_not_publish_half_an_export(session, m
     with pytest.raises(OSError, match="subtitle write failure"):
         await execute_final_film_node_run(session, run=run, node=node, obj_store=store)
     assert run.status == "failed"
+    assert await _delivery_notice_count(session, run.project_id) == 0
     assert (
         list(
             (

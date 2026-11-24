@@ -54,6 +54,15 @@ class ProjectChanged(BaseModel):
     project_version: int = Field(ge=1)
 
 
+class DeliveryFactsChanged(BaseModel):
+    """Committed delivery facts changed; the reader resolves the current project scope."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["delivery_facts_changed"] = "delivery_facts_changed"
+    project_id: UUID
+
+
 class MasterRunChanged(BaseModel):
     """Control/state change of one continuous goal; no goal text or plan body."""
 
@@ -124,7 +133,7 @@ class ProjectEgressPolicyChanged(BaseModel):
 
 ProductionNotice = Annotated[
     ExecutionAccepted | ExecutionChanged | FormalSelected | ProposalDecided | ProjectChanged
-    | MasterRunChanged | MasterRunPlanProposed | MasterRunPlanApplied
+    | DeliveryFactsChanged | MasterRunChanged | MasterRunPlanProposed | MasterRunPlanApplied
     | BusinessFlowChanged | BusinessStepChanged
     | ProjectEgressPolicyChanged,
     Field(discriminator="kind"),
@@ -132,7 +141,7 @@ ProductionNotice = Annotated[
 
 
 def notice_scope(notice: ProductionNotice) -> tuple[str, UUID]:
-    if isinstance(notice, ProjectChanged):
+    if isinstance(notice, (ProjectChanged, DeliveryFactsChanged)):
         return "project", notice.project_id
     if isinstance(notice, ProjectEgressPolicyChanged):
         return "project_egress_policy", notice.project_id

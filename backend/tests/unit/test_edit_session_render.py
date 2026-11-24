@@ -8,6 +8,7 @@ import pytest
 from app.config import get_settings
 from app.delivery.models import Export
 from app.editing.adapter import EditingAdapter
+from app.events.models import EventLog
 from app.execution.models import Artifact, NodeRun
 from app.production.edit_session_render import (
     create_edit_session_render,
@@ -82,6 +83,10 @@ async def test_render_freezes_the_version_and_delivers_mp4_and_srt(
     assert snapshot["timeline_hash"] == export.timeline_hash
     assert snapshot["export_id"] == str(export.id)
     assert len(snapshot["instructions"]) == 1
+    notices = select(EventLog).where(
+        EventLog.project_id == project.id, EventLog.event_type == "delivery_facts_changed",
+    )
+    assert await session.scalar(notices) is None
 
     materialized = await GraphService(session).materialize_definition(
         version_id=run.graph_version_id
@@ -114,6 +119,10 @@ async def test_render_freezes_the_version_and_delivers_mp4_and_srt(
     assert delivered.id == expected_id
     srt = (await store.get_bytes(object_key=subtitle.object_key)).decode("utf-8")
     assert "1\n00:00:00,000 --> 00:00:05,000" in srt
+    notice = (await session.scalars(notices)).one()
+    assert notice.payload["notice"] == {
+        "kind": "delivery_facts_changed", "project_id": str(project.id),
+    }
 
 
 @pytest.mark.asyncio
