@@ -1,9 +1,11 @@
 """Profile defaults must reach the same frozen plan as saved Shot settings."""
 
 import pytest
-from app.production.workbench_execution import WorkbenchExecutionService
+from app.access.models import Project, User
+from app.production.workbench_execution import WorkbenchExecutionError, WorkbenchExecutionService
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.model_profiles.slots import ModelSlot
+from app.providers.models import ProviderModelBinding
 from tests.unit.test_workbench_execution import (
     _input,
     _seed,
@@ -13,8 +15,6 @@ from tests.unit.test_workbench_execution import (
 
 
 async def test_saved_shot_contract_change_requires_explicit_review_before_preflight(session):
-    from app.production.workbench_execution import WorkbenchExecutionError
-
     project, binding, user = await _seed(session, manifest_override=_video_manifest_with_contract())
     shot, _ = await _seed_video_shot(session, project=project, user=user)
     service = WorkbenchExecutionService(session, user_id=user.id)
@@ -52,8 +52,6 @@ async def test_uncompilable_saved_option_or_unknown_mode_is_rejected_before_queu
     mode,
     code,
 ):
-    from app.production.workbench_execution import WorkbenchExecutionError
-
     project, binding, user = await _seed(session, manifest_override=_video_manifest_with_contract())
     shot, _ = await _seed_video_shot(session, project=project, user=user)
     shot.director_state = {"generation_settings": {"video": {"native_options": options}}}
@@ -72,8 +70,6 @@ async def test_uncompilable_saved_option_or_unknown_mode_is_rejected_before_queu
 
 
 async def test_contract_without_legal_default_never_guesses_five_seconds(session):
-    from app.production.workbench_execution import WorkbenchExecutionError
-
     manifest = _video_manifest_with_contract()
     manifest["operations"]["video.generate"]["input_contracts"]["image_to_video"]["common_options"][
         "duration_seconds"
@@ -92,30 +88,59 @@ async def test_contract_without_legal_default_never_guesses_five_seconds(session
     assert error.value.details["code"] == "MODEL_DURATION_REQUIRED"
 
 
-@pytest.mark.parametrize("project_default", [False, True])
-async def test_saved_profile_duration_enters_plan_and_shot_can_override_or_clear(
-    session,
-    project_default,
-):
-    project, binding, user = await _seed(session, manifest_override=_video_manifest_with_contract())
-    shot, _ = await _seed_video_shot(session, project=project, user=user)
-    profile = ProductionModelProfile(
+def _saved_video_profile(
+    project: Project,
+    binding: ProviderModelBinding,
+    user: User,
+    *,
+    options: dict[str, object],
+    project_default: bool = True,
+) -> ProductionModelProfile:
+    return ProductionModelProfile(
         workspace_id=project.workspace_id,
         project_id=project.id if project_default else None,
         name="saved generation defaults",
         version=1,
         is_default=not project_default,
+        video_model_binding_id=binding.id if project_default else None,
         bindings={
             ModelSlot.VIDEO_SHOT.value: {
                 "slot": ModelSlot.VIDEO_SHOT.value,
-                "model_id": "agnes/unit-agnes-video",
-                "native_options": {"duration_seconds": 4},
+                "model_id": f"binding:{binding.id}",
+                "native_options": options,
                 "enabled": True,
             }
         },
         created_by=user.id,
         updated_by=user.id,
     )
+
+
+async def test_legacy_workspace_options_require_explicit_project_model_selection(session):
+    project, binding, user = await _seed(session, manifest_override=_video_manifest_with_contract())
+    shot, _ = await _seed_video_shot(session, project=project, user=user)
+    session.add(
+        _saved_video_profile(
+            project, binding, user, options={"duration_seconds": 4}, project_default=False
+        )
+    )
+    await session.flush()
+    service = WorkbenchExecutionService(session, user_id=user.id)
+    request = _input(project_id=project.id, shot_id=shot.id, requested_binding_id=None)
+    with pytest.raises(WorkbenchExecutionError) as error:
+        await service.build_plan(project=project, execution_input=request)
+    assert error.value.details["code"] == "MODEL_BINDING_MISSING"
+    explicit = _input(project_id=project.id, shot_id=shot.id, requested_binding_id=binding.id)
+    plan = await service.build_plan(project=project, execution_input=explicit)
+    assert plan.resolved_model.provider_model_binding_id == binding.id
+    assert plan.duration_seconds == 5
+    assert plan.option_sources["duration_seconds"] == "contract_default"
+
+
+async def test_saved_profile_duration_enters_plan_and_shot_can_override_or_clear(session):
+    project, binding, user = await _seed(session, manifest_override=_video_manifest_with_contract())
+    shot, _ = await _seed_video_shot(session, project=project, user=user)
+    profile = _saved_video_profile(project, binding, user, options={"duration_seconds": 4})
     session.add(profile)
     await session.flush()
     service = WorkbenchExecutionService(session, user_id=user.id)
@@ -123,9 +148,7 @@ async def test_saved_profile_duration_enters_plan_and_shot_can_override_or_clear
     inherited = await service.build_plan(project=project, execution_input=request)
     assert inherited.duration_seconds == 4
     assert inherited.effective_options["duration_seconds"] == 4
-    assert inherited.option_sources["duration_seconds"] == (
-        "project_profile" if project_default else "workspace_profile"
-    )
+    assert inherited.option_sources["duration_seconds"] == "project_profile"
     shot.director_state = {
         "generation_settings": {
             "video": {
@@ -162,22 +185,8 @@ async def test_diagnostic_and_execution_preview_compile_identical_saved_eight_se
     project, binding, user = await _seed(session, manifest_override=manifest)
     shot, _ = await _seed_video_shot(session, project=project, user=user)
     session.add(
-        ProductionModelProfile(
-            workspace_id=project.workspace_id,
-            project_id=project.id,
-            name="eight second profile",
-            version=1,
-            is_default=False,
-            bindings={
-                ModelSlot.VIDEO_SHOT.value: {
-                    "slot": ModelSlot.VIDEO_SHOT.value,
-                    "model_id": f"binding:{binding.id}",
-                    "native_options": {"duration_seconds": 8, "resolution": "720p"},
-                    "enabled": True,
-                }
-            },
-            created_by=user.id,
-            updated_by=user.id,
+        _saved_video_profile(
+            project, binding, user, options={"duration_seconds": 8, "resolution": "720p"}
         )
     )
     await session.commit()
@@ -190,6 +199,7 @@ async def test_diagnostic_and_execution_preview_compile_identical_saved_eight_se
     )
     service = WorkbenchExecutionService(session, user_id=user.id)
     plan = await service.build_plan(project=project, execution_input=request)
+    assert plan.option_sources["duration_seconds"] == "project_profile"
     execution = await service.preview_compiler_contract(project=project, plan=plan)
     diagnostic = await ModelInspectionService(session, actor=user).preview_generation_compile(
         project_id=project.id,
