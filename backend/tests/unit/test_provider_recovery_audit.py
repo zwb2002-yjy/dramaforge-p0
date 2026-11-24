@@ -3,6 +3,7 @@
 import pytest
 from app.execution.models import ProviderOperation
 from app.execution.provider_recovery_audit import audit_provider_recovery
+from app.production.models import ExperimentBranch
 from sqlalchemy import select
 from tests.unit.test_provider_recovery import recovery as recovery
 from tests.unit.test_provider_recovery import seed
@@ -62,8 +63,9 @@ async def test_recovery_audit_has_bounded_stable_cursor(recovery):
     ("rejected", "EXPERIMENT_SUBMISSION_RETIRED"),
     ("unknown_submission", "PROVIDER_SUBMISSION_UNKNOWN"),
 ])
+@pytest.mark.parametrize("archived_downstream", [False, True])
 async def test_retired_work_does_not_admit_create_or_change_existing_operation(
-    recovery, monkeypatch, operation_status, code,
+    recovery, monkeypatch, operation_status, code, archived_downstream,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -79,7 +81,16 @@ async def test_retired_work_does_not_admit_create_or_change_existing_operation(
     async with recovery.factory() as session:
         run = await session.get(NodeRun, run_id)
         assert run is not None
-        run.input_snapshot = {**run.input_snapshot, "experiment_id": str(uuid4())}
+        if archived_downstream:
+            run.input_snapshot = {**run.input_snapshot, "execution_branch": "formal"}
+            session.add(ExperimentBranch(
+                project_id=run.project_id, created_by=recovery.user.id,
+                idempotency_key="legacy-adoption", name="Historical adoption", status="accepted",
+                comparison={"adoption_scope": "keyframe_rerun_downstream",
+                            "downstream_run_ids": [str(run.id)]},
+            ))
+        else:
+            run.input_snapshot = {**run.input_snapshot, "experiment_id": str(uuid4())}
         operation = await session.scalar(select(ProviderOperation))
         assert operation is not None
         if operation_status is None:
@@ -98,6 +109,88 @@ async def test_retired_work_does_not_admit_create_or_change_existing_operation(
         rows = (await session.scalars(select(ProviderOperation))).all()
         assert [row.status for row in rows] == ([operation_status] if operation_status else [])
     prepare.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("operation_status", "remote_id", "code"), [
+    (None, None, "EXPERIMENT_SUBMISSION_RETIRED"),
+    ("unknown_submission", None, "PROVIDER_SUBMISSION_UNKNOWN"),
+    ("submitted", "legacy-voice-id", "VOICE_OPERATION_ALREADY_SUBMITTED"),
+])
+async def test_archived_adoption_voice_dependency_cannot_reach_adapter(
+    recovery, monkeypatch, operation_status, remote_id, code,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.execution.models import GraphNode, NodeRun
+    from app.execution.voice_path import execute_voice_node_run
+    from app.shared.errors import ValidationAppError
+
+    adapter = AsyncMock(side_effect=AssertionError("historical voice cannot send new speech"))
+    monkeypatch.setattr("app.execution.voice_path.get_voice_adapter", adapter)
+    (run_id,) = await seed(recovery, remote=False)
+    async with recovery.factory() as session:
+        run = await session.get(NodeRun, run_id)
+        node = await session.get(GraphNode, run.graph_node_id)
+        node.node_type = node.node_key = "voice"
+        run.input_snapshot = {
+            "execution_branch": "formal",
+            "voice_execution": {
+                "engine": "edge-tts", "voice": "synthetic", "engine_version": "archived",
+            },
+        }
+        session.add(ExperimentBranch(
+            project_id=run.project_id, created_by=recovery.user.id,
+            idempotency_key="legacy-voice-adoption", name="Archived voice prerequisite",
+            status="accepted", comparison={"adoption_scope": "keyframe_rerun_downstream",
+                                           "downstream_run_ids": [str(run.id)]},
+        ))
+        operation = await session.scalar(select(ProviderOperation))
+        if operation_status is None:
+            await session.delete(operation)
+        else:
+            operation.status = operation_status
+            operation.provider_operation_id = remote_id
+        await session.commit()
+        with pytest.raises(ValidationAppError) as exc:
+            await execute_voice_node_run(
+                session, run=run, node=node, snapshot=run.input_snapshot,
+                store=SimpleNamespace(), prompt="synthetic",
+            )
+        assert exc.value.details["code"] == code
+        operations = (await session.scalars(select(ProviderOperation))).all()
+        assert [(row.status, row.provider_operation_id) for row in operations] == (
+            [(operation_status, remote_id)] if operation_status else []
+        )
+    adapter.assert_not_awaited()
+
+
+async def test_archive_membership_is_an_exact_same_project_list_lookup(recovery):
+    from app.access.models import Project
+    from app.execution.branches import is_retired_experiment_run
+    from app.execution.models import NodeRun
+
+    (run_id,) = await seed(recovery)
+    async with recovery.factory() as session:
+        run = await session.get(NodeRun, run_id)
+        foreign = Project(
+            workspace_id=recovery.project.workspace_id, name="Another project", stage="draft",
+            aspect_ratio="16:9", budget_limit=0,
+        )
+        session.add(foreign)
+        await session.flush()
+        session.add_all([
+            ExperimentBranch(
+                project_id=foreign.id, created_by=recovery.user.id, idempotency_key="foreign",
+                name="Foreign link", comparison={"downstream_run_ids": [str(run.id)]},
+            ),
+            ExperimentBranch(
+                project_id=run.project_id, created_by=recovery.user.id, idempotency_key="near",
+                name="Different value", comparison={"downstream_run_ids": [f"{run.id}:other"]},
+            ),
+        ])
+        await session.flush()
+        assert not await is_retired_experiment_run(session, run)
 
 
 async def test_worker_never_uses_current_connection_when_frozen_identity_is_missing(recovery):

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.voice import VoiceExecutionSpec
 from app.execution.artifact_lineage import get_or_create_artifact
+from app.execution.branches import is_retired_experiment_run
 from app.execution.models import GraphNode, NodeRun, ProviderOperation
 from app.providers.voice_config import voice_identity
 from app.providers.voice_runtime import get_voice_adapter
@@ -57,6 +58,24 @@ async def execute_voice_node_run(
         .order_by(ProviderOperation.attempt_no.desc(), ProviderOperation.created_at.desc())
         .limit(1)
     )
+    if await is_retired_experiment_run(session, run):
+        if operation is not None:
+            if operation.status == "unknown_submission" or (
+                operation.status == "submission_started" and not operation.provider_operation_id
+            ):
+                raise ValidationAppError(
+                    "历史配音提交结果未知，请核对原操作",
+                    details={"code": "PROVIDER_SUBMISSION_UNKNOWN"},
+                )
+            if operation.provider_operation_id:
+                raise ValidationAppError(
+                    "历史配音已提交，请核对原操作",
+                    details={"code": "VOICE_OPERATION_ALREADY_SUBMITTED"},
+                )
+        raise ValidationAppError(
+            "历史实验任务只可核对已提交的操作",
+            details={"code": "EXPERIMENT_SUBMISSION_RETIRED"},
+        )
     request_fingerprint = hashlib.sha256(
         json.dumps(
             {"text": prompt, "input_hash": run.input_hash, "voice": spec.model_dump(mode="json")},

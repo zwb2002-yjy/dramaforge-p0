@@ -927,10 +927,13 @@ async def test_terminal_execution_changed_is_emitted_by_database_pg(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("archived_downstream", [False, True])
 async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
     pg_session: AsyncSession,
+    archived_downstream: bool,
 ) -> None:
     from app.api.v1.production import production_candidate_branch_history
+    from app.execution.branches import is_retired_experiment_run
     from app.execution.models import GraphNode
     from app.production.models import GraphVersion, ProductionGraph
 
@@ -953,20 +956,30 @@ async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
                      display_name="Video")
     pg_session.add(node)
     await pg_session.flush()
+    branch_snapshot = (
+        {"execution_branch": "formal"} if archived_downstream else {"experiment_id": str(branch.id)}
+    )
     run = NodeRun(project_id=project.id, graph_version_id=version.id, graph_node_id=node.id,
                   idempotency_key=f"exp-{uuid4()}", input_hash="c" * 64, status="failed",
-                  input_snapshot={"experiment_id": str(branch.id), "node_key": "video"},
+                  input_snapshot={**branch_snapshot, "node_key": "video"},
                   created_by=user.id)
     pg_session.add(run)
     await pg_session.flush()
-    branch.status = "running"
-    branch.parameters = {**branch.parameters, "run_ids": [str(run.id)]}
+    if archived_downstream:
+        branch.status = "accepted"
+        branch.comparison = {
+            "adoption_scope": "keyframe_rerun_downstream", "downstream_run_ids": [str(run.id)],
+        }
+    else:
+        branch.status = "running"
+        branch.parameters = {**branch.parameters, "run_ids": [str(run.id)]}
     await pg_session.commit()
     await pg_session.execute(text("SET ROLE dramaforge_app"))
     pg_session.info["selected_workspace_id"] = seeded["workspace"].id
     try:
         await set_rls_context(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
                               project_id=project.id)
+        assert await is_retired_experiment_run(pg_session, run)
         history = await production_candidate_branch_history(
             project_id=project.id, user=user, session=pg_session, shot_id=shot.id,
         )

@@ -336,7 +336,7 @@ async def test_time_bound_advances_only_past_attempted_row_and_retries_after_wra
 
 
 @pytest.mark.parametrize("mode", ["normal", "recovery_only"])
-@pytest.mark.parametrize("experiment", [False, True])
+@pytest.mark.parametrize("experiment", [None, "direct", "downstream"])
 async def test_remote_identity_resumes_interrupted_download_with_zero_create(
     recovery, monkeypatch, mode, experiment
 ):
@@ -347,6 +347,7 @@ async def test_remote_identity_resumes_interrupted_download_with_zero_create(
 
     from app.config import get_settings
     from app.execution.models import Artifact
+    from app.production.models import ExperimentBranch
     from app.providers.execution_identity import ExecutionIdentitySnapshot
     from app.providers.runtime import PollResult, ProviderResumeToken, ProviderRuntimeResolver
     from PIL import Image
@@ -380,8 +381,16 @@ async def test_remote_identity_resumes_interrupted_download_with_zero_create(
         node.node_key = "keyframe"
         run = await session.get(NodeRun, run_id)
         run.input_snapshot = {"execution_identity": identity.model_dump(mode="json")}
-        if experiment:
+        if experiment == "direct":
             run.input_snapshot = {**run.input_snapshot, "experiment_id": str(uuid4())}
+        elif experiment == "downstream":
+            run.input_snapshot = {**run.input_snapshot, "execution_branch": "formal"}
+            session.add(ExperimentBranch(
+                project_id=run.project_id, created_by=recovery.user.id,
+                idempotency_key="legacy-adopted-downstream", name="Archived adoption",
+                status="accepted", comparison={"adoption_scope": "keyframe_rerun_downstream",
+                                               "downstream_run_ids": [str(run.id)]},
+            ))
         operation = await session.scalar(select(ProviderOperation))
         operation.selection_plan = {"execution_identity": identity.model_dump(mode="json")}
         operation.request_summary = dict(operation.selection_plan)
