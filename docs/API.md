@@ -1655,10 +1655,10 @@ turn_kind='workflow'表示原固定Runtime Flow这个不同事实/冻结协议�
 验证：旧端点404、新读端点零写入/零模型调用、所有前端消费者/生成类型迁完、历史hash保持、
 新schema无旧键；归T07/T10/T14和现有canonical/import/API门，当前没有代码改名已完成声明。
 
-## 运行准入只读状态（D8补充目标，未实施）
+## 运行准入只读状态
 
-当前router.py的`GET /api/v1/status`仅返回status/api；目标增加
-`runtime_admission_mode:"normal"|"maintenance"|"recovery_only"`，取可信Settings，不接受请求覆盖。
+`GET /api/v1/status` 返回 `status`、`api` 和 `runtime_admission_mode`。进程从部署配置读取
+`normal`、`maintenance` 或 `recovery_only`。客户端按此展示当前模式。
 浏览器将非normal显示为“维护中/仅恢复已有任务”，不把API进程mode当所有Worker已ready。
 对应维护模式的业务写入返回503 `INSTANCE_MAINTENANCE`或409 `INSTANCE_RECOVERY_ONLY`，
 details.request_accepted=false仅在确实未受理时返回；已受理请求的GET/原回执读取仍可用。
@@ -1666,7 +1666,10 @@ details.request_accepted=false仅在确实未受理时返回；已受理请求�
 真正备份窗口需所有相关写者达到静止；客户端不得在模式恢复后自动重发之前失败的写入。
 此状态不代替租约/epoch/项目策略或用户授权，不能从health/status=ok推导生产可用。
 
-## 独立资产媒体生产（D8补齐，未实施）
+## 独立资产媒体生产
+
+素材页支持图片、视频和语音计划预览。三类预览均返回 `egress`、计划指纹和最大请求数，
+用于用户确认前核对目的地、输入类别和当前许可。语音按确认的分段上限受理。
 
 I8a-03已实施（只读预览）：`POST /projects/{p}/assets/{a}/execution-plan`接收判别联合`{stage:"asset_image",request}`或
 `{stage:"asset_voice",request}`（I8a-03k新增语音分支：audio资产、项目语音binding、音色合同与文本）或
@@ -1792,10 +1795,14 @@ source_context_refs:ContextRef[]}`，空文本拒绝、未配置提示；仅已�
 batch stage同样扩为asset_image/asset_video/asset_voice判别，单批不混阶段；voice分段/拼接的结构由服务端注册配方产生，
 不接受客户端DAG。所有分支仍使用同一grant/receipt/外发/恢复，类型与操作数不匹配即拒绝。
 
-## 已采用素材进入剪辑（D8补齐，未实施）
+## 已采用素材进入剪辑
+
+工作台已接入公共视频和音频的选择、保存、预览与成片。HTTP 时间线的 `ClipSource.kind`
+取值为 `shot_formal`、`asset_version` 或 `public_material`。公共来源保存
+`publication_id`、`publication_item_id` 和 `public_asset_link_id`。
 
 公共视频/音频的原样复用不能被实现成必须再调用模型，也不能通过复制Artifact或建立假镜头达到同项目检查。
-新Timeline schema2的Clip.source为以下判别联合：
+设计中的素材来源关系如下，实际请求字段以本节上方的 HTTP 合同和类型定义为准：
 `{kind:shot,shot_id,artifact_id}`；`{kind:asset_version,asset_version_id,
 reference:{kind:local,asset_version_reference_id}|{kind:base_public,publication_item_id}}`；
 `{kind:public_asset,public_asset_link_id,publication_item_id}`。

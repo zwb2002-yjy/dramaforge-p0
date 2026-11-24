@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from app.config import Settings
 from app.main import create_app
-from app.shared.runtime_admission import process_facts
+from app.shared.observability import process_facts
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 

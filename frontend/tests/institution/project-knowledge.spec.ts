@@ -100,10 +100,12 @@ test("跨工作区检索并固定知识，重开项目仍读原版本，撤回�
   await expect(refs).not.toContainText("五座桥");
   await refs.getByRole("button", { name: "解除引用" }).click();
   await expect(refs).toContainText("已解除");
-  const reattached=page.waitForResponse(r=>new URL(r.url()).pathname.startsWith(refPath+"/") && r.request().method()==="PATCH");
+  const reattached = page.waitForResponse(
+    (r) => new URL(r.url()).pathname.startsWith(refPath + "/") && r.request().method() === "PATCH",
+  );
   await refs.getByRole("button", { name: "重新引用" }).click();
-  const reconnected=await reattached;
-  expect(reconnected.status(),await reconnected.text()).toBe(200);
+  const reconnected = await reattached;
+  expect(reconnected.status(), await reconnected.text()).toBe(200);
   await expect(refs).toContainText("可使用");
   const live = (await (await api.get(refPath, { headers: { "X-Workspace-Id": consumer } })).json())
     .items;

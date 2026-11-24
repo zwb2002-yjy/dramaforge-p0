@@ -1,6 +1,14 @@
-"""Prometheus metrics for API, outbox, and SSE recovery."""
+"""Prometheus metrics and process identity for service readiness."""
+
+import hashlib
+import json
+import os
+import socket
+from pathlib import Path
 
 from prometheus_client import Counter, Gauge, generate_latest
+
+from app.config import Settings
 
 REQUESTS_TOTAL = Counter(
     "dramaforge_http_requests_total",
@@ -47,3 +55,26 @@ FINAL_FILM_CLEANUP_FAILURES = Counter(
 
 def metrics_payload() -> bytes:
     return generate_latest()
+
+
+def process_start_tick(pid: int) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (FileNotFoundError, IndexError):
+        return None
+
+
+def process_facts(settings: Settings, role: str) -> dict[str, str]:
+    pid = os.getpid()
+    profile = {
+        "runtime_admission_mode": settings.runtime_admission_mode,
+        "source_commit": settings.source_commit,
+        "service": role,
+    }
+    return {
+        **profile,
+        "mode_config_hash": hashlib.sha256(
+            json.dumps(profile, sort_keys=True).encode()
+        ).hexdigest(),
+        "process_id": f"{socket.gethostname()}:{pid}:{process_start_tick(pid) or 'unknown'}",
+    }

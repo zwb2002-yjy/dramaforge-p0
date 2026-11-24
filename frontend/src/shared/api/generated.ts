@@ -2205,6 +2205,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/episodes/{episode_id}/scene-merge-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Scene Merge History */
+        get: operations["scene_merge_history_api_v1_projects__project_id__episodes__episode_id__scene_merge_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes": {
         parameters: {
             query?: never;
@@ -2233,6 +2250,23 @@ export interface paths {
         get: operations["get_scene_workspace_api_v1_projects__project_id__scenes__scene_id__workspace_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/reorder-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reorder Scene Preview */
+        post: operations["reorder_scene_preview_api_v1_projects__project_id__scenes__scene_id__reorder_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8990,6 +9024,16 @@ export interface components {
              */
             expected_failed_at: string;
         };
+        /** MergeConfirmation */
+        MergeConfirmation: {
+            /**
+             * Target Scene Id
+             * Format: uuid
+             */
+            target_scene_id: string;
+            /** Preview Fingerprint */
+            preview_fingerprint: string;
+        };
         /** ModelBindingCreate */
         ModelBindingCreate: {
             /**
@@ -11063,6 +11107,15 @@ export interface components {
             /** Clip Ids */
             clip_ids: string[];
         };
+        /** ReorderConfirmation */
+        ReorderConfirmation: {
+            /** New Scene Number */
+            new_scene_number: number;
+            /** Target Scene Id */
+            target_scene_id?: string | null;
+            /** Preview Fingerprint */
+            preview_fingerprint: string;
+        };
         /** RepairCloseBody */
         RepairCloseBody: {
             /**
@@ -11812,6 +11865,8 @@ export interface components {
         };
         /** SceneActionRead */
         SceneActionRead: {
+            /** Merge History Id */
+            merge_history_id?: string | null;
             /**
              * Id
              * Format: uuid
@@ -11857,6 +11912,59 @@ export interface components {
              */
             target_scene_id: string;
         };
+        /** SceneMergeHistoryRead */
+        SceneMergeHistoryRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /**
+             * Kept Scene Id
+             * Format: uuid
+             */
+            kept_scene_id: string;
+            /**
+             * Absorbed Scene Id
+             * Format: uuid
+             */
+            absorbed_scene_id: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /** Preview Fingerprint */
+            preview_fingerprint: string;
+            /** Before */
+            before: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** SceneNumberChange */
+        SceneNumberChange: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /** Previous */
+            previous: number;
+            /** Next */
+            next: number;
+        };
         /**
          * SceneOperationPreviewRead
          * @description Preview for split/merge destructive ops.
@@ -11871,6 +11979,12 @@ export interface components {
              * Format: uuid
              */
             scene_id: string;
+            /** Preview Fingerprint */
+            preview_fingerprint: string;
+            /** Scene Number Changes */
+            scene_number_changes?: components["schemas"]["SceneNumberChange"][] | null;
+            /** New Scene Number */
+            new_scene_number?: number | null;
             /** At Shot Number */
             at_shot_number?: number | null;
             /** New Scene Hint */
@@ -11947,6 +12061,8 @@ export interface components {
         SceneReorderBody: {
             /** New Scene Number */
             new_scene_number: number;
+            /** Target Scene Id */
+            target_scene_id?: string | null;
         };
         /** SceneSplitBody */
         SceneSplitBody: {
@@ -12940,6 +13056,19 @@ export interface components {
              * @default
              */
             evidence_note: string;
+        };
+        /** SplitConfirmation */
+        SplitConfirmation: {
+            /** At Shot Number */
+            at_shot_number: number;
+            /** Title */
+            title?: string | null;
+            /** Location Name */
+            location_name?: string | null;
+            /** Time Of Day */
+            time_of_day?: string | null;
+            /** Preview Fingerprint */
+            preview_fingerprint: string;
         };
         /**
          * StageGenerationSettings
@@ -19651,6 +19780,46 @@ export interface operations {
             };
         };
     };
+    scene_merge_history_api_v1_projects__project_id__episodes__episode_id__scene_merge_history_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+                episode_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneMergeHistoryRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_scene_summaries_api_v1_projects__project_id__scenes_get: {
         parameters: {
             query?: {
@@ -19726,6 +19895,48 @@ export interface operations {
             };
         };
     };
+    reorder_scene_preview_api_v1_projects__project_id__scenes__scene_id__reorder_preview_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SceneReorderBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneOperationPreviewRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     reorder_scene_api_v1_projects__project_id__scenes__scene_id__reorder_post: {
         parameters: {
             query?: {
@@ -19746,7 +19957,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SceneReorderBody"];
+                "application/json": components["schemas"]["ReorderConfirmation"];
             };
         };
         responses: {
@@ -19872,7 +20083,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SceneSplitBody"];
+                "application/json": components["schemas"]["SplitConfirmation"];
             };
         };
         responses: {
@@ -19958,7 +20169,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SceneMergeBody"];
+                "application/json": components["schemas"]["MergeConfirmation"];
             };
         };
         responses: {

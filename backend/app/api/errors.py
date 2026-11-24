@@ -12,7 +12,24 @@ from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.config import Settings
 from app.shared.errors import AppError
+from app.shared.runtime_admission import unavailable
+
+
+def admission_problem(request: Request, settings: Settings) -> JSONResponse | None:
+    """Preserve session access while an instance is holding new writes."""
+    if settings.runtime_admission_mode == "normal" or request.method in {"GET", "HEAD", "OPTIONS"}:
+        return None
+    if request.method == "POST" and request.url.path in {
+        settings.api_prefix + "/auth/login", settings.api_prefix + "/auth/logout"
+    }:
+        return None
+    error = unavailable(settings)
+    return problem_response(
+        status_code=error.status_code, code=error.code, message=error.message,
+        details={"request_accepted": False},
+    )
 
 
 def problem_response(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import socket
@@ -11,6 +10,7 @@ from uuid import uuid4
 
 from app.config import Settings, get_settings
 from app.shared.errors import AppError
+from app.shared.observability import process_facts, process_start_tick
 
 
 def unavailable(settings: Settings) -> AppError:
@@ -31,29 +31,6 @@ def require_new_work() -> None:
         raise unavailable(settings)
 
 
-def _start_tick(pid: int) -> str | None:
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    except (FileNotFoundError, IndexError):
-        return None
-
-
-def process_facts(settings: Settings, role: str) -> dict[str, str]:
-    pid = os.getpid()
-    profile = {
-        "runtime_admission_mode": settings.runtime_admission_mode,
-        "source_commit": settings.source_commit,
-        "service": role,
-    }
-    return {
-        **profile,
-        "mode_config_hash": hashlib.sha256(
-            json.dumps(profile, sort_keys=True).encode()
-        ).hexdigest(),
-        "process_id": f"{socket.gethostname()}:{pid}:{_start_tick(pid) or 'unknown'}",
-    }
-
-
 def record_ready(role: str) -> None:
     state = process_facts(get_settings(), role)
     path = Path(f"/tmp/dramaforge-{role}-readiness.json")
@@ -72,6 +49,6 @@ def read_ready(role: str) -> dict[str, str]:
     ):
         raise ValueError("process configuration mismatch")
     host, pid, tick = state["process_id"].rsplit(":", 2)
-    if host != socket.gethostname() or _start_tick(int(pid)) != tick:
+    if host != socket.gethostname() or process_start_tick(int(pid)) != tick:
         raise ValueError("process is no longer running")
     return {**expected, "process_id":f"{host}:{pid}:{tick}"}

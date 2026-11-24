@@ -182,8 +182,11 @@ async def test_restored_due_scan_exposes_only_recorded_remote_work_and_preserves
             acl = (
                 await db.execute(
                     text("""SELECT p.proowner::regrole::text,p.prosecdef,
-                EXISTS(SELECT FROM aclexplode(p.proacl) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
-                FROM pg_proc p WHERE p.oid='app.recovery_only_provider_contexts(integer,text,uuid)'::regprocedure""")
+                EXISTS(SELECT FROM aclexplode(p.proacl) a
+                       WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+                FROM pg_proc p
+                WHERE p.oid=to_regprocedure(:signature)"""),
+                    {"signature": "app.recovery_only_provider_contexts(integer,text,uuid)"},
                 )
             ).one()
             assert tuple(acl) == ("dramaforge_worker_resolver", True, False)
