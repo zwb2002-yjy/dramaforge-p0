@@ -115,7 +115,6 @@ class ProjectService:
         start_type: str = "FREE",
         template_key: str | None = None,
         template_version: str | None = None,
-        director_autonomy: str = "ASSIST",
         genre_key: str | None = None,
         style_key: str | None = None,
     ) -> Project:
@@ -136,8 +135,6 @@ class ProjectService:
             raise ValidationAppError("项目名必须为1至160个字符")
         if start_type not in {"TEMPLATE", "FREE"}:
             raise ValidationAppError("start_type must be TEMPLATE or FREE")
-        if director_autonomy not in {"AUTO", "ASSIST", "MANUAL"}:
-            raise ValidationAppError("director_autonomy must be AUTO, ASSIST, or MANUAL")
         if start_type == "TEMPLATE" and not template_key:
             raise ValidationAppError(
                 "template start requires template_key",
@@ -207,7 +204,6 @@ class ProjectService:
             created_from_template_key=template.key if template else None,
             template_version=template.version if template else None,
             template_contract_hash=template.contract_hash if template else None,
-            director_autonomy=director_autonomy,
             selected_genre=template.recommended_genre if template else None,
             selected_style_ids=(list(template.recommended_style_ids) if template else []),
             selected_skill_ids=(list(template.recommended_skill_ids) if template else []),

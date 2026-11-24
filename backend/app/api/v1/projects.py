@@ -18,9 +18,7 @@ from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_work
 from app.api.v1 import workbench as _workbench
 from app.contracts.domain_events import ProjectChanged
 from app.director.assistant_models import DirectorMessage, DirectorThread
-from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.turn_models import DirectorTurn
-from app.director.turn_service import DirectorTurnService
 from app.execution.models import NodeRun
 from app.production.application.events import append_production_notice
 from app.shared.db import set_rls_context
@@ -41,7 +39,6 @@ class ProjectCreate(ProjectIntent):
     start_type: Literal["TEMPLATE", "FREE"] = "FREE"
     template_key: str | None = Field(default=None, max_length=80)
     template_version: str | None = Field(default=None, max_length=40)
-    director_autonomy: Literal["AUTO", "ASSIST", "MANUAL"] = "ASSIST"
     genre_key: str | None = Field(default=None, max_length=80)
     style_key: str | None = Field(default=None, max_length=80)
 
@@ -65,7 +62,6 @@ class ProjectCreativeProfileRead(BaseModel):
     created_from_template_key: str | None
     template_version: str | None
     template_contract_hash: str | None
-    director_autonomy: str
     selected_genre: str | None
     selected_style_ids: list[str]
     selected_skill_ids: list[str]
@@ -94,13 +90,6 @@ class ProjectRead(BaseModel):
     creative_profile: ProjectCreativeProfileRead
 
 
-class CreativeProfileUpdateBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_version: int = Field(ge=1)
-    director_autonomy: Literal["AUTO", "ASSIST", "MANUAL"]
-
-
 def _profile_read(profile: ProjectCreativeProfile) -> ProjectCreativeProfileRead:
     return ProjectCreativeProfileRead(
         id=profile.id,
@@ -109,7 +98,6 @@ def _profile_read(profile: ProjectCreativeProfile) -> ProjectCreativeProfileRead
         created_from_template_key=profile.created_from_template_key,
         template_version=profile.template_version,
         template_contract_hash=profile.template_contract_hash,
-        director_autonomy=profile.director_autonomy,
         selected_genre=profile.selected_genre,
         selected_style_ids=list(profile.selected_style_ids or []),
         selected_skill_ids=list(profile.selected_skill_ids or []),
@@ -180,7 +168,6 @@ async def create_project(
         start_type=body.start_type,
         template_key=body.template_key,
         template_version=body.template_version,
-        director_autonomy=body.director_autonomy,
         genre_key=body.genre_key,
         style_key=body.style_key,
     )
@@ -371,46 +358,3 @@ async def delete_project(
     project.updated_at = project.deleted_at
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.patch(
-    "/projects/{project_id}/creative-profile",
-    response_model=ProjectCreativeProfileRead,
-)
-async def update_project_creative_profile(
-    project_id: UUID,
-    body: CreativeProfileUpdateBody,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> ProjectCreativeProfileRead:
-    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    profile = await session.scalar(
-        select(ProjectCreativeProfile)
-        .where(ProjectCreativeProfile.project_id == project_id)
-        .with_for_update()
-    )
-    if profile is None:
-        raise NotFoundError("project creative profile not found")
-    if profile.version != body.expected_version:
-        raise ConflictError(
-            "creative profile version conflict",
-            details={
-                "expected_version": body.expected_version,
-                "actual_version": profile.version,
-            },
-        )
-    if profile.director_autonomy == body.director_autonomy:
-        return _profile_read(profile)
-    await DirectorTurnService(session).mark_project_stale(
-        project_id=project_id,
-        reason=f"User changed Director autonomy to {body.director_autonomy}.",
-    )
-    await DirectorRuntimeControlService(session).mark_project_stale(
-        project_id=project_id,
-    )
-    profile.director_autonomy = body.director_autonomy
-    profile.version = (profile.version or 1) + 1
-    profile.updated_at = datetime.now(UTC)
-    await session.commit()
-    return _profile_read(profile)
