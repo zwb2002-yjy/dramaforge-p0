@@ -80,6 +80,13 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
         older.setattr("app.production.final_film._ensure_final_graph", old_graph)
         queued = await queue_first()
     await db.commit()
+    # Re-reading a receipt is side-effect free. Advance the graph through its normal
+    # integration entry first, then verify that a replay still finds the older run.
+    assert (await queue_first()).node_run_id == queued.node_run_id
+    assert graph.current_version_id == old_version
+    from app.production.delivery_graph import delivery_graph
+
+    await delivery_graph(db, project_id=project.id, actor_id=user.id)
     replay = await queue_first()
     assert replay.node_run_id == queued.node_run_id and graph.current_version_id != old_version
     run = await db.get(NodeRun, queued.node_run_id)

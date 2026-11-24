@@ -380,7 +380,11 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
                 async with factory() as s2:
                     if await set_node_run_rls_context(s2, node_run_id=run_uuid) is None:
                         return {"status": "failed", "error": str(exc)[:300]}
-                    run2 = await s2.get(NodeRun, run_uuid)
+                    # Serialize terminal writes with a local render's commit / expiry sweep.
+                    # The DB-error branch below uses its own skip-locked recovery decision.
+                    run2 = await s2.get(
+                        NodeRun, run_uuid, with_for_update=not isinstance(exc, DBAPIError)
+                    )
                     if isinstance(exc, DBAPIError) and run2 is not None:
                         from app.execution.provider_execution import (
                             defer_remote_poll,
@@ -481,6 +485,9 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
                             "error_code": run2.error_code,
                             "worker_boundary": True,
                         }
+                        from app.production.final_film_uploads import sync_failed_export
+
+                        await sync_failed_export(s2, run2)
                         await s2.commit()
             except Exception:
                 logger.exception(

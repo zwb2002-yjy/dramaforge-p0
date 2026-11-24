@@ -9,7 +9,7 @@ silently shipped as a project-wide film.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID
 
@@ -18,12 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import Episode
+from app.delivery.models import Export
 from app.editing.models import EditSession
+from app.execution.models import NodeRun
 from app.production.edit_session_render import create_edit_session_render
 from app.production.session_exports import SessionExports
 from app.shared.errors import AppError
 
-DeliveryStatus = Literal["planned", "blocked", "started"]
+DeliveryStatus = Literal["planned", "blocked", "started", "completed"]
 
 
 def _rejection_code(exc: AppError) -> str:
@@ -54,6 +56,36 @@ class EpisodeDeliveryItem:
             "status": self.status,
             "blockers": list(self.blockers),
         }
+
+
+def _episode_key(item: EpisodeDeliveryItem) -> str:
+    return f"episode-delivery:{item.episode_id}:{item.session_id}:{item.session_version}"
+
+
+def _with_run(item: EpisodeDeliveryItem, export: Export, run: NodeRun) -> EpisodeDeliveryItem:
+    if run.status in {"failed", "cancelled", "cancel_requested"}:
+        return replace(
+            item,
+            export_id=export.id,
+            node_run_id=run.id,
+            status="blocked",
+            blockers=(run.error_code or "DELIVERY_RENDER_UNAVAILABLE",),
+        )
+    delivered = export.status == "completed" and export.result_artifact_id is not None
+    if run.status in {"completed", "cached", "completed_after_cancel"} and not delivered:
+        return replace(
+            item,
+            export_id=export.id,
+            node_run_id=run.id,
+            status="blocked",
+            blockers=("DELIVERY_RESULT_MISMATCH",),
+        )
+    return replace(
+        item,
+        export_id=export.id,
+        node_run_id=run.id,
+        status="completed" if delivered else "started",
+    )
 
 
 class EpisodeDeliveryService:
@@ -87,7 +119,7 @@ class EpisodeDeliveryService:
         )
         return session_row if isinstance(session_row, EditSession) else None
 
-    async def plan(self, *, project_id: UUID) -> list[EpisodeDeliveryItem]:
+    async def plan(self, *, project_id: UUID, format: str = "mp4") -> list[EpisodeDeliveryItem]:
         """Report what can be delivered per episode, without writing anything."""
         items: list[EpisodeDeliveryItem] = []
         for episode in await self._episodes(project_id):
@@ -120,7 +152,31 @@ class EpisodeDeliveryService:
                     blockers=(),
                 )
             )
-        return items
+        return await self.with_render_progress(items, project_id=project_id, format=format)
+
+    async def with_render_progress(
+        self, items: list[EpisodeDeliveryItem], *, project_id: UUID, format: str = "mp4"
+    ) -> list[EpisodeDeliveryItem]:
+        keys = [_episode_key(item) for item in items if item.session_id is not None]
+        receipts = {
+            receipt.idempotency_key: (receipt, run)
+            for receipt, run in await self._session.execute(
+                select(Export, NodeRun)
+                .join(NodeRun, NodeRun.id == Export.render_node_run_id)
+                .where(
+                    Export.idempotency_key.in_(keys),
+                    Export.project_id == project_id,
+                    NodeRun.project_id == project_id,
+                    Export.format == format,
+                )
+            )
+        }
+        return [
+            _with_run(item, *receipts[_episode_key(item)])
+            if item.status != "completed" and _episode_key(item) in receipts
+            else item
+            for item in items
+        ]
 
     async def start(
         self,
@@ -136,20 +192,20 @@ class EpisodeDeliveryService:
         """
         exports = SessionExports(self._session)
         started: list[EpisodeDeliveryItem] = []
-        for item in await self.plan(project_id=project.id):
-            if item.status == "blocked" or item.session_id is None:
+        for item in await self.plan(project_id=project.id, format=format):
+            if item.session_id is None:
                 started.append(item)
                 continue
             try:
-                started.append(
-                    await self._start_one(
+                async with self._session.begin_nested():
+                    result = await self._start_one(
                         project=project,
                         item=item,
                         exports=exports,
                         actor_id=actor_id,
                         format=format,
                     )
-                )
+                started.append(result)
             except AppError as exc:
                 started.append(
                     EpisodeDeliveryItem(
@@ -157,8 +213,8 @@ class EpisodeDeliveryService:
                         episode_number=item.episode_number,
                         session_id=item.session_id,
                         session_version=item.session_version,
-                        export_id=None,
-                        node_run_id=None,
+                        export_id=item.export_id,
+                        node_run_id=item.node_run_id,
                         status="blocked",
                         blockers=(_rejection_code(exc),),
                     )
@@ -182,9 +238,7 @@ class EpisodeDeliveryService:
             format=format,
             # One receipt per (episode, session version): a rerun after an
             # already-started delivery returns the same export.
-            idempotency_key=(
-                f"episode-delivery:{item.episode_id}:{item.session_id}:{item.session_version}"
-            ),
+            idempotency_key=_episode_key(item),
         )
         if export.timeline_version != item.session_version:
             return EpisodeDeliveryItem(
@@ -204,16 +258,7 @@ class EpisodeDeliveryService:
             export_id=export.id,
             actor_id=actor_id,
         )
-        return EpisodeDeliveryItem(
-            episode_id=item.episode_id,
-            episode_number=item.episode_number,
-            session_id=item.session_id,
-            session_version=item.session_version,
-            export_id=export.id,
-            node_run_id=run.id,
-            status="started",
-            blockers=(),
-        )
+        return _with_run(item, export, run)
 
 
 __all__ = ["EpisodeDeliveryItem", "EpisodeDeliveryService"]

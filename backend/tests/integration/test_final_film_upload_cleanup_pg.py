@@ -4,12 +4,90 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.execution.models import Artifact, ProviderOperation
-from app.production.final_film_uploads import cleanup_final_film_uploads
+from app.production.final_film_uploads import (
+    cleanup_final_film_uploads,
+    lock_active_render,
+    reconcile_local_render,
+)
+from app.shared.errors import ValidationAppError
 from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy import func, select, text
 from test_phase5_restart_recovery_pg import _project, _seed_graph_and_run
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+
+
+@pytest.mark.parametrize("phase", ["claimed", "encoding", "old_export"])
+async def test_local_recovery_fences_expired_attempts_before_uploads(pg_session, phase):
+    from uuid import uuid4
+
+    from app.delivery.models import Export
+
+    session = pg_session
+    owner, project_id, _ = await _project(session)
+    key = "edit_session_render" if phase == "old_export" else "final_film_assembly"
+    run = await _seed_graph_and_run(
+        session,
+        project_id=project_id,
+        user_id=owner.id,
+        node_key=key,
+        node_type="export",
+        status="running",
+    )
+    run_id = run.id
+    run.started_at = datetime.now(UTC)
+    if phase == "encoding":
+        session.add(
+            ProviderOperation(
+                node_run_id=run.id,
+                attempt_no=1,
+                purpose="primary",
+                operation_kind="final_film.compose",
+                actual_provider="local_ffmpeg",
+                actual_model="ffmpeg-timeline-v2",
+                request_fingerprint=run.input_hash,
+                status="submission_started",
+                submitted_at=datetime.now(UTC),
+                request_summary={},
+                response_summary={},
+                execution_path_version="local-final-film-worker-v2",
+            )
+        )
+    elif phase == "old_export":
+        receipt = Export(
+            project_id=project_id,
+            format="mp4",
+            requested_by=owner.id,
+            status="queued",
+            render_node_run_id=run_id,
+            idempotency_key=str(uuid4()),
+            manifest={},
+        )
+        session.add(receipt)
+    await session.commit()
+    scan = text("SELECT node_run_id FROM app.local_render_recovery_contexts(50)")
+    assert run_id not in list(await session.scalars(scan))
+    await reconcile_local_render(session, run_id)
+    await session.refresh(run)
+    assert run.status == "running"
+    run.started_at = datetime.now(UTC) - timedelta(minutes=32)
+    await session.commit()
+    await session.execute(text("SET LOCAL ROLE dramaforge_app"))
+    assert run_id in list(await session.scalars(scan))
+    await reconcile_local_render(session, run_id)
+    await session.refresh(run)
+    assert (run.status, run.error_code) == ("failed", "LOCAL_RENDER_INTERRUPTED")
+    with pytest.raises(ValidationAppError):
+        await lock_active_render(session, run)
+    if phase == "encoding":
+        operation = await session.scalar(
+            select(ProviderOperation).where(ProviderOperation.node_run_id == run_id)
+        )
+        assert operation.status == "failed" and operation.provider_operation_id is None
+    if phase == "old_export":
+        await session.refresh(receipt)
+        assert receipt.status == "failed"
+    assert run_id not in list(await session.scalars(scan))
 
 
 @pytest.mark.parametrize("uploads_finished", [False, True])
@@ -78,6 +156,14 @@ async def test_scanner_and_cleanup_under_restricted_role_keep_referenced_objects
     await session.rollback()
     await session.refresh(operation)
     operation.submitted_at = datetime.now(UTC) - timedelta(minutes=32)
+    operation.provider_operation_id = "existing-remote-receipt"
+    await session.commit()
+    scanner = text("SELECT node_run_id FROM app.final_film_upload_contexts(50)")
+    assert run_id not in list(await session.scalars(scanner))
+    assert await cleanup_final_film_uploads(session, node_run_id=run_id, store=store) == 0
+    assert await store.get_bytes(object_key=orphan.object_key) == b"orphan"
+    await session.refresh(operation)
+    operation.provider_operation_id = None
     await session.commit()
     await session.execute(text("SET LOCAL ROLE dramaforge_app"))
     assert (

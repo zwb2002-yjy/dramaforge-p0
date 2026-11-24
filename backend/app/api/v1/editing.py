@@ -538,19 +538,32 @@ async def plan_episode_deliveries(
 ) -> EpisodeDeliveryRead:
     """Report per-episode deliverability; writes nothing."""
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    service = EpisodeDeliveryService(session)
     if project.work_type == "serial_comic":
         summary = await series_delivery_summary(session, project)
-        return EpisodeDeliveryRead(
-            project_id=project_id, summary=summary,
-            items=[EpisodeDeliveryItemRead(
-                episode_id=p.episode_id, episode_number=p.episode_number,
-                session_id=p.edit_session_id, session_version=p.timeline_version,
-                status="planned" if p.edit_session_id else "blocked",
-                blockers=[] if p.edit_session_id else ["DELIVERY_SESSION_MISSING"],
-            ) for p in summary.episodes],
+        items = [
+            EpisodeDeliveryItem(
+                episode_id=p.episode_id,
+                episode_number=p.episode_number,
+                session_id=p.edit_session_id,
+                session_version=p.timeline_version,
+                export_id=p.export_id,
+                node_run_id=p.render_node_run_id,
+                status="completed"
+                if p.export_id and not p.blockers
+                else "planned"
+                if p.edit_session_id
+                else "blocked",
+                blockers=() if p.edit_session_id else ("DELIVERY_SESSION_MISSING",),
+            )
+            for p in summary.episodes
+        ]
+        result = _delivery_read(
+            project_id, await service.with_render_progress(items, project_id=project_id)
         )
-    items = await EpisodeDeliveryService(session).plan(project_id=project_id)
-    return _delivery_read(project_id, items)
+        result.summary = summary
+        return result
+    return _delivery_read(project_id, await service.plan(project_id=project_id))
 
 
 @router.post(

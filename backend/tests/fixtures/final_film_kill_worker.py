@@ -30,14 +30,34 @@ class UploadBarrierStore(MinioObjectStore):
 async def main() -> None:
     load_all_models()
     run_id = UUID(sys.argv[1])
+    phase = sys.argv[2] if len(sys.argv) > 2 else "upload"
+    if phase == "encoding":
+        from app.production import final_film
+
+        async def encoding_barrier(**_kwargs):
+            print(json.dumps({"phase": "encoding"}), flush=True)
+            await asyncio.Event().wait()
+
+        final_film._render_final_film_media = encoding_barrier
     async with get_session_factory()() as session:
         assert await set_node_run_rls_context(session, node_run_id=run_id)
         run = await session.get(NodeRun, run_id)
         assert run is not None
         node = await session.get(GraphNode, run.graph_node_id)
         assert node is not None
-        run.status = "running"
-        await session.commit()
+        from app.execution.product_path import claim_media_node_run
+
+        await claim_media_node_run(session, node_run_id=run_id)
+        if phase == "claimed":
+            print(json.dumps({"phase": "claimed"}), flush=True)
+            await asyncio.Event().wait()
+        if node.node_key == "edit_session_render":
+            from app.production.edit_session_render import execute_edit_session_render
+
+            await execute_edit_session_render(
+                session, run=run, node=node, obj_store=UploadBarrierStore(get_settings())
+            )
+            return
         await execute_final_film_node_run(
             session, run=run, node=node, obj_store=UploadBarrierStore(get_settings())
         )

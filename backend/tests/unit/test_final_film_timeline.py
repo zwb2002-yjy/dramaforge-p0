@@ -418,6 +418,20 @@ async def test_failed_final_film_retry_uses_next_attempt_and_same_external_key(
     assert second_run.attempt_no == 2
     assert second_run.parent_run_id == first_run.id
     assert second_run.status == "queued"
+    second_run.status = "failed"
+    second_run.error_code = "LOCAL_RENDER_INTERRUPTED"
+    edit.version += 1
+    await session.commit()
+    historical = await queue_final_film_render(
+        session,
+        project_id=project.id,
+        edit_session_id=edit.id,
+        expected_timeline_version=1,
+        actor_id=user.id,
+        idempotency_key="retryable-final",
+        name="Final",
+    )
+    assert historical.node_run_id == second_run.id and historical.status == "failed"
 
 
 @pytest.mark.asyncio

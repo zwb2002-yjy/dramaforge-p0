@@ -30,9 +30,15 @@ from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 from fixtures.final_film_seed import _fake_enqueue, _seed_renderable_final_film
 
 
-async def _queued(session, monkeypatch, store, *, key):
+async def _queued(session, monkeypatch, store, *, key, caption: str | None = None):
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", _fake_enqueue)
     project, user, edit, _, _ = await _seed_renderable_final_film(session, object_store=store)
+    if caption:
+        timeline = dict(edit.timeline)
+        clips = [dict(clip) for clip in timeline["clips"]]
+        clips[0]["subtitle"] = caption
+        edit.timeline = {**timeline, "clips": clips}
+        await session.flush()
     queued = await queue_final_film_render(
         session,
         project_id=project.id,
@@ -416,3 +422,148 @@ async def test_concurrent_prepare_confirmations_reuse_one_set_of_runs(pg_session
         select(ProviderOperation).where(ProviderOperation.node_run_id == voice_id)
     )
     assert original.status == "succeeded"
+
+
+@pytest.mark.parametrize("phase", ["claimed", "encoding"])
+async def test_killed_local_worker_replays_one_explicit_retry(pg_session, monkeypatch, phase):
+    from app.production.final_film_uploads import reconcile_local_render
+
+    session = pg_session
+    store = MinioObjectStore(get_settings())
+    project, owner, edit, old = await _queued(
+        session, monkeypatch, store, key="local-crash-" + phase, caption="隔离渲染恢复验证"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "tests/fixtures/final_film_kill_worker.py", str(old), phase],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout
+        line = await asyncio.wait_for(asyncio.to_thread(process.stdout.readline), 25)
+        assert line and json.loads(line)["phase"] == phase
+        process.kill()
+        await asyncio.to_thread(process.wait, 10)
+        run = await session.get(NodeRun, old, populate_existing=True)
+        assert run.status == "running" and run.started_at is not None
+        run.started_at = datetime.now(UTC) - timedelta(minutes=32)
+        await session.commit()
+        await reconcile_local_render(session, old)
+        assert run.status == "failed" and run.result_artifact_id is None
+        args = dict(
+            project_id=project,
+            edit_session_id=edit,
+            expected_timeline_version=1,
+            actor_id=owner,
+            idempotency_key="local-crash-" + phase,
+            name="Fault proof",
+        )
+        retry = await queue_final_film_render(session, **args)
+        assert retry.node_run_id != old and retry.attempt_no == 2
+        assert (await queue_final_film_render(session, **args)).node_run_id == retry.node_run_id
+        next_run = await session.get(NodeRun, retry.node_run_id)
+        node = await session.get(GraphNode, next_run.graph_node_id)
+        next_run.status = "running"
+        await session.commit()
+        await execute_final_film_node_run(session, run=next_run, node=node, obj_store=store)
+        readback = await queue_final_film_render(session, **args)
+        assert readback.status == "completed" and readback.node_run_id == retry.node_run_id
+        assert readback.result and readback.result.subtitle_artifact_id
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(Export).where(Export.project_id == project)
+            )
+            == 1
+        )
+        providers = list(
+            await session.scalars(
+                select(ProviderOperation.actual_provider).where(
+                    ProviderOperation.node_run_id.in_([old, retry.node_run_id])
+                )
+            )
+        )
+        assert providers and set(providers) == {"local_ffmpeg"}
+    finally:
+        if process.poll() is None:
+            process.kill()
+        await asyncio.to_thread(process.wait, 10)
+        for handle in (process.stdout, process.stderr):
+            if handle:
+                handle.close()
+
+
+async def test_killed_legacy_edit_upload_keeps_receipt_and_retries_cleanly(pg_session):
+    from app.production.edit_session_render import (
+        create_edit_session_render,
+        execute_edit_session_render,
+    )
+    from app.production.final_film_uploads import reconcile_local_render
+    from app.production.session_exports import SessionExports
+
+    db = pg_session
+    store = MinioObjectStore(get_settings())
+    project, user, edit, *_ = await _seed_renderable_final_film(db, object_store=store)
+    clips = [dict(clip) for clip in edit.timeline["clips"]]
+    clips[0]["subtitle"] = "合成字幕"
+    edit.timeline = {**edit.timeline, "clips": clips}
+    await db.flush()
+    receipt, _ = await SessionExports(db).create_session_export(
+        project_id=project.id,
+        session_id=edit.id,
+        requested_by=user.id,
+        format="mp4",
+        idempotency_key="interrupted-edit",
+    )
+    args = dict(project_id=project.id, session_id=edit.id, export_id=receipt.id, actor_id=user.id)
+    first = await create_edit_session_render(db, **args)
+    await db.commit()
+    process = subprocess.Popen(
+        [sys.executable, "tests/fixtures/final_film_kill_worker.py", str(first.id)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout
+        line = await asyncio.wait_for(asyncio.to_thread(process.stdout.readline), 25)
+        assert line, (
+            process.stderr.read() if process.stderr and process.poll() is not None else "no upload"
+        )
+        key = json.loads(line)["uploaded_key"]
+        assert await store.get_size(object_key=key) > 0
+        process.kill()
+        await asyncio.to_thread(process.wait, 10)
+        first.started_at = datetime.now(UTC) - timedelta(minutes=32)
+        await db.commit()
+        await reconcile_local_render(db, first.id)
+        await db.refresh(receipt)
+        assert receipt.result_artifact_id is None and receipt.status == "failed"
+        assert await cleanup_final_film_uploads(db, node_run_id=first.id, store=store) >= 1
+        with pytest.raises(KeyError):
+            await store.get_size(object_key=key)
+        retry = await create_edit_session_render(db, **args)
+        assert retry.parent_run_id == first.id and retry.attempt_no == first.attempt_no + 1
+        await db.commit()
+        retry.status = "running"
+        await db.commit()
+        await execute_edit_session_render(
+            db, run=retry, node=await db.get(GraphNode, retry.graph_node_id), obj_store=store
+        )
+        await db.commit()
+        old, replayed = await SessionExports(db).create_session_export(
+            project_id=project.id,
+            session_id=edit.id,
+            requested_by=user.id,
+            format="mp4",
+            idempotency_key="interrupted-edit",
+        )
+        assert not replayed and old.id == receipt.id and old.status == "completed"
+        assert old.manifest["subtitle_artifact_id"] and old.render_node_run_id == retry.id
+    finally:
+        if process.poll() is None:
+            process.kill()
+        await asyncio.to_thread(process.wait, 10)
+        for handle in (process.stdout, process.stderr):
+            if handle:
+                handle.close()

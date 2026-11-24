@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tempfile
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,10 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.from_artifact_service import MediaSource
-from app.production.public_render_provenance import (
-    complete_public_render_grants,
-    freeze_public_render_grants,
-)
 from app.config import get_settings
 from app.delivery.models import Export
 from app.editing.models import EditSession
@@ -36,13 +31,21 @@ from app.editing.timeline_schema import (
     public_render_inputs,
     resolve_public_render_inputs,
 )
-from app.execution.models import Artifact, GraphNode, NodeRun
+from app.execution.artifact_lineage import get_or_create_artifact
+from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.run_state import ExecuteNodeResult
 from app.production.delivery_graph import EDIT_RENDER_NODE, delivery_graph
 from app.production.edit_render_plan import build_render_plan
+from app.production.final_film_uploads import lock_active_render, sync_failed_export
+from app.production.public_render_provenance import (
+    complete_public_render_grants,
+    freeze_public_render_grants,
+)
 from app.production.session_exports import timeline_hash
+from app.shared.db import set_node_run_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.storage.minio_store import ObjectStore
+from app.storage.scratch import OwnedMediaDirectory
 
 EDIT_RENDER_NODE_KEY = EDIT_RENDER_NODE
 
@@ -75,11 +78,14 @@ async def create_edit_session_render(
             "export does not belong to this edit session",
             details={"code": "RENDER_EXPORT_MISMATCH"},
         )
+    prior = None
     if export.render_node_run_id is not None:
         prior = await session.get(NodeRun, export.render_node_run_id)
         if prior is None or prior.project_id != project_id:
             raise ConflictError("bound render run is unavailable")
-        return prior
+        await sync_failed_export(session, prior)
+        if prior.status != "failed":
+            return prior
     edit_session = await session.scalar(
         select(EditSession).where(
             EditSession.id == session_id, EditSession.project_id == project_id
@@ -88,6 +94,8 @@ async def create_edit_session_render(
     if edit_session is None:
         raise NotFoundError("edit session not found")
     if export.timeline_version != edit_session.version:
+        if prior is not None:
+            return prior
         # Never render a version the receipt did not freeze.
         raise ConflictError(
             "export froze a different timeline version",
@@ -158,7 +166,7 @@ async def create_edit_session_render(
         .order_by(NodeRun.attempt_no.desc())
         .limit(1)
     )
-    if existing is not None:
+    if existing is not None and existing.status != "failed":
         # One render per frozen snapshot; a retry observes the same identity.
         return existing
     attempt = (
@@ -178,7 +186,8 @@ async def create_edit_session_render(
         graph_version_id=materialized.version.id,
         graph_node_id=node.id,
         attempt_no=attempt,
-        idempotency_key=f"edit-render:{export.id}:{plan.timeline_hash[:16]}",
+        parent_run_id=prior.id if prior is not None else None,
+        idempotency_key=f"edit-render:{export.id}:{plan.timeline_hash[:16]}:{attempt}",
         input_hash=input_hash,
         status="queued",
         input_snapshot=snapshot,
@@ -187,6 +196,7 @@ async def create_edit_session_render(
     session.add(run)
     await session.flush()
     export.render_node_run_id = run.id
+    export.status = "queued"
     await session.flush()
     return run
 
@@ -324,8 +334,7 @@ async def execute_edit_session_render(
         raise ValidationAppError(
             "render input hashes are invalid", details={"code": "RENDER_SNAPSHOT_INVALID"}
         )
-    with tempfile.TemporaryDirectory(prefix="edit-render-") as temp:
-        directory = Path(temp)
+    with OwnedMediaDirectory(operation_id=run.id) as directory:
         paths: dict[str, Path] = {}
         for artifact in artifacts.values():
             # Permissions can change while an earlier clip is streaming.
@@ -361,8 +370,28 @@ async def execute_edit_session_render(
                 "the frozen timeline could not be rendered",
                 details={"code": "RENDER_FAILED"},
             ) from exc
-        prefix = f"projects/{run.project_id}/edit-exports/{export.id}/{uuid4()}"
+        await lock_active_render(session, run)
+        prefix = f"projects/{run.project_id}/edit-exports/{run.id}/{uuid4()}"
         mp4_key = f"{prefix}.mp4"
+        operation = ProviderOperation(
+            node_run_id=run.id,
+            attempt_no=run.attempt_no,
+            purpose="primary",
+            operation_kind="edit_session.compose",
+            actual_provider="local_ffmpeg",
+            actual_model="ffmpeg-timeline-v2",
+            request_fingerprint=run.input_hash,
+            status="submission_started",
+            submitted_at=datetime.now(UTC),
+            execution_path_version="local-edit-render-v1",
+            request_summary={
+                "upload_objects": [mp4_key] + ([prefix + ".srt"] if rendered.subtitle_data else []),
+                "uploads_finished": False,
+            },
+            response_summary={},
+        )
+        session.add(operation)
+        await session.commit()
         stored = await obj_store.put_file(
             object_key=mp4_key, path=rendered.output_path, mime_type="video/mp4"
         )
@@ -376,34 +405,43 @@ async def execute_edit_session_render(
                 mime_type="application/x-subrip",
             )
 
-    mp4 = Artifact(
+    await set_node_run_rls_context(session, node_run_id=run.id)
+    await lock_active_render(session, run)
+    await session.refresh(operation, with_for_update=True)
+    await session.refresh(export, with_for_update=True)
+    if operation.status != "submission_started" or export.render_node_run_id != run.id:
+        raise ConflictError("本次渲染已结束或被替代", details={"code": "LOCAL_RENDER_NOT_ACTIVE"})
+    operation.status = "succeeded"
+    operation.completed_at = datetime.now(UTC)
+    operation.request_summary = {**operation.request_summary, "uploads_finished": True}
+    mp4 = await get_or_create_artifact(
+        session,
+        allow_cross_run_reuse=True,
         project_id=run.project_id,
         artifact_type="video",
-        storage_state="available",
         object_key=stored.object_key,
         content_hash=stored.content_hash,
         mime_type="video/mp4",
         byte_size=stored.byte_size,
         produced_by_run_id=run.id,
-        duration_seconds=rendered.summary.get("rendered_duration_seconds"),
     )
-    session.add(mp4)
+    mp4.duration_seconds = rendered.summary.get("rendered_duration_seconds")
     await session.flush()
     await complete_public_render_grants(session, run, mp4)
     deliverable = mp4
     subtitle_artifact_id: str | None = None
     if subtitle_stored is not None:
-        subtitle = Artifact(
+        subtitle = await get_or_create_artifact(
+            session,
+            allow_cross_run_reuse=True,
             project_id=run.project_id,
             artifact_type="subtitle",
-            storage_state="available",
             object_key=subtitle_stored.object_key,
             content_hash=subtitle_stored.content_hash,
             mime_type="application/x-subrip",
             byte_size=subtitle_stored.byte_size,
             produced_by_run_id=run.id,
         )
-        session.add(subtitle)
         await session.flush()
         await complete_public_render_grants(session, run, subtitle)
         subtitle_artifact_id = str(subtitle.id)
@@ -437,7 +475,7 @@ async def execute_edit_session_render(
         content_hash=mp4.content_hash,
         byte_size=mp4.byte_size,
         identity_status=None,
-        provider_operation_id=None,
+        provider_operation_id=operation.id,
         node_type=node.node_type,
     )
 

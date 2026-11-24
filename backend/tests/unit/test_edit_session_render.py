@@ -168,3 +168,30 @@ async def test_a_stale_export_cannot_render_a_newer_session(session: AsyncSessio
             actor_id=user.id,
         )
     assert stale.value.details["code"] == "RENDER_VERSION_STALE"
+
+
+async def test_failed_render_retries_once_with_same_receipt(session):
+    project, user, _, _, saved, export, _ = await _exported_session(session, export_format="mp4")
+    args = dict(project_id=project.id, session_id=saved.id, export_id=export.id, actor_id=user.id)
+    first = await create_edit_session_render(session, **args)
+    first.status = "failed"
+    export.status = "failed"
+    await session.commit()
+    retried = await create_edit_session_render(session, **args)
+    await session.commit()
+    assert retried.id != first.id and retried.parent_run_id == first.id
+    assert retried.attempt_no == first.attempt_no + 1 and first.status == "failed"
+    assert export.status == "queued" and export.render_node_run_id == retried.id
+    assert (await create_edit_session_render(session, **args)).id == retried.id
+
+    other = await EditingAdapter(session).create_session(
+        project_id=project.id, user_id=user.id, name="Other"
+    )
+    with pytest.raises(ConflictError):
+        await SessionExports(session).create_session_export(
+            project_id=project.id,
+            session_id=other.id,
+            format=export.format,
+            idempotency_key=export.idempotency_key,
+            requested_by=user.id,
+        )

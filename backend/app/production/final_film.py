@@ -1632,8 +1632,14 @@ async def queue_final_film_render(
             key=idempotency_key.strip(),
             requested=delivery_output,
         )
-        if original is not None and original.status != "failed":
-            return original
+        if original is not None:
+            current_version = await session.scalar(
+                select(EditSession.version).where(
+                    EditSession.project_id == project_id, EditSession.id == edit_session_id
+                )
+            )
+            if original.status != "failed" or current_version != expected_timeline_version:
+                return original
     await session.scalar(
         select(EditSession.id)
         .where(EditSession.project_id == project_id, EditSession.id == edit_session_id)
@@ -2297,8 +2303,10 @@ async def execute_final_film_node_run(
 ) -> ExecuteNodeResult:
     """Worker-only Final Film execution after NodeRun claim."""
     from app.execution.product_path import ExecuteNodeResult
+    from app.production.final_film_uploads import lock_active_render
     from app.shared.db import set_node_run_rls_context
 
+    await lock_active_render(session, run)
     snapshot = dict(run.input_snapshot or {})
     refs = _snapshot_refs(snapshot)
     edit_session_id = snapshot.get("edit_session_id")
@@ -2439,6 +2447,7 @@ async def execute_final_film_node_run(
         object_key = f"{upload_prefix}.mp4"
         subtitle_key = f"{upload_prefix}.srt"
         await set_node_run_rls_context(session, node_run_id=run_id)
+        await lock_active_render(session, run)
         operation.request_summary = {
             **(operation.request_summary or {}),
             "upload_objects": [object_key] + ([subtitle_key] if rendered.subtitle_data else []),
@@ -2458,6 +2467,7 @@ async def execute_final_film_node_run(
             )
         uploads_finished = True
         await set_node_run_rls_context(session, node_run_id=run_id)
+        await lock_active_render(session, run)
         await session.refresh(operation, with_for_update=True)
         if operation.status != "submission_started":
             raise ValidationAppError(
@@ -2496,12 +2506,18 @@ async def execute_final_film_node_run(
         # failed before the Export transaction committed.
         await session.rollback()
         await set_node_run_rls_context(session, node_run_id=run_id)
-        await session.refresh(run)
-        operation = await session.get(ProviderOperation, operation_id, populate_existing=True)
+        await session.refresh(run, with_for_update=True)
+        operation = await session.get(
+            ProviderOperation, operation_id, populate_existing=True, with_for_update=True
+        )
         if operation is None:
             raise
         if uploads_finished:
             operation.request_summary = {**operation.request_summary, "uploads_finished": True}
+        if run.status not in {"queued", "running"} or operation.status != "submission_started":
+            await session.commit()
+            await _cleanup_uploads(session, run_id=run_id, store=obj_store)
+            raise
         operation.status = "failed"
         operation.error_code = (
             exc.details.get("code")

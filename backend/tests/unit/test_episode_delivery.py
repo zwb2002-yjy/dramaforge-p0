@@ -214,3 +214,30 @@ async def test_plan_reports_every_episode_in_order(session: AsyncSession) -> Non
     assert [item.episode_number for item in plan] == [1, 2, 3]
     assert {item.status for item in plan} == {"planned"}
     assert all(item.session_version == 1 for item in plan)
+
+
+async def test_failed_episode_is_visible_and_explicit_start_creates_one_local_retry(session):
+    from app.delivery.models import Export
+    from app.execution.models import NodeRun
+
+    project, user, *_ = await _exported_session(session)
+    await _episode_scoped_sessions(session, project.id, user.id)
+    service = EpisodeDeliveryService(session)
+    first = (await service.start(project=project, actor_id=user.id))[0]
+    await session.commit()
+    previous = await session.get(NodeRun, first.node_run_id)
+    receipt = await session.get(Export, first.export_id)
+    previous.status = "failed"
+    previous.error_code = "LOCAL_RENDER_INTERRUPTED"
+    receipt.status = "failed"
+    await session.commit()
+    read = (await service.plan(project_id=project.id))[0]
+    assert read.status == "blocked" and read.node_run_id == first.node_run_id
+    assert read.blockers == ("LOCAL_RENDER_INTERRUPTED",)
+    retried = (await service.start(project=project, actor_id=user.id))[0]
+    await session.commit()
+    assert retried.status == "started" and retried.export_id == first.export_id
+    assert retried.node_run_id != first.node_run_id
+    assert (await service.start(project=project, actor_id=user.id))[
+        0
+    ].node_run_id == retried.node_run_id

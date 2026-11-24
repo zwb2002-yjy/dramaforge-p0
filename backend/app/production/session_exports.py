@@ -18,11 +18,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.models import Project
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
 from app.editing.timeline_schema import public_render_inputs, resolve_public_render_inputs
 from app.execution.models import Artifact
-from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 # Only snapshot formats that need no new media generation are allowed here.
 SNAPSHOT_FORMATS: frozenset[str] = frozenset({"timeline_json"})
@@ -69,6 +70,9 @@ class SessionExports:
                 details={"code": "EXPORT_FORMAT_UNSUPPORTED", "format": format},
             )
         if idempotency_key is not None:
+            await self._session.scalar(
+                select(Project.id).where(Project.id == project_id).with_for_update()
+            )
             existing = await self._session.scalar(
                 select(Export).where(
                     Export.project_id == project_id,
@@ -77,6 +81,11 @@ class SessionExports:
                 )
             )
             if existing is not None:
+                if existing.edit_session_id != session_id:
+                    raise ConflictError(
+                        "导出请求键已用于其它剪辑会话",
+                        details={"code": "EXPORT_REQUEST_KEY_REUSED"},
+                    )
                 # Receipt priority: never re-bind a newer timeline over a receipt.
                 return existing, False
         edit_session = await self._session.scalar(
