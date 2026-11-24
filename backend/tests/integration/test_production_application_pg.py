@@ -9,8 +9,9 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import ProjectCreativeProfile, User
+from app.api.v1.workbench import create_execution_plan
 from app.assets.models import Shot
-from app.contracts.production_commands import ExecutionBody
+from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog, OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
@@ -45,23 +46,34 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
             project, binding, actor = await _seed(session)
             shot, _artifact = await _seed_video_shot(session, project=project, user=actor)
             await session.commit()
-            command = _input(
+            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
+            await set_rls_context(session, user_id=actor.id, workspace_id=project.workspace_id)
+            request = _input(
                 project_id=project.id,
                 shot_id=shot.id,
                 requested_binding_id=binding.id,
                 expected_shot_version=shot.version,
             )
-            service = WorkbenchExecutionService(session, user_id=actor.id)
-            plan = await service.build_plan(project=project, execution_input=command)
-            preview = await service.preview_compiler_contract(project=project, plan=plan)
-            assert preview is not None
-            assert preview.readiness == "contract_validated"
-            assert preview.wire_fingerprint is not None
+            command = ExecutionPlanBody.model_validate(
+                request.model_dump(exclude={"project_id", "shot_id", "experiment_branch_id"})
+            )
+            preview = await create_execution_plan(
+                project_id=project.id,
+                shot_id=shot.id,
+                body=command,
+                user=actor,
+                session=session,
+                _csrf=None,
+            )
+            assert preview.plan.egress is not None and not preview.plan.egress.blockers
+            compiler = preview.compiler_contract_preview
+            assert compiler is not None and compiler.readiness == "contract_validated"
+            assert compiler.wire_fingerprint is not None
             body = ExecutionBody(
-                **command.model_dump(exclude={"project_id", "shot_id", "experiment_branch_id"}),
-                plan_fingerprint=plan.plan_fingerprint,
-                compiler_wire_fingerprint=preview.wire_fingerprint,
-                accepted_approximations=plan.accepted_approximations,
+                **command.model_dump(),
+                plan_fingerprint=preview.plan_fingerprint,
+                compiler_wire_fingerprint=compiler.wire_fingerprint,
+                accepted_approximations=preview.plan.accepted_approximations,
             )
             project_id, workspace_id, actor_id, shot_id = (
                 project.id,

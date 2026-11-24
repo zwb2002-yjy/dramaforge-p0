@@ -10,7 +10,8 @@ from uuid import uuid4
 
 import app.director.wakeup as director_wakeup
 import pytest
-from app.contracts.production_commands import ExecutionBody
+from app.api.v1.workbench import create_execution_plan
+from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.inbox import receive_production_event
 from app.director.inbox_models import DirectorWakeup
 from app.director.turn_models import DirectorTurn
@@ -18,7 +19,6 @@ from app.director.wakeup_replay import replay_failed_wakeup
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun
 from app.production.application.commands import ProductionCommands
-from app.production.workbench_execution import WorkbenchExecutionService
 from app.shared.db import set_rls_context
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -45,36 +45,52 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
             project, binding, actor = await _seed(session)
             shot, _artifact = await _seed_video_shot(session, project=project, user=actor)
             await session.commit()
-            command = _input(
+        # Run both confirmation steps with the restricted application role, just as HTTP does.
+        # The preview endpoint establishes the project scope before reading source eligibility.
+        async with factory() as session:
+            await set_rls_context(session, user_id=actor.id, workspace_id=project.workspace_id)
+            request = _input(
                 project_id=project.id,
                 shot_id=shot.id,
                 requested_binding_id=binding.id,
                 expected_shot_version=shot.version,
             )
-            service = WorkbenchExecutionService(session, user_id=actor.id)
-            plan = await service.build_plan(project=project, execution_input=command)
-            preview = await service.preview_compiler_contract(project=project, plan=plan)
-            assert preview is not None
-            assert preview.readiness == "contract_validated"
-            assert preview.wire_fingerprint is not None
+            command = ExecutionPlanBody.model_validate(
+                request.model_dump(exclude={"project_id", "shot_id", "experiment_branch_id"})
+            )
+            preview = await create_execution_plan(
+                project_id=project.id,
+                shot_id=shot.id,
+                body=command,
+                user=actor,
+                session=session,
+                _csrf=None,
+            )
+            assert preview.plan.egress is not None and not preview.plan.egress.blockers
+            compiler = preview.compiler_contract_preview
+            assert compiler is not None and compiler.readiness == "contract_validated"
+            assert compiler.wire_fingerprint is not None
+
+        async with factory() as session:
+            await set_rls_context(session, user_id=actor.id, workspace_id=project.workspace_id)
             receipt = await ProductionCommands(session).submit_user_execution(
                 actor=actor,
                 project_id=project.id,
                 shot_id=shot.id,
                 command_key="independent",
                 body=ExecutionBody(
-                    **command.model_dump(exclude={"project_id", "shot_id", "experiment_branch_id"}),
-                    plan_fingerprint=plan.plan_fingerprint,
-                    compiler_wire_fingerprint=preview.wire_fingerprint,
-                    accepted_approximations=plan.accepted_approximations,
+                    **command.model_dump(),
+                    plan_fingerprint=preview.plan_fingerprint,
+                    compiler_wire_fingerprint=compiler.wire_fingerprint,
+                    accepted_approximations=preview.plan.accepted_approximations,
                 ),
             )
-            await session.commit()
             event = await session.scalar(
                 select(OutboxEvent).where(OutboxEvent.topic == "production.facts.v1")
             )
             assert event is not None
             event_id = event.event_id
+            await session.commit()
 
         async with factory() as session:
             await set_rls_context(
