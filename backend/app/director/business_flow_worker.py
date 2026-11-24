@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
@@ -22,6 +23,8 @@ from app.director.business_flows import (
     BusinessFlowService,
     FlowActionError,
 )
+from app.director.creative_goal_flows import ASSET_KEY, STORY_KEY, CreativeFlowObserver
+from app.director.fixed_file_flows import lock_file_run
 from app.director.work_delivery_flows import WORK_DELIVERY_KEYS
 from app.shared.db import resolve_business_flow_rls_scope, set_rls_context
 from app.shared.errors import AppError
@@ -126,7 +129,21 @@ async def execute_business_flow(
             workspace_id=scope.workspace_id,
             project_id=scope.project_id,
         )
-        advanced = await service.advance(instance, executor=executor)
+        if instance.definition_key in (STORY_KEY, ASSET_KEY):
+            await session.scalar(
+                select(Project.id).where(Project.id == project.id).with_for_update()
+            )
+            run = await lock_file_run(session, instance)
+            await session.refresh(instance)
+            if run.current_plan_id != instance.plan_id:
+                return {"status": "inactive_plan", "instance_id": str(instance.id)}
+            advanced = await service.advance(
+                instance, executor=executor,
+                domain=(run, CreativeFlowObserver(session, project, actor, service)),
+            )
+            await service.settle_domain_goal(run, advanced)
+        else:
+            advanced = await service.advance(instance, executor=executor)
         await session.commit()
         return {
             "status": advanced.status,

@@ -1,4 +1,4 @@
-import { createContext, type MutableRefObject } from "react";
+import { createContext, useContext, type MutableRefObject } from "react";
 import type { components } from "../../shared/api/generated";
 export type StudioMedia = {
   id: string;
@@ -42,3 +42,15 @@ export const StudioSelection = createContext<{
 
 export const StudioSubjectContext = createContext<StudioSubject | null>(null);
 export const SetStudioSubject = createContext<((value: StudioSubject | null) => void) | null>(null);
+
+export type ProjectDirectorDraftReader = { projectId: string; read: () => string };
+export const ProjectDirectorDraftContext = createContext<{
+  reader: MutableRefObject<ProjectDirectorDraftReader | null>;
+  actionHost: HTMLDivElement | null;
+  setActionHost: (element: HTMLDivElement | null) => void;
+} | null>(null);
+
+export function useProjectDirectorDraft(projectId: string) {
+  const reader = useContext(ProjectDirectorDraftContext)?.reader;
+  return () => (reader?.current?.projectId === projectId ? reader.current.read().trim() : "");
+}

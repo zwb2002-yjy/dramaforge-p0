@@ -1,6 +1,80 @@
 import { expect, test } from "@playwright/test";
 import { EDIT_SESSION_ID, installProfessionalMock, PROJECT_ID } from "./professional-mocks";
 
+test("续聊绑定同一持续目标，退出后回到普通项目对话", async ({ page }) => {
+  await installProfessionalMock(page);
+  const prefix = `/api/v1/projects/${PROJECT_ID}/director`;
+  const thread = { id: "same-thread", scope_type: "project", scope_entity_id: PROJECT_ID };
+  const receipts: Record<string, unknown>[] = [];
+  const normal = {
+    id: "active",
+    goal: "核对项目资料",
+    status: "waiting",
+    desired_state: "run",
+    current_plan_id: null,
+    source_thread_id: thread.id,
+  };
+  const paused = {
+    ...normal,
+    id: "paused",
+    goal: "暂停中的剪辑",
+    status: "paused",
+    desired_state: "pause",
+  };
+  await page.route(
+    (url) => url.pathname.startsWith(prefix + "/master-runs"),
+    (route) =>
+      route.fulfill({
+        json: new URL(route.request().url()).pathname.endsWith("/plans")
+          ? []
+          : new URL(route.request().url()).pathname.endsWith("/active")
+            ? normal
+            : { items: [normal, paused], next_offset: null },
+      }),
+  );
+  await page.route(
+    (url) => url.pathname.startsWith(prefix + "/threads"),
+    (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "POST" && path.endsWith("/messages")) {
+        expect(path).toBe(prefix + "/threads/" + thread.id + "/messages");
+        receipts.push(req.postDataJSON());
+        return route.fulfill({ status: 202, json: { thread_id: thread.id, turn_id: "turn" } });
+      }
+      if (path.endsWith("/requests")) {
+        return route.fulfill({ json: { turn: { status: "completed" } } });
+      }
+      return route.fulfill({ json: { ...thread, messages: [] } });
+    },
+  );
+  await page.goto(`/projects/${PROJECT_ID}`, { waitUntil: "domcontentloaded" });
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  const draft = rail.getByRole("textbox", { name: "给导演的想法" });
+  await rail.getByRole("button", { name: "持续目标", exact: true }).click();
+  await rail.getByRole("button", { name: "暂停中的剪辑", exact: true }).click();
+  await expect(rail.getByRole("button", { name: "继续讨论这个目标" })).toHaveCount(0);
+  await rail.getByRole("button", { name: "核对项目资料", exact: true }).click();
+  await draft.fill("先核对资料来源");
+  await rail.getByRole("button", { name: "继续讨论这个目标" }).click();
+  await expect(draft).toHaveValue("先核对资料来源");
+  expect(receipts).toHaveLength(0);
+  await rail.getByTestId("director-agent-send").click();
+  await expect.poll(() => receipts.length).toBe(1);
+  expect(receipts[0]).toMatchObject({
+    intent: "continue_goal",
+    master_run_id: normal.id,
+    content: "先核对资料来源",
+  });
+  await expect(draft).toHaveValue("");
+  await rail.getByRole("button", { name: "退出目标讨论" }).click();
+  await draft.fill("另说一句");
+  await rail.getByTestId("director-agent-send").click();
+  await expect.poll(() => receipts.length).toBe(2);
+  expect(receipts[1]).toMatchObject({ intent: "conversation", content: "另说一句" });
+  expect(receipts[1]).not.toHaveProperty("master_run_id");
+});
+
 test("从目标进入剧本后只将点选的分集采纳绑定到该计划", async ({ page }) => {
   await installProfessionalMock(page);
   const base = `/api/v1/projects/${PROJECT_ID}`;

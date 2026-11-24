@@ -297,8 +297,13 @@ test("professional edit: formal manifest → persisted session → proposal-only
   const timelineBeforeSuggestion = clone(state.editing.session.timeline);
   const lineageBeforeSuggestion = clone(state.editing.session.production_lineage);
   await page.getByRole("button", { name: "导演剪辑建议", exact: true }).click();
-  await page.getByTestId("editing-director-suggestion-instruction").fill("让开场更快进入冲突");
-  await page.getByTestId("request-editing-director-suggestion").click();
+  const directorDraft = page.getByRole("textbox", { name: "给导演的想法" });
+  await directorDraft.fill("让开场更快进入冲突");
+  await expect(page.getByRole("textbox", { name: "剪辑导演要求" })).toHaveCount(0);
+  await page
+    .getByRole("complementary", { name: "项目导演对话" })
+    .getByTestId("request-editing-director-suggestion")
+    .click();
   const preview = page.getByTestId("editing-suggestion-preview");
   await expect(preview).toBeVisible();
   await expect(preview).toHaveAttribute("data-proposal-id", EDITING_PROPOSAL_ID);
@@ -351,6 +356,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
       request.path === `${EDIT_SESSION_PATH}/director-suggestion` && request.method === "POST",
   );
   expect(suggestionRequests).toHaveLength(1);
+  await expect(directorDraft).toHaveValue("让开场更快进入冲突");
   expect(suggestionRequests[0]).toEqual({
     method: "POST",
     path: `${EDIT_SESSION_PATH}/director-suggestion`,

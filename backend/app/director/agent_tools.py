@@ -247,8 +247,12 @@ _DEFINITIONS = (
 
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
-    "Propose an MP4 and subtitle delivery check for this explicit project goal. "
-    "Set scope_source to story_apply for episodes confirmed in Story. Requires explicit Apply.",
+    "Propose a plan for this explicit project goal. Use delivery for MP4 and subtitles, "
+    "story_apply for episode arrangement, story_development for a typed Markdown story draft, "
+    "or asset_preparation for a saved version or project public link. Set max_provider_calls "
+    "only when the user asked for new media and specified an operation limit. "
+    "For follow-up discussion, propose bounded max_model_calls and max_tool_calls. "
+    "Requires explicit Apply followed by individual production confirmation.",
     DeliveryPlanProposalInput, DeliveryPlanProposalRead, ("project",), risk="PROPOSE",
 )
 
@@ -291,7 +295,9 @@ class ToolRegistry:
     def fingerprint(self, context: ToolContext | None = None) -> str:
         return _hash([item.model_dump(mode="json") for item in self.specs(context)])
 
-    def openai_tools(self, context: ToolContext | None = None) -> list[dict[str, object]]:
+    def openai_tools(
+        self, context: ToolContext | None = None, *, names: frozenset[str] | None = None,
+    ) -> list[dict[str, object]]:
         return [
             {
                 "type": "function",
@@ -302,6 +308,7 @@ class ToolRegistry:
                 },
             }
             for spec in self.specs(context)
+            if names is None or spec.name in names
         ]
 
     def resolve(self, name: str, context: ToolContext) -> _Definition | None:

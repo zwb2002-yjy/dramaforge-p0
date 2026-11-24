@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";
+import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
 
 function json(body: unknown, status = 200) {
   return Promise.resolve(
@@ -898,18 +899,21 @@ describe("Contextual Director entry", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <SceneWorkspace
-          projectId="project-1"
-          sceneId="scene-1"
-          initialShotId="shot-1"
-          openDirector
-        />
+        <ProjectDirectorDraft projectId="project-1">
+          <SceneWorkspace
+            projectId="project-1"
+            sceneId="scene-1"
+            initialShotId="shot-1"
+            openDirector
+          />
+        </ProjectDirectorDraft>
       </QueryClientProvider>,
     );
     const suggestion = await screen.findByTestId("shot-director-suggestion-panel");
     expect(suggestion).toHaveAttribute("data-shot-id", "shot-1");
-    expect(within(suggestion).getByRole("textbox", { name: "导演要求" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "生成镜头建议" })).toBeDisabled();
+    expect(within(suggestion).queryByRole("textbox")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "生成镜头建议" }));
+    expect(suggestion).toHaveTextContent("请先在项目导演写下镜头要求");
     // Only reads: the reference resolution POST is a read-only resolve.
     expect(
       calls.filter((call) => call.method !== "GET" && !call.url.endsWith("/references/resolve")),

@@ -1,6 +1,9 @@
-import { Button, Field, Textarea } from "../../components/ui";
+import { Button } from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { ProjectDirectorAction } from "../../components/workstation/ProjectDirectorAction";
+import { useProjectDirectorDraft } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 
 import {
   decideDirectorRuntimeTurn,
@@ -26,7 +29,6 @@ type ShotDirectorSuggestionPanelProps = {
   shot: ShotLite;
   dirty: boolean;
   onApplyDraft: (draft: ShotDesignDraft) => void;
-  intentSeed?: { text: string; revision: number } | null;
 };
 
 const EMPTY_TURNS: DirectorTurnRead[] = [];
@@ -135,10 +137,9 @@ export function ShotDirectorSuggestionPanel({
   shot,
   dirty,
   onApplyDraft,
-  intentSeed,
 }: ShotDirectorSuggestionPanelProps) {
   const queryClient = useQueryClient();
-  const [instruction, setInstruction] = useState("");
+  const readDirectorDraft = useProjectDirectorDraft(projectId);
   const [proposal, setProposal] = useState<ShotDirectorSuggestion | null>(null);
   const [applied, setApplied] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -159,16 +160,11 @@ export function ShotDirectorSuggestionPanel({
   }
 
   useEffect(() => {
-    setInstruction("");
     setProposal(null);
     setApplied(false);
     setMessage(null);
     setDismissedTurnIds(new Set());
   }, [shot.id]);
-
-  useEffect(() => {
-    if (intentSeed) setInstruction(intentSeed.text);
-  }, [intentSeed, shot.id]);
 
   useEffect(() => {
     const restorable = turns.find(
@@ -183,7 +179,7 @@ export function ShotDirectorSuggestionPanel({
 
   const request = useMutation({
     mutationKey: ["director-intent", projectId, shot.id],
-    mutationFn: () => {
+    mutationFn: (instruction: string) => {
       if (dirty) {
         throw new Error("请先保存或撤销未保存的镜头设计，再请求导演建议。");
       }
@@ -316,24 +312,29 @@ export function ShotDirectorSuggestionPanel({
         onRefresh={(turn) => turnControl.mutate({ turn, action: "refresh" })}
       />
 
-      <Field>
-        导演要求
-        <Textarea
-          aria-label="导演要求"
-          value={instruction}
-          onChange={(event) => setInstruction(event.target.value)}
-          placeholder="例如：让人物更克制，镜头缓慢推进"
-          disabled={request.isPending}
-        />
-      </Field>
-      <Button
-        type="button"
-        data-testid="request-shot-director-suggestion"
-        onClick={() => request.mutate()}
-        disabled={request.isPending || dirty || !instruction.trim()}
-      >
-        {request.isPending ? "正在生成建议…" : "生成镜头建议"}
-      </Button>
+      <ProjectDirectorAction>
+        <Button
+          type="button"
+          data-testid="request-shot-director-suggestion"
+          onClick={() => {
+            const instruction = readDirectorDraft();
+            if (!instruction) {
+              focusProjectDirector();
+              setMessage("请先在项目导演写下镜头要求。");
+              return;
+            }
+            if ([...instruction].length > 4000) {
+              focusProjectDirector();
+              setMessage("请将镜头要求缩短到 4000 字以内。");
+              return;
+            }
+            request.mutate(instruction);
+          }}
+          disabled={request.isPending || dirty}
+        >
+          {request.isPending ? "正在生成建议…" : "生成镜头建议"}
+        </Button>
+      </ProjectDirectorAction>
 
       {dirty && (
         <p

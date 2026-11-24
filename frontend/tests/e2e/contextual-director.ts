@@ -2,6 +2,16 @@ import { expect, type Page, type Route } from "@playwright/test";
 
 import { PROJECT_ID, SCENE_ID, SHOT_ID, type ProfessionalMockState } from "./professional-mocks";
 
+export async function openSceneWithWorkspace(page: Page, target: string) {
+  const workspace = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+      `/api/v1/projects/${PROJECT_ID}/scenes/${SCENE_ID}/workspace`,
+  );
+  await page.goto(target, { waitUntil: "domcontentloaded" });
+  expect((await workspace).ok()).toBe(true);
+}
+
 /** Mock the real suggestion API, not the UI or the explicit design-save seam. */
 export async function installContextualDirectorMock(
   page: Page,
@@ -190,7 +200,7 @@ export async function exerciseContextualDirector(
   await expect(page.getByText(/检测到该镜头包含主角/)).toHaveCount(0);
   const target = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}&tool=director`;
   expect(writes()).toHaveLength(0);
-  await page.goto(target);
+  await openSceneWithWorkspace(page, target);
   await expect(page).toHaveURL(new RegExp(`${SCENE_ID}\\?shotId=${SHOT_ID}&tool=director$`));
   await expect(page.getByTestId("scene-workspace")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("shot-design-panel")).toHaveAttribute("data-shot-id", SHOT_ID);
@@ -199,7 +209,7 @@ export async function exerciseContextualDirector(
   assertServerUnchanged();
 
   await page
-    .getByLabel("导演要求", { exact: true })
+    .getByRole("textbox", { name: "给导演的想法", exact: true })
     .fill("让人物更克制，先停顿再转头，镜头缓慢推进");
   await page.getByTestId("request-shot-director-suggestion").click();
   await expect(page.getByTestId("shot-director-suggestion-proposal")).toBeVisible();
@@ -216,6 +226,13 @@ export async function exerciseContextualDirector(
 
   await page.getByTestId("apply-shot-director-suggestion").click();
   await expect(page.getByTestId("shot-design-dirty")).toBeVisible();
+  const openPrompts = async () => {
+    const toggle = page
+      .getByTestId("shot-design-prompts")
+      .getByRole("button", { name: "提示词", exact: true });
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  };
+  await openPrompts();
   await expect(page.getByLabel("图片提示词", { exact: true })).toHaveValue(
     suggestion.suggested_image_prompt,
   );
@@ -254,6 +271,7 @@ export async function exerciseContextualDirector(
 
   // Reopening reads the saved design; it must not request analysis or production.
   await page.reload();
+  await openPrompts();
   await expect(page.getByLabel("图片提示词", { exact: true })).toHaveValue(
     suggestion.suggested_image_prompt,
   );

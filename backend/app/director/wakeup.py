@@ -23,6 +23,7 @@ from app.contracts.domain_events import (
     ProductionEvent,
     ProjectChanged,
     ProposalDecided,
+    ResearchAnalysisSettled,
 )
 from app.director.inbox_models import DirectorInbox, DirectorWakeup
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
@@ -112,8 +113,15 @@ async def _update_checkpoint(session: AsyncSession, *, wakeup: DirectorWakeup) -
             "payload": log.payload.get("notice"),
         }
     )
-    await _observe_delivery(session, event=event)
-    await _enqueue_runtime_event(session, event=event)
+    if isinstance(event.payload, ResearchAnalysisSettled):
+        from app.director.research_worker import reconcile_research_settlement
+
+        await reconcile_research_settlement(
+            session, project_id=event.project_id, actor_id=event.actor_id, notice=event.payload,
+        )
+    else:
+        await _observe_delivery(session, event=event)
+        await _enqueue_runtime_event(session, event=event)
     wakeup.completed_at = datetime.now(UTC)
     await session.flush()
 
@@ -166,7 +174,9 @@ async def _delivery_scopes(session: AsyncSession, event: ProductionEvent) -> lis
 
 async def _observe_delivery(session: AsyncSession, *, event: ProductionEvent) -> None:
     scopes = await _delivery_scopes(session, event)
-    if not scopes:
+    payload = event.payload
+    resumed = isinstance(payload, MasterRunChanged) and payload.desired_state == "run"
+    if not scopes and not isinstance(payload, ExecutionChanged) and not resumed:
         return
     owner = (await session.execute(
         select(Project, User)
@@ -177,6 +187,22 @@ async def _observe_delivery(session: AsyncSession, *, event: ProductionEvent) ->
     if owner is None:
         return
     project, actor = owner
+    if isinstance(payload, ExecutionChanged):
+        from app.director.flow_production import observe_production_flow
+
+        await observe_production_flow(
+            session, project_id=project.id, node_run_id=payload.node_run_id,
+            actor_id=actor.id, read_execution=ProductionFacts(session).flow_observation,
+        )
+    elif isinstance(payload, MasterRunChanged) and resumed:
+        from app.director.flow_production import observe_resumed_production
+
+        await observe_resumed_production(
+            session, project_id=project.id, actor_id=actor.id, run_id=payload.run_id,
+            read_execution=ProductionFacts(session).flow_observation,
+        )
+    if not scopes:
+        return
     service = MasterRunService(session, actor=actor, project=project)
     production = ProductionFacts(session)
     delivery_verifier, slot_verifier = production.delivery_verifiers()

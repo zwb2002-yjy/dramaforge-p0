@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from uuid import UUID
 
@@ -15,7 +14,6 @@ from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.research_analysis_models import ResearchAnalysis
 from app.assets.source_models import SourceExtraction
 from app.assets.source_processors.media import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
-from app.contracts.domain_events import MasterRunChanged
 from app.director.assistant_models import DirectorMessage
 from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.business_flows import (
@@ -28,8 +26,7 @@ from app.director.business_flows import (
     project_flow,
 )
 from app.director.invocation_models import DirectorInvocation
-from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
-from app.director.master_run_notices import append_master_run_notice
+from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
@@ -203,6 +200,15 @@ async def confirm_file_flow(
     )
     flows = BusinessFlowService(session, actor=actor, project=project)
     instance, = await flows.list_for_run(run.id)
+    if definition == RESEARCH_IMPORT_V1:
+        execution = await session.get(DirectorTurn, UUID(str(inputs["turn_id"])))
+        if (
+            execution is None or execution.project_id != project.id
+            or execution.actor_id != actor.id
+        ):
+            raise ConflictError("研究轮次不属于当前目标")
+        execution.master_run_id = run.id
+        execution.plan_revision = plan.revision
     await reconcile_file_flow(session, flows=flows, run=run, instance=instance)
     return instance
 
@@ -238,58 +244,26 @@ async def reconcile_file_flow(
     run: DirectorMasterRun,
     instance: DirectorBusinessFlowInstance,
     source_blocks: list[dict[str, object]] | None = None,
+    observed_control_epoch: int | None = None,
 ) -> None:
     """Advance only from the original processing attempt or the original research turn."""
     if instance.definition_key == SOURCE_EXTRACT_V1.definition_key:
-        definition = SOURCE_EXTRACT_V1
         observation = await _source_observation(session, instance)
         if source_blocks and "blocks" not in observation.evidence:
             observation = replace(
                 observation, evidence={**observation.evidence, "blocks": source_blocks},
             )
     elif instance.definition_key == RESEARCH_IMPORT_V1.definition_key:
-        definition = RESEARCH_IMPORT_V1
         observation = await _research_observation(session, instance)
     else:
         return
     step, = await flows.steps(instance.id)
     await flows.record_domain_observation(
         run=run, instance=instance, step=step, observation=observation,
+        observed_control_epoch=observed_control_epoch,
     )
-    if (
-        run.desired_state == "run"
-        and run.status in {"running", "waiting"}
-        and run.current_plan_id == instance.plan_id
-        and instance.status in {"succeeded", "failed"}
-    ):
-        plan = await session.get(DirectorMasterRunPlan, instance.plan_id)
-        if (
-            plan is None
-            or plan.plan_data.get("flows") != [
-                project_flow(definition, run.project_id, instance.input_data)
-            ]
-            or plan.plan_data.get("completion") != [{"rule_id": "business_flow_completed_v1"}]
-        ):
-            return
-        if instance.status == "succeeded":
-            completion = await flows.completion(run=run, plan=plan)
-            if completion["satisfied"] is not True:
-                return
-        now = datetime.now(UTC)
-        run.status = instance.status
-        run.wait_reason = None
-        run.finished_at = now
-        run.updated_at = now
-        run.revision += 1
-        await append_master_run_notice(
-            session,
-            project_id=run.project_id,
-            actor_id=run.actor_id,
-            notice=MasterRunChanged(
-                run_id=run.id, revision=run.revision, status=run.status,
-                desired_state=run.desired_state, control_epoch=run.control_epoch,
-            ),
-        )
+    if observed_control_epoch is None or observed_control_epoch == run.control_epoch:
+        await flows.settle_domain_goal(run, instance)
 
 
 def _complete_coverage(coverage: dict[str, object]) -> bool:

@@ -30,7 +30,7 @@ def _expired(deadline: datetime | None, now: datetime) -> bool:
 
 async def _effective_attempt(
     session: AsyncSession, *, run: DirectorMasterRun, plan: DirectorMasterRunPlan,
-    project: Project, actor: User, attempt_id: UUID,
+    project: Project, actor: User, attempt_id: UUID, observing_production: bool,
 ) -> DirectorBusinessFlowStepAttempt | None:
     identity = (await session.execute(select(
         DirectorBusinessFlowStepAttempt.instance_id, DirectorBusinessFlowStepAttempt.step_id,
@@ -49,11 +49,18 @@ async def _effective_attempt(
                                 with_for_update=True, populate_existing=True)
     if (
         instance is None or step is None or attempt is None
-        or instance.status in FLOW_TERMINAL_STATUSES
         or instance.status == "paused"
+        or attempt.control_epoch != run.control_epoch
+    ):
+        return None
+    observes_receipt = (
+        observing_production and attempt.action_kind == "production"
+        and attempt.authorization_ref is not None and attempt.node_run_id is not None
+    )
+    if not observes_receipt and (
+        instance.status in FLOW_TERMINAL_STATUSES
         or step.status in {"succeeded", "failed", "skipped", "cancelled", "superseded"}
         or attempt.status not in {"pending", "running", "waiting_user", "waiting_execution"}
-        or attempt.control_epoch != run.control_epoch
     ):
         return None
     service = BusinessFlowService(session, actor=actor, project=project)
@@ -63,6 +70,7 @@ async def _effective_attempt(
 
 async def lock_workflow_scope(
     session: AsyncSession, scope: RuntimeScope, *, turn_id: UUID, execution_id: UUID,
+    observing_production: bool = False,
 ) -> DirectorTurn:
     project_owner = (await session.execute(select(Project, User)
         .join(Workspace, Workspace.id == Project.workspace_id)
@@ -91,6 +99,7 @@ async def lock_workflow_scope(
         if plan is not None and attempt_id is not None:
             attempt = await _effective_attempt(
                 session, run=run, plan=plan, project=project, actor=actor, attempt_id=attempt_id,
+                observing_production=observing_production,
             )
     turn = await session.scalar(select(DirectorTurn).where(
         DirectorTurn.id == turn_id, DirectorTurn.project_id == scope.project_id,

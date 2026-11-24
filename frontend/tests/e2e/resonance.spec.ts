@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openSceneWithWorkspace } from "./contextual-director";
 import {
   PROJECT_ID,
   SCENE_ID,
@@ -46,6 +47,11 @@ function observeWrites(page: Page) {
 
 test("spatial focus and group intent preserve the canonical write gates", async ({ page }) => {
   const state = await installProfessionalMock(page);
+  await installProjectConversation(page);
+  const writes = observeWrites(page);
+  await page.route(`**${directorPath}/threads/${projectThread}/messages`, (route) =>
+    route.fulfill({ status: 202, json: { thread_id: projectThread, turn_id: "turn-focus" } }),
+  );
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await page.getByRole("button", { name: "展开镜头关系图" }).click();
   await page.getByRole("button", { name: "聚焦镜头 2", exact: true }).click();
@@ -57,11 +63,15 @@ test("spatial focus and group intent preserve the canonical write gates", async 
   await page.getByRole("button", { name: "共同关注", exact: true }).click();
   await page.getByRole("button", { name: "共同关注镜头 1", exact: true }).click();
   await page.getByRole("button", { name: "共同关注镜头 2", exact: true }).click();
-  await page.getByRole("textbox", { name: "此刻的创作意图" }).fill("让沉默更有力量");
-  await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).click();
-  await expect(page.getByRole("textbox", { name: "导演要求", exact: true })).toHaveValue(
-    "参考本场景镜头 1、2，为当前镜头 2 提出建议：让沉默更有力量",
-  );
+  await page.getByRole("button", { name: "与导演讨论所选" }).click();
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  const question = rail.getByRole("textbox", { name: "给导演的想法" });
+  await expect(question).toBeFocused();
+  await expect(rail.getByTestId("director-current-scope")).toContainText("关注镜头 1、2");
+  await expect(page.getByTestId("resonance-stage").getByRole("textbox")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "给导演的想法" })).toHaveCount(1);
+  await question.fill("让沉默更有力量");
+  expect(writes).toEqual([]);
   expect(
     state.editing.requests.filter(
       (request) =>
@@ -70,10 +80,31 @@ test("spatial focus and group intent preserve the canonical write gates", async 
         !request.path.endsWith("/references/resolve"),
     ),
   ).toEqual([]);
+  const sending = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && new URL(request.url()).pathname.endsWith("/messages"),
+  );
+  await rail.getByTestId("director-agent-send").click();
+  expect((await sending).postDataJSON()).toMatchObject({
+    content: "让沉默更有力量",
+    intent: "conversation",
+    ui_context: {
+      selected_refs: [
+        { kind: "scene", id: SCENE_ID },
+        { kind: "shot", id: SECOND_SHOT_ID },
+        { kind: "shot", id: SHOT_ID },
+      ],
+    },
+  });
+  expect(writes).toEqual([`POST ${directorPath}/threads/${projectThread}/messages`]);
 });
 
-test("tether produces an editable intention without leaving the world", async ({ page }) => {
+test("tether carries both shots to the same director without leaving the world", async ({
+  page,
+}) => {
   await installProfessionalMock(page);
+  await installProjectConversation(page);
+  const writes = observeWrites(page);
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await page.getByRole("button", { name: "展开镜头关系图" }).click();
   const first = await page.locator(`[data-world-shot="${SHOT_ID}"]`).boundingBox();
@@ -86,12 +117,14 @@ test("tether produces an editable intention without leaving the world", async ({
     steps: 10,
   });
   await page.mouse.up();
-  await expect(page.getByRole("textbox", { name: "此刻的创作意图" })).toHaveValue(
-    "让镜头 1 与镜头 2 的情绪和动作自然衔接。",
-  );
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  await expect(rail.getByTestId("director-current-scope")).toContainText("关注镜头 1、2");
+  await expect(rail.getByRole("textbox", { name: "给导演的想法" })).toHaveValue("");
+  expect(writes).toEqual([]);
   await expect(page.getByTestId("resonance-world")).toBeVisible();
   await page.getByRole("button", { name: "清除共同关注" }).click();
   await expect(page.locator(".rs-attention")).toHaveCount(0);
+  await expect(rail.getByTestId("director-current-scope")).not.toContainText("关注镜头");
 });
 
 test("touch-size controls, keyboard focus and reduced motion at 390px", async ({ page }) => {
@@ -99,7 +132,7 @@ test("touch-size controls, keyboard focus and reduced motion at 390px", async ({
   await page.emulateMedia({ reducedMotion: "reduce" });
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  await expect(page.getByTestId("resonance-intent")).toBeVisible();
+  await expect(page.getByTestId("resonance-stage").getByRole("textbox")).toHaveCount(0);
   await page.getByRole("button", { name: "展开镜头关系图" }).focus();
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "聚焦镜头 2", exact: true }).focus();
@@ -111,18 +144,21 @@ test("touch-size controls, keyboard focus and reduced motion at 390px", async ({
   const layout = await page.evaluate(() => ({
     width: innerWidth,
     scroll: document.documentElement.scrollWidth,
-    form: document.querySelector(".rs-intent")!.getBoundingClientRect().toJSON(),
+    director: document
+      .querySelector('[data-testid="director-companion"]')!
+      .getBoundingClientRect()
+      .toJSON(),
     stage: document.querySelector(".rs-stage")!.getBoundingClientRect().toJSON(),
   }));
   expect(layout.scroll).toBeLessThanOrEqual(layout.width);
-  expect(layout.form.bottom).toBeLessThanOrEqual(layout.stage.bottom);
-  expect(layout.form.right).toBeLessThanOrEqual(layout.width);
-  const send = await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).boundingBox();
-  expect(send!.width).toBeGreaterThanOrEqual(44);
-  expect(send!.height).toBeGreaterThanOrEqual(44);
+  expect(layout.director.bottom).toBeLessThanOrEqual(layout.stage.bottom);
+  expect(layout.director.right).toBeLessThanOrEqual(layout.width);
+  const trigger = await page.getByRole("button", { name: "查看镜头建议和回执" }).boundingBox();
+  expect(trigger!.width).toBeGreaterThanOrEqual(44);
+  expect(trigger!.height).toBeGreaterThanOrEqual(44);
 });
 
-test("portrait footage leaves the intention within the mobile first screen", async ({ page }) => {
+test("portrait footage keeps director access within the mobile first screen", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const state = await installProfessionalMock(page);
   state.formalKeyframeArtifactId = "portrait";
@@ -132,7 +168,7 @@ test("portrait footage leaves the intention within the mobile first screen", asy
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1600"><rect width="900" height="1600" fill="#28333c"/></svg>',
     }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await openSceneWithWorkspace(page, `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await expect(page.getByTestId("shot-keyframe")).toBeVisible();
   await expect
     .poll(() =>
@@ -144,11 +180,11 @@ test("portrait footage leaves the intention within the mobile first screen", asy
   const layout = await page.evaluate(() => ({
     viewport: innerHeight,
     image: document.querySelector('[data-testid="shot-keyframe"]')!.getBoundingClientRect().height,
-    input: document.querySelector('[data-testid="resonance-intent"]')!.getBoundingClientRect()
+    director: document.querySelector('[data-testid="director-companion"]')!.getBoundingClientRect()
       .bottom,
     sections: Array.from(
       document.querySelectorAll(
-        ".qc-project-bar, .qc-scene-focus-header, .rs-stage, .rs-intent, .qc-cinematic-canvas",
+        ".qc-project-bar, .qc-scene-focus-header, .rs-stage, .qc-cinematic-canvas",
       ),
     ).map((element) => ({
       name: element.className,
@@ -156,13 +192,15 @@ test("portrait footage leaves the intention within the mobile first screen", asy
     })),
   }));
   expect(layout.image).toBeLessThanOrEqual(layout.viewport * 0.38 + 1);
-  expect(layout.input, JSON.stringify(layout)).toBeLessThanOrEqual(layout.viewport);
+  expect(layout.director, JSON.stringify(layout)).toBeLessThanOrEqual(layout.viewport);
 });
 
 test("contextual intent reaches the existing director endpoint once and errors stay truthful", async ({
   page,
 }) => {
   const state = await installProfessionalMock(page);
+  await installProjectConversation(page);
+  const writes = observeWrites(page);
   const requests: Record<string, unknown>[] = [];
   await page.route(`**/director/shots/${SHOT_ID}/suggestion`, async (route) => {
     requests.push(route.request().postDataJSON());
@@ -173,9 +211,16 @@ test("contextual intent reaches the existing director endpoint once and errors s
     });
   });
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  await page.getByRole("textbox", { name: "此刻的创作意图" }).fill("先让她犹豫，再抬起头");
-  await page.getByRole("button", { name: "用这个意图填写镜头建议要求" }).click();
-  await page.getByTestId("request-shot-director-suggestion").click();
+  await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
+  const question = page.getByRole("textbox", { name: "给导演的想法" });
+  await question.fill("先让她犹豫，再抬起头");
+  await page.getByTestId("shot-inspector-director").getByRole("button").first().click();
+  await expect(page.getByRole("textbox", { name: "导演要求", exact: true })).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await page
+    .getByRole("complementary", { name: "项目导演对话" })
+    .getByTestId("request-shot-director-suggestion")
+    .click();
   await expect(page.getByTestId("shot-director-suggestion-panel")).toContainText("建议生成失败");
   await expect(page.locator(".rs-presence")).toHaveAttribute("data-status", "failed");
   expect(requests).toHaveLength(1);
@@ -187,6 +232,7 @@ test("contextual intent reaches the existing director endpoint once and errors s
   });
   expect(state.candidates).toHaveLength(0);
   expect(state.shotVersion).toBe(1);
+  await expect(question).toHaveValue("先让她犹豫，再抬起头");
   await page.getByTestId("shot-inspector-director").getByRole("button").first().click();
   await expect(page.getByTestId("director-companion")).toHaveAttribute("data-state", "failed");
 });
@@ -215,7 +261,7 @@ test("enclosure selects spatial targets and Escape cancels a pending gesture", a
 
 test("keyboard can connect two moments without dragging or writing", async ({ page }) => {
   const state = await installProfessionalMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await openSceneWithWorkspace(page, `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   // The loading canvas has no Shot identity and is replaced when the first
   // Shot arrives. Exercise keyboard actions on the actual selected Shot.
   await expect(page.getByTestId("cinematic-canvas")).toHaveAttribute("data-shot-id", SHOT_ID);
@@ -224,10 +270,9 @@ test("keyboard can connect two moments without dragging or writing", async ({ pa
   await page.getByRole("button", { name: "共同关注镜头 2", exact: true }).press("Space");
   await page.getByRole("button", { name: "共同关注镜头 1", exact: true }).press("Space");
   await page.getByRole("button", { name: "衔接这两刻" }).press("Enter");
-  await expect(page.getByRole("textbox", { name: "此刻的创作意图" })).toHaveValue(
-    "让镜头 2 与镜头 1 的情绪和动作自然衔接。",
-  );
-  await expect(page.getByRole("textbox", { name: "此刻的创作意图" })).toBeFocused();
+  const rail = page.getByRole("complementary", { name: "项目导演对话" });
+  await expect(rail.getByRole("textbox", { name: "给导演的想法" })).toBeFocused();
+  await expect(rail.getByTestId("director-current-scope")).toContainText("关注镜头 1、2");
   expect(
     state.editing.requests.filter(
       (request) =>
@@ -265,17 +310,15 @@ test("changing shots switches the canvas and Director scope while retaining the 
   await installProjectConversation(page);
   const writes = observeWrites(page);
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  const intent = page.getByRole("textbox", { name: "此刻的创作意图" });
   const rail = page.getByRole("complementary", { name: "项目导演对话" });
   const draft = rail.getByRole("textbox", { name: "给导演的想法" });
-  await intent.fill("只用于第一个镜头");
   await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
   await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 1");
   const projectDraft = "讨论整部作品的动作节奏";
   await draft.fill(projectDraft);
   await page.getByRole("button", { name: "展开镜头关系图" }).click();
   await page.getByRole("button", { name: "聚焦镜头 2", exact: true }).click();
-  await expect(intent).toHaveValue("");
+  await expect(page.getByTestId("resonance-stage").getByRole("textbox")).toHaveCount(0);
   await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
   await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SECOND_SHOT_ID);
   await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 2");

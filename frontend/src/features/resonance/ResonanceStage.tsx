@@ -1,5 +1,5 @@
-import { Button, Input } from "../../components/ui";
-import { ArrowUp, Check, Focus, Link2, Orbit, X } from "lucide-react";
+import { Button } from "../../components/ui";
+import { Check, Focus, Link2, Orbit, X } from "lucide-react";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 import { artifactContentUrl } from "../../lib/api";
@@ -13,11 +13,13 @@ type Props = {
   shots: ShotLite[];
   selectedShotId: string | null;
   onSelectShot: (id: string) => void;
-  onIntent: (instruction: string) => void;
+  onDiscussionContext: (selection: DiscussionSelection | null) => void;
   children: ReactNode;
   subjects?: BindingLite[];
   onOpenDirector?: () => void;
 };
+export type DiscussionSelection = { shots: ShotLite[]; identities: BindingLite[] };
+const MAX_DISCUSSION_SELECTION = 16;
 
 type Point = { x: number; y: number };
 type Gesture = { start: Point; end: Point; source: string | null; pointerId: number };
@@ -33,7 +35,7 @@ export function ResonanceStage({
   shots,
   selectedShotId,
   onSelectShot,
-  onIntent,
+  onDiscussionContext,
   children,
   subjects = [],
   onOpenDirector,
@@ -42,12 +44,12 @@ export function ResonanceStage({
   const [groupMode, setGroupMode] = useState(false);
   const [attention, setAttention] = useState<string[]>([]);
   const [subjectAttention, setSubjectAttention] = useState<string[]>([]);
-  const [instruction, setInstruction] = useState("");
   const [gesture, setGesture] = useState<Gesture | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const suppressClick = useRef(false);
   const selected = shots.find((shot) => shot.id === selectedShotId);
   const identities = subjects.filter((subject) => subject.purpose === "identity");
+  const selectedIdentities = identities.filter((subject) => subjectAttention.includes(subject.id));
+  const selectedShots = shots.filter((shot) => attention.includes(shot.id));
   const height = Math.max(310, Math.ceil(shots.length / 3) * 150 + 30);
   const tetherTarget = gesture?.source
     ? shots.find((shot, index) => {
@@ -62,10 +64,23 @@ export function ResonanceStage({
 
   function connectShots(source: ShotLite, target: ShotLite) {
     setAttention([source.id, target.id]);
-    setInstruction(
-      `让镜头 ${source.shot_number} 与镜头 ${target.shot_number} 的情绪和动作自然衔接。`,
-    );
-    input.current?.focus();
+    discuss([source, target]);
+  }
+
+  function discuss(related: ShotLite[]) {
+    if (
+      !selected ||
+      !onOpenDirector ||
+      related.length + selectedIdentities.length > MAX_DISCUSSION_SELECTION
+    )
+      return;
+    onDiscussionContext({ shots: related, identities: selectedIdentities });
+    onOpenDirector();
+  }
+
+  function clearAttention() {
+    setAttention([]);
+    onDiscussionContext(null);
   }
 
   function point(event: PointerEvent<HTMLDivElement>): Point {
@@ -77,6 +92,7 @@ export function ResonanceStage({
     setAttention((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
     );
+    onDiscussionContext(null);
   }
 
   function finishGesture(event: PointerEvent<HTMLDivElement>) {
@@ -94,6 +110,7 @@ export function ResonanceStage({
         connectShots(source, target);
       }
     } else if (moved) {
+      onDiscussionContext(null);
       setAttention(
         shots
           .filter((_, index) => {
@@ -148,7 +165,7 @@ export function ResonanceStage({
                     ? current.filter((id) => id !== subject.id)
                     : [...current, subject.id],
                 );
-                input.current?.focus();
+                onDiscussionContext(null);
               }}
             >
               <span className="rs-cast-avatar" aria-hidden="true">
@@ -187,7 +204,7 @@ export function ResonanceStage({
               共同关注
             </Button>
             {attention.length > 0 && (
-              <Button type="button" aria-label="清除共同关注" onClick={() => setAttention([])}>
+              <Button type="button" aria-label="清除共同关注" onClick={clearAttention}>
                 <X size={16} />
               </Button>
             )}
@@ -229,7 +246,7 @@ export function ResonanceStage({
                 if (event.key === "Escape") {
                   suppressClick.current = true;
                   setGesture(null);
-                  setAttention([]);
+                  clearAttention();
                 }
               }}
               data-group-mode={groupMode}
@@ -310,56 +327,24 @@ export function ResonanceStage({
           </div>
         </div>
       )}
-      <form
-        className="rs-intent"
-        data-testid="resonance-intent"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!selected || !instruction.trim()) return;
-          const focus = shots.filter((shot) => attention.includes(shot.id));
-          const context = focus.length
-            ? `参考本场景镜头 ${focus.map((shot) => shot.shot_number).join("、")}，为当前镜头 ${selected.shot_number} 提出建议：`
-            : "";
-          const people = identities.filter((subject) => subjectAttention.includes(subject.id));
-          const subjectContext = people.length
-            ? `关注当前镜头身份参考 ${people.map((subject) => `「${subject.label || subject.id}」`).join("、")}。`
-            : "";
-          onIntent(subjectContext + context + instruction.trim());
-        }}
-      >
-        <span
-          className="rs-intent-target"
-          aria-label={selected ? `当前镜头 ${selected.shot_number}` : "尚未选择镜头"}
-        >
-          <i aria-hidden="true" />
-          {selected ? String(selected.shot_number).padStart(2, "0") : "—"}
-        </span>
-        <Input
-          ref={input}
-          aria-label="此刻的创作意图"
-          placeholder="你想让这一刻发生什么？"
-          value={instruction}
-          disabled={!selected}
-          onChange={(event) => setInstruction(event.target.value)}
-          maxLength={4000}
-        />
-        <Button
-          type="submit"
-          aria-label="用这个意图填写镜头建议要求"
-          disabled={!selected || !instruction.trim()}
-        >
-          <ArrowUp size={20} />
-        </Button>
-      </form>
       {attention.length > 0 && (
         <div className="rs-attention" role="status">
-          共同关注 ·{" "}
-          {shots
-            .filter((shot) => attention.includes(shot.id))
-            .map((shot) => `镜 ${shot.shot_number}`)
-            .join(" / ")}
+          共同关注 · {selectedShots.map((shot) => `镜 ${shot.shot_number}`).join(" / ")}
         </div>
       )}
+      {selected &&
+        onOpenDirector &&
+        (selectedIdentities.length > 0 || selectedShots.length > 0) && (
+          <div className="rs-discussion-actions">
+            {selectedShots.length + selectedIdentities.length > MAX_DISCUSSION_SELECTION ? (
+              <p role="status">请将共同关注范围缩小到 {MAX_DISCUSSION_SELECTION} 项以内。</p>
+            ) : (
+              <Button type="button" onClick={() => discuss(selectedShots)}>
+                与导演讨论所选
+              </Button>
+            )}
+          </div>
+        )}
     </section>
   );
 }

@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { exerciseContextualDirector, installContextualDirectorMock } from "./contextual-director";
+import {
+  exerciseContextualDirector,
+  installContextualDirectorMock,
+  openSceneWithWorkspace,
+} from "./contextual-director";
 import { PROJECT_ID, SCENE_ID, SHOT_ID, installProfessionalMock } from "./professional-mocks";
 
 test("director assistant keeps proposal, explicit save and persisted design in the scene workspace", async ({
@@ -7,7 +11,12 @@ test("director assistant keeps proposal, explicit save and persisted design in t
 }) => {
   const state = await installProfessionalMock(page);
   const suggestion = await installContextualDirectorMock(page, state);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  const summary = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/v1/projects/${PROJECT_ID}/production-summary`,
+  );
+  await page.goto(`/projects/${PROJECT_ID}/production`, { waitUntil: "domcontentloaded" });
+  expect((await summary).ok()).toBe(true);
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await expect(page.getByRole("heading", { name: "场景与镜头" })).toHaveCount(0);
   await exerciseContextualDirector(page, state, suggestion);
@@ -38,7 +47,10 @@ test("a bounded Director stop allows a new explicit instruction without resuming
     video: state.videoPrompt,
     director: structuredClone(state.directorState),
   };
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}&tool=director`);
+  await openSceneWithWorkspace(
+    page,
+    `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}&tool=director`,
+  );
   await expect(page.getByTestId("director-current-turn")).toHaveAttribute(
     "data-turn-status",
     "failed",
@@ -47,7 +59,7 @@ test("a bounded Director stop allows a new explicit instruction without resuming
   await expect(page.getByTestId("director-stop-summary")).toContainText("步数已用完");
   expect(posts).toEqual([]);
   await page
-    .getByLabel("导演要求", { exact: true })
+    .getByRole("textbox", { name: "给导演的想法", exact: true })
     .fill("让人物更克制，先停顿再转头，镜头缓慢推进");
   await page.getByTestId("request-shot-director-suggestion").click();
   await expect(page.getByTestId("shot-director-suggestion-proposal")).toBeVisible();

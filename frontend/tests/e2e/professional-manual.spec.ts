@@ -106,12 +106,22 @@ for (const viewport of [
 
 test("delegates one frozen Shot plan only after explicit confirmation", async ({ page }) => {
   const state = await installProfessionalMock(page);
+  const deliveryPlan = {
+    master_run_id: "1f049d54-338d-4b12-9f6f-48aee36acf28",
+    plan_id: "3565cba7-7558-4a2a-b579-00c1ec65e40e",
+    control_epoch: 3,
+  };
+  await page.route("**/director/shot-production-goals/*", (route) =>
+    route.fulfill({ json: [{ plan: deliveryPlan, title: "制作灯会镜头" }] }),
+  );
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   const inspector = page.getByTestId("shot-inspector");
   await inspector.getByTestId("shot-generate-more").getByRole("button").first().click();
   await inspector.getByTestId("delegate-keyframe-to-director").click();
   const drawer = page.getByTestId("shot-preflight-drawer");
   await expect(drawer.getByTestId("preflight-wire-fingerprint")).toHaveText("b".repeat(64));
+  await drawer.getByRole("combobox", { name: "关联持续目标" }).click();
+  await page.getByRole("option", { name: "制作灯会镜头" }).click();
   expect(state.editing.requests.filter((request) => request.path.endsWith("/executions"))).toEqual(
     [],
   );
@@ -142,6 +152,7 @@ test("delegates one frozen Shot plan only after explicit confirmation", async ({
   expect(delegation?.body).toMatchObject({
     decision_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     max_steps: 6,
+    delivery_plan: deliveryPlan,
     execution: {
       stage: "image_keyframe",
       expected_shot_version: 1,

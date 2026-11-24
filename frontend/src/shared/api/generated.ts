@@ -435,6 +435,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/director/shot-production-goals/{shot_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Shot Production Goals */
+        get: operations["list_shot_production_goals_api_v1_projects__project_id__director_shot_production_goals__shot_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/director/asset-production-goals/{asset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Asset Production Goals */
+        get: operations["list_asset_production_goals_api_v1_projects__project_id__director_asset_production_goals__asset_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/director/master-runs/{run_id}/business-flows": {
         parameters: {
             query?: never;
@@ -4878,6 +4912,7 @@ export interface components {
         };
         /** AssetImageExecutionInput */
         AssetImageExecutionInput: {
+            delivery_plan?: components["schemas"]["DeliveryPlanRef"] | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -5142,6 +5177,7 @@ export interface components {
         };
         /** AssetVideoExecutionInput */
         AssetVideoExecutionInput: {
+            delivery_plan?: components["schemas"]["DeliveryPlanRef"] | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -5269,6 +5305,7 @@ export interface components {
         };
         /** AssetVoiceExecutionInput */
         AssetVoiceExecutionInput: {
+            delivery_plan?: components["schemas"]["DeliveryPlanRef"] | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -6694,6 +6731,7 @@ export interface components {
              * @default 6
              */
             max_steps: number;
+            delivery_plan?: components["schemas"]["DeliveryPlanRef"] | null;
         };
         /** DirectorRuntimeResumeBody */
         DirectorRuntimeResumeBody: {
@@ -9661,6 +9699,12 @@ export interface components {
             max_operations: number;
             /** Batch Fingerprint */
             batch_fingerprint: string;
+        };
+        /** ProductionGoalRead */
+        ProductionGoalRead: {
+            plan: components["schemas"]["DeliveryPlanRef"];
+            /** Title */
+            title: string;
         };
         /** ProductionReadinessRead */
         ProductionReadinessRead: {
@@ -15067,6 +15111,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BatchProductionDispatchRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_shot_production_goals_api_v1_projects__project_id__director_shot_production_goals__shot_id__get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+                shot_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductionGoalRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_asset_production_goals_api_v1_projects__project_id__director_asset_production_goals__asset_id__get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+                asset_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductionGoalRead"][];
                 };
             };
             /** @description Validation Error */

@@ -37,32 +37,39 @@ const identity: BindingLite = {
 };
 
 describe("ResonanceStage", () => {
-  it("includes only explicitly focused identity references in an editable intention", () => {
-    const onIntent = vi.fn();
+  it("takes only explicitly focused identity references to the project director", () => {
+    const onDiscussionContext = vi.fn();
+    const onOpenDirector = vi.fn();
     render(
-      <ResonanceStage
-        projectId="project-a"
-        shots={[shot]}
-        selectedShotId={shot.id}
-        subjects={[identity, { ...identity, id: "layout", label: "温室", purpose: "scene_layout" }]}
-        onSelectShot={vi.fn()}
-        onIntent={onIntent}
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        作品
-      </ResonanceStage>,
+        <ResonanceStage
+          projectId="project-a"
+          shots={[shot]}
+          selectedShotId={shot.id}
+          subjects={[
+            identity,
+            { ...identity, id: "layout", label: "温室", purpose: "scene_layout" },
+          ]}
+          onSelectShot={vi.fn()}
+          onDiscussionContext={onDiscussionContext}
+          onOpenDirector={onOpenDirector}
+        >
+          作品
+        </ResonanceStage>
+      </QueryClientProvider>,
     );
     expect(screen.queryByRole("button", { name: "关注身份参考：温室" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "关注身份参考：岚" }));
-    expect(screen.getByRole("textbox", { name: "此刻的创作意图" })).toHaveFocus();
-    fireEvent.change(screen.getByRole("textbox", { name: "此刻的创作意图" }), {
-      target: { value: "先听她说" },
-    });
-    expect(onIntent).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "与导演讨论这个意图" }));
-    expect(onIntent).toHaveBeenCalledExactlyOnceWith("关注当前镜头身份参考 「岚」。先听她说");
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(onOpenDirector).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "与导演讨论所选" }));
+    expect(onDiscussionContext).toHaveBeenLastCalledWith({ shots: [], identities: [identity] });
+    expect(onOpenDirector).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "关注身份参考：岚" }));
-    fireEvent.click(screen.getByRole("button", { name: "与导演讨论这个意图" }));
-    expect(onIntent).toHaveBeenLastCalledWith("先听她说");
+    expect(screen.queryByRole("button", { name: "与导演讨论所选" })).not.toBeInTheDocument();
+    expect(onDiscussionContext).toHaveBeenLastCalledWith(null);
   });
 
   it("does not invent an Agent or accept an intent when no shot exists", () => {
@@ -72,13 +79,14 @@ describe("ResonanceStage", () => {
         shots={[]}
         selectedShotId={null}
         onSelectShot={vi.fn()}
-        onIntent={vi.fn()}
+        onDiscussionContext={vi.fn()}
       >
         空场景
       </ResonanceStage>,
     );
     expect(screen.queryByLabelText("当前镜头身份参考")).not.toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "此刻的创作意图" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "与导演讨论这个意图" })).toBeDisabled();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "与导演讨论所选" })).not.toBeInTheDocument();
   });
 });
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

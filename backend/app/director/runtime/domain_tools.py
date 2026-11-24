@@ -7,10 +7,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.access.models import User
+from app.access.models import Project, User
 from app.contracts.director_runtime import ResumeSignal, RuntimeInput, RuntimeScope
 from app.contracts.production_commands import ExecutionReceipt
 from app.contracts.production_facts import ExecutionFact
+from app.director.flow_production import lock_production_flow, record_production_receipt
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease
 from app.director.runtime.fence import lock_workflow_scope
@@ -190,6 +191,7 @@ class DirectorDomainRuntimeTools:
             )
         async with self._factory() as session:
             await self._set_scope(session)
+            turn = None
             if request.engine_version == engine_version(WORKFLOW_V2):
                 if self._lease is None or self._heartbeat is None:
                     raise ConflictError(
@@ -197,7 +199,7 @@ class DirectorDomainRuntimeTools:
                         details={"code": "DIRECTOR_RUNTIME_LEASE_STALE"},
                     )
                 self._heartbeat.check()
-                await lock_workflow_scope(
+                turn = await lock_workflow_scope(
                     session, self._scope, turn_id=self._turn_id,
                     execution_id=request.runtime_execution_id,
                 )
@@ -210,11 +212,34 @@ class DirectorDomainRuntimeTools:
             ))
             if actor is None or grant is None or grant.command_key != command_key:
                 raise NotFoundError("Production authorization not found")
-            receipt = await ProductionAuthorizations(session).submit(
+            authorizations = ProductionAuthorizations(session)
+            facts = ProductionFacts(session)
+            flow_attempt = None
+            if turn is not None and turn.business_flow_step_attempt_id is not None:
+                project = await session.get(Project, self._scope.project_id)
+                if project is None:
+                    raise NotFoundError("Production project not found")
+                flow_attempt = await lock_production_flow(
+                    session, project=project, actor=actor,
+                    attempt_id=turn.business_flow_step_attempt_id,
+                    grant=await authorizations.flow_grant(
+                        actor=actor, project_id=self._scope.project_id, authorization_id=grant.id,
+                    ),
+                    command_key=command_key, read_references=facts.work_delivery_verifiers()[2],
+                )
+            receipt = await authorizations.submit(
                 actor=actor,
                 project_id=self._scope.project_id,
                 authorization_id=request.authorization_ref,
             )
+            if flow_attempt is not None:
+                await record_production_receipt(
+                    session, attempt=flow_attempt, receipt=receipt,
+                    grant=await authorizations.flow_grant(
+                        actor=actor, project_id=self._scope.project_id, authorization_id=grant.id,
+                    ),
+                    read_execution=facts.flow_observation,
+                )
             await session.commit()
             return receipt
 

@@ -6,16 +6,21 @@ import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindi
 import { artifactContentUrl } from "../../lib/api";
 import { ASSET_KIND_LABEL } from "../../lib/assetLabels";
 import { nodeRunStatusLabel } from "../../lib/runLabels";
+import { queryKeys } from "../../lib/queryKeys";
+import { AddArtifactToAssetDialog } from "./AddArtifactToAssetDialog";
 import {
   assetDecisionKey,
   createAssetDraft,
   listAssetProduction,
+  listAssetProductionGoals,
   previewAssetProduction,
   submitAssetProduction,
   type AssetRead,
   type AssetPlanInput,
   type AssetPlan,
 } from "./api";
+import { productionGoalUnavailable, type ProductionPlanRef } from "../director/api";
+import { ProductionGoalSelect } from "../director/ProductionGoalSelect";
 
 export function NewAssetSetting({
   projectId,
@@ -95,6 +100,10 @@ export function AssetProductionPanel({
   const [bindingId, setBindingId] = useState("");
   const [voiceId, setVoiceId] = useState("");
   const [preview, setPreview] = useState<{ input: AssetPlanInput; plan: AssetPlan } | null>(null);
+  const [selectedOutput, setSelectedOutput] = useState<{
+    artifactId: string;
+    kind?: string | null;
+  } | null>(null);
   const voice = asset.kind === "audio",
     video = asset.kind === "video",
     media = voice ? "语音" : video ? "视频" : "图片";
@@ -145,6 +154,14 @@ export function AssetProductionPanel({
           },
         };
   const show = preview && JSON.stringify(input) === JSON.stringify(preview.input) ? preview : null;
+  const [deliveryPlan, setDeliveryPlan] = useState<ProductionPlanRef>();
+  const productionGoals = useQuery({
+    queryKey: ["asset-production-goals", projectId, asset.id],
+    queryFn: ({ signal }) => listAssetProductionGoals(projectId, asset.id, signal),
+    enabled: Boolean(show),
+    retry: false,
+  });
+  const unavailableGoal = productionGoalUnavailable(deliveryPlan, productionGoals.data);
   const planQuery = useMutation({
     mutationFn: async (decision: AssetPlanInput) => ({
       input: decision,
@@ -155,8 +172,9 @@ export function AssetProductionPanel({
   });
   const send = useMutation({
     mutationFn: () => {
-      if (!show || show.plan.egress.blockers.length) throw Error("请先重新预览并核对许可");
-      return submitAssetProduction(projectId, asset.id, show.input, show.plan);
+      if (!show || show.plan.egress.blockers.length || unavailableGoal)
+        throw Error("请先重新预览并核对许可");
+      return submitAssetProduction(projectId, asset.id, show.input, show.plan, deliveryPlan);
     },
     retry: false,
     onSettled: () => {
@@ -166,6 +184,7 @@ export function AssetProductionPanel({
       setPreview(null);
       setBindingId("");
       setVoiceId("");
+      setDeliveryPlan(undefined);
     },
   });
   return (
@@ -215,6 +234,12 @@ export function AssetProductionPanel({
       {planQuery.error && <p role="alert">{planQuery.error.message}</p>}
       {show && (
         <section aria-label="素材制作预览">
+          <ProductionGoalSelect
+            goals={productionGoals.data ?? []}
+            value={deliveryPlan}
+            onChange={setDeliveryPlan}
+            standaloneLabel="只制作此素材"
+          />
           <p>
             {show.plan.model_id} · 最多 {show.plan.max_provider_operations}{" "}
             次模型请求。费用按该模型的账号规则结算。
@@ -228,7 +253,12 @@ export function AssetProductionPanel({
           )}
           <EgressSummary egress={show.plan.egress} />
           <Button
-            disabled={!!show.plan.egress.blockers.length || send.isPending}
+            disabled={
+              !!show.plan.egress.blockers.length ||
+              send.isPending ||
+              productionGoals.isPending ||
+              unavailableGoal
+            }
             onClick={() => send.mutate()}
           >
             确认按此预览生成{media}
@@ -250,17 +280,46 @@ export function AssetProductionPanel({
               第 {row.attempt_no} 次 · {nodeRunStatusLabel(row.status)}
             </span>
             {row.result_artifact_id && (
-              <a
-                href={artifactContentUrl(projectId, row.result_artifact_id)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                打开生成结果
-              </a>
+              <>
+                <a
+                  href={artifactContentUrl(projectId, row.result_artifact_id)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  打开生成结果
+                </a>
+                <Button
+                  onClick={() =>
+                    setSelectedOutput({
+                      artifactId: row.result_artifact_id!,
+                      kind: row.media_kind,
+                    })
+                  }
+                >
+                  采纳为素材
+                </Button>
+              </>
             )}
           </li>
         ))}
       </ul>
+      {selectedOutput && (
+        <AddArtifactToAssetDialog
+          projectId={projectId}
+          artifactId={selectedOutput.artifactId}
+          artifactType={selectedOutput.kind}
+          defaultName={`${asset.name.slice(0, 156)} 成品`}
+          defaultKind={asset.kind}
+          sourceLabel={asset.name}
+          onCreated={async () => {
+            await Promise.all([
+              client.invalidateQueries({ queryKey: queryKeys.asset.root(projectId) }),
+              client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
+            ]);
+          }}
+          onClose={() => setSelectedOutput(null)}
+        />
+      )}
     </section>
   );
 }

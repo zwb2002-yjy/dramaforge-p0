@@ -316,8 +316,10 @@ class DirectorRuntimeExecutor:
         ref = read_reference(control)
         if isinstance(request, RuntimeInput) and ref is not None:
             return await self.read(scope=scope, turn_id=turn_id, runtime_execution_id=execution_id)
+        signal = request if isinstance(request, ResumeSignal) else None
         turn = await lock_workflow_scope(
             self._session, scope, turn_id=turn_id, execution_id=execution_id,
+            observing_production=signal is not None,
         )
         if turn.status == "queued":
             await DirectorTurnService(self._session).claim(
@@ -331,7 +333,6 @@ class DirectorRuntimeExecutor:
         )
         ticket = await self._controls.begin_step(lease)
         ref = read_reference(await self._controls.for_turn(turn))
-        signal = request if isinstance(request, ResumeSignal) else None
         settled = False
         if signal is not None:
             if ref is None or signal.expected_revision > ref.runtime_revision:
@@ -384,6 +385,7 @@ class DirectorRuntimeExecutor:
             await self._restore_scope(scope)
             await lock_workflow_scope(
                 self._session, scope, turn_id=turn_id, execution_id=execution_id,
+                observing_production=signal is not None or bool(view.node_run_ids),
             )
             await self._controls.commit_step(
                 ticket, runtime_status=view.status, checkpoint_ref=candidate,

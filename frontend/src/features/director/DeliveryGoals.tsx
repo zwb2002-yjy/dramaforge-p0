@@ -23,6 +23,7 @@ import {
 import { BusinessFlowPanel } from "./BusinessFlowPanel";
 
 type Goal = components["schemas"]["RunRead"];
+export type GoalDiscussion = Pick<Goal, "id" | "goal" | "source_thread_id">;
 type Plan = components["schemas"]["PlanRead"];
 type Page = components["schemas"]["RunPage"];
 
@@ -133,6 +134,40 @@ function deliveryRange(check: NonNullable<Plan["delivery_check"]>) {
       return target.episode_number ? `第 ${target.episode_number} 集` : target.episode_id;
     })
     .join("、");
+}
+
+function creativeScope(plan?: Plan) {
+  const flows = plan?.plan_data?.flows;
+  if (!Array.isArray(flows) || flows.length !== 1) return null;
+  const flow = flows[0];
+  if (typeof flow !== "object" || flow === null || typeof flow.input !== "object" || !flow.input)
+    return null;
+  if (flow.definition_key === "story_development_v1" && typeof flow.input.draft_text === "string") {
+    return {
+      kind: "story" as const,
+      brief: typeof flow.input.brief === "string" ? flow.input.brief : "",
+      text: flow.input.draft_text as string,
+      research: Boolean(flow.input.research),
+    };
+  }
+  if (flow.definition_key === "asset_preparation_v1") {
+    const { asset_name, display_name, asset_version_number, public_link_id } = flow.input;
+    return {
+      kind: "asset" as const,
+      label: String(asset_name ?? display_name ?? "所选素材"),
+      version: typeof asset_version_number === "number" ? asset_version_number : null,
+      publicLink: Boolean(public_link_id),
+      needsMedia: flow.input.needs_new_media === true,
+    };
+  }
+  return null;
+}
+
+function callLimit(plan: Plan | undefined, key: string) {
+  const limits = plan?.plan_data?.limits;
+  if (!limits || typeof limits !== "object") return 0;
+  const maximum = (limits as Record<string, unknown>)[key];
+  return typeof maximum === "number" && Number.isSafeInteger(maximum) ? maximum : 0;
 }
 
 function ReplacementPlanEditor({
@@ -249,10 +284,12 @@ function GoalDetail({
   projectId,
   goal,
   unread,
+  onDiscuss,
 }: {
   projectId: string;
   goal: Goal;
   unread: boolean;
+  onDiscuss: (goal: GoalDiscussion) => void;
 }) {
   const client = useQueryClient();
   const [requested, setRequested] = useState<RequestedControl | null>(null);
@@ -306,11 +343,16 @@ function GoalDetail({
   });
   const currentPlan = plan?.id === currentPlanId ? plan : currentPlanQuery.data;
   const currentCheck = currentPlan?.delivery_check;
+  const proposedCreative = creativeScope(plan);
+  const currentCreative = creativeScope(currentPlan);
+  const providerLimit = callLimit(plan, "max_provider_calls");
+  const modelLimit = callLimit(plan, "max_model_calls");
+  const toolLimit = callLimit(plan, "max_tool_calls");
   const replacement = plan?.decision_status === "pending" ? replacementDetails(plan, goal) : null;
   const canDecidePlan =
     plan?.decision_status === "pending" &&
     !["cancelled", "succeeded", "failed", "stopping"].includes(goal.status) &&
-    (replacement !== null || (check && !goal.current_plan_id));
+    (replacement !== null || ((check || proposedCreative) && !goal.current_plan_id));
   const activePlan =
     currentPlan?.decision_status === "accepted" &&
     currentPlanId === currentPlan.id &&
@@ -365,6 +407,11 @@ function GoalDetail({
   return (
     <article aria-label={goal.goal}>
       <strong>{goal.goal}</strong> <Badge>{statuses[goal.status] ?? goal.status}</Badge>
+      {goal.desired_state === "run" && ["planning", "waiting", "running"].includes(goal.status) && (
+        <Button disabled={busy} onClick={() => onDiscuss(goal)}>
+          继续讨论这个目标
+        </Button>
+      )}
       {actions.length > 0 && (
         <div>
           <p>
@@ -451,8 +498,32 @@ function GoalDetail({
           计划 v{plan.revision} · 交付范围 · {deliveryRange(check)}
         </p>
       )}
+      {proposedCreative?.kind === "story" && (
+        <div aria-label="故事发展范围">
+          <p>{proposedCreative.brief}</p>
+          <p>{proposedCreative.research ? "包含你选定的研究依据" : "依据当前创作想法"}</p>
+          <Disclosure title="查看剧本草稿" lazy compact>
+            <p style={{ whiteSpace: "pre-wrap" }}>{proposedCreative.text}</p>
+          </Disclosure>
+        </div>
+      )}
+      {proposedCreative?.kind === "asset" && (
+        <p>
+          {proposedCreative.publicLink ? "固定公共素材引用" : "项目素材"} · {proposedCreative.label}
+          {proposedCreative.version === null ? "" : ` · 第 ${proposedCreative.version} 版`}
+          {proposedCreative.needsMedia ? " · 制作后等待采纳" : ""}
+        </p>
+      )}
+      {providerLimit > 0 && (
+        <p>本目标累计最多 {providerLimit} 次模型生产请求。每项制作仍需确认该次预览。</p>
+      )}
+      {(modelLimit > 0 || toolLimit > 0) && (
+        <p>
+          本目标累计最多 {modelLimit} 次文本模型调用和 {toolLimit} 次工具调用。
+        </p>
+      )}
       {plan && canDecidePlan && (
-        <div aria-label={replacement ? "计划变更" : "交付计划决定"}>
+        <div aria-label={replacement ? "计划变更" : check ? "交付计划决定" : "创作计划决定"}>
           {replacement && (
             <>
               <p>
@@ -474,7 +545,7 @@ function GoalDetail({
             disabled={busy || replacement?.applicable === false}
             onClick={() => decide.mutate("accepted")}
           >
-            {replacement ? "确认更换计划" : "确认交付范围"}
+            {replacement ? "确认更换计划" : check ? "确认交付范围" : "确认创作计划"}
           </Button>
           <Button disabled={busy} onClick={() => decide.mutate("rejected")}>
             拒绝计划
@@ -482,6 +553,16 @@ function GoalDetail({
         </div>
       )}
       {plan?.decision_status === "rejected" && <p>此计划已拒绝</p>}
+      {activePlan && currentCreative?.kind === "story" && (
+        <ActionLink tone="ghost" to="/projects/$projectId/script" params={{ projectId }}>
+          查看剧本提案
+        </ActionLink>
+      )}
+      {activePlan && currentCreative?.kind === "asset" && (
+        <ActionLink tone="ghost" to="/projects/$projectId/assets" params={{ projectId }}>
+          查看素材设置与采纳
+        </ActionLink>
+      )}
       {currentPlan && currentCheck?.output_slot?.field === "episode_exports" && activePlan && (
         <ActionLink
           tone="ghost"
@@ -507,7 +588,7 @@ function GoalDetail({
           </ActionLink>
         )}
       {decide.isError && <Alert type="error" role="alert" description={String(decide.error)} />}
-      {activePlan && verification?.source !== "system" && <p>等待系统核对交付</p>}
+      {activePlan && currentCheck && verification?.source !== "system" && <p>等待系统核对交付</p>}
       {verification && (
         <div aria-label={verification.source === "historical" ? "历史交付记录" : "交付结果"}>
           <strong>
@@ -526,10 +607,17 @@ function GoalDetail({
               {culture.status === "accepted" && <p>此版本的宣传重点和文化表达已确认。</p>}
               {activePlan && culture.status === "pending" && (
                 <div className="df-section-actions">
-                  <Button disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("accepted")}>
+                  <Button
+                    disabled={decideCulture.isPending}
+                    onClick={() => decideCulture.mutate("accepted")}
+                  >
                     确认此成片的文化表达
                   </Button>
-                  <Button tone="ghost" disabled={decideCulture.isPending} onClick={() => decideCulture.mutate("rejected")}>
+                  <Button
+                    tone="ghost"
+                    disabled={decideCulture.isPending}
+                    onClick={() => decideCulture.mutate("rejected")}
+                  >
                     此版本需要修改
                   </Button>
                 </div>
@@ -543,7 +631,10 @@ function GoalDetail({
             <div key={index}>
               {entry.reason_code && <p>{reasons[entry.reason_code] ?? entry.reason_code}</p>}
               {entry.affected_episode_numbers?.length ? (
-                <p>需核对的分集 {entry.affected_episode_numbers.map((number) => `第 ${number} 集`).join("、")}</p>
+                <p>
+                  需核对的分集{" "}
+                  {entry.affected_episode_numbers.map((number) => `第 ${number} 集`).join("、")}
+                </p>
               ) : null}
               {entry.missing_episode_ranges?.map(([first, last]) => (
                 <p key={first}>
@@ -575,7 +666,13 @@ function GoalDetail({
   );
 }
 
-export function DeliveryGoals({ projectId }: { projectId: string }) {
+export function DeliveryGoals({
+  projectId,
+  onDiscuss,
+}: {
+  projectId: string;
+  onDiscuss: (goal: GoalDiscussion) => void;
+}) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const goals = useQuery({
@@ -601,7 +698,13 @@ export function DeliveryGoals({ projectId }: { projectId: string }) {
           </Button>
         ))}
       {current && (
-        <GoalDetail key={current.id} goal={current} projectId={projectId} unread={goals.isError} />
+        <GoalDetail
+          key={current.id}
+          goal={current}
+          projectId={projectId}
+          unread={goals.isError}
+          onDiscuss={onDiscuss}
+        />
       )}
       {offset > 0 && (
         <Button onClick={() => setOffset(Math.max(0, offset - 10))}>上一页目标</Button>

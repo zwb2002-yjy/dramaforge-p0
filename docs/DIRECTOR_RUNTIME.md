@@ -309,11 +309,12 @@ Mock 只证明程序机制；真实模型工具选择质量须单独授权与验
 各阶段退出时停止新受理、保留既有提案/审计/冻结 Workflow 的恢复，不删除历史数据。
 
 <a id="institution-runtime"></a>
-## 机构统一执行目标合同（D3设计审查通过，未实施）
+## 机构统一执行目标合同
 
-依据O1–O7、D1产品和D2数据设计。当前实现仍是上述有界Agent与固定流程；
-新增MasterRun/BusinessFlow不是另一套Agent或Production Runtime。
-本节完成状态/锁序/恢复/组件交叉审查；D4–D7继续细化领域与API并在D8全量冻结，不提前实施。
+机构版适用范围由[现行宪法](CANONICAL_ARCHITECTURE.md#institution-scope)确定。
+MasterRun 保存用户确认的目标和计划，BusinessFlow 记录注册步骤与原领域回执。
+普通项目对话、固定文件操作和作品交付沿现有 Director 与 Production Runtime。
+各入口的实际验证与候选状态见[执行状态](implementation/EXECUTION_STATUS.md)。
 
 ### 事实与控制归属
 
@@ -349,12 +350,11 @@ ResearchAnalysis是结果覆盖清单，KnowledgeRevision是发布内容，Publi
   必有 unresolved_external，取消但远端未决仍占槽，不自动重发。
 - 计划接线：`MasterRunService.apply_plan` 在同一事务写指针、处置旧实例并创建新实例。
   `control(cancel)` 取消未完成流程。
-  `summary` 返回真实计数。生产/修复类动作只登记为 `waiting_execution`，不在此批次提交
-  Provider Create（授权受理端口属 I6b）。
+  `summary` 返回真实计数。生产动作等待当前范围的明确授权，绑定后观察原受理回执。
 - 交付核对由 Director Worker 消费持久事件。计划接受、目标恢复、分集采纳、项目意图、剪辑及导出事实变化触发复核。
   确认范围与控制代次在项目锁内重验，暂停、取消和终态拒绝推进。结果更新与 Flow/Run 完成在同一事务提交，同一结果重放不新建控制回执。
-- 边界（不冒称）：本批次没有新增Worker驱动循环；`advance` 由调用方（后续 I6b 的
-  Worker/受理端口）驱动，测试用注入执行器验证真实步骤链。读投影HTTP仍属D7设计未实施。
+- 现有目标页读取 `master-runs/{run_id}/business-flows` 与实例的步骤、尝试投影。
+  这些 HTTP 读取返回已存事实。推进来自受控 Worker 和实际领域决定。
 
 ### I6a-02已实施：Worker 驱动与受控工具执行
 
@@ -370,8 +370,8 @@ ResearchAnalysis是结果覆盖清单，KnowledgeRevision是发布内容，Publi
   `ToolExecutor`/`ToolRegistry` 白名单；动作没有 Director Turn，attempt 是审计身份，
   `created_by_turn_id` 的 Thread 在存在时保留，工具错误转成有界 `FlowActionError`。
 - 恢复：`advance` 开始前把 `running` 超过 300 秒的 attempt 以 `FLOW_ATTEMPT_STALE`
-  终止，步骤同事务失败；**不重放**可能已提交提案的动作。生产/修复动作仍只登记
-  `waiting_execution`，Provider Create 属 I6b 的授权受理端口。
+  终止，步骤同事务失败。明确委托的镜头和已确认预览的素材制作绑定到原授权与受理回执。
+  Provider 创建由原生产服务受理，未知提交保持原身份和等待状态。
 
 
 

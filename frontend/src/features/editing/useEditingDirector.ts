@@ -1,5 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useProjectDirectorDraft } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import {
   requestEditingDirectorSuggestion,
   rejectEditingDirectorSuggestion,
@@ -43,7 +45,7 @@ export function useEditingDirector({
   onFeedback: (message: string | null) => void;
 }) {
   const currentSessionVersion = session?.version;
-  const [suggestionInstruction, setSuggestionInstruction] = useState("");
+  const readDirectorDraft = useProjectDirectorDraft(projectId);
   const [suggestionPreview, setSuggestionPreview] = useState<EditingDirectorSuggestionRead | null>(
     null,
   );
@@ -64,7 +66,6 @@ export function useEditingDirector({
 
   useEffect(() => {
     // Proposals and late responses never cross a route or unmount boundary.
-    setSuggestionInstruction("");
     setSuggestionPreview(null);
     setSuggestionPreviewContext(null);
     setSuggestionStale(false);
@@ -182,15 +183,15 @@ export function useEditingDirector({
   const repairRoutingMutation = useMutation<
     EditingRepairRoutingRead,
     unknown,
-    { sequence: number }
+    { sequence: number; userInstruction: string }
   >({
-    mutationFn: () => {
+    mutationFn: ({ userInstruction }) => {
       if (!sessionId || !session || !isSessionVersion(currentSessionVersion)) {
         throw new Error("无法判定修复路由：当前 EditSession 版本尚未加载。");
       }
       return routeEditingDirectorRepair(projectId, sessionId, {
         expected_session_version: currentSessionVersion,
-        user_instruction: suggestionInstruction.trim(),
+        user_instruction: userInstruction,
       });
     },
     onSuccess: (result, variables) => {
@@ -249,14 +250,17 @@ export function useEditingDirector({
       suggestionPreviewContext.sessionVersion !== currentSessionVersion);
 
   function submitSuggestion() {
-    if (suggestionRejection.isPending) return;
-    const userInstruction = suggestionInstruction.trim();
+    if (suggestionRejection.isPending || suggestionRequest.isPending) return;
+    const userInstruction = readDirectorDraft();
     if (!sessionId || !session || !isSessionVersion(currentSessionVersion)) {
       setSuggestionError("无法请求建议：当前 EditSession 版本尚未加载。");
       return;
     }
-    if (!userInstruction) {
-      setSuggestionError("请输入导演要求后再请求建议。");
+    if (!userInstruction || [...userInstruction].length > 4000) {
+      focusProjectDirector();
+      setSuggestionError(
+        userInstruction ? "请将剪辑要求缩短到 4000 字以内。" : "请先在项目导演写下剪辑要求。",
+      );
       return;
     }
     const sequence = suggestionSequenceRef.current + 1;
@@ -277,15 +281,22 @@ export function useEditingDirector({
   }
 
   function submitRepairRouting() {
+    if (repairRoutingMutation.isPending) return;
     if (!sessionId || !session || !isSessionVersion(currentSessionVersion)) {
       setRepairError("无法判定修复路由：当前 EditSession 版本尚未加载。");
+      return;
+    }
+    const userInstruction = readDirectorDraft();
+    if ([...userInstruction].length > 4000) {
+      focusProjectDirector();
+      setRepairError("请将剪辑要求缩短到 4000 字以内。");
       return;
     }
     const sequence = suggestionSequenceRef.current + 1;
     suggestionSequenceRef.current = sequence;
     setRepairRouting(null);
     setRepairError(null);
-    repairRoutingMutation.mutate({ sequence });
+    repairRoutingMutation.mutate({ sequence, userInstruction });
   }
 
   function rejectSuggestion() {
@@ -315,8 +326,6 @@ export function useEditingDirector({
     setSelectedSuggestionOps({});
   }
   return {
-    suggestionInstruction,
-    setSuggestionInstruction,
     suggestionPreview,
     suggestionIsStale,
     suggestionError,

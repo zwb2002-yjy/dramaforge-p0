@@ -15,8 +15,12 @@ from app.contracts.delivery_verification import (
     WorkProductionVerifier,
     WorkReferenceReader,
 )
-from app.contracts.production_facts import ExecutionFact, ExecutionTrackingFact
-from app.execution.models import NodeRun
+from app.contracts.production_facts import (
+    ExecutionFact,
+    ExecutionTrackingFact,
+    FlowExecutionObservation,
+)
+from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.models import GraphVersion, ProductionGraph
 from app.production.series_delivery import verify_bound_exports, verify_delivery_target
 from app.production.work_delivery import (
@@ -46,6 +50,40 @@ class ProductionFacts:
             partial(observe_shot_production, self._session),
             partial(observe_saved_edit, self._session),
             partial(observe_shot_reference_basis, self._session),
+        )
+
+    async def flow_observation(
+        self, project_id: UUID, node_run_id: UUID,
+    ) -> FlowExecutionObservation | None:
+        node = await self._session.get(NodeRun, node_run_id, populate_existing=True)
+        if node is None or node.project_id != project_id:
+            return None
+        raw_segments = node.input_snapshot.get("segment_run_ids")
+        segment_ids = tuple(UUID(str(item)) for item in raw_segments) if isinstance(
+            raw_segments, list,
+        ) else ()
+        operations = (await self._session.execute(
+            select(ProviderOperation.id, ProviderOperation.status)
+            .join(NodeRun, NodeRun.id == ProviderOperation.node_run_id)
+            .where(
+                ProviderOperation.node_run_id.in_((node.id, *segment_ids)),
+                NodeRun.project_id == project_id,
+            )
+            .order_by(ProviderOperation.attempt_no, ProviderOperation.id)
+        )).all()
+        artifact = (
+            await self._session.get(Artifact, node.result_artifact_id)
+            if node.result_artifact_id else None
+        )
+        artifact_id = (
+            artifact.id if (
+                artifact is not None and artifact.project_id == project_id
+                and artifact.storage_state == "available" and artifact.deleted_at is None
+            ) else None
+        )
+        return FlowExecutionObservation(
+            node.id, node.status, node.error_code, artifact_id, segment_ids,
+            tuple((row.id, row.status) for row in operations),
         )
 
     async def tracking(self, *, project_id: UUID, run_id: UUID) -> ExecutionTrackingFact:

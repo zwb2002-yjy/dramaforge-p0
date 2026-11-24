@@ -23,9 +23,11 @@ from app.access.models import User
 from app.access.projects import ProjectService
 from app.api.deps import CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import AssetVersion
+from app.assets.public_asset_models import ProjectPublicAssetLink
 from app.assets.research_analysis_models import ResearchAnalysis
 from app.assets.research_models import ResearchResultRevision
 from app.assets.source_models import SourceExtraction
+from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.production_commands import ExecutionReceipt
 from app.delivery.models import Export
 from app.director.business_flow_models import (
@@ -46,6 +48,11 @@ router = APIRouter(tags=["business-flows"], dependencies=[Depends(require_select
 class FlowScopeRead(BaseModel):
     type: str
     entity_id: UUID
+
+
+class ProductionGoalRead(BaseModel):
+    plan: DeliveryPlanRef
+    title: str
 
 
 class BusinessFlowRead(BaseModel):
@@ -140,6 +147,9 @@ _RESULT_TYPES = {
     "story_proposal": (DirectorProposal.id, DirectorProposal.project_id, "剧本提案"),
     "artifact": (Artifact.id, Artifact.project_id, "产物"),
     "asset_version": (AssetVersion.id, AssetVersion.project_id, "素材版本"),
+    "public_asset_link": (
+        ProjectPublicAssetLink.id, ProjectPublicAssetLink.project_id, "公共素材引用",
+    ),
     "node_run": (NodeRun.id, NodeRun.project_id, "执行任务"),
     "execution_receipt": (NodeRun.id, NodeRun.project_id, "执行回执"),
     "research_revision": (ResearchResultRevision.id, ResearchResultRevision.project_id, "研究修订"),
@@ -279,6 +289,44 @@ def _attempt(
             else "ACTION_FAILED"
         ),
     )
+
+
+@router.get(
+    "/projects/{project_id}/director/shot-production-goals/{shot_id}",
+    response_model=list[ProductionGoalRead],
+)
+async def list_shot_production_goals(
+    project_id: UUID, shot_id: UUID, user: CurrentUser, session: SessionDep,
+) -> list[ProductionGoalRead]:
+    from app.director.flow_production import current_shot_production_goals
+    from app.production.application.facts import ProductionFacts
+
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    return [
+        ProductionGoalRead(plan=item.plan, title=item.title)
+        for item in await current_shot_production_goals(
+            session, project=project, actor=user, shot_id=shot_id,
+            read_references=ProductionFacts(session).work_delivery_verifiers()[2],
+        )
+    ]
+
+
+@router.get(
+    "/projects/{project_id}/director/asset-production-goals/{asset_id}",
+    response_model=list[ProductionGoalRead],
+)
+async def list_asset_production_goals(
+    project_id: UUID, asset_id: UUID, user: CurrentUser, session: SessionDep,
+) -> list[ProductionGoalRead]:
+    from app.director.flow_production import current_asset_production_goals
+
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    return [
+        ProductionGoalRead(plan=item.plan, title=item.title)
+        for item in await current_asset_production_goals(
+            session, project=project, actor=user, asset_id=asset_id,
+        )
+    ]
 
 
 @router.get(

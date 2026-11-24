@@ -27,6 +27,8 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObjec
 import { SetStudioSubject } from "../../components/workstation/StudioSelection";
 
 import { useEditingDirector } from "./useEditingDirector";
+import { ProjectDirectorAction } from "../../components/workstation/ProjectDirectorAction";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { useFinalFilmExport } from "./useFinalFilmExport";
 import {
   useTimelineDraft,
@@ -251,6 +253,7 @@ export function EditingWorkspace({
   );
   const currentSessionVersion = persistedSession.data?.version;
   const [publicPickerOpen, setPublicPickerOpen] = useState(false);
+  const [directorSuggestionOpen, setDirectorSuggestionOpen] = useState(false);
   const timeline = useTimelineDraft(projectId, sessionId, persistedSession.data);
   const { draft, baseline, dirty, updateClipField, updateTimelineMetadata } = timeline;
   useEffect(() => onDirtyStateChange?.(dirty), [dirty, onDirtyStateChange]);
@@ -297,8 +300,6 @@ export function EditingWorkspace({
   useEffect(() => setSelectedClipId(clipId ?? null), [projectId, sessionId, clipId]);
 
   const {
-    suggestionInstruction,
-    setSuggestionInstruction,
     suggestionPreview,
     suggestionIsStale,
     suggestionError,
@@ -915,7 +916,14 @@ export function EditingWorkspace({
                     </Disclosure>
                   </section>
                 </Disclosure>
-                <Disclosure title="导演剪辑建议">
+                <Disclosure
+                  title="导演剪辑建议"
+                  open={directorSuggestionOpen}
+                  onOpenChange={(open) => {
+                    setDirectorSuggestionOpen(open);
+                    if (open) focusProjectDirector();
+                  }}
+                >
                   <section
                     className="editing-director-suggestion"
                     data-testid="editing-director-suggestion"
@@ -936,30 +944,26 @@ export function EditingWorkspace({
                       建议只形成待审核
                       Proposal，不会应用到时间线；应用后的时间线仍由下方手动编辑和显式保存控制。
                     </p>
-                    <Field htmlFor="editing-director-suggestion-instruction">
-                      导演要求
-                      <Textarea
-                        id="editing-director-suggestion-instruction"
-                        data-testid="editing-director-suggestion-instruction"
-                        aria-label="剪辑导演要求"
-                        value={suggestionInstruction}
-                        onChange={(event) => setSuggestionInstruction(event.target.value)}
-                        placeholder="例如：让前两个镜头之间多留一点停顿"
-                        disabled={suggestionPending}
-                      />
-                    </Field>
-                    <Button
-                      type="button"
-                      data-testid="request-editing-director-suggestion"
-                      onClick={submitSuggestion}
-                      disabled={
-                        suggestionPending ||
-                        !suggestionInstruction.trim() ||
-                        !isSessionVersion(currentSessionVersion)
-                      }
-                    >
-                      {suggestionPending ? "正在请求建议…" : "请求剪辑建议"}
-                    </Button>
+                    {directorSuggestionOpen && (
+                      <ProjectDirectorAction>
+                        <Button
+                          type="button"
+                          data-testid="request-editing-director-suggestion"
+                          onClick={submitSuggestion}
+                          disabled={suggestionPending || !isSessionVersion(currentSessionVersion)}
+                        >
+                          {suggestionPending ? "正在请求建议…" : "请求剪辑建议"}
+                        </Button>
+                        <Button
+                          type="button"
+                          data-testid="request-repair-routing"
+                          onClick={submitRepairRouting}
+                          disabled={repairPending || !isSessionVersion(currentSessionVersion)}
+                        >
+                          {repairPending ? "正在判定…" : "判断是否需要生产 Repair"}
+                        </Button>
+                      </ProjectDirectorAction>
+                    )}
 
                     {suggestionPending && (
                       <p
@@ -980,14 +984,6 @@ export function EditingWorkspace({
                       </p>
                     )}
 
-                    <Button
-                      type="button"
-                      data-testid="request-repair-routing"
-                      onClick={submitRepairRouting}
-                      disabled={repairPending || !isSessionVersion(currentSessionVersion)}
-                    >
-                      {repairPending ? "正在判定…" : "判断是否需要生产 Repair"}
-                    </Button>
                     {repairError && (
                       <p
                         className="editing-repair-routing-error"

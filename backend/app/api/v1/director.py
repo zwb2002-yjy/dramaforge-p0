@@ -22,6 +22,7 @@ from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.api.director_model_tools import ApiDirectorModelTools
 from app.config import get_settings
+from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.production_commands import ExecutionBody
 from app.director.agent_service import (
@@ -213,6 +214,7 @@ class DirectorRuntimeDelegationBody(BaseModel):
     execution: ExecutionBody
     authorization_expires_at: datetime
     max_steps: int = Field(default=6, ge=3, le=8)
+    delivery_plan: DeliveryPlanRef | None = None
 
 
 class DirectorAgentThreadRef(BaseModel):
@@ -613,6 +615,7 @@ async def delegate_shot_execution_to_director(
     _csrf: CsrfDep,
 ) -> DirectorTurnRead:
     """Authorize one frozen plan; the Director stops again at the next gate."""
+    from app.production.application.facts import ProductionFacts
 
     project = await ProjectService(session).get_project_for_owner(
         project_id=project_id, actor=user,
@@ -627,6 +630,8 @@ async def delegate_shot_execution_to_director(
         execution=body.execution,
         authorization_expires_at=body.authorization_expires_at,
         max_steps=body.max_steps,
+        delivery_plan=body.delivery_plan,
+        read_references=ProductionFacts(session).work_delivery_verifiers()[2],
     )
     await session.refresh(turn)
     result = DirectorTurnRead.from_model(turn)

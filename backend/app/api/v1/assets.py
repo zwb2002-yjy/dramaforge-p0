@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -28,6 +29,7 @@ from app.assets.models import (
 from app.assets.research_bodies import content_hash
 from app.assets.tag_service import AssetTagService
 from app.assets.version_service import AssetVersionService
+from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.production_commands import ExecutionReceipt
 from app.production.asset_commands import (
     AssetExecutionRead,
@@ -77,17 +79,21 @@ AssetPlanInput = Annotated[
 ]
 
 
-class AssetImageExecutionInput(BaseModel):
+class AssetExecutionGoal(BaseModel):
+    delivery_plan: DeliveryPlanRef | None = None
+
+
+class AssetImageExecutionInput(AssetExecutionGoal):
     stage: Literal["asset_image"]
     request: AssetExecutionBody
 
 
-class AssetVoiceExecutionInput(BaseModel):
+class AssetVoiceExecutionInput(AssetExecutionGoal):
     stage: Literal["asset_voice"]
     request: AssetVoiceExecutionBody
 
 
-class AssetVideoExecutionInput(BaseModel):
+class AssetVideoExecutionInput(AssetExecutionGoal):
     stage: Literal["asset_video"]
     request: AssetVideoExecutionBody
 
@@ -351,8 +357,38 @@ async def submit_asset_execution_route(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> ExecutionReceipt:
     """One explicit asset command; the original receipt is returned on replay."""
+    from app.director.business_flows import content_hash
+    from app.director.flow_production import (
+        bind_asset_flow_authorization,
+        record_production_receipt,
+    )
+    from app.production.application.authorization import ProductionAuthorizations
+    from app.production.application.facts import ProductionFacts
+
+    attempt = None
+    authorizations = ProductionAuthorizations(session)
+    if body.delivery_plan is not None:
+        project = await ProjectService(session).get_project_for_owner(
+            project_id=project_id, actor=user,
+        )
+        execution = body.request.model_dump(mode="json")
+        key = content_hash([
+            str(asset_id), body.stage,
+            idempotency_key or [body.delivery_plan.model_dump(mode="json"), execution],
+        ])
+        idempotency_key = f"asset-flow:{key}"
+        attempt = await bind_asset_flow_authorization(
+            session, project=project, actor=user, delivery_plan=body.delivery_plan,
+            asset_id=asset_id, stage=body.stage, execution=execution,
+            command_key=idempotency_key,
+            write_grant=partial(
+                authorizations.approve_asset_user_action,
+                actor=user, project_id=project_id, asset_id=asset_id,
+                body=execution, command_key=idempotency_key,
+            ),
+        )
     if isinstance(body, AssetVideoExecutionInput):
-        return await submit_asset_video_execution(
+        receipt = await submit_asset_video_execution(
             session,
             actor=user,
             project_id=project_id,
@@ -360,13 +396,13 @@ async def submit_asset_execution_route(
             body=body.request,
             idempotency_key=idempotency_key,
         )
-    if isinstance(body, AssetVoiceExecutionInput):
+    elif isinstance(body, AssetVoiceExecutionInput):
         voice_submit = (
             submit_asset_voice_batch
             if body.request.max_provider_operations > 1
             else submit_asset_voice_execution
         )
-        return await voice_submit(
+        receipt = await voice_submit(
             session,
             actor=user,
             project_id=project_id,
@@ -374,14 +410,28 @@ async def submit_asset_execution_route(
             body=body.request,
             idempotency_key=idempotency_key,
         )
-    return await submit_asset_execution(
-        session,
-        actor=user,
-        project_id=project_id,
-        asset_id=asset_id,
-        body=body.request,
-        idempotency_key=idempotency_key,
-    )
+    else:
+        receipt = await submit_asset_execution(
+            session,
+            actor=user,
+            project_id=project_id,
+            asset_id=asset_id,
+            body=body.request,
+            idempotency_key=idempotency_key,
+        )
+    if attempt is not None:
+        if attempt.authorization_ref is None:
+            raise ConflictError("素材制作没有对应的确认")
+        grant = await authorizations.record_asset_user_receipt(
+            actor=user, project_id=project_id, authorization_id=attempt.authorization_ref,
+            receipt=receipt,
+        )
+        await record_production_receipt(
+            session, attempt=attempt, receipt=receipt, grant=grant,
+            read_execution=ProductionFacts(session).flow_observation,
+        )
+    await session.commit()
+    return receipt
 
 
 @router.get(
@@ -711,6 +761,7 @@ async def create_asset_from_artifact(
     original card instead of creating a second one.
     """
     from app.assets.public_assets import PublicDisplay
+    from app.director.creative_goal_flows import reconcile_asset_artifact_adoption
 
     receipt = await AssetFromArtifactService(session).create_with_receipt(
         project_id=project_id,
@@ -733,6 +784,10 @@ async def create_asset_from_artifact(
             if body.public_display is not None
             else None
         ),
+    )
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    await reconcile_asset_artifact_adoption(
+        session, project=project, actor=user, artifact_id=body.artifact_id,
     )
     await session.commit()
     if not receipt.created:
@@ -815,6 +870,7 @@ async def promote_asset_version(
     _csrf: CsrfDep,
 ) -> AssetAdoptionReceiptRead:
     from app.assets.public_assets import PublicDisplay
+    from app.director.creative_goal_flows import reconcile_asset_adoption
 
     display = (
         PublicDisplay(
@@ -829,6 +885,8 @@ async def promote_asset_version(
         f"promote:{asset_id}:{version_id}:{body.expected_asset_version}:"
         f"{display.name if display else ''}".encode()
     ).hexdigest()
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    await session.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
     receipt = await AssetVersionService(session).promote_with_receipt(
         project_id=project_id,
         asset_id=asset_id,
@@ -839,6 +897,7 @@ async def promote_asset_version(
         request_hash=request_hash,
         public_display=display,
     )
+    await reconcile_asset_adoption(session, project=project, actor=user, version_id=version_id)
     await session.commit()
     if not receipt.created:
         response.status_code = 200
@@ -862,8 +921,13 @@ async def reject_asset_version(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> AssetVersionRead:
+    from app.director.creative_goal_flows import reconcile_asset_adoption
+
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    await session.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
     version = await AssetVersionService(session).reject(
         project_id=project_id, asset_id=asset_id, version_id=version_id, actor=user
     )
+    await reconcile_asset_adoption(session, project=project, actor=user, version_id=version_id)
     await session.commit()
     return _version_read(version)

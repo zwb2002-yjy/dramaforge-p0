@@ -1,6 +1,7 @@
 import { apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
 
 import type { components } from "../../shared/api/generated";
+import type { ProductionGoal, ProductionPlanRef } from "../director/api";
 
 export type AssetRead = components["schemas"]["AssetRead"];
 export type AssetAdoptionReceiptRead = components["schemas"]["AssetAdoptionReceiptRead"];
@@ -67,17 +68,26 @@ export function previewAssetProduction(
 ): Promise<AssetPlan> {
   return apiSend("POST", `/api/v1/projects/${projectId}/assets/${assetId}/execution-plan`, input);
 }
+export function listAssetProductionGoals(projectId: string, assetId: string, signal?: AbortSignal) {
+  return apiGetList<ProductionGoal>(
+    `/api/v1/projects/${projectId}/director/asset-production-goals/${assetId}`,
+    undefined,
+    signal,
+  );
+}
 export async function submitAssetProduction(
   projectId: string,
   assetId: string,
   input: AssetPlanInput,
   plan: AssetPlan,
+  deliveryPlan?: ProductionPlanRef,
 ): Promise<components["schemas"]["ExecutionReceipt"]> {
   return apiSend(
     "POST",
     `/api/v1/projects/${projectId}/assets/${assetId}/executions`,
     {
       stage: input.stage,
+      ...(deliveryPlan && { delivery_plan: deliveryPlan }),
       request: {
         ...input.request,
         plan_fingerprint: plan.plan_fingerprint,

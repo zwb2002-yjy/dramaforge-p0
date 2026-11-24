@@ -1,16 +1,32 @@
 import { getSelectOption, expectSelectValue, selectValue } from "./selectValue";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render as renderDOM, screen, waitFor, within } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EditingWorkspace } from "../../src/features/editing/EditingWorkspace";
 import { queryKeys } from "../../src/lib/queryKeys";
 import type { OpenCutManifestRead } from "../../src/features/editing/api";
+import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
 
 const PROJECT_ID = "project-1";
 const SCENE_ID = "scene-1";
 const SHOT_ID = "shot-1";
 const SESSION_ID = "edit-session-1";
+
+function render(ui: ReactElement) {
+  return renderDOM(ui, {
+    wrapper: ({ children }) => (
+      <ProjectDirectorDraft projectId={PROJECT_ID}>{children}</ProjectDirectorDraft>
+    ),
+  });
+}
+
+function fillDirectorDraft(text: string) {
+  const toggle = screen.getByRole("button", { name: /^导演剪辑建议$/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: text } });
+}
 
 function json(body: unknown, status = 200): Promise<Response> {
   return Promise.resolve(
@@ -726,9 +742,7 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "让开场更快进入冲突" },
-    });
+    fillDirectorDraft("让开场更快进入冲突");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
 
     const preview = await screen.findByTestId("editing-suggestion-preview");
@@ -798,9 +812,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "让开场更快进入冲突" },
-    });
+    fillDirectorDraft("让开场更快进入冲突");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-apply-all"));
@@ -841,9 +853,7 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "把第一段字幕拆成两个节拍" },
-    });
+    fillDirectorDraft("把第一段字幕拆成两个节拍");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     expect(screen.getAllByTestId("editing-suggestion-operation")).toHaveLength(3);
@@ -880,9 +890,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "只调整第一段停顿" },
-    });
+    fillDirectorDraft("只调整第一段停顿");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
 
@@ -913,9 +921,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-reject"));
@@ -942,9 +948,7 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-reject"));
@@ -970,9 +974,7 @@ describe("EditingWorkspace", () => {
     });
     const client = renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-reject"));
@@ -1113,9 +1115,7 @@ describe("EditingWorkspace", () => {
     });
     const queryClient = renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
 
@@ -1145,9 +1145,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "这段表演不到位，需要补拍，时间线无法解决。" },
-    });
+    fillDirectorDraft("这段表演不到位，需要补拍，时间线无法解决。");
     fireEvent.click(screen.getByTestId("request-repair-routing"));
 
     const result = await screen.findByTestId("editing-repair-routing-result");
@@ -1174,9 +1172,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "把停顿放长一点" },
-    });
+    fillDirectorDraft("把停顿放长一点");
     fireEvent.click(screen.getByTestId("request-repair-routing"));
 
     const result = await screen.findByTestId("editing-repair-routing-result");
@@ -1203,9 +1199,7 @@ describe("EditingWorkspace", () => {
       });
       renderPersistedSession();
       await screen.findByTestId("edit-session-editor");
-      fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-        target: { value: "请给建议" },
-      });
+      fillDirectorDraft("请给建议");
       fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
 
       expect(await screen.findByTestId("editing-suggestion-error")).toHaveTextContent(
@@ -1226,12 +1220,12 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
+    fillDirectorDraft("");
     const button = screen.getByTestId("request-editing-director-suggestion");
-    expect(button).toBeDisabled();
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "   \n  " },
-    });
-    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.getByTestId("editing-suggestion-error")).toHaveTextContent("请先在项目导演");
+    fillDirectorDraft("   \n  ");
+    fireEvent.click(button);
     expect(calls.some((url) => url.endsWith("/director-suggestion"))).toBe(false);
   });
 
@@ -1249,9 +1243,7 @@ describe("EditingWorkspace", () => {
     });
     const queryClient = renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     expect(await screen.findByTestId("editing-suggestion-pending")).toBeInTheDocument();
 

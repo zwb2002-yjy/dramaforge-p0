@@ -25,11 +25,17 @@ import {
   stageQueueEstimate,
   latestEffectiveTraceRows,
 } from "../production/sceneRunState";
-import { fetchDirectorCapabilities } from "../director/api";
+import {
+  fetchDirectorCapabilities,
+  productionGoalUnavailable,
+  type ProductionPlanRef,
+} from "../director/api";
+import { ProductionGoalSelect } from "../director/ProductionGoalSelect";
 import { fetchShotReferences } from "../assets/api";
 import {
   delegateShotExecutionToDirector,
   fetchShotExecutionReceipt,
+  listShotProductionGoals,
   previewShotExecution,
   shotExecutionIdempotencyKey,
   submitShotExecution,
@@ -319,9 +325,18 @@ export function ShotProductionActions({
   const [preflightDrawer, setPreflightDrawer] = useState<{
     stage: ShotExecutionStage;
     delegate?: boolean;
+    deliveryPlan?: ProductionPlanRef;
   } | null>(null);
   const preflightDrawerStage = preflightDrawer?.stage;
   const [approximationsAccepted, setApproximationsAccepted] = useState(false);
+  const productionGoals = useQuery({
+    queryKey: ["shot-production-goals", projectId, shot.id],
+    queryFn: ({ signal }) => listShotProductionGoals(projectId, shot.id, signal),
+    enabled: Boolean(preflightDrawer?.delegate),
+    retry: false,
+  });
+  const selectedGoal = preflightDrawer?.deliveryPlan;
+  const unavailableGoal = productionGoalUnavailable(selectedGoal, productionGoals.data);
 
   useEffect(() => {
     preflightSequence.current += 1;
@@ -693,9 +708,11 @@ export function ShotProductionActions({
     mutationFn: async ({
       stage,
       preview,
+      deliveryPlan,
     }: {
       stage: ShotExecutionStage;
       preview: ShotExecutionPlanRead;
+      deliveryPlan?: ProductionPlanRef;
     }) => {
       if (dirty) throw new Error("请先保存镜头设计，再委托导演执行。");
       if (directorDelegateBlocked) {
@@ -711,6 +728,9 @@ export function ShotProductionActions({
         stage,
         preview.plan_fingerprint,
         preview.compiler_contract_preview?.wire_fingerprint ?? "unverified",
+        deliveryPlan?.master_run_id,
+        deliveryPlan?.plan_id,
+        deliveryPlan?.control_epoch,
       ].join(":");
       let frozenDecision = delegationDecisionIds.current.get(decisionKey);
       if (!frozenDecision) {
@@ -723,6 +743,7 @@ export function ShotProductionActions({
       const turn = await delegateShotExecutionToDirector(projectId, shot.id, {
         input,
         preview,
+        deliveryPlan,
         ...frozenDecision,
       });
       return { stage, turn, decisionKey };
@@ -1439,6 +1460,18 @@ export function ShotProductionActions({
             : shot.image_prompt || shot.visual_description || ""
         }
         plan={displayedPlan}
+        productionGoal={
+          preflightDrawer?.delegate ? (
+            <ProductionGoalSelect
+              goals={productionGoals.data ?? []}
+              value={selectedGoal}
+              standaloneLabel="只委托本镜头"
+              onChange={(deliveryPlan) =>
+                setPreflightDrawer((current) => current && { ...current, deliveryPlan })
+              }
+            />
+          ) : null
+        }
         isLoading={inspectPlan.isPending}
         error={inspectPlan.error instanceof Error ? inspectPlan.error : null}
         errorSummary={inspectionModelReason}
@@ -1468,7 +1501,8 @@ export function ShotProductionActions({
           if (!preflightDrawer || !displayedPlan) return;
           const { stage } = preflightDrawer;
           if (preflightDrawer.delegate) {
-            delegate.mutate({ stage, preview: displayedPlan });
+            if (unavailableGoal) return;
+            delegate.mutate({ stage, preview: displayedPlan, deliveryPlan: selectedGoal });
           } else {
             executeConfirmedPlan.mutate({
               stage,
@@ -1480,7 +1514,11 @@ export function ShotProductionActions({
         }}
         confirmLabel={preflightDrawer?.delegate ? "确认委托导演" : undefined}
         confirmationBlocked={Boolean(
-          preflightDrawer?.delegate && (directorDelegateBlocked || delivery !== "exact"),
+          preflightDrawer?.delegate &&
+          (directorDelegateBlocked ||
+            delivery !== "exact" ||
+            productionGoals.isPending ||
+            unavailableGoal),
         )}
         isGenerating={produce.isPending || executeConfirmedPlan.isPending || delegate.isPending}
         approximationsAccepted={approximationsAccepted}

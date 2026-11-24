@@ -60,9 +60,9 @@ class ProposalService:
     ) -> PartialApplyResult:
         # Accepted commands may create project-keyed facts after editing a
         # target. Keep the common lock order Project -> proposal -> target.
-        if any(decision.decision == "accepted" for decision in apply_input.decisions):
-            await self._session.scalar(select(Project.id).where(Project.id == project.id)
-                                       .with_for_update())
+        await self._session.scalar(
+            select(Project.id).where(Project.id == project.id).with_for_update()
+        )
         proposal = await self._session.scalar(
             select(DirectorProposal).where(
                 DirectorProposal.id == proposal_id,
@@ -184,6 +184,12 @@ class ProposalService:
                 )
             else:
                 await self._session.flush()
+            if any(item.command.startswith("story.") for item in items):
+                from app.director.creative_goal_flows import reconcile_story_decisions
+
+                await reconcile_story_decisions(
+                    self._session, project=project, actor=self._actor, proposal_id=proposal.id,
+                )
         if delivery_changed:
             await append_production_notice(
                 self._session, project_id=project.id, actor_id=self._actor.id,

@@ -856,12 +856,15 @@ class DirectorTextRuntimeAdapter:
                 request_key=turn.request_key,
             )
             if flow is not None:
+                from app.director.goal_limits import require_agent_goal_capacity
+
                 run = await lock_file_run(self._session, flow)
                 if run.desired_state != "run" or run.current_plan_id != flow.plan_id:
                     raise ValidationAppError(
                         "研究目标已暂停、取消或替换",
                         details={"code": "RESEARCH_GOAL_INACTIVE"},
                     )
+                await require_agent_goal_capacity(self._session, turn, category="model")
             if profile_id := research.model_identity.get("profile_id"):
                 await lock_text_profile(
                     self._session,

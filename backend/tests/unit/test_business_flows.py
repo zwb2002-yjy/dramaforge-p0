@@ -724,6 +724,8 @@ def test_default_registry_carries_the_domain_flows() -> None:
         PROJECT_ASSET_AUDIT_V1.flow_key,
         RESEARCH_IMPORT_V1.flow_key,
         SOURCE_EXTRACT_V1.flow_key,
+        "story_development_v1",
+        "asset_preparation_v1",
         "animation_promo_v1",
         "single_comic_v1",
         "serial_comic_v1",
@@ -752,10 +754,9 @@ def test_default_registry_carries_the_domain_flows() -> None:
 def test_domain_flow_tools_exist_in_the_worker_registry() -> None:
     from app.director.agent_tools import ToolRegistry
     from app.director.business_flows import (
-        RESEARCH_IMPORT_V1,
+        DOMAIN_RECEIPTS,
         SERIES_ARRANGEMENT,
         SERIES_EXPORTS,
-        SOURCE_EXTRACT_V1,
         definition_registry,
     )
 
@@ -768,12 +769,8 @@ def test_domain_flow_tools_exist_in_the_worker_registry() -> None:
             if definition == SERIES_EXPORTS:
                 assert step.action_kind == "review" and step.tool_name not in names
                 continue
-            if definition in (SOURCE_EXTRACT_V1, RESEARCH_IMPORT_V1):
-                assert step.action_kind == "apply"
-                assert step.domain_receipt in {"source_extraction", "research_analysis"}
+            if step.domain_receipt is not None:
+                assert step.domain_receipt in DOMAIN_RECEIPTS
                 assert step.tool_name not in names
-                continue
-            if step.domain_receipt == "work_delivery":
-                assert step.action_kind == "review" and step.tool_name not in names
                 continue
             assert step.tool_name in names, (definition.flow_key, step.tool_name)

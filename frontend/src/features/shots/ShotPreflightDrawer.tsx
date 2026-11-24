@@ -29,6 +29,7 @@ export interface ShotPreflightDrawerProps {
   error?: Error | null;
   errorSummary?: string | null;
   recoveryAction?: ReactNode;
+  productionGoal?: ReactNode;
   dirty?: boolean;
   onSaveAndRecompute?: () => void | Promise<void>;
   onConfirmGenerate: () => void | Promise<void>;
@@ -49,6 +50,7 @@ export function ShotPreflightDrawer({
   error,
   errorSummary,
   recoveryAction,
+  productionGoal,
   dirty = false,
   onSaveAndRecompute,
   onConfirmGenerate,
@@ -169,6 +171,7 @@ export function ShotPreflightDrawer({
 
       {!isLoading && plan && (
         <div>
+          {productionGoal}
           <p className="df-shot-hint" data-testid="preflight-plan-boundary">
             本次发送使用实际 Provider Compiler 编译的脱敏请求结构和确认指纹；
             真实媒体字节、临时传输值及账号可用性将在执行阶段进一步校验。

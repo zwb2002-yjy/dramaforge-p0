@@ -8,6 +8,7 @@ import { Button, Disclosure } from "../../components/ui";
 import { SetShotDirectorScope } from "../../components/workstation/ShotDirectorScope";
 import { CreativeCapabilitiesPanel } from "../production/CreativeCapabilitiesPanel";
 import { ShotDirectorSuggestionPanel } from "../director/ShotDirectorSuggestionPanel";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import {
   ShotDesignPanel,
   type ShotDesignDraft,
@@ -42,7 +43,6 @@ type ShotInspectorProps = {
   onApplySuggestionDraft: (draft: ShotDesignDraft | null) => void;
   onDesignSaved: () => void | Promise<void>;
   onFactsChanged: () => void | Promise<void>;
-  intentSeed?: { text: string; revision: number } | null;
   /** Bumps whenever something asks for a section; the latest request wins. */
   focusRequest?: { focus: InspectorFocus; revision: number } | null;
   onBackToPreview?: () => void;
@@ -76,7 +76,6 @@ export const ShotInspector = memo(function ShotInspector({
   onApplySuggestionDraft,
   onDesignSaved,
   onFactsChanged,
-  intentSeed,
   focusRequest,
   onBackToPreview,
 }: ShotInspectorProps) {
@@ -232,7 +231,10 @@ export const ShotInspector = memo(function ShotInspector({
         description="查看本镜头的建议和执行回执"
         testId="shot-inspector-director"
         open={directorOpen}
-        onOpenChange={setDirectorOpen}
+        onOpenChange={(open) => {
+          setDirectorOpen(open);
+          if (open) focusProjectDirector();
+        }}
       >
         {directorOpen && (
           <>
@@ -242,7 +244,6 @@ export const ShotInspector = memo(function ShotInspector({
               shot={shot}
               dirty={designDirty}
               onApplyDraft={onApplySuggestionDraft}
-              intentSeed={intentSeed}
             />
             <Disclosure compact className="df-inspector-subsection" title="创作手法">
               <CreativeCapabilitiesPanel

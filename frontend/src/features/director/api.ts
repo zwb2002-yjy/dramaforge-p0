@@ -350,6 +350,21 @@ export async function stopDirectorAgentTurn(
 }
 export type BusinessFlowRead = components["schemas"]["BusinessFlowRead"];
 export type BusinessStepRead = components["schemas"]["BusinessStepRead"];
+export type ProductionPlanRef = components["schemas"]["DeliveryPlanRef"];
+export type ProductionGoal = components["schemas"]["ProductionGoalRead"];
+
+export function productionGoalKey(plan: ProductionPlanRef) {
+  return `${plan.plan_id}:${plan.control_epoch}`;
+}
+
+export function productionGoalUnavailable(
+  selected: ProductionPlanRef | undefined,
+  goals: ProductionGoal[] | undefined,
+) {
+  return Boolean(
+    selected && !goals?.some(({ plan }) => productionGoalKey(plan) === productionGoalKey(selected)),
+  );
+}
 
 export function readBusinessFlow(projectId: string, flowId: string, signal?: AbortSignal) {
   return apiGet<BusinessFlowRead>(

@@ -30,7 +30,7 @@ from app.contracts.delivery_verification import (
     EpisodeArrangementSlot,
     SeriesSlot,
 )
-from app.contracts.domain_events import BusinessFlowChanged, BusinessStepChanged
+from app.contracts.domain_events import BusinessFlowChanged, BusinessStepChanged, MasterRunChanged
 from app.director.agent_tools import ToolRegistry
 from app.director.business_flow_models import (
     FLOW_TERMINAL_STATUSES,
@@ -48,7 +48,10 @@ STEP_ACTION_KINDS = frozenset({"read", "proposal", "apply", "production", "repai
 INSTANCE_TERMINAL = FLOW_TERMINAL_STATUSES
 STEP_TERMINAL = frozenset({"succeeded", "failed", "skipped", "cancelled", "superseded"})
 FLOW_SCOPE_TYPES = frozenset({"project", "scene", "shot"})
-DOMAIN_RECEIPTS = frozenset({"source_extraction", "research_analysis", "work_delivery"})
+DOMAIN_RECEIPTS = frozenset({
+    "source_extraction", "research_analysis", "work_delivery",
+    "story_basis", "story_propose", "story_apply", "asset_setting", "asset_ready",
+})
 # Read/proposal actions are database-only; a running attempt older than this lost
 # its owner. It is failed, never replayed (a proposal may already be committed).
 FLOW_ATTEMPT_STALE_SECONDS = 300
@@ -474,10 +477,11 @@ DEFAULT_DEFINITIONS = BusinessFlowDefinitionRegistry(
 @cache
 def definition_registry() -> BusinessFlowDefinitionRegistry:
     """Process-wide registry; tests may register fixtures on a private instance."""
+    from app.director.creative_goal_flows import creative_goal_definitions
     from app.director.work_delivery_flows import work_delivery_definitions
 
-    for registration in work_delivery_definitions():
-        DEFAULT_DEFINITIONS.register(registration)
+    for definition in (*creative_goal_definitions(), *work_delivery_definitions()):
+        DEFAULT_DEFINITIONS.register(definition)
     return DEFAULT_DEFINITIONS
 
 
@@ -518,6 +522,13 @@ class FlowActionExecutor(Protocol):
         attempt_id: UUID,
         thread_id: UUID | None,
     ) -> dict[str, object]: ...
+
+
+class FlowDomainObserver(Protocol):
+    async def observe(
+        self, run: DirectorMasterRun, instance: DirectorBusinessFlowInstance,
+        step: DirectorBusinessFlowStep, receipt_kind: str,
+    ) -> DomainFlowObservation: ...
 
 
 @dataclass(frozen=True)
@@ -739,6 +750,10 @@ class BusinessFlowService:
             # This registered review step observes explicitly requested exports at Verify.
             # It never dispatches a model tool or a production command from the worker.
             manual = definition in (SERIES_EXPORTS, SERIES_ARRANGEMENT)
+            external = all(
+                step.domain_receipt in {"work_delivery", "source_extraction", "research_analysis"}
+                for step in definition.steps
+            )
             unknown_tools = sorted(
                 {step.tool_name for step in definition.steps if step.domain_receipt is None}
                 - controlled
@@ -777,8 +792,10 @@ class BusinessFlowService:
                 scope_type=spec.scope_type,
                 scope_entity_id=spec.scope_entity_id,
                 created_by_turn_id=created_by_turn_id,
-                status="waiting" if manual else "pending",
-                wait_reason="user_decision" if manual else None,
+                status="waiting" if manual or external else "pending",
+                wait_reason=(
+                    "user_decision" if manual else "production_pending" if external else None
+                ),
                 revision=1,
             )
             self._session.add(instance)
@@ -803,8 +820,16 @@ class BusinessFlowService:
                         completion_spec={"rule_id": step_spec.completion_rule_id},
                         dependencies=list(step_spec.dependencies),
                         result_refs=[],
-                        status="waiting_user" if manual else "pending",
-                        wait_reason=definition.steps[0].completion_rule_id if manual else None,
+                        status=(
+                            "waiting_user" if manual
+                            else "waiting_execution" if external
+                            else "pending"
+                        ),
+                        wait_reason=(
+                            definition.steps[0].completion_rule_id if manual
+                            else f"{step_spec.domain_receipt}_pending" if external
+                            else None
+                        ),
                     )
                 )
             await self._session.flush()
@@ -967,6 +992,7 @@ class BusinessFlowService:
         instance: DirectorBusinessFlowInstance,
         step: DirectorBusinessFlowStep,
         observation: DomainFlowObservation,
+        observed_control_epoch: int | None = None,
     ) -> DirectorBusinessFlowInstance:
         """Reconcile an original domain receipt while the owning run is locked."""
         definition = self._registry.require(instance.definition_key, instance.definition_version)
@@ -1037,7 +1063,10 @@ class BusinessFlowService:
             attempt.unresolved_external = observation.unresolved_external
             attempt.revision += 1
             attempt.updated_at = now
-        if run.desired_state != "run" or instance.status in INSTANCE_TERMINAL:
+        if (
+            run.desired_state != "run" or instance.status in INSTANCE_TERMINAL
+            or observed_control_epoch is not None and observed_control_epoch != run.control_epoch
+        ):
             await self._session.flush()
             return instance
         if (
@@ -1063,6 +1092,7 @@ class BusinessFlowService:
         *,
         executor: FlowActionExecutor,
         max_parallel: int = 2,
+        domain: tuple[DirectorMasterRun, FlowDomainObserver] | None = None,
     ) -> DirectorBusinessFlowInstance:
         """Run dependency-ready steps through the controlled tool registry.
 
@@ -1074,6 +1104,8 @@ class BusinessFlowService:
         if not 1 <= max_parallel <= 4:
             raise ValidationAppError("max_parallel must be between 1 and 4")
         if instance.status in INSTANCE_TERMINAL:
+            return instance
+        if domain is not None and domain[0].desired_state != "run":
             return instance
         definition = self._registry.get_versioned(
             instance.definition_key, instance.definition_version
@@ -1137,6 +1169,13 @@ class BusinessFlowService:
             thread_id = await self._origin_thread_id(instance)
             for step in ready:
                 spec = specs[step.step_key]
+                if domain is not None and spec.domain_receipt is not None:
+                    run, observer = domain
+                    observation = await observer.observe(run, instance, step, spec.domain_receipt)
+                    await self.record_domain_observation(
+                        run=run, instance=instance, step=step, observation=observation,
+                    )
+                    continue
                 attempt = await self._prepare_attempt(instance, step, spec)
                 if attempt is not None:
                     prepared.append((step, spec, attempt, thread_id))
@@ -1383,6 +1422,42 @@ class BusinessFlowService:
             None,
         )
 
+    async def settle_domain_goal(
+        self, run: DirectorMasterRun, instance: DirectorBusinessFlowInstance,
+    ) -> None:
+        """Complete an exact receipt-only plan after all its required flow checks."""
+        if (
+            run.desired_state != "run"
+            or run.status not in {"running", "waiting"}
+            or run.current_plan_id != instance.plan_id
+            or instance.status not in {"succeeded", "failed"}
+        ):
+            return
+        plan = await self._session.get(DirectorMasterRunPlan, instance.plan_id)
+        if plan is None or plan.plan_data.get("completion") != [
+            {"rule_id": "business_flow_completed_v1"}
+        ]:
+            return
+        if instance.status == "succeeded":
+            completion = await self.completion(run=run, plan=plan)
+            if completion["satisfied"] is not True:
+                return
+        elif len(validate_plan_flows(plan.plan_data.get("flows"))) != 1:
+            return
+        now = datetime.now(UTC)
+        run.status = instance.status
+        run.wait_reason = None
+        run.finished_at = now
+        run.updated_at = now
+        run.revision += 1
+        await append_master_run_notice(
+            self._session, project_id=run.project_id, actor_id=run.actor_id,
+            notice=MasterRunChanged(
+                run_id=run.id, revision=run.revision, status=run.status,
+                desired_state=run.desired_state, control_epoch=run.control_epoch,
+            ),
+        )
+
     async def delivery_output(
         self,
         run: DirectorMasterRun,
@@ -1557,6 +1632,20 @@ class BusinessFlowService:
             or 0
         )
         specs = validate_plan_flows(plan.plan_data.get("flows"), allow_empty=True)
+        active_production = int(
+            await self._session.scalar(
+                select(func.count(DirectorBusinessFlowStepAttempt.id)).where(
+                    DirectorBusinessFlowStepAttempt.project_id == self._project.id,
+                    DirectorBusinessFlowStepAttempt.supervisor_run_id == run.id,
+                    DirectorBusinessFlowStepAttempt.plan_id == plan.id,
+                    DirectorBusinessFlowStepAttempt.action_kind.in_(("production", "repair")),
+                    DirectorBusinessFlowStepAttempt.status.in_((
+                        "pending", "running", "waiting_user", "waiting_execution",
+                    )),
+                )
+            )
+            or 0
+        )
         complete_scope = bool(instances) and len(instances) == len(specs)
         required_keys = {
             (instance.id, spec.step_key)
@@ -1585,8 +1674,9 @@ class BusinessFlowService:
             },
             {
                 "rule_id": "no_unresolved_external",
-                "satisfied": unresolved == 0,
+                "satisfied": unresolved == 0 and active_production == 0,
                 "unresolved_external_count": unresolved,
+                **({"active_production_count": active_production} if active_production else {}),
             },
             {
                 "rule_id": "business_flow_completed_v1",

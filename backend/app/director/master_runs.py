@@ -42,6 +42,7 @@ from app.contracts.domain_events import (
     MasterRunPlanApplied,
     MasterRunPlanProposed,
 )
+from app.director.agent_proposals import AssetGoalInput, StoryGoalInput
 from app.director.business_flow_models import FLOW_TERMINAL_STATUSES
 from app.director.business_flows import (
     BusinessFlowDefinitionRegistry,
@@ -101,9 +102,9 @@ DELIVERY_LIMITS = {"max_model_calls": 0, "max_tool_calls": 0, "max_provider_call
 def valid_delivery_limits(value: object) -> bool:
     if not isinstance(value, dict) or set(value) != DELIVERY_LIMITS.keys():
         return False
-    local_limits = (value["max_model_calls"], value["max_tool_calls"])
     return (
-        all(type(limit) is int and limit == 0 for limit in local_limits)
+        type(value["max_model_calls"]) is int and 0 <= value["max_model_calls"] <= 6
+        and type(value["max_tool_calls"]) is int and 0 <= value["max_tool_calls"] <= 12
         and type(value["max_provider_calls"]) is int
         and 0 <= value["max_provider_calls"] <= 1000
     )
@@ -377,7 +378,14 @@ class MasterRunService:
         return scope if scope.work_type == self._project.work_type else None
 
     async def propose_delivery_check(
-        self, turn: DirectorTurn, *, story_arrangement: bool = False
+        self,
+        turn: DirectorTurn,
+        *,
+        story_arrangement: bool = False,
+        creative: StoryGoalInput | AssetGoalInput | None = None,
+        max_model_calls: int = 0,
+        max_tool_calls: int = 0,
+        max_provider_calls: int = 0,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
         """Freeze a supported project goal for explicit Apply."""
         if turn.master_run_id is None or turn.thread_id is None or turn.scope_type != "project":
@@ -392,14 +400,31 @@ class MasterRunService:
             or run.desired_state != "run"
         ):
             raise ConflictError("只有当前目标的首次规划轮次可以提出初始交付计划")
-        completion, flows = await self._delivery_scope(story_arrangement=story_arrangement)
+        if creative is None:
+            completion, flows = await self._delivery_scope(story_arrangement=story_arrangement)
+            input_versions = dict(turn.input_versions)
+        else:
+            from app.director.creative_goal_flows import creative_goal_flow
+
+            flows = [
+                await creative_goal_flow(
+                    self._session, project=self._project, actor=self._actor, turn=turn,
+                    request=creative,
+                )
+            ]
+            completion = {"rule_id": "business_flow_completed_v1"}
+            input_versions = {}
         data: dict[str, object] = {
             "goal": run.goal,
             "flows": flows,
             "dependencies": [],
             "completion": [completion],
-            "input_versions": dict(turn.input_versions),
-            "limits": dict(DELIVERY_LIMITS),
+            "input_versions": input_versions,
+            "limits": {
+                "max_model_calls": max_model_calls,
+                "max_tool_calls": max_tool_calls,
+                "max_provider_calls": max_provider_calls,
+            },
             "decision_basis": {
                 "expected_run_revision": run.revision,
                 "expected_control_epoch": run.control_epoch,
@@ -950,9 +975,13 @@ class MasterRunService:
             ),
         )
         if operation == "resume":
+            from app.director.creative_goal_flows import reconcile_creative_run
             from app.director.fixed_file_flows import reconcile_file_run
 
             await reconcile_file_run(self._session, flows=self._flows(), run=run)
+            await reconcile_creative_run(
+                self._session, project=self._project, actor=self._actor, run=run,
+            )
         return dict(result)
 
     async def _apply_control(

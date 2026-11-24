@@ -131,11 +131,22 @@ class ProjectEgressPolicyChanged(BaseModel):
     policy_revision: int = Field(ge=1)
 
 
+class ResearchAnalysisSettled(BaseModel):
+    """An original research Turn settled after its observer's epoch changed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["research_analysis_settled"] = "research_analysis_settled"
+    turn_id: UUID
+    instance_id: UUID
+    control_epoch: int = Field(ge=0)
+
+
 ProductionNotice = Annotated[
     ExecutionAccepted | ExecutionChanged | FormalSelected | ProposalDecided | ProjectChanged
     | DeliveryFactsChanged | MasterRunChanged | MasterRunPlanProposed | MasterRunPlanApplied
     | BusinessFlowChanged | BusinessStepChanged
-    | ProjectEgressPolicyChanged,
+    | ProjectEgressPolicyChanged | ResearchAnalysisSettled,
     Field(discriminator="kind"),
 ]
 
@@ -153,6 +164,8 @@ def notice_scope(notice: ProductionNotice) -> tuple[str, UUID]:
         return "business_flow", notice.instance_id
     if isinstance(notice, BusinessStepChanged):
         return "business_step", notice.step_id
+    if isinstance(notice, ResearchAnalysisSettled):
+        return "research_turn", notice.turn_id
     if isinstance(notice, ExecutionAccepted) and notice.asset_id is not None:
         return "asset", notice.asset_id
     if notice.shot_id is None:

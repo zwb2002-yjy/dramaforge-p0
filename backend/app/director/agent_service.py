@@ -241,10 +241,12 @@ class AgentRequest(BaseModel):
     def validate_intent_binding(self) -> Self:
         if self.research_ref is not None and self.knowledge_ref is not None:
             raise ValueError("Select one discussion source")
-        if (self.research_ref or self.knowledge_ref) and (
-            self.intent != "conversation" or self.media_parts
+        if self.knowledge_ref and (self.intent != "conversation" or self.media_parts):
+            raise ValueError("Knowledge discussion requires a standalone conversation input")
+        if self.research_ref and (
+            self.intent not in {"conversation", "create_goal"} or self.media_parts
         ):
-            raise ValueError("Research discussion requires a standalone conversation input")
+            raise ValueError("Research requires a conversation or an explicit new story goal")
         if self.intent == "continue_goal" and self.master_run_id is None:
             raise ValueError("continue_goal requires master_run_id")
         if self.intent != "continue_goal" and self.master_run_id is not None:
@@ -650,7 +652,12 @@ class DirectorAgentService:
                         session, project, selected_ref, model.resolution, actor_id=self.actor_id,
                     )
                     snapshot["research"] = basis
-                    snapshot["tools"] = []
+                    snapshot["tools"] = [
+                        spec.model_dump(mode="json")
+                        for spec in self.registry.specs(context)
+                        if request.intent == "create_goal"
+                        and spec.name == "project_delivery_plan_propose"
+                    ]
                 except AppError as exc:
                     exc.details = {**exc.details, "request_accepted": False}
                     raise
@@ -749,9 +756,17 @@ class DirectorAgentService:
                 actor_row = await session.get(User, self.actor_id)
                 if project_row is None or actor_row is None:
                     raise NotFoundError("Director goal scope not found")
-                bound = await MasterRunService(
-                    session, actor=actor_row, project=project_row,
-                ).get(request.master_run_id)
+                try:
+                    bound = await MasterRunService(
+                        session, actor=actor_row, project=project_row,
+                    )._locked(request.master_run_id)
+                except AppError as exc:
+                    exc.details = {**exc.details, "request_accepted": False}
+                    raise
+                if bound.source_thread_id != thread.id or bound.actor_id != self.actor_id:
+                    raise NotFoundError(
+                        "Director goal scope not found", details={"request_accepted": False},
+                    )
                 turn.master_run_id = bound.id
             else:
                 bound = None
@@ -761,8 +776,16 @@ class DirectorAgentService:
                 }:
                     raise ConflictError(
                         "该目标当前不接受新推进",
-                        details={"code": "MASTER_RUN_CONTROL_FENCED"},
+                        details={"code": "MASTER_RUN_CONTROL_FENCED", "request_accepted": False},
                     )
+                if request.intent == "continue_goal":
+                    from app.director.goal_limits import require_agent_goal_capacity
+
+                    try:
+                        await require_agent_goal_capacity(session, turn, category="model")
+                    except AppError as exc:
+                        exc.details = {**exc.details, "request_accepted": False}
+                        raise
                 turn.intent_snapshot = {
                     **turn.intent_snapshot, "master_run_basis": self._run_basis(bound),
                 }
@@ -869,7 +892,14 @@ class DirectorAgentService:
                 )
                 return self.result(turn)
             discussion = turn.intent_snapshot.get("research")
-            tools = [] if discussion is not None else self.registry.openai_tools(context)
+            names: frozenset[str] | None = None
+            if discussion is not None:
+                research_tools = turn.intent_snapshot.get("tools")
+                names = frozenset(
+                    str(tool["name"])
+                    for tool in research_tools if isinstance(tool, dict) and "name" in tool
+                ) if isinstance(research_tools, list) else frozenset()
+            tools = self.registry.openai_tools(context, names=names)
             vision = turn.intent_snapshot.get("vision")
         assert model is not None
         harness: DirectorAgentHarness
@@ -923,7 +953,7 @@ class DirectorAgentService:
             )
 
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
-            if discussion is not None:
+            if discussion is not None and (names is None or call.name not in names):
                 raise AgentHalt("research_discussion_read_only")
             return await self._tool_step(context, lease, call, step)
 
@@ -1303,6 +1333,13 @@ class DirectorAgentService:
     ) -> AgentModelResponse:
         async with self._db() as session:
             turn = await self._guard(session, turn_id, lease)
+            if lease.runtime is not None and turn.master_run_id is not None:
+                from app.director.goal_limits import require_agent_goal_capacity
+
+                try:
+                    await require_agent_goal_capacity(session, turn, category="model")
+                except ConflictError as exc:
+                    raise AgentHalt("master_run_call_limit") from exc
             projected = context_evidence or fit_agent_context(
                 messages=messages,
                 tools=tools,
@@ -1533,6 +1570,19 @@ class DirectorAgentService:
             ):
                 raise AgentHalt("tool_contract_changed")
             audit = AgentToolAudit(session)
+            if lease.runtime is not None and turn.master_run_id is not None:
+                from app.director.goal_limits import require_agent_goal_capacity
+
+                existing = await session.scalar(select(DirectorToolCall.id).where(
+                    DirectorToolCall.project_id == self.project_id,
+                    DirectorToolCall.turn_id == turn.id,
+                    DirectorToolCall.call_id == call.call_id,
+                ))
+                if existing is None:
+                    try:
+                        await require_agent_goal_capacity(session, turn, category="tool")
+                    except ConflictError as exc:
+                        raise AgentHalt("master_run_call_limit") from exc
             try:
                 admission = await audit.prepare(
                     project_id=self.project_id,
@@ -1571,6 +1621,11 @@ class DirectorAgentService:
                     proposal: AgentProposalRead | DeliveryPlanProposalRead
                     if call.name == "project_delivery_plan_propose":
                         plan_input = DeliveryPlanProposalInput.model_validate(call.arguments)
+                        if turn.intent_snapshot.get("research") and plan_input.story is None:
+                            raise ValidationAppError(
+                                "所选研究仅用于当前故事发展目标",
+                                details={"code": "ToolPermissionDenied"},
+                            )
                         project = await self._reader(session).project()
                         owner = await session.get(User, self.actor_id)
                         if owner is None:
@@ -1581,7 +1636,12 @@ class DirectorAgentService:
                                 actor=owner,
                                 project=project,
                             ).propose_delivery_check(
-                                turn, story_arrangement=plan_input.scope_source == "story_apply"
+                                turn,
+                                story_arrangement=plan_input.scope_source == "story_apply",
+                                creative=plan_input.story or plan_input.asset,
+                                max_model_calls=plan_input.max_model_calls,
+                                max_tool_calls=plan_input.max_tool_calls,
+                                max_provider_calls=plan_input.max_provider_calls,
                             )
                         proposal = DeliveryPlanProposalRead(
                             proposal_ids=[proposal_id],

@@ -31,12 +31,14 @@ import {
 import { queryKeys } from "../../lib/queryKeys";
 import { ContextNavigation } from "./ContextNavigation";
 import {
+  ProjectDirectorDraftContext,
   SetStudioSubject,
   StudioSelection,
   StudioSubjectContext,
   type StudioAttachment,
   type StudioMedia,
   type StudioSubject,
+  type ProjectDirectorDraftReader,
 } from "./StudioSelection";
 import { Disclosure, Button, Card, Alert } from "../ui";
 import {
@@ -54,6 +56,12 @@ function StudioSubjectProvider({
   pathname,
   children,
 }: WorkstationShellProps & { pathname: string }) {
+  const draftReader = useRef<ProjectDirectorDraftReader | null>(null);
+  const [actionHost, setActionHost] = useState<HTMLDivElement | null>(null);
+  const composer = useMemo(
+    () => ({ reader: draftReader, actionHost, setActionHost }),
+    [actionHost],
+  );
   const [selection, setSelection] = useState<{
     path: string;
     subject: StudioSubject | null;
@@ -65,7 +73,11 @@ function StudioSubjectProvider({
   const subject = selection?.path === pathname ? selection.subject : null;
   return (
     <SetStudioSubject.Provider value={showSubject}>
-      <StudioSubjectContext.Provider value={subject}>{children}</StudioSubjectContext.Provider>
+      <StudioSubjectContext.Provider value={subject}>
+        <ProjectDirectorDraftContext.Provider value={composer}>
+          {children}
+        </ProjectDirectorDraftContext.Provider>
+      </StudioSubjectContext.Provider>
     </SetStudioSubject.Provider>
   );
 }

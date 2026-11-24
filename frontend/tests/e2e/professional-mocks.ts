@@ -442,6 +442,9 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
     }
     const method = request.method();
     const path = url.pathname;
+    if (method === "GET" && /^\/api\/v1\/projects\/[^/]+\/shots\/[^/]+\/references$/.test(path)) {
+      return json(route, []);
+    }
     if (
       request.method() === "POST" &&
       /^\/api\/v1\/projects\/[^/]+\/shots\/[^/]+\/references\/resolve$/.test(path)

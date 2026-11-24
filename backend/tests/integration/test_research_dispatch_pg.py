@@ -11,10 +11,15 @@ from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.project_files import ProjectFileService
 from app.assets.research_models import RESEARCH_KINDS
 from app.assets.source_use import SourceUseService
+from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.inbox import receive_production_event
 from app.director.invocation_models import DirectorInvocation
+from app.director.master_run_models import DirectorMasterRun
 from app.director.research_worker import execute_research_analysis
 from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
+from app.director.wakeup import process_director_wakeup
+from app.events.models import EventLog, OutboxEvent
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.shared.db import set_rls_context
 from app.storage.minio_store import InMemoryObjectStore
@@ -224,6 +229,154 @@ async def test_fixed_research_goal_pauses_before_worker_claim_and_keeps_original
     )
     assert resumed.status_code == 200, resumed.text
     assert resumed.json()["status"] == "waiting"
+
+
+@pytest.mark.parametrize("operation", ["pause", "cancel", "pause_resume_in_flight"])
+@pytest.mark.parametrize("outcome", ["completed", "unknown_submission"])
+async def test_research_control_after_upstream_accepts_preserves_the_original_receipt(
+    queued, operation, outcome,
+):
+    a, owner, file, fragment, turn_id, decision = queued
+    accepted_path = f"/api/v1/projects/{a.project_id}/file-revisions/{file.id}/analyses"
+    receipt = (await a.client.post(accepted_path, headers=a.headers, json=decision)).json()
+    director = f"/api/v1/projects/{a.project_id}/director"
+    goal = f"{director}/master-runs/{receipt['master_run_id']}"
+    flow = f"{director}/business-flows/{receipt['flow_instance_id']}"
+    observed, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def step_snapshot():
+        response = await a.client.get(flow + "/steps", headers=a.headers)
+        assert response.status_code == 200, response.text
+        [item] = response.json()["items"]
+        return item
+
+    async def apply_control(action, revision):
+        result = await a.client.post(
+            f"{goal}/{action}", headers=a.headers, json={"expected_revision": revision},
+        )
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    async def transport(request):
+        body = json.loads(request.content)
+        calls.append(body["model"])
+        assert "青石桥" in str(body["messages"])
+        observed.set()
+        await asyncio.wait_for(release.wait(), 20)
+        if outcome == "unknown_submission":
+            raise httpx.ReadTimeout("synthetic response lost after submission", request=request)
+        return httpx.Response(200, json={
+            "id": "accepted-research-request",
+            "model": body["model"],
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps({
+                    "outcomes": {
+                        kind: {"outcome": "none", "source_fragment_ids": [str(fragment)]}
+                        for kind in RESEARCH_KINDS
+                    },
+                    "findings": [],
+                })},
+            }],
+        })
+
+    a.chat.handle = transport
+    worker = asyncio.create_task(execute_research_analysis(a.factory, turn_id=turn_id))
+    try:
+        await asyncio.wait_for(observed.wait(), 15)
+        original_goal = (await a.client.get(goal, headers=a.headers)).json()
+        before = await step_snapshot()
+        with Session(a.database.engine) as inspect:
+            original_invocation, = inspect.scalars(select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == turn_id,
+            )).all()
+            assert original_invocation.status == "submission_started"
+            original_invocation_id = original_invocation.id
+            original_attempt, = inspect.scalars(select(DirectorBusinessFlowStepAttempt).where(
+                DirectorBusinessFlowStepAttempt.step_id == UUID(before["id"]),
+            )).all()
+            attempt_id = original_attempt.id
+            assert original_attempt.control_epoch == original_goal["control_epoch"]
+        first = await apply_control(
+            "cancel" if operation == "cancel" else "pause", original_goal["revision"],
+        )
+        assert first["control_epoch"] == original_goal["control_epoch"] + 1
+        control = first
+        if operation == "pause_resume_in_flight":
+            control = await apply_control("resume", first["result_revision"])
+            assert control["control_epoch"] == first["control_epoch"] + 1
+        stopped_step = await step_snapshot()
+    finally:
+        release.set()
+        result = await asyncio.wait_for(worker, 20)
+
+    with Session(a.database.engine) as inspect:
+        settled, = inspect.scalars(select(DirectorInvocation).where(
+            DirectorInvocation.turn_id == turn_id,
+        )).all()
+        attempt, = inspect.scalars(select(DirectorBusinessFlowStepAttempt).where(
+            DirectorBusinessFlowStepAttempt.step_id == UUID(before["id"]),
+        )).all()
+        saved_goal = inspect.get(DirectorMasterRun, UUID(receipt["master_run_id"]))
+        assert settled.id == original_invocation_id and settled.status == outcome, result
+        assert attempt.id == attempt_id and attempt.control_epoch == original_goal["control_epoch"]
+        assert attempt.unresolved_external is (outcome == "unknown_submission")
+        assert saved_goal is not None and saved_goal.control_epoch == control["control_epoch"]
+        assert saved_goal.status == control["status"], result
+        events = inspect.scalars(select(EventLog).where(
+            EventLog.project_id == a.project_id, EventLog.aggregate_id == turn_id,
+            EventLog.event_type == "research_analysis_settled",
+        )).all()
+        if operation == "pause_resume_in_flight":
+            [event] = events
+            assert event.payload["notice"]["control_epoch"] == control["control_epoch"]
+            persisted = inspect.scalar(select(OutboxEvent).where(
+                OutboxEvent.event_id == event.event_id,
+            ))
+            assert persisted is not None and persisted.topic == "production.facts.v1"
+            event_id = event.event_id
+        else:
+            assert not events
+    after = await step_snapshot()
+    assert (after["status"], after["revision"], after["result_refs"]) == (
+        stopped_step["status"], stopped_step["revision"], stopped_step["result_refs"],
+    )
+
+    if operation == "pause":
+        now = (await a.client.get(goal, headers=a.headers)).json()
+        await apply_control("resume", now["revision"])
+    elif operation == "pause_resume_in_flight":
+        async with a.factory() as db:
+            await set_rls_context(
+                db, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id,
+            )
+            inbox = await receive_production_event(db, project_id=a.project_id, event_id=event_id)
+            await db.commit()
+        assert await process_director_wakeup(a.factory, inbox_id=inbox)
+        assert not await process_director_wakeup(a.factory, inbox_id=inbox)
+    if operation != "cancel":
+        latest = await step_snapshot()
+        if outcome == "completed":
+            assert latest["status"] == "succeeded"
+            assert latest["result_refs"][0]["id"] == result["analysis_id"]
+        else:
+            assert latest["status"] == "waiting_execution"
+            assert latest["wait_reason"] == "unknown_submission"
+    else:
+        now = (await a.client.get(goal, headers=a.headers)).json()
+        assert now["status"] == "cancelled"
+        assert after["status"] == "cancelled"
+    again = await a.client.post(accepted_path, headers=a.headers, json=decision)
+    assert again.status_code == 202 and again.json() == receipt
+    if outcome == "unknown_submission":
+        other = await a.client.post(
+            accepted_path, headers=a.headers, json={**decision, "request_key": str(uuid4())},
+        )
+        assert other.status_code == 409 and other.json()["code"] == "RESEARCH_REQUEST_OUTSTANDING"
+    await execute_research_analysis(a.factory, turn_id=turn_id)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(

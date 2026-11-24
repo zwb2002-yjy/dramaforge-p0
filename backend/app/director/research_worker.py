@@ -15,12 +15,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
+from app.contracts.domain_events import ResearchAnalysisSettled
 from app.director.business_flows import RESEARCH_IMPORT_V1, BusinessFlowService
 from app.director.fixed_file_flows import (
     confirmed_file_flow_for_request,
     lock_file_run,
     reconcile_file_flow,
 )
+from app.director.master_run_notices import append_master_run_notice
 from app.director.research_import import ResearchImportService
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
@@ -61,6 +63,7 @@ async def execute_research_analysis(
             session, project_id=project.id, definition=RESEARCH_IMPORT_V1,
             request_key=turn.request_key,
         )
+        observed_control_epoch = None
         if flow is not None:
             run = await lock_file_run(session, flow)
             if run.desired_state == "cancel" or run.current_plan_id != flow.plan_id:
@@ -76,6 +79,7 @@ async def execute_research_analysis(
                 return {"status": "skipped", "reason": "research_goal_inactive"}
             if run.desired_state != "run":
                 return {"status": "skipped", "reason": "research_goal_inactive"}
+            observed_control_epoch = run.control_epoch
         try:
             claimed = await DirectorTurnService(session).claim(
                 project_id=scope.project_id,
@@ -102,13 +106,19 @@ async def execute_research_analysis(
                 target_status="completed",
                 updates={"wait_reason": None},
             )
-            await _reconcile(session, project=project, actor=actor, turn=claimed)
+            await _reconcile(
+                session, project=project, actor=actor, turn=claimed,
+                observed_control_epoch=observed_control_epoch,
+            )
             await session.commit()
             return {"status": "published", "analysis_id": str(publication.analysis_id)}
         except Exception as exc:  # noqa: BLE001 - bounded failure receipt, no retry
             await session.rollback()
             logger.warning("Research analysis %s failed (%s)", turn_id, type(exc).__name__)
-            await _record_failure(factory, turn_id=turn_id, scope=scope, error=type(exc).__name__)
+            await _record_failure(
+                factory, turn_id=turn_id, scope=scope, error=type(exc).__name__,
+                observed_control_epoch=observed_control_epoch,
+            )
             return {"status": "failed", "error": type(exc).__name__}
 
 
@@ -118,6 +128,7 @@ async def _record_failure(
     turn_id: UUID,
     scope: DirectorTurnRlsScope,
     error: str,
+    observed_control_epoch: int | None,
 ) -> None:
     async with factory() as session:
         await set_rls_context(
@@ -147,12 +158,16 @@ async def _record_failure(
                 },
             )
         if project is not None and actor is not None:
-            await _reconcile(session, project=project, actor=actor, turn=turn)
+            await _reconcile(
+                session, project=project, actor=actor, turn=turn,
+                observed_control_epoch=observed_control_epoch,
+            )
         await session.commit()
 
 
 async def _reconcile(
     session: AsyncSession, *, project: Project, actor: User, turn: DirectorTurn,
+    observed_control_epoch: int | None,
 ) -> None:
     await session.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
     flow = await confirmed_file_flow_for_request(
@@ -163,7 +178,53 @@ async def _reconcile(
         await reconcile_file_flow(
             session, flows=BusinessFlowService(session, actor=actor, project=project),
             run=run, instance=flow,
+            observed_control_epoch=observed_control_epoch,
         )
+        if (
+            observed_control_epoch is not None and observed_control_epoch != run.control_epoch
+            and run.desired_state == "run" and run.status in {"running", "waiting"}
+            and run.current_plan_id == flow.plan_id
+        ):
+            # The old callback records its original result. The current epoch
+            # consumes that committed evidence through the regular durable wakeup.
+            await append_master_run_notice(
+                session, project_id=project.id, actor_id=actor.id,
+                notice=ResearchAnalysisSettled(
+                    turn_id=turn.id, instance_id=flow.id, control_epoch=run.control_epoch,
+                ),
+            )
 
 
-__all__ = ["execute_research_analysis"]
+async def reconcile_research_settlement(
+    session: AsyncSession, *, project_id: UUID, actor_id: UUID, notice: ResearchAnalysisSettled,
+) -> None:
+    project = await session.scalar(select(Project).where(
+        Project.id == project_id, Project.deleted_at.is_(None),
+    ).with_for_update())
+    actor = await session.get(User, actor_id)
+    turn = await session.get(DirectorTurn, notice.turn_id)
+    if (
+        project is None or actor is None or not actor.is_active
+        or turn is None or turn.project_id != project.id or turn.actor_id != actor.id
+        or turn.status not in {"completed", "failed", "stale", "cancelled"}
+    ):
+        return
+    flow = await confirmed_file_flow_for_request(
+        session, project_id=project.id, definition=RESEARCH_IMPORT_V1, request_key=turn.request_key,
+    )
+    if flow is None or flow.id != notice.instance_id:
+        return
+    run = await lock_file_run(session, flow)
+    if (
+        run.actor_id != actor.id or run.current_plan_id != flow.plan_id
+        or run.desired_state != "run" or run.control_epoch != notice.control_epoch
+        or run.status not in {"running", "waiting"}
+    ):
+        return
+    await reconcile_file_flow(
+        session, flows=BusinessFlowService(session, actor=actor, project=project),
+        run=run, instance=flow, observed_control_epoch=notice.control_epoch,
+    )
+
+
+__all__ = ["execute_research_analysis", "reconcile_research_settlement"]

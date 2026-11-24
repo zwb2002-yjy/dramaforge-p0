@@ -95,6 +95,26 @@ for (const video of [false, true]) {
       expected_content_hash: hash,
       transform: { max_edge: 1024, frame_time_ms: video ? 600 : null },
     };
+    const goal = {
+      id: "visual-goal",
+      goal: "核对灯会画面",
+      status: "waiting",
+      desired_state: "run",
+      current_plan_id: null,
+      source_thread_id: "thread",
+    };
+    if (video) {
+      await page.route(`**/projects/${PROJECT_ID}/director/master-runs**`, (route) => {
+        const path = new URL(route.request().url()).pathname;
+        return route.fulfill({
+          json: path.endsWith("/plans")
+            ? []
+            : path.endsWith("/visual-goal")
+              ? goal
+              : { items: [goal], next_offset: null },
+        });
+      });
+    }
     let messages = 0;
     await page.route(
       (url) => url.pathname === base + "/fixed/items/image/content",
@@ -117,8 +137,11 @@ for (const video of [false, true]) {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       if (path.endsWith("/messages") && request.method() === "POST") {
-        expect(request.postDataJSON().media_parts).toEqual([publicPart]);
-        expect(request.postDataJSON().ui_context).toBeUndefined();
+        const body = request.postDataJSON();
+        expect(body.media_parts).toEqual([publicPart]);
+        expect(body.ui_context).toBeUndefined();
+        expect(body.intent).toBe(video ? "continue_goal" : "conversation");
+        if (video) expect(body.master_run_id).toBe(goal.id);
         messages++;
         return route.fulfill({
           status: 202,
@@ -174,6 +197,12 @@ for (const video of [false, true]) {
     await expect(card.getByText("当前项目已引用")).toBeVisible();
     await card.getByRole("button", { name: video ? "将当前帧附给导演" : "将图片附给导演" }).click();
     await expect(page.getByRole("img", { name: "将随消息发送的公共画面" })).toBeVisible();
+    if (video) {
+      await page.getByRole("button", { name: "持续目标", exact: true }).click();
+      await page.getByRole("button", { name: "继续讨论这个目标" }).click();
+      await expect(page.getByText(`继续讨论 · ${goal.goal}`, { exact: true })).toBeVisible();
+      await expect(page.getByRole("img", { name: "将随消息发送的公共画面" })).toBeVisible();
+    }
     expect(messages).toBe(0);
     await page.getByRole("textbox", { name: "给导演的想法" }).fill("画面中有什么？");
     await page.getByRole("button", { name: "发送给导演" }).click();

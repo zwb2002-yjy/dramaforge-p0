@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShotDirectorSuggestionPanel } from "../../src/features/director/ShotDirectorSuggestionPanel";
 import type { DirectorTurnRead } from "../../src/features/director/suggestion-types";
 import type { ShotLite } from "../../src/features/shots/api";
+import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
 
 const SHOT: ShotLite = {
   id: "shot-1",
@@ -126,12 +127,14 @@ function renderPanel(onApplyDraft = vi.fn(), dirty = false): ReturnType<typeof r
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ShotDirectorSuggestionPanel
-        projectId="project-1"
-        shot={SHOT}
-        dirty={dirty}
-        onApplyDraft={onApplyDraft}
-      />
+      <ProjectDirectorDraft projectId="project-1">
+        <ShotDirectorSuggestionPanel
+          projectId="project-1"
+          shot={SHOT}
+          dirty={dirty}
+          onApplyDraft={onApplyDraft}
+        />
+      </ProjectDirectorDraft>
     </QueryClientProvider>,
   );
 }
@@ -278,7 +281,7 @@ describe("ShotDirectorSuggestionPanel", () => {
     const onApplyDraft = vi.fn();
     renderPanel(onApplyDraft);
 
-    fireEvent.change(screen.getByLabelText("导演要求"), {
+    fireEvent.change(screen.getByLabelText("给导演的想法"), {
       target: { value: "让情绪更克制，镜头缓慢推进" },
     });
     fireEvent.click(screen.getByTestId("request-shot-director-suggestion"));
@@ -332,7 +335,7 @@ describe("ShotDirectorSuggestionPanel", () => {
   it("blocks requests while the Shot Design draft is dirty", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     renderPanel(vi.fn(), true);
-    fireEvent.change(screen.getByLabelText("导演要求"), { target: { value: "要求" } });
+    fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: "要求" } });
     expect(screen.getByTestId("request-shot-director-suggestion")).toBeDisabled();
     expect(screen.getByTestId("suggestion-dirty-guard")).toHaveTextContent("先保存或撤销");
     expect(
@@ -351,7 +354,7 @@ describe("ShotDirectorSuggestionPanel", () => {
       return Promise.resolve(json({}));
     });
     renderPanel();
-    fireEvent.change(screen.getByLabelText("导演要求"), { target: { value: "要求" } });
+    fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: "要求" } });
     fireEvent.click(screen.getByTestId("request-shot-director-suggestion"));
     await screen.findByTestId("suggestion-stale-guard");
     expect(screen.getByTestId("apply-shot-director-suggestion")).toBeDisabled();
@@ -370,7 +373,9 @@ describe("ShotDirectorSuggestionPanel", () => {
     });
     // A new render keeps the test focused on the user-visible server message.
     renderPanel();
-    fireEvent.change(screen.getAllByLabelText("导演要求").at(-1)!, { target: { value: "要求" } });
+    fireEvent.change(screen.getAllByLabelText("给导演的想法").at(-1)!, {
+      target: { value: "要求" },
+    });
     fireEvent.click(screen.getAllByTestId("request-shot-director-suggestion").at(-1)!);
     expect(await screen.findByText(/导演服务暂不可用/)).toBeInTheDocument();
   });
@@ -481,7 +486,7 @@ describe("ShotDirectorSuggestionPanel", () => {
     });
     const onApplyDraft = vi.fn();
     renderPanel(onApplyDraft);
-    fireEvent.change(screen.getByLabelText("导演要求"), { target: { value: "要求" } });
+    fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: "要求" } });
     fireEvent.click(screen.getByTestId("request-shot-director-suggestion"));
     await screen.findByTestId("shot-director-suggestion-proposal");
     fireEvent.click(screen.getByTestId("apply-shot-director-suggestion"));
@@ -509,7 +514,7 @@ describe("ShotDirectorSuggestionPanel", () => {
       return Promise.resolve(json({}));
     });
     renderPanel();
-    fireEvent.change(screen.getByLabelText("导演要求"), { target: { value: "要求" } });
+    fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: "要求" } });
     fireEvent.click(screen.getByTestId("request-shot-director-suggestion"));
     expect(await screen.findByText(/该导演轮次已变为 stale/)).toBeInTheDocument();
     expect(screen.getByTestId("apply-shot-director-suggestion")).toBeDisabled();

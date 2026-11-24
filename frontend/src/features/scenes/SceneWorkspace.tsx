@@ -37,7 +37,7 @@ import { fetchSceneWorkspace, type SceneWorkspaceRead } from "./api";
 import { queryKeys } from "../../lib/queryKeys";
 import { SceneAnimaticPreview } from "./SceneAnimaticPreview";
 import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
-import { ResonanceStage } from "../resonance/ResonanceStage";
+import { ResonanceStage, type DiscussionSelection } from "../resonance/ResonanceStage";
 import { BatchFillActions } from "../production";
 import { replaceMentionLabel } from "../../lib/mentionLabels";
 
@@ -129,10 +129,9 @@ export function SceneWorkspace({
   const [stripExpanded, setStripExpanded] = useState(false);
   const trayAnchor = useRef<HTMLDivElement>(null);
   const sceneHeader = useRef<HTMLElement>(null);
-  const [intentSeed, setIntentSeed] = useState<{
-    text: string;
-    revision: number;
-    shotId: string | null;
+  const [focusedDiscussion, setFocusedDiscussion] = useState<{
+    selection: DiscussionSelection;
+    shotId: string;
   } | null>(null);
   // Shared design draft lives here so closing the Context Sheet keeps it.
   const [designDirty, setDesignDirty] = useState(false);
@@ -158,7 +157,7 @@ export function SceneWorkspace({
     setFocusRequest(initialFocus(openGenerate, openPrompts, openDirector));
     setTrayExpanded(openCandidates);
     setStripExpanded(false);
-    setIntentSeed(null);
+    setFocusedDiscussion(null);
     setDesignDirty(false);
     setDesignDrafts({});
     setSuggestionDraft(null);
@@ -223,6 +222,7 @@ export function SceneWorkspace({
         return;
       }
       setSelectedShotId(shotId);
+      setFocusedDiscussion(null);
       setPreviewCandidate(null);
       onSelectedShotChange?.(shotId);
     },
@@ -355,30 +355,61 @@ export function SceneWorkspace({
     ) ?? null;
   const showSubject = useContext(SetStudioSubject);
   const scene = data?.scene;
+  const discussion =
+    focusedDiscussion?.shotId === selectedShotKey ? focusedDiscussion.selection : null;
+  const changeDiscussionContext = useCallback(
+    (selection: DiscussionSelection | null) => {
+      setFocusedDiscussion(
+        selection && selectedShotKey ? { selection, shotId: selectedShotKey } : null,
+      );
+    },
+    [selectedShotKey],
+  );
   useLayoutEffect(() => {
     if (!showSubject) return;
     if (!scene || scene.id !== sceneId) {
       showSubject({ label: "场景范围待读取", context: {}, pending: true });
-    } else
+    } else {
+      const shotIds = new Set(discussion?.shots.map((shot) => shot.id) ?? []);
+      const relatedShots = shots.filter((shot) => shotIds.has(shot.id));
+      const related = [
+        ...(selected ? [selected] : []),
+        ...relatedShots.filter((shot) => shot.id !== selected?.id),
+      ];
+      const assetIds = [
+        ...new Set(
+          discussion?.identities.flatMap((subject) =>
+            subject.asset_id ? [subject.asset_id] : [],
+          ) ?? [],
+        ),
+      ];
+      const focusLabel = relatedShots.length
+        ? ` · 关注镜头 ${relatedShots.map((shot) => shot.shot_number).join("、")}`
+        : "";
+      const identityLabel = discussion?.identities.length
+        ? ` · 关注身份参考 ${discussion.identities.map((item) => item.label || "所选对象").join("、")}`
+        : "";
       showSubject({
         label: selected
-          ? `镜头 ${selected.shot_number} · ${scene.location_name}`
+          ? `镜头 ${selected.shot_number} · ${scene.location_name}${focusLabel}${identityLabel}`
           : scene.location_name,
         context: {
           episode_id: scene.episode_id,
           selected_refs: [
             { kind: "scene", id: scene.id },
-            ...(selected ? [{ kind: "shot" as const, id: selected.id }] : []),
+            ...related.map((shot) => ({ kind: "shot" as const, id: shot.id })),
+            ...assetIds.map((id) => ({ kind: "asset" as const, id })),
           ],
         },
         expectedVersions: {
           ...(scene.version >= 1 ? { [`scene:${scene.id}`]: scene.version } : {}),
-          ...(selected ? { [`shot:${selected.id}`]: selected.version } : {}),
+          ...Object.fromEntries(related.map((shot) => [`shot:${shot.id}`, shot.version])),
         },
         unsavedShot: Boolean(selected && designDirty),
       });
+    }
     return () => showSubject(null);
-  }, [showSubject, scene, sceneId, selected, designDirty]);
+  }, [showSubject, scene, sceneId, selected, designDirty, discussion, shots]);
   const trace = (selected && data?.trace?.[selected.id]) || EMPTY_TRACE;
   const localDraft = selected ? designDrafts[selected.id] : undefined;
   const designDraft = useMemo(
@@ -418,14 +449,7 @@ export function SceneWorkspace({
         subjects={selectedBindingRows}
         onOpenDirector={focusProjectDirector}
         onSelectShot={selectShot}
-        onIntent={(text) => {
-          setIntentSeed((current) => ({
-            text,
-            revision: (current?.revision ?? 0) + 1,
-            shotId: selectedShotKey,
-          }));
-          requestFocus("director");
-        }}
+        onDiscussionContext={changeDiscussionContext}
       >
         <CinematicCanvas
           projectId={projectId}
@@ -438,9 +462,9 @@ export function SceneWorkspace({
     ),
     [
       candidates,
+      changeDiscussionContext,
       currentPreview,
       projectId,
-      requestFocus,
       sceneId,
       selectShot,
       selected,
@@ -741,7 +765,6 @@ export function SceneWorkspace({
           onApplySuggestionDraft={setSuggestionDraft}
           onDesignSaved={handleDesignSaved}
           onFactsChanged={handleFactsChanged}
-          intentSeed={intentSeed?.shotId === selectedShotKey ? intentSeed : null}
           focusRequest={focusRequest}
           onBackToPreview={backToPreview}
         />
@@ -767,6 +790,7 @@ export function SceneWorkspace({
             setDesignDirty(false);
             setSuggestionDraft(null);
             setSelectedShotId(pendingShotId);
+            setFocusedDiscussion(null);
             onSelectedShotChange?.(pendingShotId);
             setPreviewCandidate(null);
             setPendingShotId(null);

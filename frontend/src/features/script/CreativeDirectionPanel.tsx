@@ -13,12 +13,14 @@ import {
 
 import {
   ApiError,
+  apiGet,
   artifactVisionPreviewUrl,
   fileVisionPreviewUrl,
   publicVisionPreviewUrl,
 } from "../../lib/api";
 import { Sparkles, Send } from "lucide-react";
 import {
+  ProjectDirectorDraftContext,
   StudioSelection,
   StudioSubjectContext,
 } from "../../components/workstation/StudioSelection";
@@ -33,7 +35,7 @@ import {
   Textarea,
 } from "../../components/ui";
 import { ContentFields } from "../research/ResearchContent";
-import { DeliveryGoals } from "../director/DeliveryGoals";
+import { DeliveryGoals, type GoalDiscussion } from "../director/DeliveryGoals";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { queryKeys } from "../../lib/queryKeys";
 import {
@@ -158,6 +160,16 @@ export function CreativeDirectionPanel({
   );
   const [localDraft, setLocalDraft] = useState<{ key: string | null; text: string } | null>(null);
   const question = workspaceMatches && localDraft?.key === draftKey ? localDraft.text : restored;
+  const composer = useContext(ProjectDirectorDraftContext);
+  const draftReader = composer?.reader;
+  useLayoutEffect(() => {
+    if (!draftReader || !workspaceMatches || !composerReady) return;
+    const reader = { projectId, read: () => question };
+    draftReader.current = reader;
+    return () => {
+      if (draftReader.current === reader) draftReader.current = null;
+    };
+  }, [draftReader, projectId, question, workspaceMatches, composerReady]);
   const setQuestion = useCallback(
     (action: SetStateAction<string>) => {
       setLocalDraft((current) => {
@@ -192,6 +204,27 @@ export function CreativeDirectionPanel({
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
+  const [goalDiscussion, setGoalDiscussion] = useState<{
+    projectId: string;
+    target: GoalDiscussion;
+  } | null>(null);
+  const currentGoal = goalDiscussion?.projectId === projectId ? goalDiscussion.target : null;
+  const currentGoalRead = useQuery({
+    queryKey: [...queryKeys.director.goals(projectId), "discussion", currentGoal?.id],
+    queryFn: ({ signal }) =>
+      apiGet<components["schemas"]["RunRead"]>(
+        `/api/v1/projects/${projectId}/director/master-runs/${currentGoal!.id}`,
+        undefined,
+        signal,
+      ),
+    enabled: Boolean(currentGoal && workspaceMatches),
+    retry: false,
+  });
+  const currentGoalReady =
+    currentGoalRead.data?.desired_state === "run" &&
+    currentGoalRead.data.id === currentGoal?.id &&
+    ["planning", "waiting", "running"].includes(currentGoalRead.data.status) &&
+    currentGoalRead.data.source_thread_id === threadId;
   const [attachment, setAttachment] = useState<{
     id: string;
     shotId: string;
@@ -450,14 +483,29 @@ export function CreativeDirectionPanel({
       (awaitingReply && (!reuseKey || reuseKey !== pendingRequest))
     )
       return;
+    const previousIntent = reuseKey ? sessionStorage.getItem(pendingKey + ":intent") : null;
+    const intent = reuseKey
+      ? previousIntent === "create_goal" || previousIntent === "continue_goal"
+        ? previousIntent
+        : "conversation"
+      : currentGoal
+        ? "continue_goal"
+        : continuing && !knowledge
+          ? "create_goal"
+          : "conversation";
+    if (intent === "continue_goal" && (!currentGoal || !currentGoalReady)) {
+      setError("此目标目前无法继续讨论，请查看目标状态。");
+      return;
+    }
+    if (intent === "continue_goal" && (research || knowledge)) {
+      setError("继续讨论目标前，请退出当前研究或知识讨论。");
+      return;
+    }
     const selectedRefs = subject?.context.selected_refs ?? [];
     const input: ConversationInput = {
       content: question.trim(),
-      intent:
-        !discussion &&
-        (reuseKey ? sessionStorage.getItem(pendingKey + ":intent") === "create_goal" : continuing)
-          ? "create_goal"
-          : "conversation",
+      intent,
+      ...(intent === "continue_goal" && currentGoal && { master_run_id: currentGoal.id }),
       ...(research && { research_ref: research.research_ref }),
       ...(knowledge && { knowledge_ref: knowledge.knowledge_ref }),
       ...(selectedPart && { media_parts: [selectedPart] }),
@@ -518,7 +566,20 @@ export function CreativeDirectionPanel({
           创作方向
         </Button>
       </header>
-      {goalsOpen && workspaceMatches && <DeliveryGoals key={projectId} projectId={projectId} />}
+      {goalsOpen && workspaceMatches && (
+        <DeliveryGoals
+          key={projectId}
+          projectId={projectId}
+          onDiscuss={(target) => {
+            if (target.source_thread_id !== threadId) {
+              setError("当前对话无法继续此目标，请刷新后重新选择。");
+              return;
+            }
+            setGoalDiscussion({ projectId, target });
+            document.getElementById("project-director-message")?.focus();
+          }}
+        />
+      )}
       {shotScope && shotScope.shot.id === scopedShot && (
         <Disclosure key={scopedShot} title="过往镜头对话与提案" compact lazy>
           <DirectorAgentPanel projectId={projectId} {...shotScope} />
@@ -859,6 +920,21 @@ export function CreativeDirectionPanel({
             当前讨论 · {subject.label}
           </p>
         )}
+        {currentGoal && (
+          <div className="df-section-actions">
+            <span>继续讨论 · {currentGoalRead.data?.goal ?? currentGoal.goal}</span>
+            {currentGoalRead.isFetching && <span role="status">正在读取目标状态…</span>}
+            {currentGoalRead.isError && (
+              <Button type="button" onClick={() => void currentGoalRead.refetch()}>
+                重新读取目标
+              </Button>
+            )}
+            {currentGoalRead.data && !currentGoalReady && <span>此目标当前无法续聊。</span>}
+            <Button type="button" onClick={() => setGoalDiscussion(null)}>
+              退出目标讨论
+            </Button>
+          </div>
+        )}
         {shotDirty && (
           <p role="status" data-testid="director-agent-dirty-guard">
             镜头有未保存修改，请先保存后发送或采纳。
@@ -885,7 +961,10 @@ export function CreativeDirectionPanel({
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
         />
-        {goalsOpen && !discussion && (
+        {composer?.setActionHost && (
+          <div ref={composer.setActionHost} className="df-section-actions" />
+        )}
+        {goalsOpen && !knowledge && !currentGoal && (
           <Button
             type="button"
             tone="default"
@@ -900,7 +979,7 @@ export function CreativeDirectionPanel({
             }
             onClick={() => submitMessage(undefined, true)}
           >
-            按这次要求持续推进
+            {research ? "根据这份研究持续推进故事" : "按这次要求持续推进"}
           </Button>
         )}
         <Button
@@ -915,6 +994,7 @@ export function CreativeDirectionPanel({
             send.isPending ||
             shotDirty ||
             scopePending ||
+            (currentGoal != null && !currentGoalReady) ||
             awaitingReply
           }
         >
