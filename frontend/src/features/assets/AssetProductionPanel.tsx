@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button, Dialog, Field, Input, Select, Textarea } from "../../components/ui";
 import { EgressSummary } from "../../components/EgressSummary";
+import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindingSelect";
 import { artifactContentUrl } from "../../lib/api";
 import { nodeRunStatusLabel } from "../../lib/runLabels";
 import {
@@ -94,6 +95,8 @@ export function AssetProductionPanel({
 }) {
   const client = useQueryClient();
   const [text, setText] = useState("");
+  const [bindingId, setBindingId] = useState("");
+  const [voiceId, setVoiceId] = useState("");
   const [preview, setPreview] = useState<{ input: AssetPlanInput; plan: AssetPlan } | null>(null);
   const voice = asset.kind === "audio",
     video = asset.kind === "video",
@@ -111,7 +114,17 @@ export function AssetProductionPanel({
   const input: AssetPlanInput = voice
     ? {
         stage: "asset_voice",
-        request: { expected_asset_version: asset.version, text: text.trim() },
+        request: {
+          expected_asset_version: asset.version,
+          text: text.trim(),
+          ...(bindingId
+            ? {
+                requested_binding_id: bindingId,
+                voice_options_for_binding_id: bindingId,
+                voice_options: { voice_id: voiceId.trim() },
+              }
+            : {}),
+        },
       }
     : video
       ? {
@@ -120,6 +133,7 @@ export function AssetProductionPanel({
             expected_asset_version: asset.version,
             requirements: { schema_version: 1, summary: text.trim() },
             mode_id: "text_to_video",
+            ...(bindingId ? { requested_binding_id: bindingId } : {}),
           },
         }
       : {
@@ -128,6 +142,7 @@ export function AssetProductionPanel({
             expected_asset_version: asset.version,
             requirements: { schema_version: 1, summary: text.trim() },
             mode_id: "text_to_image",
+            ...(bindingId ? { requested_binding_id: bindingId } : {}),
             operation: "image_generate",
             output_count: 1,
           },
@@ -150,10 +165,31 @@ export function AssetProductionPanel({
     onSettled: () => {
       void client.invalidateQueries({ queryKey: key });
     },
-    onSuccess: () => setPreview(null),
+    onSuccess: () => {
+      setPreview(null);
+      setBindingId("");
+      setVoiceId("");
+    },
   });
   return (
     <section aria-label={media + "制作"}>
+      <ExecutionBindingSelect
+        kind={voice ? "voice" : video ? "video" : "image"}
+        bindingId={bindingId}
+        voiceId={voiceId}
+        disabled={send.isPending || planQuery.isPending}
+        onChange={(id) => {
+          setBindingId(id);
+          setVoiceId("");
+          setPreview(null);
+          send.reset();
+        }}
+        onVoiceChange={(id) => {
+          setVoiceId(id);
+          setPreview(null);
+          send.reset();
+        }}
+      />
       <Field>
         <span>{voice ? "配音文字" : media + "制作要求"}</span>
         <Textarea
@@ -169,7 +205,12 @@ export function AssetProductionPanel({
         />
       </Field>
       <Button
-        disabled={!text.trim() || planQuery.isPending || send.isPending}
+        disabled={
+          !text.trim() ||
+          (voice && !!bindingId && !voiceId.trim()) ||
+          planQuery.isPending ||
+          send.isPending
+        }
         onClick={() => planQuery.mutate(input)}
       >
         预览{media}制作
@@ -178,7 +219,8 @@ export function AssetProductionPanel({
       {show && (
         <section aria-label="素材制作预览">
           <p>
-            {show.plan.model_id} · 最多 {show.plan.max_provider_operations} 次模型请求
+            {show.plan.model_id} · 最多 {show.plan.max_provider_operations}{" "}
+            次模型请求。费用按该模型的账号规则结算。
           </p>
           <p>{"prompt" in show.plan ? show.plan.prompt : show.plan.text}</p>
           {"segments" in show.plan && show.plan.segments && show.plan.requires_concat && (

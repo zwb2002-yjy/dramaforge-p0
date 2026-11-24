@@ -13,6 +13,95 @@ const EDIT_SESSIONS_PATH = `/api/v1/projects/${PROJECT_ID}/edit-sessions`;
 const EDIT_SESSION_PATH = `${EDIT_SESSIONS_PATH}/${EDIT_SESSION_ID}`;
 const MANIFEST_PATH = `/api/v1/projects/${PROJECT_ID}/opencut-manifest`;
 
+test("export voices are previewed and confirmed per operation after selecting a connection", async ({
+  page,
+}) => {
+  await installProfessionalMock(page);
+  const binding = "88888888-8888-4888-8888-888888888888";
+  const requests: string[] = [];
+  const story = "河灯沿着水面慢慢漂远。";
+  await page.route("**/api/v1/workspaces/*/model-bindings", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: binding,
+          connection_name: "工作室语音",
+          model_id: "narrator",
+          enabled: true,
+          media_type: "voice",
+          purpose: "voice",
+          voice_ids: ["soft", "clear"],
+        },
+      ],
+    }),
+  );
+  await page.route("**/final-film/prepare*", async (route) => {
+    const body = route.request().postDataJSON();
+    const action = new URL(route.request().url()).pathname.split("/").pop()!;
+    requests.push(action);
+    expect(body.voice_selection.binding_id).toBe(binding);
+    const voice = body.voice_selection.voice_id;
+    const fingerprint = (voice === "soft" ? "a" : "b").repeat(64);
+    if (action === "prepare-preview")
+      return route.fulfill({
+        json: {
+          project_id: PROJECT_ID,
+          edit_session_id: EDIT_SESSION_ID,
+          timeline_version: 1,
+          preparation_fingerprint: fingerprint,
+          operations: [
+            {
+              operation_key: voice,
+              shot_number: 1,
+              kind: "voice",
+              dialogue: story,
+              requires_provider: true,
+              model_identity: { model_id: "narrator" },
+            },
+          ],
+          reuse: [],
+          blockers: [],
+          max_external_model_operations: 1,
+        },
+      });
+    expect(voice).toBe("clear");
+    expect(body.preparation_fingerprint).toBe(fingerprint);
+    if (action === "prepare-authorizations") {
+      expect(body.operation_keys).toEqual(["clear"]);
+      return route.fulfill({ json: ["grant-for-clear"] });
+    }
+    expect(body.command_authorization_ids).toEqual(["grant-for-clear"]);
+    return route.fulfill({
+      status: 202,
+      json: { node_run_ids: [], preparation_fingerprint: fingerprint },
+    });
+  });
+  await page.goto(`/projects/${PROJECT_ID}/edit`);
+  await page.getByTestId("create-edit-session").click();
+  await page.getByText("本次导出配音", { exact: true }).click();
+  await page.getByRole("combobox", { name: "本次语音模型" }).click();
+  await page.getByRole("option", { name: "narrator · 工作室语音" }).click();
+  const voice = page.getByRole("combobox", { name: "本次音色" });
+  await voice.click();
+  await page.getByRole("option", { name: "soft", exact: true }).click();
+  await page.getByTestId("export-final-film").click();
+  const confirm = page.getByRole("button", { name: "确认所选操作并导出" });
+  await expect(confirm).toBeDisabled();
+  await expect(page.getByText("「" + story + "」")).toBeVisible();
+  await page.getByRole("checkbox", { name: /配音.*narrator/ }).check();
+  await voice.click();
+  await page.getByRole("option", { name: "clear", exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await page.getByTestId("export-final-film").click();
+  await expect(confirm).toBeDisabled();
+  expect(requests).toEqual(["prepare-preview", "prepare-preview"]);
+  await page.getByRole("checkbox", { name: /配音.*narrator/ }).check();
+  await confirm.click();
+  await expect
+    .poll(() => requests)
+    .toEqual(["prepare-preview", "prepare-preview", "prepare-authorizations", "prepare"]);
+});
+
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }

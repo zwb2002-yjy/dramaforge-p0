@@ -24,6 +24,7 @@ export const MODEL_CONTRACT_BLOCKER_LABELS: Record<string, string> = {
 const MODEL_BLOCKER_LABELS: Record<string, string> = {
   ...MODEL_CONTRACT_BLOCKER_LABELS,
   MODEL_BINDING_MISSING: "尚未选择可执行的供应商模型绑定",
+  MODEL_MEDIA_REVIEW_REQUIRED: "请先在项目设置核对旧媒体配置",
   MODEL_BINDING_UNAVAILABLE: "已选模型绑定当前不可用",
   MODEL_ACCOUNT_NOT_VERIFIED: "模型所属连接尚未完成认证",
   MODEL_CAPABILITY_MISMATCH: "已选模型不支持此生成环节",

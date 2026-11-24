@@ -186,12 +186,22 @@ export async function routeEditingDirectorRepair(
 }
 
 export type PreparationPreview = components["schemas"]["FinalFilmPreparePreviewRead"];
+export type VoiceCommandSelection = components["schemas"]["VoiceCommandSelection"];
 
-export async function previewFinalFilm(projectId: string, sessionId: string, version: number) {
+export async function previewFinalFilm(
+  projectId: string,
+  sessionId: string,
+  version: number,
+  voice?: VoiceCommandSelection,
+) {
   return apiSend<PreparationPreview>(
     "POST",
     `/api/v1/projects/${encodeURIComponent(projectId)}/final-film/prepare-preview`,
-    { edit_session_id: sessionId, expected_timeline_version: version },
+    {
+      edit_session_id: sessionId,
+      expected_timeline_version: version,
+      ...(voice ? { voice_selection: voice } : {}),
+    },
     await fetchCsrf(),
   );
 }
@@ -200,6 +210,7 @@ export async function approveFinalFilm(
   projectId: string,
   preview: PreparationPreview,
   keys: string[],
+  voice?: VoiceCommandSelection,
 ) {
   return apiSend<string[]>(
     "POST",
@@ -209,6 +220,7 @@ export async function approveFinalFilm(
       expected_timeline_version: preview.timeline_version,
       preparation_fingerprint: preview.preparation_fingerprint,
       operation_keys: keys,
+      ...(voice ? { voice_selection: voice } : {}),
     },
     await fetchCsrf(),
   );
@@ -221,6 +233,7 @@ export async function prepareFinalFilm(
   expectedTimelineVersion: number,
   preparationFingerprint: string,
   authorizationIds: string[],
+  voice?: VoiceCommandSelection,
 ): Promise<FinalFilmPrepareRead> {
   const csrf = await fetchCsrf();
   return apiSend<FinalFilmPrepareRead>(
@@ -231,6 +244,7 @@ export async function prepareFinalFilm(
       expected_timeline_version: expectedTimelineVersion,
       preparation_fingerprint: preparationFingerprint,
       command_authorization_ids: authorizationIds,
+      ...(voice ? { voice_selection: voice } : {}),
     },
     csrf,
   );

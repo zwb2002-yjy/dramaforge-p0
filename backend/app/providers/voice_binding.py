@@ -8,7 +8,7 @@ kind, catalog entry present), ``unavailable`` (a saved choice that cannot run no
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import UUID
 
@@ -63,7 +63,7 @@ def _unavailable(*, binding: ProviderModelBinding, reason: str) -> VoiceBindingS
     )
 
 
-def _voice_ids(schema: object) -> list[str]:
+def voice_ids_from_schema(schema: object) -> list[str]:
     if not isinstance(schema, dict):
         return []
     raw = schema.get("voices")
@@ -76,19 +76,27 @@ def _voice_ids(schema: object) -> list[str]:
     return ids
 
 
-async def resolve_voice_binding(session: AsyncSession, *, project: Project) -> VoiceBindingStatus:
-    profile = await ProductionModelProfileService(session).get_effective_for_project(
-        project=project
+async def resolve_voice_binding(
+    session: AsyncSession,
+    *,
+    project: Project,
+    requested_binding_id: UUID | None = None,
+    frozen_execution: bool = False,
+) -> VoiceBindingStatus:
+    profile = await ProductionModelProfileService(session).get_project_profile(
+        project_id=project.id
     )
-    if profile is None or profile.voice_model_binding_id is None:
+    default_id = profile.voice_model_binding_id if profile is not None else None
+    if profile is not None and profile.media_config_version == 1 and not frozen_execution:
+        return replace(_missing(), status="unavailable", reason_code="MODEL_MEDIA_REVIEW_REQUIRED")
+    binding_id = requested_binding_id if requested_binding_id is not None else default_id
+    if binding_id is None:
         return _missing()
-    binding = await session.get(
-        ProviderModelBinding, profile.voice_model_binding_id, populate_existing=True
-    )
+    binding = await session.get(ProviderModelBinding, binding_id, populate_existing=True)
     if binding is None or binding.workspace_id != project.workspace_id:
         return VoiceBindingStatus(
             status="unavailable",
-            binding_id=profile.voice_model_binding_id,
+            binding_id=binding_id,
             model_id=None,
             provider_type=None,
             voice_options={},
@@ -146,11 +154,11 @@ async def resolve_voice_binding(session: AsyncSession, *, project: Project) -> V
         binding_id=binding.id,
         model_id=binding.model_id,
         provider_type=entry.provider_type,
-        voice_options=dict(profile.voice_options),
+        voice_options=dict(profile.voice_options) if profile and binding_id == default_id else {},
         reason_code=None,
         protocol_profile=entry.protocol_profile,
         manifest_hash=entry.contract_manifest_hash,
-        voices=_voice_ids(entry.option_schema_json),
+        voices=voice_ids_from_schema(entry.option_schema_json),
     )
 
 

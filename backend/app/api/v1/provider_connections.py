@@ -246,9 +246,9 @@ class ProbeRead(BaseModel):
 
 
 class ModelBindingCreate(BaseModel):
-    media_type: Literal["image", "video"]
+    media_type: Literal["image", "video", "voice"]
     model_id: str = Field(min_length=1, max_length=160)
-    purpose: Literal["keyframe", "video"]
+    purpose: Literal["keyframe", "video", "voice"]
     capability_contract_id: UUID | None = None
     enabled: bool = True
 

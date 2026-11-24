@@ -1,4 +1,5 @@
 import { EgressSummary } from "../../components/EgressSummary";
+import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindingSelect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -214,6 +215,14 @@ export function ShotProductionActions({
   );
   const preflightSequence = useRef(0);
   const explicitCreateId = useRef(globalThis.crypto.randomUUID());
+  const scope = projectId + ":" + shot.id;
+  const [selection, setSelection] = useState<{
+    scope: string;
+    image_keyframe: string;
+    video: string;
+  }>({ scope, image_keyframe: "", video: "" });
+  const selectedBindings =
+    selection.scope === scope ? selection : { scope, image_keyframe: "", video: "" };
   const forStage = (stage: "image" | "video") =>
     references.filter((reference) => {
       const row = (Array.isArray(savedBindings.data) ? savedBindings.data : []).find(
@@ -393,7 +402,7 @@ export function ShotProductionActions({
       semantic_intent: {},
       mode_id: stage === "video" ? videoMode : STAGE_MODE[stage],
       requested_model_id: null,
-      requested_binding_id: null,
+      requested_binding_id: selectedBindings[stage] || null,
       accept_approximations: false,
       references: (stage !== "video"
         ? imageReferences
@@ -486,6 +495,8 @@ export function ShotProductionActions({
     referenceKey,
     videoMode,
     bindingScopeKey,
+    selectedBindings.image_keyframe,
+    selectedBindings.video,
   ]);
   useEffect(() => {
     if (modelResolutionKey === null) return;
@@ -646,6 +657,9 @@ export function ShotProductionActions({
     },
     onMutate: () => setFeedback(null),
     onSuccess: async ({ stage, prepared, execution }) => {
+      setSelection((current) =>
+        current.scope === scope && current[stage] ? { ...current, [stage]: "" } : current,
+      );
       setDisplayedPlan(prepared.preview);
       setPlanFailure(null);
       setPendingApproximation(null);
@@ -708,6 +722,9 @@ export function ShotProductionActions({
     },
     onMutate: () => setFeedback(null),
     onSuccess: async ({ stage, decisionKey }) => {
+      setSelection((current) =>
+        current.scope === scope && current[stage] ? { ...current, [stage]: "" } : current,
+      );
       delegationDecisionIds.current.delete(decisionKey);
       setFeedback({ kind: "success", stage, message: "director_queued" });
       await Promise.all([
@@ -770,6 +787,9 @@ export function ShotProductionActions({
   const keyframePreflight = preflightStage("image_keyframe");
   const videoPreflight = preflightStage("video");
   const preflightBlocks = (stage: ShotExecutionStage) => {
+    // The project default may be unavailable while an explicit binding is
+    // usable. Its own server plan must succeed before the confirm action.
+    if (selectedBindings[stage]) return false;
     if (modelPreflight.isPending || modelPreflight.isError) return true;
     return preflightStage(stage)?.ready !== true;
   };
@@ -865,19 +885,21 @@ export function ShotProductionActions({
     TERMINAL_EXECUTION_STATUSES.has(feedback.message) &&
     !["completed", "cached", "completed_after_cancel"].includes(feedback.message);
   const selectedModelId = focusPreflight?.resolved_model_id ?? focusPreflight?.requested_model_id;
-  const modelText = modelPreflight.isPending
-    ? "正在确认…"
-    : modelPreflight.isError
-      ? "无法确认"
-      : selectedModelId
-        ? `${
-            focusPreflight?.contract_display_name ??
-            executionModelLabel(
-              selectedModelId,
-              Array.isArray(models.data) ? models.data : undefined,
-            ).label
-          }${focusPreflight?.model_revision ? ` · ${focusPreflight.model_revision}` : ""}${focusPreflight?.ready ? "" : " · 不可用"}`
-        : "未选择";
+  const modelText = selectedBindings[focusStage]
+    ? "已选本次模型，详见制作预览"
+    : modelPreflight.isPending
+      ? "正在确认…"
+      : modelPreflight.isError
+        ? "无法确认"
+        : selectedModelId
+          ? `${
+              focusPreflight?.contract_display_name ??
+              executionModelLabel(
+                selectedModelId,
+                Array.isArray(models.data) ? models.data : undefined,
+              ).label
+            }${focusPreflight?.model_revision ? ` · ${focusPreflight.model_revision}` : ""}${focusPreflight?.ready ? "" : " · 不可用"}`
+          : "未选择";
   const inputText =
     focusStage === "video"
       ? VIDEO_MODE_LABEL[videoMode]
@@ -1050,6 +1072,20 @@ export function ShotProductionActions({
         </p>
       )}
 
+      <Disclosure compact title="本次模型选择">
+        {(["image_keyframe", "video"] as const).map((stage) => (
+          <ExecutionBindingSelect
+            key={stage}
+            kind={stage === "image_keyframe" ? "image" : "video"}
+            bindingId={selectedBindings[stage]}
+            disabled={busy}
+            onChange={(id) => {
+              invalidatePreflight();
+              setSelection({ ...selectedBindings, [stage]: id });
+            }}
+          />
+        ))}
+      </Disclosure>
       <ExternalLink
         type="link"
         href={settingsHref}

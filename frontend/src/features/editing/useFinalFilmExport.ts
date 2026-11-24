@@ -89,11 +89,18 @@ export function useFinalFilmExport({
   const [pending, setPending] = useState<"prepare" | "tail" | "render" | null>(null);
   const [preview, setPreview] = useState<PreparationPreview | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [voiceChoice, setVoiceChoice] = useState({ bindingId: "", voiceId: "" });
+  function changeVoice(bindingId: string, voiceId: string) {
+    setPreview(null);
+    setSelectedKeys([]);
+    setVoiceChoice({ bindingId, voiceId });
+  }
   const [selectedHistory, setSelectedHistory] = useState<string | null>(null);
   const observation = useRef<AbortController | null>(null);
   const scope = useRef({ projectId, sessionId });
   scope.current = { projectId, sessionId };
   useEffect(() => {
+    setVoiceChoice({ bindingId: "", voiceId: "" });
     setResult(null);
     setError(null);
     setPending(null);
@@ -130,6 +137,17 @@ export function useFinalFilmExport({
   };
 
   async function exportFilm(confirmed = false) {
+    if (voiceChoice.bindingId && !voiceChoice.voiceId.trim()) {
+      setError("请为本次语音模型选择音色。");
+      return;
+    }
+    const voice = voiceChoice.bindingId
+      ? {
+          binding_id: voiceChoice.bindingId,
+          voice_id: voiceChoice.voiceId.trim(),
+          rate_percent: 0,
+        }
+      : undefined;
     if (dirty) {
       setError("时间线有未保存修改，请先保存后再导出成片。");
       return;
@@ -153,7 +171,9 @@ export function useFinalFilmExport({
       setError(null);
       setPending("prepare");
       // Writes are not cancelled/retried: their receipt may already be durable.
-      const plan = confirmed ? preview : await previewFinalFilm(projectId, sessionId, exactVersion);
+      const plan = confirmed
+        ? preview
+        : await previewFinalFilm(projectId, sessionId, exactVersion, voice);
       if (
         !current() ||
         !plan ||
@@ -173,7 +193,7 @@ export function useFinalFilmExport({
       )
         return;
       const grants = plan.operations.length
-        ? await approveFinalFilm(projectId, plan, selectedKeys)
+        ? await approveFinalFilm(projectId, plan, selectedKeys, voice)
         : [];
       if (!current()) return;
       const prepared = await prepareFinalFilm(
@@ -182,9 +202,11 @@ export function useFinalFilmExport({
         exactVersion,
         plan.preparation_fingerprint,
         grants,
+        voice,
       );
       setPreview(null);
       if (!current()) return;
+      setVoiceChoice({ bindingId: "", voiceId: "" });
       setPending("tail");
       await waitForTail(
         projectId,
@@ -221,6 +243,8 @@ export function useFinalFilmExport({
     }
   }
   return {
+    voiceChoice,
+    changeVoice,
     preparationPreview:
       preview?.edit_session_id === sessionId &&
       preview?.project_id === projectId &&

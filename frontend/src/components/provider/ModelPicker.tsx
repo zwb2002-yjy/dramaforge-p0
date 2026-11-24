@@ -142,7 +142,7 @@ export function ModelPicker({
           onChange={(event) => setFilter(event.target.value)}
         />
       )}
-      {(["image", "video"] as const).map((media) => {
+      {(["image", "video", "voice"] as const).map((media) => {
         const group = rows.filter((row) => row.mediaType === media && visible(row.modelId));
         if (!group.length) return null;
         return (

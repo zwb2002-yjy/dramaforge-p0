@@ -12,6 +12,7 @@ from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import Episode
+from app.assets.voice import VoiceCommandSelection
 from app.contracts.delivery_verification import DeliveryPlanRef
 from app.director.master_runs import MasterRunService
 from app.editing.models import EditSession
@@ -37,6 +38,7 @@ class FinalFilmPreviewBody(BaseModel):
 
     edit_session_id: UUID
     expected_timeline_version: int = Field(ge=1)
+    voice_selection: VoiceCommandSelection | None = None
 
 
 class FinalFilmApproveBody(FinalFilmPreviewBody):
@@ -64,7 +66,11 @@ async def confirm_final_film_operations(
 ) -> list[UUID]:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     return await approve_preparation(
-        session, project_id=project_id, actor_id=user.id, **body.model_dump()
+        session,
+        project_id=project_id,
+        actor_id=user.id,
+        **body.model_dump(exclude={"voice_selection"}),
+        voice_selection=body.voice_selection,
     )
 
 
@@ -89,6 +95,7 @@ async def prepare_final_film(
         actor_id=user.id,
         preparation_fingerprint=body.preparation_fingerprint,
         command_authorization_ids=body.command_authorization_ids,
+        voice_selection=body.voice_selection,
     )
 
 
@@ -109,6 +116,7 @@ async def preview_final_film(
         project_id=project.id,
         edit_session_id=body.edit_session_id,
         expected_timeline_version=body.expected_timeline_version,
+        voice_selection=body.voice_selection,
     )
 
 

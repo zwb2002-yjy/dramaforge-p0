@@ -9,6 +9,7 @@ import {
 } from "antd";
 import type { ReactNode } from "react";
 import { Disclosure, Drawer } from "../../components/ui";
+import { EgressSummary } from "../../components/EgressSummary";
 import { executionModelSourceLabel } from "../../lib/modelResolutionLabels";
 import {
   generationOptionLabel,
@@ -177,6 +178,8 @@ export function ShotPreflightDrawer({
             <Alert type="error" showIcon title="生成时长与有效参数未能一致确认，请重新预检。" />
           )}
           {/* Section A: 提示词与引用核对 */}
+          {p?.egress && <EgressSummary egress={p.egress} />}
+          <p>本次确认最多提交 1 次模型生成。费用按所选模型的账号规则结算。</p>
           <div data-testid="preflight-prompt-section">
             <Typography.Title level={5}>1. 原文与发送提示词核对</Typography.Title>
             <Descriptions bordered size="small" column={1}>

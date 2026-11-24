@@ -13,11 +13,12 @@ from app.contracts.director_model_tools import (
     ModelToolScope,
 )
 from app.director.agent_tools import ToolContext, ToolExecutor
-from app.providers.models import ProjectProviderBinding, ProviderConnectionRevision
+from app.providers.models import ProviderConnectionRevision
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from pydantic import ValidationError
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from tests.fixtures.project_media import select_project_media
 from tests.unit.test_workbench_execution import _seed, _seed_image_shot
 
 
@@ -29,15 +30,7 @@ async def _fixture(session):
         user=actor,
         connection_id=video_binding.connection_id,
     )
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="keyframe",
-            model_binding_id=binding.id,
-            updated_by=actor.id,
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.commit()
     scope = ModelToolScope(
         actor_id=actor.id,

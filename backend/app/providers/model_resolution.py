@@ -19,11 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.providers.capabilities import Capability
 from app.providers.catalog_models import ModelCatalogEntry
-from app.providers.model_profiles.models import ModelSlotBinding
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.model_profiles.service import parse_bindings
 from app.providers.model_profiles.slots import ModelSlot
-from app.providers.models import ProjectProviderBinding, ProviderConnection, ProviderModelBinding
+from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.shared.errors import ValidationAppError
 
 ResolutionSource = Literal[
@@ -70,10 +69,8 @@ class _ConcreteBinding:
 class ExecutionModelResolver:
     """Resolve a Professional execution to one concrete ProviderModelBinding.
 
-    The priority is intentionally evaluated at *slot* level: explicit request,
-    project profile slot, workspace profile slot, then an explicitly saved
-    project binding as the system default. Once a higher-priority source names
-    X, an unavailable X is terminal and never falls through to another model.
+    New media execution uses the explicit request or the project's concrete
+    media default. An unavailable selection is terminal.
     """
 
     def __init__(self, session: AsyncSession) -> None:
@@ -90,6 +87,21 @@ class ExecutionModelResolver:
         requested_model_id: str | None = None,
         requested_binding_id: UUID | None = None,
     ) -> ExecutionModelResolution:
+        profile = await self._session.scalar(
+            select(ProductionModelProfile).where(
+                ProductionModelProfile.project_id == project.id,
+                ProductionModelProfile.workspace_id == project.workspace_id,
+            )
+        )
+        if profile is not None and profile.media_config_version == 1:
+            return ExecutionModelResolution(
+                requested_model_id=requested_model_id,
+                source="project_profile",
+                status="UNAVAILABLE",
+                reason="MODEL_MEDIA_REVIEW_REQUIRED",
+                capability=capability,
+                mode_id=mode_id,
+            )
         if requested_binding_id is not None:
             concrete = await self._binding_by_id(
                 workspace_id=project.workspace_id,
@@ -123,132 +135,37 @@ class ExecutionModelResolver:
                 native_options={},
             )
 
-        project_slot = await self._profile_slot_binding(
-            workspace_id=project.workspace_id,
-            project_id=project.id,
-            slot=slot,
-        )
-        if project_slot is not None:
-            profile, binding = project_slot
-            if not binding.enabled:
-                return ExecutionModelResolution(
-                    requested_model_id=binding.model_id,
-                    source="project_profile",
-                    status="UNAVAILABLE",
-                    reason="MODEL_PROFILE_BINDING_DISABLED",
-                    capability=capability,
-                    mode_id=mode_id,
-                    native_options=binding.native_options,
-                )
-            concrete = await self._binding_for_model(
-                workspace_id=project.workspace_id,
-                model_id=binding.model_id,
-                purpose=purpose,
-            )
-            return self._resolution_for(
-                concrete=concrete,
-                requested_model_id=binding.model_id,
-                source="project_profile",
-                capability=capability,
-                mode_id=mode_id,
-                native_options=binding.native_options,
-            )
-
-        workspace_slot = await self._workspace_slot_binding(
-            workspace_id=project.workspace_id,
-            slot=slot,
-        )
-        if workspace_slot is not None:
-            profile, binding = workspace_slot
-            if not binding.enabled:
-                return ExecutionModelResolution(
-                    requested_model_id=binding.model_id,
-                    source="workspace_profile",
-                    status="UNAVAILABLE",
-                    reason="MODEL_PROFILE_BINDING_DISABLED",
-                    capability=capability,
-                    mode_id=mode_id,
-                    native_options=binding.native_options,
-                )
-            concrete = await self._binding_for_model(
-                workspace_id=project.workspace_id,
-                model_id=binding.model_id,
-                purpose=purpose,
-            )
-            return self._resolution_for(
-                concrete=concrete,
-                requested_model_id=binding.model_id,
-                source="workspace_profile",
-                capability=capability,
-                mode_id=mode_id,
-                native_options=binding.native_options,
-            )
-
-        # An explicitly saved project binding is used only when neither profile
-        # declares this slot. It is labelled legacy_project_binding and never acts as a
-        # fallback after a higher-priority model was selected.
-        project_binding = await self._session.scalar(
-            select(ProjectProviderBinding).where(
-                ProjectProviderBinding.project_id == project.id,
-                ProjectProviderBinding.purpose == purpose,
-            )
-        )
+        binding_id = None
+        if profile is not None:
+            if purpose == "keyframe":
+                binding_id = profile.image_model_binding_id
+            elif purpose == "video":
+                binding_id = profile.video_model_binding_id
         concrete = (
             await self._binding_by_id(
-                workspace_id=project.workspace_id,
-                binding_id=project_binding.model_binding_id,
-                purpose=purpose,
+                workspace_id=project.workspace_id, binding_id=binding_id, purpose=purpose
             )
-            if project_binding is not None
+            if binding_id
             else None
         )
+        # An old slot may carry authored parameters. Its model never selects a
+        # binding; retain its parameters only for the exact same immutable id.
+        slot_options = {}
+        if profile is not None and binding_id is not None:
+            saved = parse_bindings(profile.bindings).get(slot)
+            if saved and saved.enabled and saved.model_id == f"binding:{binding_id}":
+                slot_options = saved.native_options
         return self._resolution_for(
             concrete=concrete,
             requested_model_id=self._model_identity(concrete),
-            source="legacy_project_binding",
+            source="project_profile",
             capability=capability,
             mode_id=mode_id,
-            native_options={},
-            missing_reason="MODEL_BINDING_MISSING",
+            native_options=slot_options,
+            missing_reason="MODEL_BINDING_MISSING"
+            if binding_id is None
+            else "MODEL_BINDING_UNAVAILABLE",
         )
-
-    async def _profile_slot_binding(
-        self,
-        *,
-        workspace_id: UUID,
-        project_id: UUID,
-        slot: ModelSlot,
-    ) -> tuple[ProductionModelProfile, ModelSlotBinding] | None:
-        profile = await self._session.scalar(
-            select(ProductionModelProfile).where(
-                ProductionModelProfile.workspace_id == workspace_id,
-                ProductionModelProfile.project_id == project_id,
-            )
-        )
-        return self._slot_from_profile(profile, slot)
-
-    async def _workspace_slot_binding(
-        self, *, workspace_id: UUID, slot: ModelSlot
-    ) -> tuple[ProductionModelProfile, ModelSlotBinding] | None:
-        profile = await self._session.scalar(
-            select(ProductionModelProfile).where(
-                ProductionModelProfile.workspace_id == workspace_id,
-                ProductionModelProfile.project_id.is_(None),
-                ProductionModelProfile.is_default.is_(True),
-            )
-        )
-        return self._slot_from_profile(profile, slot)
-
-    @staticmethod
-    def _slot_from_profile(
-        profile: ProductionModelProfile | None, slot: ModelSlot
-    ) -> tuple[ProductionModelProfile, ModelSlotBinding] | None:
-        if profile is None:
-            return None
-        binding = parse_bindings(profile.bindings).get(slot)
-        if binding is None:
-            return None
-        return profile, binding
 
     async def _binding_by_id(
         self, *, workspace_id: UUID, binding_id: UUID, purpose: str

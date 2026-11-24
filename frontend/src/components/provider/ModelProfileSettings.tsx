@@ -15,7 +15,7 @@ import {
   type ProfileBindingInput,
   type ModelSlotRead,
 } from "../../features/model-controls/api";
-import { SIMPLE_MODE_SLOT_GROUPS, simpleModeToBindings, slotLabel } from "../../lib/modelProfile";
+import { SIMPLE_MODE_SLOT_GROUPS, simpleModeToBindings } from "../../lib/modelProfile";
 import { MediaConfigSection } from "./MediaConfigSection";
 
 /**
@@ -72,8 +72,8 @@ export function ModelProfileSettings({ projectId, workspaceId }: ModelProfileSet
   const [advancedChoices, setAdvancedChoices] = useState<Record<string, string>>({});
 
   const save = useMutation({
-    mutationFn: (bindings: Record<string, ProfileBindingInput>) =>
-      putProjectModelProfile(projectId, { bindings }),
+    mutationFn: (bindings: Record<string, ProfileBindingInput> | undefined) =>
+      putProjectModelProfile(projectId, bindings ? { bindings } : {}),
     onSuccess: (profile: ModelProfileRead) => {
       queryClient.setQueryData(["project-model-profile", projectId], profile);
       queryClient.invalidateQueries({ queryKey: queryKeys.model.effectiveBindings(projectId) });
@@ -201,25 +201,18 @@ export function ModelProfileSettings({ projectId, workspaceId }: ModelProfileSet
       {!advanced ? (
         <>
           <div className="status-grid">
-            {(["llm", "image", "video"] as const).map((group) => {
-              const slotsInGroup = SIMPLE_MODE_SLOT_GROUPS[group];
-              const current =
-                slotsInGroup.map((s) => currentBindings[s]?.model_id).find((m) => m) ?? "";
-              return (
-                <Field key={group} className="status-card">
-                  <span className="status-label" title={slotsInGroup.map(slotLabel).join(" · ")}>
-                    {group === "llm"
-                      ? "默认语言模型"
-                      : group === "image"
-                        ? "默认图片模型"
-                        : "默认视频模型"}
-                  </span>
-                  {renderModelSelect(slotsInGroup[0], simple[group] ?? current, (v) =>
-                    setSimple((prev) => ({ ...prev, [group]: v })),
-                  )}
-                </Field>
-              );
-            })}
+            <Field className="status-card">
+              <span className="status-label">默认语言模型</span>
+              {renderModelSelect(
+                SIMPLE_MODE_SLOT_GROUPS.llm[0],
+                simple.llm ??
+                  SIMPLE_MODE_SLOT_GROUPS.llm
+                    .map((slot) => currentBindings[slot]?.model_id)
+                    .find(Boolean) ??
+                  "",
+                (value) => setSimple({ llm: value }),
+              )}
+            </Field>
           </div>
           <div className="toolbar">
             <Button type="button" tone="primary" onClick={saveSimple} disabled={!canSave}>
@@ -233,21 +226,23 @@ export function ModelProfileSettings({ projectId, workspaceId }: ModelProfileSet
       ) : (
         <>
           <div className="status-grid">
-            {(slots.data ?? []).map((slot) => {
-              const value = advancedChoices[slot.id] ?? currentBindings[slot.id]?.model_id ?? "";
-              return (
-                <Field key={slot.id} className="status-card">
-                  <span className="status-label">
-                    {slot.display_name}
-                    {slot.p0_scope ? "" : " · 扩展"}
-                  </span>
-                  {renderModelSelect(slot.id, value, (v) =>
-                    setAdvancedChoices((prev) => ({ ...prev, [slot.id]: v })),
-                  )}
-                  <span className="muted">{slot.description}</span>
-                </Field>
-              );
-            })}
+            {(slots.data ?? [])
+              .filter((slot) => !slot.id.startsWith("visual.") && !slot.id.startsWith("video."))
+              .map((slot) => {
+                const value = advancedChoices[slot.id] ?? currentBindings[slot.id]?.model_id ?? "";
+                return (
+                  <Field key={slot.id} className="status-card">
+                    <span className="status-label">
+                      {slot.display_name}
+                      {slot.p0_scope ? "" : " · 扩展"}
+                    </span>
+                    {renderModelSelect(slot.id, value, (v) =>
+                      setAdvancedChoices((prev) => ({ ...prev, [slot.id]: v })),
+                    )}
+                    <span className="muted">{slot.description}</span>
+                  </Field>
+                );
+              })}
           </div>
           <div className="toolbar">
             <Button type="button" tone="primary" onClick={saveAdvanced} disabled={!canSave}>
@@ -267,7 +262,13 @@ export function ModelProfileSettings({ projectId, workspaceId }: ModelProfileSet
         </div>
       )}
       {profileHasChanges && <p className="muted">当前跟随默认方案；保存后仅覆盖此项目。</p>}
+      {inheritsProfile && !projectProfile.data && (
+        <Button disabled={save.isPending || !workspaceId} onClick={() => save.mutate(undefined)}>
+          启用本项目媒体模型设置
+        </Button>
+      )}
       <MediaConfigSection
+        projectId={projectId}
         workspaceId={workspaceId}
         profileId={projectProfile.data?.id ?? null}
         profileVersion={projectProfile.data?.version ?? null}

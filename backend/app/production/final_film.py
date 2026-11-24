@@ -23,8 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, ProjectCreativeProfile
 from app.assets.models import Shot
+from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
 from app.contracts.delivery_verification import BoundDeliveryOutput, DeliveryPlanRef
+from app.contracts.egress_preview import EgressPreview
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
 from app.editing.timeline_rules import clip_audio_volume, clip_transition, timeline_number
@@ -34,6 +36,7 @@ from app.execution.experiment_nodes import queue_branch_nodes
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.delivery_graph import FINAL_FILM_FORMAT, FINAL_FILM_NODE, delivery_graph
+from app.production.media_egress import media_egress_preview
 from app.production.models import GraphVersion, ProductionGraph
 from app.production.public_render_provenance import (
     complete_public_render_grants,
@@ -107,6 +110,7 @@ class PreparationOperation(BaseModel):
     plan_fingerprint: str
     requires_provider: bool
     model_identity: dict[str, object] | None
+    egress: EgressPreview | None = None
     reason_code: str
 
 
@@ -505,6 +509,7 @@ async def preview_formal_tail(
     project_id: UUID,
     edit_session_id: UUID,
     expected_timeline_version: int | None,
+    voice_selection: VoiceCommandSelection | None = None,
 ) -> FinalFilmPreparePreviewRead:
     edit, refs = await _load_timeline_refs(
         session,
@@ -542,6 +547,9 @@ async def preview_formal_tail(
     operations: list[PreparationOperation] = []
     reuse: list[ReusedPreparation] = []
     blockers: list[str] = []
+    project = await session.get(Project, project_id)
+    if project is None:
+        raise NotFoundError("project not found")
     for shot in shots:
         speech_required = bool(shot.dialogue.strip()) and any(
             ref.shot_id == shot.id and not ref.raw_clip.get("muted") and not ref.audio_id
@@ -553,6 +561,7 @@ async def preview_formal_tail(
                 project_id=project_id,
                 director_state=dict(shot.director_state or {}),
                 silent=not speech_required,
+                voice_selection=voice_selection,
             )
         ).model_dump(mode="json")
         runs = await _current_formal_tail_runs(session, project_id=project_id, shot_id=shot.id)
@@ -595,6 +604,17 @@ async def preview_formal_tail(
                     )
                 )
                 continue
+            external = kind == "voice" and voice.get("engine") == "voice_model"
+            egress = None
+            if external:
+                egress = await media_egress_preview(
+                    session,
+                    project=project,
+                    binding_id=UUID(str(voice["binding_id"])),
+                    purpose="voice_generation",
+                    legacy_current=voice_selection is None,
+                )
+                blockers.extend(egress.blockers)
             plan = _fingerprint(
                 [
                     str(project_id),
@@ -607,9 +627,9 @@ async def preview_formal_tail(
                     voice,
                     shot.dialogue.strip(),
                     str(previous.id) if previous else None,
+                    *([egress.model_dump(mode="json")] if egress else []),
                 ]
             )
-            external = kind == "voice" and voice.get("engine") == "voice_model"
             operations.append(
                 PreparationOperation(
                     operation_key=f"final-film-prepare:{plan}",
@@ -619,6 +639,7 @@ async def preview_formal_tail(
                     dialogue=shot.dialogue.strip() if external else None,
                     plan_fingerprint=plan,
                     requires_provider=external,
+                    egress=egress,
                     model_identity=voice if kind == "voice" else None,
                     reason_code="PREPARATION_REQUIRED",
                 )
@@ -631,6 +652,7 @@ async def preview_formal_tail(
             [item.operation_key for item in operations],
             [str(item.node_run_id) for item in reuse],
             blockers,
+            *([voice_selection.model_dump(mode="json")] if voice_selection else []),
         ]
     )
     for operation in operations:
@@ -673,6 +695,7 @@ async def approve_preparation(
     actor_id: UUID,
     preparation_fingerprint: str,
     operation_keys: list[str],
+    voice_selection: VoiceCommandSelection | None = None,
 ) -> list[UUID]:
     """Called by the authenticated confirmation endpoint after the user selects operations."""
     await _locked_preparation(session, project_id, edit_session_id)
@@ -689,12 +712,14 @@ async def approve_preparation(
             .execution_options(populate_existing=True)
         )
     }
+    selected_voice = voice_selection.model_dump(mode="json") if voice_selection else None
     if len(existing) == len(operation_keys) and all(
         g.status == "accepted"
         and g.actor_id == actor_id
         and g.body.get("edit_session_id") == str(edit_session_id)
         and g.body.get("timeline_version") == expected_timeline_version
         and g.body.get("preparation_fingerprint") == preparation_fingerprint
+        and g.body.get("voice_selection") == selected_voice
         for g in existing.values()
     ):
         return [existing[key].id for key in operation_keys]
@@ -703,6 +728,7 @@ async def approve_preparation(
         project_id=project_id,
         edit_session_id=edit_session_id,
         expected_timeline_version=expected_timeline_version,
+        voice_selection=voice_selection,
     )
     if preview.blockers or preview.preparation_fingerprint != preparation_fingerprint:
         raise ConflictError("preparation changed; review the preview again")
@@ -726,6 +752,7 @@ async def approve_preparation(
             "timeline_version": expected_timeline_version,
             "preparation_fingerprint": preparation_fingerprint,
             "operation": operation.model_dump(mode="json"),
+            **({"voice_selection": selected_voice} if selected_voice else {}),
             "reuse": [item.model_dump(mode="json") for item in preview.reuse],
         }
         grant = existing.get(key)
@@ -763,6 +790,7 @@ async def prepare_formal_tail(
     actor_id: UUID,
     preparation_fingerprint: str,
     command_authorization_ids: list[UUID],
+    voice_selection: VoiceCommandSelection | None = None,
 ) -> FinalFilmPrepareRead:
     await _locked_preparation(session, project_id, edit_session_id)
     grants = list(
@@ -778,10 +806,12 @@ async def prepare_formal_tail(
             .execution_options(populate_existing=True)
         )
     )
+    selected_voice = voice_selection.model_dump(mode="json") if voice_selection else None
     if len(grants) != len(command_authorization_ids) or any(
         grant.body.get("preparation_fingerprint") != preparation_fingerprint
         or grant.body.get("edit_session_id") != str(edit_session_id)
         or grant.body.get("timeline_version") != expected_timeline_version
+        or grant.body.get("voice_selection") != selected_voice
         for grant in grants
     ):
         raise ConflictError("invalid preparation authorizations")
@@ -822,6 +852,7 @@ async def prepare_formal_tail(
         project_id=project_id,
         edit_session_id=edit_session_id,
         expected_timeline_version=expected_timeline_version,
+        voice_selection=voice_selection,
     )
     required = {op.operation_key: op for op in preview.operations}
     if (
@@ -859,6 +890,7 @@ async def prepare_formal_tail(
             node_keys=[op.kind],
             force=True,
             include_missing_dependencies=False,
+            voice_selection=voice_selection,
             voice_silent=bool(
                 op.model_identity and op.model_identity.get("engine") == "pcm-silence"
             ),

@@ -197,6 +197,7 @@ def _seed_shot_with_formal_keyframe(factory: Any, project_id: str) -> str:
 
         from app.access.models import Project, User, Workspace
         from app.assets.models import Episode, Scene, Shot
+        from app.assets.source_use import SourceUseService
         from app.execution.models import Artifact, NodeRun
         from app.execution.shot_pipeline import (
             SHOT_PIPELINE_TEMPLATE_KEY,
@@ -270,7 +271,7 @@ def _seed_shot_with_formal_keyframe(factory: Any, project_id: str) -> str:
             artifact = Artifact(
                 project_id=project.id,
                 artifact_type="image",
-                storage_state="stored",
+                storage_state="available",
                 object_key=f"obj/{_uuid4().hex}",
                 content_hash="b" * 64,
                 mime_type="image/png",
@@ -279,6 +280,11 @@ def _seed_shot_with_formal_keyframe(factory: Any, project_id: str) -> str:
             )
             session.add(artifact)
             await session.flush()
+            await SourceUseService(session, actor=owner, project=project).declare(
+                artifact_id=artifact.id, allowed_uses=["creation", "external_processing"],
+                statement="Synthetic keyframe cleared for this isolated production test.",
+                request_key=f"synthetic-keyframe-{artifact.id}",
+            )
             run.result_artifact_id = artifact.id
             run.status = "completed"
             await session.flush()

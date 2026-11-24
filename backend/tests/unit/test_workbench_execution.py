@@ -25,6 +25,7 @@ from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.shared.security import hash_password
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.fixtures.project_media import select_project_media
 from tests.unit.model_infra_fixture import unit_video_manifest
 
 
@@ -937,17 +938,8 @@ async def test_ref2va_plan_validates_saved_media_without_formal_keyframe(
     from app.providers.execution_preflight import resolve_execution_model_preflight
 
     # Preflight uses the same exact binding, not a static name for its remote ID.
-    from app.providers.models import ProjectProviderBinding
 
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="video",
-            model_binding_id=binding.id,
-            updated_by=user.id,
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.flush()
     preflight = await resolve_execution_model_preflight(
         session,

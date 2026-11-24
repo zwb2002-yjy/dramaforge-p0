@@ -13,6 +13,15 @@ class ShotVoiceSettings(BaseModel):
     rate_percent: int = Field(default=0, ge=-30, le=30)
 
 
+class VoiceCommandSelection(BaseModel):
+    """One export's explicit speech model and voice, independent of project defaults."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    binding_id: UUID
+    voice_id: str = Field(min_length=1, max_length=120)
+    rate_percent: int = Field(default=0, ge=-30, le=30)
+
+
 class VoiceExecutionSpec(BaseModel):
     """Frozen speech identity: a voice-model binding or a historical local engine."""
 

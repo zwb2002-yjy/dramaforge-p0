@@ -63,6 +63,7 @@ from app.storage.minio_store import reset_object_store_for_tests
 from pg_support import available, database_url
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.project_media import select_project_media
 
 
 def _postgres_is_available() -> bool:
@@ -190,7 +191,6 @@ async def _seed_binding(
     project_binding: bool = True,
 ) -> tuple[ProviderModelBinding, ProviderConnection]:
     from app.providers.models import (
-        ProjectProviderBinding,
         ProviderConnectionRevision,
     )
 
@@ -291,16 +291,7 @@ async def _seed_binding(
         ),
     )
     if project_binding:
-        session.add(
-            ProjectProviderBinding(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                purpose=purpose,
-                model_binding_id=binding.id,
-                selection_strategy="explicit_binding",
-                updated_by=user_id,
-            )
-        )
+        await select_project_media(session, project_id, binding)
         await session.flush()
     return binding, connection
 
@@ -648,7 +639,6 @@ async def test_old_task_never_reads_new_binding_pg(
 ) -> None:
     import app.execution.provider_execution as provider_execution
     from app.assets.models import Episode, Scene, Shot
-    from app.providers.models import ProjectProviderBinding
 
     _byok(monkeypatch)
     user, project_id, workspace_id = await _project(pg_session)
@@ -727,14 +717,7 @@ async def test_old_task_never_reads_new_binding_pg(
         connection=_conn,
         project_binding=False,
     )
-    project_binding = await pg_session.scalar(
-        select(ProjectProviderBinding).where(
-            ProjectProviderBinding.project_id == project_id,
-            ProjectProviderBinding.purpose == "keyframe",
-        )
-    )
-    assert project_binding is not None
-    project_binding.model_binding_id = b2.id
+    await select_project_media(pg_session, project_id, b2)
     await pg_session.commit()
 
     # Execute the OLD run. It must submit against B1 (frozen at dispatch), not B2.

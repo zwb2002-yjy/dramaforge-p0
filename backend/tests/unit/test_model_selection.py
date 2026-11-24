@@ -23,6 +23,7 @@ from app.providers.selection import ModelSelectionService
 from app.shared.errors import ValidationAppError
 from app.shared.security import hash_password
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.fixtures.project_media import select_project_media
 from tests.unit.model_infra_fixture import unit_video_manifest
 
 
@@ -119,16 +120,7 @@ def _intent(**over: object) -> VideoGenerationIntentV1:
 @pytest.mark.asyncio
 async def test_explicit_project_binding_resolves_plan(session: AsyncSession) -> None:
     project, binding = await _seed(session)
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="video",
-            model_binding_id=binding.id,
-            selection_strategy="explicit_binding",
-            updated_by=uuid4(),
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.flush()
     plan = await ModelSelectionService(session).select_video(project=project, intent=_intent())
     assert plan.model_binding_id == binding.id
@@ -150,28 +142,8 @@ async def test_missing_project_binding_is_fail_closed(session: AsyncSession) -> 
 async def test_profile_binding_drives_media_selection_without_project_binding(
     session: AsyncSession,
 ) -> None:
-    """M9/M1-fix: a workspace-default model profile binding video.shot to the
-    seeded agnes model resolves the A+B selection even without a
-    ProjectProviderBinding (spec §134 rule 6 — profile is the driver)."""
     project, binding = await _seed(session)
-    from app.providers.model_profiles.models import ModelSlotBinding
-    from app.providers.model_profiles.service import ProductionModelProfileService
-    from app.providers.model_profiles.slots import ModelSlot
-
-    service = ProductionModelProfileService(session)
-    await service.create(
-        workspace_id=project.workspace_id,
-        actor_id=binding.created_by,
-        name="默认方案",
-        bindings={
-            ModelSlot.VIDEO_SHOT: ModelSlotBinding(
-                slot=ModelSlot.VIDEO_SHOT,
-                model_id=f"binding:{binding.id}",
-            )
-        },
-        is_default=True,
-    )
-    await session.flush()
+    await select_project_media(session, project.id, binding)
     plan = await ModelSelectionService(session).select_video(project=project, intent=_intent())
     assert plan.model_binding_id == binding.id
     assert plan.invoke_model_value == "unit-agnes-video"
@@ -185,7 +157,6 @@ async def test_profile_binding_without_concrete_binding_fails_closed(
     """Profile X is authoritative: legacy project binding Y must not run."""
     project, binding = await _seed(session)
     from app.providers.model_profiles.orm import ProductionModelProfile
-    from app.providers.models import ProjectProviderBinding
 
     session.add(
         ProductionModelProfile(
@@ -217,23 +188,14 @@ async def test_profile_binding_without_concrete_binding_fails_closed(
     await session.flush()
     with pytest.raises(ValidationAppError) as exc_info:
         await ModelSelectionService(session).select_video(project=project, intent=_intent())
-    assert exc_info.value.details["code"] == "MODEL_BINDING_UNAVAILABLE"
-    assert exc_info.value.details["source"] == "workspace_profile"
+    assert exc_info.value.details["code"] == "MODEL_BINDING_MISSING"
+    assert exc_info.value.details["source"] == "project_profile"
 
 
 @pytest.mark.asyncio
 async def test_unverified_binding_is_fail_closed(session: AsyncSession) -> None:
     project, binding = await _seed(session, account_verified=False, quality_gated=False)
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="video",
-            model_binding_id=binding.id,
-            selection_strategy="explicit_binding",
-            updated_by=uuid4(),
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.flush()
     with pytest.raises(ValidationAppError) as exc_info:
         await ModelSelectionService(session).select_video(project=project, intent=_intent())
@@ -252,16 +214,7 @@ async def test_uncertified_binding_still_resolves(session: AsyncSession) -> None
     binding must therefore resolve instead of raising MODEL_INELIGIBLE.
     """
     project, binding = await _seed(session, account_verified=True, quality_gated=False)
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="video",
-            model_binding_id=binding.id,
-            selection_strategy="explicit_binding",
-            updated_by=uuid4(),
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.flush()
     plan = await ModelSelectionService(session).select_video(project=project, intent=_intent())
     assert plan.model_binding_id == binding.id
@@ -272,16 +225,7 @@ async def test_unsatisfiable_required_capability_is_fail_closed(
     session: AsyncSession,
 ) -> None:
     project, binding = await _seed(session)
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="video",
-            model_binding_id=binding.id,
-            selection_strategy="explicit_binding",
-            updated_by=uuid4(),
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.flush()
     intent = _intent(requirements={"required_capabilities": {"video.i2v.last_frame"}})
     with pytest.raises(ValidationAppError) as exc_info:
@@ -297,16 +241,7 @@ async def test_real_video_model_with_first_frame_is_selectable(
     ``video.i2v.first_frame``; a video intent that carries a first_frame
     reference must resolve (not MODEL_INELIGIBLE)."""
     project, binding = await _seed(session)
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="video",
-            model_binding_id=binding.id,
-            selection_strategy="explicit_binding",
-            updated_by=uuid4(),
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.flush()
     intent = VideoGenerationIntentV1(
         prompt="p",

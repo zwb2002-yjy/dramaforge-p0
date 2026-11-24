@@ -1266,6 +1266,132 @@ async def test_prepare_preview_is_read_only_and_stable(session: AsyncSession) ->
     assert second.preparation_fingerprint == first.preparation_fingerprint
 
 
+@pytest.mark.parametrize("has_other_default", [False, True])
+async def test_single_export_voice_uses_the_confirmed_choice_without_editing_project_defaults(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, has_other_default: bool
+) -> None:
+    from app.access.models import Workspace
+    from app.assets.voice import VoiceCommandSelection
+    from app.execution.models import ProviderOperation
+    from app.production.final_film import (
+        approve_preparation,
+        prepare_formal_tail,
+        preview_formal_tail,
+    )
+    from app.providers.destinations import DestinationService, destination_configuration_hash
+    from app.providers.model_profiles.service import ProductionModelProfileService
+    from app.providers.models import ProviderConnection, ProviderModelBinding
+    from app.shared.errors import ConflictError
+    from sqlalchemy import func
+
+    project, user, edit, *_ = await _seed_renderable_final_film(session, canonical_graph=True)
+    await _canonicalize_tail_fixture(session, project, user)
+    profile = await ProductionModelProfileService(session).get_project_profile(
+        project_id=project.id
+    )
+    binding = await session.get(ProviderModelBinding, profile.voice_model_binding_id)
+    conn = await session.get(ProviderConnection, binding.connection_id)
+    workspace = await session.get(Workspace, project.workspace_id)
+    await DestinationService(session, actor=user, workspace=workspace).declare(
+        binding_ref=str(binding.id),
+        expected_revision=0,
+        processing_location="external",
+        expected_configuration_hash=destination_configuration_hash(binding, conn),
+        purposes=["voice_generation"],
+    )
+    default_id = None
+    options = {}
+    if has_other_default:
+        other = ProviderModelBinding(
+            workspace_id=project.workspace_id,
+            connection_id=conn.id,
+            media_type="voice",
+            purpose="voice",
+            model_id="primary-narrator",
+            enabled=True,
+            catalog_entry_id=binding.catalog_entry_id,
+            capability_manifest_hash=binding.capability_manifest_hash,
+            created_by=user.id,
+            updated_by=user.id,
+        )
+        session.add(other)
+        await session.flush()
+        default_id = other.id
+        options = {"voice_id": "v2"}
+    profile.voice_model_binding_id = default_id
+    profile.voice_options = options
+    await session.flush()
+    monkeypatch.setattr(NodeRunScheduler, "_enqueue_node_run", _fake_enqueue)
+    scope = dict(
+        project_id=project.id, edit_session_id=edit.id, expected_timeline_version=edit.version
+    )
+    first = VoiceCommandSelection(binding_id=binding.id, voice_id="v1")
+    second = VoiceCommandSelection(binding_id=binding.id, voice_id="v2")
+    preview = await preview_formal_tail(session, **scope, voice_selection=first)
+    voice_ops = [op for op in preview.operations if op.requires_provider]
+    assert voice_ops and all(
+        op.model_identity["voice"] == "v1" and op.dialogue and op.egress for op in voice_ops
+    )
+    keys = [op.operation_key for op in preview.operations]
+    with pytest.raises(ConflictError):
+        await prepare_formal_tail(
+            session,
+            **scope,
+            actor_id=user.id,
+            voice_selection=first,
+            preparation_fingerprint=preview.preparation_fingerprint,
+            command_authorization_ids=[],
+        )
+    with pytest.raises(ConflictError):
+        await approve_preparation(
+            session,
+            **scope,
+            actor_id=user.id,
+            voice_selection=second,
+            preparation_fingerprint=preview.preparation_fingerprint,
+            operation_keys=keys,
+        )
+    assert await session.scalar(select(func.count()).select_from(ProviderOperation)) == 0
+    grants = await approve_preparation(
+        session,
+        **scope,
+        actor_id=user.id,
+        voice_selection=first,
+        preparation_fingerprint=preview.preparation_fingerprint,
+        operation_keys=keys,
+    )
+    with pytest.raises(ConflictError):
+        await prepare_formal_tail(
+            session,
+            **scope,
+            actor_id=user.id,
+            voice_selection=second,
+            preparation_fingerprint=preview.preparation_fingerprint,
+            command_authorization_ids=grants,
+        )
+    prepared = await prepare_formal_tail(
+        session,
+        **scope,
+        actor_id=user.id,
+        voice_selection=first,
+        preparation_fingerprint=preview.preparation_fingerprint,
+        command_authorization_ids=grants,
+    )
+    rows = (
+        await session.scalars(select(NodeRun).where(NodeRun.id.in_(prepared.node_run_ids)))
+    ).all()
+    speech = [
+        r.input_snapshot["voice_execution"]
+        for r in rows
+        if "voice_execution" in r.input_snapshot
+        and r.input_snapshot["voice_execution"].get("engine") == "voice_model"
+    ]
+    assert speech and all(
+        spec["binding_id"] == str(binding.id) and spec["voice"] == "v1" for spec in speech
+    )
+    assert profile.voice_model_binding_id == default_id and profile.voice_options == options
+
+
 async def test_prepare_authorizes_each_command_and_preview_does_not(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

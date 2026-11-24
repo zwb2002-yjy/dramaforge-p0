@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.assets.voice import (
     ShotVoiceSettings,
+    VoiceCommandSelection,
     VoiceExecutionSpec,
     VoiceOptionRead,
     VoiceOptionsRead,
@@ -70,6 +71,7 @@ async def freeze_project_voice(
     project_id: UUID,
     director_state: Mapping[str, object],
     silent: bool = False,
+    voice_selection: VoiceCommandSelection | None = None,
 ) -> VoiceExecutionSpec:
     """Freeze the project's voice binding into one immutable execution identity."""
     from app.providers.voice_binding import resolve_voice_binding
@@ -77,12 +79,24 @@ async def freeze_project_voice(
     project = await session.get(Project, project_id)
     if project is None:
         raise ProviderNotConfiguredError("项目不存在，无法冻结配音身份。")
+    if voice_selection is not None and not silent:
+        binding = await resolve_voice_binding(
+            session, project=project, requested_binding_id=voice_selection.binding_id
+        )
+        return freeze_voice_execution(
+            {
+                "voice": {
+                    "voice_id": voice_selection.voice_id,
+                    "rate_percent": voice_selection.rate_percent,
+                }
+            },
+            binding=binding,
+        )
     binding = await resolve_voice_binding(session, project=project)
     return freeze_voice_execution(director_state, silent=silent, binding=binding)
 
-async def voice_options_for_project(
-    session: AsyncSession, *, project: Project
-) -> VoiceOptionsRead:
+
+async def voice_options_for_project(session: AsyncSession, *, project: Project) -> VoiceOptionsRead:
     """Project the project's voice binding; never read the instance TTS engine."""
     from app.providers.catalog_models import ModelCatalogEntry
     from app.providers.voice_binding import resolve_voice_binding

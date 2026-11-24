@@ -35,6 +35,7 @@ A documented preview cannot execute. A verified Binding is workspace-specific.
 | openai_compatible_media | `@contract/sglang-h3-fl2va-v1` / `v2` | active | video | first_frame ≤ 1, last_frame ≤ 1 | — | — | workspace-specific | no (DYNAMIC_MODEL_CAPABILITY_UNVERIFIED) | workspace-specific |
 | openai_compatible_media | `@contract/sglang-h3-ref2va-v1` / `v3` | active | video | reference_audio ≤ 3, reference_image ≤ 9, reference_video ≤ 3 | 5 | 9:16, 16:9 | workspace-specific | no (DYNAMIC_MODEL_CAPABILITY_UNVERIFIED) | workspace-specific |
 | openai_compatible_media | `@contract/sglang-h3-t2v-v1` / `v2` | active | video | none documented | 5 | — | workspace-specific | no (DYNAMIC_MODEL_CAPABILITY_UNVERIFIED) | workspace-specific |
+| openai_compatible_media | `@contract/openai-speech-wav` / `v1` | active | voice | none documented | — | — | workspace-specific | no | workspace-specific |
 | volcengine | `doubao-seedance-1-0-pro-250528` / `knowledge-2026-10-13-r1` | preview | video | first_frame ≤ 1, last_frame ≤ 1 | typed candidate | see Manifest | not checked | no (not implemented) | not checked |
 | volcengine | `doubao-seedance-1-0-pro-250528` / `v2` | active | video | first_frame ≤ 1 | — | — | workspace-specific | no (MODEL_OFFICIAL_EVIDENCE_GAP) | workspace-specific |
 | volcengine | `doubao-seedance-2-0-260128` / `knowledge-2026-10-13-r1` | preview | video | reference_audio ≤ 3, reference_image ≤ 9, reference_video ≤ 3 | typed candidate | see Manifest | not checked | no (not implemented) | not checked |

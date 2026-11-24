@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ShotProductionActions } from "../../src/features/shots/ShotProductionActions";
 import { queryKeys } from "../../src/lib/queryKeys";
+import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
 import {
   productionOperationScope,
   readProductionOperation,
@@ -281,6 +282,44 @@ describe("ShotProductionActions", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     window.localStorage.clear();
+  });
+
+  it("previews the selected connection-specific binding without changing project defaults or submitting", async () => {
+    setSelectedWorkspaceId("workspace-for-override");
+    const planned: string[] = [];
+    const writes: string[] = [];
+    const bindingId = "22222222-2222-4222-8222-222222222999";
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      const path = String(url);
+      if (path.endsWith("/model-bindings")) {
+        return json([
+          {
+            id: bindingId,
+            model_id: "studio-model",
+            connection_name: "Studio B",
+            media_type: "image",
+            enabled: true,
+          },
+        ]);
+      }
+      if (path.endsWith("/execution-plan")) {
+        planned.push(JSON.parse(String(init?.body)).requested_binding_id);
+        return json(planResponse());
+      }
+      if (init?.method && init.method !== "GET") writes.push(path);
+      if (path.endsWith("/csrf")) return json({ csrf_token: "test" });
+      return json([]);
+    });
+    try {
+      renderActions();
+      fireEvent.click(await screen.findByText("本次模型选择"));
+      await selectValue(screen.getByLabelText("本次图片模型"), bindingId);
+      fireEvent.click(screen.getByTestId("generate-keyframe"));
+      await waitFor(() => expect(planned).toEqual([bindingId]));
+      expect(writes).toEqual([]);
+    } finally {
+      setSelectedWorkspaceId(null);
+    }
   });
 
   it.each(["network", "not_found"])(

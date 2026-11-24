@@ -1,3 +1,5 @@
+import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindingSelect";
+import { EgressSummary } from "../../components/EgressSummary";
 import { ActionLink } from "../../components/ui";
 import { apiGet } from "../../lib/api";
 import {
@@ -250,6 +252,8 @@ export function EditingWorkspace({
     displayedFilm,
     selectHistoryRun,
     preparationPreview,
+    voiceChoice,
+    changeVoice,
     selectedKeys,
     setSelectedKeys,
     exportFilm: runFinalFilmExport,
@@ -453,6 +457,18 @@ export function EditingWorkspace({
             )
           }
         />
+        {draft?.schema_version !== 2 && draft?.clips.length ? (
+          <Disclosure compact title="本次导出配音">
+            <ExecutionBindingSelect
+              kind="voice"
+              bindingId={voiceChoice.bindingId}
+              voiceId={voiceChoice.voiceId}
+              disabled={finalFilmPending !== null}
+              onChange={(id) => changeVoice(id, "")}
+              onVoiceChange={(id) => changeVoice(voiceChoice.bindingId, id)}
+            />
+          </Disclosure>
+        ) : null}
         {preparationPreview && (
           <Card>
             <SectionHeader title="成片素材确认" />
@@ -461,38 +477,41 @@ export function EditingWorkspace({
               {preparationPreview.max_external_model_operations} 次外部模型请求。
             </p>
             {preparationPreview.blockers.map((code) => (
-              <Alert key={code} type="warning" description={`已有配音任务待核对（${code}）`} />
+              <Alert key={code} type="warning" description={`成片准备受阻（${code}）`} />
             ))}
             {preparationPreview.operations.map((op) => (
-              <Field key={op.operation_key}>
-                <Checkbox
-                  checked={selectedKeys.includes(op.operation_key)}
-                  disabled={Boolean(finalFilmPending)}
-                  onChange={(event) =>
-                    setSelectedKeys((keys) =>
-                      event.target.checked
-                        ? [...keys, op.operation_key]
-                        : keys.filter((key) => key !== op.operation_key),
-                    )
-                  }
-                />
-                {
-                  (
-                    {
-                      voice: "配音",
-                      subtitle: "字幕",
-                      composite: "合成",
-                      video_drift_review: "视频检查",
-                      continuity_review: "连续性检查",
-                    } as Record<string, string>
-                  )[op.kind]
-                }{" "}
-                · 镜头 {op.shot_number}
-                {op.requires_provider
-                  ? ` · 外部模型 ${String(op.model_identity?.model_id ?? "")}`
-                  : " · 本地处理"}
-                {op.dialogue && <span>「{op.dialogue}」</span>}
-              </Field>
+              <div key={op.operation_key}>
+                <Field>
+                  <Checkbox
+                    checked={selectedKeys.includes(op.operation_key)}
+                    disabled={Boolean(finalFilmPending)}
+                    onChange={(event) =>
+                      setSelectedKeys((keys) =>
+                        event.target.checked
+                          ? [...keys, op.operation_key]
+                          : keys.filter((key) => key !== op.operation_key),
+                      )
+                    }
+                  />
+                  {
+                    (
+                      {
+                        voice: "配音",
+                        subtitle: "字幕",
+                        composite: "合成",
+                        video_drift_review: "视频检查",
+                        continuity_review: "连续性检查",
+                      } as Record<string, string>
+                    )[op.kind]
+                  }{" "}
+                  · 镜头 {op.shot_number}
+                  {op.requires_provider
+                    ? ` · 外部模型 ${String(op.model_identity?.model_id ?? "")}`
+                    : " · 本地处理"}
+                  {op.dialogue && <span>「{op.dialogue}」</span>}
+                </Field>
+                {op.egress && <EgressSummary egress={op.egress} />}
+              </div>
             ))}
             <Button
               type="button"

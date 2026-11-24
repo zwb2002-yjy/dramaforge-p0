@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { Alert, Button, Card, Field, Select, Textarea } from "../ui";
+import { Alert, Button, Card, Field, Input, Select } from "../ui";
 import {
   getMediaConfig,
   listWorkspaceModelBindings,
@@ -15,6 +15,7 @@ type MediaConfigSectionProps = {
   workspaceId: string | null;
   profileId: string | null;
   profileVersion: number | null;
+  projectId?: string;
 };
 
 /**
@@ -27,12 +28,13 @@ export function MediaConfigSection({
   workspaceId,
   profileId,
   profileVersion,
+  projectId,
 }: MediaConfigSectionProps) {
   const queryClient = useQueryClient();
   const [imageId, setImageId] = useState("");
   const [videoId, setVideoId] = useState("");
   const [voiceId, setVoiceId] = useState("");
-  const [voiceOptions, setVoiceOptions] = useState("{}");
+  const [voiceOptions, setVoiceOptions] = useState<Record<string, unknown>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,7 +60,7 @@ export function MediaConfigSection({
     setImageId(config.data.image_model_binding_id ?? "");
     setVideoId(config.data.video_model_binding_id ?? "");
     setVoiceId(config.data.voice_model_binding_id ?? "");
-    setVoiceOptions(JSON.stringify(config.data.voice_options ?? {}, null, 2));
+    setVoiceOptions(config.data.voice_options ?? {});
   }, [config.data]);
 
   const invalidate = () => {
@@ -69,34 +71,27 @@ export function MediaConfigSection({
       queryKey: queryKeys.model.mediaConfigReview(profileId),
     });
     void queryClient.invalidateQueries({
-      queryKey: queryKeys.model.projectProfile(profileId ?? ""),
+      queryKey: queryKeys.model.projectProfile(projectId ?? ""),
     });
-  };
-
-  const parseOptions = (): Record<string, unknown> | null => {
-    try {
-      const parsed = JSON.parse(voiceOptions || "{}") as unknown;
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        setError("语音选项必须是 JSON 对象。");
-        return null;
-      }
-      return parsed as Record<string, unknown>;
-    } catch {
-      setError("语音选项不是合法 JSON。");
-      return null;
+    if (projectId) {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.model.executionPreflight(projectId),
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.shot.voiceOptions(projectId) });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.model.generationOptionsRoot(projectId),
+      });
     }
   };
 
   const save = useMutation({
     mutationFn: async () => {
-      const options = parseOptions();
-      if (options === null) throw new Error("invalid voice options");
       return putMediaConfig(workspaceId!, profileId!, {
         expected_version: profileVersion ?? 0,
         image_model_binding_id: imageId || null,
         video_model_binding_id: videoId || null,
         voice_model_binding_id: voiceId || null,
-        voice_options: options,
+        voice_options: voiceOptions,
       });
     },
     onSuccess: () => {
@@ -113,15 +108,13 @@ export function MediaConfigSection({
   const reconcile = useMutation({
     mutationFn: async () => {
       if (!review.data) throw new Error("缺少旧配置核对信息");
-      const options = parseOptions();
-      if (options === null) throw new Error("invalid voice options");
       return reconcileMediaConfig(workspaceId!, profileId!, {
         expected_version: profileVersion ?? 0,
         review_fingerprint: review.data.review_fingerprint,
         image_model_binding_id: imageId || null,
         video_model_binding_id: videoId || null,
         voice_model_binding_id: voiceId || null,
-        voice_options: options,
+        voice_options: voiceOptions,
       });
     },
     onSuccess: () => {
@@ -139,7 +132,12 @@ export function MediaConfigSection({
   const optionsFor = (mediaType: string) =>
     (bindings.data ?? [])
       .filter((item) => item.media_type === mediaType)
-      .map((item) => ({ value: item.id, label: `${item.model_id} (${item.purpose})` }));
+      .map((item) => ({
+        value: item.id,
+        label: [item.model_id, item.connection_name].filter(Boolean).join(" · "),
+        disabled: !item.enabled,
+      }));
+  const voices = bindings.data?.find((item) => item.id === voiceId)?.voice_ids ?? [];
   const legacy = review.data?.media_config_version === 1;
 
   return (
@@ -176,18 +174,31 @@ export function MediaConfigSection({
         <span>语音默认</span>
         <Select
           value={voiceId}
-          onChange={(value) => setVoiceId(value)}
+          onChange={(value) => {
+            setVoiceId(value);
+            setVoiceOptions({});
+          }}
           options={[{ value: "", label: "未配置" }, ...optionsFor("voice")]}
         />
       </Field>
-      <Field>
-        <span>语音选项（JSON）</span>
-        <Textarea
-          value={voiceOptions}
-          onChange={(event) => setVoiceOptions(event.target.value)}
-          rows={3}
-        />
-      </Field>
+      {voiceId && (
+        <Field>
+          <span>默认音色</span>
+          {voices.length ? (
+            <Select
+              value={String(voiceOptions.voice_id || "")}
+              onChange={(value) => setVoiceOptions({ ...voiceOptions, voice_id: value })}
+              options={voices.map((v) => ({ value: v, label: v }))}
+            />
+          ) : (
+            <Input
+              value={String(voiceOptions.voice_id || "")}
+              onChange={(e) => setVoiceOptions({ ...voiceOptions, voice_id: e.target.value })}
+              placeholder="输入该语音模型支持的音色 ID"
+            />
+          )}
+        </Field>
+      )}
       {legacy ? (
         <Button disabled={reconcile.isPending} onClick={() => reconcile.mutate()}>
           核对并迁移旧媒体配置

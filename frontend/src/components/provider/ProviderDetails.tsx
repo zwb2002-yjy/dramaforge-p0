@@ -1,5 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Image as ImageIcon, MessageSquareText, Plus, Power, RefreshCw, Video } from "lucide-react";
+import {
+  Image as ImageIcon,
+  MessageSquareText,
+  Mic,
+  Plus,
+  Power,
+  RefreshCw,
+  Video,
+} from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -199,16 +207,10 @@ function LegacyProviderDetails({
   const enabledBindings = (bindings.data ?? []).filter((binding) => binding.enabled !== false);
   const existingKeys = new Set(enabledBindings.map(bindingChoiceKey));
   const discoveredIds = catalog?.discovered_model_ids ?? [];
-  const activationButton = (role: "llm" | "image" | "video", modelId: string, label: string) => {
+  const activationButton = (modelId: string, label: string) => {
+    const role = "llm";
     const active = usage.isActive(role, modelId);
-    const actionLabel =
-      role === "llm"
-        ? active
-          ? "已启用"
-          : "启用"
-        : active
-          ? `当前${role === "image" ? "生图" : "视频"}模型`
-          : `用于${role === "image" ? "生图" : "视频"}`;
+    const actionLabel = active ? "已启用" : "启用";
     return (
       <Button
         tone={active ? "ghost" : "default"}
@@ -231,7 +233,13 @@ function LegacyProviderDetails({
         <div>
           <h3>{connection.display_name}</h3>
         </div>
-        <span className="df-provider-kind">{isText ? "文本服务" : "图片 / 视频服务"}</span>
+        <span className="df-provider-kind">
+          {isText
+            ? "文本服务"
+            : plugin?.protocol_profile === "openai_speech_v1"
+              ? "语音服务"
+              : "图片 / 视频服务"}
+        </span>
       </header>
       <div className="df-manage-provider">
         <div className="df-manage-status">
@@ -376,7 +384,7 @@ function LegacyProviderDetails({
                         <span className="df-model-name">
                           <strong>{id}</strong>
                         </span>
-                        {activationButton("llm", `litellm/${connection.id}/${id}`, id)}
+                        {activationButton(`litellm/${connection.id}/${id}`, id)}
                       </li>
                     ))}
                   </ul>
@@ -394,7 +402,12 @@ function LegacyProviderDetails({
                 <ul className="df-model-list">
                   {enabledBindings.map((binding) => {
                     const state = bindingStatus(binding, plugin);
-                    const Icon = binding.media_type === "image" ? ImageIcon : Video;
+                    const Icon =
+                      binding.media_type === "voice"
+                        ? Mic
+                        : binding.media_type === "image"
+                          ? ImageIcon
+                          : Video;
                     return (
                       <li key={binding.id} data-testid={`provider-model-${binding.id}`}>
                         <Icon size={16} aria-hidden="true" />
@@ -416,11 +429,6 @@ function LegacyProviderDetails({
                           </span>
                         </span>
                         <span className={`df-status ${state.tone}`}>{state.label}</span>
-                        {activationButton(
-                          binding.media_type === "image" ? "image" : "video",
-                          `binding:${binding.id}`,
-                          binding.model_id,
-                        )}
                       </li>
                     );
                   })}

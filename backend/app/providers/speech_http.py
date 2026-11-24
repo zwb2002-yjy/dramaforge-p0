@@ -99,6 +99,14 @@ class OpenAISpeechProtocol:
 
     name = "openai_speech_v1"
 
+    @staticmethod
+    def service_root(url: str) -> str:
+        value = url.rstrip("/")
+        for suffix in ("/v1/audio/speech", "/v1"):
+            if value.endswith(suffix):
+                return value.removesuffix(suffix)
+        return value
+
     def build(self, request: SpeechRequest) -> SpeechWireRequest:
         body: dict[str, object] = {
             "model": request.model_id,

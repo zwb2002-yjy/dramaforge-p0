@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import Shot
+from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
 from app.consistency.identity_policy import identity_evidence_policy_snapshot
 from app.execution.branches import branch_priority
@@ -207,6 +208,7 @@ async def queue_branch_nodes(
     force: bool = False,
     include_missing_dependencies: bool = False,
     voice_silent: bool = False,
+    voice_selection: VoiceCommandSelection | None = None,
     formal_video_artifact_id: UUID | None = None,
     experiment_id: UUID | None = None,
     model_binding_id: UUID | None = None,
@@ -435,6 +437,7 @@ async def queue_branch_nodes(
                     project_id=project_id,
                     director_state=dict(shot.director_state or {}),
                     silent=voice_silent or not dialogue,
+                    voice_selection=voice_selection,
                 )
             ).model_dump(mode="json")
         voice_prompt = ("" if voice_silent else dialogue) if key == "voice" else prompt

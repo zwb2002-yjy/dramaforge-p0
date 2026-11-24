@@ -580,6 +580,8 @@ class ModelBindingOptionRead(BaseModel):
     purpose: str
     model_id: str
     enabled: bool
+    connection_name: str
+    voice_ids: list[str] = Field(default_factory=list)
 
 
 @router.get(
@@ -595,17 +597,25 @@ async def list_workspace_model_bindings(
     purpose: str | None = None,
 ) -> list[ModelBindingOptionRead]:
     _assert_selected_workspace(workspace_id, workspace)
-    from app.providers.models import ProviderModelBinding
+    from app.providers.catalog_models import ModelCatalogEntry
+    from app.providers.models import ProviderConnection, ProviderModelBinding
+    from app.providers.voice_binding import voice_ids_from_schema
 
-    query = select(ProviderModelBinding).where(
-        ProviderModelBinding.workspace_id == workspace_id
+    query = (
+        select(ProviderModelBinding, ProviderConnection, ModelCatalogEntry)
+        .join(ProviderConnection, ProviderConnection.id == ProviderModelBinding.connection_id)
+        .outerjoin(ModelCatalogEntry, ModelCatalogEntry.id == ProviderModelBinding.catalog_entry_id)
+        .where(
+            ProviderModelBinding.workspace_id == workspace_id,
+            ProviderConnection.workspace_id == workspace_id,
+        )
     )
     if media_type:
         query = query.where(ProviderModelBinding.media_type == media_type)
     if purpose:
         query = query.where(ProviderModelBinding.purpose == purpose)
     rows = (
-        await session.scalars(
+        await session.execute(
             query.order_by(ProviderModelBinding.media_type, ProviderModelBinding.purpose)
         )
     ).all()
@@ -615,7 +625,11 @@ async def list_workspace_model_bindings(
             media_type=row.media_type,
             purpose=row.purpose,
             model_id=row.model_id,
-            enabled=row.enabled,
+            enabled=row.enabled and connection.enabled,
+            connection_name=connection.display_name,
+            voice_ids=voice_ids_from_schema(entry.option_schema_json)
+            if entry and row.media_type == "voice"
+            else [],
         )
-        for row in rows
+        for row, connection, entry in rows
     ]

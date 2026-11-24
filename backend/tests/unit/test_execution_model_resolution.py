@@ -211,7 +211,7 @@ async def test_unverified_protocol_is_blocked_without_replacing_discovered_id_wi
 
 
 @pytest.mark.asyncio
-async def test_project_slot_beats_workspace_slot(session: AsyncSession) -> None:
+async def test_project_media_default_beats_workspace_slot(session: AsyncSession) -> None:
     project, binding, user = await _seed(session)
     session.add_all(
         [
@@ -231,7 +231,8 @@ async def test_project_slot_beats_workspace_slot(session: AsyncSession) -> None:
                 name="project",
                 version=1,
                 is_default=False,
-                bindings=_bindings(ModelSlot.VIDEO_SHOT, "agnes/unit-agnes-video"),
+                bindings={},
+                video_model_binding_id=binding.id,
                 created_by=user.id,
                 updated_by=user.id,
             ),
@@ -245,7 +246,9 @@ async def test_project_slot_beats_workspace_slot(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_project_slot_absent_inherits_workspace_slot(session: AsyncSession) -> None:
+async def test_missing_project_media_default_does_not_inherit_workspace_slot(
+    session: AsyncSession,
+) -> None:
     project, binding, user = await _seed(session)
     session.add_all(
         [
@@ -273,13 +276,15 @@ async def test_project_slot_absent_inherits_workspace_slot(session: AsyncSession
     )
     await session.flush()
     result = await _resolve(session, project)
-    assert result.status == "RESOLVED"
-    assert result.source == "workspace_profile"
-    assert result.provider_model_binding_id == binding.id
+    assert result.status == "UNAVAILABLE"
+    assert result.reason == "MODEL_BINDING_MISSING"
+    assert result.provider_model_binding_id is None
 
 
 @pytest.mark.asyncio
-async def test_no_profile_reports_legacy_binding_source(session: AsyncSession) -> None:
+async def test_no_profile_does_not_fall_back_to_legacy_project_binding(
+    session: AsyncSession,
+) -> None:
     project, binding, user = await _seed(session)
     session.add(
         ProjectProviderBinding(
@@ -293,23 +298,36 @@ async def test_no_profile_reports_legacy_binding_source(session: AsyncSession) -
     )
     await session.flush()
     result = await _resolve(session, project)
-    assert result.status == "RESOLVED"
-    assert result.source == "legacy_project_binding"
-    assert result.provider_model_binding_id == binding.id
+    assert result.status == "UNAVAILABLE"
+    assert result.reason == "MODEL_BINDING_MISSING"
+    assert result.provider_model_binding_id is None
 
 
 @pytest.mark.asyncio
 async def test_unavailable_profile_model_does_not_run_legacy_binding(session: AsyncSession) -> None:
     project, binding, user = await _seed(session)
+    inactive = ProviderModelBinding(
+        workspace_id=project.workspace_id,
+        connection_id=binding.connection_id,
+        media_type="video",
+        purpose="video",
+        model_id="disabled-project-video",
+        enabled=False,
+        catalog_entry_id=binding.catalog_entry_id,
+        created_by=user.id,
+        updated_by=user.id,
+    )
+    session.add(inactive)
+    await session.flush()
     session.add_all(
         [
             ProductionModelProfile(
                 workspace_id=project.workspace_id,
-                project_id=None,
-                name="workspace",
+                project_id=project.id,
+                name="Project with a disabled model",
                 version=1,
-                is_default=True,
-                bindings=_bindings(ModelSlot.VIDEO_SHOT, "missing/video"),
+                video_model_binding_id=inactive.id,
+                bindings={},
                 created_by=user.id,
                 updated_by=user.id,
             ),
@@ -326,6 +344,6 @@ async def test_unavailable_profile_model_does_not_run_legacy_binding(session: As
     await session.flush()
     result = await _resolve(session, project)
     assert result.status == "UNAVAILABLE"
-    assert result.source == "workspace_profile"
-    assert result.reason == "MODEL_BINDING_UNAVAILABLE"
+    assert result.source == "project_profile"
     assert result.provider_model_binding_id is None
+    assert result.reason == "MODEL_BINDING_UNAVAILABLE"

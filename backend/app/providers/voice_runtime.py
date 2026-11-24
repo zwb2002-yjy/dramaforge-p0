@@ -78,7 +78,9 @@ async def _voice_model_adapter(
     project = await session.get(Project, project_id)
     if project is None:
         raise ProviderNotConfiguredError("语音项目不可用。")
-    current = await resolve_voice_binding(session, project=project)
+    current = await resolve_voice_binding(
+        session, project=project, requested_binding_id=spec.binding_id, frozen_execution=True
+    )
     if current.status != "configured" or (
         current.binding_id,
         current.connection_revision_id,

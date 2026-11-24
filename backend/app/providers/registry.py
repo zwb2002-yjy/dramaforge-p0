@@ -110,7 +110,24 @@ def _register_defaults() -> None:
         normalize_images_base_url,
         normalize_json_video_base_url,
     )
+    from app.providers.speech_http import OpenAISpeechProtocol
 
+    register_plugin(
+        ProviderPlugin(
+            provider_type="openai_compatible_media",
+            protocol_profile="openai_speech_v1",
+            display_name="通用语音合成（WAV）",
+            default_base_url="",
+            implemented=True,
+            manual_model_ids=True,
+            base_url_normalizer=OpenAISpeechProtocol.service_root,
+            catalog_manifests=tuple(
+                m
+                for m in active_manifests_for(provider_type="openai_compatible_media")
+                if m["protocol_profile"] == "openai_speech_v1"
+            ),
+        )
+    )
     register_plugin(
         ProviderPlugin(
             provider_type="agnes",

@@ -7,7 +7,7 @@ import type {
   ProviderProbeRead,
 } from "../../features/model-controls/api";
 
-export type MediaKind = "image" | "video";
+export type MediaKind = "image" | "video" | "voice";
 
 export function pluginKey(plugin: { provider_type: string; protocol_profile: string }): string {
   return `${plugin.provider_type}/${plugin.protocol_profile}`;
@@ -186,7 +186,11 @@ export function contractChoiceKey(choice: ModelChoice): string {
   return `${choiceKey(choice)}:${choice.contractId}`;
 }
 
-export const MEDIA_LABEL: Record<MediaKind, string> = { image: "图片", video: "视频" };
+export const MEDIA_LABEL: Record<MediaKind, string> = {
+  image: "图片",
+  video: "视频",
+  voice: "语音",
+};
 
 export function probeErrorText(cause: unknown): string {
   if (cause instanceof ApiError) {

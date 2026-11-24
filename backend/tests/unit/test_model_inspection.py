@@ -8,6 +8,7 @@ from app.providers.compile_preview import CompilePreview
 from app.shared.errors import ForbiddenError, NotFoundError
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.fixtures.project_media import select_project_media
 from tests.unit.test_workbench_execution import (
     _input,
     _seed,
@@ -45,6 +46,7 @@ async def test_generation_options_expose_profile_defaults_and_compiler_owned_edi
             workspace_id=project.workspace_id,
             project_id=project.id,
             name="model defaults",
+            video_model_binding_id=binding.id,
             version=1,
             is_default=False,
             bindings={
@@ -220,18 +222,9 @@ async def test_query_current_media_binding_and_text_slot_are_distinct(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.providers.model_profiles.slots import ModelSlot
-    from app.providers.models import ProjectProviderBinding
 
     project, binding, actor = await _seed(session)
-    session.add(
-        ProjectProviderBinding(
-            project_id=project.id,
-            workspace_id=project.workspace_id,
-            purpose="video",
-            model_binding_id=binding.id,
-            updated_by=actor.id,
-        )
-    )
+    await select_project_media(session, project.id, binding)
     await session.commit()
     service = ModelInspectionService(session, actor=actor)
     report = await service.get_model_capabilities(project_id=project.id, stage="video")

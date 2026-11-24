@@ -27,7 +27,7 @@ export async function createBindings(
         await createProviderModelBinding(workspaceId, connectionId, {
           media_type: choice.mediaType,
           model_id: choice.modelId,
-          purpose: choice.mediaType === "image" ? "keyframe" : "video",
+          purpose: choice.mediaType === "image" ? "keyframe" : choice.mediaType,
           capability_contract_id: choice.contractId,
         }),
       );

@@ -141,8 +141,8 @@ def _compile_prompt(requirements: AssetCreativeRequirements, override: str | Non
 async def _resolve_image_binding(
     session: AsyncSession, *, project: Project, requested_binding_id: UUID | None
 ) -> tuple[ProviderModelBinding, ModelCatalogEntry, OperationManifest]:
-    profile = await ProductionModelProfileService(session).get_effective_for_project(
-        project=project
+    profile = await ProductionModelProfileService(session).get_project_profile(
+        project_id=project.id
     )
     binding_id = requested_binding_id or (
         profile.image_model_binding_id if profile is not None else None
@@ -453,12 +453,9 @@ async def build_asset_voice_plan(
             "voice plans require an audio asset",
             details={"code": "ASSET_VOICE_KIND"},
         )
-    binding = await resolve_voice_binding(session, project=project)
-    if body.requested_binding_id is not None and binding.binding_id != body.requested_binding_id:
-        raise ValidationAppError(
-            "single-command voice binding override is not wired yet",
-            details={"code": "ASSET_VOICE_BINDING_OVERRIDE_NOT_WIRED"},
-        )
+    binding = await resolve_voice_binding(
+        session, project=project, requested_binding_id=body.requested_binding_id
+    )
     if binding.status != "configured":
         raise ValidationAppError(
             "项目语音模型不可用；不会自动切换到其他引擎。",
@@ -466,8 +463,8 @@ async def build_asset_voice_plan(
         )
     if (
         body.voice_options_for_binding_id is not None
-        and body.voice_options_for_binding_id != binding.binding_id
-    ):
+        or (body.requested_binding_id and body.voice_options)
+    ) and body.voice_options_for_binding_id != binding.binding_id:
         raise ValidationAppError(
             "voice options belong to a different binding",
             details={"code": "ASSET_VOICE_OPTIONS_BINDING_MISMATCH"},
@@ -588,8 +585,8 @@ async def build_asset_video_plan(
             "video plans require a video asset",
             details={"code": "ASSET_VIDEO_KIND"},
         )
-    profile = await ProductionModelProfileService(session).get_effective_for_project(
-        project=project
+    profile = await ProductionModelProfileService(session).get_project_profile(
+        project_id=project.id
     )
     binding_id = body.requested_binding_id or (
         profile.video_model_binding_id if profile is not None else None

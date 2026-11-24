@@ -1054,7 +1054,11 @@ class ProviderConnectionService:
             workspace_id=workspace_id, connection_id=connection_id
         )
         plugin = _resolve_plugin(connection.provider_type, connection.protocol_profile)
-        if (media_type, purpose) not in {("image", "keyframe"), ("video", "video")}:
+        if (media_type, purpose) not in {
+            ("image", "keyframe"),
+            ("video", "video"),
+            ("voice", "voice"),
+        }:
             raise ValidationAppError("unsupported model binding purpose")
         # The entry is a capability-plugin contract. The discovered remote
         # model identity is stored separately and may reuse that contract.
@@ -1128,7 +1132,7 @@ class ProviderConnectionService:
                 "model was not returned by the current connection discovery",
                 details={"code": "MODEL_NOT_DISCOVERED"},
             )
-        operation_kind = "image.generate" if media_type == "image" else "video.generate"
+        operation_kind = f"{media_type}.generate"
         operations = entry.capability_manifest_json.get("operations") or {}
         if operation_kind not in operations:
             raise ValidationAppError(

@@ -148,7 +148,9 @@ async def test_adapter_decodes_json_audio_and_rejects_http_errors():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["unchanged", "connection", "policy", "destination", "unbound"])
+@pytest.mark.parametrize(
+    "change", ["unchanged", "project_default", "connection", "policy", "destination", "unbound"]
+)
 async def test_send_uses_confirmed_destination_and_current_policy(session, monkeypatch, change):
     from app.access.models import Workspace
     from app.access.project_data_policy import ProjectDataPolicy
@@ -163,7 +165,15 @@ async def test_send_uses_confirmed_destination_and_current_policy(session, monke
     assert spec.connection_revision_id is not None
     binding = await session.get(ProviderModelBinding, spec.binding_id)
     connection = await session.get(ProviderConnection, binding.connection_id)
-    if change == "connection":
+    if change == "project_default":
+        from app.providers.model_profiles.service import ProductionModelProfileService
+
+        profile = await ProductionModelProfileService(session).get_project_profile(
+            project_id=project.id
+        )
+        profile.voice_model_binding_id = None
+        profile.voice_options = {}
+    elif change == "connection":
         connection.base_url = "https://changed.invalid"
     elif change == "policy":
         await ProjectDataPolicy(session, actor=user, project=project).put(
@@ -202,7 +212,7 @@ async def test_send_uses_confirmed_destination_and_current_policy(session, monke
         )
         await adapter.create({"text": "fixture"})
 
-    if change == "unchanged":
+    if change in {"unchanged", "project_default"}:
         await send()
         assert seen == ["speech.example"]
     else:
