@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from decimal import Decimal
 from uuid import uuid4
 
@@ -306,10 +307,26 @@ async def test_director_state_the_design_endpoint_would_reject_fails_closed(
 
 
 @pytest.mark.asyncio
-async def test_existing_design_extensions_are_preserved_in_valid_suggestion(
+async def test_suggestion_carries_historical_planning_as_current_design_fields(
     session: AsyncSession,
 ) -> None:
     user, project, scene, shot = await _seed(session)
+    participations = [
+        {
+            "asset_id": str(uuid4()),
+            "asset_version_id": str(uuid4()),
+            "screen_role": "primary",
+            "importance": 75,
+            "position": "窗边",
+        }
+    ]
+    original = {
+        **shot.director_state,
+        "workflow_template_key": "single-character-monologue-v1",
+        "workflow_participations": participations,
+    }
+    shot.director_state = deepcopy(original)
+    await session.flush()
     result = await ShotDirectorSuggestionService(
         session, transport=DeterministicShotDirectorSuggestionTransport()
     ).suggest(
@@ -317,14 +334,17 @@ async def test_existing_design_extensions_are_preserved_in_valid_suggestion(
         actor=user,
         request=_request(scene, shot),
     )
-    assert result.suggested_director_state.root["workflow_template_key"] == "single-pass-v1"
-    assert result.suggested_director_state.root["framing"] == {
-        "shot_size": "medium",
-        "angle": "eye_level",
-    }
-    assert shot.version == 5
-    assert shot.image_prompt == "A cinematic keyframe"
-    assert shot.video_prompt == "A slow turn toward the window"
+    suggested = result.suggested_director_state.root
+    assert suggested["production_template_key"] == "single-character-monologue-v1"
+    assert suggested["production_participations"] == participations
+    assert suggested["production_planning_version"] == 2
+    assert "workflow_template_key" not in suggested and "workflow_participations" not in suggested
+    assert suggested["framing"] == {"shot_size": "medium", "angle": "eye_level"}
+    stored = await session.get(Shot, shot.id, populate_existing=True)
+    assert stored is not None and stored.director_state == original
+    assert stored.version == 5
+    assert stored.image_prompt == "A cinematic keyframe"
+    assert stored.video_prompt == "A slow turn toward the window"
 
 
 def test_request_rejects_canonical_design_fields() -> None:
