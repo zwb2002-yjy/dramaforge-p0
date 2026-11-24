@@ -40,11 +40,12 @@ class BlockSource:
     content_hash: str
     processor_profile_revision: str
 
-    def object_key(self, span: BlockSpan) -> str:
+    def object_key(self, span: BlockSpan, *, result_contract: str | None) -> str:
+        namespace = f"{result_contract}/" if result_contract else ""
         return (
             f"projects/{self.project_id}/source-blocks/{self.content_hash}/"
             f"{self.revision_id}/{self.attempt}/{self.processor_profile_revision}/"
-            f"{span.unit}-{span.index:04d}.json"
+            f"{namespace}{span.unit}-{span.index:04d}.json"
         )
 
 
@@ -113,6 +114,7 @@ async def _process_blocks(
     check_source: Callable[[], Awaitable[None]],
     block_deadline: float | None,
     max_new_blocks: int | None,
+    result_contract: str | None = None,
 ) -> list[BlockReceipt] | None:
     receipts = []
     processed = 0
@@ -122,7 +124,7 @@ async def _process_blocks(
     clock = get_running_loop().time
     for span in spans:
         await check_source()
-        key = source.object_key(span)
+        key = source.object_key(span, result_contract=result_contract)
         identity = {
             "schema_version": BLOCK_SCHEMA_VERSION,
             "source_hash": source.content_hash,
@@ -260,6 +262,7 @@ async def parse_media_with_blocks(
         processor_identity=[use.evidence() for use in plan.processors],
         parse=parse, check_source=check_source,
         block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+        result_contract=media.MEDIA_BLOCK_CONTRACT if plan.media.has_audio else None,
     )
     if receipts is None:
         return None

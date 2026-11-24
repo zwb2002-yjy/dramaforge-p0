@@ -1,7 +1,7 @@
 """Bounded audio/video extraction: FFprobe/FFmpeg plus local whisper.cpp and OCR.
 
-Audio is transcribed in fixed 30 s windows with a 1 s alignment overlap; the overlap is
-never counted twice. Video keeps its own time base, transcribes the audio track and
+Audio is transcribed in fixed 30 s windows with a 1 s alignment overlap. Repeated text
+is reconciled only where transcript segments actually overlap. Video keeps its own time base and
 samples bounded key frames for OCR/visual input. Silence, music and noise never become
 invented dialogue, and sampling is reported as sampling, not frame-by-frame review.
 """
@@ -12,7 +12,7 @@ import json
 import subprocess
 import tempfile
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from app.assets.source_processors.contracts import (
     MEDIA_TIMEOUT_SECONDS,
     BlockSpan,
     Collector,
+    FragmentDraft,
     ParsedBlock,
     ParsedSource,
     ProcessorUse,
@@ -51,6 +52,8 @@ FRAME_MAX_WIDTH = 1280
 MAX_AUDIO_WINDOW_BYTES = 2 * 1024 * 1024
 MAX_VIDEO_FRAME_BYTES = 16 * 1024 * 1024
 LOCAL_PROTOCOLS = "file,pipe"
+MEDIA_BLOCK_CONTRACT = "untrimmed-transcript-segments-v1"
+MAX_OVERLAP_TEXT = 256
 
 
 @dataclass(frozen=True)
@@ -211,9 +214,7 @@ def _window_spans(duration_ms: int) -> list[BlockSpan]:
     return spans
 
 
-def _transcribe_window(
-    data: bytes, span: BlockSpan, collector: Collector, *, duration_ms: int,
-) -> int:
+def _transcribe_window(data: bytes, span: BlockSpan, collector: Collector) -> int:
     with wave.open(BytesIO(data), "rb") as source_wave:
         pcm = source_wave.readframes(source_wave.getnframes())
     end_byte = len(pcm.rstrip(b"\x00"))
@@ -230,12 +231,9 @@ def _transcribe_window(
             target.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
             target.writeframes(pcm[first_sample * 2 : last_sample * 2])
         segments = asr.transcribe(window)
-    half_overlap = AUDIO_WINDOW_OVERLAP_MS // 2
-    owned_start = span.start + (half_overlap if span.index > 0 else 0)
-    owned_end = span.end - (half_overlap if span.end < duration_ms else 0)
     for segment in segments:
         start = decoded_start + segment.start_ms
-        if not owned_start <= start < owned_end:
+        if not span.start <= start < span.end:
             continue
         end = min(span.end, max(decoded_start + segment.end_ms, start + 1))
         collector.add(
@@ -355,6 +353,7 @@ def plan_media(source: Path, *, extension: str) -> MediaPlan:
                     "model_sha256": model_digest, "language": asr.DEFAULT_LANGUAGE,
                     "window_ms": AUDIO_WINDOW_MS, "overlap_ms": AUDIO_WINDOW_OVERLAP_MS,
                     "trim_digital_silence": True,
+                    "transcript_segments": MEDIA_BLOCK_CONTRACT,
                 }),
             )
         )
@@ -380,7 +379,7 @@ def stage_media_block(source: Path, plan: MediaPlan, span: BlockSpan) -> bytes:
 def parse_media_block(data: bytes, plan: MediaPlan, span: BlockSpan) -> ParsedBlock:
     collector = Collector()
     if span.unit == "audio_ms":
-        speech = _transcribe_window(data, span, collector, duration_ms=plan.media.duration_ms)
+        speech = _transcribe_window(data, span, collector)
         counts = {"windows": 1, "windows_with_speech": speech}
         refs = {PROCESSOR_REF, asr.PROCESSOR_REF}
     else:
@@ -391,12 +390,99 @@ def parse_media_block(data: bytes, plan: MediaPlan, span: BlockSpan) -> ParsedBl
     )
 
 
+def _same_window_boundary(earlier: FragmentDraft, later: FragmentDraft) -> bool:
+    left_index = earlier.locator.get("window_index")
+    right_index = later.locator.get("window_index")
+    left_start, left_end = earlier.locator.get("start_ms"), earlier.locator.get("end_ms")
+    right_start, right_end = later.locator.get("start_ms"), later.locator.get("end_ms")
+    return (
+        type(left_index) is int and type(right_index) is int and right_index == left_index + 1
+        and type(left_end) is int and type(right_start) is int and right_start < left_end
+        and type(left_start) is int and type(right_end) is int and left_start < right_end
+    )
+
+
+def _exact_overlap_prefix(earlier: str, later: str) -> str:
+    """Return only a literal shared suffix/prefix. Leave uncertain text intact."""
+    for size in range(min(len(earlier), len(later), MAX_OVERLAP_TEXT), 1, -1):
+        candidate = later[:size]
+        if not earlier.endswith(candidate) or not any(char.isalnum() for char in candidate):
+            continue
+        # A suffix inside an ASCII word is not evidence of a repeated word.
+        left = len(earlier) - size
+        if left and earlier[left - 1].isascii() and earlier[left - 1].isalnum() and (
+            candidate[0].isascii() and candidate[0].isalnum()
+        ):
+            continue
+        if size < len(later) and candidate[-1].isascii() and candidate[-1].isalnum() and (
+            later[size].isascii() and later[size].isalnum()
+        ):
+            continue
+        return candidate
+    return ""
+
+
+def _merge_transcripts(parts: list[ParsedBlock]) -> list[FragmentDraft]:
+    fragments: list[FragmentDraft] = []
+    preceding: list[int] = []
+    for part in parts:
+        window_start = (
+            part.fragments[0].evidence_meta.get("window_start_ms") if part.fragments else None
+        )
+        preceding = [
+            index for index in preceding
+            if isinstance(window_start, int)
+            and isinstance(end := fragments[index].locator.get("end_ms"), int)
+            and end > window_start
+        ]
+        current: list[int] = []
+        for later in part.fragments:
+            matched = None
+            for index in reversed(preceding):
+                earlier = fragments[index]
+                if not _same_window_boundary(earlier, later):
+                    continue
+                repeated = (
+                    later.text if earlier.text == later.text
+                    else _exact_overlap_prefix(earlier.text, later.text)
+                )
+                if repeated:
+                    matched = index, repeated
+                    break
+            if matched is None:
+                current.append(len(fragments))
+                fragments.append(later)
+                continue
+            index, repeated = matched
+            earlier = fragments[index]
+            if repeated == later.text:
+                continue
+            if repeated == earlier.text:
+                # The newer window has the complete phrase plus its continuation.
+                fragments[index] = later
+                current.append(index)
+            else:
+                suffix = later.text[len(repeated):].lstrip()
+                if suffix:
+                    current.append(len(fragments))
+                    fragments.append(replace(
+                        later,
+                        text=suffix,
+                        locator={**later.locator, "char_end": len(suffix)},
+                        evidence_meta={
+                            **later.evidence_meta,
+                            "window_prefix_chars_removed": len(later.text) - len(suffix),
+                        },
+                    ))
+        preceding = current
+    return fragments
+
+
 def merge_media_blocks(plan: MediaPlan, parts: list[ParsedBlock]) -> ParsedSource:
     if len(parts) != len(plan.spans):
         raise SourceParseError("source_block_incomplete")
     collector = Collector()
-    for part in parts:
-        collector.extend(list(part.fragments))
+    collector.extend(_merge_transcripts(parts))
     windows = sum(part.counts.get("windows", 0) for part in parts)
     windows_with_speech = sum(part.counts.get("windows_with_speech", 0) for part in parts)
     frames = sum(part.counts.get("frames", 0) for part in parts)

@@ -7,15 +7,19 @@ stubbed: a missing component fails the case instead of being replaced by a cloud
 
 from __future__ import annotations
 
+import hashlib
 import io
 import subprocess
 import wave
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
+from app.assets.source_blocks import BlockSource, parse_media_with_blocks
 from app.assets.source_parser import SourceParseError, parse_source
 from app.assets.source_processors import asr, media
+from app.storage.minio_store import InMemoryObjectStore
 from PIL import Image, ImageDraw, ImageFont
 
 FONT_CANDIDATES = (
@@ -150,7 +154,7 @@ def test_silence_never_becomes_invented_dialogue(tmp_path):
     assert parsed.coverage["complete"] is True
 
 
-def test_audio_overlap_has_one_owner_on_each_side_of_the_midpoint(tmp_path, monkeypatch):
+def test_audio_overlap_deduplicates_multiple_identical_timed_segments(tmp_path, monkeypatch):
     wav = _speech_wav(tmp_path)
     plan = media.plan_media(wav, extension=".wav")
     buffer = io.BytesIO()
@@ -158,8 +162,8 @@ def test_audio_overlap_has_one_owner_on_each_side_of_the_midpoint(tmp_path, monk
         stream.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
         stream.writeframes(b"\x01\x00" * 16_000)
     data = buffer.getvalue()
-    plan = replace(plan, media=replace(plan.media, duration_ms=60_000))
-    spans = media._window_spans(60_000)
+    spans = media._window_spans(58_000)
+    plan = replace(plan, spans=tuple(spans))
     offset = 0
 
     def transcribe(_source):
@@ -172,12 +176,98 @@ def test_audio_overlap_has_one_owner_on_each_side_of_the_midpoint(tmp_path, monk
     first = media.parse_media_block(data, plan, spans[0])
     offset = 29_000
     second = media.parse_media_block(data, plan, spans[1])
-    assert [(draft.text, draft.locator["start_ms"]) for draft in first.fragments] == [
+    assert len(first.fragments) == len(second.fragments) == 2
+    parsed = media.merge_media_blocks(plan, [first, second])
+    assert [(draft.text, draft.locator["start_ms"]) for draft in parsed.fragments] == [
         ("古桥", 29_300),
-    ]
-    assert [(draft.text, draft.locator["start_ms"]) for draft in second.fragments] == [
         ("水乡", 29_700),
     ]
+
+
+@pytest.mark.parametrize(
+    ("earlier", "later", "expected", "removed"),
+    [
+        ("乌镇古桥", "乌镇古桥至今仍在原址", ["乌镇古桥至今仍在原址"], 0),
+        ("导游介绍乌镇古桥", "乌镇古桥至今仍在原址", ["导游介绍乌镇古桥", "至今仍在原址"], 4),
+        (
+            "导游介绍乌镇石桥", "乌镇古桥至今仍在原址",
+            ["导游介绍乌镇石桥", "乌镇古桥至今仍在原址"], 0,
+        ),
+    ],
+)
+def test_audio_keeps_continuation_starting_in_overlap(
+    earlier, later, expected, removed, tmp_path, monkeypatch,
+):
+    wav = _speech_wav(tmp_path)
+    plan = media.plan_media(wav, extension=".wav")
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as stream:
+        stream.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+        stream.writeframes(b"\x01\x00" * 16_000)
+    spans = media._window_spans(58_000)
+    plan = replace(plan, spans=tuple(spans))
+    segments = iter([[asr.TranscriptSegment(earlier, 28_900, 30_000)], [
+        asr.TranscriptSegment(later, 100, 5_000),
+    ]])
+    monkeypatch.setattr(asr, "transcribe", lambda _source: next(segments))
+    parts = [media.parse_media_block(buffer.getvalue(), plan, span) for span in spans]
+    # The second original receipt contains the complete phrase, even though
+    # its segment begins in the first 500 ms of the overlap.
+    assert parts[1].fragments[0].text == later
+    parsed = media.merge_media_blocks(plan, parts)
+    assert [fragment.text for fragment in parsed.fragments] == expected
+    continuation = parsed.fragments[-1]
+    assert continuation.locator["start_ms"] == 29_100
+    assert continuation.locator["end_ms"] == 34_000
+    assert continuation.locator["window_index"] == 1
+    assert continuation.evidence_meta.get("window_prefix_chars_removed", 0) == removed
+
+
+async def test_resumed_overlap_reuses_original_window_and_keeps_the_same_continuation(
+    tmp_path, monkeypatch,
+):
+    original = tmp_path / "cross-window.wav"
+    sample_rate = 16_000
+    with wave.open(str(original), "wb") as stream:
+        stream.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
+        stream.writeframes(b"\x01\x00" * sample_rate * 58)
+    source = BlockSource(
+        uuid4(), uuid4(), 1, hashlib.sha256(original.read_bytes()).hexdigest(), "b" * 64,
+    )
+    calls = []
+
+    def transcribe(window):
+        with wave.open(str(window), "rb") as stream:
+            seconds = stream.getnframes() // sample_rate
+        calls.append(seconds)
+        if seconds == 30:
+            return [asr.TranscriptSegment("导游介绍乌镇古桥", 28_900, 30_000)]
+        assert seconds == 29
+        return [asr.TranscriptSegment("乌镇古桥至今仍在原址", 100, 5_000)]
+
+    async def check_source():
+        return None
+
+    async def extract(store, limit=None):
+        return await parse_media_with_blocks(
+            original, extension=".wav", store=store, source=source, check_source=check_source,
+            block_deadline=None, max_new_blocks=limit,
+        )
+
+    monkeypatch.setattr(asr, "transcribe", transcribe)
+    continuous = await extract(InMemoryObjectStore())
+    assert calls == [30, 29]
+    calls.clear()
+    resumed_store = InMemoryObjectStore()
+    assert await extract(resumed_store, 1) is None
+    assert calls == [30]
+    resumed = await extract(resumed_store)
+    assert calls == [30, 29]
+    assert resumed == continuous and resumed is not None
+    assert len(resumed.processor_evidence["blocks"]) == 2
+    continuation = resumed.fragments[-1]
+    assert continuation.text == "至今仍在原址"
+    assert (continuation.locator["start_ms"], continuation.locator["end_ms"]) == (29_100, 34_000)
 
 
 def test_video_keeps_time_base_samples_frames_and_transcribes_audio(tmp_path):
