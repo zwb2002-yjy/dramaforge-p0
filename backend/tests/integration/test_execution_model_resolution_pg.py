@@ -11,7 +11,7 @@ import os
 from collections.abc import AsyncGenerator
 from datetime import date
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
@@ -20,8 +20,6 @@ from app.production.models import GraphVersion, ProductionGraph, definition_hash
 from app.providers.capabilities import Capability
 from app.providers.catalog_loader import hash_manifest
 from app.providers.catalog_models import ModelCatalogEntry
-from app.providers.model_profiles.orm import ProductionModelProfile
-from app.providers.model_profiles.slots import ModelSlot
 from app.providers.model_resolution import ExecutionModelResolver
 from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.security.models import EncryptedProviderCredential
@@ -29,6 +27,7 @@ from app.shared.db import set_rls_context
 from pg_support import available, database_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.project_media import select_project_media
 from tests.unit.model_infra_fixture import unit_video_manifest
 
 
@@ -52,17 +51,6 @@ async def pg_session() -> AsyncGenerator[AsyncSession, None]:
         finally:
             await session.rollback()
     await engine.dispose()
-
-
-def _profile_bindings(binding_id: UUID) -> dict[str, object]:
-    return {
-        ModelSlot.VIDEO_SHOT.value: {
-            "slot": ModelSlot.VIDEO_SHOT.value,
-            "model_id": f"binding:{binding_id}",
-            "native_options": {"seed": 7},
-            "enabled": True,
-        }
-    }
 
 
 @pytest.mark.asyncio
@@ -158,19 +146,7 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     )
     pg_session.add(binding)
     await pg_session.flush()
-    profile = ProductionModelProfile(
-        workspace_id=workspace.id,
-        project_id=project.id,
-        name="Default video",
-        version=1,
-        is_default=True,
-        video_model_binding_id=binding.id,
-        bindings=_profile_bindings(binding.id),
-        created_by=user.id,
-        updated_by=user.id,
-    )
-    pg_session.add(profile)
-    await pg_session.flush()
+    await select_project_media(pg_session, project.id, binding)
 
     resolution = await ExecutionModelResolver(pg_session).resolve(
         project=project,
@@ -180,7 +156,7 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     )
     assert resolution.status == "RESOLVED"
     assert resolution.source == "project_profile"
-    assert resolution.native_options == {"seed": 7}
+    assert resolution.native_options == {}
     snapshot = resolution.model_dump(mode="json")
     assert snapshot["provider_model_binding_id"] == str(binding.id)
     assert snapshot["provider_connection_id"] == str(connection.id)

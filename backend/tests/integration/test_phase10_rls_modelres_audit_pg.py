@@ -43,6 +43,8 @@ from app.production.workbench_execution import (
 from app.providers.catalog_loader import hash_manifest
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.model_profiles.orm import ProductionModelProfile
+from app.providers.model_profiles.schemas import ProjectProfileUpdate
+from app.providers.model_profiles.service import ProductionModelProfileService
 from app.providers.model_profiles.slots import ModelSlot
 from app.providers.models import (
     ProviderConnection,
@@ -643,7 +645,6 @@ async def _seed_professional_resolution(session: AsyncSession, suffix: str) -> d
         "keyframe": keyframe,
         "credential_revision": credential_revision,
         "connection_revision": connection_revision,
-        "profile": profile,
     }
 
 
@@ -663,43 +664,51 @@ async def test_phase10_professional_resolution_no_bypass_pg(pg_session: AsyncSes
     )
 
     service = WorkbenchExecutionService(pg_session, user_id=user.id)
-    # A saved Profile option must be consumed, not silently ignored. The
-    # controlled Agnes contract does not declare seed, so reject it before any
-    # run exists; explicitly repair the test Profile before testing dispatch.
+    request = WorkbenchExecutionInput(
+        project_id=project.id,
+        stage="video",
+        shot_id=shot.id,
+        prompt="Lin Xia turns at the corner",
+        semantic_intent={"action": "turn"},
+        mode_id="explicit_binding",
+    )
+    # Older profile options block generation until the user confirms an exact
+    # current selection. The old slot remains available as historical evidence.
     with pytest.raises(WorkbenchExecutionError) as invalid_profile:
-        await service.build_plan(
-            project=project,
-            execution_input=WorkbenchExecutionInput(
-                project_id=project.id,
-                stage="video",
-                shot_id=shot.id,
-                prompt="Lin Xia turns at the corner",
-                semantic_intent={"action": "turn"},
-                mode_id="explicit_binding",
-            ),
-        )
-    assert invalid_profile.value.details["code"] == "MODEL_OPTION_UNDECLARED"
-    assert invalid_profile.value.details["option"] == "seed"
+        await service.build_plan(project=project, execution_input=request)
+    assert invalid_profile.value.details["code"] == "MODEL_MEDIA_REVIEW_REQUIRED"
     assert (
         await pg_session.scalar(select(NodeRun.id).where(NodeRun.project_id == project.id)) is None
     )
-    profile = seed["profile"]
-    profile.bindings = {
-        slot: {**value, "native_options": {}} for slot, value in profile.bindings.items()
-    }
-    profile.version += 1
-    await pg_session.flush()
-    plan = await service.build_plan(
+    profiles = ProductionModelProfileService(pg_session)
+    review = await profiles.read_project_configuration(project)
+    assert review.migration_state == "needs_review" and review.review_fingerprint
+    updated = await profiles.save_project_configuration(
         project=project,
-        execution_input=WorkbenchExecutionInput(
-            project_id=project.id,
-            stage="video",
-            shot_id=shot.id,
-            prompt="Lin Xia turns at the corner",
-            semantic_intent={"action": "turn"},
-            mode_id="explicit_binding",
-        ),
+        actor_id=user.id,
+        body=ProjectProfileUpdate.model_validate({
+            "expected_version": review.version,
+            "media": {"image": None, "video": {"model_binding_id": binding.id}, "voice": None},
+            "resolve_configuration": {"review_fingerprint": review.review_fingerprint},
+        }),
     )
+    archived_slot = updated.bindings["historical_media_slots"][ModelSlot.VIDEO_SHOT.value]
+    assert archived_slot["native_options"] == {"seed": 7}
+    assert ModelSlot.VIDEO_SHOT.value not in updated.bindings
+
+    original_design = shot.director_state
+    shot.director_state = {"generation_settings": {"video": {"native_options": {"seed": 7}}}}
+    await pg_session.flush()
+    with pytest.raises(WorkbenchExecutionError) as invalid_shot:
+        await service.build_plan(project=project, execution_input=request)
+    assert invalid_shot.value.details["code"] == "MODEL_OPTION_UNDECLARED"
+    assert invalid_shot.value.details["option"] == "seed"
+    assert (
+        await pg_session.scalar(select(NodeRun.id).where(NodeRun.project_id == project.id)) is None
+    )
+    shot.director_state = original_design
+    await pg_session.flush()
+    plan = await service.build_plan(project=project, execution_input=request)
     assert plan.resolved_model.status == "RESOLVED"
     assert plan.resolved_model.source == "project_profile"
     assert plan.resolved_model.provider_model_binding_id == binding.id
@@ -708,19 +717,10 @@ async def test_phase10_professional_resolution_no_bypass_pg(pg_session: AsyncSes
     assert plan.credential_revision_id == credential_revision.id
     assert plan.resolved_model.provider_connection_revision_id == connection_revision.id
     assert plan.resolved_model.credential_revision_id == credential_revision.id
+    assert plan.resolved_model.native_options == {}
     assert not plan.capability_gaps
 
-    run = await service.create_and_dispatch(
-        project=project,
-        execution_input=WorkbenchExecutionInput(
-            project_id=project.id,
-            stage="video",
-            shot_id=shot.id,
-            prompt="Lin Xia turns at the corner",
-            semantic_intent={"action": "turn"},
-            mode_id="explicit_binding",
-        ),
-    )
+    run = await service.create_and_dispatch(project=project, execution_input=request)
     await pg_session.flush()
     stored = await pg_session.scalar(select(NodeRun.input_snapshot).where(NodeRun.id == run.id))
     assert stored is not None
