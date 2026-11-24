@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from app.maintenance.backup_manifest import (
@@ -12,6 +13,7 @@ from app.maintenance.backup_manifest import (
     DeploymentMember,
     build_manifest,
 )
+from app.maintenance.resource_restore import restore_resources
 from app.maintenance.restore_target import (
     BucketTarget,
     DatabaseTarget,
@@ -112,6 +114,24 @@ def test_complete_isolated_target_mapping_is_accepted() -> None:
         "media-restore",
         "sources-restore",
     ]
+
+
+@pytest.mark.parametrize("dsn", ["host=restore-pg password=synthetic", "postgresql://[invalid"])
+def test_invalid_database_credential_is_reported_without_opening_a_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dsn: str,
+) -> None:
+    monkeypatch.setenv("RESTORE_TEST_DSN", dsn)
+    monkeypatch.setattr(
+        "app.maintenance.resource_restore.psycopg.connect",
+        lambda *_args, **_kwargs: pytest.fail("invalid DSN reached the database"),
+    )
+    config = _config(databases=[
+        replace(target, credential_ref="RESTORE_TEST_DSN") for target in _databases()
+    ])
+    with pytest.raises(BackupManifestError) as error:
+        restore_resources(tmp_path, _manifest(), config)
+    assert error.value.code == "RESTORE_DB_DSN_INVALID"
+    assert dsn not in str(error.value)
 
 
 def test_every_manifest_member_must_be_mapped() -> None:

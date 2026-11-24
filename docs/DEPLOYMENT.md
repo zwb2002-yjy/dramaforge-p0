@@ -524,7 +524,8 @@ restore-verify --repository <local-dir> --snapshot <full-id> --receipt <backup-r
 `target-config` 使用 `owner_task`、`databases`、`buckets`。数据库成员填写 `source_role`、`source_server_identity`、
 `source_database`、`source_schema`、`target_server_identity`、`target_database`、`target_schema`、`credential_ref`。
 数据库身份取实际 PostgreSQL system identifier；当前支持原 schema 名还原。每个目标库应独立预置为空库，其数据库注释为
-`dramaforge-restore:<owner_task>`；凭据引用为容器环境变量名，对应包括 host 和目标 database 的完整 PostgreSQL DSN。
+`dramaforge-restore:<owner_task>`。凭据引用为容器环境变量名，对应包括 host 和目标 database 的完整 PostgreSQL URI。
+URI 无效或与指定目标库不符时，恢复校验返回 `RESTORE_DB_DSN_INVALID`。
 桶成员填写 `source_endpoint_identity`、`source_bucket`、`target_endpoint_identity`、`target_bucket`、`credential_ref`。
 目标 endpoint 身份取 MinIO 实际 deploymentID。空目标桶标签 `dramaforge-restore-task` 取本次 owner_task；
 凭据环境变量保存由 `endpoint`、`access_key`、`secret_key` 组成的 JSON。目标凭据须能读取这些身份、枚举版本和执行受限恢复。

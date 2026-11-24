@@ -22,7 +22,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.maintenance.backup_manifest import BackupManifestError
-from app.maintenance.backup_runner import pg_client_environment
+from app.maintenance.backup_runner import BackupAborted, pg_client_environment
 from app.maintenance.postgres_inventory import (
     CATALOG,
     PENDING_IDENTITIES,
@@ -230,7 +230,10 @@ def restore_resources(
             if target.target_schema != target.source_schema:
                 raise fail("RESTORE_SCHEMA_REMAP_UNSUPPORTED")
             dsn = _credential(target.credential_ref)
-            env = pg_client_environment(dsn, target.target_database)
+            try:
+                env = pg_client_environment(dsn, target.target_database)
+            except (BackupAborted, psycopg.ProgrammingError):
+                raise fail("RESTORE_DB_DSN_INVALID") from None
             cursor = stack.enter_context(psycopg.connect(dsn, autocommit=True)).cursor()
             identity = cursor.execute(
                 "SELECT system_identifier::text, current_database(), host(inet_server_addr()), "
