@@ -30,6 +30,10 @@ from app.shared.pg_enums import GRAPH_STATUS, col_enum
 class ProductionGraph(Base):
     __tablename__ = "production_graphs"
     __table_args__ = (
+        CheckConstraint(
+            "scope_type IN ('shot','episode','shot_experiment','project','asset')",
+            name="production_graphs_scope_type_check",
+        ),
         UniqueConstraint(
             "project_id",
             "scope_type",

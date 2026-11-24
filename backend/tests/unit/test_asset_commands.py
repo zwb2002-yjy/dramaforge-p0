@@ -53,6 +53,10 @@ def _manifest() -> dict:
 
 @pytest.fixture
 async def world(session: AsyncSession):
+    return await seed_asset_command_world(session)
+
+
+async def seed_asset_command_world(session: AsyncSession):
     suffix = uuid4().hex[:8]
     user = User(email=f"cmd-{suffix}@example.com", display_name="C", password_hash="x")
     session.add(user)
@@ -212,7 +216,7 @@ async def world(session: AsyncSession):
     )
     session.add(profile)
     from app.providers.catalog_loader import hash_manifest
-    from model_infra_fixture import unit_video_manifest
+    from tests.unit.model_infra_fixture import unit_video_manifest
 
     video_manifest = unit_video_manifest()
     video_manifest["operations"]["video.generate"].setdefault("output_options", {})[
