@@ -30,16 +30,36 @@ export async function copyScene(projectId: string, sceneId: string): Promise<{ i
   );
 }
 
+export async function previewSceneOrder(
+  projectId: string,
+  sceneId: string,
+  targetSceneId: string,
+  newSceneNumber: number,
+) {
+  return apiSend<components["schemas"]["SceneOperationPreviewRead"]>(
+    "POST",
+    `/api/v1/projects/${projectId}/scenes/${sceneId}/reorder-preview`,
+    { target_scene_id: targetSceneId, new_scene_number: newSceneNumber },
+    await fetchCsrf(),
+  );
+}
+
 export async function reorderScene(
   projectId: string,
   sceneId: string,
   newSceneNumber: number,
+  targetSceneId: string,
+  fingerprint: string,
 ): Promise<{ id: string; scene_number: number }> {
   const csrf = await fetchCsrf();
   return apiSend<{ id: string; scene_number: number }>(
     "POST",
     `/api/v1/projects/${projectId}/scenes/${sceneId}/reorder`,
-    { new_scene_number: newSceneNumber },
+    {
+      new_scene_number: newSceneNumber,
+      target_scene_id: targetSceneId,
+      preview_fingerprint: fingerprint,
+    },
     csrf,
   );
 }

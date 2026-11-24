@@ -8,9 +8,10 @@ persisted/domain serialized state such as ``SceneDesignState``).
 
 from __future__ import annotations
 
+from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.api.v1.schemas.common import ArtifactSummaryRead
 from app.api.v1.schemas.workbench import BindingRead, ShotLiteRead
@@ -37,8 +38,21 @@ class SceneSummaryRead(BaseModel):
 
 
 class SceneActionRead(BaseModel):
+    merge_history_id: UUID | None = None
     id: UUID
     scene_number: int
+
+
+class SceneMergeHistoryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    episode_id: UUID
+    kept_scene_id: UUID
+    absorbed_scene_id: UUID
+    actor_id: UUID
+    preview_fingerprint: str
+    before: dict[str, object]
+    created_at: datetime
 
 
 class SceneCoreRead(BaseModel):
@@ -53,6 +67,13 @@ class SceneCoreRead(BaseModel):
     design_state: dict[str, object]
 
 
+class SceneNumberChange(BaseModel):
+    id: UUID
+    label: str
+    previous: int
+    next: int
+
+
 class SceneOperationPreviewRead(BaseModel):
     """Preview for split/merge destructive ops.
 
@@ -62,6 +83,9 @@ class SceneOperationPreviewRead(BaseModel):
     """
 
     scene_id: UUID
+    preview_fingerprint: str
+    scene_number_changes: list[SceneNumberChange] | None = None
+    new_scene_number: int | None = None
     at_shot_number: int | None = None
     new_scene_hint: str | None = None
     kept_scene_name: str | None = None

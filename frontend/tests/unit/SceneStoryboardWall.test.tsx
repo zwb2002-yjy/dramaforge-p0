@@ -131,12 +131,52 @@ function mockBackend() {
     if (url.includes("/copy") && method === "POST") {
       return json({ id: "scene-3" }, 201);
     }
+    if (url.endsWith("/reorder-preview")) {
+      return json({
+        scene_id: "scene-1",
+        new_scene_number: 2,
+        preview_fingerprint: "d".repeat(64),
+        scene_number_changes: [
+          { id: "scene-1", label: "Studio", previous: 1, next: 2 },
+          { id: "scene-2", label: "Street", previous: 2, next: 1 },
+        ],
+      });
+    }
     return json({});
   });
   return calls;
 }
 
 describe("SceneStoryboardWall", () => {
+  it("previews the affected order and sends the frozen decision only on confirmation", async () => {
+    const calls = mockBackend();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SceneStoryboardWall projectId="project-1" />
+      </QueryClientProvider>,
+    );
+    const [left, right] = await screen.findAllByTestId("scene-card");
+    const drop = () => {
+      fireEvent.dragStart(left.querySelector("header")!);
+      fireEvent.drop(right.querySelector("header")!);
+    };
+    drop();
+    let dialog = await screen.findByRole("dialog", { name: "确认场景排序" });
+    expect(dialog).toHaveTextContent("Studio · 第 1 场 → 第 2 场");
+    expect(calls.filter((c) => c.url.endsWith("/reorder"))).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    drop();
+    dialog = await screen.findByRole("dialog", { name: "确认场景排序" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认调整" }));
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/reorder"))).toHaveLength(1));
+    const apply = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/reorder"));
+    expect(JSON.parse(String(apply![1]?.body))).toEqual({
+      new_scene_number: 2,
+      target_scene_id: "scene-2",
+      preview_fingerprint: "d".repeat(64),
+    });
+  });
   it("renders scene cards with counts and status", async () => {
     mockBackend();
     const queryClient = new QueryClient();

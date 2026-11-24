@@ -79,7 +79,7 @@ def test_scene_split_preview_then_split(client: TestClient) -> None:
     project_id, scene_1, _ = _project_with_two_scenes(client)
     preview = client.post(
         f"/api/v1/projects/{project_id}/scenes/{scene_1}/split-preview",
-        json={"at_shot_number": 2},
+        json={"at_shot_number": 2, "location_name": "Studio B", "time_of_day": "night"},
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert preview.status_code == 200, preview.text
@@ -89,6 +89,7 @@ def test_scene_split_preview_then_split(client: TestClient) -> None:
         f"/api/v1/projects/{project_id}/scenes/{scene_1}/split",
         json={
             "at_shot_number": 2,
+            "preview_fingerprint": preview.json()["preview_fingerprint"],
             "location_name": "Studio B",
             "time_of_day": "night",
         },
@@ -113,7 +114,10 @@ def test_scene_merge_preview_then_merge(client: TestClient) -> None:
 
     merged = client.post(
         f"/api/v1/projects/{project_id}/scenes/{scene_1}/merge",
-        json={"target_scene_id": scene_2},
+        json={
+            "target_scene_id": scene_2,
+            "preview_fingerprint": preview.json()["preview_fingerprint"],
+        },
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert merged.status_code == 200, merged.text
@@ -124,9 +128,14 @@ def test_scene_merge_preview_then_merge(client: TestClient) -> None:
 
 def test_scene_reorder_and_cross_project_isolation(client: TestClient) -> None:
     project_id, scene_1, scene_2 = _project_with_two_scenes(client)
+    preview = client.post(
+        f"/api/v1/projects/{project_id}/scenes/{scene_1}/reorder-preview",
+        json={"new_scene_number": 5},
+    )
+    assert preview.status_code == 200
     reordered = client.post(
         f"/api/v1/projects/{project_id}/scenes/{scene_1}/reorder",
-        json={"new_scene_number": 5},
+        json={"new_scene_number": 5, "preview_fingerprint": preview.json()["preview_fingerprint"]},
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert reordered.status_code == 200, reordered.text
@@ -141,9 +150,7 @@ def test_scene_reorder_and_cross_project_isolation(client: TestClient) -> None:
         },
     )
     assert intruder.status_code in {200, 201}, intruder.text
-    client.headers["X-Workspace-Id"] = str(
-        client.get("/api/v1/workspaces").json()[0]["id"]
-    )
+    client.headers["X-Workspace-Id"] = str(client.get("/api/v1/workspaces").json()[0]["id"])
     assert (
         client.post(
             f"/api/v1/projects/{project_id}/scenes/{scene_1}/copy",
@@ -155,16 +162,32 @@ def test_scene_reorder_and_cross_project_isolation(client: TestClient) -> None:
 
 def test_split_and_merge_with_multiple_later_siblings(client: TestClient) -> None:
     project_id, first, second = _project_with_two_scenes(client)
-    copied = client.post(f"/api/v1/projects/{project_id}/scenes/{second}/copy",
-                         headers={CSRF_HEADER: _csrf(client)})
+    copied = client.post(
+        f"/api/v1/projects/{project_id}/scenes/{second}/copy", headers={CSRF_HEADER: _csrf(client)}
+    )
     assert copied.status_code == 201, copied.text
-    split = client.post(f"/api/v1/projects/{project_id}/scenes/{first}/split",
-                        json={"at_shot_number": 2}, headers={CSRF_HEADER: _csrf(client)})
+    preview = client.post(
+        f"/api/v1/projects/{project_id}/scenes/{first}/split-preview", json={"at_shot_number": 2}
+    )
+    split = client.post(
+        f"/api/v1/projects/{project_id}/scenes/{first}/split",
+        json={"at_shot_number": 2, "preview_fingerprint": preview.json()["preview_fingerprint"]},
+        headers={CSRF_HEADER: _csrf(client)},
+    )
     assert split.status_code == 201, split.text
     split_id = split.json()["id"]
-    merged = client.post(f"/api/v1/projects/{project_id}/scenes/{first}/merge",
-                         json={"target_scene_id": split_id},
-                         headers={CSRF_HEADER: _csrf(client)})
+    preview = client.post(
+        f"/api/v1/projects/{project_id}/scenes/{first}/merge-preview",
+        json={"target_scene_id": split_id},
+    )
+    merged = client.post(
+        f"/api/v1/projects/{project_id}/scenes/{first}/merge",
+        json={
+            "target_scene_id": split_id,
+            "preview_fingerprint": preview.json()["preview_fingerprint"],
+        },
+        headers={CSRF_HEADER: _csrf(client)},
+    )
     assert merged.status_code == 200, merged.text
     scenes = client.get(f"/api/v1/projects/{project_id}/scenes").json()
     assert sorted(row["scene_number"] for row in scenes) == [1, 2, 3]
@@ -173,10 +196,80 @@ def test_split_and_merge_with_multiple_later_siblings(client: TestClient) -> Non
 
 def test_duplicate_shot_numbers_return_validation_error(client: TestClient) -> None:
     project_id, _, _ = _project_with_two_scenes(client)
-    response = client.post(f"/api/v1/projects/{project_id}/scripts/import",
-        json={"filename": "duplicate.md", "text":
-              "# Episode 1 - Demo\n## Scene 1 - Studio / day\n"
-              "### Shot 2 - wide\nVisual: A\n### Shot 2 - wide\nVisual: B\n"},
-        headers={CSRF_HEADER: _csrf(client)})
+    response = client.post(
+        f"/api/v1/projects/{project_id}/scripts/import",
+        json={
+            "filename": "duplicate.md",
+            "text": "# Episode 1 - Demo\n## Scene 1 - Studio / day\n"
+            "### Shot 2 - wide\nVisual: A\n### Shot 2 - wide\nVisual: B\n",
+        },
+        headers={CSRF_HEADER: _csrf(client)},
+    )
     assert response.status_code == 422, response.text
     assert response.json()["details"]["code"] == "SCRIPT_DUPLICATE_NUMBER"
+
+
+def test_structure_changes_require_current_preview_and_leave_full_merge_history(
+    client: TestClient,
+) -> None:
+    project, keep, absorb = _project_with_two_scenes(client)
+    root = f"/api/v1/projects/{project}"
+    before = [client.get(f"{root}/scenes/{s}/workspace").json() for s in (keep, absorb)]
+    assert all(w["scene"]["id"] for w in before)
+    episode = before[0]["scene"]["episode_id"]
+    base = f"{root}/scenes/{keep}"
+
+    def confirm(op, data):
+        return client.post(base + "/" + op, json=data, headers={CSRF_HEADER: _csrf(client)})
+
+    def preview(op, data):
+        response = client.post(base + "/" + op + "-preview", json=data)
+        assert response.status_code == 200, response.text
+        return response.json()["preview_fingerprint"]
+
+    params = {"target_scene_id": absorb}
+    split = {"at_shot_number": 2, "location_name": "另一个场景"}
+    reorder = {"new_scene_number": 2, "target_scene_id": absorb}
+    stale_merge = preview("merge", params)
+    stale_split = preview("split", split)
+    assert confirm("merge", params).status_code == 422
+    assert (
+        confirm(
+            "split", {**split, "location_name": "different", "preview_fingerprint": stale_split}
+        ).status_code
+        == 409
+    )
+    approved = preview("reorder", reorder)
+    assert confirm("reorder", {**reorder, "preview_fingerprint": approved}).status_code == 200
+    assert [
+        s["id"]
+        for s in sorted(client.get(f"{root}/scenes").json(), key=lambda s: s["scene_number"])
+    ] == [absorb, keep]
+    for op, cmd, stamp in [
+        ("merge", params, stale_merge),
+        ("split", split, stale_split),
+        ("reorder", {"new_scene_number": 5}, approved),
+    ]:
+        assert confirm(op, {**cmd, "preview_fingerprint": stamp}).status_code == 409
+    history = f"{root}/episodes/{episode}/scene-merge-history"
+    assert client.get(history).json() == []
+    token = preview("merge", params)
+    applied = confirm("merge", {**params, "preview_fingerprint": token})
+    assert applied.status_code == 200, applied.text
+    records = client.get(history).json()
+    assert len(records) == 1 and records[0]["id"] == applied.json()["merge_history_id"]
+    snap = records[0]["before"]
+    assert {s["id"]: s["synopsis"] for s in snap["scenes"]} == {
+        w["scene"]["id"]: w["scene"]["synopsis"] for w in before
+    }
+    assert all("design_state" in s and "version" in s for s in snap["scenes"])
+    old = {
+        shot["id"]: (w["scene"]["id"], shot["shot_number"], shot["visual_description"])
+        for w in before
+        for shot in w["shots"]
+    }
+    assert {
+        s["id"]: (s["scene_id"], s["shot_number"], s["visual_description"]) for s in snap["shots"]
+    } == old
+    final = client.get(base + "/workspace").json()
+    assert {s["id"] for s in final["shots"]} == set(old)

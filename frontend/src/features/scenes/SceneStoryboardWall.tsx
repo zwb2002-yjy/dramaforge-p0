@@ -2,6 +2,7 @@ import {
   PageHeader,
   EmptyState,
   Button,
+  Dialog,
   ActionLink,
   Alert,
   SegmentedControl,
@@ -21,7 +22,7 @@ import "./scene-wall-surface.css";
 
 import { queryKeys } from "../../lib/queryKeys";
 import { timeOfDayLabel } from "../../lib/sceneLabels";
-import { copyScene, fetchScenes, reorderScene } from "./api";
+import { copyScene, fetchScenes, previewSceneOrder, reorderScene } from "./api";
 
 type SceneStoryboardWallProps = { projectId: string };
 type WallSelection = { projectId: string; filter: SceneMediaFilter; sceneId: string | null };
@@ -62,7 +63,17 @@ function readSelection(projectId: string): WallSelection {
 /** Every scene exposes its shots; offscreen galleries defer their own workspace reads. */
 export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
   const queryClient = useQueryClient();
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [move, setMove] = useState<{
+    projectId: string;
+    sceneId: string;
+    targetId: string;
+    number: number;
+    preview: Awaited<ReturnType<typeof previewSceneOrder>>;
+  } | null>(null);
+  const viewProject = useRef(projectId);
+  viewProject.current = projectId;
+  const previewGeneration = useRef(0);
   const [collapsedScenes, setCollapsedScenes] = useState<Set<string>>(() => new Set());
   const [selection, setSelection] = useState<WallSelection>(() => readSelection(projectId));
   const current = selection.projectId === projectId ? selection : readSelection(projectId);
@@ -97,10 +108,43 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
     mutationFn: (sceneId: string) => copyScene(projectId, sceneId),
     onSuccess: invalidate,
   });
+  const previewMove = useMutation({
+    mutationFn: async (input: {
+      projectId: string;
+      sceneId: string;
+      targetId: string;
+      number: number;
+      generation: number;
+    }) => ({
+      ...input,
+      preview: await previewSceneOrder(
+        input.projectId,
+        input.sceneId,
+        input.targetId,
+        input.number,
+      ),
+    }),
+    onSuccess: (result) => {
+      if (
+        viewProject.current === result.projectId &&
+        result.generation === previewGeneration.current
+      )
+        setMove(result);
+    },
+  });
   const reorder = useMutation({
-    mutationFn: ({ sceneId, number: next }: { sceneId: string; number: number }) =>
-      reorderScene(projectId, sceneId, next),
-    onSuccess: invalidate,
+    mutationFn: (input: NonNullable<typeof move>) =>
+      reorderScene(
+        input.projectId,
+        input.sceneId,
+        input.number,
+        input.targetId,
+        input.preview.preview_fingerprint,
+      ),
+    onSettled: () => {
+      setMove(null);
+      invalidate();
+    },
   });
 
   const rows = useMemo(() => scenes.data ?? [], [scenes.data]);
@@ -121,15 +165,27 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
   const totalShots = rows.reduce((count, scene) => count + scene.shot_count, 0);
   const formalVideos = rows.reduce((count, scene) => count + scene.formal_video_count, 0);
 
-  const onDrop = (targetIndex: number) => {
-    if (dragIndex === null || dragIndex === targetIndex) {
-      setDragIndex(null);
+  const onDrop = (targetId: string) => {
+    const source = rows.find((row) => row.id === dragId);
+    const target = rows.find((row) => row.id === targetId);
+    setDragId(null);
+    if (
+      !source ||
+      !target ||
+      source.id === target.id ||
+      source.episode_id !== target.episode_id ||
+      reorder.isPending
+    )
       return;
-    }
-    const source = rows[dragIndex];
-    const target = rows[targetIndex];
-    if (source && target) reorder.mutate({ sceneId: source.id, number: target.scene_number });
-    setDragIndex(null);
+    setMove(null);
+    reorder.reset();
+    previewMove.mutate({
+      projectId,
+      sceneId: source.id,
+      targetId: target.id,
+      number: target.scene_number,
+      generation: ++previewGeneration.current,
+    });
   };
 
   return (
@@ -170,10 +226,39 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
           </div>
         </>
       )}
-      {(copy.isError || reorder.isError) && <p role="alert">场景操作失败，请检查后重试。</p>}
+      {copy.isError && <p role="alert">场景复制失败，请刷新后重试。</p>}
+      {(previewMove.isError || reorder.isError) && (
+        <p role="alert">排序未完成，请核对最新场景后重新预览。</p>
+      )}
+      {move?.projectId === projectId && (
+        <Dialog
+          open
+          title="确认场景排序"
+          onClose={() => {
+            if (!reorder.isPending) setMove(null);
+          }}
+          actions={
+            <>
+              <Button disabled={reorder.isPending} onClick={() => setMove(null)}>
+                取消
+              </Button>
+              <Button disabled={reorder.isPending} onClick={() => reorder.mutate(move)}>
+                确认调整
+              </Button>
+            </>
+          }
+        >
+          <ul>
+            {move.preview.scene_number_changes?.map((row) => (
+              <li key={row.id}>
+                {row.label} · 第 {row.previous} 场 → 第 {row.next} 场
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
       <ul className="qc-scene-wall-grid">
         {filteredRows.map((scene) => {
-          const index = rows.findIndex((row) => row.id === scene.id);
           const sceneKey = `${projectId}:${scene.id}`;
           const expanded = !collapsedScenes.has(sceneKey);
           return (
@@ -186,9 +271,10 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
             >
               <header
                 draggable
-                onDragStart={() => setDragIndex(index)}
+                onDragStart={() => setDragId(scene.id)}
+                onDragEnd={() => setDragId(null)}
                 onDragOver={(event) => event.preventDefault()}
-                onDrop={() => onDrop(index)}
+                onDrop={() => onDrop(scene.id)}
               >
                 <div className="scene-heading">
                   <a

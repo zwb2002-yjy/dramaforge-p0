@@ -44,7 +44,9 @@ HTTP endpoints. None of these classifications authorizes deleting stored facts.
 | `POST/GET …/shots/{shot_id}/change-proposals`, `POST …/change-proposals/{proposal_id}/confirm` | Retained typed proposal/version-checked confirmation and history contracts; no current browser producer. Confirmation remains explicit. |
 | `GET …/shots/{shot_id}/canvas-revisions`, `GET …/story/proposals/{proposal_id}` | Exact historical lookup; current UI uses current Canvas or proposal collection. Unused client wrapper removed. |
 | `POST/PATCH …/assets[/{asset_id}]`, `POST …/asset-tags` | Asset/tag management contracts; UI currently uses extraction/promotion, candidates and tag assignment. Unused tag-create client removed. |
-| `POST …/scenes/{scene_id}/split[-preview]` and `merge[-preview]` | Retained structural management commands/previews; no browser producer. Unused client wrappers removed; Scene/Shot history preserved. |
+| `POST …/scenes/{scene_id}/{reorder,split,merge}-preview` |只读预览返回 `preview_fingerprint`；排序另返回每个受影响场景的新旧序号。拆分参数含分界镜头及新场景信息，合并参数含本集被吸收场景 ID。|
+| `POST …/scenes/{scene_id}/{reorder,split,merge}` | 原预览参数及必填 `preview_fingerprint`。服务在同一项目、分集和内容行锁内核对指纹后应用，过期返回 409 `SCENE_PREVIEW_STALE`。排序可移动到已有序号，保留中间场景的相对顺序。场景墙拖放只打开排序差异预览，确认后提交。拆分和合并保留为管理 API。|
+| `GET /projects/{project_id}/episodes/{episode_id}/scene-merge-history` | 经所属项目授权的分页历史，limit 默认 20，上限 100，可传 offset。按时间倒序返回合并时保留／吸收场景的原文、设计、版本、镜头原归属与顺序，及原场次排列。合并回执含 `merge_history_id`。|
 | `GET /workspaces/{workspace_id}`, `GET …/provider-connections/{connection_id}`, `DELETE …/model-profiles/{profile_id}` | Exact management operations; UI uses scoped collections and profile save. Unused profile-delete client removed. |
 | `PUT …/provider-bindings/{purpose}` | Explicit legacy management contract; current UI writes Profiles and reads the labelled legacy source. Existing execution identity is never rewritten. |
 | `POST …/model-bindings/{model_binding_id}/quality-evidence` | Exact Binding/NodeRun/Artifact quality evidence management; no current browser writer and no paid probe. Unused client removed. |

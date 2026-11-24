@@ -121,6 +121,24 @@ class Scene(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
+class SceneMergeHistory(Base):
+    """Pre-merge project evidence. The absorbed scene ID intentionally outlives its row."""
+
+    __tablename__ = "scene_merge_history"
+    __table_args__ = (
+        Index("ix_scene_merge_history_episode", "project_id", "episode_id", "created_at"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    episode_id: Mapped[UUID] = mapped_column(nullable=False)
+    kept_scene_id: Mapped[UUID] = mapped_column(nullable=False)
+    absorbed_scene_id: Mapped[UUID] = mapped_column(nullable=False)
+    actor_id: Mapped[UUID] = mapped_column(nullable=False)
+    preview_fingerprint: Mapped[str] = mapped_column(HASH_64, nullable=False)
+    before: Mapped[dict[str, object]] = mapped_column(JSON_DOCUMENT, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Shot(Base):
     __tablename__ = "shots"
     __table_args__ = (UniqueConstraint("scene_id", "shot_number", name="uq_shot_num"),)
