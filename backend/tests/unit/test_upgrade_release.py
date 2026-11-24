@@ -115,7 +115,16 @@ def test_existing_restore_aliases_are_projected_without_process_settings(
 
 @pytest.mark.parametrize(
     "failure",
-    ["source-image", "candidate-image", "backup", "migrate", "bundle-changed", "opening", "success"],
+    [
+        "source-image",
+        "candidate-image",
+        "same-role-image",
+        "backup",
+        "migrate",
+        "bundle-changed",
+        "opening",
+        "success",
+    ],
 )
 def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_path, failure):
     for key in ("BYOK_FERNET_KEY", "SESSION_SECRET"):
@@ -158,8 +167,17 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
         "candidate",
         lambda *a: ({"source_commit": dst, "migration_head": "newhead", "version": "new"}, target),
     )
-    images = dict(zip(("image-old", "ui-old", "image-new", "ui-new"), (source_image, source_gateway, image, gateway), strict=True))
-    monkeypatch.setattr(upgrade, "image_identity", lambda reference, *a: images.get(reference, reference))
+    images = {
+        "image-old": source_image,
+        "ui-old": source_gateway,
+        "image-new": image,
+        "ui-new": gateway,
+    }
+    if failure == "same-role-image":
+        images["ui-new"] = image
+    monkeypatch.setattr(
+        upgrade, "image_identity", lambda reference, *a: images.get(reference, reference)
+    )
     monkeypatch.setattr(upgrade, "gateway", lambda *a: None)
     monkeypatch.setattr(upgrade, "app_read_probe", lambda *a: {"checkpoint": True})
     monkeypatch.setattr(
@@ -184,11 +202,10 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
             return ""
         if args[:3] == ("--profile", "maintenance", "config"):
             services = {
-                service: {"image": selected}
-                for service, selected in upgrade.app_services(
-                    current[upgrade.IDENTITY[2]], current[upgrade.IDENTITY[3]]
-                ).items()
+                service: {"image": current[upgrade.IDENTITY[2]]}
+                for service in upgrade.BACKEND_SERVICES
             }
+            services["frontend"] = {"image": current[upgrade.IDENTITY[3]]}
             if failure == "source-image" and current[upgrade.IDENTITY[1]] == src:
                 del services["maintenance"]
             if failure == "candidate-image" and current[upgrade.IDENTITY[1]] == dst:
@@ -235,8 +252,13 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
     monkeypatch.setattr(upgrade, "compose", compose)
     monkeypatch.setattr(upgrade.cold, "backup", capture)
     monkeypatch.setattr(upgrade, "restore", verify)
-    if failure in ("source-image", "candidate-image"):
-        with pytest.raises(upgrade.UpgradeError, match="Compose application image missing or mismatched"):
+    if failure in ("source-image", "candidate-image", "same-role-image"):
+        error = (
+            "distinct images"
+            if failure == "same-role-image"
+            else "Compose application image missing or mismatched"
+        )
+        with pytest.raises(upgrade.UpgradeError, match=error):
             upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=False)
         assert "stop" not in events
         assert not (state / "upgrade.json").exists()

@@ -58,7 +58,9 @@ def test_conflicting_storage_access_is_refused(monkeypatch, kind):
 
 
 @pytest.mark.parametrize("capture", [None, "sha256:" + "b" * 64])
-def test_capture_must_match_the_running_backend_before_stopping_writers(monkeypatch, tmp_path, capture):
+def test_capture_must_match_the_running_backend_before_stopping_writers(
+    monkeypatch, tmp_path, capture
+):
     app_image = "sha256:" + "a" * 64
     services = ("api", "postgres", "litellm-db", "minio")
     rows = {

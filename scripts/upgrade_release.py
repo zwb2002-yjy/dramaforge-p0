@@ -134,6 +134,7 @@ def run_migration(project: str, files: list[Path], env: Path, state: Path, image
 
 
 def app_services(backend: str, frontend: str) -> dict[str, str]:
+    need(backend != frontend, "backend and frontend must use distinct images")
     return {**dict.fromkeys(BACKEND_SERVICES, backend), "frontend": frontend}
 
 
@@ -690,6 +691,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
     try:
         source_image = image_identity(old[IDENTITY[2]], source_sha, old[IDENTITY[0]])
         source_gateway = image_identity(old[IDENTITY[3]], source_sha, old[IDENTITY[0]])
+        source_images = app_services(source_image, source_gateway)
         gateway(project, source_gateway)
         guard = docker(
             "create",
@@ -736,10 +738,9 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                     and source_gateway == manifest["images"]["frontend"]["offline_id"],
                     "candidate does not match the offline image IDs",
                 )
-            target_images = app_services(source_image, source_gateway)
             private_write(pending, old_body)
-            check_app_services(services(new_cmd), target_images)
-            target_pin = pins.enter_context(cold._pinned_images(target_images, state))
+            check_app_services(services(new_cmd), source_images)
+            target_pin = pins.enter_context(cold._pinned_images(source_images, state))
             daemon_facts(
                 project, target_sha, source_image, "recovery_only", manifest["migration_head"]
             )
@@ -803,6 +804,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         )
         new_image = image_identity(release[IDENTITY[2]], target_sha, manifest["version"])
         new_gateway = image_identity(release[IDENTITY[3]], target_sha, manifest["version"])
+        target_images = app_services(new_image, new_gateway)
         if offline:
             need(
                 new_image == manifest["images"]["backend"]["offline_id"]
@@ -823,8 +825,6 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         private_write(pending, recovery_body)
         old_services = services(old_cmd)
         new_services = services(new_cmd)
-        source_images = app_services(source_image, source_gateway)
-        target_images = app_services(new_image, new_gateway)
         check_app_services(old_services, app_services(old[IDENTITY[2]], old[IDENTITY[3]]))
         check_app_services(new_services, target_images)
         claimed = dict(line.split() for line in old_cmd("config", "--hash", "*").splitlines())

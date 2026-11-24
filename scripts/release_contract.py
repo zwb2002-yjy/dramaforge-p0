@@ -87,6 +87,8 @@ def bundle_identity(root: Path, *, offline: bool) -> tuple[dict[str, Any], dict[
         reference = image["name"] + (":" + image["tag"] if offline else "@" + image["digest"])
         if values[key] != reference or (offline and values[key + "_ID"] != image["offline_id"]):
             raise ReleaseContractError(f"{role} release image and manifest disagree")
+    if any(images["backend"][field] == images["frontend"][field] for field in ("digest", "offline_id")):
+        raise ReleaseContractError("backend and frontend must use distinct images")
     return manifest, {key: values[key] for key in RELEASE_IDENTITY}
 
 
@@ -214,6 +216,8 @@ def build_manifest(
     for label, image_id in (("backend", backend_offline_id), ("frontend", frontend_offline_id)):
         if not DIGEST_RE.fullmatch(image_id):
             raise ReleaseContractError(f"{label} offline image ID is not an immutable sha256 ID")
+    if backend_digest == frontend_digest or backend_offline_id == frontend_offline_id:
+        raise ReleaseContractError("backend and frontend must use distinct images")
     if not re.fullmatch(r"[0-9]{8}_[0-9]{4}", migration_head):
         raise ReleaseContractError(f"unexpected Alembic migration head: {migration_head}")
 

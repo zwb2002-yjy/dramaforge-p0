@@ -48,8 +48,8 @@ def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
         backend_offline_id=offline_id,
         frontend_image="ghcr.io/example/dramaforge-frontend",
         frontend_tag="v1.0.0",
-        frontend_digest=digest,
-        frontend_offline_id=offline_id,
+        frontend_digest="sha256:" + "d" * 64,
+        frontend_offline_id="sha256:" + "e" * 64,
         published=True,
     )
     output = tmp_path / "release-manifest.json"
@@ -58,7 +58,7 @@ def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
     assert restored["source_commit"] == "b" * 40
     assert restored["images"]["backend"]["digest"] == digest
     assert restored["images"]["backend"]["offline_id"] == offline_id
-    assert restored["images"]["frontend"]["offline_id"] == offline_id
+    assert restored["images"]["frontend"]["offline_id"] == "sha256:" + "e" * 64
     assert restored["deployment_scope"]["mode"] == "self-hosted single-owner Docker"
 
 
@@ -84,6 +84,8 @@ def test_manifest_rejects_mutable_or_ambiguous_identity() -> None:
         module.build_manifest(**{**kwargs, "backend_digest": "latest"})
     with pytest.raises(module.ReleaseContractError, match="offline image ID"):
         module.build_manifest(**{**kwargs, "frontend_offline_id": "frontend:latest"})
+    with pytest.raises(module.ReleaseContractError, match="distinct images"):
+        module.build_manifest(**{**kwargs, "frontend_offline_id": kwargs["backend_offline_id"]})
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -117,9 +119,21 @@ def test_bundle_checks_installer_references_against_the_manifest(tmp_path, offli
     assert module.main(options) == 0
 
     key = backend + "_ID" if offline else backend
+    previous = values[key]
     values[key] = ("sha256:" if offline else "backend@sha256:") + "6" * 64
     release_env.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
     assert module.main(options) == 2
+    values[key] = previous
+
+    duplicate_field = "offline_id" if offline else "digest"
+    shared = manifest["images"]["backend"][duplicate_field]
+    manifest["images"]["frontend"][duplicate_field] = shared
+    (tmp_path / "release-manifest.json").write_text(json.dumps(manifest))
+    key = frontend + "_ID" if offline else frontend
+    values[key] = shared if offline else f"frontend@{shared}"
+    release_env.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+    with pytest.raises(module.ReleaseContractError, match="distinct images"):
+        module.bundle_identity(tmp_path, offline=offline)
 
 
 def test_release_workflow_cannot_publish_before_verification() -> None:
