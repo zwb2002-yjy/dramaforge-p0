@@ -118,7 +118,7 @@ async def _catalog_entry(
 
 
 async def seed_model_infra(session: AsyncSession, *, project: Project, user: User) -> None:
-    """Seed catalog + connection + bindings + profile for video/keyframe."""
+    """Seed a verified connection and the project's selected image and video bindings."""
     entry = await _catalog_entry(
         session, model_id="unit-agnes-video", media_kind="video", display_name="Agnes Video"
     )
@@ -160,70 +160,52 @@ async def seed_model_infra(session: AsyncSession, *, project: Project, user: Use
     )
     session.add(revision)
     await session.flush()
-    session.add(
-        ProviderModelBinding(
-            workspace_id=project.workspace_id,
-            connection_id=connection.id,
-            media_type="video",
-            model_id="unit-agnes-video",
-            purpose="video",
-            enabled=True,
-            documented=True,
-            contract_tested=True,
-            account_verified=True,
-            quality_gated=True,
-            catalog_entry_id=entry.id,
-            capability_manifest_hash=entry.contract_manifest_hash,
-            remote_resource_kind="model",
-            remote_resource_id="unit-agnes-video",
-            invoke_model_value="unit-agnes-video",
-            created_by=user.id,
-            updated_by=user.id,
-        )
+    video_binding = ProviderModelBinding(
+        workspace_id=project.workspace_id,
+        connection_id=connection.id,
+        media_type="video",
+        model_id="unit-agnes-video",
+        purpose="video",
+        enabled=True,
+        documented=True,
+        contract_tested=True,
+        account_verified=True,
+        quality_gated=True,
+        catalog_entry_id=entry.id,
+        capability_manifest_hash=entry.contract_manifest_hash,
+        remote_resource_kind="model",
+        remote_resource_id="unit-agnes-video",
+        invoke_model_value="unit-agnes-video",
+        created_by=user.id,
+        updated_by=user.id,
     )
-    await session.flush()
     image_entry = await _catalog_entry(
         session,
         model_id="unit-agnes-image",
         media_kind="image",
         display_name="Agnes Image",
     )
-    session.add(
-        ProviderModelBinding(
-            workspace_id=project.workspace_id,
-            connection_id=connection.id,
-            media_type="image",
-            model_id="unit-agnes-image",
-            purpose="keyframe",
-            enabled=True,
-            documented=True,
-            contract_tested=True,
-            account_verified=True,
-            quality_gated=True,
-            catalog_entry_id=image_entry.id,
-            capability_manifest_hash=image_entry.contract_manifest_hash,
-            remote_resource_kind="model",
-            remote_resource_id="unit-agnes-image",
-            invoke_model_value="unit-agnes-image",
-            created_by=user.id,
-            updated_by=user.id,
-        )
+    image_binding = ProviderModelBinding(
+        workspace_id=project.workspace_id,
+        connection_id=connection.id,
+        media_type="image",
+        model_id="unit-agnes-image",
+        purpose="keyframe",
+        enabled=True,
+        documented=True,
+        contract_tested=True,
+        account_verified=True,
+        quality_gated=True,
+        catalog_entry_id=image_entry.id,
+        capability_manifest_hash=image_entry.contract_manifest_hash,
+        remote_resource_kind="model",
+        remote_resource_id="unit-agnes-image",
+        invoke_model_value="unit-agnes-image",
+        created_by=user.id,
+        updated_by=user.id,
     )
+    session.add_all([video_binding, image_binding])
     await session.flush()
-    bindings = {
-        "video.shot": {
-            "slot": "video.shot",
-            "model_id": "unit-agnes-video",
-            "native_options": {},
-            "enabled": True,
-        },
-        "visual.keyframe": {
-            "slot": "visual.keyframe",
-            "model_id": "unit-agnes-image",
-            "native_options": {},
-            "enabled": True,
-        },
-    }
     session.add(
         ProductionModelProfile(
             workspace_id=project.workspace_id,
@@ -231,7 +213,8 @@ async def seed_model_infra(session: AsyncSession, *, project: Project, user: Use
             name="default",
             version=1,
             is_default=True,
-            bindings=bindings,
+            image_model_binding_id=image_binding.id,
+            video_model_binding_id=video_binding.id,
             created_by=user.id,
             updated_by=user.id,
         )

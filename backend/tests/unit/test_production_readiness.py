@@ -8,10 +8,7 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.production.readiness import read_production_readiness
-from app.providers.model_profiles.service import ProductionModelProfileService
-from app.providers.models import ProviderModelBinding
 from model_infra_fixture import seed_model_infra
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -34,30 +31,6 @@ async def _project(session: AsyncSession, *, work_type: str, planned: int | None
     session.add(project)
     await session.flush()
     return project, user
-
-
-async def _configure_media(session: AsyncSession, project: Project, user: User) -> None:
-    await seed_model_infra(session, project=project, user=user)
-    profile = await ProductionModelProfileService(session).get_project_profile(
-        project_id=project.id
-    )
-    assert profile is not None
-    image = await session.scalar(
-        select(ProviderModelBinding).where(
-            ProviderModelBinding.workspace_id == project.workspace_id,
-            ProviderModelBinding.media_type == "image",
-        )
-    )
-    video = await session.scalar(
-        select(ProviderModelBinding).where(
-            ProviderModelBinding.workspace_id == project.workspace_id,
-            ProviderModelBinding.media_type == "video",
-        )
-    )
-    assert image is not None and video is not None
-    profile.image_model_binding_id = image.id
-    profile.video_model_binding_id = video.id
-    await session.flush()
 
 
 async def _story(session: AsyncSession, project: Project, *, shots: int = 1) -> None:
@@ -96,7 +69,7 @@ async def _story(session: AsyncSession, project: Project, *, shots: int = 1) -> 
 @pytest.mark.asyncio
 async def test_single_comic_with_story_and_media_is_ready(session: AsyncSession) -> None:
     project, user = await _project(session, work_type="single_comic", planned=1)
-    await _configure_media(session, project, user)
+    await seed_model_infra(session, project=project, user=user)
     await _story(session, project)
     readiness = await read_production_readiness(session, project_id=project.id)
     assert readiness.work_type == "single_comic"
@@ -128,7 +101,7 @@ async def test_missing_story_or_media_blocks_readiness(session: AsyncSession) ->
     assert "media_defaults" in empty.blockers
 
     serial, user = await _project(session, work_type="serial_comic", planned=3)
-    await _configure_media(session, serial, user)
+    await seed_model_infra(session, project=serial, user=user)
     await _story(session, serial)
     partial = await read_production_readiness(session, project_id=serial.id)
     structure = next(item for item in partial.items if item.key == "story_structure")
@@ -151,7 +124,7 @@ async def test_unplanned_serial_requires_two_existing_episodes(session: AsyncSes
 @pytest.mark.asyncio
 async def test_serial_comic_with_two_episodes_is_ready(session: AsyncSession) -> None:
     project, user = await _project(session, work_type="serial_comic", planned=2)
-    await _configure_media(session, project, user)
+    await seed_model_infra(session, project=project, user=user)
     for episode_number in (1, 2):
         episode = Episode(
             project_id=project.id,
@@ -202,7 +175,7 @@ async def test_shared_asset_across_episodes_is_reported(session: AsyncSession) -
     from app.production.models import ShotReferenceBinding
 
     project, user = await _project(session, work_type="serial_comic", planned=2)
-    await _configure_media(session, project, user)
+    await seed_model_infra(session, project=project, user=user)
     shots = []
     for episode_number in (1, 2):
         episode = Episode(
@@ -291,7 +264,7 @@ async def test_current_formal_binding_also_counts_as_cross_episode_sharing(
     from app.production.models import ShotReferenceBinding
 
     project, user = await _project(session, work_type="serial_comic", planned=2)
-    await _configure_media(session, project, user)
+    await seed_model_infra(session, project=project, user=user)
     shots = []
     for episode_number in (1, 2):
         episode = Episode(

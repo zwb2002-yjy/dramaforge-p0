@@ -141,6 +141,12 @@ async def test_legacy_version_is_reconciled_by_an_explicit_update(session, world
 async def test_legacy_review_and_explicit_reconcile(session, world, service):
     profile = await _project_profile(service, world)
     profile.media_config_version = 1
+    profile.image_model_binding_id = None
+    profile.video_model_binding_id = None
+    profile.bindings = {
+        "visual.keyframe": {"model_id": "unit-agnes-image"},
+        "video.shot": {"model_id": "unit-agnes-video"},
+    }
     await session.flush()
     review = await service.media_config_review(profile_id=profile.id)
     assert review.media_config_version == 1
