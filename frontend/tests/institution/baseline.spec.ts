@@ -175,9 +175,13 @@ test("real research revision, exact citation and explicit knowledge publication"
   async function reopenResearchVersion(content: string) {
     await page.reload();
     const results = page.getByRole("list", { name: "研究结果列表" });
-    await results.getByRole("button", { name: new RegExp(content) }).click();
-    await expect(page.getByRole("heading", { name: content })).toBeVisible();
-    await expect(page.getByLabel("引用来源")).toContainText(sourceText);
+    await expect(results.getByRole("button", { name: new RegExp(content) })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    const detail = page.getByRole("region", { name: "研究详情" });
+    await expect(detail.getByRole("heading", { name: content })).toBeVisible();
+    await expect(detail.getByLabel("引用来源")).toContainText(sourceText);
   }
   await page.getByLabel("修正内容").fill(revised);
   await page.getByRole("button", { name: "保存修正为新版本" }).click();

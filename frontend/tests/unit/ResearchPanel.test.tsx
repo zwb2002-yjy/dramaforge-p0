@@ -63,6 +63,36 @@ afterEach(() => {
 });
 
 describe("ResearchPanel", () => {
+  it("keeps the selected research result while its revision loads and retries", async () => {
+    let failFirst!: (value: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      failFirst = resolve;
+    });
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/research-results?")) return json({ items: [RESULT], total: 1 });
+        if (url.endsWith("/research-revisions/" + REVISION_ID)) {
+          reads++;
+          return reads === 1 ? first : json(REVISION);
+        }
+        if (url.endsWith("/files")) return json([]);
+        return json({ items: [], total: 0 });
+      }),
+    );
+    renderWithClient(<ResearchPanel projectId={PROJECT_ID} />);
+    const detail = within(screen.getByRole("region", { name: "研究详情" }));
+    expect(await detail.findByText("正在读取所选研究版本…")).toBeVisible();
+    expect(detail.queryByText("选择研究条目")).not.toBeInTheDocument();
+    failFirst(await json({ detail: "temporarily unavailable" }, 503));
+    expect(await detail.findByText("无法读取所选研究版本。")).toBeVisible();
+    fireEvent.click(detail.getByRole("button", { name: "重新读取版本" }));
+    expect(await detail.findByRole("heading", { name: "张某" })).toBeVisible();
+    expect(reads).toBe(2);
+  });
+
   it("shows the fixed file version and real location of each citation, even when the original is later detached", async () => {
     setSelectedWorkspaceId("workspace-1");
     const source = {

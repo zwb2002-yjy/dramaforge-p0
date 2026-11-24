@@ -569,6 +569,24 @@ export function ResearchPanel({
                 </section>
               )}
             </>
+          ) : selected && currentRevision.isError ? (
+            <Alert
+              type="error"
+              description="无法读取所选研究版本。"
+              action={<Button onClick={() => void currentRevision.refetch()}>重新读取版本</Button>}
+            />
+          ) : selected?.current_revision_id ? (
+            <p role="status">正在读取所选研究版本…</p>
+          ) : selected ? (
+            <EmptyState title="暂无可查看的研究版本" />
+          ) : results.isError ? (
+            <Alert
+              type="error"
+              description="无法读取研究条目。"
+              action={<Button onClick={() => void results.refetch()}>重新读取条目</Button>}
+            />
+          ) : results.isLoading ? (
+            <p role="status">正在读取研究条目…</p>
           ) : (
             <EmptyState title="选择研究条目" description="左侧选择条目后查看正文与引用。" />
           )}
