@@ -613,16 +613,19 @@ async def _seed_professional_resolution(session: AsyncSession, suffix: str) -> d
         created_by=user.id,
         updated_by=user.id,
     )
+    session.add(binding)
+    await session.flush()
     profile = ProductionModelProfile(
         workspace_id=workspace.id,
-        project_id=None,
+        project_id=project.id,
         name="Default video",
         version=1,
         is_default=True,
+        video_model_binding_id=binding.id,
         bindings={
             ModelSlot.VIDEO_SHOT.value: {
                 "slot": ModelSlot.VIDEO_SHOT.value,
-                "model_id": f"agnes/{model_id}",
+                "model_id": f"binding:{binding.id}",
                 "native_options": {"seed": 7},
                 "enabled": True,
             }
@@ -630,7 +633,7 @@ async def _seed_professional_resolution(session: AsyncSession, suffix: str) -> d
         created_by=user.id,
         updated_by=user.id,
     )
-    session.add_all([binding, profile])
+    session.add(profile)
     await session.flush()
     return {
         "user": user,
@@ -699,11 +702,7 @@ async def test_phase10_professional_resolution_no_bypass_pg(pg_session: AsyncSes
         ),
     )
     assert plan.resolved_model.status == "RESOLVED"
-    assert plan.resolved_model.source in {
-        "project_profile",
-        "request_override",
-        "workspace_profile",
-    }
+    assert plan.resolved_model.source == "project_profile"
     assert plan.resolved_model.provider_model_binding_id == binding.id
     assert plan.resolved_model.catalog_entry_id is not None
     assert plan.connection_revision_id == connection_revision.id

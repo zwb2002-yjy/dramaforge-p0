@@ -11,7 +11,7 @@ import os
 from collections.abc import AsyncGenerator
 from datetime import date
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
@@ -54,11 +54,11 @@ async def pg_session() -> AsyncGenerator[AsyncSession, None]:
     await engine.dispose()
 
 
-def _profile_bindings(model_id: str) -> dict[str, object]:
+def _profile_bindings(binding_id: UUID) -> dict[str, object]:
     return {
         ModelSlot.VIDEO_SHOT.value: {
             "slot": ModelSlot.VIDEO_SHOT.value,
-            "model_id": f"agnes/{model_id}",
+            "model_id": f"binding:{binding_id}",
             "native_options": {"seed": 7},
             "enabled": True,
         }
@@ -156,17 +156,20 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
         created_by=user.id,
         updated_by=user.id,
     )
+    pg_session.add(binding)
+    await pg_session.flush()
     profile = ProductionModelProfile(
         workspace_id=workspace.id,
-        project_id=None,
+        project_id=project.id,
         name="Default video",
         version=1,
         is_default=True,
-        bindings=_profile_bindings(model_id),
+        video_model_binding_id=binding.id,
+        bindings=_profile_bindings(binding.id),
         created_by=user.id,
         updated_by=user.id,
     )
-    pg_session.add_all([binding, profile])
+    pg_session.add(profile)
     await pg_session.flush()
 
     resolution = await ExecutionModelResolver(pg_session).resolve(
@@ -177,6 +180,8 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
         mode_id="explicit_binding",
     )
     assert resolution.status == "RESOLVED"
+    assert resolution.source == "project_profile"
+    assert resolution.native_options == {"seed": 7}
     snapshot = resolution.model_dump(mode="json")
     assert snapshot["provider_model_binding_id"] == str(binding.id)
     assert snapshot["provider_connection_id"] == str(connection.id)
