@@ -404,11 +404,13 @@ async def _decision_turn(session: AsyncSession):
         input_versions={"shot": shot.version},
     )
     turn.status = "awaiting_user"
-    turn.request_summary = {"task": "shot_director_recommendation", "max_steps": 4}
+    turn.request_summary = {"task": "shot_director_suggestion", "max_steps": 4}
     turn.output_hash = "d" * 64
     turn.output_snapshot = {
         "base_shot_version": shot.version,
-        "typed_operations": [{"op": "first"}, {"op": "second"}],
+        "suggested_director_state": {"mood": "quiet"},
+        "suggested_image_prompt": "new image",
+        "suggested_video_prompt": "new video",
     }
     from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 
@@ -421,7 +423,9 @@ async def _decision_turn(session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_detached_partial_decision_is_durable_and_never_applies_design(session: AsyncSession):
+async def test_detached_suggestion_decision_is_durable_and_leaves_design_unsaved(
+    session: AsyncSession,
+):
     project, _user, shot, turn, _context = await _decision_turn(session)
     service = DirectorTurnService(session)
     revision = turn.revision
@@ -430,22 +434,18 @@ async def test_detached_partial_decision_is_durable_and_never_applies_design(ses
         turn_id=turn.id,
         expected_revision=revision,
         decision="accept",
-        accepted_operation_indices=[1],
+        accepted_operation_indices=[0],
     )
     await session.commit()
     await session.refresh(turn)
     audit = turn.response_summary["user_decision"]
-    assert audit["accepted_operation_indices"] == [1]
-    assert audit["rejected_operation_indices"] == [0]
-    with pytest.raises(ConflictError) as refused_subset:
-        await service.assert_context_not_rejected(
-            project_id=project.id,
-            context_hash=turn.context_hash,
-        )
-    assert refused_subset.value.details["code"] == "DIRECTOR_CONTEXT_REJECTED"
+    assert audit["accepted_operation_indices"] == [0]
+    assert audit["rejected_operation_indices"] == []
+    await service.assert_context_not_rejected(project_id=project.id, context_hash=turn.context_hash)
     assert turn.wait_reason == "runtime_decision_pending"
     assert shot.version == 1
     assert shot.image_prompt == "saved image prompt"
+    assert shot.video_prompt == "saved video prompt"
     assert shot.formal_video_artifact_id is None
     revision_before_replay = result.revision
     replay = await service.record_user_decision(
@@ -453,7 +453,7 @@ async def test_detached_partial_decision_is_durable_and_never_applies_design(ses
         turn_id=turn.id,
         expected_revision=revision,
         decision="accept",
-        accepted_operation_indices=[1],
+        accepted_operation_indices=[0],
     )
     assert replay.revision == revision_before_replay
     with pytest.raises(ConflictError, match="different explicit decision"):
@@ -461,8 +461,8 @@ async def test_detached_partial_decision_is_durable_and_never_applies_design(ses
             project_id=project.id,
             turn_id=turn.id,
             expected_revision=turn.revision,
-            decision="accept",
-            accepted_operation_indices=[0],
+            decision="reject",
+            accepted_operation_indices=[],
         )
     assert list((await session.execute(select(NodeRun))).scalars()) == []
 
@@ -531,10 +531,10 @@ async def test_unbound_detached_decision_is_rejected(session: AsyncSession):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("indices", [[], [2], [-1], [0, 0], [True]])
+@pytest.mark.parametrize("indices", [[], [1], [-1], [0, 0], [True]])
 async def test_invalid_decision_indices_fail_before_mutation(session, indices):
     project, _user, _shot, turn, _context = await _decision_turn(session)
-    with pytest.raises(ValidationAppError):
+    with pytest.raises(ValidationAppError) as invalid:
         await DirectorTurnService(session).record_user_decision(
             project_id=project.id,
             turn_id=turn.id,
@@ -542,6 +542,7 @@ async def test_invalid_decision_indices_fail_before_mutation(session, indices):
             decision="accept",
             accepted_operation_indices=indices,
         )
+    assert invalid.value.details["code"] == "DIRECTOR_DECISION_INVALID"
     assert "user_decision" not in turn.response_summary
 
 
@@ -605,29 +606,24 @@ async def test_text_decision_cannot_replace_a_production_confirmation(session):
 
 
 @pytest.mark.asyncio
-async def test_detached_acceptance_waits_for_runtime_without_saving_design(session):
+async def test_retired_recommendation_history_cannot_record_a_new_decision(session):
     project, _user, shot, turn, _context = await _decision_turn(session)
-    turn.request_summary = {"task": "shot_director_suggestion", "max_steps": 4}
+    turn.request_summary = {"task": "shot_director_recommendation", "max_steps": 4}
     turn.output_snapshot = {
         "base_shot_version": shot.version,
-        "suggested_director_state": {"mood": "quiet"},
-        "suggested_image_prompt": "new image",
-        "suggested_video_prompt": "new video",
+        "typed_operations": [{"op": "historical_recommendation"}],
     }
     await session.flush()
-    await DirectorTurnService(session).record_user_decision(
-        project_id=project.id,
-        turn_id=turn.id,
-        expected_revision=turn.revision,
-        decision="accept",
-        accepted_operation_indices=[0],
-    )
-    audit = turn.response_summary["user_decision"]
-    assert audit["accepted_operation_indices"] == [0]
-    assert audit["rejected_operation_indices"] == []
-    assert turn.wait_reason == "runtime_decision_pending"
-    assert shot.image_prompt == "saved image prompt"
-    assert shot.video_prompt == "saved video prompt"
+    with pytest.raises(ValidationAppError) as blocked:
+        await DirectorTurnService(session).record_user_decision(
+            project_id=project.id,
+            turn_id=turn.id,
+            expected_revision=turn.revision,
+            decision="accept",
+            accepted_operation_indices=[0],
+        )
+    assert blocked.value.details["code"] == "DIRECTOR_DECISION_UNSUPPORTED"
+    assert "user_decision" not in turn.response_summary
 
 
 @pytest.mark.asyncio

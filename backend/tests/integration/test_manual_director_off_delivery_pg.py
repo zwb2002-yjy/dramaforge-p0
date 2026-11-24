@@ -1,4 +1,4 @@
-"""D8 offline MANUAL path: empty project to real MP4/SRT with no Director runtime.
+"""Offline production with Director stopped, from an empty project to real MP4/SRT.
 
 Source image/video results are explicit local acceptance fixtures recorded as
 canonical NodeRun/ProviderOperation/Artifact facts. No network Provider or text
@@ -274,7 +274,6 @@ async def test_empty_manual_project_reaches_real_mp4_srt_with_director_stopped(
                 name="D8 empty MANUAL project",
                 aspect_ratio="16:9",
                 actor=actor,
-                start_type="FREE",
             )
             await session.commit()
             await set_rls_context(
