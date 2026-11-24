@@ -33,6 +33,7 @@ def test_bundle_refuses_changed_script_before_loading_images(upgrade, tmp_path):
         "docker-compose.yml",
         "docker-compose.offline.yml",
         "images.tar.gz",
+        "scripts/release_contract.py",
         "scripts/upgrade_release.py",
         "scripts/maintenance_cold_backup.py",
         "scripts/p0_backup_restore.py",
@@ -112,13 +113,19 @@ def test_existing_restore_aliases_are_projected_without_process_settings(
     assert (target.read_bytes(), env.read_bytes()) == previous
 
 
-@pytest.mark.parametrize("failure", ["backup", "migrate", "success"])
+@pytest.mark.parametrize(
+    "failure",
+    ["source-image", "candidate-image", "backup", "migrate", "bundle-changed", "opening", "success"],
+)
 def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_path, failure):
+    for key in ("BYOK_FERNET_KEY", "SESSION_SECRET"):
+        monkeypatch.setenv(key, "synthetic-shell-value")
     bundle = tmp_path / "release"
     bundle.mkdir()
     media = tmp_path / "media"
     media.mkdir()
-    src, dst, image = "a" * 40, "b" * 40, "sha256:" + "e" * 64
+    src, dst = "a" * 40, "b" * 40
+    source_image, source_gateway, image, gateway = ["sha256:" + value * 64 for value in "cdef"]
     old = dict(zip(upgrade.IDENTITY, ("old", src, "image-old", "ui-old"), strict=True))
     target = dict(zip(upgrade.IDENTITY, ("new", dst, "image-new", "ui-new"), strict=True))
     (bundle / ".env").write_text(upgrade.replace_env("BYOK_FERNET_KEY=original\n", old))
@@ -151,7 +158,8 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
         "candidate",
         lambda *a: ({"source_commit": dst, "migration_head": "newhead", "version": "new"}, target),
     )
-    monkeypatch.setattr(upgrade, "image_identity", lambda *a: image)
+    images = dict(zip(("image-old", "ui-old", "image-new", "ui-new"), (source_image, source_gateway, image, gateway), strict=True))
+    monkeypatch.setattr(upgrade, "image_identity", lambda reference, *a: images.get(reference, reference))
     monkeypatch.setattr(upgrade, "gateway", lambda *a: None)
     monkeypatch.setattr(upgrade, "app_read_probe", lambda *a: {"checkpoint": True})
     monkeypatch.setattr(
@@ -164,14 +172,39 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
     monkeypatch.setattr(upgrade, "stop_for_switch", lambda p: events.append("stop"))
 
     def facts(project, sha, identity, mode, head=None):
+        assert identity == (source_image if sha == src else image)
         events.append((sha, mode))
+        if failure == "opening" and sha == dst and mode == "normal":
+            raise RuntimeError("synthetic opening failed")
         return {"api": {"migration_head": head or "oldhead"}}
 
     def compose(project, paths, env_file, *args):
+        current = upgrade.env_values(env_file.read_text())
         if args[:2] == ("config", "--hash"):
             return ""
-        if args[0] == "config":
-            return json.dumps({"services": {"redis": {}}})
+        if args[:3] == ("--profile", "maintenance", "config"):
+            services = {
+                service: {"image": selected}
+                for service, selected in upgrade.app_services(
+                    current[upgrade.IDENTITY[2]], current[upgrade.IDENTITY[3]]
+                ).items()
+            }
+            if failure == "source-image" and current[upgrade.IDENTITY[1]] == src:
+                del services["maintenance"]
+            if failure == "candidate-image" and current[upgrade.IDENTITY[1]] == dst:
+                services["api"]["image"] = source_image
+            return json.dumps({"services": {**services, "redis": {}}})
+        if args[0] == "up":
+            pinned = json.loads(paths[-1].read_text())["services"]
+            requested = upgrade.app_services(
+                current[upgrade.IDENTITY[2]], current[upgrade.IDENTITY[3]]
+            )
+            assert set(pinned) == requested.keys()
+            assert pinned == {
+                role: {"image": chosen, "pull_policy": "never"}
+                for role, chosen in requested.items()
+            }
+            assert "postgres" not in pinned and "litellm" not in pinned
         if args[-1] == "migrate":
             assert "verified" in events
             pinned = json.loads(paths[-1].read_text())["services"]["migrate"]
@@ -184,15 +217,17 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
                 raise RuntimeError("synthetic migration failed")
         return ""
 
-    def capture(args, *, verify_and_hold):
+    def capture(args, *, verify_and_hold, expected_app_image):
         assert events[-1] == (src, "maintenance")
+        assert expected_app_image == source_image
         if failure == "backup":
             raise RuntimeError("synthetic backup failed")
-        receipt = {"deployment": {"app_image": image, "app_schema_version": "oldhead"}}
+        receipt = {"deployment": {"app_image": source_image, "app_schema_version": "oldhead"}}
         args.report.write_text(json.dumps(receipt))
         verify_and_hold(receipt, "isolated-verifier")
 
     def verify(receipt, destination, *args):
+        assert args[1] == image
         (destination / "restore.json").write_text("{}")
         events.append("verified")
 
@@ -200,13 +235,31 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
     monkeypatch.setattr(upgrade, "compose", compose)
     monkeypatch.setattr(upgrade.cold, "backup", capture)
     monkeypatch.setattr(upgrade, "restore", verify)
-    if failure == "success":
+    if failure in ("source-image", "candidate-image"):
+        with pytest.raises(upgrade.UpgradeError, match="Compose application image missing or mismatched"):
+            upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=False)
+        assert "stop" not in events
+        assert not (state / "upgrade.json").exists()
+    elif failure in ("bundle-changed", "opening", "success"):
         upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=False)
         assert events[-1] == (dst, "recovery_only")
         journal = json.loads((state / "upgrade.json").read_text())
         assert journal["restore_hash"] == hashlib.sha256(b"{}").hexdigest()
-        upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=True)
-        assert events[-1] == (dst, "normal")
+        if failure == "bundle-changed":
+            target[upgrade.IDENTITY[2]] = "other-image-new"
+            count = events.count("stop")
+            with pytest.raises(upgrade.UpgradeError, match="no verified recovery-only upgrade"):
+                upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=True)
+            assert events.count("stop") == count
+        elif failure == "opening":
+            with pytest.raises(RuntimeError, match="opening failed"):
+                upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=True)
+            assert events[-1] == (dst, "recovery_only")
+        else:
+            upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=True)
+            assert events[-1] == (dst, "normal")
+        installed = upgrade.env_values((bundle / ".env").read_text())
+        assert installed[upgrade.IDENTITY[2]] == image and installed[upgrade.IDENTITY[3]] == gateway
     else:
         with pytest.raises(RuntimeError):
             upgrade.run_upgrade(bundle, cfg, offline=False, open_normal=False)
@@ -220,4 +273,5 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
             assert installed["DRAMAFORGE_SOURCE_COMMIT"] == src
             assert installed["RUNTIME_ADMISSION_MODE"] == "maintenance"
     assert not list(state.glob(".env.candidate-*"))
+    assert not list(state.glob("compose-images-*"))
     assert not (bundle / ".dramaforge-upgrade.lock").exists()

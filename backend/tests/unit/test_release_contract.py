@@ -37,6 +37,7 @@ def test_expected_tag_version_mismatch_fails_closed() -> None:
 def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
     module = _load_script()
     digest = "sha256:" + "a" * 64
+    offline_id = "sha256:" + "c" * 64
     payload = module.build_manifest(
         version="1.0.0",
         source_commit="b" * 40,
@@ -44,9 +45,11 @@ def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
         backend_image="ghcr.io/example/dramaforge-backend",
         backend_tag="v1.0.0",
         backend_digest=digest,
+        backend_offline_id=offline_id,
         frontend_image="ghcr.io/example/dramaforge-frontend",
         frontend_tag="v1.0.0",
         frontend_digest=digest,
+        frontend_offline_id=offline_id,
         published=True,
     )
     output = tmp_path / "release-manifest.json"
@@ -54,6 +57,8 @@ def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
     restored = json.loads(output.read_text(encoding="utf-8"))
     assert restored["source_commit"] == "b" * 40
     assert restored["images"]["backend"]["digest"] == digest
+    assert restored["images"]["backend"]["offline_id"] == offline_id
+    assert restored["images"]["frontend"]["offline_id"] == offline_id
     assert restored["deployment_scope"]["mode"] == "self-hosted single-owner Docker"
 
 
@@ -66,15 +71,55 @@ def test_manifest_rejects_mutable_or_ambiguous_identity() -> None:
         "backend_image": "backend",
         "backend_tag": "v1.0.0",
         "backend_digest": "sha256:" + "a" * 64,
+        "backend_offline_id": "sha256:" + "b" * 64,
         "frontend_image": "frontend",
         "frontend_tag": "v1.0.0",
         "frontend_digest": "sha256:" + "c" * 64,
+        "frontend_offline_id": "sha256:" + "d" * 64,
         "published": False,
     }
     with pytest.raises(module.ReleaseContractError, match="source_commit"):
         module.build_manifest(**{**kwargs, "source_commit": "main"})
     with pytest.raises(module.ReleaseContractError, match="digest"):
         module.build_manifest(**{**kwargs, "backend_digest": "latest"})
+    with pytest.raises(module.ReleaseContractError, match="offline image ID"):
+        module.build_manifest(**{**kwargs, "frontend_offline_id": "frontend:latest"})
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_bundle_checks_installer_references_against_the_manifest(tmp_path, offline):
+    module = _load_script()
+    manifest = module.build_manifest(
+        version="1.0.0",
+        source_commit="1" * 40,
+        migration_head="20261124_0133",
+        backend_image="backend",
+        backend_tag="v1",
+        backend_digest="sha256:" + "2" * 64,
+        backend_offline_id="sha256:" + "3" * 64,
+        frontend_image="frontend",
+        frontend_tag="v1",
+        frontend_digest="sha256:" + "4" * 64,
+        frontend_offline_id="sha256:" + "5" * 64,
+        published=True,
+    )
+    (tmp_path / "release-manifest.json").write_text(json.dumps(manifest))
+    version, source, backend, frontend = module.RELEASE_IDENTITY
+    values = {version: manifest["version"], source: manifest["source_commit"]}
+    for role, key in (("backend", backend), ("frontend", frontend)):
+        image = manifest["images"][role]
+        values[key] = f"{role}:{image['tag']}" if offline else f"{role}@{image['digest']}"
+        if offline:
+            values[key + "_ID"] = image["offline_id"]
+    release_env = tmp_path / "release.env"
+    release_env.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+    options = ["check-bundle", "--root", str(tmp_path), *(["--offline"] if offline else [])]
+    assert module.main(options) == 0
+
+    key = backend + "_ID" if offline else backend
+    values[key] = ("sha256:" if offline else "backend@sha256:") + "6" * 64
+    release_env.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+    assert module.main(options) == 2
 
 
 def test_release_workflow_cannot_publish_before_verification() -> None:

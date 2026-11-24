@@ -266,9 +266,11 @@ jobs:
               --backend-image "${{ steps.image.outputs.backend }}" \
               --backend-tag "${{ steps.image.outputs.tag }}" \
               --backend-digest "${{ steps.manifest-digests.outputs.backend }}" \
+              --backend-offline-id "${{ steps.local-digests.outputs.backend }}" \
               --frontend-image "${{ steps.image.outputs.frontend }}" \
               --frontend-tag "${{ steps.image.outputs.tag }}" \
               --frontend-digest "${{ steps.manifest-digests.outputs.frontend }}" \
+              --frontend-offline-id "${{ steps.local-digests.outputs.frontend }}" \
               "${published[@]}" \
               --output-file /workspace/release-manifest.json
       - name: Reclaim runner disk before packaging
@@ -294,6 +296,8 @@ jobs:
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
           BACKEND_DIGEST: ${{ steps.manifest-digests.outputs.backend }}
           FRONTEND_DIGEST: ${{ steps.manifest-digests.outputs.frontend }}
+          BACKEND_OFFLINE_ID: ${{ steps.local-digests.outputs.backend }}
+          FRONTEND_OFFLINE_ID: ${{ steps.local-digests.outputs.frontend }}
         run: |
           set -euo pipefail
           online_dir="dramaforge-online-v${VERSION}"
@@ -341,7 +345,12 @@ jobs:
           DRAMAFORGE_SOURCE_COMMIT=$GITHUB_SHA
           DRAMAFORGE_BACKEND_IMAGE=$BACKEND_IMAGE:$IMAGE_TAG
           DRAMAFORGE_FRONTEND_IMAGE=$FRONTEND_IMAGE:$IMAGE_TAG
+          DRAMAFORGE_BACKEND_IMAGE_ID=$BACKEND_OFFLINE_ID
+          DRAMAFORGE_FRONTEND_IMAGE_ID=$FRONTEND_OFFLINE_ID
           EOF
+
+          [[ "$(docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE:$IMAGE_TAG")" == "$BACKEND_OFFLINE_ID" ]]
+          [[ "$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE:$IMAGE_TAG")" == "$FRONTEND_OFFLINE_ID" ]]
 
           mapfile -t runtime_images < <(
             DRAMAFORGE_BACKEND_IMAGE="$BACKEND_IMAGE:$IMAGE_TAG" \
@@ -376,7 +385,7 @@ jobs:
 
           for bundle in "$online_dir" "$offline_dir"; do
             mkdir -p "$bundle/scripts"
-            cp scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py "$bundle/scripts/"
+            cp scripts/release_contract.py scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py "$bundle/scripts/"
             (cd "$bundle" && find . -type f ! -name BUNDLE_SHA256SUMS -print0 |
               LC_ALL=C sort -z | xargs -0 sha256sum > BUNDLE_SHA256SUMS)
           done

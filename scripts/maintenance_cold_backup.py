@@ -8,9 +8,10 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -20,6 +21,22 @@ from uuid import uuid4
 
 class ColdBackupError(RuntimeError):
     """Safe operator diagnosis without Docker output or credential values."""
+
+
+LOCAL_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+@contextmanager
+def _pinned_images(images: Mapping[str, str], directory: Path | None = None) -> Iterator[Path]:
+    if not images or any(not LOCAL_IMAGE_ID.fullmatch(image) for image in images.values()):
+        raise ColdBackupError("an immutable local image ID is required")
+    services = {
+        service: {"image": image, "pull_policy": "never"} for service, image in images.items()
+    }
+    with tempfile.TemporaryDirectory(prefix="compose-images-", dir=directory) as scratch:
+        pin = Path(scratch) / "images.json"
+        pin.write_text(json.dumps({"services": services}), encoding="utf-8")
+        yield pin
 
 
 def _docker(*args: str, data: str | None = None) -> str:
@@ -437,6 +454,7 @@ def _watch(worker: str, guard: str):
 def backup(
     args: argparse.Namespace, *,
     verify_and_hold: Callable[[dict[str, Any], str], None] | None = None,
+    expected_app_image: str | None = None,
 ) -> dict[str, Any]:
     engine = os.environ.get("DOCKER_HOST") or _docker(
         "context", "inspect", "--format", '{{(index .Endpoints "docker").Host}}'
@@ -466,6 +484,17 @@ def backup(
         else storage["primary"]
     )
     app = _service(rows, project, args.api)
+    if expected_app_image is not None and app["image"] != expected_app_image:
+        raise ColdBackupError("cold backup source application image changed")
+    services = json.loads(_docker(*compose, "--profile", "maintenance", "config", "--format", "json"))[
+        "services"
+    ]
+    capture_image = services.get(args.maintenance, {}).get("image")
+    if (
+        not capture_image
+        or _docker("image", "inspect", "--format", "{{.Id}}", capture_image) != app["image"]
+    ):
+        raise ColdBackupError("cold capture image disagrees with the running application")
     proxy = _service(rows, project, args.proxy)
     expected_sources = {
         "primary": _configured_source(app, "DATABASE_URL"),
@@ -521,13 +550,18 @@ def backup(
     )
     worker = f"{project}-capture-{uuid4().hex[:12]}"
     os.umask(0o077)
-    with report.open("x", encoding="utf-8") as output:
+    with (
+        _pinned_images({args.maintenance: app["image"]}) as pin,
+        report.open("x", encoding="utf-8") as output,
+    ):
         guard = _docker(
             "create",
             "--name",
             f"{project}-cold-backup-lock",
             "--network",
             "none",
+            "--pull",
+            "never",
             "--label",
             f"org.dramaforge.maintenance.project={project}",
             "--label",
@@ -554,6 +588,8 @@ def backup(
                 _scope(_containers(), project, storage, stopped=True)
                 raw = _docker(
                     *compose,
+                    "-f",
+                    str(pin),
                     "run",
                     "--rm",
                     "--no-deps",

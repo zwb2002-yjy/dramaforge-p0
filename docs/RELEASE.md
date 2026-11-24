@@ -107,6 +107,11 @@ GitHub 是审批与受保护分支合并的权威，本地 hook 只阻止直接�
 
 ## Release evidence
 
+在线包以 `release.env` 的 registry digest 拉取镜像。离线包在
+`release-manifest.json` 的 `images.*.offline_id` 和 `release.env` 的两个
+`*_IMAGE_ID` 字段记录 Docker 归档目标平台镜像的 ID，与镜像归档同属制品校验范围。
+安装和升级核验导入的应用镜像，并让 Compose 使用其本地不可变 ID。
+
 发布或 P0 tag 前，从 exact candidate commit 的干净 checkout 运行 Docker
 Compose 正式证明。任何 FAIL / BLOCKED / dirty source / source mismatch 都
 阻止发布。生成的报告默认写入 `tmp/p0-evidence/<sha>/`（不入 Git）。

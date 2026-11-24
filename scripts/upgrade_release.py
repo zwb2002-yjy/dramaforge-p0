@@ -11,19 +11,17 @@ import re
 import secrets
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import maintenance_cold_backup as cold
+from release_contract import RELEASE_IDENTITY as IDENTITY
+from release_contract import ReleaseContractError, bundle_identity
 
 ROLES = ("api", "dispatcher", "worker-default", "worker-heavy", "worker-director")
-IDENTITY = (
-    "DRAMAFORGE_VERSION",
-    "DRAMAFORGE_SOURCE_COMMIT",
-    "DRAMAFORGE_BACKEND_IMAGE",
-    "DRAMAFORGE_FRONTEND_IMAGE",
-)
+BACKEND_SERVICES = (*ROLES, "litellm-network", "maintenance", "migrate")
 REQUIRED = {
     "project",
     "installed_compose_files",
@@ -131,12 +129,20 @@ def compose(project: str, files: list[Path], env: Path, *args: str) -> str:
 def run_migration(project: str, files: list[Path], env: Path, state: Path, image_id: str) -> None:
     # Offline tags may be retagged after import. The irreversible job always uses
     # the image ID matched to the verified release bundle at preflight.
-    with tempfile.TemporaryDirectory(prefix="migration-", dir=state) as scratch:
-        pin = Path(scratch) / "image.json"
-        private_write(
-            pin, json.dumps({"services": {"migrate": {"image": image_id, "pull_policy": "never"}}})
-        )
+    with cold._pinned_images({"migrate": image_id}, state) as pin:
         compose(project, [*files, pin], env, "run", "--rm", "--no-deps", "-T", "migrate")
+
+
+def app_services(backend: str, frontend: str) -> dict[str, str]:
+    return {**dict.fromkeys(BACKEND_SERVICES, backend), "frontend": frontend}
+
+
+def check_app_services(services: dict, images: dict[str, str]) -> None:
+    for name, expected in images.items():
+        need(
+            services.get(name, {}).get("image") == expected,
+            "Compose application image missing or mismatched: " + name,
+        )
 
 
 def image_identity(image: str, sha: str, version: str) -> str:
@@ -151,7 +157,8 @@ def image_identity(image: str, sha: str, version: str) -> str:
     parts = raw.split()
     need(
         len(parts) == 3
-        and re.fullmatch(r"sha256:[a-f0-9]{64}", parts[0])
+        and cold.LOCAL_IMAGE_ID.fullmatch(parts[0])
+        and (not cold.LOCAL_IMAGE_ID.fullmatch(image) or parts[0] == image)
         and parts[1:] == [sha, version],
         "image ID or OCI source revision mismatch",
     )
@@ -304,6 +311,11 @@ def app_read_probe(project: str) -> dict:
 
 def daemon_facts(project: str, sha: str, image: str, mode: str, head: str | None = None) -> dict:
     rows = cold._containers()
+    network = cold._service(rows, project, "litellm-network")
+    need(
+        network["state"] == "running" and network["image"] == image,
+        "unexpected or unavailable runtime: litellm-network",
+    )
     facts = {}
     for role in ROLES:
         row = cold._service(rows, project, role)
@@ -486,6 +498,8 @@ def restore(snapshot: dict, state: Path, cfg: dict, image: str, root: Path, veri
             docker(
                 "run",
                 "--rm",
+                "--pull",
+                "never",
                 "--name",
                 verifier,
                 "--network",
@@ -551,6 +565,7 @@ def candidate(root: Path, offline: bool) -> tuple[dict, dict[str, str]]:
         "release.env",
         "release-manifest.json",
         "docker-compose.yml",
+        "scripts/release_contract.py",
         "scripts/upgrade_release.py",
         "scripts/maintenance_cold_backup.py",
         "scripts/evidence_context.py",
@@ -571,23 +586,10 @@ def candidate(root: Path, offline: bool) -> tuple[dict, dict[str, str]]:
         need(
             file.is_relative_to(root) and digest(file) == expected, "release bundle checksum failed"
         )
-    manifest = json.loads((root / "release-manifest.json").read_text(encoding="utf-8-sig"))
-    values = env_values((root / "release.env").read_text(encoding="utf-8-sig"))
-    need(
-        manifest.get("product") == "DramaForge"
-        and manifest.get("schema_version") == 1
-        and re.fullmatch(r"[0-9a-f]{40}", manifest["source_commit"])
-        and re.fullmatch(r"[0-9]{8}_[0-9]{4}", manifest["migration_head"])
-        and values.get(IDENTITY[0]) == manifest["version"]
-        and values.get(IDENTITY[1]) == manifest["source_commit"],
-        "invalid release identity",
-    )
-    for service, name in (("backend", IDENTITY[2]), ("frontend", IDENTITY[3])):
-        ref = manifest["images"][service]
-        need(re.fullmatch(r"sha256:[0-9a-f]{64}", ref["digest"]), "invalid image digest")
-        expected = ref["name"] + ":" + ref["tag"] if offline else ref["name"] + "@" + ref["digest"]
-        need(values.get(name) == expected, "release image and manifest disagree")
-    return manifest, {name: values[name] for name in IDENTITY}
+    try:
+        return bundle_identity(root, offline=offline)
+    except ReleaseContractError as exc:
+        raise UpgradeError(str(exc)) from exc
 
 
 def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bool) -> None:
@@ -618,6 +620,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
             "upgrade state must be separate from backup paths and credential files",
         )
     manifest, release = candidate(root, offline)
+    release_image_refs = {name: release[name] for name in IDENTITY[2:]}
     env = root / ".env"
     old_body = env.read_text(encoding="utf-8-sig")
     old = env_values(old_body)
@@ -650,6 +653,8 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
     source_sha, target_sha = old[IDENTITY[1]], manifest["source_commit"]
     pending = state / (".env.candidate-" + secrets.token_hex(12))
     guard = None
+    pins = ExitStack()
+    target_pin: Path | None = None
 
     def record(phase: str, **details: Any) -> None:
         journal.update(phase=phase, **details)
@@ -660,7 +665,13 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         return compose(project, src_files, env, *args)
 
     def new_cmd(*args: str) -> str:
-        return compose(project, dst_files, pending, *args)
+        files = [*dst_files, target_pin] if target_pin else dst_files
+        return compose(project, files, pending, *args)
+
+    def services(command: Any) -> dict:
+        return json.loads(command("--profile", "maintenance", "config", "--format", "json"))[
+            "services"
+        ]
 
     def up(command: Any, *services: str) -> None:
         command(
@@ -686,6 +697,8 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
             project + "-release-upgrade-lock",
             "--network",
             "none",
+            "--pull",
+            "never",
             "--read-only",
             "--label",
             "org.dramaforge.maintenance.project=" + project,
@@ -705,16 +718,31 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 and journal.get("env_hash") == digest(env)
                 and journal.get("storage") == storage_ids(project)
                 and journal.get("compose_hashes") == [digest(p) for p in dst_files]
+                and journal.get("release_image_refs") == release_image_refs
                 and old.get("RUNTIME_ADMISSION_MODE") == "recovery_only"
-                and all(old.get(k) == v for k, v in release.items()),
+                and old[IDENTITY[0]] == release[IDENTITY[0]]
+                and source_sha == target_sha
+                and old[IDENTITY[2]] == journal.get("image")
+                and old[IDENTITY[3]] == journal.get("gateway_image"),
                 "no verified recovery-only upgrade matches this opening request",
             )
-            image = image_identity(release[IDENTITY[2]], target_sha, manifest["version"])
             need(
-                journal["image"] == image and journal["gateway_image"] == source_gateway,
+                journal["image"] == source_image and journal["gateway_image"] == source_gateway,
                 "candidate image changed",
             )
-            daemon_facts(project, target_sha, image, "recovery_only", manifest["migration_head"])
+            if offline:
+                need(
+                    source_image == manifest["images"]["backend"]["offline_id"]
+                    and source_gateway == manifest["images"]["frontend"]["offline_id"],
+                    "candidate does not match the offline image IDs",
+                )
+            target_images = app_services(source_image, source_gateway)
+            private_write(pending, old_body)
+            check_app_services(services(new_cmd), target_images)
+            target_pin = pins.enter_context(cold._pinned_images(target_images, state))
+            daemon_facts(
+                project, target_sha, source_image, "recovery_only", manifest["migration_head"]
+            )
             app_read_probe(project)
             recovery = old_body
             normal = replace_env(recovery, {"RUNTIME_ADMISSION_MODE": "normal"})
@@ -724,7 +752,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 private_write(pending, normal)
                 up(new_cmd, *ROLES)
                 normal_facts = daemon_facts(
-                    project, target_sha, image, "normal", manifest["migration_head"]
+                    project, target_sha, source_image, "normal", manifest["migration_head"]
                 )
                 private_write(env, normal)
                 up(new_cmd, "frontend")
@@ -737,9 +765,10 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 private_write(pending, recovery)
                 up(new_cmd, *ROLES)
                 daemon_facts(
-                    project, target_sha, image, "recovery_only", manifest["migration_head"]
+                    project, target_sha, source_image, "recovery_only", manifest["migration_head"]
                 )
                 up(new_cmd, "frontend")
+                gateway(project, source_gateway)
                 record("recovery_only")
                 raise
             return
@@ -774,20 +803,39 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         )
         new_image = image_identity(release[IDENTITY[2]], target_sha, manifest["version"])
         new_gateway = image_identity(release[IDENTITY[3]], target_sha, manifest["version"])
+        if offline:
+            need(
+                new_image == manifest["images"]["backend"]["offline_id"]
+                and new_gateway == manifest["images"]["frontend"]["offline_id"],
+                "loaded images do not match the offline image IDs",
+            )
         # A target session key is generated privately. BYOK and proxy secrets are retained.
         recovery_body = replace_env(
             old_body,
             {
                 **release,
+                IDENTITY[2]: new_image,
+                IDENTITY[3]: new_gateway,
                 "SESSION_SECRET": secrets.token_urlsafe(48),
                 "RUNTIME_ADMISSION_MODE": "recovery_only",
             },
         )
         private_write(pending, recovery_body)
-        old_services = json.loads(old_cmd("config", "--format", "json"))["services"]
-        new_services = json.loads(new_cmd("config", "--format", "json"))["services"]
+        old_services = services(old_cmd)
+        new_services = services(new_cmd)
+        source_images = app_services(source_image, source_gateway)
+        target_images = app_services(new_image, new_gateway)
+        check_app_services(old_services, app_services(old[IDENTITY[2]], old[IDENTITY[3]]))
+        check_app_services(new_services, target_images)
         claimed = dict(line.split() for line in old_cmd("config", "--hash", "*").splitlines())
         check_deployment(old_services, new_services, project, claimed, state)
+        source_pin = pins.enter_context(cold._pinned_images(source_images, state))
+        target_pin = pins.enter_context(cold._pinned_images(target_images, state))
+        pinned_source = replace_env(old_body, {IDENTITY[2]: source_image, IDENTITY[3]: source_gateway})
+
+        def maintenance_cmd(*args: str) -> str:
+            return compose(project, [*src_files, source_pin], env, *args)
+
         journal = {}
         record(
             "preparing",
@@ -795,9 +843,11 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
             candidate=target_sha,
             old_source=source_sha,
             old_processes=facts,
+            source_gateway_image=source_gateway,
             config_hash=digest(config_path),
             image=new_image,
             gateway_image=new_gateway,
+            release_image_refs=release_image_refs,
             storage=storage_ids(project),
             compose_hashes=[digest(p) for p in dst_files],
         )
@@ -805,13 +855,15 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         changed_mode = False
         try:
             stop_for_switch(project)
-            private_write(env, replace_env(old_body, {"RUNTIME_ADMISSION_MODE": "maintenance"}))
+            private_write(
+                env, replace_env(pinned_source, {"RUNTIME_ADMISSION_MODE": "maintenance"})
+            )
             changed_mode = True
-            up(old_cmd, *ROLES)
+            up(maintenance_cmd, *ROLES)
             held_processes = daemon_facts(
                 project, source_sha, source_image, "maintenance", facts["api"]["migration_head"]
             )
-            durable = recovery_facts(old_cmd)
+            durable = recovery_facts(maintenance_cmd)
             record(
                 "maintenance", maintenance_processes=held_processes, original_recovery_facts=durable
             )
@@ -841,7 +893,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 )
                 restore(receipt, state, cfg, new_image, root, verifier)
 
-            cold.backup(backup_args, verify_and_hold=verify)
+            cold.backup(backup_args, verify_and_hold=verify, expected_app_image=source_image)
             record(
                 "migration_pending",
                 backup_hash=digest(state / "backup.json"),
@@ -898,10 +950,10 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 record("source_resuming", failure=safe_reason(error))
                 if changed_mode:
                     stop_for_switch(project)
-                private_write(pending, old_body)
+                private_write(pending, pinned_source)
 
                 def prior_cmd(*args: str) -> str:
-                    return compose(project, src_files, pending, *args)
+                    return compose(project, [*src_files, source_pin], pending, *args)
 
                 # Only the original deployment, already verified above, is reopened.
                 up(prior_cmd, "redis")
@@ -911,12 +963,14 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 restored = daemon_facts(
                     project, source_sha, source_image, "normal", facts["api"]["migration_head"]
                 )
-                private_write(env, old_body)
+                private_write(env, pinned_source)
                 up(prior_cmd, "frontend")
+                gateway(project, source_gateway)
                 record("source_restored", resumed_processes=restored)
             raise
     finally:
         pending.unlink(missing_ok=True)
+        pins.close()
         if guard:
             docker("rm", guard)
         lock.unlink(missing_ok=True)

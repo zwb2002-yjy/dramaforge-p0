@@ -13,7 +13,6 @@ import ast
 import json
 import re
 import sys
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +23,12 @@ SEMVER_RE = re.compile(
 )
 SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+RELEASE_IDENTITY = (
+    "DRAMAFORGE_VERSION",
+    "DRAMAFORGE_SOURCE_COMMIT",
+    "DRAMAFORGE_BACKEND_IMAGE",
+    "DRAMAFORGE_FRONTEND_IMAGE",
+)
 
 
 class ReleaseContractError(ValueError):
@@ -31,10 +36,58 @@ class ReleaseContractError(ValueError):
 
 
 def _read_json(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(value, dict):
         raise ReleaseContractError(f"expected a JSON object: {path}")
     return value
+
+
+def bundle_identity(root: Path, *, offline: bool) -> tuple[dict[str, Any], dict[str, str]]:
+    """Read the same release identity for installation and upgrade."""
+    manifest = _read_json(root / "release-manifest.json")
+    values: dict[str, str] = {}
+    for raw in (root / "release.env").read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or not value or key in values:
+            raise ReleaseContractError("invalid or duplicate release.env key")
+        values[key] = value
+
+    version, source, backend, frontend = RELEASE_IDENTITY
+    expected_keys = {*RELEASE_IDENTITY}
+    if offline:
+        expected_keys.update((backend + "_ID", frontend + "_ID"))
+    if (
+        set(values) != expected_keys
+        or manifest.get("product") != "DramaForge"
+        or manifest.get("schema_version") != 1
+        or not SEMVER_RE.fullmatch(values[version])
+        or not SOURCE_COMMIT_RE.fullmatch(values[source])
+        or manifest.get("version") != values[version]
+        or manifest.get("source_commit") != values[source]
+        or not re.fullmatch(r"[0-9]{8}_[0-9]{4}", str(manifest.get("migration_head")))
+    ):
+        raise ReleaseContractError("invalid release identity")
+    images = manifest.get("images")
+    if not isinstance(images, dict):
+        raise ReleaseContractError("invalid image identities")
+    for role, key in (("backend", backend), ("frontend", frontend)):
+        image = images.get(role)
+        if (
+            not isinstance(image, dict)
+            or not all(isinstance(image.get(field), str) for field in ("name", "tag", "digest", "offline_id"))
+            or not image["name"]
+            or not image["tag"]
+            or not DIGEST_RE.fullmatch(image["digest"])
+            or not DIGEST_RE.fullmatch(image["offline_id"])
+        ):
+            raise ReleaseContractError(f"invalid {role} image identity")
+        reference = image["name"] + (":" + image["tag"] if offline else "@" + image["digest"])
+        if values[key] != reference or (offline and values[key + "_ID"] != image["offline_id"]):
+            raise ReleaseContractError(f"{role} release image and manifest disagree")
+    return manifest, {key: values[key] for key in RELEASE_IDENTITY}
 
 
 def _python_version(path: Path) -> str:
@@ -75,6 +128,8 @@ def _env_version(path: Path) -> str:
 
 def collect_versions(repo_root: Path) -> dict[str, str]:
     """Read every file that independently declares the product version."""
+
+    import tomllib
 
     backend_project = tomllib.loads(
         (repo_root / "backend" / "pyproject.toml").read_text(encoding="utf-8")
@@ -142,9 +197,11 @@ def build_manifest(
     backend_image: str,
     backend_tag: str,
     backend_digest: str,
+    backend_offline_id: str,
     frontend_image: str,
     frontend_tag: str,
     frontend_digest: str,
+    frontend_offline_id: str,
     published: bool,
 ) -> dict[str, Any]:
     if not SEMVER_RE.fullmatch(version):
@@ -154,6 +211,9 @@ def build_manifest(
     for label, digest in (("backend", backend_digest), ("frontend", frontend_digest)):
         if not DIGEST_RE.fullmatch(digest):
             raise ReleaseContractError(f"{label} digest is not an immutable sha256 digest")
+    for label, image_id in (("backend", backend_offline_id), ("frontend", frontend_offline_id)):
+        if not DIGEST_RE.fullmatch(image_id):
+            raise ReleaseContractError(f"{label} offline image ID is not an immutable sha256 ID")
     if not re.fullmatch(r"[0-9]{8}_[0-9]{4}", migration_head):
         raise ReleaseContractError(f"unexpected Alembic migration head: {migration_head}")
 
@@ -169,11 +229,13 @@ def build_manifest(
                 "name": backend_image,
                 "tag": backend_tag,
                 "digest": backend_digest,
+                "offline_id": backend_offline_id,
             },
             "frontend": {
                 "name": frontend_image,
                 "tag": frontend_tag,
                 "digest": frontend_digest,
+                "offline_id": frontend_offline_id,
             },
         },
         "sbom": [
@@ -199,6 +261,10 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--expected-version")
     check.add_argument("--output", choices=("version", "json"), default="json")
 
+    bundle = subparsers.add_parser("check-bundle", help="validate release.env against the manifest")
+    bundle.add_argument("--root", type=Path, required=True)
+    bundle.add_argument("--offline", action="store_true")
+
     manifest = subparsers.add_parser("manifest", help="write a release manifest")
     manifest.add_argument("--version", required=True)
     manifest.add_argument("--source-commit", required=True)
@@ -206,9 +272,11 @@ def _parser() -> argparse.ArgumentParser:
     manifest.add_argument("--backend-image", required=True)
     manifest.add_argument("--backend-tag", required=True)
     manifest.add_argument("--backend-digest", required=True)
+    manifest.add_argument("--backend-offline-id", required=True)
     manifest.add_argument("--frontend-image", required=True)
     manifest.add_argument("--frontend-tag", required=True)
     manifest.add_argument("--frontend-digest", required=True)
+    manifest.add_argument("--frontend-offline-id", required=True)
     manifest.add_argument("--published", action="store_true")
     manifest.add_argument("--output-file", type=Path, required=True)
     return parser
@@ -225,6 +293,10 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(json.dumps({"version": version, "sources": versions}, sort_keys=True))
             return 0
+        if args.command == "check-bundle":
+            bundle_identity(args.root, offline=args.offline)
+            print("Release bundle identity verified.")
+            return 0
 
         payload = build_manifest(
             version=args.version,
@@ -233,9 +305,11 @@ def main(argv: list[str] | None = None) -> int:
             backend_image=args.backend_image,
             backend_tag=args.backend_tag,
             backend_digest=args.backend_digest,
+            backend_offline_id=args.backend_offline_id,
             frontend_image=args.frontend_image,
             frontend_tag=args.frontend_tag,
             frontend_digest=args.frontend_digest,
+            frontend_offline_id=args.frontend_offline_id,
             published=args.published,
         )
         args.output_file.write_text(
