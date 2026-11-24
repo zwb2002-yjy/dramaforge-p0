@@ -17,18 +17,17 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
-# Current upload cap shared by HTTP admission and the worker. The larger target
-# processing profile requires streaming storage admission first (ARCHITECTURE D4).
-MAX_SOURCE_BYTES = 16 * 1024 * 1024
+# The D4 local processing profile is shared by HTTP admission and the worker.
+MAX_SOURCE_BYTES = 512 * 1024 * 1024
+MAX_DOCUMENT_SOURCE_BYTES = 64 * 1024 * 1024
+MAX_IMAGE_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_DOCUMENT_XML_BYTES = 8 * 1024 * 1024
 MAX_TEXT_CHARACTERS = 2_000_000
 MAX_LOCATIONS = 50_000
 
 MAX_IMAGE_PIXELS = 40_000_000
 MAX_IMAGE_FRAMES = 200
-# Current CPU profile: bounded so one file stays inside the worker's local budget.
-# The 60-minute target profile needs block-level ASR receipts first (ARCHITECTURE D4).
-MAX_MEDIA_DURATION_MS = 10 * 60 * 1000
+MAX_MEDIA_DURATION_MS = 60 * 60 * 1000
 MAX_PDF_PAGES = 500
 PDF_PAGES_PER_BLOCK = 25
 MAX_PDF_RASTER_PAGES = 40
@@ -39,7 +38,6 @@ MAX_ARCHIVE_RATIO = 200
 
 AUDIO_WINDOW_MS = 30_000
 AUDIO_WINDOW_OVERLAP_MS = 1_000
-MAX_MEDIA_WINDOWS = 24
 MAX_VIDEO_FRAMES = 12
 OCR_MIN_CONFIDENCE = 30.0
 OCR_TIMEOUT_SECONDS = 180
@@ -137,6 +135,13 @@ class BlockSpan:
     start: int
     end: int
     unit: str
+
+
+@dataclass(frozen=True)
+class ParsedBlock:
+    fragments: tuple[FragmentDraft, ...]
+    processors: tuple[ProcessorUse, ...]
+    counts: dict[str, int]
 
 
 def processor_evidence(

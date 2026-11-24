@@ -207,7 +207,7 @@ def test_storage_failure_is_per_file_retry_is_fenced_and_upload_is_bounded(api, 
     assert replay.json()["event_id"] == acceptance["event_id"]
     assert client.get(path + "/" + broken["id"]).json()["status"] == "parsed"
     assert client.get(path + "/" + broken["id"]).json()["attempt"] == 2
-    monkeypatch.setattr(source_service, "MAX_SOURCE_BYTES", 2)
+    monkeypatch.setattr(source_service, "source_upload_limit", lambda _filename: 2)
     oversized = client.post(
         path,
         params={"filename": "large.txt", "request_key": "large"},
@@ -287,6 +287,10 @@ def test_source_capabilities_report_real_components_without_parsing(api, monkeyp
     assert {"txt", "docx", "pdf", "xlsx", "image", "audio", "video"} <= set(formats)
     assert all(isinstance(item["available"], bool) for item in formats.values())
     assert formats["txt"]["available"] is True
+    assert formats["pdf"]["max_bytes"] == 64 * 1024 * 1024
+    assert formats["image"]["max_bytes"] == 32 * 1024 * 1024
+    assert formats["audio"]["max_bytes"] == formats["video"]["max_bytes"] == 512 * 1024 * 1024
+    assert formats["audio"]["max_duration_ms"] == formats["video"]["max_duration_ms"] == 3_600_000
     assert payload["components"]["native_text"] is True
     assert payload["auto_analysis"]["enabled"] is False
     assert payload["auto_analysis"]["requires_confirmation"] is True

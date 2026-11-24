@@ -58,9 +58,16 @@ function capabilityHint(formats: SourceCapabilityFormat[] | undefined): string {
     return "支持格式以上传时的服务端能力为准。";
   }
   const available = formats.filter((item) => item.available);
-  const names = available.map((item) => item.format.toUpperCase()).join("、");
-  const limit = available.reduce((min, item) => Math.min(min, item.max_bytes), Infinity);
-  return `当前可用：${names}；单次原件上限 ${formatMiB(limit)}。`;
+  const formatsByLimit = new Map<number, string[]>();
+  for (const item of available) {
+    const formats = formatsByLimit.get(item.max_bytes) ?? [];
+    formats.push(item.format.toUpperCase());
+    formatsByLimit.set(item.max_bytes, formats);
+  }
+  const limits = Array.from(formatsByLimit, ([bytes, formats]) =>
+    `${formats.join("、")} ${formatMiB(bytes)}`,
+  );
+  return `当前单件上限：${limits.join("；")}。`;
 }
 
 export function ProjectFilesPanel({ projectId }: { projectId: string }) {

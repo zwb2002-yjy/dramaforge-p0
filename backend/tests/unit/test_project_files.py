@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from uuid import uuid4
 
 import pytest
@@ -9,6 +10,7 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.project_files import ProjectFileService, current_processor_profile
 from app.assets.source_models import SourceExtraction
+from app.assets.source_processors import pdf
 from app.events.models import OutboxEvent
 from app.shared.errors import AppError, ConflictError, NotFoundError
 from app.storage.minio_store import InMemoryObjectStore
@@ -296,15 +298,36 @@ def _pdf_pages(count: int) -> bytes:
     return bytes(out)
 
 
-async def test_pdf_blocks_are_resumable_receipts_bound_to_the_attempt(session, sources):
+async def test_pdf_blocks_are_resumable_receipts_bound_to_the_attempt(
+    session, sources, monkeypatch,
+):
     first, _ = sources
+    calls = []
+    parse_part = pdf.parse_pdf_part
+
+    def parse_counted(data, *, page_start, page_end, raster_budget):
+        calls.append((page_start, page_end))
+        return parse_part(
+            data, page_start=page_start, page_end=page_end, raster_budget=raster_budget,
+        )
+
+    monkeypatch.setattr(pdf, "parse_pdf_part", parse_counted)
+    document = _pdf_pages(30)
     revision = await upload(
         first,
         filename="长报告.pdf",
-        data=_pdf_pages(30),
+        data=document,
         mime_type="application/pdf",
     )
+    await first.extract(revision.id, max_new_blocks=1)
+    await session.commit()
+    assert revision.status == "pending" and revision.current_extraction_id is None
+    assert await session.scalar(select(func.count(SourceExtraction.id))) == 0
+    first_keys = first.store.keys()
+    assert len([key for key in first_keys if "/source-blocks/" in key]) == 1
+    assert calls == [(0, 25)]
     await first.extract(revision.id)
+    assert calls == [(0, 25), (25, 30)]
     assert revision.status == "parsed"
     extraction_id = revision.current_extraction_id
     fragments, total = await first.list_fragments(extraction_id, limit=200)
@@ -318,6 +341,11 @@ async def test_pdf_blocks_are_resumable_receipts_bound_to_the_attempt(session, s
     extraction = await first.read_extraction(extraction_id)
     assert extraction.coverage["units_total"] == 30
     assert extraction.coverage["complete"] is True
+    receipts = extraction.processor_evidence["blocks"]
+    assert [(item["start"], item["end"]) for item in receipts] == [(0, 25), (25, 30)]
+    assert all(item["unit"] == "pdf_pages" for item in receipts)
+    assert all(item["input_hash"] == hashlib.sha256(document).hexdigest() for item in receipts)
+    assert len({item["receipt_hash"] for item in receipts}) == 2
     # A duplicate delivery of the accepted attempt reuses the verified receipts.
     assert (await first.extract(revision.id)).current_extraction_id == extraction_id
     replayed_keys = first.store.keys()
@@ -327,7 +355,62 @@ async def test_pdf_blocks_are_resumable_receipts_bound_to_the_attempt(session, s
     revision.attempt += 1
     await session.commit()
     await first.extract(revision.id)
+    assert calls == [(0, 25), (25, 30)] * 2
     assert revision.current_extraction_id != extraction_id
     attempt_keys = first.store.keys()
     assert len([key for key in attempt_keys if "/source-blocks/" in key]) == 4
     assert await session.scalar(select(func.count(SourceExtraction.id))) == 2
+
+
+async def test_corrupt_partial_receipt_is_refused_without_reparse(session, sources, monkeypatch):
+    first, _ = sources
+    revision = await upload(first, filename="long.pdf", data=_pdf_pages(30))
+    await first.extract(revision.id, max_new_blocks=1)
+    keys = first.store.keys()
+    [key] = [key for key in keys if "/source-blocks/" in key]
+    data = await first.store.get_bytes(object_key=key)
+    await first.store.put_bytes(
+        object_key=key, data=data.replace(b"pdf_pages", b"video_ms"), mime_type="application/json",
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("damaged block receipts must never be silently replaced")
+
+    monkeypatch.setattr(pdf, "parse_pdf_part", unexpected)
+    await first.extract(revision.id)
+    assert revision.status == "failed" and revision.error_code == "source_block_receipt_invalid"
+    assert revision.current_extraction_id is None
+    assert await session.scalar(select(func.count(SourceExtraction.id))) == 0
+
+
+async def test_source_detached_at_a_block_boundary_never_publishes(session, sources, monkeypatch):
+    first, _ = sources
+    revision = await upload(first, filename="long.pdf", data=_pdf_pages(30))
+    put_bytes = first.store.put_bytes
+
+    async def detach_after_first_block(**values):
+        result = await put_bytes(**values)
+        await first.unlink(revision.file_id, expected_version=1)
+        return result
+
+    monkeypatch.setattr(first.store, "put_bytes", detach_after_first_block)
+    await first.extract(revision.id)
+    keys = first.store.keys()
+    assert len([key for key in keys if "/source-blocks/" in key]) == 1
+    assert revision.current_extraction_id is None
+    assert await session.scalar(select(func.count(SourceExtraction.id))) == 0
+
+
+async def test_long_source_global_output_bound_is_enforced_before_publication(
+    session, sources, monkeypatch,
+):
+    from app.assets import source_blocks
+
+    first, _ = sources
+    # Each block fits on its own. The complete attempt exceeds the configured bound.
+    monkeypatch.setattr(source_blocks, "MAX_LOCATIONS", 27)
+    revision = await upload(first, filename="long.pdf", data=_pdf_pages(30))
+    await first.extract(revision.id)
+    assert revision.status == "failed" and revision.error_code == "source_content_limit"
+    assert revision.current_extraction_id is None
+    assert await session.scalar(select(func.count(SourceExtraction.id))) == 0

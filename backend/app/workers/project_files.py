@@ -23,9 +23,9 @@ from app.storage.minio_store import ObjectStore
 
 logger = logging.getLogger(__name__)
 FAILURE_RECEIPT_TIMEOUT_SECONDS = 5.0
-# Local parse only: the bounded profile (25-page PDF blocks, 30 s ASR windows,
-# 40 MP images) can legitimately exceed the old 30 s scan interval on slow hosts.
-SOURCE_EXTRACTION_TIMEOUT_SECONDS = 900.0
+# Yield between durable blocks so several files can advance on one dispatcher.
+# Native subprocess limits bound an in-flight block independently of file length.
+SOURCE_DISPATCH_SLICE_SECONDS = 60.0
 
 
 @dataclass
@@ -92,7 +92,7 @@ async def process_project_files(
         # Failed rows cannot monopolize the next page; an empty scan wraps.
         scan.after_revision_id = scope["revision_id"]
         try:
-            async with asyncio.timeout(SOURCE_EXTRACTION_TIMEOUT_SECONDS), factory() as session:
+            async with factory() as session:
                 await set_rls_context(
                     session,
                     user_id=scope["owner_user_id"],
@@ -106,11 +106,16 @@ async def process_project_files(
                 service = ProjectFileService(
                     session, store=store, actor=actor, project_id=scope["project_id"]
                 )
+                block_deadline = asyncio.get_running_loop().time() + SOURCE_DISPATCH_SLICE_SECONDS
                 result = await service.extract(
-                    scope["revision_id"], expected_attempt=scope["attempt"]
+                    scope["revision_id"], expected_attempt=scope["attempt"],
+                    block_deadline=block_deadline,
                 )
                 await session.commit()
-                counts["failed" if result.status == "failed" else "processed"] += 1
+                if result.status == "failed":
+                    counts["failed"] += 1
+                elif result.status == "parsed":
+                    counts["processed"] += 1
         except Exception as exc:
             # A bad/missing original does not starve subsequent files. DB outages
             # that also prevent failure recording leave pending work discoverable.

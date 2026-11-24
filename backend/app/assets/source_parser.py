@@ -29,6 +29,7 @@ from app.assets.source_processors.registry import (
     parse_source,
     processor_profile_revision,
     source_capabilities,
+    source_upload_limit,
 )
 
 # Kept as module-level names for the existing HTTP/worker callers and their tests.
@@ -47,4 +48,5 @@ __all__ = [
     "parse_source",
     "processor_profile_revision",
     "source_capabilities",
+    "source_upload_limit",
 ]

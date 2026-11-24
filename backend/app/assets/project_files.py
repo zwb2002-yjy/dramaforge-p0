@@ -5,27 +5,28 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, User
+from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.models import ProjectFile, ProjectFileRevision
-from app.assets.source_blocks import parse_pdf_with_blocks
+from app.assets.source_blocks import BlockSource, parse_media_with_blocks, parse_pdf_with_blocks
 from app.assets.source_models import SourceExtraction, SourceFragment
 from app.assets.source_parser import (
-    MAX_SOURCE_BYTES,
     ParsedSource,
     SourceParseError,
+    detect_format,
     parse_source,
     processor_profile_revision,
+    source_upload_limit,
 )
 from app.events.models import EventLog
 from app.events.service import EventService
@@ -52,6 +53,10 @@ class SourceAcceptanceError(AppError):
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code=code, message=message, status_code=409)
+
+
+class _AttemptStopped(Exception):
+    """The source is no longer eligible for work under the accepted identity."""
 
 
 @dataclass(frozen=True)
@@ -218,7 +223,7 @@ class ProjectFileService:
             await materialize_stream(
                 self.store.iter_bytes(object_key=revision.object_key),
                 destination=destination,
-                max_bytes=MAX_SOURCE_BYTES,
+                max_bytes=source_upload_limit(revision.filename),
                 expected_size=revision.byte_size,
                 expected_hash=revision.content_hash,
                 allow_empty=True,
@@ -252,7 +257,7 @@ class ProjectFileService:
                 original = await materialize_stream(
                     _bounded_source_chunks(data),
                     destination=Path(work) / "original",
-                    max_bytes=MAX_SOURCE_BYTES,
+                    max_bytes=source_upload_limit(filename),
                     allow_empty=True,
                 )
             except MediaTransferLimitError as exc:
@@ -537,12 +542,22 @@ class ProjectFileService:
         )
 
     async def extract(
-        self, revision_id: UUID, *, expected_attempt: int | None = None
+        self,
+        revision_id: UUID,
+        *,
+        expected_attempt: int | None = None,
+        block_deadline: float | None = None,
+        max_new_blocks: int | None = None,
     ) -> ProjectFileRevision:
         """Idempotent local work. Old results never replace the current file version."""
         item, revision = await self.read_revision(revision_id)
         attempt = revision.attempt if expected_attempt is None else expected_attempt
         if revision.status != "pending" or item.detached_at or revision.attempt != attempt:
+            return revision
+        if self.session.get_bind().dialect.name == "postgresql" and not await self.session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:source_attempt, 0))"),
+            {"source_attempt": f"dramaforge-source:{revision_id}:{attempt}"},
+        ):
             return revision
         # The accepted attempt is bound to one processor contract. A changed profile
         # (or a legacy row without a frozen profile) never runs under today's tools.
@@ -552,23 +567,71 @@ class ProjectFileService:
             profile_error = "source_profile_legacy"
         elif frozen_profile != current_processor_profile():
             profile_error = "source_profile_drift"
+        original_key = revision.object_key
+        original_hash = revision.content_hash
+        file_id = item.id
+
+        def accepts(current_file: ProjectFile) -> bool:
+            return (
+                current_file.detached_at is None and revision.attempt == attempt
+                and revision.status == "pending" and revision.object_key == original_key
+                and revision.content_hash == original_hash
+                and revision.processor_profile_revision == frozen_profile
+            )
+
+        async def owner_active() -> bool:
+            return bool(await self.session.scalar(
+                select(User.is_active)
+                .join(Workspace, Workspace.owner_user_id == User.id)
+                .join(Project, Project.workspace_id == Workspace.id)
+                .where(
+                    Project.id == self.project_id,
+                    Project.deleted_at.is_(None),
+                    User.id == self.actor.id,
+                )
+            ))
+
+        async def check_source() -> None:
+            try:
+                current_file = await self._file(file_id)
+            except NotFoundError:
+                raise _AttemptStopped from None
+            await self.session.refresh(revision)
+            if not accepts(current_file) or not await owner_active():
+                raise _AttemptStopped
+
         # Local storage/CPU only. A temporary store failure leaves the durable
         # pending event recoverable; an invalid document becomes a per-file error.
-        if profile_error is not None:
+        if profile_error is not None or frozen_profile is None:
             parsed, error = None, profile_error
         else:
             try:
+                await check_source()
                 with TemporaryDirectory(prefix="df-source-") as work:
                     original = Path(work) / "original"
                     await self._stage_original(revision, destination=original)
-                    parsed = await self._parse(revision, original)
+                    await check_source()
+                    parsed = await self._parse(
+                        revision, original,
+                        source=BlockSource(
+                            self.project_id, revision_id, attempt, original_hash, frozen_profile,
+                        ),
+                        check_source=check_source,
+                        block_deadline=block_deadline,
+                        max_new_blocks=max_new_blocks,
+                    )
+                await check_source()
                 error = None
+            except _AttemptStopped:
+                return revision
             except SourceParseError as exc:
                 parsed, error = None, exc.code
+        if parsed is None and error is None:
+            return revision
         # Same lock order as retry/unlink; duplicate deliveries are harmless.
         item = await self._file(item.id, lock=True)
         await self.session.refresh(revision, with_for_update=True)
-        if revision.status != "pending" or item.detached_at or revision.attempt != attempt:
+        if not accepts(item) or not await owner_active():
             return revision
         if error is not None or parsed is None:
             revision.status = "failed"
@@ -585,19 +648,30 @@ class ProjectFileService:
         await self.session.flush()
         return revision
 
-    async def _parse(self, revision: ProjectFileRevision, original: Path) -> ParsedSource:
-        """Page-ranged PDFs resume from verified block receipts; other formats parse once."""
-        data = await asyncio.to_thread(original.read_bytes)
-        extension = PurePosixPath(revision.filename.replace("\\", "/")).suffix.lower()
-        if extension == ".pdf":
+    async def _parse(
+        self,
+        revision: ProjectFileRevision,
+        original: Path,
+        *,
+        source: BlockSource,
+        check_source: Callable[[], Awaitable[None]],
+        block_deadline: float | None,
+        max_new_blocks: int | None,
+    ) -> ParsedSource | None:
+        with original.open("rb") as stream:
+            format_kind = detect_format(revision.filename, stream.read(12))
+        if format_kind == "pdf":
             return await parse_pdf_with_blocks(
-                data,
-                store=self.store,
-                project_id=self.project_id,
-                content_hash=revision.content_hash,
-                revision_id=revision.id,
-                attempt=revision.attempt,
+                original, store=self.store, source=source, check_source=check_source,
+                block_deadline=block_deadline, max_new_blocks=max_new_blocks,
             )
+        if format_kind in {"audio", "video"}:
+            return await parse_media_with_blocks(
+                original, extension=PurePosixPath(revision.filename).suffix.lower(),
+                store=self.store, source=source, check_source=check_source,
+                block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+            )
+        data = await asyncio.to_thread(original.read_bytes)
         return await asyncio.to_thread(
             parse_source, filename=revision.filename, data=data
         )

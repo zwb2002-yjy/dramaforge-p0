@@ -654,15 +654,15 @@ response_summary.history_selection 区分查询窗口省略、未关联旧消息
 | POST /projects/{project_id}/file-revisions/{revision_id}/retry | JSON request_key 必填；只为当前有效失败修订发起新的本地提取尝试，相同 key 重放不新增尝试 |
 | DELETE /projects/{project_id}/files/{file_id}?expected_version=… | 乐观并发解除关联，保留修订和历史，不删除存储原件 |
 
-当前单次原件限 16 MiB，流式累计越界返回 413。元数据/参数错误返回 422，归属不可见
-返回 404，版本冲突或不可重试状态返回 409。上传回执不暴露内部 object_key；同请求 key
-与不同内容冲突。revision_number 与 content_version 分开显示，避免历史修订冒充当前版本。
+单件原件上限由 `GET /projects/{project_id}/source-capabilities` 按格式返回。当前文档和表格 64 MiB，
+图片 32 MiB，音频和视频 512 MiB。上传体流式累计越界返回 413。元数据或参数错误返回 422，归属不可见
+返回 404，版本冲突或不可重试状态返回 409。上传回执省略内部 object_key。同请求 key 与不同内容冲突。
+revision_number 与 content_version 分开显示，避免历史修订冒充当前版本。
 source_available=false 的历史片段只供追溯，不作为当前有效原始依据。
 
-pending/parsed/failed 是**原文提取**状态。TXT、CSV/TSV 和受支持的 DOCX 结构使用本地
-解析；其它格式或复杂 DOCX 返回明确 error_code，原件仍保留，不静默外发或截断。
-后台复用 dispatcher，按持久 pending 修订恢复；每次处理和失败记录均有超时，失败不会
-阻塞其它文件。attempt 随显式重试递增，旧尝试的迟到结果不能覆盖新尝试。
+pending/parsed/failed 是**原文提取**状态。能力查询列出实际可用格式和工具。
+音视频本地提取最长 60 分钟。失败记录 `error_code` 并保留原件。后台复用 dispatcher，按持久 pending 修订恢复。
+PDF 和音视频在块之间轮转并复用同一 attempt 的已校验私有回执。attempt 随重新受理递增，迟到的旧尝试不能覆盖新尝试。
 机构研究摘要、人物、事件等语义结果及用户修正尚未接入这些接口。
 
 ## 机构版三级模型配置 API
@@ -821,13 +821,16 @@ ProjectChanged沿现有production.facts.v1通道，kind为project_changed；noti
 
 ### 原件与解析
 
-保留既有files路径和原件下载权限，替换`SourceExcerptsRead`为版本化解析投影；旧excerpts迁移见DATA_MODEL，
-不保留旧内容与新fragment双写。现有16MiB是事实，目标处理档需API/网关/流式存储同切片实现后才可放大。
+保留既有 files 路径及原件下载权限，解析结果通过版本化投影读取。网关、上传和存储均流式传输原件，
+后台核对原件字节数及 SHA-256。旧 excerpts 迁移记录见 DATA_MODEL。
 
 I1-02已实施基础部分：`ProjectFileRead`增加`current_extraction_id`；修订读取返回
 `{source,extraction:ExtractionSummary|null,source_available}`；新增
 `GET /projects/{p}/extractions/{x}`与`GET /projects/{p}/extractions/{x}/fragments`
 （limit/offset/locator_kind，返回`{items,total,next_offset}`）；旧inline excerpts已移除。
+PDF 和音视频提取完成后，`processor_evidence.blocks` 按来源范围列出 `index`、`unit`、`start`、`end`、
+`input_hash` 与 `receipt_hash`。范围从零起算，右端为排除端点。`pdf_pages` 使用页索引，
+`audio_ms` 和 `video_ms` 使用原件时间轴毫秒。未完成的块继续使用当前修订的 `pending` 状态。
 I4-01已实施`GET /projects/{p}/source-capabilities`（实际组件探测、格式/上限/限制与
 `profile_revision`，零解析零模型调用），`SourceFragmentRead`增加派生`limitations`（机器转写、
 纯视觉输入、低OCR置信度、整页OCR），片段`extraction_method`/`processor_ref`记录真实处理器。

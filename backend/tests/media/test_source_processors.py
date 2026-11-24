@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import io
 import subprocess
+import wave
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from app.assets.source_parser import SourceParseError, parse_source
-from app.assets.source_processors import asr
+from app.assets.source_processors import asr, media
 from PIL import Image, ImageDraw, ImageFont
 
 FONT_CANDIDATES = (
@@ -146,6 +148,36 @@ def test_silence_never_becomes_invented_dialogue(tmp_path):
     assert [item for item in parsed.fragments if item.extraction_method == "transcript"] == []
     assert "no_speech_detected" in parsed.limitations
     assert parsed.coverage["complete"] is True
+
+
+def test_audio_overlap_has_one_owner_on_each_side_of_the_midpoint(tmp_path, monkeypatch):
+    wav = _speech_wav(tmp_path)
+    plan = media.plan_media(wav, extension=".wav")
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as stream:
+        stream.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+        stream.writeframes(b"\x01\x00" * 16_000)
+    data = buffer.getvalue()
+    plan = replace(plan, media=replace(plan.media, duration_ms=60_000))
+    spans = media._window_spans(60_000)
+    offset = 0
+
+    def transcribe(_source):
+        return [
+            asr.TranscriptSegment("古桥", 29_300 - offset, 29_400 - offset),
+            asr.TranscriptSegment("水乡", 29_700 - offset, 29_900 - offset),
+        ]
+
+    monkeypatch.setattr(asr, "transcribe", transcribe)
+    first = media.parse_media_block(data, plan, spans[0])
+    offset = 29_000
+    second = media.parse_media_block(data, plan, spans[1])
+    assert [(draft.text, draft.locator["start_ms"]) for draft in first.fragments] == [
+        ("古桥", 29_300),
+    ]
+    assert [(draft.text, draft.locator["start_ms"]) for draft in second.fragments] == [
+        ("水乡", 29_700),
+    ]
 
 
 def test_video_keeps_time_base_samples_frames_and_transcribes_audio(tmp_path):

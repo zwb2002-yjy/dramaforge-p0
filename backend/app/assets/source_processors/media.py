@@ -13,17 +13,22 @@ import subprocess
 import tempfile
 import wave
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
 
 from app.assets.source_processors import asr, ocr
 from app.assets.source_processors.contracts import (
     AUDIO_WINDOW_MS,
     AUDIO_WINDOW_OVERLAP_MS,
+    MAX_IMAGE_PIXELS,
     MAX_MEDIA_DURATION_MS,
-    MAX_MEDIA_WINDOWS,
     MAX_VIDEO_FRAMES,
     MEDIA_TIMEOUT_SECONDS,
+    BlockSpan,
     Collector,
+    ParsedBlock,
     ParsedSource,
     ProcessorUse,
     SourceParseError,
@@ -33,12 +38,19 @@ from app.assets.source_processors.contracts import (
 )
 
 PARSER_KEY = "ffmpeg-whisper-tesseract-v1"
-PARSER_VERSION = "ffmpeg-whisper-tesseract-v1"
+PARSER_VERSION = "ffmpeg-whisper-tesseract-v2"
 PROCESSOR_REF = "ffmpeg"
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".ogg"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv"}
+INPUT_FORMATS = {
+    ".wav": "wav", ".mp3": "mp3", ".flac": "flac", ".ogg": "ogg",
+    ".mp4": "mov", ".mov": "mov", ".mkv": "matroska",
+}
 SAMPLE_RATE = 16_000
 FRAME_MAX_WIDTH = 1280
+MAX_AUDIO_WINDOW_BYTES = 2 * 1024 * 1024
+MAX_VIDEO_FRAME_BYTES = 16 * 1024 * 1024
+LOCAL_PROTOCOLS = "file,pipe"
 
 
 @dataclass(frozen=True)
@@ -49,6 +61,15 @@ class MediaInfo:
     width: int | None
     height: int | None
     rotation: int
+
+
+@dataclass(frozen=True)
+class MediaPlan:
+    extension: str
+    media: MediaInfo
+    spans: tuple[BlockSpan, ...]
+    processors: tuple[ProcessorUse, ...]
+    language: str | None
 
 
 def _run(
@@ -79,15 +100,29 @@ def ffmpeg_use() -> ProcessorUse:
             "format_family": "media",
             "sample_rate": SAMPLE_RATE,
             "window_ms": AUDIO_WINDOW_MS,
+            "overlap_ms": AUDIO_WINDOW_OVERLAP_MS,
+            "frame_max_width": FRAME_MAX_WIDTH,
+            "local_protocols": LOCAL_PROTOCOLS,
             "index_base": 0,
         }),
     )
 
 
-def probe(path: Path) -> MediaInfo:
+def _local_input(extension: str) -> list[str]:
+    demuxer = INPUT_FORMATS.get(extension)
+    if demuxer is None:
+        raise SourceParseError("source_format_unsupported")
+    args = ["-protocol_whitelist", LOCAL_PROTOCOLS, "-f", demuxer]
+    if demuxer == "mov":
+        args.extend(["-enable_drefs", "0", "-use_absolute_path", "0"])
+    return args
+
+
+def probe(path: Path, *, extension: str | None = None) -> MediaInfo:
     completed = _run(
         [
-            "ffprobe", "-v", "error", "-print_format", "json",
+            "ffprobe", "-v", "error", *_local_input(extension or path.suffix.lower()),
+            "-print_format", "json",
             "-show_format", "-show_streams", str(path),
         ],
         timeout=60,
@@ -103,7 +138,7 @@ def probe(path: Path) -> MediaInfo:
     video = [item for item in streams if item.get("codec_type") == "video"]
     try:
         duration_ms = int(float((payload.get("format") or {}).get("duration") or 0) * 1000)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         raise SourceParseError("source_media_invalid") from None
     if duration_ms <= 0:
         raise SourceParseError("source_media_invalid")
@@ -114,6 +149,11 @@ def probe(path: Path) -> MediaInfo:
     if video:
         width = int(video[0].get("width") or 0) or None
         height = int(video[0].get("height") or 0) or None
+        if (
+            width is None or height is None
+            or min(width, height) < 1 or width * height > MAX_IMAGE_PIXELS
+        ):
+            raise SourceParseError("source_media_dimensions_limit")
         for side_data in video[0].get("side_data_list") or []:
             if "rotation" in side_data:
                 rotation = int(float(side_data["rotation"]))
@@ -127,94 +167,92 @@ def probe(path: Path) -> MediaInfo:
     )
 
 
-def _decode_audio(source: Path, target: Path) -> None:
-    completed = _run(
-        [
-            "ffmpeg", "-v", "error", "-nostdin", "-y",
-            "-i", str(source), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
-            "-f", "wav", str(target),
-        ]
-    )
-    if completed.returncode != 0 or not target.exists():
-        raise SourceParseError("source_media_decode_failed")
-
-
-def _window_spans(duration_ms: int) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
-    start = 0
-    while start < duration_ms and len(spans) < MAX_MEDIA_WINDOWS:
-        end = min(start + AUDIO_WINDOW_MS, duration_ms)
-        spans.append((start, end))
-        if end >= duration_ms:
-            break
-        start = end - AUDIO_WINDOW_OVERLAP_MS
-    if duration_ms > 0 and len(spans) >= MAX_MEDIA_WINDOWS:
-        last_end = spans[-1][1]
-        if last_end < duration_ms:
+def _decode_audio_window(source: Path, span: BlockSpan, *, extension: str) -> bytes:
+    with tempfile.TemporaryDirectory(prefix="df-audio-window-") as work:
+        target = Path(work) / "audio.wav"
+        completed = _run(
+            [
+                "ffmpeg", "-v", "error", "-nostdin", "-y",
+                "-ss", f"{span.start / 1000:.3f}",
+                *_local_input(extension), "-i", str(source),
+                "-t", f"{(span.end - span.start) / 1000:.3f}",
+                "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le",
+                "-f", "wav", str(target),
+            ],
+        )
+        if completed.returncode or not target.exists():
+            raise SourceParseError("source_media_decode_failed")
+        if target.stat().st_size > MAX_AUDIO_WINDOW_BYTES:
             raise SourceParseError("source_content_limit")
+        data = target.read_bytes()
+    try:
+        with wave.open(BytesIO(data), "rb") as source_wave:
+            frames = source_wave.getnframes()
+            if (
+                source_wave.getframerate() != SAMPLE_RATE
+                or source_wave.getnchannels() != 1
+                or source_wave.getsampwidth() != 2
+                or frames > (span.end - span.start) * SAMPLE_RATE // 1000
+                or len(source_wave.readframes(frames)) != frames * 2
+            ):
+                raise SourceParseError("source_media_decode_failed")
+    except (EOFError, wave.Error):
+        raise SourceParseError("source_media_decode_failed") from None
+    return data
+
+
+def _window_spans(duration_ms: int) -> list[BlockSpan]:
+    spans: list[BlockSpan] = []
+    for start in range(0, duration_ms, AUDIO_WINDOW_MS - AUDIO_WINDOW_OVERLAP_MS):
+        end = min(start + AUDIO_WINDOW_MS, duration_ms)
+        spans.append(BlockSpan(len(spans), start, end, "audio_ms"))
+        if end == duration_ms:
+            break
     return spans
 
 
-def _transcribe_windows(
-    wav_path: Path,
-    *,
-    duration_ms: int,
-    collector: Collector,
-    time_offset_ms: int = 0,
-) -> tuple[int, int]:
-    """Transcribe bounded windows; return (windows processed, windows with speech)."""
-    spans = _window_spans(duration_ms)
-    with wave.open(str(wav_path), "rb") as source:
-        if source.getframerate() != SAMPLE_RATE or source.getnchannels() != 1:
-            raise SourceParseError("source_media_decode_failed")
-        total_frames = source.getnframes()
-        with_speech = 0
-        for index, (start_ms, end_ms) in enumerate(spans):
-            start_frame = int(start_ms * SAMPLE_RATE / 1000)
-            end_frame = min(int(end_ms * SAMPLE_RATE / 1000), total_frames)
-            source.setpos(start_frame)
-            frames = source.readframes(max(0, end_frame - start_frame))
-            if not frames:
-                continue
-            with tempfile.TemporaryDirectory(prefix="df-media-") as work:
-                window_path = Path(work) / "window.wav"
-                with wave.open(str(window_path), "wb") as window:
-                    window.setnchannels(1)
-                    window.setsampwidth(2)
-                    window.setframerate(SAMPLE_RATE)
-                    window.writeframes(frames)
-                segments = asr.transcribe(window_path)
-            added = 0
-            for segment in segments:
-                absolute_start = start_ms + segment.start_ms
-                if index > 0 and absolute_start < start_ms + AUDIO_WINDOW_OVERLAP_MS // 2:
-                    # The overlapping second already belongs to the previous window.
-                    continue
-                absolute_end = max(start_ms + segment.end_ms, absolute_start + 1)
-                collector.add(
-                    segment.text,
-                    locator_kind="time_range",
-                    locator={
-                        "kind": "time_range",
-                        "start_ms": absolute_start + time_offset_ms,
-                        "end_ms": absolute_end + time_offset_ms,
-                        "char_start": 0,
-                        "char_end": len(segment.text),
-                        "window_index": index,
-                    },
-                    evidence_meta={
-                        "processor": asr.PROCESSOR_REF,
-                        "machine_transcript": True,
-                        "window_start_ms": start_ms,
-                        "window_end_ms": end_ms,
-                    },
-                    extraction_method="transcript",
-                    processor_ref=asr.PROCESSOR_REF,
-                )
-                added += 1
-            if added:
-                with_speech += 1
-    return len(spans), with_speech
+def _transcribe_window(
+    data: bytes, span: BlockSpan, collector: Collector, *, duration_ms: int,
+) -> int:
+    with wave.open(BytesIO(data), "rb") as source_wave:
+        pcm = source_wave.readframes(source_wave.getnframes())
+    end_byte = len(pcm.rstrip(b"\x00"))
+    if not end_byte:
+        return 0
+    # Only trim complete, exactly silent 16-bit samples. Preserve their offset
+    # because Whisper may assign leading silence to the first spoken segment.
+    first_sample = (len(pcm) - len(pcm.lstrip(b"\x00"))) // 2
+    last_sample = (end_byte + 1) // 2
+    decoded_start = span.start + first_sample * 1000 // SAMPLE_RATE
+    with tempfile.TemporaryDirectory(prefix="df-media-") as work:
+        window = Path(work) / "window.wav"
+        with wave.open(str(window), "wb") as target:
+            target.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+            target.writeframes(pcm[first_sample * 2 : last_sample * 2])
+        segments = asr.transcribe(window)
+    half_overlap = AUDIO_WINDOW_OVERLAP_MS // 2
+    owned_start = span.start + (half_overlap if span.index > 0 else 0)
+    owned_end = span.end - (half_overlap if span.end < duration_ms else 0)
+    for segment in segments:
+        start = decoded_start + segment.start_ms
+        if not owned_start <= start < owned_end:
+            continue
+        end = min(span.end, max(decoded_start + segment.end_ms, start + 1))
+        collector.add(
+            segment.text,
+            locator_kind="time_range",
+            locator={
+                "kind": "time_range", "start_ms": start, "end_ms": end,
+                "char_start": 0, "char_end": len(segment.text), "window_index": span.index,
+            },
+            evidence_meta={
+                "processor": asr.PROCESSOR_REF, "machine_transcript": True,
+                "window_start_ms": span.start, "window_end_ms": span.end,
+            },
+            extraction_method="transcript",
+            processor_ref=asr.PROCESSOR_REF,
+        )
+    return int(bool(collector.items))
 
 
 def _sample_times(duration_ms: int) -> list[int]:
@@ -224,169 +262,182 @@ def _sample_times(duration_ms: int) -> list[int]:
     return [int(step * (index + 1)) for index in range(count)]
 
 
-def _frame_png(source: Path, time_ms: int) -> bytes:
+def _frame_png(source: Path, time_ms: int, *, extension: str) -> bytes:
+    scale = (
+        f"scale=w='min({FRAME_MAX_WIDTH},iw)':h='min({FRAME_MAX_WIDTH},ih)'"
+        ":force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
     completed = _run(
         [
             "ffmpeg", "-v", "error", "-nostdin",
-            "-ss", f"{time_ms / 1000:.3f}", "-i", str(source),
-            "-frames:v", "1", "-vf", f"scale='min({FRAME_MAX_WIDTH},iw)':-2",
+            "-ss", f"{time_ms / 1000:.3f}",
+            *_local_input(extension), "-i", str(source),
+            "-frames:v", "1", "-vf", scale,
             "-f", "image2pipe", "-vcodec", "png", "pipe:1",
         ],
         timeout=120,
     )
     if completed.returncode != 0 or not completed.stdout:
         raise SourceParseError("source_media_decode_failed")
+    if len(completed.stdout) > MAX_VIDEO_FRAME_BYTES:
+        raise SourceParseError("source_content_limit")
     return completed.stdout
 
 
-def _video_frames(
-    source: Path,
-    info: MediaInfo,
-    collector: Collector,
-    *,
-    language: str | None,
-) -> tuple[int, int]:
-    """Sample bounded frames; return (frames sampled, frames with OCR text)."""
-    times = _sample_times(info.duration_ms)
-    width = info.width or 0
-    height = info.height or 0
-    with_text = 0
-    for index, time_ms in enumerate(times):
-        png = _frame_png(source, time_ms)
+def _video_frame(
+    data: bytes, plan: MediaPlan, span: BlockSpan, collector: Collector,
+) -> int:
+    with Image.open(BytesIO(data)) as frame:
+        frame.verify()
+        width, height = frame.size
+    locator: dict[str, object] = {
+        "kind": "image_region", "frame": span.index, "time_ms": span.start,
+        "image_width": width, "image_height": height,
+        "char_start": 0, "char_end": 0,
+    }
+    evidence: dict[str, object] = {
+        "sampled_frame": True, "rotation": plan.media.rotation,
+    }
+    collector.add(
+        "",
+        locator_kind="image_region",
+        locator={**locator, "bbox": {"x": 0, "y": 0, "width": width, "height": height}},
+        evidence_meta={**evidence, "processor": PROCESSOR_REF},
+        extraction_method="visual_input",
+        processor_ref=PROCESSOR_REF,
+        keep_empty=True,
+    )
+    if plan.language is None:
+        return 0
+    with tempfile.TemporaryDirectory(prefix="df-video-") as work:
+        frame_path = Path(work) / "frame.png"
+        frame_path.write_bytes(data)
+        lines, meta = ocr.ocr_image(frame_path, language=plan.language)
+    for line in lines:
         collector.add(
-            "",
+            line.text,
             locator_kind="image_region",
             locator={
-                "kind": "image_region",
-                "frame": index,
-                "time_ms": time_ms,
-                "bbox": {"x": 0, "y": 0, "width": width, "height": height},
-                "image_width": width,
-                "image_height": height,
-                "char_start": 0,
-                "char_end": 0,
+                **locator, "char_end": len(line.text),
+                "bbox": {"x": line.left, "y": line.top, "width": line.width, "height": line.height},
             },
             evidence_meta={
-                "processor": PROCESSOR_REF,
-                "sampled_frame": True,
-                "rotation": info.rotation,
+                **evidence, "processor": ocr.PROCESSOR_REF, "ocr_language": meta["language"],
+                "confidence": line.confidence,
             },
-            extraction_method="visual_input",
-            processor_ref=PROCESSOR_REF,
-            keep_empty=True,
+            extraction_method="ocr",
+            processor_ref=ocr.PROCESSOR_REF,
         )
-        if language is None:
-            continue
-        with tempfile.TemporaryDirectory(prefix="df-video-") as work:
-            path = Path(work) / "frame.png"
-            path.write_bytes(png)
-            lines, meta = ocr.ocr_image(path, language=language)
-        if lines:
-            with_text += 1
-        for line in lines:
-            collector.add(
-                line.text,
-                locator_kind="image_region",
-                locator={
-                    "kind": "image_region",
-                    "frame": index,
-                    "time_ms": time_ms,
-                    "bbox": {
-                        "x": line.left,
-                        "y": line.top,
-                        "width": line.width,
-                        "height": line.height,
-                    },
-                    "image_width": width,
-                    "image_height": height,
-                    "char_start": 0,
-                    "char_end": len(line.text),
-                },
-                evidence_meta={
-                    "processor": ocr.PROCESSOR_REF,
-                    "ocr_language": meta["language"],
-                    "confidence": line.confidence,
-                    "sampled_frame": True,
-                    "rotation": info.rotation,
-                },
-                extraction_method="ocr",
-                processor_ref=ocr.PROCESSOR_REF,
-            )
-    return len(times), with_text
+    return int(bool(lines))
 
 
-def parse_media(data: bytes, *, extension: str) -> ParsedSource:
+def plan_media(source: Path, *, extension: str) -> MediaPlan:
     if extension not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
         raise SourceParseError("source_format_unsupported")
-    if asr.executable() is None:
-        raise SourceParseError("source_processor_unavailable")
-    language = ocr.selected_language() if ocr.executable() is not None else None
-    uses: dict[str, ProcessorUse] = {PROCESSOR_REF: ffmpeg_use()}
-    if language is not None:
-        uses[ocr.PROCESSOR_REF] = ocr.processor_use(language)
-    collector = Collector()
-    with tempfile.TemporaryDirectory(prefix="df-media-") as work:
-        source = Path(work) / f"source{extension}"
-        source.write_bytes(data)
-        info = probe(source)
-        if not info.has_audio and not info.has_video:
-            raise SourceParseError("source_media_invalid")
-        if info.has_audio:
-            # A verified model identity is required only when audio is transcribed.
-            _model_path, model_digest = asr.require_model()
-            uses[asr.PROCESSOR_REF] = ProcessorUse(
+    info = probe(source, extension=extension)
+    if (extension in AUDIO_EXTENSIONS and not info.has_audio) or (
+        extension in VIDEO_EXTENSIONS and not info.has_video
+    ):
+        raise SourceParseError("source_media_invalid")
+    uses = [ffmpeg_use()]
+    spans: list[BlockSpan] = []
+    if info.has_audio:
+        if asr.executable() is None:
+            raise SourceParseError("source_processor_unavailable")
+        _model_path, model_digest = asr.require_model()
+        uses.append(
+            ProcessorUse(
                 ref=asr.PROCESSOR_REF,
                 engine="whisper.cpp",
                 version=asr.version(),
                 model_sha256=model_digest,
                 settings_hash=processor_settings_hash({
-                    "model_sha256": model_digest,
-                    "language": asr.DEFAULT_LANGUAGE,
-                    "window_ms": AUDIO_WINDOW_MS,
-                    "overlap_ms": AUDIO_WINDOW_OVERLAP_MS,
+                    "model_sha256": model_digest, "language": asr.DEFAULT_LANGUAGE,
+                    "window_ms": AUDIO_WINDOW_MS, "overlap_ms": AUDIO_WINDOW_OVERLAP_MS,
+                    "trim_digital_silence": True,
                 }),
             )
-        windows = 0
-        windows_with_speech = 0
-        frames = 0
-        frames_with_text = 0
-        if info.has_audio:
-            wav_path = Path(work) / "audio.wav"
-            _decode_audio(source, wav_path)
-            windows, windows_with_speech = _transcribe_windows(
-                wav_path, duration_ms=info.duration_ms, collector=collector
-            )
-        if info.has_video:
-            frames, frames_with_text = _video_frames(
-                source, info, collector, language=language
-            )
+        )
+        spans.extend(_window_spans(info.duration_ms))
+    language = None
+    if info.has_video:
+        if ocr.executable() is not None:
+            language = ocr.selected_language()
+            uses.append(ocr.processor_use(language))
+        spans.extend(
+            BlockSpan(index, time, time + 1, "video_ms")
+            for index, time in enumerate(_sample_times(info.duration_ms))
+        )
+    return MediaPlan(extension, info, tuple(spans), tuple(uses), language)
+
+
+def stage_media_block(source: Path, plan: MediaPlan, span: BlockSpan) -> bytes:
+    if span.unit == "audio_ms":
+        return _decode_audio_window(source, span, extension=plan.extension)
+    return _frame_png(source, span.start, extension=plan.extension)
+
+
+def parse_media_block(data: bytes, plan: MediaPlan, span: BlockSpan) -> ParsedBlock:
+    collector = Collector()
+    if span.unit == "audio_ms":
+        speech = _transcribe_window(data, span, collector, duration_ms=plan.media.duration_ms)
+        counts = {"windows": 1, "windows_with_speech": speech}
+        refs = {PROCESSOR_REF, asr.PROCESSOR_REF}
+    else:
+        counts = {"frames": 1, "frames_with_text": _video_frame(data, plan, span, collector)}
+        refs = {PROCESSOR_REF, ocr.PROCESSOR_REF}
+    return ParsedBlock(
+        tuple(collector.items), tuple(use for use in plan.processors if use.ref in refs), counts,
+    )
+
+
+def merge_media_blocks(plan: MediaPlan, parts: list[ParsedBlock]) -> ParsedSource:
+    if len(parts) != len(plan.spans):
+        raise SourceParseError("source_block_incomplete")
+    collector = Collector()
+    for part in parts:
+        collector.extend(list(part.fragments))
+    windows = sum(part.counts.get("windows", 0) for part in parts)
+    windows_with_speech = sum(part.counts.get("windows_with_speech", 0) for part in parts)
+    frames = sum(part.counts.get("frames", 0) for part in parts)
+    frames_with_text = sum(part.counts.get("frames_with_text", 0) for part in parts)
     limitations: list[str] = []
-    if not info.has_audio:
+    if not plan.media.has_audio:
         limitations.append("no_audio_track")
-    if info.has_video and language is None:
+    if plan.media.has_video and plan.language is None:
         limitations.append("frame_ocr_unavailable")
     if windows and not windows_with_speech:
         limitations.append("no_speech_detected")
     return ParsedSource(
-        format=extension[1:],
+        format=plan.extension[1:],
         parser_key=PARSER_KEY,
         parser_version=PARSER_VERSION,
         processor_ref=PROCESSOR_REF,
         extraction_schema_version=2,
         coverage=coverage(
-            windows + frames,
-            windows=windows,
-            windows_with_speech=windows_with_speech,
-            sampled_frames=frames,
-            frames_with_ocr_text=frames_with_text,
-            duration_ms=info.duration_ms,
-            audio_track=info.has_audio,
-            video_track=info.has_video,
+            len(plan.spans), windows=windows, windows_with_speech=windows_with_speech,
+            sampled_frames=frames, frames_with_ocr_text=frames_with_text,
+            duration_ms=plan.media.duration_ms, audio_track=plan.media.has_audio,
+            video_track=plan.media.has_video,
         ),
-        processor_evidence=processor_evidence(list(uses.values())),
+        processor_evidence=processor_evidence(list(plan.processors)),
         fragments=tuple(collector.items),
         limitations=tuple(limitations),
     )
+
+
+def parse_media(data: bytes, *, extension: str) -> ParsedSource:
+    if extension not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+        raise SourceParseError("source_format_unsupported")
+    with tempfile.TemporaryDirectory(prefix="df-media-") as work:
+        source = Path(work) / f"source{extension}"
+        source.write_bytes(data)
+        plan = plan_media(source, extension=extension)
+        parts = [
+            parse_media_block(stage_media_block(source, plan, span), plan, span)
+            for span in plan.spans
+        ]
+    return merge_media_blocks(plan, parts)
 
 
 __all__ = [

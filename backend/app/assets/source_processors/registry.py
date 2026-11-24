@@ -33,7 +33,7 @@ from app.assets.source_processors.contracts import (
     SourceParseError,
 )
 
-PROFILE_SCHEMA_VERSION = 1
+PROFILE_SCHEMA_VERSION = 2
 
 TEXT_EXTENSIONS = (".txt",)
 DELIMITED_EXTENSIONS = (".csv", ".tsv")
@@ -52,7 +52,7 @@ class FormatProfile:
     extensions: tuple[str, ...]
     supported_processing: tuple[str, ...]
     limitations: tuple[str, ...]
-    max_bytes: int = contracts.MAX_SOURCE_BYTES
+    max_bytes: int = contracts.MAX_DOCUMENT_SOURCE_BYTES
     max_duration_ms: int | None = None
     max_pixels: int | None = None
 
@@ -119,6 +119,7 @@ FORMATS: tuple[FormatProfile, ...] = (
         extensions=IMAGE_EXTENSIONS,
         supported_processing=("ocr", "visual_input"),
         limitations=("sampled_pixels_not_full_semantics",),
+        max_bytes=contracts.MAX_IMAGE_SOURCE_BYTES,
         max_pixels=contracts.MAX_IMAGE_PIXELS,
     ),
     FormatProfile(
@@ -126,6 +127,7 @@ FORMATS: tuple[FormatProfile, ...] = (
         extensions=AUDIO_EXTENSIONS,
         supported_processing=("transcript",),
         limitations=("machine_transcript_not_verbatim", "windowed_asr"),
+        max_bytes=contracts.MAX_SOURCE_BYTES,
         max_duration_ms=contracts.MAX_MEDIA_DURATION_MS,
     ),
     FormatProfile(
@@ -133,6 +135,7 @@ FORMATS: tuple[FormatProfile, ...] = (
         extensions=VIDEO_EXTENSIONS,
         supported_processing=("transcript", "ocr", "visual_input"),
         limitations=("sampled_frames_not_frame_by_frame", "windowed_asr"),
+        max_bytes=contracts.MAX_SOURCE_BYTES,
         max_duration_ms=contracts.MAX_MEDIA_DURATION_MS,
     ),
 )
@@ -160,12 +163,8 @@ def _components() -> dict[str, bool]:
             ocr.selected_language()
         except SourceParseError:
             ocr_ready = False
-    media_ready = (
-        shutil.which("ffmpeg") is not None
-        and shutil.which("ffprobe") is not None
-        and asr.executable() is not None
-        and asr.model_path() is not None
-    )
+    decode_ready = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+    media_ready = decode_ready and asr.executable() is not None and asr.model_path() is not None
     return {
         "native_text": True,
         "docx": True,
@@ -175,7 +174,7 @@ def _components() -> dict[str, bool]:
         "image_ocr": ocr_ready,
         "audio_transcript": media_ready,
         "video_transcript": media_ready,
-        "video_frames": ocr_ready,
+        "video_frames": decode_ready and ocr_ready,
     }
 
 
@@ -207,6 +206,7 @@ def _profile_payload() -> dict[str, object]:
             "max_image_pixels": contracts.MAX_IMAGE_PIXELS,
             "max_media_duration_ms": contracts.MAX_MEDIA_DURATION_MS,
             "audio_window_ms": contracts.AUDIO_WINDOW_MS,
+            "audio_window_overlap_ms": contracts.AUDIO_WINDOW_OVERLAP_MS,
             "pdf_pages_per_block": contracts.PDF_PAGES_PER_BLOCK,
         },
         "formats": [
@@ -215,6 +215,7 @@ def _profile_payload() -> dict[str, object]:
                 "extensions": list(profile.extensions),
                 "supported_processing": list(profile.supported_processing),
                 "limitations": list(profile.limitations),
+                "max_bytes": profile.max_bytes,
             }
             for profile in FORMATS
         ],
@@ -284,9 +285,18 @@ def detect_format(filename: str, data: bytes) -> str:
     return profile.format
 
 
+def source_upload_limit(filename: str) -> int:
+    extension = PurePosixPath(filename.replace("\\", "/")).suffix.lower()
+    profile = _EXTENSION_INDEX.get(extension)
+    return min(
+        profile.max_bytes if profile is not None else contracts.MAX_DOCUMENT_SOURCE_BYTES,
+        contracts.MAX_SOURCE_BYTES,
+    )
+
+
 def parse_source(*, filename: str, data: bytes) -> ParsedSource:
     """Single local parse entry used by the worker and the read path."""
-    if len(data) > contracts.MAX_SOURCE_BYTES:
+    if len(data) > source_upload_limit(filename):
         raise SourceParseError("source_size_limit")
     fmt = detect_format(filename, data)
     extension = PurePosixPath(filename.replace("\\", "/")).suffix.lower()
@@ -313,4 +323,5 @@ __all__ = [
     "parse_source",
     "processor_profile_revision",
     "source_capabilities",
+    "source_upload_limit",
 ]

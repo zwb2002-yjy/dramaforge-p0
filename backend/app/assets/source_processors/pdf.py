@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.assets.source_processors import ocr
 from app.assets.source_processors.contracts import (
+    MAX_PDF_PAGES,
     MAX_PDF_RASTER_PAGES,
     PDF_PAGES_PER_BLOCK,
     Collector,
@@ -43,17 +45,23 @@ class PdfPart:
     pages_with_text: int
     pages_ocr: int
     omitted_pages: int
+    raster_pages: int
     processors: tuple[ProcessorUse, ...]
     page_count: int
 
 
 def _run(
-    args: list[str], *, data: bytes | None = None, timeout: int = TIMEOUT_SECONDS
+    args: list[str], *, data: bytes | Path | None = None, timeout: int = TIMEOUT_SECONDS
 ) -> subprocess.CompletedProcess[bytes]:
     try:
-        return subprocess.run(
-            args, input=data, capture_output=True, timeout=timeout, check=False,
-        )
+        with ExitStack() as stack:
+            stdin = None
+            if isinstance(data, Path):
+                stdin = stack.enter_context(data.open("rb"))
+                data = None
+            return subprocess.run(
+                args, stdin=stdin, input=data, capture_output=True, timeout=timeout, check=False,
+            )
     except FileNotFoundError:
         raise SourceParseError("source_processor_unavailable") from None
     except (OSError, subprocess.SubprocessError):
@@ -88,7 +96,7 @@ def pdftotext_use() -> ProcessorUse:
     )
 
 
-def document_info(data: bytes) -> dict[str, object]:
+def document_info(data: bytes | Path) -> dict[str, object]:
     """Page count and encryption flag without rendering anything."""
     completed = _run(["pdfinfo", "-"], data=data, timeout=20)
     if completed.returncode != 0:
@@ -109,10 +117,12 @@ def document_info(data: bytes) -> dict[str, object]:
         raise SourceParseError("source_pdf_encrypted")
     if pages <= 0:
         raise SourceParseError("source_pdf_invalid")
+    if pages > MAX_PDF_PAGES:
+        raise SourceParseError("source_pdf_page_limit")
     return {"pages": pages, "encrypted": encrypted}
 
 
-def _rasterize_page(data: bytes, page_index: int) -> bytes:
+def _rasterize_page(data: bytes | Path, page_index: int) -> bytes:
     # A single trailing ``-`` is poppler's stdout prefix; PDF input comes from stdin.
     completed = _run(
         [
@@ -144,7 +154,7 @@ def _add_native_page(page_index: int, text: str, collector: Collector) -> None:
 
 
 def _add_ocr_page(
-    data: bytes, page_index: int, *, language: str, collector: Collector
+    data: bytes | Path, page_index: int, *, language: str, collector: Collector
 ) -> int:
     """OCR one rasterized page; return the number of recognized lines."""
     png = _rasterize_page(data, page_index)
@@ -182,7 +192,10 @@ def _add_ocr_page(
     return len(lines)
 
 
-def parse_pdf_part(data: bytes, *, page_start: int, page_end: int) -> PdfPart:
+def parse_pdf_part(
+    data: bytes | Path, *, page_start: int, page_end: int,
+    raster_budget: int = MAX_PDF_RASTER_PAGES,
+) -> PdfPart:
     """Extract one half-open page range; the caller persists the block receipt."""
     if page_start < 0 or page_end <= page_start:
         raise SourceParseError("source_pdf_invalid")
@@ -219,18 +232,16 @@ def parse_pdf_part(data: bytes, *, page_start: int, page_end: int) -> PdfPart:
             _add_native_page(page_index, text, collector)
             native_pages += 1
             continue
-        if language is None or rasterized >= MAX_PDF_RASTER_PAGES:
+        if language is None:
             omitted += 1
             continue
+        if rasterized >= raster_budget:
+            raise SourceParseError("source_pdf_raster_limit")
         rasterized += 1
         if _add_ocr_page(data, page_index, language=language, collector=collector):
             ocr_pages += 1
         else:
             omitted += 1
-    if not collector.items:
-        raise SourceParseError(
-            "source_processor_unavailable" if language is None else "source_pdf_no_text_layer"
-        )
     return PdfPart(
         page_start=page_start,
         page_end=page_end,
@@ -238,6 +249,7 @@ def parse_pdf_part(data: bytes, *, page_start: int, page_end: int) -> PdfPart:
         pages_with_text=native_pages,
         pages_ocr=ocr_pages,
         omitted_pages=omitted,
+        raster_pages=rasterized,
         processors=tuple(uses),
         page_count=pages,
     )
@@ -256,6 +268,10 @@ def merge_parts(parts: list[PdfPart], page_count: int) -> ParsedSource:
         omitted += part.omitted_pages
         for use in part.processors:
             uses.setdefault(use.ref, use)
+    if not collector.items:
+        if ocr.PROCESSOR_REF not in uses:
+            raise SourceParseError("source_processor_unavailable")
+        raise SourceParseError("source_pdf_no_text_layer")
     reasons = ["page_without_text_layer"] if omitted else []
     return ParsedSource(
         format="pdf",
@@ -277,14 +293,14 @@ def merge_parts(parts: list[PdfPart], page_count: int) -> ParsedSource:
     )
 
 
-def page_count(data: bytes) -> int:
+def page_count(data: bytes | Path) -> int:
     value = document_info(data)["pages"]
     if not isinstance(value, int):
         raise SourceParseError("source_pdf_invalid")
     return value
 
 
-def page_spans(data: bytes) -> list[tuple[int, int]]:
+def page_spans(data: bytes | Path) -> list[tuple[int, int]]:
     pages = page_count(data)
     return [
         (start, min(start + PDF_PAGES_PER_BLOCK, pages))
@@ -293,12 +309,14 @@ def page_spans(data: bytes) -> list[tuple[int, int]]:
 
 
 def parse_pdf(data: bytes) -> ParsedSource:
-    pages = page_count(data)
-    parts = [
-        parse_pdf_part(data, page_start=start, page_end=min(start + PDF_PAGES_PER_BLOCK, pages))
-        for start in range(0, pages, PDF_PAGES_PER_BLOCK)
-    ]
-    return merge_parts(parts, pages)
+    spans = page_spans(data)
+    parts = []
+    raster_budget = MAX_PDF_RASTER_PAGES
+    for start, end in spans:
+        part = parse_pdf_part(data, page_start=start, page_end=end, raster_budget=raster_budget)
+        raster_budget -= part.raster_pages
+        parts.append(part)
+    return merge_parts(parts, spans[-1][1])
 
 
 __all__ = [
