@@ -374,6 +374,13 @@ jobs:
           docker save "${runtime_images[@]}" | gzip -c > "$offline_dir/images.tar.gz"
           gzip -t "$offline_dir/images.tar.gz"
 
+          for bundle in "$online_dir" "$offline_dir"; do
+            mkdir -p "$bundle/scripts"
+            cp scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py "$bundle/scripts/"
+            (cd "$bundle" && find . -type f ! -name BUNDLE_SHA256SUMS -print0 |
+              LC_ALL=C sort -z | xargs -0 sha256sum > BUNDLE_SHA256SUMS)
+          done
+
           (cd "$online_dir" && zip -q -r "../${online_dir}.zip" .)
           tar -czf "${offline_dir}.tar.gz" -C "$offline_dir" .
       - name: Create checksums

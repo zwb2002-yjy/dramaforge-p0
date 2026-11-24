@@ -67,7 +67,9 @@ chmod +x install.sh
 ./install.sh
 ```
 
-The installer verifies `release.env`, pulls the immutable release images,
+Check the downloaded archive against the release's published `SHA256SUMS` before extraction.
+The installer verifies the packaged files using `BUNDLE_SHA256SUMS` before loading or starting images.
+For an online installation it pulls the immutable release images,
 generates unique secrets by running `app.install_env` inside the backend image,
 and starts the stack with `--no-build`. It never invokes a host package manager.
 It first requires `migrate`, `database-bootstrap`, and `litellm-bootstrap` to
@@ -82,11 +84,9 @@ Open `http://localhost:8080`. A clean instance lets the first person create the
 Owner account. Public registration is closed after that bootstrap unless an
 operator explicitly enables it.
 
-On upgrade the installer updates only the release version, source commit and
-image identities in `.env`. It preserves database credentials,
-`BYOK_FERNET_KEY`, and Provider settings. Back up `.env` and the named volumes
-before an upgrade; replacing the Fernet key makes saved Provider credentials
-unreadable.
+An existing installation with different release or image identities enters the controlled
+upgrade described below. Preserve its deployment files, database credentials, BYOK keyring and
+Proxy salt. Stored Provider credentials require the original encryption material.
 
 PostgreSQL connections use `DATABASE_SSL=false` for the local Compose network.
 Set it to `true` when the database endpoint requires TLS; the setting is passed
@@ -401,17 +401,33 @@ N06未来实施清理已盘点的TTS_ENABLED、TTS_ENGINE、TTS_VOICE、TTS_PROX
 
 ### 维护窗口与升级顺序
 
-以下是未来运行规程，不是当前执行授权。未发布实例也必须先确认真实卷/数据库/活动任务，不能用另一工作树的镜像顶替。
+宿主升级命令使用 Python 3 和本机 Docker。由 Owner 确认维护窗口、当前部署身份、可恢复的密钥及隔离还原目标后执行。
+Windows 入口为 `./install.ps1 -UpgradeConfig <配置文件>`；Linux／WSL 入口为
+`./install.sh --upgrade-config <配置文件>`。离线包另加 `-Offline` 或 `--offline`。
+
+配置为本机 JSON，文件系统路径使用绝对路径。下表列出升级工具的输入。
+
+| 配置字段 | 填写内容 |
+|---|---|
+| `project`、`installed_compose_files` | 现有 Compose 项目名及实际使用的旧版 Compose 文件路径列表 |
+| `repository`、`password_file`、`staging_parent` | 本地冷备仓库、restic 密码文件、快照暂存父目录 |
+| `state_dir` | 本次升级专属状态目录；首次执行使用空目录 |
+| `restore_target_config` | 下文新空数据库和桶的映射，含实际低权限应用账号的 `runtime_credential_ref` |
+| `restore_env_file`、`restore_network` | 提供目标凭据的本机环境文件与可达这些隔离目标的 Docker 网络 |
+
+以下步骤使用同一候选。源实例的发布身份和升级阶段可在安装目录的
+`.dramaforge-upgrade.json` 与本次状态目录中核对。
 1. 只读盘点实际Compose project、服务镜像ID/SHA、主库/检查点/Proxy库身份、schema head/角色、对象桶与未决操作。
-2. 通过拟增的服务端运行准入模式进入maintenance：阻止新创作写入与新模型Create，返回明确维护原因；
+2. 通过服务端运行准入模式进入maintenance：阻止新创作写入与新模型Create，返回明确维护原因；
    已发调用只收敛原回执。待写事务/上传对象安全落地后，在明确维护窗口暂停dispatcher/workers及Proxy配置变更。
 3. 完成下文一致备份及隔离恢复验证，再执行已批准迁移；迁移使用专用owner，API/Worker永不成为owner/BYPASSRLS。
 4. 同候选API/dispatcher/worker启动到recovery_only：允许授权只读检查及原任务poll/download/回执落库，
    拒绝新Create、自动研究和自动补生成。旧未知身份保持；不重放旧Redis队列来假装恢复。
-5. 核对RLS、控制epoch/checkpoint、队列重建、配置/准入与媒体读取后才开放normal。真实模型/资料外发/发布分别遵守硬门。
+5. 核对RLS、控制epoch/checkpoint、队列重建、配置/准入与媒体读取后，Owner 使用同一配置及
+   `-OpenNormal` 或 `--open-normal` 开放 normal。迁移开始后若失败，应按状态记录和已验证快照
+   处理原实例，保留源卷、未决任务身份和已有回执。
 
-`normal|maintenance|recovery_only`是待实施的运行准入合同，现有服务尚无该保证；不能现在设置一个同名环境变量就当安全门已启用。
-目标配置为Settings.runtime_admission_mode / RUNTIME_ADMISSION_MODE，默认normal，未知值启动失败。
+配置为 Settings.runtime_admission_mode / RUNTIME_ADMISSION_MODE，默认 normal，未知值启动失败。
 它是部署端只读配置，HTTP/队列/模型输入不能覆盖。改变模式须按维护规程重启对应进程并逐个核对，
 不是修改.env后假定所有旧Worker已经改变。每个API/dispatcher/worker需报告自身mode、配置hash和进程就绪身份，
 不能用同队列的共享心跳替一个未切换进程证明ready；不新增业务状态表。

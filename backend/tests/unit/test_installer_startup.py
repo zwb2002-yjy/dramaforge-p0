@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -25,8 +26,35 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         encoding="utf-8",
     )
     (bundle / ".env").write_text(
-        "DRAMAFORGE_PORT=8096\nSESSION_SECRET=retained-local-test-secret\n",
+        (bundle / "release.env").read_text()
+        + "DRAMAFORGE_PORT=8096\nSESSION_SECRET=retained-local-test-secret\n",
         encoding="utf-8",
+    )
+    (bundle / "scripts").mkdir()
+    (bundle / "infra/litellm").mkdir(parents=True)
+    for name in (
+        "release-manifest.json",
+        ".env.example",
+        "docker-compose.yml",
+        "scripts/maintenance_cold_backup.py",
+        "scripts/p0_backup_restore.py",
+        "scripts/upgrade_release.py",
+        "scripts/evidence_context.py",
+        "infra/litellm/config.yaml",
+        "infra/litellm/proxy_policy.py",
+        "infra/litellm/transport_policy.py",
+        "infra/litellm/bootstrap_keys.py",
+    ):
+        (bundle / name).write_text(
+            "name: fixture\n" if name == "docker-compose.yml" else "fixture\n"
+        )
+    files = [path for path in bundle.rglob("*") if path.is_file() and path.name != ".env"]
+    (bundle / "BUNDLE_SHA256SUMS").write_text(
+        "".join(
+            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  "
+            f"./{path.relative_to(bundle).as_posix()}\n"
+            for path in sorted(files)
+        )
     )
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -36,6 +64,8 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         "import json,os,sys\n"
         "args=sys.argv[1:]\n"
         "with open(os.environ['DOCKER_CALLS'],'a') as f: f.write(json.dumps(args)+'\\n')\n"
+        "if args[:2]==['image','inspect']: print(os.getenv('IMAGE_SOURCE','a'*40)+' 0.1.0')\n"
+        "if args[:2]==['volume','ls'] and os.getenv('EXISTING_VOLUME'): print('existing')\n"
         "if 'config' in args and '--services' in args:\n"
         " print('postgres\\napi\\nfrontend\\nmigrate\\ndatabase-bootstrap\\n"
         "litellm-bootstrap')\n"
@@ -63,6 +93,77 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @pytest.mark.parametrize(
+    "condition", ["corrupt_release", "changed_release", "pending_restore", "wrong_image"]
+)
+def test_installer_stops_before_changing_images_or_existing_identity(
+    installer_bundle: tuple[Path, Path], tmp_path: Path, condition: str
+) -> None:
+    bundle, binaries = installer_bundle
+    if condition == "corrupt_release":
+        (bundle / "docker-compose.yml").write_text("changed after packaging\n")
+    elif condition == "changed_release":
+        env = bundle / ".env"
+        env.write_text(env.read_text().replace("a" * 40, "b" * 40))
+    elif condition == "pending_restore":
+        (bundle / ".dramaforge-upgrade.json").write_text('{"phase":"recovery_only"}')
+    previous = (bundle / ".env").read_bytes()
+    calls = tmp_path / "docker-calls.jsonl"
+    result = subprocess.run(
+        ["sh", str(bundle / "install.sh")],
+        cwd=bundle,
+        capture_output=True,
+        timeout=10,
+        env={
+            **os.environ,
+            "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+            "DOCKER_CALLS": str(calls),
+            "IMAGE_SOURCE": ("b" if condition == "wrong_image" else "a") * 40,
+        },
+    )
+    assert result.returncode != 0
+    assert (bundle / ".env").read_bytes() == previous
+    commands = [json.loads(line) for line in calls.read_text().splitlines()]
+    if condition == "wrong_image":
+        assert [cmd[0] for cmd in commands] == ["compose", "pull", "image"]
+    else:
+        assert commands == [["compose", "version"]]
+
+
+@pytest.mark.parametrize("preconfigured", [False, True])
+def test_installer_keeps_existing_volumes_when_identity_is_missing(
+    installer_bundle, tmp_path, preconfigured
+):
+    bundle, binaries = installer_bundle
+    settings = bundle / ".env"
+    if preconfigured:
+        settings.write_text("DRAMAFORGE_PORT=8096\n")
+    else:
+        settings.unlink()
+    calls = tmp_path / "docker-calls.jsonl"
+    result = subprocess.run(
+        ["sh", str(bundle / "install.sh")],
+        cwd=bundle,
+        capture_output=True,
+        timeout=10,
+        env={
+            **os.environ,
+            "DOCKER_CALLS": str(calls),
+            "EXISTING_VOLUME": "1",
+            "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+        },
+    )
+    assert result.returncode != 0
+    assert (settings.read_text() if settings.exists() else None) == (
+        "DRAMAFORGE_PORT=8096\n" if preconfigured else None
+    )
+    assert [json.loads(line)[0] for line in calls.read_text().splitlines()] == [
+        "compose",
+        "ps",
+        "volume",
+    ]
+
+
+@pytest.mark.parametrize(
     ("failed_init", "missing_init", "pending_once", "health_exit"),
     [
         ("", "", False, 0),
@@ -83,6 +184,10 @@ def test_installer_separates_successful_init_from_daemon_health(
     health_exit: int,
 ) -> None:
     bundle, tools = installer_bundle
+    if pending_once:
+        (bundle / ".env").write_text(
+            "DRAMAFORGE_PORT=8096\nSESSION_SECRET=retained-local-test-secret\n"
+        )
     calls_file = tmp_path / "docker-calls.jsonl"
     result = subprocess.run(
         ["sh", str(bundle / "install.sh")],

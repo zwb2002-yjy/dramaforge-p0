@@ -3,6 +3,8 @@
 .trae-html-share-packages
 .env
 .env.*
+.dramaforge-upgrade.json
+.dramaforge-upgrade.lock
 !.env.example
 **/.venv
 backend/.venv/

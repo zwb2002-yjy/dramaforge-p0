@@ -76,6 +76,10 @@ $common = @(
 foreach ($file in $common) {
     Copy-Item (Join-Path $repo $file) (Join-Path $bundle $file) -Force
 }
+New-Item -ItemType Directory -Force (Join-Path $bundle 'scripts') | Out-Null
+foreach ($file in 'maintenance_cold_backup.py','upgrade_release.py','p0_backup_restore.py','evidence_context.py') {
+    Copy-Item -LiteralPath (Join-Path $repo "scripts/$file") -Destination (Join-Path $bundle "scripts/$file")
+}
 foreach ($file in @("config.yaml", "proxy_policy.py", "transport_policy.py", "bootstrap_keys.py")) {
     Copy-Item (Join-Path $repo "infra\litellm\$file") (Join-Path $bundle "infra\litellm\$file") -Force
 }
@@ -181,6 +185,12 @@ try {
 $gzipIntegrityOk = ($archiveBytes -eq $tarBytes)
 Write-Host "uncompressed: $archiveBytes bytes (tar: $tarBytes) sha256 $($archiveHash.Substring(0,16))"
 if (-not $gzipIntegrityOk) { throw "images.tar.gz does not decompress to the saved tar" }
+
+$checksums = foreach ($member in Get-ChildItem -LiteralPath $bundle -Recurse -Force -File | Sort-Object FullName) {
+    $relative = $member.FullName.Substring($bundle.Length + 1).Replace('\','/')
+    (Get-FileHash -Algorithm SHA256 -LiteralPath $member.FullName).Hash.ToLowerInvariant() + "  ./$relative"
+}
+[IO.File]::WriteAllLines((Join-Path $bundle 'BUNDLE_SHA256SUMS'), [string[]]$checksums, [Text.UTF8Encoding]::new($false))
 
 Write-Host "`n== installing the bundle into a clean directory =="
 # Render .env with the bundle's own generator (the installer does the same) but on
