@@ -6339,6 +6339,7 @@ export interface components {
             expected_profile_version: number;
             /** Direction */
             direction: string;
+            comparison?: components["schemas"]["StoryDirectionComparison"] | null;
         };
         /** CreativeDirectionRead */
         CreativeDirectionRead: {
@@ -6346,6 +6347,7 @@ export interface components {
             profile_version: number;
             /** Direction */
             direction: string;
+            comparison?: components["schemas"]["StoryDirectionComparison"] | null;
         };
         /** CreativeProfileUpdateBody */
         CreativeProfileUpdateBody: {
@@ -8077,6 +8079,7 @@ export interface components {
             edit_session_id: string;
             /** Expected Timeline Version */
             expected_timeline_version: number;
+            voice_selection?: components["schemas"]["VoiceCommandSelection"] | null;
             /** Preparation Fingerprint */
             preparation_fingerprint: string;
             /** Operation Keys */
@@ -8130,6 +8133,7 @@ export interface components {
             edit_session_id: string;
             /** Expected Timeline Version */
             expected_timeline_version: number;
+            voice_selection?: components["schemas"]["VoiceCommandSelection"] | null;
             /** Preparation Fingerprint */
             preparation_fingerprint: string;
             /** Command Authorization Ids */
@@ -8201,6 +8205,7 @@ export interface components {
             edit_session_id: string;
             /** Expected Timeline Version */
             expected_timeline_version: number;
+            voice_selection?: components["schemas"]["VoiceCommandSelection"] | null;
         };
         /** FinalFilmRead */
         FinalFilmRead: {
@@ -9040,14 +9045,14 @@ export interface components {
              * Media Type
              * @enum {string}
              */
-            media_type: "image" | "video";
+            media_type: "image" | "video" | "voice";
             /** Model Id */
             model_id: string;
             /**
              * Purpose
              * @enum {string}
              */
-            purpose: "keyframe" | "video";
+            purpose: "keyframe" | "video" | "voice";
             /** Capability Contract Id */
             capability_contract_id?: string | null;
             /**
@@ -9071,6 +9076,10 @@ export interface components {
             model_id: string;
             /** Enabled */
             enabled: boolean;
+            /** Connection Name */
+            connection_name: string;
+            /** Voice Ids */
+            voice_ids?: string[];
         };
         /** ModelBindingRead */
         ModelBindingRead: {
@@ -9801,6 +9810,7 @@ export interface components {
             model_identity: {
                 [key: string]: unknown;
             } | null;
+            egress?: components["schemas"]["EgressPreview"] | null;
             /** Reason Code */
             reason_code: string;
         };
@@ -13137,6 +13147,24 @@ export interface components {
             decisions: components["schemas"]["ProposalDecision"][];
             arrangement_plan?: components["schemas"]["DeliveryPlanRef"] | null;
         };
+        /** StoryDirectionComparison */
+        StoryDirectionComparison: {
+            /** Options */
+            options: components["schemas"]["StoryDirectionOption"][];
+            /** Selected Index */
+            selected_index: number;
+            /** Source Message Id */
+            source_message_id?: string | null;
+        };
+        /** StoryDirectionOption */
+        StoryDirectionOption: {
+            /** Direction */
+            direction: string;
+            /** Reason */
+            reason: string;
+            /** Cultural Basis */
+            cultural_basis: string;
+        };
         /** StoryGenerationRequest */
         StoryGenerationRequest: {
             /** Request Key */
@@ -13665,6 +13693,24 @@ export interface components {
              * @default 1024
              */
             max_edge: number;
+        };
+        /**
+         * VoiceCommandSelection
+         * @description One export's explicit speech model and voice, independent of project defaults.
+         */
+        VoiceCommandSelection: {
+            /**
+             * Binding Id
+             * Format: uuid
+             */
+            binding_id: string;
+            /** Voice Id */
+            voice_id: string;
+            /**
+             * Rate Percent
+             * @default 0
+             */
+            rate_percent: number;
         };
         /**
          * VoiceExecutionSpec
