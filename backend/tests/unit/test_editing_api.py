@@ -127,6 +127,8 @@ def test_draft_preview_shares_export_clock_without_saving_or_creating(api) -> No
         "subtitle_text": "第一行\n第二行",
         "audio_artifact_id": None,
         "audio_state": "muted",
+        "video_public_ref": None,
+        "audio_public_ref": None,
         "audio_volume": 0.25,
     }
     assert plan["unsupported"] == []

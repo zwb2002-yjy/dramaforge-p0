@@ -1,6 +1,6 @@
 # 测试与审查证据索引
 
-只维护同一文件，不为每次尝试新建Markdown。当前没有产品运行测试通过记录；I0质量编排的宿主PowerShell行为测试已通过，不能替代产品容器门。详细失败/候选日志依DEVELOPMENT放本任务tmp，不记录secret/原件内容。
+按候选及检查范围登记实际结果；详细运行记录保存在本任务的 tmp。局部验证、完整 Full 和人工验收分别记录。
 
 ## 当前实际证据
 
@@ -234,6 +234,7 @@
 | EV226 | 用户授权真实 DeepSeek 多轮文本，61955 Windows Edge | 同一合成项目普通入口完成三轮真实对话及刷新回读。15 秒创意、按反馈改为 12 秒，最后只改中段为雨后倒影且保持首尾时长；模型能说明倒影是需补拍的假设。第一轮只依据空素材库声称无镜头，第二轮查询场镜后纠正。三轮已完成 Turn 的 Invocation 共 8 次、46,650 tokens，未返回实收费用。项目生产操作 0。 | tmp/ev226-real-director/review.json。另保留 1 次 Worker 网关未配置的准入后零调用、1 次 DNS 失败及 1 次代理已返回 200 但未形成可用答复的回执，均未重放原 Turn。修正了正式 Compose 的 Worker 网关及密钥版本、工具回复附加元数据归一化。试用只开放受管代理到已批准的 DeepSeek 官方主机。仅此账号文本体验，未授权新的媒体生成。 |
 | EV227 | 导演总时限、混合剪辑回读和隔离还原 | 62.3 秒受控模型轮次正常收尾，同键回读同一回答，仅一次模型调用。等待期间占用已冻结的总时限。剪辑 Chromium 8 项通过。历史冷备还原到新建空目标，3 个数据库成员、6 个存储桶和 6 个对象通过验证，8 项数据库检查通过。抽查三个受限函数（9 条权限记录）的属主、执行权限和搜索路径，与隔离来源一致；实际低权账号可执行队列读取。使用过的 6 个目标数据库、18 个桶及 1 个临时登录身份已回收。 | tmp/ev227-delivery/{director.log,director-regression.log,editing.log,restore-authority.log,cleanup.log}，另见 tmp/ev223-public-cut/mixed/receipt.json。还原使用历史 0128 冷备；最终候选演练与 Full 另验。 |
 | EV228 | 异常状态、用户确认及数据恢复 | 本地渲染 56 项，增加远端任务排除条件后复跑故障／清理 13 项。领取、编码、上传 MP4 后中断均经实际 Worker 进程终止验证，明确重试可得 MP4/SRT。场景 14 项后端、7 项前端，0133 迁移往返通过。会话、SSE、取消 39 项前端、6 项 Chromium、10 项后端事件和 4 项 PG/Mock Worker 通过，重连可读遗漏任务；复登保留草稿，取消需再次明确确认。 | 本地提交 041f66fb、0137be7e、a85995e5；tmp/local-render-recovery、tmp/scene-history-qa、tmp/ux-session-stream-cancel。均为定向证据，真实媒体新增请求为零。 |
+| EV229 | 同键渲染取消、0133 冷备恢复与候选检查 | 197b73f3 冷备在新空目标还原主库、checkpoint、77 张表的 Proxy 及三个桶的六个对象；五种进程核对同一候选与 recovery_only，旧会话 401，新登录可读，新增制作 409，未决 Run/Operation 的身份不变，零 Mock 请求。ChatGPT 报告同键重试与取消的竞态后，a82acfa6 在持锁后重读最新尝试，只为当前所见的失败建新尝试。两个取消状态、普通失败重试和并发成功共 4 个定向用例通过。 | tmp/candidate-197b73f3-cold/evidence.json、tmp/ev227-delivery/retry-cancel-pg.log。197b 的 Full 在后端单测留下 8 个失败，没有整门退出码；tmp/ev228-target/full.log、failed-items.txt，未标通过。 |
 
 
 

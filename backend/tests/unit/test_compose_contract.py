@@ -200,7 +200,8 @@ def test_director_worker_has_independent_queue_and_no_api_dependency() -> None:
     assert "WORKER_KIND" not in services["worker-heavy"]["environment"]
     assert DirectorWorker.queue_name != ProductionWorker.queue_name
     assert not any("director" in function.__name__ for function in ProductionWorker.functions)
-    assert not getattr(ProductionWorker, "on_startup", None)
+    assert ProductionWorker.on_startup is not DirectorWorker.on_startup
+    assert not getattr(ProductionWorker, "cron_jobs", ())
     assert "build" in yaml.safe_load(BUILD_COMPOSE.read_text(encoding="utf-8"))[
         "services"
     ]["worker-director"]
