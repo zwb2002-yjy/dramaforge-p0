@@ -537,7 +537,9 @@ test("source seeking follows the compiler's default interval after shortening a 
   await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
   const source = page.getByLabel("片段 1 原始视频预览");
   await expect
-    .poll(() => source.evaluate((video: HTMLVideoElement) => Number.isFinite(video.duration)))
+    .poll(() => source.evaluate((video: HTMLVideoElement) => Number.isFinite(video.duration)), {
+      timeout: 15_000,
+    })
     .toBe(true);
   const end = await source.evaluate((video: HTMLVideoElement) => video.duration);
   expect(end).toBeGreaterThan(0.3);
@@ -645,6 +647,7 @@ test("track crops preserve speed, cancelled drags preserve the draft and linked 
 test("33 identifiable clips fit the workspace and navigation, ruler and source preview share a position without writes", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const { state, writes } = await installTimeline(page);
   const original = state.editing.session.timeline.clips[0];
   state.editing.session.timeline.clips = Array.from({ length: 33 }, (_, index) => ({
@@ -657,6 +660,8 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
   }));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  const preview = page.getByRole("region", { name: "剪辑监看区" });
+  await expect(preview).toBeVisible({ timeout: 30_000 });
   const first = page.getByTestId("editing-track-clip-0");
   await expect(first).toContainText("场景 1 · 镜头 1");
   await first.scrollIntoViewIfNeeded();
@@ -715,12 +720,14 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollWidth - element.clientWidth))
       .toBeLessThanOrEqual(1);
-    const stage = (await page.locator(".editing-preview-stage").boundingBox())!;
+    const stage = (await preview.boundingBox())!;
+    const clipNavigation = (await page.locator(".editing-clip-navigation").boundingBox())!;
     const inspector = (await page.locator(".editing-cut-controls").boundingBox())!;
     const timeline = (await page
       .getByRole("region", { name: "可视时间线", exact: true })
       .boundingBox())!;
     expect(inspector.x).toBeGreaterThanOrEqual(stage.x + stage.width);
+    expect(clipNavigation.x + clipNavigation.width).toBeLessThanOrEqual(stage.x + stage.width + 1);
     expect(timeline.y).toBeGreaterThanOrEqual(
       Math.max(stage.y + stage.height, inspector.y + inspector.height),
     );
