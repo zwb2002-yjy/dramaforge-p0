@@ -94,7 +94,11 @@ def _profile_read(profile: ProjectCreativeProfile) -> ProjectCreativeProfileRead
         strategy_snapshot={
             key: value
             for key, value in (profile.strategy_snapshot or {}).items()
-            if key in {"creative_capabilities", "creative_direction", "creative_direction_comparison"}
+            if key in {
+                "creative_capabilities",
+                "creative_direction",
+                "creative_direction_comparison",
+            }
         },
         version=profile.version,
     )

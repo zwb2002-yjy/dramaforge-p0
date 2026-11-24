@@ -643,7 +643,7 @@ export function ScriptWorkspace({
         />
       )}
 
-      {!!data?.episodes?.length ? (
+      {data?.episodes?.length ? (
         <section data-testid="script-episodes">
           {data.episodes.map((episode) => (
             <article key={episode.id} className="qc-script-episode">
