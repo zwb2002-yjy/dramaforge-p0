@@ -262,9 +262,9 @@ def source_capabilities() -> Capabilities:
         formats=formats,
         components=components,
         auto_analysis={
-            "enabled": False,
+            "enabled": True,
             "requires_confirmation": True,
-            "blockers": ["research_analysis_not_wired"],
+            "blockers": [],
         },
     )
 

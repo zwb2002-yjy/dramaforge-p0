@@ -11,14 +11,17 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from starlette.background import BackgroundTask
 
+from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import ProjectFile, ProjectFileRevision
-from app.assets.project_files import ExtractionAcceptance, ProjectFileService
+from app.assets.project_files import ExtractionAcceptance, ProjectFileService, SourceAccepted
 from app.assets.source_models import SourceExtraction
 from app.assets.source_parser import source_capabilities
+from app.events.models import EventLog
 from app.storage.minio_store import get_object_store
 
 router = APIRouter(tags=["project-files"], dependencies=[Depends(require_selected_workspace)])
@@ -132,6 +135,22 @@ def _acceptance(acceptance: ExtractionAcceptance) -> ExtractionAcceptanceRead:
     )
 
 
+def _source_flow_acceptor(
+    session: SessionDep, user: CurrentUser, project_id: UUID,
+) -> SourceAccepted:
+    from app.director.fixed_file_flows import confirm_source_extraction
+
+    async def accepted(revision: ProjectFileRevision, event: EventLog) -> None:
+        project = await ProjectService(session).get_project_for_owner(
+            project_id=project_id, actor=user,
+        )
+        await confirm_source_extraction(
+            session, project=project, actor=user, revision=revision, event=event,
+        )
+
+    return accepted
+
+
 def _summary(extraction: SourceExtraction) -> ExtractionSummary:
     return ExtractionSummary(
         id=extraction.id,
@@ -210,7 +229,8 @@ async def upload_source(
 ) -> ProjectFileRead:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     service = ProjectFileService(
-        session, store=get_object_store(), actor=user, project_id=project_id
+        session, store=get_object_store(), actor=user, project_id=project_id,
+        on_accept=_source_flow_acceptor(session, user, project_id),
     )
     revision = await service.upload(
         filename=filename,
@@ -381,7 +401,8 @@ async def retry_source(
 ) -> ExtractionAcceptanceRead:
     """Accept one retry of a failed local extraction under a frozen profile."""
     service = ProjectFileService(
-        session, store=get_object_store(), actor=user, project_id=project_id
+        session, store=get_object_store(), actor=user, project_id=project_id,
+        on_accept=_source_flow_acceptor(session, user, project_id),
     )
     acceptance = await service.accept_extraction(
         revision_id,
@@ -411,7 +432,8 @@ async def reparse_source(
 ) -> ExtractionAcceptanceRead:
     """Accept one explicit re-identification of an already parsed source."""
     service = ProjectFileService(
-        session, store=get_object_store(), actor=user, project_id=project_id
+        session, store=get_object_store(), actor=user, project_id=project_id,
+        on_accept=_source_flow_acceptor(session, user, project_id),
     )
     acceptance = await service.accept_extraction(
         revision_id,
@@ -435,10 +457,28 @@ async def unlink_source(
     _: CsrfDep,
     expected_version: int = Query(ge=1),
 ) -> ProjectFileRead:
+    from app.director.business_flows import BusinessFlowService
+    from app.director.fixed_file_flows import (
+        lock_file_run,
+        reconcile_file_flow,
+        source_flow_for_attempt,
+    )
+
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    await session.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
     service = ProjectFileService(
         session, store=get_object_store(), actor=user, project_id=project_id
     )
     item = await service.unlink(file_id, expected_version=expected_version)
     _item, revision = await service.read_current(file_id)
+    flow = await source_flow_for_attempt(
+        session, project_id=project.id, revision_id=revision.id, attempt=revision.attempt,
+    )
+    if flow is not None:
+        run = await lock_file_run(session, flow)
+        await reconcile_file_flow(
+            session, flows=BusinessFlowService(session, actor=user, project=project),
+            run=run, instance=flow,
+        )
     await session.commit()
     return _read(item, revision)

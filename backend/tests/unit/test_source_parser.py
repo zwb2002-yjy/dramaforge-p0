@@ -338,7 +338,7 @@ def test_capabilities_reflect_actual_components_not_extensions(monkeypatch):
         "txt", "csv", "tsv", "docx", "pdf", "xlsx", "image", "audio", "video",
     }
     assert all(isinstance(item["available"], bool) for item in formats.values())
-    assert payload["auto_analysis"]["enabled"] is False  # type: ignore[index]
+    assert payload["auto_analysis"]["enabled"] is True  # type: ignore[index]
     keys = list(registry._components())
     monkeypatch.setattr(registry, "_components", lambda: {key: False for key in keys})
     degraded = {

@@ -351,6 +351,14 @@ export async function stopDirectorAgentTurn(
 export type BusinessFlowRead = components["schemas"]["BusinessFlowRead"];
 export type BusinessStepRead = components["schemas"]["BusinessStepRead"];
 
+export function readBusinessFlow(projectId: string, flowId: string, signal?: AbortSignal) {
+  return apiGet<BusinessFlowRead>(
+    directorPath(projectId, "businessFlow", { flow_id: flowId }),
+    undefined,
+    signal,
+  );
+}
+
 export function listBusinessFlows(
   projectId: string,
   runId: string,

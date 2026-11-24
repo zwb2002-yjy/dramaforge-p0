@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, text
@@ -46,6 +47,8 @@ from app.storage.minio_store import ObjectStore
 
 EXTRACTION_EVENT = "project_file.extraction_requested"
 SOURCE_SPOOL_CHUNK_BYTES = 64 * 1024
+SourceAccepted = Callable[[ProjectFileRevision, EventLog], Awaitable[None]]
+SourceControl = Callable[[bool], Awaitable[Literal["run", "pause", "cancel"]]]
 
 
 class SourceAcceptanceError(AppError):
@@ -137,12 +140,14 @@ class ProjectFileService:
     """Caller owns commit; every public operation rechecks authenticated ownership."""
 
     def __init__(
-        self, session: AsyncSession, *, store: ObjectStore, actor: User, project_id: UUID
+        self, session: AsyncSession, *, store: ObjectStore, actor: User, project_id: UUID,
+        on_accept: SourceAccepted | None = None,
     ) -> None:
         self.session = session
         self.store = store
         self.actor = actor
         self.project_id = project_id
+        self._on_accept = on_accept
 
     async def _authorize(self) -> None:
         await ProjectService(self.session).get_project_for_owner(
@@ -370,13 +375,15 @@ class ProjectFileService:
         )
         self.session.add(revision)
         await self.session.flush()
-        await self._enqueue(
+        event = await self._enqueue(
             revision,
             action="upload",
             request_key=request_key,
             request_hash=request_hash,
             file_version=item.version,
         )
+        if self._on_accept is not None:
+            await self._on_accept(revision, event)
         return revision
 
     async def _enqueue(
@@ -533,6 +540,8 @@ class ProjectFileService:
             request_hash=request_hash,
             file_version=item.version,
         )
+        if self._on_accept is not None:
+            await self._on_accept(revision, event)
         return ExtractionAcceptance(
             file_revision_id=revision.id,
             accepted_attempt=revision.attempt,
@@ -548,6 +557,8 @@ class ProjectFileService:
         expected_attempt: int | None = None,
         block_deadline: float | None = None,
         max_new_blocks: int | None = None,
+        control: SourceControl | None = None,
+        on_block: Callable[[dict[str, object]], None] | None = None,
     ) -> ProjectFileRevision:
         """Idempotent local work. Old results never replace the current file version."""
         item, revision = await self.read_revision(revision_id)
@@ -592,6 +603,8 @@ class ProjectFileService:
             ))
 
         async def check_source() -> None:
+            if control is not None and await control(False) != "run":
+                raise _AttemptStopped
             try:
                 current_file = await self._file(file_id)
             except NotFoundError:
@@ -619,6 +632,7 @@ class ProjectFileService:
                         check_source=check_source,
                         block_deadline=block_deadline,
                         max_new_blocks=max_new_blocks,
+                        on_block=on_block,
                     )
                 await check_source()
                 error = None
@@ -627,6 +641,8 @@ class ProjectFileService:
             except SourceParseError as exc:
                 parsed, error = None, exc.code
         if parsed is None and error is None:
+            return revision
+        if control is not None and await control(True) != "run":
             return revision
         # Same lock order as retry/unlink; duplicate deliveries are harmless.
         item = await self._file(item.id, lock=True)
@@ -657,6 +673,7 @@ class ProjectFileService:
         check_source: Callable[[], Awaitable[None]],
         block_deadline: float | None,
         max_new_blocks: int | None,
+        on_block: Callable[[dict[str, object]], None] | None,
     ) -> ParsedSource | None:
         with original.open("rb") as stream:
             format_kind = detect_format(revision.filename, stream.read(12))
@@ -664,12 +681,14 @@ class ProjectFileService:
             return await parse_pdf_with_blocks(
                 original, store=self.store, source=source, check_source=check_source,
                 block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+                on_block=on_block,
             )
         if format_kind in {"audio", "video"}:
             return await parse_media_with_blocks(
                 original, extension=PurePosixPath(revision.filename).suffix.lower(),
                 store=self.store, source=source, check_source=check_source,
                 block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+                on_block=on_block,
             )
         data = await asyncio.to_thread(original.read_bytes)
         return await asyncio.to_thread(
@@ -771,7 +790,10 @@ class ProjectFileService:
         return items, total
 
 
-    async def fail_extraction(self, revision_id: UUID, *, expected_attempt: int) -> None:
+    async def fail_extraction(
+        self, revision_id: UUID, *, expected_attempt: int,
+        error_code: str = "source_processing_failed",
+    ) -> None:
         """Record a safe infrastructure failure; explicit retry remains per file."""
         item, revision = await self.read_revision(revision_id)
         item = await self._file(item.id, lock=True)
@@ -782,5 +804,5 @@ class ProjectFileService:
             and revision.attempt == expected_attempt
         ):
             revision.status = "failed"
-            revision.error_code = "source_processing_failed"
+            revision.error_code = error_code
             await self.session.flush()

@@ -76,6 +76,18 @@ test("real project/source persistence, browser readback and owner isolation", as
     sourceText,
   ]);
   expect(fragments.items[0].locator.paragraph_start).toBe(0);
+  await page.getByRole("link", { name: "预览该资料的研究分析" }).click();
+  await expect(page.getByText(/synthetic.txt · 原件第 1 版/)).toBeVisible();
+  const previewRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && new URL(request.url()).pathname.endsWith("/analysis-preview"),
+  );
+  await page.getByRole("button", { name: "分析预览" }).click();
+  const sent = await previewRequest;
+  expect(new URL(sent.url()).pathname).toContain(`/file-revisions/${file.revision_id}/`);
+  expect(sent.postDataJSON().source_extraction_id).toBe(extracted.extraction.id);
+  await expect(page.getByRole("button", { name: "确认分析" })).toHaveCount(0);
+  await page.goBack();
   await page.getByRole("link", { name: "引用此段进行研究" }).first().click();
   await expect(page.getByLabel("待引用原文")).toHaveText(sourceText);
   const note = "灯会是当地每年举行的活动。";

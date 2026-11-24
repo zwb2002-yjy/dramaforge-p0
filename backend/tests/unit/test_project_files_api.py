@@ -272,6 +272,47 @@ def test_blocked_failure_receipt_does_not_starve_later_files(api, monkeypatch):
     assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 1, "failed": 0}
 
 
+def test_fixed_pdf_flow_preserves_pause_and_reads_the_original_failure(api, monkeypatch):
+    client, factory = api
+    store = InMemoryObjectStore()
+    monkeypatch.setattr(project_files, "get_object_store", lambda: store)
+    workspace = _register(client)
+    project = _project(client, workspace, "Fixed source flow")
+    headers = {CSRF_HEADER: _csrf(client)}
+    source_url = f"/api/v1/projects/{project}/files"
+    query = {"filename": "broken.pdf", "request_key": "confirm-local-recognition"}
+    original = b"%PDF-invalid"
+    accepted = client.post(source_url, params=query, content=original, headers=headers)
+    assert accepted.status_code == 201, accepted.text
+    replay = client.post(source_url, params=query, content=original, headers=headers)
+    assert replay.status_code == 201 and replay.json() == accepted.json()
+
+    goals = f"/api/v1/projects/{project}/director/master-runs"
+    goal, = client.get(goals).json()["items"]
+    goal_url = f"{goals}/{goal['id']}"
+    flow, = client.get(goal_url + "/business-flows").json()["items"]
+    assert flow["definition_key"] == "source_extract_v1"
+    assert goal["status"] == flow["status"] == "waiting"
+    paused = client.post(
+        goal_url + "/pause", json={"expected_revision": goal["revision"]}, headers=headers,
+    )
+    assert paused.status_code == 200, paused.text
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 0, "failed": 0}
+    revision = f"/api/v1/projects/{project}/file-revisions/{accepted.json()['revision_id']}"
+    assert client.get(revision).json()["source"]["status"] == "pending"
+
+    resumed = client.post(
+        goal_url + "/resume",
+        json={"expected_revision": paused.json()["result_revision"]}, headers=headers,
+    )
+    assert resumed.status_code == 200, resumed.text
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 0, "failed": 1}
+    assert client.get(revision).json()["source"]["status"] == "failed"
+    assert client.get(revision + "/original").content == original
+    assert client.get(goal_url).json()["status"] == "failed"
+    assert client.get(goal_url + "/business-flows").json()["items"][0]["status"] == "failed"
+
+
 def test_source_capabilities_report_real_components_without_parsing(api, monkeypatch):
     client, _factory = api
     store = InMemoryObjectStore()
@@ -292,7 +333,7 @@ def test_source_capabilities_report_real_components_without_parsing(api, monkeyp
     assert formats["audio"]["max_bytes"] == formats["video"]["max_bytes"] == 512 * 1024 * 1024
     assert formats["audio"]["max_duration_ms"] == formats["video"]["max_duration_ms"] == 3_600_000
     assert payload["components"]["native_text"] is True
-    assert payload["auto_analysis"]["enabled"] is False
+    assert payload["auto_analysis"]["enabled"] is True
     assert payload["auto_analysis"]["requires_confirmation"] is True
     # Read-only: no extraction or upload rows are created by a capability query.
     assert client.get(path).json()["profile_revision"] == payload["profile_revision"]

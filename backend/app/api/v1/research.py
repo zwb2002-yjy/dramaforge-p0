@@ -720,8 +720,12 @@ async def accept_research_analysis(
     session: SessionDep,
     _: CsrfDep,
 ) -> ResearchAcceptanceRead:
-    """Accept one frozen analysis request as a queued Director Turn (no model call)."""
+    """Confirm a fixed research plan and queue its existing analysis Turn."""
+    from app.director.business_flows import RESEARCH_IMPORT_V1
+    from app.director.fixed_file_flows import confirm_file_flow, confirmed_file_flow_for_request
+    from app.director.invocation_models import DirectorInvocation
     from app.director.research_import import ResearchImportService, ResearchRequest
+    from app.director.turn_models import DirectorTurn
 
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     await session.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
@@ -744,7 +748,14 @@ async def accept_research_analysis(
         decision_hash=decision_hash,
     )
     if existing is not None:
-        return _acceptance_read(project_id, revision_id, existing)
+        flow = await confirmed_file_flow_for_request(
+            session, project_id=project_id, definition=RESEARCH_IMPORT_V1, request_key=request_key,
+        )
+        return _acceptance_read(
+            project_id, revision_id, existing,
+            master_run_id=flow.supervisor_run_id if flow is not None else None,
+            flow_instance_id=flow.id if flow is not None else None,
+        )
     identity, blocker = await _model_identity(session, project)
     service = ResearchAnalysisService(session, actor=user, project_id=project_id)
     preview = await service.preview(
@@ -773,6 +784,30 @@ async def accept_research_analysis(
             status_code=409,
             details={"blockers": preview.blockers},
         )
+    outstanding = await session.scalar(
+        select(DirectorTurn.id)
+        .outerjoin(
+            DirectorInvocation,
+            (DirectorInvocation.turn_id == DirectorTurn.id)
+            & (DirectorInvocation.project_id == project_id)
+            & (DirectorInvocation.status == "unknown_submission"),
+        )
+        .where(
+            DirectorTurn.project_id == project_id,
+            DirectorTurn.scope_type == "research_analysis",
+            DirectorTurn.scope_entity_id == revision_id,
+            DirectorTurn.input_versions["preview_fingerprint"].as_string()
+            == preview.preview_fingerprint,
+            DirectorTurn.status.in_(("queued", "thinking")) | DirectorInvocation.id.is_not(None),
+        )
+        .limit(1)
+    )
+    if outstanding is not None:
+        raise AppError(
+            code="RESEARCH_REQUEST_OUTSTANDING",
+            message="已有分析正在处理或提交结果未知，请查看原受理记录。",
+            status_code=409,
+        )
     categories = [str(value) for value in _frozen_list(preview, "category_set")]
     targets = [
         dict(value) for value in _frozen_list(preview, "target_results") if isinstance(value, dict)
@@ -791,16 +826,34 @@ async def accept_research_analysis(
             request_key=request_key,
         ),
     )
+    flow = await confirm_file_flow(
+        session,
+        project=project,
+        actor=user,
+        definition=RESEARCH_IMPORT_V1,
+        accepted_request_key=request_key,
+        goal="分析已确认的项目资料",
+        inputs={
+            "file_revision_id": str(revision_id),
+            "source_extraction_id": str(preview.source_extraction_id),
+            "turn_id": str(acceptance.turn_id),
+            "preview_fingerprint": preview.preview_fingerprint,
+        },
+    )
     await session.commit()
-    return _acceptance_read(project_id, revision_id, acceptance)
+    return _acceptance_read(
+        project_id, revision_id, acceptance,
+        master_run_id=flow.supervisor_run_id, flow_instance_id=flow.id,
+    )
 
 
 def _acceptance_read(
-    project_id: UUID, revision_id: UUID, acceptance: ResearchAcceptance
+    project_id: UUID, revision_id: UUID, acceptance: ResearchAcceptance,
+    *, master_run_id: UUID | None, flow_instance_id: UUID | None,
 ) -> ResearchAcceptanceRead:
     return ResearchAcceptanceRead(
-        master_run_id=None,
-        flow_instance_id=None,
+        master_run_id=master_run_id,
+        flow_instance_id=flow_instance_id,
         turn_id=acceptance.turn_id,
         accepted_revision=acceptance.accepted_revision,
         read_url=(

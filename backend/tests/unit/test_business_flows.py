@@ -337,7 +337,7 @@ async def test_unknown_submission_occupies_the_step_slot_and_is_not_retried(
 
     advanced = await flows.advance(instance, executor=executor, max_parallel=1)
 
-    assert advanced.status == "waiting" and advanced.wait_reason == "production_pending"
+    assert advanced.status == "waiting" and advanced.wait_reason == "unknown_submission"
     attempts = list(await session.scalars(select(DirectorBusinessFlowStepAttempt)))
     assert len(attempts) == 2  # alpha and beta each own exactly one attempt
     assert {attempt.status for attempt in attempts} == {"unknown_submission"}
@@ -705,11 +705,13 @@ def test_default_registry_carries_the_domain_flows() -> None:
     from app.director.business_flows import (
         DEFAULT_DEFINITIONS,
         PROJECT_ASSET_AUDIT_V1,
+        RESEARCH_IMPORT_V1,
         SCENE_PROMPT_REVIEW_V1,
         SERIES_ARRANGEMENT,
         SERIES_EXPORTS,
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         SHOT_PROMPT_REVIEW_V1,
+        SOURCE_EXTRACT_V1,
     )
 
     assert set(DEFAULT_DEFINITIONS.keys()) == {
@@ -719,6 +721,8 @@ def test_default_registry_carries_the_domain_flows() -> None:
         SERIES_EXPORTS.flow_key,
         SHOT_MODEL_CONTRACT_REVIEW_V1.flow_key,
         PROJECT_ASSET_AUDIT_V1.flow_key,
+        RESEARCH_IMPORT_V1.flow_key,
+        SOURCE_EXTRACT_V1.flow_key,
     }
     for definition in (
         SHOT_PROMPT_REVIEW_V1,
@@ -727,6 +731,8 @@ def test_default_registry_carries_the_domain_flows() -> None:
         SERIES_EXPORTS,
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         PROJECT_ASSET_AUDIT_V1,
+        RESEARCH_IMPORT_V1,
+        SOURCE_EXTRACT_V1,
     ):
         registered = DEFAULT_DEFINITIONS.require(
             definition.definition_key, definition.definition_version
@@ -741,7 +747,13 @@ def test_default_registry_carries_the_domain_flows() -> None:
 
 def test_domain_flow_tools_exist_in_the_worker_registry() -> None:
     from app.director.agent_tools import ToolRegistry
-    from app.director.business_flows import DEFAULT_DEFINITIONS, SERIES_ARRANGEMENT, SERIES_EXPORTS
+    from app.director.business_flows import (
+        DEFAULT_DEFINITIONS,
+        RESEARCH_IMPORT_V1,
+        SERIES_ARRANGEMENT,
+        SERIES_EXPORTS,
+        SOURCE_EXTRACT_V1,
+    )
 
     names = {spec.name for spec in ToolRegistry(include_model_tools=True).specs()}
     for definition in DEFAULT_DEFINITIONS.definitions():
@@ -751,5 +763,10 @@ def test_domain_flow_tools_exist_in_the_worker_registry() -> None:
                 continue
             if definition == SERIES_EXPORTS:
                 assert step.action_kind == "review" and step.tool_name not in names
+                continue
+            if definition in (SOURCE_EXTRACT_V1, RESEARCH_IMPORT_V1):
+                assert step.action_kind == "apply"
+                assert step.domain_receipt in {"source_extraction", "research_analysis"}
+                assert step.tool_name not in names
                 continue
             assert step.tool_name in names, (definition.flow_key, step.tool_name)

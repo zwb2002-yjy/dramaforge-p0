@@ -16,6 +16,10 @@ const labels: Record<string, string> = {
   project_asset_audit: "项目素材核对",
   episode_delivery: "分集交付",
   episode_arrangement: "分集安排",
+  source_extract_v1: "资料识别",
+  research_import_v1: "资料研究",
+  extract_source: "本地处理原件",
+  analyze_source: "按已确认范围分析",
   read_shot: "读取镜头",
   read_scene: "读取场景",
   list_shots: "列出镜头",
@@ -36,6 +40,10 @@ const labels: Record<string, string> = {
   flow_progress_pending: "等待流程推进",
   blocked: "受阻",
   unknown_submission: "提交结果未知",
+  source_extraction_pending: "等待本地处理",
+  research_analysis_pending: "等待研究分析",
+  SOURCE_EXTRACTION_INCOMPLETE: "解析覆盖不完整",
+  RESEARCH_ANALYSIS_INCOMPLETE: "研究覆盖不完整",
 };
 const label = (value: string) => labels[value] ?? value;
 

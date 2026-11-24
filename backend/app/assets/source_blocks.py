@@ -115,6 +115,7 @@ async def _process_blocks(
     block_deadline: float | None,
     max_new_blocks: int | None,
     result_contract: str | None = None,
+    on_block: Callable[[dict[str, object]], None] | None,
 ) -> list[BlockReceipt] | None:
     receipts = []
     processed = 0
@@ -167,6 +168,8 @@ async def _process_blocks(
             )
             processed += 1
         receipts.append(receipt)
+        if on_block is not None:
+            on_block(receipt.evidence())
     return receipts
 
 
@@ -188,6 +191,7 @@ async def parse_pdf_with_blocks(
     check_source: Callable[[], Awaitable[None]],
     block_deadline: float | None,
     max_new_blocks: int | None,
+    on_block: Callable[[dict[str, object]], None] | None = None,
 ) -> ParsedSource | None:
     page_spans = await to_thread.run_sync(pdf.page_spans, original)
     if not page_spans:
@@ -220,6 +224,7 @@ async def parse_pdf_with_blocks(
         processor_identity=[use.evidence() for use in uses],
         parse=parse, check_source=check_source,
         block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+        on_block=on_block,
     )
     if receipts is None:
         return None
@@ -249,6 +254,7 @@ async def parse_media_with_blocks(
     check_source: Callable[[], Awaitable[None]],
     block_deadline: float | None,
     max_new_blocks: int | None,
+    on_block: Callable[[dict[str, object]], None] | None = None,
 ) -> ParsedSource | None:
     plan = await to_thread.run_sync(partial(media.plan_media, original, extension=extension))
 
@@ -263,6 +269,7 @@ async def parse_media_with_blocks(
         parse=parse, check_source=check_source,
         block_deadline=block_deadline, max_new_blocks=max_new_blocks,
         result_contract=media.MEDIA_BLOCK_CONTRACT if plan.media.has_audio else None,
+        on_block=on_block,
     )
     if receipts is None:
         return None

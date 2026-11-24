@@ -842,11 +842,25 @@ class DirectorTextRuntimeAdapter:
         # Admission happens before any journal start or provider call: a refused
         # policy must produce zero outbound requests, not a compensated failure.
         if turn.scope_type == RESEARCH_SCOPE:
+            from app.director.business_flows import RESEARCH_IMPORT_V1
+            from app.director.fixed_file_flows import confirmed_file_flow_for_request, lock_file_run
+
             research = ResearchRequest.from_turn(turn)
             # Use the actual resolved sender, never a purpose or route supplied by the client.
             await self._session.scalar(
                 select(Project.id).where(Project.id == project.id).with_for_update()
             )
+            flow = await confirmed_file_flow_for_request(
+                self._session, project_id=project.id, definition=RESEARCH_IMPORT_V1,
+                request_key=turn.request_key,
+            )
+            if flow is not None:
+                run = await lock_file_run(self._session, flow)
+                if run.desired_state != "run" or run.current_plan_id != flow.plan_id:
+                    raise ValidationAppError(
+                        "研究目标已暂停、取消或替换",
+                        details={"code": "RESEARCH_GOAL_INACTIVE"},
+                    )
             if profile_id := research.model_identity.get("profile_id"):
                 await lock_text_profile(
                     self._session,

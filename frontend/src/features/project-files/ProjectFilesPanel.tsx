@@ -64,8 +64,9 @@ function capabilityHint(formats: SourceCapabilityFormat[] | undefined): string {
     formats.push(item.format.toUpperCase());
     formatsByLimit.set(item.max_bytes, formats);
   }
-  const limits = Array.from(formatsByLimit, ([bytes, formats]) =>
-    `${formats.join("、")} ${formatMiB(bytes)}`,
+  const limits = Array.from(
+    formatsByLimit,
+    ([bytes, formats]) => `${formats.join("、")} ${formatMiB(bytes)}`,
   );
   return `当前单件上限：${limits.join("；")}。`;
 }
@@ -199,7 +200,7 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
       <PageHeader
         title="项目资料"
         eyebrow="原件与本地解析"
-        description="原件按项目私有保存；解析只在本机进行，结果作为证据片段保留，不会自动外发或调用模型。"
+        description="原件按项目私有保存，识别在本机进行。云端研究须另行预览和确认。"
       />
       <Card aria-label="上传资料原件">
         <Upload
@@ -211,9 +212,7 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
             return false;
           }}
         >
-          <Button disabled={upload.isPending} aria-label="选择资料原件">
-            选择资料原件
-          </Button>
+          <Button disabled={upload.isPending}>上传并在本机识别</Button>
         </Upload>
         <p className="muted" data-testid="source-capabilities">
           {capabilityHint(capabilities.data?.formats)}
@@ -320,6 +319,26 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
                 {revision.data.extraction.coverage.complete ? "完整" : "部分"} · 尝试{" "}
                 {revision.data.extraction.attempt}
               </p>
+              {revision.data.extraction.coverage.complete === false &&
+                typeof revision.data.extraction.coverage.omitted_units === "number" && (
+                  <p role="status">
+                    {revision.data.extraction.coverage.omitted_units}{" "}
+                    个处理单元未覆盖，原件仍可查看。
+                  </p>
+                )}
+              {selected.source_available &&
+                selected.status === "parsed" &&
+                capabilities.data?.auto_analysis?.enabled === true &&
+                extractionId &&
+                extractionId === selected.current_extraction_id && (
+                  <ActionLink
+                    to="/projects/$projectId/research"
+                    params={{ projectId }}
+                    search={{ revision: selected.revision_id, extraction: extractionId }}
+                  >
+                    预览该资料的研究分析
+                  </ActionLink>
+                )}
               {fragments.isLoading && <p role="status">正在读取证据片段…</p>}
               <ol aria-label="证据片段">
                 {fragments.data?.items.map((fragment) => (

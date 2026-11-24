@@ -71,12 +71,22 @@ async def queued(http_agent):
     )
     assert first.status_code == 202, first.text
     replay = await a.client.post(base + "/analyses", headers=a.headers, json=body)
-    assert replay.status_code == 202 and first.json()["turn_id"] == replay.json()["turn_id"]
+    assert replay.status_code == 202 and first.json() == replay.json()
+    assert first.json()["master_run_id"] and first.json()["flow_instance_id"]
+    flow = await a.client.get(
+        f"/api/v1/projects/{a.project_id}/director/business-flows/{first.json()['flow_instance_id']}",
+        headers=a.headers,
+    )
+    assert flow.status_code == 200, flow.text
+    assert flow.json()["definition_key"] == "research_import_v1"
+    assert flow.json()["status"] == "waiting"
     assert not a.chat.requests
     return a, owner, file, fragments[0].id, UUID(first.json()["turn_id"]), body
 
 
-@pytest.mark.parametrize("mode", ["normal", "invalid", "unknown", "revoked", "detached", "drift"])
+@pytest.mark.parametrize(
+    "mode", ["normal", "incomplete", "invalid", "unknown", "revoked", "detached", "drift"],
+)
 async def test_queued_research_at_submission(queued, mode):
     a, owner, file, fragment, turn, decision = queued
     requests = []
@@ -94,6 +104,8 @@ async def test_queued_research_at_submission(queued, mode):
             },
             "findings": [],
         }
+        if mode == "incomplete":
+            data["outcomes"]["summary"].update(outcome="incomplete", reason_code="input_missing")
         content = "{" if mode == "invalid" else json.dumps(data)
         return httpx.Response(
             200,
@@ -146,6 +158,28 @@ async def test_queued_research_at_submission(queued, mode):
     assert receipt.status_code == 202 and receipt.json()["turn_id"] == str(turn)
     changed = {**decision, "preview": {**decision["preview"], "expected_file_version": 99}}
     assert (await a.client.post(path, headers=a.headers, json=changed)).status_code == 409
+    project_director = f"/api/v1/projects/{a.project_id}/director"
+    flow_path = f"{project_director}/business-flows/{receipt.json()['flow_instance_id']}"
+    flow = (await a.client.get(flow_path, headers=a.headers)).json()
+    step, = (await a.client.get(flow_path + "/steps", headers=a.headers)).json()["items"]
+    attempt, = (
+        await a.client.get(f"{flow_path}/steps/{step['id']}/attempts", headers=a.headers)
+    ).json()["items"]
+    if mode == "normal":
+        assert flow["status"] == step["status"] == attempt["status"] == "succeeded"
+        assert [ref["kind"] for ref in step["result_refs"]] == ["research_analysis"]
+    elif mode == "unknown":
+        assert flow["wait_reason"] == step["wait_reason"] == "unknown_submission"
+        assert attempt["status"] == "unknown_submission" and attempt["unresolved_external"]
+        retry = await a.client.post(
+            path, headers=a.headers, json={**decision, "request_key": str(uuid4())},
+        )
+        assert retry.status_code == 409 and retry.json()["code"] == "RESEARCH_REQUEST_OUTSTANDING"
+    else:
+        assert flow["status"] == step["status"] == attempt["status"] == "failed"
+        if mode == "incomplete":
+            assert attempt["error_code"] == "RESEARCH_ANALYSIS_INCOMPLETE"
+            assert step["result_refs"][0]["kind"] == "research_analysis"
     with Session(a.database.engine) as inspect:
         saved = inspect.get(DirectorTurn, turn)
         invocations = list(
@@ -156,12 +190,40 @@ async def test_queued_research_at_submission(queued, mode):
         else:
             assert len(requests) == len(invocations) == 1, (results, saved.last_error)
             assert invocations[0].request_snapshot["egress_admission"]["purpose"] == "research_text"
-            if mode == "normal":
+            if mode in {"normal", "incomplete"}:
                 assert saved.status == "completed" and invocations[0].status == "completed", results
                 assert sum(r["status"] == "published" for r in results) == 1
             else:
                 expected = "failed" if mode == "invalid" else "unknown_submission"
                 assert saved.status == "failed" and invocations[0].status == expected
+
+
+async def test_fixed_research_goal_pauses_before_worker_claim_and_keeps_original_turn(queued):
+    a, _owner, file, _fragment, turn, decision = queued
+    receipt = await a.client.post(
+        f"/api/v1/projects/{a.project_id}/file-revisions/{file.id}/analyses",
+        headers=a.headers, json=decision,
+    )
+    goal_path = (
+        f"/api/v1/projects/{a.project_id}/director/master-runs/{receipt.json()['master_run_id']}"
+    )
+    goal = (await a.client.get(goal_path, headers=a.headers)).json()
+    pause = await a.client.post(
+        goal_path + "/pause", headers=a.headers, json={"expected_revision": goal["revision"]},
+    )
+    assert pause.status_code == 200, pause.text
+    result = await execute_research_analysis(a.factory, turn_id=turn)
+    assert result == {"status": "skipped", "reason": "research_goal_inactive"}
+    assert not a.chat.requests
+    with Session(a.database.engine) as inspect:
+        assert inspect.get(DirectorTurn, turn).status == "queued"
+    resumed = await a.client.post(
+        goal_path + "/resume",
+        headers=a.headers,
+        json={"expected_revision": pause.json()["result_revision"]},
+    )
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["status"] == "waiting"
 
 
 @pytest.mark.parametrize(

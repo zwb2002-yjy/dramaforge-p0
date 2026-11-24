@@ -47,6 +47,7 @@ STEP_ACTION_KINDS = frozenset({"read", "proposal", "apply", "production", "repai
 INSTANCE_TERMINAL = FLOW_TERMINAL_STATUSES
 STEP_TERMINAL = frozenset({"succeeded", "failed", "skipped", "cancelled", "superseded"})
 FLOW_SCOPE_TYPES = frozenset({"project", "scene", "shot"})
+DOMAIN_RECEIPTS = frozenset({"source_extraction", "research_analysis", "work_delivery"})
 # Read/proposal actions are database-only; a running attempt older than this lost
 # its owner. It is failed, never replayed (a proposal may already be committed).
 FLOW_ATTEMPT_STALE_SECONDS = 300
@@ -89,6 +90,7 @@ class FlowStepSpec:
     dependencies: tuple[str, ...] = ()
     input_keys: tuple[str, ...] = ()
     completion_rule_id: str = "tool_receipt_ok"
+    domain_receipt: str | None = None
 
     def contract(self) -> dict[str, object]:
         return {
@@ -99,6 +101,7 @@ class FlowStepSpec:
             "dependencies": list(self.dependencies),
             "input_keys": list(self.input_keys),
             "completion_rule_id": self.completion_rule_id,
+            **({"domain_receipt": self.domain_receipt} if self.domain_receipt else {}),
         }
 
 
@@ -154,6 +157,8 @@ def _validate_definition(definition: BusinessFlowDefinition) -> None:
             raise ValueError(f"unknown dependency {sorted(unknown)[0]!r}")
         if step.step_key in step.dependencies:
             raise ValueError("a step cannot depend on itself")
+        if step.domain_receipt is not None and step.domain_receipt not in DOMAIN_RECEIPTS:
+            raise ValueError(f"unsupported domain receipt {step.domain_receipt!r}")
     _require_acyclic(definition.steps)
     if not definition.completion_rule_ids:
         raise ValueError("a flow definition needs completion rules")
@@ -408,6 +413,50 @@ def series_flow(project_id: UUID, episode_count: int, slot: SeriesSlot) -> dict[
     }
 
 
+SOURCE_EXTRACT_V1 = BusinessFlowDefinition(
+    flow_key="source_extract_v1",
+    definition_key="source_extract_v1",
+    definition_version="1",
+    state_schema_version="business-flow-state-v1",
+    scope_type="project",
+    steps=(
+        FlowStepSpec(
+            step_key="extract_source",
+            tool_name="project_file.extraction_requested",
+            action_kind="apply",
+            input_keys=("file_revision_id", "attempt", "processor_profile_revision", "event_id"),
+            completion_rule_id="accepted_source_extraction",
+            domain_receipt="source_extraction",
+        ),
+    ),
+    completion_rule_ids=("all_required_steps_succeeded", "no_unresolved_external"),
+    resume_rule_id="retain_completed_steps",
+    graph_entrypoint="source_extract_v1",
+)
+
+RESEARCH_IMPORT_V1 = BusinessFlowDefinition(
+    flow_key="research_import_v1",
+    definition_key="research_import_v1",
+    definition_version="1",
+    state_schema_version="business-flow-state-v1",
+    scope_type="project",
+    steps=(
+        FlowStepSpec(
+            step_key="analyze_source",
+            tool_name="research_analysis",
+            action_kind="apply",
+            input_keys=(
+                "file_revision_id", "source_extraction_id", "turn_id", "preview_fingerprint",
+            ),
+            completion_rule_id="published_research_analysis",
+            domain_receipt="research_analysis",
+        ),
+    ),
+    completion_rule_ids=("all_required_steps_succeeded", "no_unresolved_external"),
+    resume_rule_id="retain_completed_steps",
+    graph_entrypoint="research_import_v1",
+)
+
 DEFAULT_DEFINITIONS = BusinessFlowDefinitionRegistry(
     (
         SHOT_PROMPT_REVIEW_V1,
@@ -416,6 +465,8 @@ DEFAULT_DEFINITIONS = BusinessFlowDefinitionRegistry(
         PROJECT_ASSET_AUDIT_V1,
         SERIES_EXPORTS,
         SERIES_ARRANGEMENT,
+        SOURCE_EXTRACT_V1,
+        RESEARCH_IMPORT_V1,
     )
 )
 
@@ -442,6 +493,15 @@ class FlowActionError(Exception):
         super().__init__(code)
 
 
+@dataclass(frozen=True)
+class DomainFlowObservation:
+    status: Literal["waiting_execution", "waiting_user", "succeeded", "failed"]
+    detail: str | None = None
+    evidence: dict[str, object] = field(default_factory=dict)
+    references: list[object] = field(default_factory=list)
+    unresolved_external: bool = False
+
+
 class FlowActionExecutor(Protocol):
     """Executes one registered controlled tool for a flow attempt."""
 
@@ -466,6 +526,19 @@ class PlanFlowSpec:
     scope_type: str
     scope_entity_id: UUID
     input: dict[str, object]
+
+
+def project_flow(
+    definition: BusinessFlowDefinition, project_id: UUID, inputs: dict[str, object],
+) -> dict[str, object]:
+    return {
+        "flow_key": definition.flow_key,
+        "definition_key": definition.definition_key,
+        "definition_version": definition.definition_version,
+        "scope_type": "project",
+        "scope_entity_id": str(project_id),
+        "input": inputs,
+    }
 
 
 def normalize_dispositions(value: object) -> dict[str, str] | None:
@@ -665,7 +738,8 @@ class BusinessFlowService:
             # It never dispatches a model tool or a production command from the worker.
             manual = definition in (SERIES_EXPORTS, SERIES_ARRANGEMENT)
             unknown_tools = sorted(
-                {step.tool_name for step in definition.steps} - controlled
+                {step.tool_name for step in definition.steps if step.domain_receipt is None}
+                - controlled
             )
             if unknown_tools and not manual:
                 raise ValidationAppError(
@@ -884,6 +958,103 @@ class BusinessFlowService:
                 ready.append(step)
         return ready
 
+    async def record_domain_observation(
+        self,
+        *,
+        run: DirectorMasterRun,
+        instance: DirectorBusinessFlowInstance,
+        step: DirectorBusinessFlowStep,
+        observation: DomainFlowObservation,
+    ) -> DirectorBusinessFlowInstance:
+        """Reconcile an original domain receipt while the owning run is locked."""
+        definition = self._registry.require(instance.definition_key, instance.definition_version)
+        spec = next((item for item in definition.steps if item.step_key == step.step_key), None)
+        if (
+            instance.contract_hash != definition.contract_hash
+            or instance.supervisor_run_id != run.id
+            or instance.project_id != self._project.id
+            or step.instance_id != instance.id
+            or spec is None
+            or spec.domain_receipt is None
+        ):
+            raise ConflictError("该领域回执不属于当前流程")
+        if step.status in {"succeeded", "failed", "skipped"}:
+            return instance
+        attempt = await self._session.scalar(
+            select(DirectorBusinessFlowStepAttempt).where(
+                DirectorBusinessFlowStepAttempt.step_id == step.id,
+                DirectorBusinessFlowStepAttempt.attempt_no == 1,
+            ).with_for_update()
+        )
+        now = datetime.now(UTC)
+        if attempt is None:
+            attempt = DirectorBusinessFlowStepAttempt(
+                project_id=self._project.id,
+                step_id=step.id,
+                instance_id=instance.id,
+                supervisor_run_id=run.id,
+                plan_id=instance.plan_id,
+                plan_revision=instance.plan_revision,
+                scope_type=step.scope_type,
+                scope_entity_id=step.scope_entity_id,
+                attempt_no=1,
+                control_epoch=run.control_epoch,
+                input_hash=content_hash(step.input_refs),
+                payload_hash=content_hash({"action": spec.tool_name, "input": step.input_refs}),
+                input_snapshot=dict(step.input_refs),
+                action_kind=spec.action_kind,
+                action_key=spec.tool_name,
+                command_key=f"flow:{step.id}:1",
+                status="pending",
+                revision=0,
+            )
+            self._session.add(attempt)
+        attempt_status = (
+            "unknown_submission" if observation.unresolved_external else observation.status
+        )
+        error = observation.detail if observation.status == "failed" else None
+        evidence = dict(observation.evidence)
+        if spec.domain_receipt == "source_extraction" and attempt.receipt_ref:
+            stored = attempt.receipt_ref.get("blocks")
+            snapshot = evidence.get("blocks")
+            if isinstance(stored, list) and (
+                not isinstance(snapshot, list) or len(stored) > len(snapshot)
+            ):
+                evidence["blocks"] = stored
+        if (
+            attempt.status != attempt_status
+            or attempt.receipt_ref != evidence
+            or attempt.result_refs != observation.references
+            or attempt.error_code != error
+            or attempt.unresolved_external != observation.unresolved_external
+        ):
+            attempt.status = attempt_status
+            attempt.receipt_ref = evidence
+            attempt.result_refs = observation.references
+            attempt.error_code = error
+            attempt.unresolved_external = observation.unresolved_external
+            attempt.revision += 1
+            attempt.updated_at = now
+        if run.desired_state != "run" or instance.status in INSTANCE_TERMINAL:
+            await self._session.flush()
+            return instance
+        if (
+            step.status != observation.status
+            or step.wait_reason != observation.detail
+            or step.result_refs != observation.references
+        ):
+            step.status = observation.status
+            step.wait_reason = (
+                observation.detail if observation.status.startswith("waiting_") else None
+            )
+            step.result_refs = observation.references
+            step.revision += 1
+            step.updated_at = now
+            await self._session.flush()
+            await self._notify_step(step)
+            return await self._settle_instance(instance)
+        return instance
+
     async def advance(
         self,
         instance: DirectorBusinessFlowInstance,
@@ -902,9 +1073,17 @@ class BusinessFlowService:
             raise ValidationAppError("max_parallel must be between 1 and 4")
         if instance.status in INSTANCE_TERMINAL:
             return instance
-        definition = self._registry.require(
+        definition = self._registry.get_versioned(
             instance.definition_key, instance.definition_version
         )
+        if definition is None or instance.contract_hash != definition.contract_hash:
+            if instance.wait_reason != "definition_unavailable":
+                instance.status = "waiting"
+                instance.wait_reason = "definition_unavailable"
+                instance.revision += 1
+                await self._session.flush()
+                await self._notify_instance(instance)
+            return instance
         specs = {spec.step_key: spec for spec in definition.steps}
         semaphore = asyncio.Semaphore(max_parallel)
         await self._recover_stuck_attempts(instance)
@@ -1030,6 +1209,13 @@ class BusinessFlowService:
             step.updated_at = datetime.now(UTC)
             await self._notify_step(step)
             return None
+        if spec.domain_receipt is not None:
+            step.status = "waiting_execution"
+            step.wait_reason = f"{spec.domain_receipt}_pending"
+            step.revision += 1
+            step.updated_at = datetime.now(UTC)
+            await self._notify_step(step)
+            return None
         attempt_no = int(
             await self._session.scalar(
                 select(func.coalesce(func.max(DirectorBusinessFlowStepAttempt.attempt_no), 0))
@@ -1139,7 +1325,10 @@ class BusinessFlowService:
             instance.wait_reason = "user_decision"
         elif any(step.status == "waiting_execution" for step in steps):
             instance.status = "waiting"
-            instance.wait_reason = "production_pending"
+            instance.wait_reason = next(
+                (step.wait_reason for step in steps if step.wait_reason == "unknown_submission"),
+                "production_pending",
+            )
         elif required and all(step.status in STEP_TERMINAL for step in required):
             instance.status = "succeeded"
             instance.terminal_reason = "required_steps_terminal"

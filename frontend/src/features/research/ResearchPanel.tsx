@@ -20,6 +20,7 @@ import {
 import { StudioSelection } from "../../components/workstation/StudioSelection";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
+import { readBusinessFlow } from "../director/api";
 import { listFragments, listProjectFiles } from "../project-files/api";
 import {
   RESEARCH_KINDS,
@@ -90,6 +91,19 @@ export function ResearchPanel({
     requestKey: string;
   } | null>(null);
   const [sourceRevisionId, setSourceRevisionId] = useState<string | null>(source?.revision ?? null);
+  const [expectedExtraction, setExpectedExtraction] = useState(source?.extraction);
+  const [acceptedFlow, setAcceptedFlow] = useState<{ id: string; revisionId: string } | null>(null);
+  const flowId = acceptedFlow?.revisionId === sourceRevisionId ? acceptedFlow.id : null;
+  const analysisFlow = useQuery({
+    queryKey: ["business-flow", projectId, flowId],
+    queryFn: ({ signal }) => readBusinessFlow(projectId, flowId!, signal),
+    enabled: Boolean(flowId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status && ["succeeded", "failed", "cancelled"].includes(status) ? false : 1500;
+    },
+    retry: false,
+  });
 
   const results = useQuery({
     queryKey: queryKeys.research.results(projectId, kind, ""),
@@ -165,11 +179,19 @@ export function ResearchPanel({
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.research.root(projectId) });
   };
+  useEffect(() => {
+    if (["succeeded", "failed"].includes(analysisFlow.data?.status ?? "")) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.research.root(projectId) });
+    }
+  }, [analysisFlow.data?.status, projectId, queryClient]);
   const parsedFiles = useMemo(
     () => (files.data ?? []).filter((item) => item.status === "parsed" && item.source_available),
     [files.data],
   );
   const sourceFile = parsedFiles.find((item) => item.revision_id === sourceRevisionId);
+  const sourceChanged =
+    Boolean(expectedExtraction && files.isSuccess) &&
+    sourceFile?.current_extraction_id !== expectedExtraction;
 
   const citationPage = useQuery({
     queryKey: queryKeys.source.fragments(projectId, source?.extraction, source?.offset ?? 0, ""),
@@ -295,14 +317,15 @@ export function ResearchPanel({
     selected.current_revision_id === target.base_revision_id
       ? target
       : null;
-  const analysisInput: AnalysisInput | null = sourceFile?.current_extraction_id
-    ? {
-        source_extraction_id: sourceFile.current_extraction_id,
-        expected_file_version: sourceFile.version,
-        category_set: currentTarget && selected ? [selected.kind] : [],
-        target_results: currentTarget ? [currentTarget] : [],
-      }
-    : null;
+  const analysisInput: AnalysisInput | null =
+    !sourceChanged && sourceFile?.current_extraction_id
+      ? {
+          source_extraction_id: sourceFile.current_extraction_id,
+          expected_file_version: sourceFile.version,
+          category_set: currentTarget && selected ? [selected.kind] : [],
+          target_results: currentTarget ? [currentTarget] : [],
+        }
+      : null;
   const preview =
     decision &&
     decision.revisionId === sourceFile?.revision_id &&
@@ -340,6 +363,9 @@ export function ResearchPanel({
     },
     onSuccess: (acceptance) => {
       setError(null);
+      if (acceptance.flow_instance_id && decision) {
+        setAcceptedFlow({ id: acceptance.flow_instance_id, revisionId: decision.revisionId });
+      }
       setNotice(`已受理分析（Turn ${acceptance.turn_id.slice(0, 8)}），执行结果稍后可见。`);
       setDecision(null);
       refresh();
@@ -592,6 +618,7 @@ export function ResearchPanel({
               value={sourceRevisionId ?? ""}
               onChange={(value) => {
                 setSourceRevisionId(value || null);
+                setExpectedExtraction(undefined);
                 setDecision(null);
               }}
               options={[
@@ -600,6 +627,23 @@ export function ResearchPanel({
               ]}
             />
           </Field>
+          {sourceChanged && (
+            <Alert
+              type="warning"
+              description="该资料的解析结果已变化。请重新选择资料后预览当前解析。"
+              action={
+                sourceFile && (
+                  <Button onClick={() => setExpectedExtraction(undefined)}>使用当前解析</Button>
+                )
+              }
+            />
+          )}
+          {sourceFile && analysisInput && (
+            <p className="muted">
+              {sourceFile.filename} · 原件第 {sourceFile.content_version} 版 · 解析第{" "}
+              {sourceFile.attempt} 次
+            </p>
+          )}
           {selected?.current_revision_id && !selected.archived_at && (
             <Field>
               <Checkbox
@@ -624,7 +668,7 @@ export function ResearchPanel({
             </p>
           )}
           <Button
-            disabled={!sourceFile || previewMutation.isPending || accept.isPending}
+            disabled={!analysisInput || previewMutation.isPending || accept.isPending}
             onClick={() => previewMutation.mutate()}
           >
             分析预览
@@ -654,6 +698,12 @@ export function ResearchPanel({
               )}
             </div>
           )}
+          {analysisFlow.data?.wait_reason === "unknown_submission" && (
+            <Alert type="warning" description="分析提交结果未知，系统保留原操作并等待确认。" />
+          )}
+          {analysisFlow.data?.status === "failed" && (
+            <Alert type="warning" description="本次分析未完成。原件和已有研究结果仍可查看。" />
+          )}
           {analysisDetail.data && (
             <div aria-label="最近分析">
               <h5>最近分析</h5>
@@ -661,6 +711,13 @@ export function ResearchPanel({
                 items={[
                   { label: "清单", value: analysisDetail.data.id.slice(0, 8) },
                   { label: "结果数", value: String(analysisDetail.data.results.length) },
+                  {
+                    label: "覆盖",
+                    value:
+                      analysisDetail.data.coverage.complete === true
+                        ? "已处理所确认的来源范围"
+                        : "仍有来源未覆盖",
+                  },
                 ]}
               />
             </div>

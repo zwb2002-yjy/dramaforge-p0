@@ -45,7 +45,7 @@ class StoryProposalResult:
     operations: list[dict[str, object]]
 
 
-async def _get_or_create_project_thread(
+async def get_or_create_project_thread(
     session: AsyncSession,
     *,
     project_id: UUID,
@@ -64,7 +64,7 @@ async def _get_or_create_project_thread(
         project_id=project_id,
         scope_type="project",
         scope_entity_id=project_id,
-        title="Story authoring",
+        title="Director",
         created_by=actor.id,
     )
     session.add(thread)
@@ -514,7 +514,7 @@ async def create_story_proposal(
             details={"code": "STORY_PROPOSAL_NO_DIFF"},
         )
 
-    thread = await _get_or_create_project_thread(
+    thread = await get_or_create_project_thread(
         session,
         project_id=project_id,
         actor=actor,

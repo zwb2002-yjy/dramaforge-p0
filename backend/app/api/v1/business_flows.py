@@ -23,7 +23,9 @@ from app.access.models import User
 from app.access.projects import ProjectService
 from app.api.deps import CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import AssetVersion
+from app.assets.research_analysis_models import ResearchAnalysis
 from app.assets.research_models import ResearchResultRevision
+from app.assets.source_models import SourceExtraction
 from app.contracts.production_commands import ExecutionReceipt
 from app.delivery.models import Export
 from app.director.business_flow_models import (
@@ -141,6 +143,8 @@ _RESULT_TYPES = {
     "node_run": (NodeRun.id, NodeRun.project_id, "执行任务"),
     "execution_receipt": (NodeRun.id, NodeRun.project_id, "执行回执"),
     "research_revision": (ResearchResultRevision.id, ResearchResultRevision.project_id, "研究修订"),
+    "research_analysis": (ResearchAnalysis.id, ResearchAnalysis.project_id, "研究分析"),
+    "source_extraction": (SourceExtraction.id, SourceExtraction.project_id, "资料解析"),
     "export": (Export.id, Export.project_id, "导出"),
 }
 

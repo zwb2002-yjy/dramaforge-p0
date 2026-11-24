@@ -904,6 +904,10 @@ class MasterRunService:
                 control_epoch=run.control_epoch,
             ),
         )
+        if operation == "resume":
+            from app.director.fixed_file_flows import reconcile_file_run
+
+            await reconcile_file_run(self._session, flows=self._flows(), run=run)
         return dict(result)
 
     async def _apply_control(
