@@ -40,6 +40,18 @@
   with no silent fallback, retired surfaces stay deleted (see
   `scripts/check_canonical_surface.py`).
 
+## Collaboration
+
+- For a concrete blocker, first ask the Owner-designated paired Chat
+  `UI交互改造` using the pairing tool. Briefly state the business goal, exact
+  version or commit, work in progress, expected and observed behavior,
+  attempts and results, applicable constraints, and the specific decision
+  needed. Share readable paths to non-sensitive evidence. Keep credentials
+  and private originals out of the request. Apply the existing decision
+  when the facts are the same and follow up when new facts emerge. Continue
+  feasible work within the current authorization. If Owner approval is needed,
+  present only the specific decision for approval.
+
 ## Verification
 
 - Before editing, identify branch/SHA, existing changes, affected authority and
