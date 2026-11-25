@@ -580,7 +580,8 @@ test("track crops preserve speed, cancelled drags preserve the draft and linked 
   const duration = page.getByLabel("镜头 1 时长", { exact: true });
   const dragHandle = async (edge: "in" | "out", pixels: number, cancel = false) => {
     const handle = page.getByTestId(`editing-crop-${edge}-0`);
-    await handle.scrollIntoViewIfNeeded();
+    // Intersection alone can leave the handle behind the sticky project bar.
+    await handle.hover();
     const rect = await handle.boundingBox();
     expect(rect).not.toBeNull();
     const x = rect!.x + rect!.width / 2,
