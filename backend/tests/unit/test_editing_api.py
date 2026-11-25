@@ -120,6 +120,9 @@ def test_draft_preview_shares_export_clock_without_saving_or_creating(api) -> No
     assert plan["clips"][0] == {
         "clip_id": clip["id"],
         "video_artifact_id": clip["artifact_id"],
+        "visual_media_kind": "video",
+        "visual_preview_url": None,
+        "audio_preview_url": None,
         "start_ms": 0,
         "end_ms": 600,
         "source_in_ms": 400,

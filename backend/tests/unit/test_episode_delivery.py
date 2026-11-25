@@ -102,7 +102,7 @@ async def test_start_freezes_one_export_and_render_per_episode(
 
 @pytest.mark.asyncio
 async def test_one_failing_episode_does_not_abort_the_batch(session: AsyncSession) -> None:
-    """A rejected episode is reported; the healthy one still starts."""
+    """Report each episode's own blocker after an earlier episode fails."""
     project, user, _shot_row, _artifact, _saved, _export, _store = await _exported_session(session)
     second = Episode(project_id=project.id, episode_number=2, title="E2", synopsis="")
     session.add(second)
@@ -142,10 +142,10 @@ async def test_one_failing_episode_does_not_abort_the_batch(session: AsyncSessio
     assert by_episode[1].status == "blocked"
     assert by_episode[1].blockers == ("EXPORT_CLIP_UNBOUND",)
     assert by_episode[1].export_id is None
-    # The batch still evaluated the next episode and reported its own reason
-    # (this fixture's second episode has no shots, so it has nothing to render).
+    # The next episode has no clips. Export admission refuses it before rendering.
     assert by_episode[2].status == "blocked"
-    assert by_episode[2].blockers == ("RENDER_PLAN_EMPTY",)
+    assert by_episode[2].blockers == ("EMPTY_TIMELINE",)
+    assert by_episode[2].export_id is None and by_episode[2].node_run_id is None
     assert len(started) == 2
 
 
