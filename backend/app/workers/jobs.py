@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from arq import Retry
+from arq.connections import ArqRedis
 from sqlalchemy.exc import DBAPIError
 
 from app.config import get_settings
@@ -27,6 +28,7 @@ from app.shared.errors import (
 from app.shared.model_registry import load_all_models
 from app.shared.runtime_admission import record_ready
 from app.storage.scratch import sweep_owned_media
+from app.workers.heavy_redis import use_heavy_job_pool
 
 # Ensure full MetaData / FK graph is registered in worker process (SQLAlchemy
 # needs all related tables present when compiling FLUSH).
@@ -60,6 +62,9 @@ def _worker_failure_code(exc: Exception) -> str:
 
 async def recover_interrupted_provider_jobs(ctx: dict[str, Any]) -> dict[str, int]:
     """Compatibility startup entry; the resident dispatcher owns periodic scans."""
+    redis = ctx.get("redis")
+    if isinstance(redis, ArqRedis):
+        await use_heavy_job_pool(redis)
     if get_settings().runtime_admission_mode == "maintenance":
         result = {"scanned": 0, "resumed": 0, "unknown": 0, "failed": 0, "timed_out": 0}
     else:
