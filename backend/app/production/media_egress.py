@@ -15,8 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.egress_admission import EgressAdmission
 from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project
-from app.assets.from_artifact_service import read_media_source
-from app.assets.produced_source_use import read_verified_production_sources
+from app.assets.from_artifact_service import read_media_source, read_verified_production_sources
 from app.assets.render_lineage import render_origins_available
 from app.assets.source_use import vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject

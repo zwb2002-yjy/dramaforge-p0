@@ -9,11 +9,6 @@ from uuid import uuid4
 from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
-from app.assets.produced_source_use import (
-    PRODUCTION_SOURCE_GRANTS,
-    ProductionSourceGrant,
-    serialized_grants,
-)
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import SourceUseRevision
 from app.execution.models import Artifact, NodeRun, ProviderOperation
@@ -27,6 +22,11 @@ from app.providers.models import (
 )
 from app.providers.reference_authority import ReferenceDeliveryAuthority, freeze_reference_authority
 from app.shared.db import set_rls_context
+from app.shared.production_source_evidence import (
+    PRODUCTION_SOURCE_GRANTS,
+    ProductionSourceGrant,
+    serialized_grants,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

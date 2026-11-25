@@ -5,17 +5,15 @@ from hashlib import sha256
 from uuid import uuid4
 
 import pytest
+from app.assets.from_artifact_service import read_verified_production_sources
 from app.assets.models import Asset
-from app.assets.produced_source_use import (
-    PRODUCTION_SOURCE_GRANTS,
-    freeze_media_production_sources,
-    media_completion_grants,
-    persist_production_artifact,
-    read_verified_production_sources,
-)
 from app.assets.source_use import SourceUseService, vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse
 from app.execution.models import Artifact, NodeRun, ProviderOperation
+from app.execution.production_source_use import (
+    freeze_media_production_sources,
+    persist_production_artifact,
+)
 from app.production.service import GraphService
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.execution_identity import ExecutionIdentityReference, ExecutionIdentitySnapshot
@@ -23,6 +21,7 @@ from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnectionRevision, ProviderModelBinding
 from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
+from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS, media_completion_grants
 from app.storage.minio_store import StoredObject
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -223,7 +222,7 @@ async def test_result_and_frozen_source_use_edges_are_one_transaction(
                     db,
                     run=run,
                     artifact_type=kind,
-                    grants=media_completion_grants(run, provider_op),
+                    grants=media_completion_grants(run.input_snapshot, provider_op.request_summary),
                     stored=StoredObject(
                         old.object_key, old.content_hash, old.byte_size, old.mime_type
                     ),
@@ -257,7 +256,7 @@ async def test_result_and_frozen_source_use_edges_are_one_transaction(
                 run = await db.get(NodeRun, pending.id)
                 provider_op = await db.get(ProviderOperation, op.id)
                 assert run is not None and provider_op is not None
-                original = media_completion_grants(run, provider_op)
+                original = media_completion_grants(run.input_snapshot, provider_op.request_summary)
                 artifact = await persist_production_artifact(
                     db,
                     run=run,
@@ -319,7 +318,7 @@ async def test_result_and_frozen_source_use_edges_are_one_transaction(
                 run=run,
                 artifact_type=kind,
                 stored=stored,
-                grants=media_completion_grants(run, provider_op),
+                grants=media_completion_grants(run.input_snapshot, provider_op.request_summary),
             )
             assert replayed.id == run.result_artifact_id
             assert (

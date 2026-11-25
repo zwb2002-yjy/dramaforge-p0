@@ -15,6 +15,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.providers.execution_contract import ExecutionContractSnapshot
+from app.shared.production_source_evidence import (
+    ExecutionIdentityReference as ExecutionIdentityReference,
+)
 
 _SECRET_KEY_FRAGMENTS: Final[tuple[str, ...]] = (
     "secret",
@@ -48,17 +51,6 @@ def _validate_safe_evidence(value: JsonValue, *, path: str = "evidence") -> None
     elif isinstance(value, list):
         for index, child in enumerate(value):
             _validate_safe_evidence(child, path=f"{path}[{index}]")
-
-
-class ExecutionIdentityReference(BaseModel):
-    """Sanitized reference identity; never stores bytes or a delivery URL."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    role: str = Field(min_length=1, max_length=80)
-    artifact_id: UUID
-    mime_type: str = Field(min_length=1, max_length=120)
-    fingerprint: str | None = Field(default=None, max_length=128)
 
 
 class ExecutionIdentitySnapshot(BaseModel):

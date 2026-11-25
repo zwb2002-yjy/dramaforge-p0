@@ -14,11 +14,6 @@ from uuid import UUID, uuid4
 import pytest
 from app.access.models import Project
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
-from app.assets.produced_source_use import (
-    PRODUCTION_SOURCE_GRANTS,
-    ProductionSourceGrant,
-    serialized_grants,
-)
 from app.assets.public_asset_models import ProjectPublicAssetLink, PublicAssetPublication
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
@@ -30,6 +25,11 @@ from app.production import timeline_renderer
 from app.providers.execution_identity import ExecutionIdentityReference, ExecutionIdentitySnapshot
 from app.shared.db import set_node_run_rls_context
 from app.shared.errors import ValidationAppError
+from app.shared.production_source_evidence import (
+    PRODUCTION_SOURCE_GRANTS,
+    ProductionSourceGrant,
+    serialized_grants,
+)
 from app.storage.minio_store import InMemoryObjectStore, reset_object_store_for_tests
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine

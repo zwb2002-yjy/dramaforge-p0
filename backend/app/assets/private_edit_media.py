@@ -16,9 +16,9 @@ from app.assets.from_artifact_service import (
     list_adopted_media_members,
     read_adopted_media_member,
     read_media_origin_snapshots,
+    read_verified_production_sources,
     verified_native_edit_media,
 )
-from app.assets.produced_source_use import read_verified_production_sources
 from app.assets.render_lineage import render_origins_available
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
 from app.shared.errors import ValidationAppError

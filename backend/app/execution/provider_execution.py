@@ -30,6 +30,7 @@ from app.execution.media_io import (
 )
 from app.execution.media_submission import prepare_media_submission
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.execution.production_source_use import persist_production_artifact
 from app.execution.run_state import (
     UNIFIED_PATH_VERSION,
     ExecuteNodeResult,
@@ -48,6 +49,7 @@ from app.shared.errors import (
     ProviderTaskPendingError,
     ValidationAppError,
 )
+from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS, media_completion_grants
 from app.storage.minio_store import ObjectStore
 from app.storage.scratch import OwnedMediaDirectory
 
@@ -253,11 +255,6 @@ async def _execute_unified_media_node_run(
     """
     from datetime import UTC, datetime
 
-    from app.assets.produced_source_use import (
-        PRODUCTION_SOURCE_GRANTS,
-        media_completion_grants,
-        persist_production_artifact,
-    )
     from app.production.execution_plan import WorkbenchExecutionPlan
     from app.providers.execution_identity import (
         ExecutionIdentitySnapshot,
@@ -795,7 +792,7 @@ async def _execute_unified_media_node_run(
     await session.refresh(run, with_for_update=True)
     if not same_provider_attempt(run.started_at, attempt_started_at):
         raise NodeRunAlreadyClaimedError()
-    source_grants = media_completion_grants(run, op)
+    source_grants = media_completion_grants(run.input_snapshot, op.request_summary)
 
     art = await persist_production_artifact(
         session, run=run, artifact_type=art_type, stored=stored, grants=source_grants,

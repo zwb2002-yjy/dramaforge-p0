@@ -9,6 +9,7 @@ from app.providers.execution_identity import (
     ExecutionIdentityReference,
     ExecutionIdentitySnapshot,
 )
+from app.shared.production_source_evidence import ProductionSourceGrant, production_references_match
 from pydantic import ValidationError
 
 
@@ -88,3 +89,21 @@ def test_execution_identity_requires_consistent_connection_revision_aliases() ->
     identity = _identity()
     with pytest.raises(ValidationError, match="conflicting field values"):
         identity.model_copy(update={"provider_connection_revision_id": uuid4()})
+
+
+@pytest.mark.parametrize("unexpected", [{"unexpected": True}, {"mime_type": "x" * 121}])
+def test_frozen_source_matching_validates_the_same_reference_contract(unexpected: dict) -> None:
+    reference = _identity().resolved_references[0]
+    assert reference.fingerprint is not None
+    grants = [
+        ProductionSourceGrant(
+            artifact_id=reference.artifact_id,
+            content_hash=reference.fingerprint,
+            role=reference.role,
+            input_role="reference:0",
+            source_revisions={},
+        )
+    ]
+    original = reference.model_dump(mode="json")
+    assert production_references_match([original], grants)
+    assert not production_references_match([{**original, **unexpected}], grants)

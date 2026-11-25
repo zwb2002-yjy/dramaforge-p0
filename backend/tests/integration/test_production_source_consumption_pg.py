@@ -5,12 +5,12 @@ from uuid import UUID, uuid4
 
 from app.access.models import Project, Workspace
 from app.assets.models import Asset
-from app.assets.produced_source_use import PRODUCTION_SOURCE_GRANTS
 from app.assets.public_asset_models import ProjectPublicAssetLink, PublicAssetPublication
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.service import GraphService
+from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
 from sqlalchemy import delete, select, text
 from test_asset_adoption_pg import _counts, _display, _eligibility, _from_artifact, _media
 from test_asset_adoption_pg import http_database as http_database

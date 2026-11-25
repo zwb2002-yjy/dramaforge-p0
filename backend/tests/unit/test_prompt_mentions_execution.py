@@ -391,11 +391,11 @@ async def test_workbench_prepares_two_reference_urls_on_the_frozen_allowlisted_d
 ):
     from app.access.models import Workspace
     from app.access.project_data_policy import ProjectDataPolicy
-    from app.assets.produced_source_use import PRODUCTION_SOURCE_GRANTS
     from app.assets.source_use import SourceUseService
     from app.providers import reference_delivery
     from app.providers.destinations import DestinationService, destination_configuration_hash
     from app.providers.models import ArtifactReferenceToken
+    from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
 
     project, user, _shot, binding, entry, command, _, _, blobs = await _setup(
         session, 2, supported=2,

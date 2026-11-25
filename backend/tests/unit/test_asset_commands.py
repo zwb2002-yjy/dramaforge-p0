@@ -1073,11 +1073,8 @@ async def test_segmented_voice_batch_concats_segments(session, world, monkeypatc
     import io
     import wave
 
+    from app.assets.from_artifact_service import read_verified_production_sources
     from app.assets.private_edit_media import private_source_revisions
-    from app.assets.produced_source_use import (
-        PRODUCTION_SOURCE_GRANTS,
-        read_verified_production_sources,
-    )
     from app.assets.source_use import SourceUseService
     from app.assets.source_use_models import ArtifactSourceUse
     from app.execution.models import NodeRun
@@ -1088,6 +1085,7 @@ async def test_segmented_voice_batch_concats_segments(session, world, monkeypatc
     )
     from app.production.asset_plan import AssetVoicePlanBody, build_asset_voice_plan
     from app.shared.errors import ValidationAppError
+    from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
     from app.storage.minio_store import reset_object_store_for_tests
 
     plan_body = AssetVoicePlanBody(

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.execution.models import Artifact, NodeRun, ProviderOperation
+from app.execution.production_source_use import freeze_media_production_sources
 from app.execution.run_state import (
     UNIFIED_PATH_VERSION,
     _commit_terminal_failure,
@@ -71,6 +72,11 @@ from app.providers.workbench_contract import select_workbench_contract
 from app.shared.db import set_node_run_rls_context
 from app.shared.errors import (
     ValidationAppError,
+)
+from app.shared.production_source_evidence import (
+    PRODUCTION_SOURCE_GRANTS,
+    media_completion_grants,
+    serialized_grants,
 )
 from app.storage.minio_store import ObjectStore
 
@@ -1264,12 +1270,6 @@ async def prepare_media_submission(
     # The compiler's actual referenced artifacts and actual binding determine the final admission.
     # Older current-mode shot operations keep their historical input contract; an asset job or a
     # strict-policy job without a frozen preview needs a new explicit decision.
-    from app.assets.produced_source_use import (
-        PRODUCTION_SOURCE_GRANTS,
-        freeze_media_production_sources,
-        media_completion_grants,
-        serialized_grants,
-    )
     from app.production.media_egress import require_media_egress
 
     admission = await require_media_egress(
@@ -1302,7 +1302,8 @@ async def prepare_media_submission(
         op is not None
         and (PRODUCTION_SOURCE_GRANTS in run.input_snapshot
              or PRODUCTION_SOURCE_GRANTS in op.request_summary)
-        and serialized_grants(media_completion_grants(run, op)) != source_grants
+        and serialized_grants(media_completion_grants(run.input_snapshot, op.request_summary))
+        != source_grants
     ):
         raise ValidationAppError(
             "Production source permission changed after confirmation",

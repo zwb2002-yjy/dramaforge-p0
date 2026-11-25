@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
+from app.assets.from_artifact_service import read_verified_production_sources
 from app.assets.render_lineage import render_origins_available
 from app.assets.source_use_models import (
     USE_PURPOSES,
@@ -380,7 +381,6 @@ async def vision_source_revisions(
 ) -> list[str]:
     """Freeze current declared uses of every private source of every attachment."""
     from app.assets.private_edit_media import _bounded_private_graph
-    from app.assets.produced_source_use import read_verified_production_sources
 
     revisions: set[str] = set()
     if file_revision_ids:

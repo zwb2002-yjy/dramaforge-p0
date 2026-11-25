@@ -19,14 +19,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
-from app.assets.produced_source_use import (
+from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun
+from app.execution.production_source_use import persist_production_artifact
+from app.shared.errors import ProviderTaskPendingError, ValidationAppError
+from app.shared.production_source_evidence import (
     PRODUCTION_SOURCE_GRANTS,
     ProductionSourceGrant,
-    persist_production_artifact,
     serialized_grants,
 )
-from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun
-from app.shared.errors import ProviderTaskPendingError, ValidationAppError
 from app.storage.minio_store import ObjectStore
 
 

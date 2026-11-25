@@ -82,6 +82,7 @@ def implementation_fingerprint(provider_type: str, protocol_profile: str) -> str
         root / "app/config.py",
         root / "app/security/byok_keyring.py",
         root / "app/security/credentials.py",
+        root / "app/shared/production_source_evidence.py",
         root / "uv.lock",
     }
     symbols = []
