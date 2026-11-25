@@ -154,10 +154,13 @@ it("locates the sole missing Formal video among 34 shots without any write", asy
 });
 
 it("provides a shot-scoped review link for Formal media without mutating Formal", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ shots }), { headers: { "Content-Type": "application/json" } }),
-  );
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(
+      new Response(JSON.stringify({ shots }), { headers: { "Content-Type": "application/json" } }),
+    );
   mount();
   const link = await screen.findByRole("link", { name: "审片镜头 1" });
-  expect(link).toHaveAttribute("href", "/projects/project-1/review?shotId=shot-1");
+  expect(link).toHaveAttribute("href", "/projects/project-1/review?shotId=shot-1&from=scenes");
+  expect(fetch.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
 });

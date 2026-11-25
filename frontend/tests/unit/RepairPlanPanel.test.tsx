@@ -389,6 +389,7 @@ describe("RepairPlanPanel preview and confirmation gates", () => {
       screen.getByRole("link", { name: "审查本步候选" }).getAttribute("href")!,
       "http://localhost",
     );
+    expect(target.pathname).toBe(`/projects/${PROJECT_ID}/review`);
     expect(Object.fromEntries(target.searchParams)).toEqual({
       shotId: SHOT_ID,
       artifactId: ARTIFACT_ID,
@@ -396,6 +397,7 @@ describe("RepairPlanPanel preview and confirmation gates", () => {
       reviewKind: "identity",
       repairRequestId: REPAIR_ID,
       repairStepId: FIRST_STEP.id,
+      from: "review",
     });
     expect(screen.getByTestId("repair-review-hint")).toHaveTextContent("修复尚未完成");
     expect(screen.queryByTestId("repair-preview-step")).not.toBeInTheDocument();

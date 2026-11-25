@@ -555,7 +555,7 @@ describe("EditingWorkspace", () => {
     expect(clip).not.toHaveTextContent(SHOT_ID);
     expect(clip).not.toHaveTextContent("artifact-formal");
     expect(
-      screen.getByText("选择已有剪辑，或用正式镜头和已引用的公共素材创建时间线。"),
+      screen.getByText("选择已有剪辑，或用正式镜头和已采用的素材创建时间线。"),
     ).toBeInTheDocument();
     expect(calls).toEqual([{ method: "GET", url: "/api/v1/projects/project-1/opencut-manifest" }]);
     expect(screen.getByTestId("editing-read-only")).toHaveTextContent("只读");
