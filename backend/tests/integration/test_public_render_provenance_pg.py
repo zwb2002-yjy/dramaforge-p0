@@ -1,6 +1,5 @@
 """The output keeps the actual cross-workspace grant even if the source was revoked in flight."""
 
-from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -10,7 +9,7 @@ from app.assets.public_assets import (
     PublicAssetService,
     PublicDisplay,
 )
-from app.assets.render_lineage import render_origins_available
+from app.assets.render_lineage import reference_source_available, render_origins_available
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import ArtifactSourceUse
 from app.editing.timeline_schema import PublicRenderInput
@@ -20,10 +19,9 @@ from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
 )
-from app.providers.models import ArtifactReferenceToken
 from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import http_agent as http_agent
@@ -53,7 +51,7 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
             grants = SourceUseService(s, actor=owner, project=source)
             admitted = await grants.declare(
                 artifact_id=media.id,
-                allowed_uses=["library_reference", "export", "external_processing"],
+                allowed_uses=["library_reference", "export", "external_processing", "creation"],
                 statement="合成",
                 request_key="permit",
             )
@@ -171,24 +169,12 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
             await db.flush()
             await complete_public_render_grants(db, run, good)
             assert await render_origins_available(db, a.project_id, good.id)
-            tokens = {}
-            for artifact in (good, legacy_art):
-                digest = uuid4().hex * 2
-                tokens[artifact.id] = digest
-                db.add(
-                    ArtifactReferenceToken(
-                        project_id=a.project_id,
-                        workspace_id=a.workspace_id,
-                        artifact_id=artifact.id,
-                        token_hash=digest,
-                        expires_at=datetime.now(UTC) + timedelta(minutes=2),
-                        created_by_user_id=owner.id,
-                    )
-                )
-            await db.flush()
-            redeem = text("SELECT artifact_id FROM app.artifact_reference_for_token(:digest)")
-            assert await db.scalar(redeem, {"digest": tokens[good.id]}) == good.id
-            assert await db.scalar(redeem, {"digest": tokens[legacy_art.id]}) is None
+            # Video exports can be checked for their source uses without minting
+            # an image-only reference delivery token.
+            assert await reference_source_available(db, a.project_id, good.id, public=False)
+            assert not await reference_source_available(
+                db, a.project_id, legacy_art.id, public=False,
+            )
             await db.commit()
         impact_path = (
             f"/api/v1/projects/{source.id}/source-use-subjects/{admitted.subject_id}/impact"
@@ -202,7 +188,7 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
         async with admin() as s:
             latest = await SourceUseService(s, actor=owner, project=source).declare(
                 artifact_id=media.id,
-                allowed_uses=["library_reference", "export", "external_processing"],
+                allowed_uses=["library_reference", "export", "external_processing", "creation"],
                 statement="合成续期许可",
                 request_key="renew",
             )
@@ -264,7 +250,7 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
                 db, user_id=owner.id, workspace_id=a.workspace_id, project_id=a.project_id
             )
             assert not await render_origins_available(db, a.project_id, good.id)
-            assert await db.scalar(redeem, {"digest": tokens[good.id]}) is None
+            assert not await reference_source_available(db, a.project_id, good.id, public=False)
             with pytest.raises(ValidationAppError):
                 await freeze_public_render_grants(db, a.project_id, [item])
             output = Artifact(

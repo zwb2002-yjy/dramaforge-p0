@@ -10,6 +10,7 @@ from app.assets.public_assets import (
     PublicDisplay,
 )
 from app.assets.source_use import SourceUseService
+from app.assets.source_use_models import SourceUseRevision
 from app.execution.models import Artifact
 from app.shared.db import set_rls_context
 from app.storage.minio_store import reset_object_store_for_tests
@@ -21,6 +22,41 @@ from test_director_turn_lifecycle_pg import _async_url
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
 from fixtures.public_asset_seed import _seed_asset
+from fixtures.reference_delivery_seed import seed_reference_result
+
+
+async def _seed_upstream_library_permissions(
+    db, *, project: Project, owner: User, result: Artifact,
+) -> tuple[Artifact, SourceUseRevision]:
+    leaf, intermediate = [
+        Artifact(
+            project_id=project.id, artifact_type="image", storage_state="available",
+            object_key=f"fixture/input-{uuid4()}.png", content_hash=uuid4().hex * 2,
+            byte_size=16, mime_type="image/png",
+        )
+        for _ in range(2)
+    ]
+    db.add_all([leaf, intermediate])
+    await db.flush()
+    uses = SourceUseService(db, project=project, actor=owner)
+    leaf_permission = await uses.declare(
+        artifact_id=leaf.id, allowed_uses=["creation", "external_processing"],
+        statement="Synthetic source permission", request_key="upstream-leaf",
+    )
+    await seed_reference_result(
+        db, project=project, owner=owner, artifact=intermediate, source=leaf,
+        source_revision=leaf_permission,
+    )
+    intermediate_permission = await uses.declare(
+        artifact_id=intermediate.id,
+        allowed_uses=["creation", "external_processing", "library_reference"],
+        statement="Synthetic intermediate permission", request_key="upstream-intermediate",
+    )
+    await seed_reference_result(
+        db, project=project, owner=owner, artifact=result, source=intermediate,
+        source_revision=intermediate_permission, inherited_revisions=(leaf_permission,),
+    )
+    return leaf, leaf_permission
 
 
 @pytest.mark.parametrize("change", ["direct_revocation", "upstream_revocation", "soft_delete"])
@@ -58,7 +94,14 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
             )
             db.add(dest)
             await db.flush()
-            version, artifact = await _seed_asset(db, project=source, owner=owner)
+            version, artifact = await _seed_asset(
+                db, project=source, owner=owner, seed_lineage=change != "upstream_revocation",
+            )
+            upstream = None
+            if change == "upstream_revocation":
+                upstream = await _seed_upstream_library_permissions(
+                    db, project=source, owner=owner, result=artifact,
+                )
             await store.put_bytes(
                 object_key=artifact.object_key, data=payload, mime_type="image/png"
             )
@@ -112,36 +155,15 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
                 statement="Synthetic library use",
                 request_key="direct",
             )
-            if change == "upstream_revocation":
-                # The item directly allows library use. All of its inputs must also allow it.
-                child = artifact
-                for level in (1, 2):
-                    upstream = Artifact(
-                        project_id=source.id,
-                        artifact_type="image",
-                        storage_state="available",
-                        object_key=f"fixture/input-{uuid4()}.png",
-                        content_hash=uuid4().hex * 2,
-                        byte_size=16,
-                        mime_type="image/png",
-                    )
-                    db.add(upstream)
-                    await db.flush()
-                    grant = await uses.declare(
-                        artifact_id=upstream.id,
-                        allowed_uses=["library_reference"],
-                        statement="Synthetic inherited use",
-                        request_key=f"upstream-{level}",
-                    )
-                    await uses.record_artifact_source_use(
-                        artifact_id=child.id,
-                        source_subject_id=grant.subject_id,
-                        source_project_id=source.id,
-                        source_revision_id=grant.id,
-                        consumer_node_run_id=uuid4(),
-                        input_role="visual",
-                    )
-                    child = upstream
+            if upstream is not None:
+                leaf, admitted = upstream
+                # Production permission does not give the library a current use.
+                available = await uses.declare(
+                    artifact_id=leaf.id, expected_version=admitted.result_version,
+                    allowed_uses=["creation", "external_processing", "library_reference"],
+                    statement="Synthetic library extension", request_key="upstream-library",
+                )
+                upstream = (leaf, available)
             await db.commit()
         allowed = await listing("available")
         assert allowed["total"] == 1
@@ -203,9 +225,10 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
                 # A still-available storage_state must not override the soft deletion.
                 row.deleted_at = datetime.now(UTC)
             else:
+                revoked_artifact, revoked_grant = upstream or (artifact, grant)
                 await SourceUseService(db, project=source, actor=owner).declare(
-                    artifact_id=upstream.id if change == "upstream_revocation" else artifact.id,
-                    expected_version=grant.result_version,
+                    artifact_id=revoked_artifact.id,
+                    expected_version=revoked_grant.result_version,
                     state="revoked",
                     allowed_uses=[],
                     statement="",

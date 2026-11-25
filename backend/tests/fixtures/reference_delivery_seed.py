@@ -50,6 +50,7 @@ async def seed_reference_result(
     artifact: Artifact,
     source: Artifact,
     source_revision: SourceUseRevision | None,
+    inherited_revisions: tuple[SourceUseRevision, ...] = (),
 ) -> None:
     """Seed synthetic completed Worker facts for a reference-bearing result."""
     producer = await seed_generated_artifact_lineage(
@@ -74,8 +75,12 @@ async def seed_reference_result(
     original = ExecutionIdentitySnapshot.model_validate(
         producer.input_snapshot["execution_identity"]
     )
-    identity = original.model_copy(update={"resolved_references": [reference]}).model_dump(
-        mode="json"
+    identity = original.model_copy(update={
+        "resolved_references": [reference], "mode_id": "text_to_image",
+    }).model_dump(mode="json")
+    revisions = (
+        (source_revision, *inherited_revisions)
+        if source_revision is not None else inherited_revisions
     )
     evidence = serialized_grants(
         [
@@ -84,9 +89,7 @@ async def seed_reference_result(
                 content_hash=source.content_hash,
                 role=reference.role,
                 input_role="reference:0",
-                source_revisions={source_revision.subject_id: source_revision.id}
-                if source_revision is not None
-                else {},
+                source_revisions={rev.subject_id: rev.id for rev in revisions},
             )
         ]
     )
@@ -101,12 +104,13 @@ async def seed_reference_result(
         "execution_identity": identity,
         PRODUCTION_SOURCE_GRANTS: evidence,
     }
-    if source_revision is not None:
-        await SourceUseService(session, project=project, actor=owner).record_artifact_source_use(
+    uses = SourceUseService(session, project=project, actor=owner)
+    for revision in revisions:
+        await uses.record_artifact_source_use(
             artifact_id=artifact.id,
-            source_subject_id=source_revision.subject_id,
+            source_subject_id=revision.subject_id,
             source_project_id=project.id,
-            source_revision_id=source_revision.id,
+            source_revision_id=revision.id,
             consumer_node_run_id=producer.id,
             input_role="reference:0",
         )
