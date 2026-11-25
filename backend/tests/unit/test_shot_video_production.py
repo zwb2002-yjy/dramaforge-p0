@@ -6,14 +6,19 @@ import base64
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import pytest
+from app.access.models import Workspace
+from app.assets.source_use import SourceUseService
 from app.config import clear_settings_cache
 from app.contracts.shot_reference import ShotReferenceIntent
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.product_path import execute_media_node_run
 from app.production.formal_selection import set_formal_keyframe, set_formal_video
 from app.production.models import ShotReferenceBinding
+from app.providers.destinations import DestinationService, destination_configuration_hash
+from app.providers.models import ProviderConnection
 from app.shared.errors import ProviderTaskPendingError
 from app.storage.minio_store import reset_object_store_for_tests
 from cryptography.fernet import Fernet
@@ -42,6 +47,7 @@ class ReadyShot:
     store: object
     image_binding: object
     video_binding: object
+    video_destination_id: UUID
     video_requests: list
 
 
@@ -69,10 +75,26 @@ async def _shot_with_formal_keyframe(
     video_binding = await agnes_video_binding(
         session, project=project, owner=owner, connection_id=image_binding.connection_id
     )
+    workspace = await session.get(Workspace, project.workspace_id)
+    connection = await session.get(ProviderConnection, video_binding.connection_id)
+    assert workspace is not None and connection is not None
+    destination = await DestinationService(session, actor=owner, workspace=workspace).declare(
+        binding_ref=str(video_binding.id),
+        expected_revision=0,
+        expected_configuration_hash=destination_configuration_hash(video_binding, connection),
+        processing_location="external",
+        purposes=["video_generation", "reference_delivery"],
+    )
     await select_project_media(session, project.id, image_binding)
     await select_project_media(session, project.id, video_binding)
     _, version, artifact, _shared_png = await shared_asset_reference(
         session, project=project, owner=owner, shots=[shot], store=store
+    )
+    await SourceUseService(session, actor=owner, project=project).declare(
+        artifact_id=artifact.id,
+        allowed_uses=["creation", "external_processing"],
+        statement="Synthetic input for the keyframe and video fixture",
+        request_key="shot-video-synthetic-source-use",
     )
     await session.commit()
 
@@ -114,6 +136,7 @@ async def _shot_with_formal_keyframe(
         store=store,
         image_binding=image_binding,
         video_binding=video_binding,
+        video_destination_id=destination.id,
         video_requests=video_requests,
     )
 
@@ -151,6 +174,9 @@ async def test_video_stage_submits_the_formal_keyframe(session: AsyncSession, mo
     plan, run = await _dispatch_video(session, ready)
     assert plan.stage == "video"
     assert plan.input_contract_id == "frame"
+    assert plan.egress is not None
+    assert not plan.egress.blockers, plan.egress.blockers
+    assert plan.egress.destination_revision_id == ready.video_destination_id
 
     with pytest.raises(ProviderTaskPendingError):
         await execute_media_node_run(session, node_run_id=run.id, store=ready.store)
