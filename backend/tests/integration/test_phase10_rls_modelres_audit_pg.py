@@ -809,8 +809,8 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
         recycle_asset,
         restore_asset,
     )
-    from app.assets.from_artifact_service import asset_creation_request_hash
     from app.assets.models import AssetTag, AssetTagLink
+    from starlette.responses import Response
 
     user = User(email=f"tag-response-{uuid4().hex}@example.com", display_name="Owner",
                 password_hash=hash_password("password123"))
@@ -822,56 +822,62 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
     project = Project(workspace_id=workspace.id, name="Tags", aspect_ratio="9:16", budget_limit=0)
     pg_session.add(project)
     await pg_session.flush()
-    asset = Asset(project_id=project.id, kind="character", name="Lead", status="active")
-    body = AssetFromArtifactBody(kind="character", name="Lead", artifact_id=uuid4())
-    asset.creation_request_key = "replay-tagged-card"
-    asset.creation_request_hash = asset_creation_request_hash(
-        artifact_id=body.artifact_id, kind=body.kind, name=body.name,
-        description=body.description, reference_role=body.reference_role, metadata=body.metadata,
-    )
-    tag = AssetTag(project_id=project.id, name="lead", normalized_name="lead")
-    pg_session.add_all([asset, tag])
-    await pg_session.flush()
-    version = AssetVersion(
+    artifact = Artifact(
         project_id=project.id,
-        asset_id=asset.id,
-        version_number=1,
-        kind="character",
-        name="Lead",
-        description="",
-        status="formal",
-        created_by=user.id,
+        artifact_type="image",
+        storage_state="available",
+        object_key=f"test-tag-response/{project.id}/lead.png",
+        content_hash="a" * 64,
+        mime_type="image/png",
+        byte_size=64,
     )
-    pg_session.add(version)
+    pg_session.add(artifact)
     await pg_session.flush()
-    asset.current_version_id = version.id
-    pg_session.add(AssetTagLink(asset_id=asset.id, tag_id=tag.id))
     await pg_session.commit()
+    body = AssetFromArtifactBody(
+        kind="character", name="Lead", artifact_id=artifact.id, reference_role="front_face",
+    )
     # The session-scoped role survives each endpoint commit; LOCAL GUCs do not.
     await pg_session.execute(text("SET ROLE dramaforge_app"))
     pg_session.info["selected_workspace_id"] = workspace.id
     try:
+        await set_rls_context(
+            pg_session, user_id=user.id, workspace_id=workspace.id, project_id=project.id,
+        )
+        original = await create_asset_from_artifact(
+            project_id=project.id, body=body, user=user, session=pg_session, _csrf=None,
+            response=Response(), idempotency_key="replay-tagged-card",
+        )
+        assert original.accepted_asset_revision == 1 and original.publication_id is None
+        await set_rls_context(
+            pg_session, user_id=user.id, workspace_id=workspace.id, project_id=project.id,
+        )
+        tag = AssetTag(project_id=project.id, name="lead", normalized_name="lead")
+        pg_session.add(tag)
+        await pg_session.flush()
+        pg_session.add(AssetTagLink(asset_id=original.asset_id, tag_id=tag.id))
+        await pg_session.commit()
         for endpoint in (recycle_asset, restore_asset):
             await set_rls_context(pg_session, user_id=user.id, workspace_id=workspace.id,
                                   project_id=project.id)
-            response = await endpoint(project_id=project.id, asset_id=asset.id, user=user,
+            response = await endpoint(project_id=project.id, asset_id=original.asset_id, user=user,
                                       session=pg_session, _csrf=None)
             assert response.tags == ["lead"]
-            assert await _asset_tag_names(pg_session, asset.id) == []
+            assert await _asset_tag_names(pg_session, original.asset_id) == []
         await set_rls_context(pg_session, user_id=user.id, workspace_id=workspace.id,
                               project_id=project.id)
-        from starlette.responses import Response as StarletteResponse
-
+        replay_response = Response()
         replay = await create_asset_from_artifact(
             project_id=project.id,
             body=body,
             user=user,
             session=pg_session,
-            response=StarletteResponse(),
+            response=replay_response,
             _csrf=None,
             idempotency_key="replay-tagged-card",
         )
-        assert replay.asset_id == asset.id and replay.publication_id is None
+        assert replay_response.status_code == 200
+        assert replay == original
     finally:
         await pg_session.rollback()
         await pg_session.execute(text("RESET ROLE"))

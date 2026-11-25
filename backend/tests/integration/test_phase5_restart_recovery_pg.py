@@ -17,6 +17,7 @@ No Provider is contacted; the worker is driven inline with a fake unified plugin
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncGenerator
 from datetime import UTC, date, datetime, timedelta
@@ -61,7 +62,7 @@ from app.shared.enums import OutboxStatus
 from app.shared.security import hash_password
 from app.storage.minio_store import reset_object_store_for_tests
 from pg_support import available, database_url
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from tests.fixtures.project_media import select_project_media
 
@@ -555,75 +556,107 @@ async def test_worker_restart_requeues_resumable_unified_run_pg(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not os.environ.get("TEST_DIRECTOR_REDIS_URL"), reason="isolated Redis required")
 async def test_api_restart_outbox_reenqueues_pending_node_run_pg(
-    pg_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.execution.scheduling import node_run_dispatch_generation
+    from app.runtime.queue_pool import close_queue_pools, queue_pool
+    from app.runtime.scheduler import queue_scoped_job_id
     from app.workers.dispatcher import dispatch_once
-
-    user, project_id, workspace_id = await _project(pg_session)
-    run = await _seed_graph_and_run(
-        pg_session,
-        project_id=project_id,
-        user_id=user.id,
-        node_key="keyframe",
-        node_type="keyframe",
-        status="queued",
-        snapshot={"shot_id": str(uuid4()), "node_key": "keyframe"},
+    from arq.jobs import Job
+    from test_director_turn_lifecycle_pg import (
+        _alembic,
+        _async_url,
+        _create_database,
+        _drop_database,
     )
-    server_now = (await pg_session.execute(text("SELECT now()"))).scalar_one()
-    event = OutboxEvent(
-        event_id=uuid4(),
-        project_id=project_id,
-        topic="node_run.enqueue",
-        schema_version=1,
-        payload={"node_run_id": str(run.id), "status": "queued"},
-        status=OutboxStatus.PENDING.value,
-        attempt_count=0,
-        next_attempt_at=server_now,
-    )
-    pg_session.add(event)
-    await pg_session.commit()
 
-    factory_engine = create_async_engine(database_url(), pool_pre_ping=True)
-    factory = async_sessionmaker(factory_engine, class_=AsyncSession, expire_on_commit=False)
+    # One isolated dataset retains the resident's production batch limits and
+    # cannot be masked by pending events left by unrelated integration cases.
+    dbname = f"dramaforge_api_restart_{uuid4().hex[:8]}"
+    queue_name = f"dramaforge:test-api-restart:{uuid4().hex}"
+    redis_url = os.environ["TEST_DIRECTOR_REDIS_URL"]
+    await _create_database(dbname)
+    admin = create_async_engine(_async_url(dbname))
+    runtime = create_async_engine(
+        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
+    )
+    factory = async_sessionmaker(runtime, expire_on_commit=False)
+    redis = None
+    job_id = None
+    stream_id = None
+    stream = "dramaforge:stream:node_run.enqueue"
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setenv("ARQ_HEAVY_QUEUE_NAME", queue_name)
     monkeypatch.setattr("app.workers.dispatcher.get_session_factory", lambda: factory)
-    drain = AsyncMock(return_value="p5-drain-job")
-    monkeypatch.setattr(
-        NodeRunScheduler,
-        "_enqueue_node_run",
-        drain,
-    )
+    clear_settings_cache()
+    try:
+        _alembic(dbname)
+        redis = await queue_pool(redis_url)
+        snapshot = {"shot_id": str(uuid4()), "node_key": "keyframe"}
+        async with async_sessionmaker(admin, expire_on_commit=False)() as seeder:
+            user, project_id, workspace_id = await _project(seeder)
+            run = await _seed_graph_and_run(
+                seeder, project_id=project_id, user_id=user.id, node_key="keyframe",
+                node_type="keyframe", snapshot=snapshot,
+            )
+            run_id = run.id
+            job_id = queue_scoped_job_id(
+                queue_name=queue_name, node_run_id=run_id,
+                dispatch_generation=node_run_dispatch_generation(run),
+            )
+            await seeder.commit()
+        scope = dict(user_id=user.id, workspace_id=workspace_id, project_id=project_id)
+        async with factory() as api_session:
+            await set_rls_context(api_session, **scope)
+            with monkeypatch.context() as interrupted:
+                endpoint_enqueue = AsyncMock(side_effect=asyncio.CancelledError)
+                interrupted.setattr(NodeRunScheduler, "_enqueue_node_run", endpoint_enqueue)
+                with pytest.raises(asyncio.CancelledError):
+                    await NodeRunScheduler(api_session).enqueue_node_run_only(run_id)
+                endpoint_enqueue.assert_awaited_once_with(run_id)
+        assert await redis.zscore(queue_name, job_id) is None
 
-    await dispatch_once(worker_id="phase5-test-dispatcher")
+        async with factory() as observer:
+            await set_rls_context(observer, **scope)
+            original = (await observer.scalars(select(OutboxEvent).where(
+                OutboxEvent.topic == "node_run.enqueue",
+                OutboxEvent.payload["node_run_id"].as_string() == str(run_id),
+            ))).one()
+            assert original.status == OutboxStatus.PENDING.value
+            event_row_id, event_id = original.id, original.event_id
 
-    async with factory() as observer:
-        await set_rls_context(
-            observer,
-            user_id=user.id,
-            workspace_id=workspace_id,
-            project_id=project_id,
-        )
-        observed_event = await observer.get(OutboxEvent, event.id)
-        assert observed_event is not None
-        assert observed_event.status == OutboxStatus.PUBLISHED.value
-        assert observed_event.event_id == event.event_id
-    # Durable Outbox row (created before the "restart") was claimed + published:
-    # the enqueue intent survives an API restart (no task lost). The queued
-    # NodeRun drain is a shared-PG batch; prove this run is dispatchable by the
-    # same resolver the restart uses rather than depending on drain ordering.
-    from app.shared.db import list_queued_node_run_rls_scopes
+        await dispatch_once(worker_id="phase5-test-dispatcher")
+        await dispatch_once(worker_id="phase5-test-dispatcher")
 
-    factory_sync = create_async_engine(database_url(), pool_pre_ping=True)
-    async with async_sessionmaker(factory_sync)() as probe:
-        queued = await list_queued_node_run_rls_scopes(
-            probe,
-            limit=500,
-            project_id=project_id,
-        )
-        assert any(str(run_id) == str(run.id) for run_id, _scope in queued)
-    await factory_sync.dispose()
-    await factory_engine.dispose()
+        async with factory() as observer:
+            await set_rls_context(observer, **scope)
+            published = await observer.get(OutboxEvent, event_row_id)
+            assert published is not None and published.event_id == event_id
+            assert published.status == OutboxStatus.PUBLISHED.value and published.attempt_count == 1
+            summary = published.last_error_summary
+            assert summary is not None and summary.startswith("stream_id=")
+            stream_id = summary.removeprefix("stream_id=")
+            restored = await observer.get(NodeRun, run_id)
+            assert restored is not None and restored.status == "queued"
+            assert restored.input_snapshot == snapshot
+        messages = await redis.xrange(stream, min=stream_id, max=stream_id)
+        assert [fields[b"event_id"].decode() for _, fields in messages] == [str(event_id)]
+        job = await Job(job_id, redis, _queue_name=queue_name).info()
+        assert job is not None and job.function == "execute_node_run" and job.args == (str(run_id),)
+        assert await redis.zcard(queue_name) == 1
+    finally:
+        if redis is not None:
+            if stream_id is not None:
+                await redis.xdel(stream, stream_id)
+            if job_id is not None:
+                await redis.delete(queue_name, f"arq:job:{job_id}")
+        await close_queue_pools()
+        await runtime.dispose()
+        await admin.dispose()
+        await _drop_database(dbname)
+        clear_settings_cache()
 
 
 # ---------------------------------------------------------------------------
