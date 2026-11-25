@@ -19,6 +19,7 @@ export function EditingPreviewWorkspace({
   draft,
   dirty,
   projectSources,
+  publicDraftStills,
   selectedIndex,
   onSelectClip,
   onReorder,
@@ -30,6 +31,7 @@ export function EditingPreviewWorkspace({
   draft: EditableTimeline;
   dirty: boolean;
   projectSources?: ProjectAssetSources;
+  publicDraftStills?: ReadonlySet<string>;
   selectedIndex: number;
   onSelectClip: (index: number) => void;
   onReorder: (from: number, to: number) => void;
@@ -178,6 +180,7 @@ export function EditingPreviewWorkspace({
                   projectId={projectId}
                   sessionId={sessionId}
                   projectSources={projectSources}
+                  publicDraftStills={publicDraftStills}
                   clips={draft.clips}
                   selectedIndex={selectedIndex}
                   seekRequest={sourceSeek}
@@ -270,6 +273,7 @@ export function EditingPreviewWorkspace({
         projectId={projectId}
         sessionId={sessionId}
         projectSources={projectSources}
+        publicDraftStills={publicDraftStills}
         clips={draft.clips}
         selectedIndex={selectedIndex}
         plan={plan}

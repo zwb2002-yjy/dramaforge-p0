@@ -1799,7 +1799,7 @@ HTTP 时间线的 `ClipSource.kind` 取值为 `shot_formal`、`asset_version` �
 已知时长、Artifact ID 和受项目校验的 `preview_url`。当前用途过滤可产生空页，仍可用 `next_cursor` 读取后续成员。
 公共来源保存 `publication_id`、`publication_item_id` 和 `public_asset_link_id`。
 
-公共视频/音频的原样复用不能被实现成必须再调用模型，也不能通过复制Artifact或建立假镜头达到同项目检查。
+剪辑从消费项目自己的固定链接选用公共图片、视频和音频。选择沿用源 Artifact 和冻结身份，无需重新生成。
 镜头使用 `{kind:"shot_formal",shot_id,artifact_id}`。新选本项目素材使用
 `{kind:"asset_version",asset_id,asset_version_id,asset_version_reference_id}`，具体成员须属于所选项目和当前正式版本。
 公共引用使用 `{kind:"public_material",public_asset_link_id,publication_id,publication_item_id}`。

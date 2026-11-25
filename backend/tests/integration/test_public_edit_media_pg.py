@@ -34,7 +34,7 @@ from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from fixtures.public_asset_seed import _seed_asset, seed_generated_artifact_lineage
 
 
-@pytest.mark.parametrize("kind", ["video", "audio"])
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
 async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypatch, kind):
     agent = http_agent
     engine = create_async_engine(_async_url(agent.database.name))
@@ -97,10 +97,15 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
                     artifact_id=media.id, allowed_uses=["library_reference"],
                     statement="Synthetic library license", request_key="base",
                 )
+            await set_rls_context(
+                db, project_id=source.id, user_id=owner.id, workspace_id=source.workspace_id,
+            )
             publication = await PublicAssetService(db, actor=owner).publish(
                 version.id, display=PublicDisplay(name="Clip", description="", style_labels=[]),
             )
-            db.info["selected_workspace_id"] = dest.workspace_id
+            await set_rls_context(
+                db, project_id=dest.id, user_id=owner.id, workspace_id=dest.workspace_id,
+            )
             link, _ = await ProjectPublicAssetLinkService(
                 db, actor=owner, project_id=dest.id,
             ).create(publication_id=publication.id, local_label="Clip", request_key="clip")
@@ -152,12 +157,13 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
         preview = await post(path + "/preview-plan", headers=agent.headers, json=save)
         assert preview.status_code == 200, preview.text
         playback = preview.json()["clips"][0]
-        key = "video" if kind == "video" else "audio"
+        key = "audio" if kind == "audio" else "video"
         assert playback[f"{key}_public_ref"] == {
             "public_asset_link_id": str(link.id),
             "publication_item_id": str(publication.items[0].id),
         }
         assert playback[f"{key}_artifact_id"] is None and str(media.id) not in preview.text
+        assert playback["visual_media_kind"] == ("image" if kind == "image" else "video")
         assert playback["duration_ms"] == 1000 and reads == []
         assert (await agent.client.get(path)).json()["version"] == 1
         saved = await patch(path + "/timeline", headers=agent.headers, json=save)
@@ -229,7 +235,7 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
 
         observed_save = await observe_work_save()
         assert observed_save is not None
-        if kind == "video":
+        if kind != "audio":
             assert observed_save.shot_media == ()
             assert observed_save.reused_media[0]["source"] == public
         before_revocation = list(reads)

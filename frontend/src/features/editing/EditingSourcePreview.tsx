@@ -2,7 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { artifactContentUrl } from "../../lib/api";
 import type { EditableClip } from "./useTimelineDraft";
 import { timelineCopy as copy } from "./timelineCopy";
-import { assetCutMedia, publicCutUrl, shotArtifactId, type ProjectAssetSources } from "./cutSource";
+import {
+  assetCutMedia,
+  publicCutUrl,
+  publicStillUrl,
+  shotArtifactId,
+  type ProjectAssetSources,
+} from "./cutSource";
 import { editingClipLabel } from "./clipPresentation";
 import { Badge, SectionHeader } from "../../components/ui";
 import "./editing-source-preview.css";
@@ -23,6 +29,7 @@ export function EditingSourcePreview({
   projectId,
   sessionId,
   projectSources,
+  publicDraftStills,
   clips,
   selectedIndex,
   seekRequest,
@@ -32,6 +39,7 @@ export function EditingSourcePreview({
   projectId: string;
   sessionId?: string;
   projectSources?: ProjectAssetSources;
+  publicDraftStills?: ReadonlySet<string>;
   clips: EditableClip[];
   selectedIndex?: number;
   seekRequest?: { progress: number; revision: number };
@@ -44,6 +52,8 @@ export function EditingSourcePreview({
   const clip = clips[index];
   const artifactId = shotArtifactId(clip);
   const asset = assetCutMedia(projectId, sessionId, clip, "source", projectSources);
+  const still =
+    asset?.kind === "image" ? asset.url : publicStillUrl(projectId, clip, publicDraftStills);
   const sourceUrl =
     asset?.url ??
     publicCutUrl(projectId, clip, "source") ??
@@ -79,8 +89,8 @@ export function EditingSourcePreview({
       <SectionHeader title={clip ? editingClipLabel(clip, index) : copy.source}>
         <Badge>{copy.sourceNotice}</Badge>
       </SectionHeader>
-      {asset?.kind === "image" ? (
-        <img src={asset.url} alt={`片段 ${index + 1} 原始图片预览`} />
+      {still ? (
+        <img src={still} alt={`片段 ${index + 1} 原始图片预览`} />
       ) : sourceUrl ? (
         <video
           key={sourceUrl}

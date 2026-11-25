@@ -8,7 +8,12 @@ import { timelineGeometry } from "./timelineGeometry";
 import { TimelineCropHandle } from "./TimelineCropHandle";
 import { timelineCopy as copy } from "./timelineCopy";
 import { editingClipLabel, timelineTime } from "./clipPresentation";
-import { assetCutMedia, shotArtifactId, type ProjectAssetSources } from "./cutSource";
+import {
+  assetCutMedia,
+  publicStillUrl,
+  shotArtifactId,
+  type ProjectAssetSources,
+} from "./cutSource";
 import { EditingClipThumbnail } from "./EditingClipThumbnail";
 import "./editing-timeline.css";
 
@@ -17,6 +22,7 @@ export function EditingTimeline({
   projectId,
   sessionId,
   projectSources,
+  publicDraftStills,
   clips,
   selectedIndex,
   onSelectClip,
@@ -30,6 +36,7 @@ export function EditingTimeline({
   projectId: string;
   sessionId?: string;
   projectSources?: ProjectAssetSources;
+  publicDraftStills?: ReadonlySet<string>;
   clips: EditableClip[];
   selectedIndex: number;
   onSelectClip: (index: number) => void;
@@ -86,7 +93,11 @@ export function EditingTimeline({
   const selected = clips[selectedIndex];
   const visualClips = clips.map((clip) => {
     const asset = assetCutMedia(projectId, sessionId, clip, "source", projectSources);
-    return { clip, stillUrl: asset?.kind === "image" ? asset.url : undefined };
+    return {
+      clip,
+      stillUrl:
+        asset?.kind === "image" ? asset.url : publicStillUrl(projectId, clip, publicDraftStills),
+    };
   });
   const pixels = (milliseconds: number) =>
     zoom === "fit" && viewport.width > 0 && total > 0

@@ -62,6 +62,34 @@ export function publicCutUrl(
   );
 }
 
+export function publicSourceKey(source: unknown): string | undefined {
+  if (
+    isObject(source) &&
+    source.kind === "public_material" &&
+    typeof source.public_asset_link_id === "string" &&
+    typeof source.publication_item_id === "string"
+  ) {
+    return `${source.public_asset_link_id}:${source.publication_item_id}`;
+  }
+  return undefined;
+}
+
+export function publicStillUrl(
+  projectId: string,
+  clip: EditableClip | undefined,
+  draftStills?: ReadonlySet<string>,
+) {
+  const key = publicSourceKey(clip?.source);
+  const observation = clip?.selection_snapshot;
+  if (
+    key &&
+    ((isObject(observation) && observation.media_kind === "image") || draftStills?.has(key))
+  ) {
+    return publicCutUrl(projectId, clip, "source");
+  }
+  return undefined;
+}
+
 /** Resolve a shot's saved identity; a public or adopted-asset clip has no substitute Shot. */
 export function formalClipSource(clip?: EditableClip) {
   if (!clip) return undefined;

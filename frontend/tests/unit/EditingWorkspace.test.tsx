@@ -414,10 +414,11 @@ describe("EditingWorkspace", () => {
     );
   });
 
-  it.each(["append", "replace", "audio"] as const)(
+  it.each(["append", "replace", "audio", "image"] as const)(
     "selects linked public media in the draft before Save (%s)",
     async (action) => {
-      const video = action !== "audio";
+      const image = action === "image";
+      const video = action !== "audio" && !image;
       const old = {
         ...DEFAULT_SESSION_TIMELINE.clips[1],
         order: 1,
@@ -427,7 +428,7 @@ describe("EditingWorkspace", () => {
       };
       const initial = {
         metadata: { music_artifact_id: "bgm", music_volume: 0.7 },
-        clips: action === "append" ? [] : [old],
+        clips: action === "append" || image ? [] : [old],
       };
       const writes: unknown[] = [];
       mockEditingFetch((input, init) => {
@@ -445,7 +446,11 @@ describe("EditingWorkspace", () => {
             safe_name: "灯会素材",
             usable: true,
             items: [
-              { id: "media", media_kind: video ? "video" : "audio", preview_available: true },
+              {
+                id: "media",
+                media_kind: image ? "image" : video ? "video" : "audio",
+                preview_available: true,
+              },
             ],
           });
         if (init?.method === "PATCH") {
@@ -457,8 +462,14 @@ describe("EditingWorkspace", () => {
       });
       renderPersistedSession();
       fireEvent.click(await screen.findByText("选用公共素材"));
-      fireEvent.click(await screen.findByRole("button", { name: video ? "预览视频" : "试听音频" }));
-      const media = screen.getByLabelText(video ? "公共视频预览" : "公共音频试听");
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: image ? "预览图片" : video ? "预览视频" : "试听音频",
+        }),
+      );
+      const media = image
+        ? screen.getByAltText("公共图片预览")
+        : screen.getByLabelText(video ? "公共视频预览" : "公共音频试听");
       expect(media.getAttribute("src")).toContain(
         `/projects/${PROJECT_ID}/public-asset-links/link/items/media/content`,
       );
@@ -471,8 +482,16 @@ describe("EditingWorkspace", () => {
               : "添加为新片段",
       });
       expect(apply).toBeDisabled();
-      Object.defineProperty(media, "duration", { value: 2.5 });
-      fireEvent.loadedMetadata(media);
+      if (image) {
+        fireEvent.load(media);
+        expect(apply).toBeDisabled();
+        fireEvent.change(screen.getByLabelText("图片停留时长（秒）"), {
+          target: { value: "2.5" },
+        });
+      } else {
+        Object.defineProperty(media, "duration", { value: 2.5 });
+        fireEvent.loadedMetadata(media);
+      }
       if (action === "replace") {
         expect(apply).toBeDisabled();
         fireEvent.click(screen.getByRole("checkbox", { name: /原裁切超出/ }));
@@ -485,6 +504,13 @@ describe("EditingWorkspace", () => {
           "src",
           media.getAttribute("src"),
         );
+      if (image) {
+        expect(screen.getByAltText("片段 1 原始图片预览")).toHaveAttribute(
+          "src",
+          media.getAttribute("src"),
+        );
+        expect(screen.queryByLabelText("片段 1 入点")).not.toBeInTheDocument();
+      }
       fireEvent.click(screen.getByTestId("save-edit-timeline"));
       const source = {
         kind: "public_material",
@@ -493,7 +519,7 @@ describe("EditingWorkspace", () => {
         public_asset_link_id: "link",
       };
       const clip =
-        action === "append"
+        action === "append" || image
           ? { id: expect.any(String), order: 1, duration_seconds: 2.5, source }
           : action === "replace"
             ? { ...old, source, source_in_seconds: 0, source_out_seconds: 2.5 }

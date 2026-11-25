@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.assets.private_edit_media import EditMediaKind
 from app.assets.public_edit_media import read_public_edit_media
 from app.assets.render_lineage import render_origins_available
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
@@ -35,7 +36,7 @@ class _Grant(BaseModel):
     source_subject_id: UUID
     source_revision_id: UUID
     clip_index: int = Field(ge=0)
-    media_kind: Literal["video", "audio"]
+    media_kind: EditMediaKind
     artifact_hash: str
 
     @property

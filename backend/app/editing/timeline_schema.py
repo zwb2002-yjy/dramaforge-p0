@@ -254,7 +254,7 @@ async def _verify_public_material(
     project_id: UUID,
     source: ClipSource,
     index: int,
-    media_kind: str,
+    media_kinds: tuple[str, ...],
     purpose: Literal["creation", "export"] = "creation",
 ) -> MediaSource:
     """A public clip resolves only through this project's own fixed link."""
@@ -272,7 +272,7 @@ async def _verify_public_material(
             "public media is unavailable for this use",
             details={"code": "EDIT_SOURCE_NOT_ADOPTED", "clip_index": index},
         )
-    if artifact.artifact_type != media_kind:
+    if artifact.artifact_type not in media_kinds:
         raise ValidationAppError(
             "public media kind does not match the clip",
             details={"code": "EDIT_SOURCE_NO_MEDIA", "clip_index": index},
@@ -285,7 +285,7 @@ class PublicRenderInput(BaseModel):
 
     source: ClipSource
     clip_index: int = Field(ge=0)
-    media_kind: Literal["video", "audio"]
+    media_kind: EditMediaKind
     artifact_id: UUID
     artifact_hash: str
 
@@ -297,18 +297,21 @@ def public_render_inputs(
     for index, clip in enumerate(document.get("clips", [])):
         if not isinstance(clip, dict):
             continue
-        for source_field, snapshot_field, kind in (
+        for source_field, snapshot_field, slot in (
             ("source", "selection_snapshot", "video"),
             ("audio_source", "audio_selection_snapshot", "audio"),
         ):
             raw = clip.get(source_field)
             if not isinstance(raw, dict) or raw.get("kind") != "public_material":
                 continue
-            if kind == "audio" and clip.get("muted") and not include_muted:
+            if slot == "audio" and clip.get("muted") and not include_muted:
                 continue
             saved = clip.get(snapshot_field) or {}
             if not isinstance(saved, dict):
                 raise _invalid("invalid saved public media", clip_index=index)
+            kind = saved.get("media_kind", slot)
+            if kind not in (("audio",) if slot == "audio" else ("image", "video")):
+                raise _invalid("public media kind does not match the clip", clip_index=index)
             try:
                 inputs.append(PublicRenderInput.model_validate({
                     "source": raw, "clip_index": index, "media_kind": kind,
@@ -327,7 +330,7 @@ async def resolve_public_render_inputs(
     for item in inputs:
         source = await _verify_public_material(
             session, project_id=project_id, source=item.source, index=item.clip_index,
-            media_kind=item.media_kind, purpose="export",
+            media_kinds=(item.media_kind,), purpose="export",
         )
         if source.id != item.artifact_id or source.content_hash != item.artifact_hash:
             raise _invalid("saved public media changed", clip_index=item.clip_index)
@@ -490,7 +493,8 @@ async def _verify_source(
         )
         return resolved.artifact
     return await _verify_public_material(
-        session, project_id=project_id, source=source, index=index, media_kind=media_kind
+        session, project_id=project_id, source=source, index=index,
+        media_kinds=("audio",) if media_kind == "audio" else ("image", "video"),
     )
 
 
