@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode, Scene, Shot
+from app.assets.source_use import SourceUseService
 from app.contracts.delivery_verification import DeliveryPlanRef
 from app.director.assistant_models import DirectorThread
 from app.director.business_flows import BusinessFlowService
@@ -166,15 +167,23 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
     db.add(version)
     await db.flush()
     asset.current_version_id = version.id
-    db.add(
-        AssetVersionReference(
-            project_id=project.id,
-            asset_version_id=version.id,
-            artifact_id=videos[0].id,
-            reference_role="primary",
-            label="",
-            sort_order=0,
-        )
+    member = AssetVersionReference(
+        project_id=project.id,
+        asset_version_id=version.id,
+        artifact_id=videos[0].id,
+        reference_role="primary",
+        label="",
+        sort_order=0,
+    )
+    db.add(member)
+    await set_rls_context(
+        db, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
+    )
+    await SourceUseService(db, project=project, actor=user).declare(
+        artifact_id=videos[0].id,
+        allowed_uses=["creation", "export"],
+        statement="Local synthetic footage for both episodes",
+        request_key="series-private-edit-source",
     )
     await db.flush()
     adapter = EditingAdapter(db)
@@ -200,6 +209,7 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
                         "kind": "asset_version",
                         "asset_id": str(asset.id),
                         "asset_version_id": str(version.id),
+                        "asset_version_reference_id": str(member.id),
                     },
                 }
             ],

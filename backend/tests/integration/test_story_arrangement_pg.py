@@ -6,7 +6,10 @@ from uuid import UUID
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode
 from app.director.assistant_models import DirectorThread
-from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.business_flow_models import (
+    DirectorBusinessFlowStep,
+    DirectorBusinessFlowStepAttempt,
+)
 from app.director.master_runs import MasterRunService
 from app.shared.db import set_rls_context
 from sqlalchemy import func, select
@@ -129,13 +132,19 @@ async def test_only_new_accepted_episodes_enter_the_selected_plan(http_agent):
     assert not final["missing_episode_ranges"] and len(final["evidence_refs"]) == 2
     assert all(p["blockers"] == ["DELIVERY_SESSION_MISSING"] for p in final["evidence_refs"])
     assert {r["item_id"] for r in final["story_receipts"]} == {items[1], new_items[2]}
+    main_run_id = UUID(main["master_run_id"])
     with Session(agent.database.engine) as db:
         assert (
             db.scalar(
                 select(func.count())
                 .select_from(DirectorBusinessFlowStepAttempt)
+                .join(
+                    DirectorBusinessFlowStep,
+                    DirectorBusinessFlowStep.id == DirectorBusinessFlowStepAttempt.step_id,
+                )
                 .where(
-                    DirectorBusinessFlowStepAttempt.supervisor_run_id == UUID(main["master_run_id"])
+                    DirectorBusinessFlowStepAttempt.supervisor_run_id == main_run_id,
+                    DirectorBusinessFlowStep.step_key == "apply_episodes",
                 )
             )
             == 2
@@ -149,7 +158,10 @@ async def test_only_new_accepted_episodes_enter_the_selected_plan(http_agent):
     assert (await decide(changed, [(changed_items[1], "accepted")], None)).json()["accepted"] == [
         changed_items[1]
     ]
-    assert (await check(main))["reason_code"] == "STORY_EPISODE_CHANGED"
+    stale = await check(main)
+    assert not stale["satisfied"] and stale["reason_code"] == "WORK_STORY_APPLY_REQUIRED"
+    assert stale["missing_episode_ranges"] == [[1, 1]]
+    assert [receipt["item_id"] for receipt in stale["story_receipts"]] == [new_items[2]]
     # Completing a partial arrangement must recheck earlier approvals.
     one, selected = await candidate("other-one")
     assert (await decide(one, [(selected[1], "accepted")], other)).json()["accepted"] == [
