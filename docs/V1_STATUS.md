@@ -7,14 +7,14 @@ Status: current
 
 ## 当前结论
 
-**机构版尚未发布。** 当前候选已通过未筛选 Full、Windows 常规首次导出、三类作品的技术交付及正式离线包的安装、重启和冷备恢复。作品观感与正式发布仍由 Owner 分别签收。合同范围见[架构宪法](CANONICAL_ARCHITECTURE.md#institution-scope)，候选、证据及限制见[执行状态](implementation/EXECUTION_STATUS.md)。
+**机构版尚未发布。** 当前候选已通过未筛选 Full、Windows 常规首次导出、三类作品的技术交付及正式离线包的安装、重启和冷备恢复。现有功能验收包含有命中高危公告的生产依赖，新装和现用替换须先关闭[依赖安全阻断](implementation/RISK_REGISTER.md)。Owner 将作品观感后置，正式发布另行签收。合同范围见[架构宪法](CANONICAL_ARCHITECTURE.md#institution-scope)，候选、证据及限制见[执行状态](implementation/EXECUTION_STATUS.md)。
 
 本文件**不钉死** PR 编号、测试计数或 Base SHA 作为长期事实（与 CURRENT.md「计数/SHA 不作当前事实」一致）。下表只描述**状态性质**；最终候选 SHA、门结果与证据路径在发布条件勾选表中由 Owner 落笔。
 
 | 对象 | 当前事实 |
 |---|---|
 | 发布基线 | `main` 仅通过受保护的 `dev -> main` PR 前进；当前 tip 以远端为准 |
-| 运行实例 | 8080 上的 gateway/API/workers 与迁移头构成「当前运行候选」；健康状态不证明创作链完成。实例身份、迁移头与源码 SHA 必须分别核对 |
+| 运行实例 | 正式交接时核对网关、API、Workers 的源码与镜像身份，以及数据库迁移头。现用试用入口及候选的对应关系见[执行状态](implementation/EXECUTION_STATUS.md)。 |
 | 开发源码 | 工作台 UI、模型目录、模型系统 expand 与本地 H3 接入已整合到 `dev`；功能分支已清理。源码整合不等于运行实例部署或发布候选验收 |
 | 本地质量门 | 完整 backend/PostgreSQL/migration、frontend（含完整 Playwright）与固定 LiteLLM mock-proxy 容器门可重复执行；命令见 [DEVELOPMENT.md](DEVELOPMENT.md) |
 | 真实制作验收 | 宣传片、单集漫剧、多集连续漫剧在同一候选独立留证。隔离演练、实际 Provider 调用和人工作品评审分别记录。 |
