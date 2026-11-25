@@ -16,7 +16,10 @@ const MANIFEST_PATH = `/api/v1/projects/${PROJECT_ID}/opencut-manifest`;
 test("export voices are previewed and confirmed per operation after selecting a connection", async ({
   page,
 }) => {
-  await installProfessionalMock(page);
+  const materialFingerprint = "b".repeat(64);
+  const state = await installProfessionalMock(page, {
+    preparedFilmFingerprint: materialFingerprint,
+  });
   const binding = "88888888-8888-4888-8888-888888888888";
   const requests: string[] = [];
   const story = "河灯沿着水面慢慢漂远。";
@@ -41,7 +44,7 @@ test("export voices are previewed and confirmed per operation after selecting a 
     requests.push(action);
     expect(body.voice_selection.binding_id).toBe(binding);
     const voice = body.voice_selection.voice_id;
-    const fingerprint = (voice === "soft" ? "a" : "b").repeat(64);
+    const fingerprint = (voice === "soft" ? "a" : "c").repeat(64);
     if (action === "prepare-preview")
       return route.fulfill({
         json: {
@@ -73,7 +76,7 @@ test("export voices are previewed and confirmed per operation after selecting a 
     expect(body.command_authorization_ids).toEqual(["grant-for-clear"]);
     return route.fulfill({
       status: 202,
-      json: { node_run_ids: [], preparation_fingerprint: fingerprint },
+      json: { node_run_ids: [], preparation_fingerprint: materialFingerprint },
     });
   });
   await page.goto(`/projects/${PROJECT_ID}/edit`);
@@ -96,10 +99,29 @@ test("export voices are previewed and confirmed per operation after selecting a 
   await expect(confirm).toBeDisabled();
   expect(requests).toEqual(["prepare-preview", "prepare-preview"]);
   await page.getByRole("checkbox", { name: /配音.*narrator/ }).check();
+  const rendering = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v1/projects/${PROJECT_ID}/final-film/render`,
+  );
   await confirm.click();
-  await expect
-    .poll(() => requests)
-    .toEqual(["prepare-preview", "prepare-preview", "prepare-authorizations", "prepare"]);
+  const render = await rendering;
+  expect(render.ok()).toBe(true);
+  expect(await render.request().headerValue("Idempotency-Key")).toBe(
+    `final-${EDIT_SESSION_ID}-1-${materialFingerprint}`,
+  );
+  await expect(page.getByTestId("final-film-result")).toContainText(
+    "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  );
+  expect(requests).toEqual([
+    "prepare-preview",
+    "prepare-preview",
+    "prepare-authorizations",
+    "prepare",
+  ]);
+  expect(
+    state.editing.requests.filter(({ path }) => path.endsWith("/final-film/render")),
+  ).toHaveLength(1);
 });
 
 function clone<T>(value: T): T {

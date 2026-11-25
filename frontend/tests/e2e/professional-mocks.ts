@@ -408,7 +408,10 @@ function opencutManifest() {
   };
 }
 
-export async function installProfessionalMock(page: Page): Promise<ProfessionalMockState> {
+export async function installProfessionalMock(
+  page: Page,
+  { preparedFilmFingerprint = "a".repeat(64) }: { preparedFilmFingerprint?: string } = {},
+): Promise<ProfessionalMockState> {
   const state: ProfessionalMockState = {
     assets: [],
     candidates: [],
@@ -1016,7 +1019,7 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         timeline_version: state.editing.session.version,
         shot_ids: [SHOT_ID, SECOND_SHOT_ID],
         node_run_ids: [],
-        preparation_fingerprint: "a".repeat(64),
+        preparation_fingerprint: preparedFilmFingerprint,
         status: "queued",
       });
     }
@@ -1031,7 +1034,7 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         },
         "Final Film render body",
       );
-      const expectedKey = `final-${EDIT_SESSION_ID}-${state.editing.session.version}-${"a".repeat(64)}`;
+      const expectedKey = `final-${EDIT_SESSION_ID}-${state.editing.session.version}-${preparedFilmFingerprint}`;
       if ((await request.headerValue("idempotency-key")) !== expectedKey) {
         throw new Error("Final Film render must use the frozen preparation identity");
       }
