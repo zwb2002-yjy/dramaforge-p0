@@ -7,7 +7,7 @@ Status: current
 
 ## 当前结论
 
-**机构版尚未发布。** 当前候选已通过未筛选 Full、Windows 常规首次导出、三类作品的技术交付及正式离线包的安装、重启和冷备恢复。现有功能验收包含有命中高危公告的生产依赖，新装和现用替换须先关闭[依赖安全阻断](implementation/RISK_REGISTER.md)。Owner 将作品观感后置，正式发布另行签收。合同范围见[架构宪法](CANONICAL_ARCHITECTURE.md#institution-scope)，候选、证据及限制见[执行状态](implementation/EXECUTION_STATUS.md)。
+**机构版尚未发布。** 上一候选留存了完整功能、Windows 首导、三类作品及离线恢复回执。后继候选已修补[生产依赖安全问题](implementation/RISK_REGISTER.md)，最终本地工作台按后端、数据库、工作流、导演工具和实际用户操作共同验收。旧实例迁移不在本次范围内；作品观感后置，正式发布另行签收。合同范围见[架构宪法](CANONICAL_ARCHITECTURE.md#institution-scope)，候选、证据及限制见[执行状态](implementation/EXECUTION_STATUS.md)。
 
 本文件**不钉死** PR 编号、测试计数或 Base SHA 作为长期事实（与 CURRENT.md「计数/SHA 不作当前事实」一致）。下表只描述**状态性质**；最终候选 SHA、门结果与证据路径在发布条件勾选表中由 Owner 落笔。
 
