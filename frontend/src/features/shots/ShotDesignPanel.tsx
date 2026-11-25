@@ -1,9 +1,10 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -12,6 +13,7 @@ import {
 
 import { Button, Disclosure, Field, Input, Select, Textarea } from "../../components/ui";
 import { ApiError } from "../../lib/api";
+import { queryKeys } from "../../lib/queryKeys";
 import { updateShotCanvas } from "./api";
 import { shotTypeOptionsFor } from "../../lib/shotLabels";
 import { updateShotDesign } from "./api";
@@ -77,6 +79,24 @@ export type ShotDesignDraft = {
 };
 
 type PromptReferenceState = { prompt: string; ready: boolean };
+type EditorVisit = { scope: string };
+
+type EditorAction = {
+  visit: EditorVisit;
+  editRevision: number;
+  projectId: string;
+  shotId: string;
+  sceneId: string;
+  onSaved: ShotDesignPanelProps["onSaved"];
+};
+
+type SaveDesignAction = EditorAction & {
+  expectedVersion: number;
+  directorStateText: string;
+  draft: ShotDesignDraft;
+  designDirty: boolean;
+  canvas: Omit<Parameters<typeof updateShotCanvas>[2], "expected_version"> | null;
+};
 
 function serializeDirectorState(state: Record<string, unknown> | null | undefined): string {
   return JSON.stringify(state ?? {}, null, 2);
@@ -169,12 +189,26 @@ function ShotDesignPanelContent(
   }: ShotDesignPanelProps,
   ref: ForwardedRef<ShotDesignPanelHandle>,
 ) {
+  const scope = `${projectId}:${shot.id}`;
+  const [visit, setVisit] = useState<EditorVisit>(() => ({ scope }));
+  const activeVisit = useRef<EditorVisit | null>(null);
+  const editRevision = useRef(0);
+  const syncAfterExplicitSave = useRef(false);
+  const client = useQueryClient();
+  useLayoutEffect(() => {
+    activeVisit.current = visit;
+    syncAfterExplicitSave.current = false;
+    return () => {
+      activeVisit.current = null;
+    };
+  }, [visit]);
+
   // An unsaved draft keeps the server version it was edited from. A background
   // refresh may reveal a conflict, but cannot silently rebase or erase it.
   const [baseline, setBaseline] = useState(shot);
-  const syncAfterExplicitSave = useRef(false);
   const currentDirty = useRef(false);
   const markEdited = () => {
+    editRevision.current += 1;
     currentDirty.current = true;
     syncAfterExplicitSave.current = false;
   };
@@ -190,6 +224,26 @@ function ShotDesignPanelContent(
   const [localDraft, setLocalDraft] = useState<ShotDesignDraft>(() => serverDesign(shot));
   const [message, setMessage] = useState("");
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
+
+  const adoptCanvas = useCallback((current: ShotLite) => {
+    setVisual(current.visual_description);
+    setShotType(current.shot_type);
+    setCameraMove(current.camera_move ?? "");
+    setDurationSeconds(current.duration_seconds ?? "");
+  }, []);
+
+  if (visit.scope !== scope) {
+    // React retries this render before committing children, while keeping the form mounted.
+    setVisit({ scope });
+    setBaseline(shot);
+    adoptCanvas(shot);
+    setLocalDraft(serverDesign(shot));
+    setImageReferenceState(null);
+    setVideoReferenceState(null);
+    setMessage("");
+    setConflict(null);
+  }
+
   const draft = controlledDraft ?? localDraft;
   const imagePrompt = draft.image_prompt;
   const videoPrompt = draft.video_prompt;
@@ -197,25 +251,25 @@ function ShotDesignPanelContent(
   const videoHasMentions = containsAssetMention(videoPrompt);
   const setImageReferencesReady = useCallback(
     (ready: boolean) => {
-      if (!imageHasMentions) return;
+      if (!imageHasMentions || activeVisit.current !== visit) return;
       setImageReferenceState((state) =>
         state?.prompt === imagePrompt && state.ready === ready
           ? state
           : { prompt: imagePrompt, ready },
       );
     },
-    [imageHasMentions, imagePrompt],
+    [imageHasMentions, imagePrompt, visit],
   );
   const setVideoReferencesReady = useCallback(
     (ready: boolean) => {
-      if (!videoHasMentions) return;
+      if (!videoHasMentions || activeVisit.current !== visit) return;
       setVideoReferenceState((state) =>
         state?.prompt === videoPrompt && state.ready === ready
           ? state
           : { prompt: videoPrompt, ready },
       );
     },
-    [videoHasMentions, videoPrompt],
+    [videoHasMentions, videoPrompt, visit],
   );
   const dialogue = draft.dialogue ?? shot.dialogue ?? "";
   const directorStateText =
@@ -283,7 +337,9 @@ function ShotDesignPanelContent(
     cameraMove !== (baseline.camera_move ?? "") ||
     durationSeconds !== (baseline.duration_seconds ?? "");
   const dirty = designDirty || canvasDirty;
-  currentDirty.current = dirty;
+  useLayoutEffect(() => {
+    currentDirty.current = dirty;
+  }, [dirty, visit]);
   useImperativeHandle(
     ref,
     () => ({
@@ -296,44 +352,27 @@ function ShotDesignPanelContent(
     [],
   );
 
-  // The panel remains mounted while the shot strip changes selection. Reset
-  // editor state to the newly selected shot's server read model. Clean editors
-  // and explicit Save/reload can adopt a refresh; dirty editors keep their inputs.
+  // Within one visit, a clean editor or an explicit Save can adopt a newer read.
+  // Keep the draft's baseline when a background refresh finds a conflict.
   useEffect(() => {
     // Clearing a Scene-owned draft can render the old snapshot before refetch
     // finishes. Only a new server revision can consume the Save/reload boundary.
-    if (shot.id === baseline.id && shot.version === baseline.version) return;
-    if (shot.id === baseline.id && dirty && !syncAfterExplicitSave.current) {
-      if (shot.version !== baseline.version) {
-        setConflict({
-          expectedVersion: baseline.version,
-          actualVersion: shot.version,
-          message: "服务器镜头已更新，草稿已保留，请核对后载入最新版本。",
-        });
-      }
+    if (shot.version <= baseline.version) return;
+    if (dirty && !syncAfterExplicitSave.current) {
+      setConflict({
+        expectedVersion: baseline.version,
+        actualVersion: shot.version,
+        message: "服务器镜头已更新，草稿已保留，请核对后载入最新版本。",
+      });
       return;
     }
     syncAfterExplicitSave.current = false;
     setBaseline(shot);
-    setVisual(shot.visual_description);
-    setShotType(shot.shot_type);
-    setCameraMove(shot.camera_move ?? "");
-    setDurationSeconds(shot.duration_seconds ?? "");
+    adoptCanvas(shot);
     if (!onDraftChange) {
-      setLocalDraft({
-        dialogue: shot.dialogue ?? "",
-        image_prompt: shot.image_prompt,
-        video_prompt: shot.video_prompt,
-        director_state: { ...shot.director_state },
-        director_state_text: serializeDirectorState(shot.director_state),
-      });
+      setLocalDraft(serverDesign(shot));
     }
-  }, [baseline.id, baseline.version, dirty, shot, onDraftChange]);
-
-  useEffect(() => {
-    setMessage("");
-    setConflict(null);
-  }, [shot.id]);
+  }, [baseline.version, dirty, shot, onDraftChange, adoptCanvas]);
 
   useEffect(() => {
     if (!applyDraft) return;
@@ -359,78 +398,113 @@ function ShotDesignPanelContent(
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
 
+  const editorAction = (): EditorAction => ({
+    visit,
+    editRevision: editRevision.current,
+    projectId,
+    shotId: shot.id,
+    sceneId: shot.scene_id,
+    onSaved,
+  });
+  const stillEditing = (action: EditorAction) =>
+    activeVisit.current === action.visit && editRevision.current === action.editRevision;
+
   const save = useMutation({
-    mutationFn: async () => {
-      const directorState = parseDirectorState(directorStateText);
+    retry: false,
+    mutationFn: async (action: SaveDesignAction) => {
+      const directorState = parseDirectorState(action.directorStateText);
       readVoiceSettings(directorState);
       // Two explicit server gates, in the order that keeps the version chain
       // honest: the CanvasRevision gate owns the Shot's canvas facts and is the
       // only writer of a new Shot version, so the design write that follows must
       // use the version that write produced instead of the stale prop.
-      let expectedVersion = baseline.version;
-      if (canvasDirty) {
-        const canvas = await updateShotCanvas(projectId, shot.id, {
+      let expectedVersion = action.expectedVersion;
+      if (action.canvas) {
+        const canvas = await updateShotCanvas(action.projectId, action.shotId, {
+          ...action.canvas,
           expected_version: expectedVersion,
-          visual_description: visual,
-          shot_type: shotType,
-          camera_move: cameraMove,
-          dialogue,
-          duration_seconds: durationSeconds,
         });
         expectedVersion = canvas?.shot?.version ?? expectedVersion;
       }
-      if (designDirty) {
-        await updateShotDesign(projectId, shot.id, {
+      if (action.designDirty) {
+        await updateShotDesign(action.projectId, action.shotId, {
           expected_version: expectedVersion,
           director_state: directorState,
-          image_prompt: draft.image_prompt,
-          video_prompt: draft.video_prompt,
+          image_prompt: action.draft.image_prompt,
+          video_prompt: action.draft.video_prompt,
         });
       }
-      return { canvasChanged: canvasDirty, designChanged: designDirty };
     },
-    onSuccess: async (result) => {
+    onSuccess: async (_result, action) => {
+      if (!stillEditing(action)) {
+        await client.invalidateQueries({
+          queryKey: queryKeys.scene.workspace(action.projectId, action.sceneId),
+          exact: true,
+        });
+        return;
+      }
       // Do not use the mutation response as a local fake Shot/version. The
       // SceneWorkspace refetch is the only path that can make this draft
       // clean and enable production again.
       setConflict(null);
       syncAfterExplicitSave.current = true;
-      await onSaved?.();
-      setMessage(
-        result.canvasChanged || result.designChanged ? "已保存。" : "没有需要保存的修改。",
-      );
+      await action.onSaved?.();
+      if (stillEditing(action)) {
+        setMessage(action.canvas || action.designDirty ? "已保存。" : "没有需要保存的修改。");
+      }
     },
-    onError: (error: unknown, _variables, context) => {
+    onError: (error: unknown, action) => {
       // Keep the draft untouched on a stale-version or validation failure so
       // the user can compare it with the server truth and decide whether to
       // retry. ApiError.message is the backend's real detail.
-      void context;
-      setConflict(conflictOf(error, baseline.version));
+      if (!stillEditing(action)) return;
+      setConflict(conflictOf(error, action.expectedVersion));
       setMessage(`保存失败：${errorMessage(error)}`);
     },
   });
+  const saving = save.isPending && save.variables?.visit === visit;
+  const saveCurrent = () => {
+    if (activeVisit.current !== visit || saving) return;
+    save.mutate({
+      ...editorAction(),
+      expectedVersion: baseline.version,
+      directorStateText,
+      draft,
+      designDirty,
+      canvas: canvasDirty
+        ? {
+            visual_description: visual,
+            shot_type: shotType,
+            camera_move: cameraMove,
+            dialogue,
+            duration_seconds: durationSeconds,
+          }
+        : null,
+    });
+  };
 
   /** Explicitly adopt the server's design after a version conflict. */
   const reloadServer = useMutation({
-    mutationFn: async () => {
-      const workbench = await fetchShotWorkbench(projectId, shot.id);
+    mutationFn: async (action: EditorAction) => {
+      const workbench = await fetchShotWorkbench(action.projectId, action.shotId);
       const freshShot = workbench.shot;
-      if (!freshShot) throw new Error("服务器未返回该镜头的当前设计");
-      syncAfterExplicitSave.current = true;
-      setVisual(freshShot.visual_description);
-      setShotType(freshShot.shot_type);
-      setCameraMove(freshShot.camera_move ?? "");
-      setDurationSeconds(freshShot.duration_seconds ?? "");
-      updateDraft(serverDesign(freshShot), true);
+      if (freshShot?.id !== action.shotId || freshShot.project_id !== action.projectId) {
+        throw new Error("服务器未返回该镜头的当前设计");
+      }
       return freshShot;
     },
-    onSuccess: async () => {
+    onSuccess: async (freshShot, action) => {
+      if (!stillEditing(action) || freshShot.version < baseline.version) return;
+      syncAfterExplicitSave.current = true;
+      setBaseline(freshShot);
+      adoptCanvas(freshShot);
+      updateDraft(serverDesign(freshShot), true);
       setConflict(null);
-      await onSaved?.();
-      setMessage("已载入最新版本。");
+      await action.onSaved?.();
+      if (stillEditing(action)) setMessage("已载入最新版本。");
     },
-    onError: (error: unknown) => {
-      setMessage(`载入服务器设计失败：${errorMessage(error)}`);
+    onError: (error: unknown, action) => {
+      if (stillEditing(action)) setMessage(`载入服务器设计失败：${errorMessage(error)}`);
     },
   });
 
@@ -556,8 +630,8 @@ function ShotDesignPanelContent(
           <Button
             tone="ghost"
             data-testid="shot-design-reload-server"
-            disabled={reloadServer.isPending}
-            onClick={() => reloadServer.mutate()}
+            disabled={reloadServer.isPending && reloadServer.variables?.visit === visit}
+            onClick={() => reloadServer.mutate(editorAction())}
           >
             载入最新版本
           </Button>
@@ -567,7 +641,7 @@ function ShotDesignPanelContent(
       {production ? (
         production({
           dirty,
-          saving: save.isPending,
+          saving,
           promptReferencesReady: {
             image_keyframe:
               !imageHasMentions ||
@@ -576,7 +650,7 @@ function ShotDesignPanelContent(
               !videoHasMentions ||
               (videoReferenceState?.prompt === videoPrompt && videoReferenceState.ready),
           },
-          save: () => save.mutate(),
+          save: saveCurrent,
           videoMode,
           setVideoMode: (mode) =>
             updateGenerationSettings("video", { ...videoSettings, mode_id: mode }),
@@ -595,8 +669,8 @@ function ShotDesignPanelContent(
           )}
           <Button
             tone="primary"
-            onClick={() => save.mutate()}
-            disabled={save.isPending || !dirty}
+            onClick={saveCurrent}
+            disabled={saving || !dirty}
             data-testid="save-shot-design"
           >
             保存镜头
@@ -613,6 +687,7 @@ function ShotDesignPanelContent(
         onOpenChange={onPromptsOpenChange}
       >
         <AssetMentionInput
+          key={`${scope}:image`}
           projectId={projectId}
           shotId={shot.id}
           stage="image"
@@ -624,6 +699,7 @@ function ShotDesignPanelContent(
           onChange={(value) => updateDraft({ ...draft, image_prompt: value })}
         />
         <AssetMentionInput
+          key={`${scope}:video`}
           projectId={projectId}
           shotId={shot.id}
           stage="video"

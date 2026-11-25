@@ -222,7 +222,7 @@ describe("Frontend Optimization Plan - Acceptance Criteria Verification", () => 
     vi.restoreAllMocks();
   });
 
-  it("AC 1: Immersive Model Settings Drawer opens without leaving canvas", async () => {
+  it("AC 1: Project model settings keep a return link to the current canvas", async () => {
     mockWorkspaceApi(false);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -241,10 +241,12 @@ describe("Frontend Optimization Plan - Acceptance Criteria Verification", () => 
     expect(await screen.findByTestId("scene-workspace")).toBeInTheDocument();
     expect(await screen.findByText("雨夜车站")).toBeInTheDocument();
 
-    const setup = await screen.findByRole("button", { name: "去设置模型" });
-    expect(setup).toHaveAttribute(
-      "href",
-      expect.stringContaining(`/settings/projects/${PROJECT_ID}?`),
+    const setup = await screen.findByRole("button", { name: "选择或更换模型" });
+    expect(setup.tagName).toBe("A");
+    const destination = new URL(setup.getAttribute("href") ?? "", "http://localhost");
+    expect(destination.pathname).toBe(`/settings/projects/${PROJECT_ID}`);
+    expect(destination.searchParams.get("returnTo")).toBe(
+      `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_IMAGE_STAGE.id}`,
     );
     expect(screen.queryByTestId("model-settings-panel")).not.toBeInTheDocument();
     expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute(

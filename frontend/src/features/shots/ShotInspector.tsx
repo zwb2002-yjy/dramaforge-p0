@@ -43,7 +43,10 @@ type ShotInspectorProps = {
   referencesReady: boolean;
   trace: unknown[];
   candidates: ShotCandidate[];
-  onResolutionChange: (state: ReferenceResolutionState, references: ShotExecutionReference[]) => void;
+  onResolutionChange: (
+    state: ReferenceResolutionState,
+    references: ShotExecutionReference[],
+  ) => void;
   onExecuted: () => void | Promise<void>;
   onReviewCandidates: () => void;
   designDirty: boolean;
@@ -90,19 +93,26 @@ export const ShotInspector = memo(function ShotInspector({
   focusRequest,
   onBackToPreview,
 }: ShotInspectorProps) {
+  const shotScope = shot ? `${projectId}:${shot.id}` : null;
   const root = useRef<HTMLElement>(null);
   const design = useRef<ShotDesignPanelHandle>(null);
+  const [openScope, setOpenScope] = useState(shotScope);
   const [directorOpen, setDirectorOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [promptsOpen, setPromptsOpen] = useState(focusRequest?.focus === "prompts");
+  if (openScope !== shotScope) {
+    setOpenScope(shotScope);
+    setDirectorOpen(false);
+    setDetailsOpen(false);
+    setPromptsOpen(false);
+  }
   const handledFocus = useRef<number | null>(null);
-  const previousShotId = useRef(shot?.id);
-  const currentShotId = useRef(shot?.id);
+  const currentVisit = useRef<symbol | null>(null);
   const currentDirty = useRef(designDirty);
-  currentShotId.current = shot?.id;
-  currentDirty.current = designDirty;
   const setShotDirectorScope = useContext(SetShotDirectorScope);
-  const lastFrameCount = references.filter((reference) => reference.purpose === "last_frame").length;
+  const lastFrameCount = references.filter(
+    (reference) => reference.purpose === "last_frame",
+  ).length;
   const readMode = useMemo(() => {
     let draftState = designDraft?.director_state ?? shot?.director_state ?? null;
     if (designDraft?.director_state_text !== undefined) {
@@ -132,29 +142,34 @@ export const ShotInspector = memo(function ShotInspector({
   }, [onApplySuggestionDraft, onDesignSaved]);
 
   useLayoutEffect(() => {
+    currentVisit.current = Symbol(shotScope ?? undefined);
+    return () => {
+      currentVisit.current = null;
+    };
+  }, [shotScope]);
+
+  useLayoutEffect(() => {
+    currentDirty.current = designDirty;
+  }, [designDirty, shotScope]);
+
+  useLayoutEffect(() => {
     if (!setShotDirectorScope) return;
     if (!shot) {
       setShotDirectorScope(null);
       return;
     }
+    const visit = currentVisit.current;
     setShotDirectorScope({
       shot,
       dirty: designDirty,
       onApplied: () => {
-        if (currentShotId.current !== shot.id) return;
+        if (currentVisit.current !== visit) return;
         if (!currentDirty.current && design.current?.acceptExternalSave()) void handleSaved();
         else void onFactsChanged();
       },
     });
-  }, [setShotDirectorScope, shot, designDirty, handleSaved, onFactsChanged]);
+  }, [setShotDirectorScope, shot, shotScope, designDirty, handleSaved, onFactsChanged]);
   useLayoutEffect(() => () => setShotDirectorScope?.(null), [setShotDirectorScope]);
-
-  useEffect(() => {
-    setDirectorOpen(false);
-    setDetailsOpen(false);
-    if (previousShotId.current !== shot?.id) setPromptsOpen(false);
-    previousShotId.current = shot?.id;
-  }, [shot?.id]);
 
   // Deep links (?tool=…) and canvas entries reveal one section and bring it
   // into view. Nothing here writes a fact.
@@ -218,7 +233,6 @@ export const ShotInspector = memo(function ShotInspector({
       </header>
 
       <ShotDesignPanel
-        key={`design:${shot.id}`}
         ref={design}
         projectId={projectId}
         shot={shot}
@@ -230,7 +244,7 @@ export const ShotInspector = memo(function ShotInspector({
         lastFrameCount={lastFrameCount}
         references={
           <AssetReferencePicker
-            key={`references:${shot.id}`}
+            key={`references:${shotScope}`}
             projectId={projectId}
             shotId={shot.id}
             onResolutionChange={onResolutionChange}
@@ -241,7 +255,7 @@ export const ShotInspector = memo(function ShotInspector({
         onPromptsOpenChange={setPromptsOpen}
         production={(control) => (
           <ShotProductionActions
-            key={`production:${shot.id}`}
+            key={`production:${shotScope}`}
             projectId={projectId}
             shot={shot}
             references={references}
@@ -277,7 +291,7 @@ export const ShotInspector = memo(function ShotInspector({
         {directorOpen && (
           <>
             <ShotDirectorSuggestionPanel
-              key={`suggestion:${shot.id}`}
+              key={`suggestion:${shotScope}`}
               projectId={projectId}
               shot={shot}
               dirty={designDirty}
@@ -285,7 +299,7 @@ export const ShotInspector = memo(function ShotInspector({
             />
             <Disclosure compact className="df-inspector-subsection" title="创作手法">
               <CreativeCapabilitiesPanel
-                key={`methods:${shot.id}`}
+                key={`methods:${shotScope}`}
                 projectId={projectId}
                 shotId={shot.id}
               />

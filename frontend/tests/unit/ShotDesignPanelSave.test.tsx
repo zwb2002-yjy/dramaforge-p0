@@ -1,8 +1,8 @@
 import { selectValue } from "./selectValue";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRef } from "react";
+import { createRef, useLayoutEffect } from "react";
 
 import {
   ShotDesignPanel,
@@ -80,6 +80,134 @@ function renderPanel() {
 function editImagePrompt(value: string) {
   fireEvent.change(screen.getByLabelText("图片提示词"), { target: { value } });
 }
+
+describe("ShotDesignPanel identity changes", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("commits the selected project's fields immediately while keeping the form DOM mounted", () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => json({}));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const observations: Array<{ scope: string; visual: string; dialogue: string }> = [];
+    function FirstCommit({ scope }: { scope: string }) {
+      useLayoutEffect(() => {
+        observations.push({
+          scope,
+          visual: (screen.getByLabelText("画面描述") as HTMLTextAreaElement).value,
+          dialogue: (screen.getByLabelText("对白／旁白文本") as HTMLTextAreaElement).value,
+        });
+      }, [scope]);
+      return null;
+    }
+    const panel = (shot: ShotLite) => (
+      <QueryClientProvider client={client}>
+        <ShotDesignPanel
+          projectId={shot.project_id}
+          shot={shot}
+          production={() => <FirstCommit scope={`${shot.project_id}:${shot.id}`} />}
+        />
+      </QueryClientProvider>
+    );
+    const second = {
+      ...SHOT,
+      project_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      visual_description: "B enters",
+      dialogue: "B speaks",
+    };
+    const view = render(panel(SHOT));
+    const visual = screen.getByLabelText("画面描述");
+    fireEvent.change(visual, { target: { value: "unsaved A" } });
+    view.rerender(panel(second));
+    expect(screen.getByLabelText("画面描述")).toBe(visual);
+    view.rerender(panel({ ...SHOT, version: 7, visual_description: "latest A" }));
+    expect(screen.getByLabelText("画面描述")).toBe(visual);
+    expect(observations).toEqual([
+      { scope: `${PROJECT_ID}:${SHOT.id}`, visual: "A waits", dialogue: "" },
+      { scope: `${second.project_id}:${SHOT.id}`, visual: "B enters", dialogue: "B speaks" },
+      { scope: `${PROJECT_ID}:${SHOT.id}`, visual: "latest A", dialogue: "" },
+    ]);
+  });
+
+  it("keeps later A edits and the new baseline if the first A save returns after A→B→A", async () => {
+    let finishSave: ((response: Response) => void) | undefined;
+    const savedBodies: Array<{ expected_version: number; image_prompt: string }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+      if (url.endsWith("/design") && init?.method === "PATCH") {
+        savedBodies.push(JSON.parse(String(init.body)));
+        if (savedBodies.length === 1) {
+          return new Promise((resolve) => {
+            finishSave = resolve;
+          });
+        }
+      }
+      return json({});
+    });
+    const { rerenderShot, onSaved } = renderPanel();
+    editImagePrompt("sent from A's first visit");
+    fireEvent.click(screen.getByTestId("save-shot-design"));
+    await waitFor(() => expect(finishSave).toBeDefined());
+
+    rerenderShot({ ...SHOT, id: "shot-b", image_prompt: "B server prompt" });
+    expect(screen.getByLabelText("图片提示词")).toHaveValue("B server prompt");
+    editImagePrompt("B local prompt");
+    expect(screen.getByTestId("save-shot-design")).toBeEnabled();
+    rerenderShot({ ...SHOT, version: 6, image_prompt: "A v6" });
+    editImagePrompt("edited on A's return");
+    await act(async () => finishSave?.(await json({ ...SHOT, version: 5 })));
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("shot-design-message")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("图片提示词")).toHaveValue("edited on A's return");
+
+    fireEvent.click(screen.getByTestId("save-shot-design"));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(savedBodies).toMatchObject([
+      { expected_version: 4, image_prompt: "sent from A's first visit" },
+      { expected_version: 6, image_prompt: "edited on A's return" },
+    ]);
+  });
+
+  it("ignores the first A reload after A→B→A even when its response version is higher", async () => {
+    let finishReload: ((response: Response) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+      if (url.endsWith("/design") && init?.method === "PATCH") {
+        return json({ detail: { code: "CONFLICT", message: "stale" } }, 409);
+      }
+      if (url.endsWith("/workbench")) {
+        return new Promise((resolve) => {
+          finishReload = resolve;
+        });
+      }
+      return json({});
+    });
+    const { rerenderShot, onSaved } = renderPanel();
+    editImagePrompt("original A draft");
+    fireEvent.click(screen.getByTestId("save-shot-design"));
+    fireEvent.click(await screen.findByTestId("shot-design-reload-server"));
+    await waitFor(() => expect(finishReload).toBeDefined());
+    rerenderShot({ ...SHOT, id: "shot-b", image_prompt: "B server prompt" });
+    rerenderShot({ ...SHOT, version: 7, image_prompt: "A newer baseline" });
+    editImagePrompt("A newer draft");
+    await act(async () =>
+      finishReload?.(
+        await json({
+          shot: {
+            ...SHOT,
+            version: 8,
+            image_prompt: "old visit readback",
+            visual_description: "old A",
+          },
+        }),
+      ),
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("图片提示词")).toHaveValue("A newer draft");
+    expect(screen.getByLabelText("画面描述")).toHaveValue("A waits");
+    expect(screen.queryByTestId("shot-design-message")).not.toBeInTheDocument();
+  });
+});
 
 describe("ShotDesignPanel save feedback", () => {
   afterEach(() => vi.restoreAllMocks());

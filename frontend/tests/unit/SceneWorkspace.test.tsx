@@ -962,6 +962,71 @@ it("uses route-owned editing navigation instead of reloading a cached HTML route
   expect(onOpenEditing).toHaveBeenCalledTimes(1);
 });
 
+it("keeps each shot draft and candidate scoped across an A→B→A route selection", async () => {
+  const projectId = "scoped-project";
+  const candidateA = {
+    artifact_id: "candidate-a",
+    node_run_id: "run-a",
+    stage: "image_keyframe",
+    status: "completed",
+    artifact_type: "image",
+    storage_state: "available",
+  };
+  const candidateB = { ...candidateA, artifact_id: "candidate-b", node_run_id: "run-b" };
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const url = String(input);
+    if (url.endsWith("/workspace")) {
+      return json({
+        scene: {
+          id: "scene-1",
+          location_name: "Scoped Studio",
+          episode_number: 1,
+          scene_number: 1,
+          time_of_day: "day",
+          version: 1,
+        },
+        shots: [
+          { ...SHOT_1, project_id: projectId },
+          { ...SHOT_2, project_id: projectId },
+        ],
+        candidates: { "shot-1": [candidateA], "shot-2": [candidateB] },
+        references: {},
+        trace: {},
+      });
+    }
+    return json(url.endsWith("/references") || url.endsWith("/references/resolve") ? [] : {});
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = (shotId: string) => (
+    <QueryClientProvider client={client}>
+      <SceneWorkspace projectId={projectId} sceneId="scene-1" routeShotId={shotId} openCandidates />
+    </QueryClientProvider>
+  );
+  const mounted = render(view("shot-1"));
+  fireEvent.click(await screen.findByTestId("shot-candidate-preview-candidate-a"));
+  openPrompts();
+  fireEvent.change(screen.getByLabelText("图片提示词"), { target: { value: "draft for A" } });
+  const visual = screen.getByLabelText("画面描述");
+
+  mounted.rerender(view("shot-2"));
+  expect(screen.getByLabelText("画面描述")).toBe(visual);
+  expect(visual).toHaveValue("B looks back");
+  expect(screen.queryByTestId("shot-candidate-preview-candidate-a")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("shot-candidate-preview-candidate-b"));
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue("second keyframe");
+  fireEvent.change(screen.getByLabelText("图片提示词"), { target: { value: "draft for B" } });
+
+  mounted.rerender(view("shot-1"));
+  expect(screen.getByLabelText("画面描述")).toBe(visual);
+  expect(screen.queryByTestId("shot-candidate-preview-candidate-b")).not.toBeInTheDocument();
+  expect(screen.getByTestId("shot-candidate-preview-candidate-a")).toBeInTheDocument();
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue("draft for A");
+  expect(screen.getByTestId("asset-reference-picker")).toHaveAttribute("data-shot-id", "shot-1");
+  expect(sessionStorage.getItem(`df:shot-draft:${projectId}:shot-2`)).toContain("draft for B");
+});
+
 it("keeps dialogue and voice drafts and guards shot switches without generating", async () => {
   const calls: Array<{ url: string; method: string; body: unknown }> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {

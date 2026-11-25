@@ -376,6 +376,8 @@ test("changing shots switches the canvas and Director scope while retaining the 
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   const rail = page.getByRole("complementary", { name: "项目导演对话" });
   const draft = rail.getByRole("textbox", { name: "给导演的想法" });
+  const visual = await page.getByLabel("画面描述").elementHandle();
+  if (!visual) throw new Error("Missing mounted shot form");
   await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
   await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 1");
   const projectDraft = "讨论整部作品的动作节奏";
@@ -385,7 +387,14 @@ test("changing shots switches the canvas and Director scope while retaining the 
   await expect(page.getByTestId("resonance-stage").getByRole("textbox")).toHaveCount(0);
   await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
   await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SECOND_SHOT_ID);
+  expect(await visual.evaluate((input) => input.isConnected)).toBe(true);
   await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 2");
+  await expect(draft).toHaveValue(projectDraft);
+  await page.getByTestId(`shot-strip-card-${SHOT_ID}`).click();
+  await page.getByRole("button", { name: "查看镜头建议和回执" }).click();
+  await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SHOT_ID);
+  expect(await visual.evaluate((input) => input.isConnected)).toBe(true);
+  await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 1");
   await expect(draft).toHaveValue(projectDraft);
   expect(writes).toEqual([]);
 });
