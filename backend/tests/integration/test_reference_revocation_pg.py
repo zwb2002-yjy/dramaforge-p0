@@ -9,7 +9,7 @@ from app.access.project_data_policy import ProjectDataPolicy
 from app.api.v1.provider_references import provider_reference_get, provider_reference_head
 from app.assets.source_use import SourceUseService
 from app.config import Settings
-from app.execution.models import Artifact, NodeRun
+from app.execution.models import Artifact
 from app.providers.destinations import DestinationService
 from app.providers.models import ArtifactReferenceToken, ProviderConnectionRevision
 from app.providers.reference_delivery import issue_artifact_reference, resolve_public_reference
@@ -23,18 +23,23 @@ from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 from test_project_egress_pg import egress_database, migration
 
 from fixtures.final_film_seed import _seed_renderable_final_film
-from fixtures.public_asset_seed import seed_generated_artifact_lineage
-from fixtures.reference_delivery_seed import seed_reference_delivery
+from fixtures.reference_delivery_seed import seed_reference_delivery, seed_reference_result
 
 
 @pytest.mark.parametrize("public", [False, True], ids=["private", "published"])
 async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkeypatch, public):
     db = pg_session
-    project, owner, _, _, videos = await _seed_renderable_final_film(db)
-    source = videos[0]
-    consumer = (await db.scalars(select(NodeRun).where(NodeRun.project_id == project.id))).first()
-    assert consumer is not None
+    project, owner, _, _, _ = await _seed_renderable_final_film(db)
     store = get_object_store()
+    input_blob = await store.put_bytes(
+        object_key=f"fixture/{uuid4()}-input.png", data=b"synthetic image source",
+        mime_type="image/png",
+    )
+    source = Artifact(
+        project_id=project.id, artifact_type="image", storage_state="available",
+        object_key=input_blob.object_key, content_hash=input_blob.content_hash,
+        byte_size=input_blob.byte_size, mime_type=input_blob.mime_type,
+    )
     data = b"synthetic derivative"
     blob = await store.put_bytes(object_key=f"fixture/{uuid4()}", data=data, mime_type="image/png")
     derived = Artifact(
@@ -45,15 +50,9 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         content_hash=blob.content_hash,
         byte_size=blob.byte_size,
         mime_type=blob.mime_type,
-        produced_by_run_id=consumer.id,
     )
-    db.add(derived)
+    db.add_all([source, derived])
     await db.flush()
-    producer = consumer
-    if public:
-        producer = await seed_generated_artifact_lineage(
-            db, project=project, owner=owner, artifact=derived,
-        )
     service = SourceUseService(db, project=project, actor=owner)
     declaration = await service.declare(
         artifact_id=source.id,
@@ -63,13 +62,9 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         statement="Synthetic fixture",
         request_key="permit",
     )
-    await service.record_artifact_source_use(
-        artifact_id=derived.id,
-        source_subject_id=declaration.subject_id,
-        source_project_id=project.id,
-        source_revision_id=declaration.id,
-        consumer_node_run_id=producer.id,
-        input_role="test",
+    await seed_reference_result(
+        db, project=project, owner=owner, artifact=derived, source=source,
+        source_revision=declaration,
     )
     reference_scope = {}
     if public:
@@ -290,6 +285,8 @@ async def test_token_rechecks_current_policy_and_original_destination_pg(pg_sess
 
 async def test_reference_authority_migration_refuses_rollback_with_live_grants():
     async with egress_database() as (name, _engine, factory), factory() as db:
+        bound = migration(name, "downgrade", "20261125_0139")
+        assert bound.returncode == 0, bound.stderr
         owner, workspace, project, artifact = await _synthetic_authorized_source(db)
         protected = ArtifactReferenceToken(
             workspace_id=workspace.id, project_id=project.id, artifact_id=artifact.id,

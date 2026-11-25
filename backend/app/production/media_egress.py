@@ -16,6 +16,7 @@ from app.access.egress_admission import EgressAdmission
 from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project
 from app.assets.from_artifact_service import read_media_source
+from app.assets.produced_source_use import read_verified_production_sources
 from app.assets.render_lineage import render_origins_available
 from app.assets.source_use import vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
@@ -97,12 +98,17 @@ async def media_egress_preview(
     grants = {}
     undeclared = False
     denied = False
-    for aid in sorted(set(artifact_ids)):
+    source_ids = set(artifact_ids)
+    verified = await read_verified_production_sources(session, project.id, source_ids)
+    for aid in sorted(source_ids):
         media = await read_media_source(session, artifact_id=aid, lock=lock)
-        if media is None or media.project_id != project.id or media.storage_state != "available":
+        if (
+            aid not in verified or media is None or media.project_id != project.id
+            or media.storage_state != "available"
+        ):
             denied = True
             continue
-        if legacy_current and decision.mode == "current":
+        if legacy_current and decision.mode == "current" and not verified[aid]:
             # A previously undeclared private reference may use the existing O4 path.
             # Never reinterpret revoked, cross-project or incomplete render lineage as undeclared.
             subject = await session.scalar(

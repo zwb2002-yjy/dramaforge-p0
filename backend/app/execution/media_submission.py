@@ -1264,6 +1264,12 @@ async def prepare_media_submission(
     # The compiler's actual referenced artifacts and actual binding determine the final admission.
     # Older current-mode shot operations keep their historical input contract; an asset job or a
     # strict-policy job without a frozen preview needs a new explicit decision.
+    from app.assets.produced_source_use import (
+        PRODUCTION_SOURCE_GRANTS,
+        freeze_media_production_sources,
+        media_completion_grants,
+        serialized_grants,
+    )
     from app.production.media_egress import require_media_egress
 
     admission = await require_media_egress(
@@ -1278,10 +1284,35 @@ async def prepare_media_submission(
     await require_frozen_create_admission(session, identity)
     if reference_authority is not None:
         await admit_reference_delivery(session, project, reference_authority)
+    resolved_ids = [ref.artifact_id for ref in identity.resolved_references]
+    resolved_hashes = [ref.fingerprint for ref in identity.resolved_references]
+    if (
+        list(compiled.reference_artifact_ids) != resolved_ids
+        or list(compiled.reference_fingerprints) != resolved_hashes
+    ):
+        raise ValidationAppError(
+            "Provider compiler references differ from execution identity",
+            details={"code": "REFERENCE_COMPILER_MISMATCH"},
+        )
+    source_grants = await freeze_media_production_sources(
+        session, project_id=project.id, references=identity.resolved_references,
+        allow_undeclared=admission.source_eligibility.status == "legacy_undeclared",
+    )
+    if (
+        op is not None
+        and (PRODUCTION_SOURCE_GRANTS in run.input_snapshot
+             or PRODUCTION_SOURCE_GRANTS in op.request_summary)
+        and serialized_grants(media_completion_grants(run, op)) != source_grants
+    ):
+        raise ValidationAppError(
+            "Production source permission changed after confirmation",
+            details={"code": "SOURCE_USE_BLOCKED"},
+        )
     selection_snapshot["execution_identity"] = identity_json
     snap = {
         **snap,
         "execution_identity": identity_json,
+        PRODUCTION_SOURCE_GRANTS: source_grants,
     }
     if frozen_identity is not None:
         snap["selection_plan"] = selection_snapshot
@@ -1321,6 +1352,7 @@ async def prepare_media_submission(
                     "frozen_model_binding_id": str(binding.id),
                     "provider_connection_revision_id": str(connection_revision.id),
                     "execution_identity": identity_json,
+                    PRODUCTION_SOURCE_GRANTS: source_grants,
                     "capability_manifest_hash": plan.manifest_hash,
                     "execution_model_resolution": plan.execution_model_resolution.model_dump(
                         mode="json"
@@ -1341,6 +1373,7 @@ async def prepare_media_submission(
         session.add(op)
     else:
         # Rejected earlier without a remote task: retry reuses the same op.
+        op.request_summary = {**op.request_summary, PRODUCTION_SOURCE_GRANTS: source_grants}
         op.status = "submission_started"
         op.error_code = None
         op.error_summary = None

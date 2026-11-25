@@ -379,6 +379,9 @@ async def vision_source_revisions(
     required_uses: frozenset[str] = frozenset({"external_processing"}),
 ) -> list[str]:
     """Freeze current declared uses of every private source of every attachment."""
+    from app.assets.private_edit_media import _bounded_private_graph
+    from app.assets.produced_source_use import read_verified_production_sources
+
     revisions: set[str] = set()
     if file_revision_ids:
         rows = (
@@ -405,12 +408,16 @@ async def vision_source_revisions(
             raise _vision_denied()
         seen: set[UUID] = set()
         frontier = {root}
+        graph: dict[UUID, set[UUID]] = {}
         found = False
         for _ in range(33):
             if not frontier:
                 break
             seen.update(frontier)
             if len(seen) > 1024:
+                raise _vision_denied()
+            verified = await read_verified_production_sources(session, project_id, frontier)
+            if set(verified) != frontier:
                 raise _vision_denied()
             edges = list(
                 await session.scalars(
@@ -457,14 +464,21 @@ async def vision_source_revisions(
                 )
             )
             if len(rows) != len(subjects) or any(
-                row.state != "declared" or "external_processing" not in row.allowed_uses
+                row.state != "declared" or not required_uses.issubset(row.allowed_uses)
                 for row in rows
             ):
                 raise _vision_denied()
             revisions.update(str(row.id) for row in rows)
             found = found or bool(rows)
-            frontier = {s.artifact_id for s in subjects if s.artifact_id is not None} - seen
-        if frontier or not found:
+            origin = {subject.id: subject.artifact_id for subject in subjects}
+            parents = {artifact_id: set(inputs) for artifact_id, inputs in verified.items()}
+            for edge in edges:
+                parent = origin[edge.source_subject_id]
+                if parent is not None:
+                    parents[edge.artifact_id].add(parent)
+            graph.update(parents)
+            frontier = {parent for inputs in parents.values() for parent in inputs} - seen
+        if frontier or not found or not _bounded_private_graph(graph):
             raise _vision_denied()
     return sorted(revisions)
 

@@ -9,9 +9,17 @@ from uuid import uuid4
 from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
+from app.assets.produced_source_use import (
+    PRODUCTION_SOURCE_GRANTS,
+    ProductionSourceGrant,
+    serialized_grants,
+)
+from app.assets.source_use import SourceUseService
+from app.assets.source_use_models import SourceUseRevision
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.media_egress import media_egress_preview
 from app.providers.destinations import DestinationService, destination_configuration_hash
+from app.providers.execution_identity import ExecutionIdentityReference, ExecutionIdentitySnapshot
 from app.providers.models import (
     ProviderConnection,
     ProviderConnectionRevision,
@@ -32,6 +40,77 @@ class ReferenceDeliverySeed:
     authority: ReferenceDeliveryAuthority
     connection: ProviderConnection
     destination: ProviderDestinationRevision
+
+
+async def seed_reference_result(
+    session: AsyncSession,
+    *,
+    project: Project,
+    owner: User,
+    artifact: Artifact,
+    source: Artifact,
+    source_revision: SourceUseRevision | None,
+) -> None:
+    """Seed synthetic completed Worker facts for a reference-bearing result."""
+    producer = await seed_generated_artifact_lineage(
+        session,
+        project=project,
+        owner=owner,
+        artifact=artifact,
+    )
+    operation = (
+        await session.scalars(
+            select(ProviderOperation).where(
+                ProviderOperation.node_run_id == producer.id,
+            )
+        )
+    ).one()
+    reference = ExecutionIdentityReference(
+        role="reference_image",
+        artifact_id=source.id,
+        mime_type=source.mime_type,
+        fingerprint=source.content_hash,
+    )
+    original = ExecutionIdentitySnapshot.model_validate(
+        producer.input_snapshot["execution_identity"]
+    )
+    identity = original.model_copy(update={"resolved_references": [reference]}).model_dump(
+        mode="json"
+    )
+    evidence = serialized_grants(
+        [
+            ProductionSourceGrant(
+                artifact_id=source.id,
+                content_hash=source.content_hash,
+                role=reference.role,
+                input_role="reference:0",
+                source_revisions={source_revision.subject_id: source_revision.id}
+                if source_revision is not None
+                else {},
+            )
+        ]
+    )
+    producer.input_snapshot = {
+        **producer.input_snapshot,
+        "execution_identity": identity,
+        PRODUCTION_SOURCE_GRANTS: evidence,
+    }
+    operation.selection_plan = {**(operation.selection_plan or {}), "execution_identity": identity}
+    operation.request_summary = {
+        **operation.request_summary,
+        "execution_identity": identity,
+        PRODUCTION_SOURCE_GRANTS: evidence,
+    }
+    if source_revision is not None:
+        await SourceUseService(session, project=project, actor=owner).record_artifact_source_use(
+            artifact_id=artifact.id,
+            source_subject_id=source_revision.subject_id,
+            source_project_id=project.id,
+            source_revision_id=source_revision.id,
+            consumer_node_run_id=producer.id,
+            input_role="reference:0",
+        )
+    await session.flush()
 
 
 async def seed_reference_delivery(

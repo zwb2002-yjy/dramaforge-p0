@@ -22,7 +22,6 @@ from app.access.projects import ProjectService
 from app.assets.domain_events import emit
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
 from app.assets.public_asset_models import PublicAssetPublication
-from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
 from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun, ProviderOperation
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.execution_branch import experiment_id, is_experiment_run
@@ -691,11 +690,15 @@ async def generated_asset_artifacts(
     session: AsyncSession, *, project_id: UUID, artifact_ids: Sequence[UUID],
 ) -> dict[UUID, GeneratedAssetArtifact]:
     """Include deterministic audio joins only when all frozen original inputs are proven."""
+    from app.assets.produced_source_use import read_verified_production_sources
+
+    verified = await read_verified_production_sources(session, project_id, artifact_ids)
     direct = await _direct_generated_artifacts(
         session, project_id=project_id, artifact_ids=artifact_ids,
     )
     generated = {
-        identity: GeneratedAssetArtifact(artifact) for identity, artifact in direct.items()
+        identity: GeneratedAssetArtifact(artifact, library_lineage_complete=identity in verified)
+        for identity, artifact in direct.items()
     }
     candidates = set(artifact_ids) - generated.keys()
     if not candidates:
@@ -723,18 +726,8 @@ async def generated_asset_artifacts(
         inputs = await _generated_voice_concat(session, artifact=artifact, run=run)
         if inputs is None:
             continue
-        inherited = set(await session.scalars(
-            select(SourceUseSubject.artifact_id)
-            .join(ArtifactSourceUse, ArtifactSourceUse.source_subject_id == SourceUseSubject.id)
-            .where(
-                ArtifactSourceUse.project_id == project_id,
-                ArtifactSourceUse.artifact_id == artifact.id,
-                SourceUseSubject.project_id == project_id,
-                SourceUseSubject.artifact_id.in_(inputs),
-            )
-        ))
         generated[artifact.id] = GeneratedAssetArtifact(
-            artifact, library_lineage_complete=inputs <= inherited,
+            artifact, library_lineage_complete=inputs == set(verified.get(artifact.id, ())),
         )
     return generated
 

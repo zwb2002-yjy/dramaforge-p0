@@ -1073,6 +1073,13 @@ async def test_segmented_voice_batch_concats_segments(session, world, monkeypatc
     import io
     import wave
 
+    from app.assets.private_edit_media import private_source_revisions
+    from app.assets.produced_source_use import (
+        PRODUCTION_SOURCE_GRANTS,
+        read_verified_production_sources,
+    )
+    from app.assets.source_use import SourceUseService
+    from app.assets.source_use_models import ArtifactSourceUse
     from app.execution.models import NodeRun
     from app.execution.product_path import execute_media_node_run
     from app.production.asset_commands import (
@@ -1080,6 +1087,7 @@ async def test_segmented_voice_batch_concats_segments(session, world, monkeypatc
         submit_asset_voice_batch,
     )
     from app.production.asset_plan import AssetVoicePlanBody, build_asset_voice_plan
+    from app.shared.errors import ValidationAppError
     from app.storage.minio_store import reset_object_store_for_tests
 
     plan_body = AssetVoicePlanBody(
@@ -1144,6 +1152,15 @@ async def test_segmented_voice_batch_concats_segments(session, world, monkeypatc
             run.error_code,
             run.error_summary,
         )
+    segment_runs.sort(key=lambda run: run.input_snapshot["segment_index"])
+    first_id = segment_runs[0].result_artifact_id
+    assert first_id is not None
+    uses = SourceUseService(session, project=world["project"], actor=world["user"])
+    original = await uses.declare(
+        artifact_id=first_id, allowed_uses=["creation", "export"],
+        statement="Synthetic segment is available for local assembly", request_key="segment-use",
+    )
+    await session.commit()
     await execute_media_node_run(session, node_run_id=concat_run.id, store=store)
     await session.commit()
     await session.refresh(concat_run)
@@ -1160,3 +1177,34 @@ async def test_segmented_voice_batch_concats_segments(session, world, monkeypatc
     data = await store.get_bytes(object_key=artifact.object_key)
     with wave.open(io.BytesIO(data), "rb") as wav:
         assert wav.getnframes() == len(plan.segments) * 1200
+    frozen = concat_run.input_snapshot[PRODUCTION_SOURCE_GRANTS]
+    assert [item["segment_run_id"] for item in frozen] == [str(run.id) for run in segment_runs]
+    assert [item["artifact_id"] for item in frozen] == [
+        str(run.result_artifact_id) for run in segment_runs
+    ]
+    assert frozen[0]["source_revisions"] == {str(original.subject_id): str(original.id)}
+    assert all(item["source_revisions"] == {} for item in frozen[1:])
+    link = (await session.scalars(select(ArtifactSourceUse).where(
+        ArtifactSourceUse.artifact_id == artifact.id,
+    ))).one()
+    assert link.input_role == "segment:0" and link.source_revision_id == original.id
+    assert link.consumer_node_run_id == concat_run.id
+    assert await read_verified_production_sources(session, world["project"].id, [artifact.id]) == {
+        artifact.id: tuple(run.result_artifact_id for run in segment_runs),
+    }
+    await uses.declare(
+        artifact_id=artifact.id, allowed_uses=["creation", "export"],
+        statement="Synthetic original concat", request_key="concat-use",
+    )
+    before = await private_source_revisions(
+        session, world["project"].id, artifact.id, purpose="export",
+    )
+    assert before[original.subject_id] == original.id
+    await uses.declare(
+        artifact_id=first_id, allowed_uses=[], state="revoked",
+        expected_version=original.result_version,
+        statement="Synthetic permission was withdrawn", request_key="withdraw-segment-use",
+    )
+    with pytest.raises(ValidationAppError) as refused:
+        await private_source_revisions(session, world["project"].id, artifact.id, purpose="export")
+    assert refused.value.details["code"] == "SOURCE_USE_BLOCKED"

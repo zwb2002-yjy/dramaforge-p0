@@ -18,6 +18,7 @@ from app.assets.from_artifact_service import (
     read_media_origin_snapshots,
     verified_native_edit_media,
 )
+from app.assets.produced_source_use import read_verified_production_sources
 from app.assets.render_lineage import render_origins_available
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
 from app.shared.errors import ValidationAppError
@@ -186,6 +187,9 @@ async def private_source_revisions(
         originals = await read_media_origin_snapshots(session, project_id, frontier)
         if set(originals) != frontier:
             raise denied()
+        production_sources = await read_verified_production_sources(session, project_id, frontier)
+        if set(production_sources) != frontier:
+            raise denied()
         declared = {
             subject.artifact_id for subject in subjects.values() if subject.artifact_id in frontier
         }
@@ -194,7 +198,9 @@ async def private_source_revisions(
             session, project_id, unproven,
         ):
             raise denied()
-        dependencies: dict[UUID, set[UUID]] = {media_id: set() for media_id in frontier}
+        dependencies = {
+            media_id: set(production_sources[media_id]) for media_id in frontier
+        }
         for edge in uses:
             parent = subjects[edge.source_subject_id].artifact_id
             if parent is not None:
@@ -208,12 +214,11 @@ async def private_source_revisions(
                 edge for edge in uses
                 if edge.artifact_id == source_id and edge.consumer_node_run_id == run_id
             ]
-            reflected = {subjects[edge.source_subject_id].artifact_id for edge in origin_edges}
             try:
-                inputs, frozen_edges, local_sources = _origin_inputs(snapshot)
+                frozen_edges, local_sources = _render_inputs(snapshot)
             except (TypeError, ValueError, KeyError) as exc:
                 raise denied() from exc
-            if not inputs.issubset(reflected) or not frozen_edges.issubset({
+            if not frozen_edges.issubset({
                 (edge.input_role, edge.source_subject_id, edge.source_revision_id)
                 for edge in origin_edges
             }):
@@ -253,19 +258,10 @@ def _bounded_private_graph(graph: dict[UUID, set[UUID]]) -> bool:
     return checked == len(graph)
 
 
-def _origin_inputs(
+def _render_inputs(
     snapshot: dict[str, Any],
-) -> tuple[set[UUID], set[tuple[str, UUID, UUID]], set[UUID]]:
-    """Require recorded edges for known frozen inputs and retain local render ancestry."""
-    inputs: set[UUID] = set()
-    identity = snapshot.get("execution_identity")
-    if "execution_identity" in snapshot:
-        if not isinstance(identity, dict):
-            raise ValueError("invalid original execution identity")
-        references = identity["resolved_references"]
-        if not isinstance(references, list) or len(references) > 1024:
-            raise ValueError("invalid original media references")
-        inputs = {UUID(item["artifact_id"]) for item in references}
+) -> tuple[set[tuple[str, UUID, UUID]], set[UUID]]:
+    """Require recorded edges from the existing private render authorization."""
     frozen = snapshot.get("private_source_grants", [])
     if not isinstance(frozen, list) or len(frozen) > 1024:
         raise ValueError("invalid original render sources")
@@ -280,4 +276,4 @@ def _origin_inputs(
             raise ValueError("invalid original source revisions")
         for subject, revision in revisions.items():
             frozen_edges.add((role, UUID(subject), UUID(revision)))
-    return inputs, frozen_edges, local_sources
+    return frozen_edges, local_sources

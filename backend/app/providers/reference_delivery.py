@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import AssetVersion
-from app.assets.render_lineage import sqlite_render_lineage
+from app.assets.render_lineage import reference_source_available
 from app.config import Settings, get_settings
 from app.execution.branches import branch_priority
 from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun, ProviderOperation
@@ -201,11 +201,6 @@ async def issue_artifact_reference(
     # A public reference URL is an outbound path: the project policy is checked
     # before a token exists, so a refusal leaves no redeemable grant behind.
     admission = await admit_reference_delivery(session, project, authority)
-    cfg = settings or get_settings()
-    origin = _public_origin(cfg)
-    token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
-    expires_at = datetime.now(UTC) + timedelta(seconds=cfg.reference_token_ttl_seconds)
     if public_asset_link_id is not None and owner_user_id is None:
         from app.assets.public_asset_models import ProjectPublicAssetLink
 
@@ -257,6 +252,17 @@ async def issue_artifact_reference(
                 "public reference identity is not eligible",
                 details={"code": "REFERENCE_PUBLIC_NOT_AVAILABLE"},
             )
+    if not await reference_source_available(
+        session, project.id, artifact.id, public=publication_id is not None,
+    ):
+        raise ValidationAppError(
+            "参考素材的当前来源用途不允许签发", details={"code": "SOURCE_USE_BLOCKED"},
+        )
+    cfg = settings or get_settings()
+    origin = _public_origin(cfg)
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+    expires_at = datetime.now(UTC) + timedelta(seconds=cfg.reference_token_ttl_seconds)
     session.add(
         ArtifactReferenceToken(
             workspace_id=project.workspace_id,
@@ -566,8 +572,9 @@ async def resolve_public_reference(
     blocked = await session.scalar(text(_SQLITE_REFERENCE_USE_DENIED), {
         "artifact": artifact.id.hex, "is_public": record.publication_id is not None,
     })
-    if blocked or not await session.scalar(text(sqlite_render_lineage(":artifact")),
-                                                {"artifact":artifact.id.hex}):
+    if blocked or not await reference_source_available(
+        session, record.project_id, artifact.id, public=record.publication_id is not None,
+    ):
         raise NotFoundError("reference not found")
     if record.publication_id is not None:
         from app.assets.public_asset_models import (

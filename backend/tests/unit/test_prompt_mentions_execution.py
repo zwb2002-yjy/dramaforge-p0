@@ -391,6 +391,7 @@ async def test_workbench_prepares_two_reference_urls_on_the_frozen_allowlisted_d
 ):
     from app.access.models import Workspace
     from app.access.project_data_policy import ProjectDataPolicy
+    from app.assets.produced_source_use import PRODUCTION_SOURCE_GRANTS
     from app.assets.source_use import SourceUseService
     from app.providers import reference_delivery
     from app.providers.destinations import DestinationService, destination_configuration_hash
@@ -402,12 +403,14 @@ async def test_workbench_prepares_two_reference_urls_on_the_frozen_allowlisted_d
     workspace = await session.get(Workspace, project.workspace_id)
     connection = await session.get(ProviderConnection, binding.connection_id)
     uses = SourceUseService(session, project=project, actor=user)
+    declared = {}
     for index, ref in enumerate(command.references):
-        await uses.declare(
+        revision = await uses.declare(
             artifact_id=ref.artifact_id,
             allowed_uses=["creation", "external_processing"],
             statement="Synthetic Workbench reference", request_key=f"reference-{index}",
         )
+        declared[str(ref.artifact_id)] = {str(revision.subject_id): str(revision.id)}
     destination = await DestinationService(session, actor=user, workspace=workspace).declare(
         binding_ref=str(binding.id), expected_revision=0,
         expected_configuration_hash=destination_configuration_hash(binding, connection),
@@ -465,6 +468,16 @@ async def test_workbench_prepares_two_reference_urls_on_the_frozen_allowlisted_d
     )
     assert len(captured) == 2
     assert prepared.operation.node_run_id == run.id
+    evidence = run.input_snapshot[PRODUCTION_SOURCE_GRANTS]
+    assert evidence == prepared.operation.request_summary[PRODUCTION_SOURCE_GRANTS]
+    assert evidence == [
+        {
+            "artifact_id": str(ref.artifact_id), "content_hash": ref.fingerprint,
+            "role": ref.role, "input_role": f"reference:{index}",
+            "source_revisions": declared[str(ref.artifact_id)],
+        }
+        for index, ref in enumerate(captured)
+    ]
     for actual, expected in zip(captured, plan.planned_references, strict=True):
         assert actual.artifact_id == expected.artifact_id and actual.content_bytes is None
         assert actual.content_url is not None

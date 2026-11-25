@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.from_artifact_service import MediaSource
-from app.assets.render_lineage import sqlite_render_lineage
+from app.assets.render_lineage import sqlite_production_lineage, sqlite_render_lineage
 
 
 @lru_cache(maxsize=1)
@@ -24,6 +24,9 @@ def _sqlite_sql() -> str:
                         "WHERE value IN ('library_reference', :purpose)) = 2",
     )
     content += " AND (" + sqlite_render_lineage("(SELECT id FROM candidate)") + ")"
+    content += " AND (" + sqlite_production_lineage(
+        "(SELECT id FROM candidate)", "json_array('library_reference', :purpose)",
+    ) + ")"
     return (root / "public_edit_media_v1.sql").read_text(encoding="utf-8").format(
         content_query=content, schema="", item=":item",
         publication=":publication", purpose=":purpose",

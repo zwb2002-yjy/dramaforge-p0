@@ -14,6 +14,11 @@ from uuid import UUID, uuid4
 import pytest
 from app.access.models import Project
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
+from app.assets.produced_source_use import (
+    PRODUCTION_SOURCE_GRANTS,
+    ProductionSourceGrant,
+    serialized_grants,
+)
 from app.assets.public_asset_models import ProjectPublicAssetLink, PublicAssetPublication
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
@@ -878,6 +883,7 @@ async def _seed_generated_private_member(
             identity = ExecutionIdentitySnapshot.model_validate(
                 run.input_snapshot["execution_identity"]
             )
+            source_evidence = {}
             if reference is None:
                 frozen = identity.model_dump(mode="json", exclude={"resolved_references"})
                 artifact_ids = []
@@ -892,13 +898,33 @@ async def _seed_generated_private_member(
                     mode="json"
                 )
                 artifact_ids = [str(reference.id)]
-            run.input_snapshot = {**run.input_snapshot, "execution_identity": frozen}
+                subject = await SourceUseService(db, project=w.project, actor=w.owner).find_subject(
+                    artifact_id=reference.id,
+                )
+                assert subject is not None and subject.current_revision_id is not None
+                source_evidence[PRODUCTION_SOURCE_GRANTS] = serialized_grants(
+                    [
+                        ProductionSourceGrant(
+                            artifact_id=reference.id,
+                            content_hash=reference.content_hash,
+                            role=picked.role,
+                            input_role="reference:0",
+                            source_revisions={subject.id: subject.current_revision_id},
+                        )
+                    ]
+                )
+            run.input_snapshot = {
+                **run.input_snapshot,
+                "execution_identity": frozen,
+                **source_evidence,
+            }
             operation.selection_plan = {
                 **(operation.selection_plan or {}),
                 "execution_identity": frozen,
             }
             operation.request_summary = {
                 **operation.request_summary,
+                **source_evidence,
                 "execution_identity": frozen,
                 "reference_artifact_ids": artifact_ids,
             }
@@ -1005,10 +1031,20 @@ async def test_private_adopted_material_rejects_missing_or_overlong_source_linea
         await _put_source(editor, media["red.png"]),
         reference=parent,
     )
-    bounded, bounded_run = await _seed_generated_private_member(
-        editor,
-        await _put_source(editor, media["blue.mp4"]),
-    )
+    bounded = await _adopt(editor, await _put_source(editor, media["blue.mp4"]), "本地闭包深度")
+    async with w.admin() as db:
+        local_media = await db.get(Artifact, bounded.artifact.id)
+        assert local_media is not None
+        local_run = await seed_media_run(
+            db,
+            project=w.project,
+            owner=w.owner,
+            artifact=local_media,
+            node_type="composite",
+            asset_id=bounded.asset_id,
+        )
+        bounded_run = local_run.id
+        await db.commit()
     preview_path = f"{session}/preview-plan"
     native_request = _timeline([_clip(native, identifier="native")])
     derived_request = _timeline([_clip(incomplete, identifier="derived")])
@@ -1044,7 +1080,7 @@ async def test_private_adopted_material_rejects_missing_or_overlong_source_linea
             source_revision_id=recorded.current_revision_id,
             source_project_id=w.project.id,
             consumer_node_run_id=incomplete_run,
-            input_role="reference_image",
+            input_role="reference:0",
         )
         await db.commit()
     repaired_preview = await w.client.post(preview_path, json=derived_request)

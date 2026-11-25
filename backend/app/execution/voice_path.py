@@ -246,8 +246,17 @@ async def execute_voice_node_run(
         byte_size=stored.byte_size,
         produced_by_run_id=run.id,
         allow_cross_run_reuse=True,
+        preserve_original_producer=spec.engine == "voice_model",
     )
-    if artifact.duration_seconds is None:
+    if (
+        artifact.produced_by_run_id is None or artifact.storage_state != "available"
+        or artifact.deleted_at is not None
+    ):
+        raise ValidationAppError(
+            "已有相同配音字节缺少可核验的生产归属",
+            details={"code": "PRODUCTION_SOURCE_EVIDENCE_INVALID"},
+        )
+    if artifact.duration_seconds is None and artifact.produced_by_run_id == run.id:
         artifact.duration_seconds = duration
     operation.provider_operation_id = remote
     operation.status = "succeeded"

@@ -31,7 +31,11 @@ from app.assets.public_asset_models import (
     PublicAssetPublication,
     PublicAssetPublicationItem,
 )
-from app.assets.render_lineage import render_origins_available, sqlite_render_lineage
+from app.assets.render_lineage import (
+    production_origins_available,
+    sqlite_production_lineage,
+    sqlite_render_lineage,
+)
 from app.shared.errors import AppError, NotFoundError, ValidationAppError
 
 
@@ -90,6 +94,9 @@ def _sqlite_public_item_sql(
                              "WHERE value='library_reference')"),
         )
         + " AND (" + sqlite_render_lineage("(SELECT id FROM candidate)") + ")"
+        + " AND ("
+        + sqlite_production_lineage("(SELECT id FROM candidate)", "json_array('library_reference')")
+        + ")"
     )
 
 
@@ -286,7 +293,12 @@ async def _library_source_available(
             WHERE r.state IS NULL OR r.state <> 'declared' OR NOT ({permits_library})
           )
         """), {"artifact": artifact_id.hex if sqlite else artifact_id})
-    return bool(eligible) and await render_origins_available(session, project_id, artifact_id)
+    return (
+        bool(eligible)
+        and await production_origins_available(
+            session, project_id, artifact_id, purpose="library_reference",
+        )
+    )
 
 
 class PublicAssetService:
@@ -411,10 +423,15 @@ class PublicAssetService:
         publication_hash = _hash(
             [str(version.id), version.kind, canonical, [str(ref.id) for ref in references]]
         )
-        status = (
-            "available" if all(media.library_lineage_complete for media in generated.values())
-            else "restricted"
-        )
+        complete = all(media.library_lineage_complete for media in generated.values())
+        if complete:
+            for artifact_id in generated:
+                if not await production_origins_available(
+                    self.session, project.id, artifact_id, purpose=None,
+                ):
+                    complete = False
+                    break
+        status = "available" if complete else "restricted"
         publication = PublicAssetPublication(
             owner_user_id=self.actor.id,
             workspace_id=workspace.id,

@@ -18,7 +18,6 @@ from app.consistency.identity_policy import (
     identity_evidence_policy_snapshot,
 )
 from app.events.models import OutboxEvent
-from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.branches import is_retired_experiment_run
 from app.execution.media_io import (
     _apply_media_metadata,
@@ -254,6 +253,11 @@ async def _execute_unified_media_node_run(
     """
     from datetime import UTC, datetime
 
+    from app.assets.produced_source_use import (
+        PRODUCTION_SOURCE_GRANTS,
+        media_completion_grants,
+        persist_production_artifact,
+    )
     from app.production.execution_plan import WorkbenchExecutionPlan
     from app.providers.execution_identity import (
         ExecutionIdentitySnapshot,
@@ -569,9 +573,13 @@ async def _execute_unified_media_node_run(
                 "synchronous_result": sync_receipt.model_dump(mode="json"),
             }
         # Synchronous image submissions already carry the result URL; no poll.
+        adapter_summary = {
+            key: value for key, value in result.request_summary.items()
+            if key != PRODUCTION_SOURCE_GRANTS
+        }
         op.request_summary = {
             **op.request_summary,
-            **result.request_summary,
+            **adapter_summary,
             "execution_identity": identity_json,
         }
         await session.flush()
@@ -781,24 +789,19 @@ async def _execute_unified_media_node_run(
         object_key = f"projects/{run.project_id}/nodes/{node.node_key}/{run.id}.{ext}"
         media_metadata = _inspect_media_metadata(kind=node_type, path=media.path)
         stored = await obj_store.put_file(object_key=object_key, path=media.path, mime_type=mime)
-    art = await get_or_create_artifact(
-        session,
-        project_id=run.project_id,
-        artifact_type=art_type,
-        object_key=stored.object_key,
-        content_hash=stored.content_hash,
-        mime_type=stored.mime_type,
-        byte_size=stored.byte_size,
-        produced_by_run_id=run.id,
-    )
-    _apply_media_metadata(art, media_metadata)
-
     # Serialize the final local state with a concurrent cancellation request.
     # If cancellation committed first, retain the immutable late Artifact but
     # never make it the graph's latest successful/Formal input.
     await session.refresh(run, with_for_update=True)
     if not same_provider_attempt(run.started_at, attempt_started_at):
         raise NodeRunAlreadyClaimedError()
+    source_grants = media_completion_grants(run, op)
+
+    art = await persist_production_artifact(
+        session, run=run, artifact_type=art_type, stored=stored, grants=source_grants,
+    )
+    if art.produced_by_run_id == run.id:
+        _apply_media_metadata(art, media_metadata)
     completed_after_cancel = _cancellation_requested(run)
     run.status = "completed_after_cancel" if completed_after_cancel else "completed"
     run.error_code = None

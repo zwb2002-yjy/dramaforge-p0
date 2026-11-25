@@ -1,11 +1,15 @@
-"""Read-time eligibility for new sharing of an output with historical public inputs."""
+"""Read-time proof for new uses of media with frozen production and render origins."""
 
+import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+ProductionUse = Literal["library_reference", "creation", "export", "external_processing"]
 
 
 @lru_cache(maxsize=8)
@@ -24,6 +28,71 @@ def sqlite_render_lineage(root: str) -> str:
     )
 
 
+@lru_cache(maxsize=8)
+def sqlite_production_lineage(root: str, purposes: str) -> str:
+    return (
+        (Path(__file__).with_name("sql") / "production_origins_v1.sql")
+        .read_text(encoding="utf-8")
+        .format(
+            root=root, schema="", array_each="json_each", object_each="json_each",
+            json_type="json_type", length="json_array_length", document="text", ordinality="",
+            index="CAST(grant_row.key AS integer)", purpose=purposes,
+            requires_declaration=(
+                f"EXISTS (SELECT 1 FROM json_each({purposes}) WHERE value='library_reference')"
+            ),
+            permits_use=(
+                f"NOT EXISTS (SELECT 1 FROM json_each({purposes}) required_use "
+                "WHERE NOT EXISTS (SELECT 1 FROM json_each(r.allowed_uses) allowed_use "
+                "WHERE allowed_use.value=required_use.value))"
+            ),
+        )
+    )
+
+
+async def production_origins_available(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID, *, purpose: ProductionUse | None,
+) -> bool:
+    return await _production_origins_available(
+        session, project_id, artifact_id, purposes=[purpose] if purpose is not None else None,
+        check_render=purpose is not None,
+    )
+
+
+async def reference_source_available(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID, *, public: bool,
+) -> bool:
+    """Check the approved reference's actual origin and every current source-use declaration."""
+    purposes: list[ProductionUse] = ["creation", "external_processing"]
+    if public:
+        purposes.append("library_reference")
+    return await _production_origins_available(
+        session, project_id, artifact_id, purposes=purposes, check_render=True,
+    )
+
+
+async def _production_origins_available(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID,
+    *, purposes: list[ProductionUse] | None, check_render: bool,
+) -> bool:
+    if session.get_bind().dialect.name == "postgresql":
+        return bool(await session.scalar(
+            text(
+                "SELECT app.project_production_origins("
+                ":project,:artifact,CAST(:purposes AS text[]),:check_render)"
+            ),
+            {"project": project_id, "artifact": artifact_id,
+             "purposes": purposes, "check_render": check_render},
+        ))
+    query = sqlite_production_lineage(":artifact", ":purposes")
+    if check_render:
+        query = "SELECT (" + sqlite_render_lineage(":artifact") + ") AND (" + query + ")"
+    encoded_purposes = None if purposes is None else json.dumps(purposes)
+    return bool(await session.scalar(
+        text(query),
+        {"artifact": artifact_id.hex, "purposes": encoded_purposes},
+    ))
+
+
 async def render_origins_available(
     session: AsyncSession, project_id: UUID, artifact_id: UUID
 ) -> bool:
@@ -36,6 +105,10 @@ async def render_origins_available(
         )
     return bool(
         await session.scalar(
-            text(sqlite_render_lineage(":artifact")), {"artifact": artifact_id.hex}
+            text(
+                "SELECT (" + sqlite_render_lineage(":artifact") + ") AND ("
+                + sqlite_production_lineage(":artifact", "NULL") + ")"
+            ),
+            {"artifact": artifact_id.hex},
         )
     )

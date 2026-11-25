@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
@@ -29,7 +29,7 @@ from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from fixtures.reference_delivery_seed import seed_reference_delivery
+from fixtures.reference_delivery_seed import seed_reference_delivery, seed_reference_result
 
 
 @pytest.fixture
@@ -279,3 +279,145 @@ async def test_reference_issuance_requires_project_egress_admission(
     await session.flush()
     with pytest.raises(NotFoundError):
         await resolve_public_reference(session, token=token)
+
+
+@pytest.mark.parametrize("public_item", [False, True], ids=["private-frozen-leaf", "public-item"])
+async def test_reference_issue_and_fetch_recheck_frozen_production_origins(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    public_item: bool,
+) -> None:
+    from app.api.v1.provider_references import provider_reference_get, provider_reference_head
+    from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
+    from app.assets.public_assets import (
+        ProjectPublicAssetLinkService,
+        PublicAssetService,
+        PublicDisplay,
+    )
+
+    owner = User(
+        email=f"source-proof-{uuid4()}@example.com", display_name="Owner", password_hash="x"
+    )
+    session.add(owner)
+    await session.flush()
+    workspace = Workspace(owner_user_id=owner.id, name="Synthetic provenance")
+    session.add(workspace)
+    await session.flush()
+    blob = b"\x89PNG\r\n\x1a\nsynthetic-derived-image"
+    output = await _seed_artifact(
+        session, user=owner, workspace=workspace, suffix="derived", data=blob
+    )
+    project = await session.get(Project, output.project_id)
+    assert project is not None
+    ancestor = Artifact(
+        project_id=project.id,
+        artifact_type="image",
+        mime_type="image/png",
+        storage_state="available",
+        object_key=f"fixture/reference-origin/{uuid4()}",
+        content_hash=hashlib.sha256(b"ancestor").hexdigest(),
+        byte_size=8,
+    )
+    session.add(ancestor)
+    await session.flush()
+    uses = SourceUseService(session, project=project, actor=owner)
+    purposes = ["creation", "external_processing"]
+    if public_item:
+        purposes.append("library_reference")
+    await uses.declare(
+        artifact_id=output.id,
+        allowed_uses=purposes,
+        statement="Synthetic result",
+        request_key="result-use",
+    )
+    initial_ancestor = None
+    if public_item:
+        initial_ancestor = await uses.declare(
+            artifact_id=ancestor.id,
+            allowed_uses=purposes,
+            statement="Synthetic public origin",
+            request_key="origin-use",
+        )
+    await seed_reference_result(
+        session, project=project, owner=owner, artifact=output, source=ancestor,
+        source_revision=initial_ancestor,
+    )
+    seed = await seed_reference_delivery(
+        session, project=project, owner=owner, source=output, allowed=True
+    )
+    settings = Settings(app_env="test", reference_public_base_url="https://references.example")
+    public_identity: dict[str, UUID] = {}
+    if public_item:
+        library = PublicAssetService(session, actor=owner)
+        preview = await library.adoption_eligibility(project.id, artifact_id=output.id)
+        assert preview.status == "available"
+        adopted = await AssetFromArtifactService(session).create_with_receipt(
+            project_id=project.id,
+            actor=owner,
+            request=AssetFromArtifactRequest(
+                kind="image", name="Synthetic material", artifact_id=output.id
+            ),
+            request_key="adopt-reference-result",
+            public_display=PublicDisplay("Synthetic material", "", []),
+            eligibility_fingerprint=preview.eligibility_fingerprint,
+        )
+        assert adopted.publication_id is not None
+        published = await library.read(adopted.publication_id)
+        link, _ = await ProjectPublicAssetLinkService(
+            session, actor=owner, project_id=project.id
+        ).create(
+            publication_id=published.id,
+            local_label="fixture",
+            request_key="same-project-public-link",
+        )
+        public_identity = {
+            "publication_id": published.id,
+            "publication_item_id": published.items[0].id,
+            "public_asset_link_id": link.id,
+            "owner_user_id": owner.id,
+        }
+
+    async def issue(**identity: UUID):
+        return await issue_artifact_reference(
+            session,
+            artifact=output,
+            project=project,
+            run=seed.run,
+            authority=seed.authority,
+            settings=settings,
+            **identity,
+        )
+
+    issued = await issue(**public_identity)
+    token = issued.url.rsplit("/", 1)[-1]
+    assert (await provider_reference_get(token, _request("GET"), session)).body == blob
+    private_token = (await issue()).url.rsplit("/", 1)[-1] if public_item else None
+    await uses.declare(
+        artifact_id=ancestor.id,
+        allowed_uses=["creation", "external_processing"]
+        if public_item
+        else ["external_processing"],
+        expected_version=initial_ancestor.result_version if initial_ancestor else 0,
+        statement="Synthetic current use narrowed",
+        request_key="restrict-origin",
+    )
+    if private_token is not None:
+        assert (
+            await resolve_public_reference(session, token=private_token)
+        ).artifact_id == output.id
+    with pytest.raises(ValidationAppError) as blocked:
+        await issue(**public_identity)
+    assert blocked.value.details["code"] == "SOURCE_USE_BLOCKED"
+    assert await session.scalar(select(func.count(ArtifactReferenceToken.id))) == (
+        2 if public_item else 1
+    )
+
+    async def unexpected_io(**kwargs):
+        raise AssertionError("A denied reference touched the object store")
+
+    store = get_object_store()
+    for name in ("get_bytes", "get_size", "get_range"):
+        monkeypatch.setattr(store, name, unexpected_io)
+    for handler, method in ((provider_reference_get, "GET"), (provider_reference_head, "HEAD")):
+        with pytest.raises(NotFoundError):
+            await handler(token, _request(method), session)
