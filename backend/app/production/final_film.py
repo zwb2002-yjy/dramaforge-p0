@@ -1421,6 +1421,7 @@ async def preview_timeline(
             episode_id=row.episode_id,
             previous_timeline=row.timeline,
             session_version=row.version,
+            include_legacy_public_media_kind=True,
         )
         plan = build_render_plan(
             edit_session_id=row.id,
@@ -1845,8 +1846,10 @@ async def queue_final_film_render(
         from app.editing.timeline_schema import public_render_inputs
         from app.production.typed_film import freeze_typed_film_inputs
 
-        inputs = public_render_inputs(timeline)
-        source_hashes, private_sources = await freeze_typed_film_inputs(session, edit_session)
+        inputs = await public_render_inputs(session, project_id, timeline)
+        source_hashes, private_sources = await freeze_typed_film_inputs(
+            session, edit_session, public=inputs,
+        )
         typed_provenance = {
             "source_hashes": source_hashes,
             "public_inputs": [item.model_dump(mode="json") for item in inputs],

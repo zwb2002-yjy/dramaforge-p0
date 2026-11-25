@@ -56,6 +56,57 @@ const compile = () => {
   fireEvent.click(screen.getByRole("button", { name: "更新剪辑预览" }));
 };
 
+it("checks a saved public visual type before opening its fixed source preview", async () => {
+  const fixed = {
+    kind: "public_material",
+    public_asset_link_id: "project-link",
+    publication_id: "publication",
+    publication_item_id: "fixed-item",
+  };
+  const legacy: EditableTimeline = {
+    schema_version: 2,
+    clips: [
+      {
+        id: "clip",
+        source: fixed,
+        duration_seconds: 1,
+        selection_snapshot: {
+          identity: fixed,
+          artifact_id: "original",
+          artifact_hash: "a".repeat(64),
+        },
+      },
+    ],
+    metadata: {},
+  };
+  vi.mocked(previewEditTimeline).mockResolvedValue({
+    ...plan,
+    clips: [
+      {
+        ...plan.clips[0],
+        visual_media_kind: "image",
+        video_artifact_id: null,
+        video_public_ref: {
+          public_asset_link_id: fixed.public_asset_link_id,
+          publication_item_id: fixed.publication_item_id,
+        },
+      },
+    ],
+  });
+  render(<EditingPreviewWorkspace {...props} draft={legacy} />);
+  expect(screen.getByText(/核对这个已保存的公共素材/)).toBeInTheDocument();
+  expect(screen.queryByLabelText("片段 1 原始视频预览")).not.toBeInTheDocument();
+  compile();
+  const image = await screen.findByAltText("剪辑合成图片预览");
+  expect(image.getAttribute("src")).toContain("/public-asset-links/project-link/items/fixed-item/");
+  fireEvent.click(screen.getByRole("tab", { name: "源素材" }));
+  expect(await screen.findByAltText("片段 1 原始图片预览")).toHaveAttribute(
+    "src",
+    image.getAttribute("src"),
+  );
+  expect(previewEditTimeline).toHaveBeenCalledTimes(1);
+});
+
 it("ignores a late preview for a changed draft and requires an explicit fresh compilation", async () => {
   let finish!: (value: TimelinePreviewRead) => void;
   vi.mocked(previewEditTimeline).mockImplementationOnce(

@@ -103,7 +103,9 @@ class SessionExports:
         document = dict(edit_session.timeline or {})
         await resolve_public_render_inputs(
             self._session, project_id,
-            public_render_inputs(document, include_muted=format in SNAPSHOT_FORMATS),
+            await public_render_inputs(
+                self._session, project_id, document, include_muted=format in SNAPSHOT_FORMATS,
+            ),
         )
         clips = _clips_of(document)
         if not clips:

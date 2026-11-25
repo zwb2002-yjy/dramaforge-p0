@@ -30,6 +30,7 @@ from app.editing.timeline_schema import (
     PublicRenderInput,
     private_render_inputs,
     public_render_inputs,
+    public_visual_media_kinds,
     resolve_public_render_inputs,
 )
 from app.execution.artifact_lineage import get_or_create_artifact
@@ -119,12 +120,14 @@ async def create_edit_session_render(
             "frozen timeline hash no longer matches the session",
             details={"code": "RENDER_HASH_MISMATCH"},
         )
+    public_inputs = await public_render_inputs(session, project_id, document)
     plan = build_render_plan(
         edit_session_id=edit_session.id,
         timeline_version=edit_session.version,
         timeline_hash=export.timeline_hash or timeline_hash(document),
         episode_id=edit_session.episode_id,
         document=document,
+        public_visual_kinds=public_visual_media_kinds(public_inputs),
     )
     if export.format == "srt" and not plan.srt_bytes:
         raise ValidationAppError(
@@ -132,7 +135,6 @@ async def create_edit_session_render(
             details={"code": "EXPORT_SUBTITLES_EMPTY"},
         )
     instructions = [asdict(item) for item in plan.instructions]
-    public_inputs = public_render_inputs(document)
     public_media = await resolve_public_render_inputs(session, project_id, public_inputs)
     private_sources = await freeze_private_render_grants(
         session, project_id, private_render_inputs(document),
@@ -329,7 +331,9 @@ async def execute_edit_session_render(
                 "render source provenance is unavailable",
                 details={"code": "RENDER_SNAPSHOT_INVALID"},
             )
-        public_inputs = public_render_inputs(dict(frozen.timeline or {}))
+        public_inputs = await public_render_inputs(
+            session, run.project_id, dict(frozen.timeline or {}),
+        )
     public_media = await resolve_public_render_inputs(session, run.project_id, public_inputs)
     if public_inputs and (
         not snapshot.get("public_source_grants") or "public_inputs" not in snapshot

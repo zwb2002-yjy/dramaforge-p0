@@ -264,7 +264,9 @@ class EditingAdapter:
         row = await self.load_timeline(project_id=project_id, session_id=session_id)
         await resolve_public_render_inputs(
             self._session, project_id,
-            public_render_inputs(dict(row.timeline or {}), include_muted=True),
+            await public_render_inputs(
+                self._session, project_id, dict(row.timeline or {}), include_muted=True,
+            ),
         )
         for source in private_render_inputs(dict(row.timeline or {}), include_muted=True):
             await resolve_private_render_input(self._session, project_id, source)

@@ -10,9 +10,12 @@ import { timelineCopy as copy } from "./timelineCopy";
 import { editingClipLabel, timelineTime } from "./clipPresentation";
 import {
   assetCutMedia,
-  publicStillUrl,
+  publicCutUrl,
+  publicSourceKey,
+  publicVisualKind,
   shotArtifactId,
   type ProjectAssetSources,
+  type PublicVisualKinds,
 } from "./cutSource";
 import { EditingClipThumbnail } from "./EditingClipThumbnail";
 import "./editing-timeline.css";
@@ -22,7 +25,7 @@ export function EditingTimeline({
   projectId,
   sessionId,
   projectSources,
-  publicDraftStills,
+  publicDraftKinds,
   clips,
   selectedIndex,
   onSelectClip,
@@ -36,7 +39,7 @@ export function EditingTimeline({
   projectId: string;
   sessionId?: string;
   projectSources?: ProjectAssetSources;
-  publicDraftStills?: ReadonlySet<string>;
+  publicDraftKinds?: PublicVisualKinds;
   clips: EditableClip[];
   selectedIndex: number;
   onSelectClip: (index: number) => void;
@@ -93,10 +96,20 @@ export function EditingTimeline({
   const selected = clips[selectedIndex];
   const visualClips = clips.map((clip) => {
     const asset = assetCutMedia(projectId, sessionId, clip, "source", projectSources);
+    const publicKind = publicVisualKind(
+      clip,
+      publicDraftKinds,
+      plan?.clips.find((item) => item.clip_id === clip.id)?.visual_media_kind,
+    );
     return {
       clip,
       stillUrl:
-        asset?.kind === "image" ? asset.url : publicStillUrl(projectId, clip, publicDraftStills),
+        asset?.kind === "image"
+          ? asset.url
+          : publicKind === "image"
+            ? publicCutUrl(projectId, clip, "source")
+            : undefined,
+      crop: asset?.kind !== "image" && (!publicSourceKey(clip.source) || publicKind === "video"),
     };
   });
   const pixels = (milliseconds: number) =>
@@ -281,7 +294,7 @@ export function EditingTimeline({
               {copy.video}
             </strong>
             <div className="editing-track-body" style={{ width: pixels(total) }}>
-              {visualClips.map(({ clip, stillUrl }, index) => (
+              {visualClips.map(({ clip, stillUrl, crop }, index) => (
                 <div
                   key={String(clip.id ?? index)}
                   className="editing-timeline-cell"
@@ -335,7 +348,7 @@ export function EditingTimeline({
                       <small>淡化 {(items[index].overlapMs / 1000).toFixed(3)} s</small>
                     )}
                   </button>
-                  {!stillUrl &&
+                  {crop &&
                     onUpdateClip &&
                     (["in", "out"] as const).map((edge) => (
                       <TimelineCropHandle

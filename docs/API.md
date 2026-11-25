@@ -1803,6 +1803,7 @@ HTTP 时间线的 `ClipSource.kind` 取值为 `shot_formal`、`asset_version` �
 镜头使用 `{kind:"shot_formal",shot_id,artifact_id}`。新选本项目素材使用
 `{kind:"asset_version",asset_id,asset_version_id,asset_version_reference_id}`，具体成员须属于所选项目和当前正式版本。
 公共引用使用 `{kind:"public_material",public_asset_link_id,publication_id,publication_item_id}`。
+已保存的公共素材按原固定成员、Artifact ID 和内容哈希核对。旧观测缺少媒体类型时，从同一可用成员的已验证媒体事实判别。身份或权限证据不足会阻断本次使用。只读预览和导出保留原时间线版本及哈希。
 视觉片段接受图片或视频，`audio_source` 接受音频。静态图片要求用户给出正显示时长，起点为 0 且没有裁切终点。
 视频裁切、排序、音量和字幕沿已有时间线合同。只读预览返回 `visual_media_kind` 和可用的私有 `visual_preview_url`、`audio_preview_url`。
 没有可用Shot时允许显式创建空剪辑草稿再加入已采用素材，空时间线仍不能导出。

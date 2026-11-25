@@ -26,6 +26,7 @@ export type CutSourceSelection = {
 
 export type PublicCutSelection = CutSourceSelection & { source: PublicSource };
 export type ProjectAssetSources = ReadonlyMap<string, EditAssetSourceRead>;
+export type PublicVisualKinds = ReadonlyMap<string, "image" | "video">;
 
 export function isAssetSource(clip: EditableClip | undefined, field: "source" | "audio_source") {
   const source = clip?.[field];
@@ -74,20 +75,17 @@ export function publicSourceKey(source: unknown): string | undefined {
   return undefined;
 }
 
-export function publicStillUrl(
-  projectId: string,
+export function publicVisualKind(
   clip: EditableClip | undefined,
-  draftStills?: ReadonlySet<string>,
+  draftKinds?: PublicVisualKinds,
+  verified?: "image" | "video",
 ) {
   const key = publicSourceKey(clip?.source);
+  if (!key) return undefined;
   const observation = clip?.selection_snapshot;
-  if (
-    key &&
-    ((isObject(observation) && observation.media_kind === "image") || draftStills?.has(key))
-  ) {
-    return publicCutUrl(projectId, clip, "source");
-  }
-  return undefined;
+  const kind = isObject(observation) ? observation.media_kind : undefined;
+  if (kind === "image" || kind === "video") return kind;
+  return verified ?? draftKinds?.get(key);
 }
 
 /** Resolve a shot's saved identity; a public or adopted-asset clip has no substitute Shot. */

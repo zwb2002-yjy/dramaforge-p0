@@ -89,6 +89,7 @@ def build_render_plan(
     timeline_hash: str,
     episode_id: UUID | None,
     document: dict[str, Any],
+    public_visual_kinds: dict[str, str] | None = None,
 ) -> EditRenderPlan:
     """Build the ordered instructions for one frozen session version."""
     raw_clips = document.get("clips")
@@ -133,7 +134,13 @@ def build_render_plan(
             raise _invalid("RENDER_CLIP_EMPTY", clip_id=clip_id)
         kind, transition_seconds = _transition(clip)
         observed = clip.get("selection_snapshot")
-        still_image = isinstance(observed, dict) and observed.get("media_kind") == "image"
+        visual_kind = observed.get("media_kind") if isinstance(observed, dict) else None
+        source = clip.get("source")
+        if isinstance(source, dict) and source.get("kind") == "public_material":
+            if visual_kind is None:
+                visual_kind = (public_visual_kinds or {}).get(artifact_id)
+            if visual_kind not in ("image", "video"):
+                raise _invalid("RENDER_PUBLIC_MEDIA_UNVERIFIED", clip_id=clip_id)
         instructions.append(
             TimelineClipInstructions(
                 clip_id=clip_id,
@@ -148,7 +155,7 @@ def build_render_plan(
                 duration_seconds=duration,
                 transition_kind=kind,
                 transition_duration_seconds=transition_seconds,
-                visual_media_kind="image" if still_image else "video",
+                visual_media_kind="image" if visual_kind == "image" else "video",
             )
         )
     try:

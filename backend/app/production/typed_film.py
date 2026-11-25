@@ -16,6 +16,7 @@ from app.editing.timeline_schema import (
     PublicRenderInput,
     private_render_inputs,
     public_render_inputs,
+    public_visual_media_kinds,
     resolve_public_render_inputs,
 )
 from app.execution.models import Artifact
@@ -42,8 +43,8 @@ async def _inputs(
     project_id: UUID,
     document: dict[str, Any],
     instructions: list[dict[str, Any]],
-) -> tuple[list[PublicRenderInput], dict[UUID, Artifact | MediaSource]]:
-    public = public_render_inputs(document)
+    public: list[PublicRenderInput],
+) -> dict[UUID, Artifact | MediaSource]:
     checked = await resolve_public_render_inputs(session, project_id, public)
     rows = await resolve_render_sources(session, project_id, instructions, checked)
     for clip in document["clips"]:
@@ -68,7 +69,7 @@ async def _inputs(
         if music is None:
             raise ValidationAppError("当前项目的背景音乐不可用")
         rows[music.id] = music
-    return public, rows
+    return rows
 
 
 async def freeze_typed_film(session: AsyncSession, edit: EditSession) -> dict[str, str]:
@@ -78,17 +79,21 @@ async def freeze_typed_film(session: AsyncSession, edit: EditSession) -> dict[st
 
 async def freeze_typed_film_inputs(
     session: AsyncSession, edit: EditSession,
+    *, public: list[PublicRenderInput] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, object]]]:
     document = dict(edit.timeline)
+    if public is None:
+        public = await public_render_inputs(session, edit.project_id, document)
     plan = build_render_plan(
         edit_session_id=edit.id,
         timeline_version=edit.version,
         timeline_hash=timeline_hash(document),
         episode_id=edit.episode_id,
         document=document,
+        public_visual_kinds=public_visual_media_kinds(public),
     )
-    _, rows = await _inputs(
-        session, edit.project_id, document, [asdict(c) for c in plan.instructions]
+    rows = await _inputs(
+        session, edit.project_id, document, [asdict(c) for c in plan.instructions], public,
     )
     grants = await freeze_private_render_grants(
         session, edit.project_id, private_render_inputs(document),
@@ -110,15 +115,19 @@ async def render_typed_film(
     document = snapshot["timeline"]
     if timeline_hash(document) != snapshot.get("timeline_hash"):
         raise ValidationAppError("冻结的剪辑版本不一致")
+    public = await public_render_inputs(session, project_id, document)
+    if [item.model_dump(mode="json") for item in public] != snapshot.get("public_inputs", []):
+        raise ValidationAppError("冻结的公共素材选择不一致")
     plan = build_render_plan(
         edit_session_id=UUID(snapshot["edit_session_id"]),
         timeline_version=snapshot["timeline_version"],
         timeline_hash=snapshot["timeline_hash"],
         episode_id=UUID(snapshot["episode_id"]) if snapshot.get("episode_id") else None,
         document=document,
+        public_visual_kinds=public_visual_media_kinds(public),
     )
     instructions = [asdict(c) for c in plan.instructions]
-    public, rows = await _inputs(session, project_id, document, instructions)
+    rows = await _inputs(session, project_id, document, instructions, public)
     private_inputs = private_render_inputs(document)
     if "private_source_grants" in snapshot:
         private = private_grants(snapshot["private_source_grants"])

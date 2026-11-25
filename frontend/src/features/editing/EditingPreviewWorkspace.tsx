@@ -10,7 +10,7 @@ import { timelineGeometry } from "./timelineGeometry";
 import { timelineCopy as copy } from "./timelineCopy";
 import { ApiError } from "../../lib/api";
 import { editingClipLabel, timelineTime } from "./clipPresentation";
-import type { ProjectAssetSources } from "./cutSource";
+import type { ProjectAssetSources, PublicVisualKinds } from "./cutSource";
 
 export function EditingPreviewWorkspace({
   projectId,
@@ -19,7 +19,7 @@ export function EditingPreviewWorkspace({
   draft,
   dirty,
   projectSources,
-  publicDraftStills,
+  publicDraftKinds,
   selectedIndex,
   onSelectClip,
   onReorder,
@@ -31,7 +31,7 @@ export function EditingPreviewWorkspace({
   draft: EditableTimeline;
   dirty: boolean;
   projectSources?: ProjectAssetSources;
-  publicDraftStills?: ReadonlySet<string>;
+  publicDraftKinds?: PublicVisualKinds;
   selectedIndex: number;
   onSelectClip: (index: number) => void;
   onReorder: (from: number, to: number) => void;
@@ -180,7 +180,11 @@ export function EditingPreviewWorkspace({
                   projectId={projectId}
                   sessionId={sessionId}
                   projectSources={projectSources}
-                  publicDraftStills={publicDraftStills}
+                  publicDraftKinds={publicDraftKinds}
+                  verifiedPublicKind={
+                    plan?.clips.find((item) => item.clip_id === draft.clips[selectedIndex]?.id)
+                      ?.visual_media_kind
+                  }
                   clips={draft.clips}
                   selectedIndex={selectedIndex}
                   seekRequest={sourceSeek}
@@ -273,7 +277,7 @@ export function EditingPreviewWorkspace({
         projectId={projectId}
         sessionId={sessionId}
         projectSources={projectSources}
-        publicDraftStills={publicDraftStills}
+        publicDraftKinds={publicDraftKinds}
         clips={draft.clips}
         selectedIndex={selectedIndex}
         plan={plan}

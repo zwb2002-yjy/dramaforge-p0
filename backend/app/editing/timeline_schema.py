@@ -272,7 +272,9 @@ async def _verify_public_material(
             "public media is unavailable for this use",
             details={"code": "EDIT_SOURCE_NOT_ADOPTED", "clip_index": index},
         )
-    if artifact.artifact_type not in media_kinds:
+    if artifact.artifact_type not in media_kinds or (
+        artifact.artifact_type == "image" and not artifact.mime_type.startswith("image/")
+    ):
         raise ValidationAppError(
             "public media kind does not match the clip",
             details={"code": "EDIT_SOURCE_NO_MEDIA", "clip_index": index},
@@ -290,8 +292,9 @@ class PublicRenderInput(BaseModel):
     artifact_hash: str
 
 
-def public_render_inputs(
-    document: dict[str, Any], *, include_muted: bool = False,
+async def public_render_inputs(
+    session: AsyncSession, project_id: UUID, document: dict[str, Any],
+    *, include_muted: bool = False,
 ) -> list[PublicRenderInput]:
     inputs: list[PublicRenderInput] = []
     for index, clip in enumerate(document.get("clips", [])):
@@ -309,18 +312,36 @@ def public_render_inputs(
             saved = clip.get(snapshot_field) or {}
             if not isinstance(saved, dict):
                 raise _invalid("invalid saved public media", clip_index=index)
-            kind = saved.get("media_kind", slot)
-            if kind not in (("audio",) if slot == "audio" else ("image", "video")):
-                raise _invalid("public media kind does not match the clip", clip_index=index)
             try:
-                inputs.append(PublicRenderInput.model_validate({
-                    "source": raw, "clip_index": index, "media_kind": kind,
-                    "artifact_id": saved.get("artifact_id"),
-                    "artifact_hash": saved.get("artifact_hash"),
-                }))
+                source = ClipSource.model_validate(raw)
             except ValidationError as exc:
                 raise _invalid("invalid saved public media", clip_index=index) from exc
+            prior = _observed_artifact(source, saved)
+            if prior is None:
+                raise _invalid("missing saved public media identity", clip_index=index)
+            allowed = ("audio",) if slot == "audio" else ("image", "video")
+            kind = saved.get("media_kind")
+            if kind is None:
+                # Older observations did not record the decoded media kind. Resolve only
+                # the authorized fixed item, then match the original immutable observation.
+                media = await _verify_public_material(
+                    session, project_id=project_id, source=source, index=index,
+                    media_kinds=allowed, purpose="export",
+                )
+                if (media.id, media.content_hash) != prior:
+                    raise _invalid("saved public media changed", clip_index=index)
+                kind = media.artifact_type
+            if kind not in allowed:
+                raise _invalid("public media kind does not match the clip", clip_index=index)
+            inputs.append(PublicRenderInput(
+                source=source, clip_index=index, media_kind=cast(EditMediaKind, kind),
+                artifact_id=prior[0], artifact_hash=prior[1],
+            ))
     return inputs
+
+
+def public_visual_media_kinds(inputs: list[PublicRenderInput]) -> dict[str, str]:
+    return {str(item.artifact_id): item.media_kind for item in inputs if item.media_kind != "audio"}
 
 
 async def resolve_public_render_inputs(
@@ -573,7 +594,7 @@ async def _observe_source(
         "artifact_id": str(media_artifact.id) if media_artifact else None,
         "confirmed_at": datetime.now(UTC).isoformat(),
         **({"media_kind": media_artifact.artifact_type}
-           if source.kind == "asset_version" and media_artifact else {}),
+           if source.kind in ("asset_version", "public_material") and media_artifact else {}),
     }
 
 
@@ -737,6 +758,7 @@ async def normalize_timeline_for_save(
     episode_id: UUID | None = None,
     previous_timeline: dict[str, object] | None = None,
     session_version: int | None = None,
+    include_legacy_public_media_kind: bool = False,
 ) -> dict[str, object]:
     """Return the exact document to persist, or fail closed.
 
@@ -782,6 +804,21 @@ async def normalize_timeline_for_save(
                 media_kind=media_kind,
                 previous=previous,
             )
+            old_source_field = "audio_source" if field == "audio_selection_snapshot" else "source"
+            old_source = old.get(old_source_field)
+            if (
+                source.kind == "public_material"
+                and isinstance(old_source, dict)
+                and {key: value for key, value in old_source.items() if value is not None}
+                == source.model_dump(mode="json", exclude_none=True)
+                and (
+                    verified is None
+                    or _observed_artifact(source, previous) != (verified.id, verified.content_hash)
+                    or isinstance(previous, dict)
+                    and previous.get("media_kind") not in (None, verified.artifact_type)
+                )
+            ):
+                raise _invalid("saved public media changed", clip_index=index)
             if verified is not None and verified.artifact_type == "image" and (
                 clip.duration_seconds <= 0 or clip.source_in_seconds != 0
                 or clip.source_out_seconds is not None
@@ -796,6 +833,12 @@ async def normalize_timeline_for_save(
             )
             if isinstance(previous, dict) and _same_observation(previous, observed):
                 payload[field] = dict(previous)
+                if (
+                    source.kind == "public_material"
+                    and previous.get("media_kind") is None
+                    and (include_legacy_public_media_kind or observed.get("media_kind") == "image")
+                ):
+                    payload[field]["media_kind"] = observed["media_kind"]
             else:
                 initial = previous.get("initial_source") if isinstance(previous, dict) else None
                 old_clip = previous_legacy.get(clip.id, {})

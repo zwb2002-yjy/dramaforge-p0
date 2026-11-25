@@ -5,9 +5,11 @@ import { timelineCopy as copy } from "./timelineCopy";
 import {
   assetCutMedia,
   publicCutUrl,
-  publicStillUrl,
+  publicSourceKey,
+  publicVisualKind,
   shotArtifactId,
   type ProjectAssetSources,
+  type PublicVisualKinds,
 } from "./cutSource";
 import { editingClipLabel } from "./clipPresentation";
 import { Badge, SectionHeader } from "../../components/ui";
@@ -29,7 +31,8 @@ export function EditingSourcePreview({
   projectId,
   sessionId,
   projectSources,
-  publicDraftStills,
+  publicDraftKinds,
+  verifiedPublicKind,
   clips,
   selectedIndex,
   seekRequest,
@@ -39,7 +42,8 @@ export function EditingSourcePreview({
   projectId: string;
   sessionId?: string;
   projectSources?: ProjectAssetSources;
-  publicDraftStills?: ReadonlySet<string>;
+  publicDraftKinds?: PublicVisualKinds;
+  verifiedPublicKind?: "image" | "video";
   clips: EditableClip[];
   selectedIndex?: number;
   seekRequest?: { progress: number; revision: number };
@@ -52,12 +56,12 @@ export function EditingSourcePreview({
   const clip = clips[index];
   const artifactId = shotArtifactId(clip);
   const asset = assetCutMedia(projectId, sessionId, clip, "source", projectSources);
+  const publicKind = publicVisualKind(clip, publicDraftKinds, verifiedPublicKind);
+  const publicUrl = publicKind ? publicCutUrl(projectId, clip, "source") : undefined;
   const still =
-    asset?.kind === "image" ? asset.url : publicStillUrl(projectId, clip, publicDraftStills);
+    asset?.kind === "image" ? asset.url : publicKind === "image" ? publicUrl : undefined;
   const sourceUrl =
-    asset?.url ??
-    publicCutUrl(projectId, clip, "source") ??
-    (artifactId ? artifactContentUrl(projectId, artifactId) : undefined);
+    asset?.url ?? publicUrl ?? (artifactId ? artifactContentUrl(projectId, artifactId) : undefined);
   useLayoutEffect(() => {
     const video = videoRef.current;
     if (video && !video.paused) video.pause();
@@ -108,7 +112,11 @@ export function EditingSourcePreview({
           aria-label={`片段 ${index + 1} 原始视频预览`}
         />
       ) : (
-        <p>暂无可预览的片段。可选用本项目的已采用素材。</p>
+        <p>
+          {publicSourceKey(clip?.source)
+            ? "请在剪辑预览中核对这个已保存的公共素材。"
+            : "暂无可预览的片段。可选用本项目的已采用素材。"}
+        </p>
       )}
     </section>
   );

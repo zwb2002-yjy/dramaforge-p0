@@ -55,8 +55,9 @@ import {
   isAssetSource,
   publicCutUrl,
   publicSourceKey,
-  publicStillUrl,
+  publicVisualKind,
   type CutSourceSelection,
+  type PublicVisualKinds,
 } from "./cutSource";
 import { EditingSourceInventory } from "./EditingSourceInventory";
 import { editingClipLabel } from "./clipPresentation";
@@ -271,7 +272,7 @@ export function EditingWorkspace({
   );
   const currentSessionVersion = persistedSession.data?.version;
   const [publicPickerOpen, setPublicPickerOpen] = useState(false);
-  const [publicDraftStills, setPublicDraftStills] = useState<ReadonlySet<string>>(() => new Set());
+  const [publicDraftKinds, setPublicDraftKinds] = useState<PublicVisualKinds>(() => new Map());
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const projectAssets = useInfiniteQuery({
     queryKey: queryKeys.editing.assetSources(projectId),
@@ -302,7 +303,7 @@ export function EditingWorkspace({
         label: `${isProjectAsset || isPublic ? "片段" : "镜头"} ${index + 1}`,
         still:
           assetCutMedia(projectId, sessionId, clip, "source", projectSources)?.kind === "image" ||
-          Boolean(publicStillUrl(projectId, clip, publicDraftStills)),
+          (isPublic && publicVisualKind(clip, publicDraftKinds) !== "video"),
         audio: assetCutMedia(projectId, sessionId, clip, "audio_source", projectSources),
       },
     };
@@ -322,11 +323,11 @@ export function EditingWorkspace({
   };
 
   function applyPickedSource(selection: CutSourceSelection) {
-    const publicKey =
-      selection.mediaKind === "image" ? publicSourceKey(selection.source) : undefined;
-    if (publicKey) {
-      setPublicDraftStills((current) =>
-        current.has(publicKey) ? current : new Set([...current, publicKey]),
+    const publicKey = publicSourceKey(selection.source);
+    const kind = selection.mediaKind;
+    if (publicKey && kind !== "audio") {
+      setPublicDraftKinds((current) =>
+        current.get(publicKey) === kind ? current : new Map(current).set(publicKey, kind),
       );
     }
     const id = timeline.applyCutSource(selection, String(draft?.clips[clipIndex]?.id ?? ""));
@@ -650,7 +651,7 @@ export function EditingWorkspace({
                 draft={draft}
                 dirty={dirty}
                 projectSources={projectSources}
-                publicDraftStills={publicDraftStills}
+                publicDraftKinds={publicDraftKinds}
                 selectedIndex={clipIndex}
                 onSelectClip={selectClip}
                 onUpdateClip={(index, clip) => {

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from copy import deepcopy
 from uuid import UUID, uuid4
 
 import pytest
@@ -168,6 +169,39 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
         assert (await agent.client.get(path)).json()["version"] == 1
         saved = await patch(path + "/timeline", headers=agent.headers, json=save)
         assert saved.status_code == 200, saved.text
+        observation = "audio_selection_snapshot" if kind == "audio" else "selection_snapshot"
+        saved_document = saved.json()["timeline"]
+        assert saved_document["clips"][0][observation]["media_kind"] == kind
+
+        async def store_fixture_document(document):
+            async with admin() as db:
+                row = await db.get(EditSession, edit.id)
+                assert row is not None
+                row.timeline = document
+                await db.commit()
+
+        # Older saves had no media-kind discriminator. The fixed item and the
+        # server's original artifact observation are still the only authority.
+        legacy_document = deepcopy(saved_document)
+        legacy_document["clips"][0][observation].pop("media_kind")
+        await store_fixture_document(legacy_document)
+        current_input = {**save, "expected_session_version": saved.json()["version"]}
+        preview = await post(path + "/preview-plan", headers=agent.headers, json=current_input)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["clips"][0]["visual_media_kind"] == (
+            "image" if kind == "image" else "video"
+        )
+        assert (await agent.client.get(path)).json()["timeline"] == legacy_document
+        if kind == "image":
+            unverified_document = deepcopy(legacy_document)
+            unverified_document["clips"][0][observation].pop("artifact_hash")
+            await store_fixture_document(unverified_document)
+            unverified = await post(
+                path + "/preview-plan", headers=agent.headers, json=current_input,
+            )
+            assert unverified.status_code == 422 and not reads
+            await store_fixture_document(legacy_document)
+
         denied = await post(path + "/exports", headers=agent.headers, json=receipt)
         assert denied.status_code == 422 and "EDIT_SOURCE_NOT_ADOPTED" in denied.text
         assert (await agent.client.get(path + "/export")).status_code == 422
