@@ -107,6 +107,15 @@ export const ShotInspector = memo(function ShotInspector({
     setPromptsOpen(false);
   }
   const handledFocus = useRef<number | null>(null);
+  const changePromptsOpen = useCallback(
+    (open: boolean) => {
+      if (!open && focusRequest?.focus === "prompts") {
+        handledFocus.current = focusRequest.revision;
+      }
+      setPromptsOpen(open);
+    },
+    [focusRequest],
+  );
   const currentVisit = useRef<symbol | null>(null);
   const currentDirty = useRef(designDirty);
   const setShotDirectorScope = useContext(SetShotDirectorScope);
@@ -173,12 +182,36 @@ export const ShotInspector = memo(function ShotInspector({
 
   // Deep links (?tool=…) and canvas entries reveal one section and bring it
   // into view. Nothing here writes a fact.
-  // A request is handled once, as soon as the selected Shot has rendered.
   useEffect(() => {
-    if (!shot || !focusRequest?.focus || !root.current) return;
+    if (!shotScope || !focusRequest?.focus || !root.current) return;
     if (handledFocus.current === focusRequest.revision) return;
-    handledFocus.current = focusRequest.revision;
     const focus = focusRequest.focus;
+    if (focus === "prompts") {
+      if (!promptsOpen) {
+        setPromptsOpen(true);
+        return;
+      }
+      const section = root.current.querySelector<HTMLElement>(
+        '[data-testid="shot-design-prompts"]',
+      );
+      if (!section) return;
+      // The disclosure mounts its editor lazily and animates its height.
+      const observer = new ResizeObserver(() => {
+        const prompt = section.querySelector<HTMLTextAreaElement>("textarea");
+        if (
+          !prompt?.offsetHeight ||
+          prompt.getBoundingClientRect().bottom > section.getBoundingClientRect().bottom
+        ) {
+          return;
+        }
+        handledFocus.current = focusRequest.revision;
+        prompt.scrollIntoView?.({ block: "center" });
+        observer.disconnect();
+      });
+      observer.observe(section);
+      return () => observer.disconnect();
+    }
+    handledFocus.current = focusRequest.revision;
     if (focus === "design") {
       root.current.scrollIntoView?.({ block: "start" });
       root.current
@@ -190,13 +223,10 @@ export const ShotInspector = memo(function ShotInspector({
     const target = root.current.querySelector<HTMLElement>(
       focus === "generate"
         ? '[data-testid="shot-production-actions"]'
-        : focus === "prompts"
-          ? '[data-testid="shot-design-prompts"]'
-          : '[data-testid="shot-inspector-director"]',
+        : '[data-testid="shot-inspector-director"]',
     );
-    if (focus === "prompts") setPromptsOpen(true);
     target?.scrollIntoView?.({ block: "nearest" });
-  }, [focusRequest, shot]);
+  }, [focusRequest, promptsOpen, shotScope]);
 
   if (!shot) {
     return (
@@ -252,7 +282,7 @@ export const ShotInspector = memo(function ShotInspector({
           />
         }
         promptsOpen={promptsOpen}
-        onPromptsOpenChange={setPromptsOpen}
+        onPromptsOpenChange={changePromptsOpen}
         production={(control) => (
           <ShotProductionActions
             key={`production:${shotScope}`}

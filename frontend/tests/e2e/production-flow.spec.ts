@@ -16,17 +16,22 @@ const stageKeys = [
 
 async function setup(page: Page, summaryMissing = false) {
   const writes: string[] = [];
-  const referenceReads: string[] = [];
+  const bindingReads: string[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
+    if (
+      request.method() === "GET" &&
+      /^\/api\/v1\/projects\/[^/]+\/shots\/[^/]+\/references$/.test(path)
+    ) {
+      bindingReads.push(path);
+    }
     // This POST resolves existing references without persisting or generating.
     if (
       request.method() === "POST" &&
       /^\/api\/v1\/projects\/[^/]+\/shots\/[^/]+\/references\/resolve$/.test(path)
     ) {
-      referenceReads.push(path);
       return;
     }
     if (
@@ -78,13 +83,13 @@ async function setup(page: Page, summaryMissing = false) {
           },
     ),
   );
-  return { writes, errors, state, referenceReads };
+  return { writes, errors, state, bindingReads };
 }
 
 test("production exposes the whole read-only flow and links a failure to the exact shot", async ({
   page,
 }) => {
-  const { writes, errors, referenceReads } = await setup(page);
+  const { writes, errors, bindingReads } = await setup(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`/projects/${PROJECT_ID}/production`);
   const flow = page.getByRole("region", { name: "制作流程", exact: true });
@@ -117,9 +122,10 @@ test("production exposes the whole read-only flow and links a failure to the exa
   await target.click();
   await expect(page).toHaveURL(new RegExp(`/scenes/${SCENE_ID}\\?shotId=${SHOT_ID}$`));
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
+  await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SHOT_ID);
   await expect
-    .poll(() => referenceReads)
-    .toContain(`/api/v1/projects/${PROJECT_ID}/shots/${SHOT_ID}/references/resolve`);
+    .poll(() => bindingReads)
+    .toContain(`/api/v1/projects/${PROJECT_ID}/shots/${SHOT_ID}/references`);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 });
