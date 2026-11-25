@@ -1,17 +1,27 @@
 import { apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
 
-import type { components } from "../../shared/api/generated";
+import type { components, paths } from "../../shared/api/generated";
 import type { ProductionGoal, ProductionPlanRef } from "../director/api";
 
 export type AssetRead = components["schemas"]["AssetRead"];
 export type AssetAdoptionReceiptRead = components["schemas"]["AssetAdoptionReceiptRead"];
 export type AssetAdoptionEligibility = components["schemas"]["AssetAdoptionEligibilityRead"];
 export type AssetPublicDisplay = Required<components["schemas"]["PublicDisplayBody"]>;
-export type AssetPublicRegistration = {
-  eligibility_fingerprint: string;
+type DefinedFields<Schema, Key extends keyof Schema> = {
+  [Field in Key]-?: NonNullable<Schema[Field]>;
+};
+type AssetPublicRegistration = DefinedFields<
+  components["schemas"]["AssetFromArtifactBody"],
+  "eligibility_fingerprint"
+> & {
   public_display: AssetPublicDisplay;
 };
-export type AssetAdoptionTarget = { artifact_id: string } | { asset_version_id: string };
+type AssetAdoptionQuery = NonNullable<
+  paths["/api/v1/projects/{project_id}/assets/adoption-eligibility"]["get"]["parameters"]["query"]
+>;
+export type AssetAdoptionTarget =
+  | DefinedFields<AssetAdoptionQuery, "artifact_id">
+  | DefinedFields<AssetAdoptionQuery, "asset_version_id">;
 export type AssetTagRead = components["schemas"]["AssetTagRead"];
 export type AssetVersionRead = components["schemas"]["AssetVersionRead"];
 export type AssetCardRead = components["schemas"]["AssetCardRead"];
