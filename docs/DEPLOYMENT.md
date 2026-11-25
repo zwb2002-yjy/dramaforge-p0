@@ -374,7 +374,9 @@ committing them, preserve the named volumes, route the single HTTP entrypoint an
 verify installation, first-owner bootstrap, health and backup/restore in the target
 environment before claiming compatibility.
 
-## 机构版部署与恢复目标（D7设计，未实施）
+## 机构版部署与恢复目标（D7）
+
+Windows／WSL2 隔离目标机已完成正式离线包安装、同版服务重启和空目标冷备恢复。候选和实际回执见[执行状态](implementation/EXECUTION_STATUS.md)。现用实例升级与正式发布按 Owner 确认的窗口办理。
 
 Owner N03要求保留现有本地方式：Windows + 当前WSL2/Docker Desktop Linux容器，浏览器入口沿127.0.0.1:8080。
 Ubuntu是现有WSL发行版，不把应用Bookworm/Alpine基础镜像强制换Ubuntu；不新增桌面客户端、第二Runtime或消息集群。
