@@ -9,9 +9,9 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
-from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
+from app.assets.source_use import SourceUseService
 from app.config import Settings
 from app.execution.models import Artifact
 from app.providers.models import ArtifactReferenceToken
@@ -19,6 +19,7 @@ from app.providers.reference_delivery import (
     issue_artifact_reference,
     read_public_reference_bytes,
     resolve_public_reference,
+    resolve_reference_for_runtime,
 )
 from app.shared.base import Base
 from app.shared.errors import NotFoundError, ValidationAppError
@@ -27,6 +28,8 @@ from app.storage.minio_store import get_object_store, reset_object_store_for_tes
 from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from fixtures.reference_delivery_seed import seed_reference_delivery
 
 
 @pytest.fixture
@@ -111,6 +114,15 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
     second = await _seed_artifact(
         session, user=user, workspace=workspace, suffix="second", data=second_bytes
     )
+    first_project = await session.get(Project, first.project_id)
+    second_project = await session.get(Project, second.project_id)
+    assert first_project is not None and second_project is not None
+    first_seed = await seed_reference_delivery(
+        session, project=first_project, owner=user, source=first,
+    )
+    second_seed = await seed_reference_delivery(
+        session, project=second_project, owner=user, source=second,
+    )
     settings = Settings(
         app_env="test",
         reference_public_base_url="https://references.example",
@@ -119,15 +131,17 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
     first_grant = await issue_artifact_reference(
         session,
         artifact=first,
-        workspace_id=workspace.id,
-        created_by_user_id=user.id,
+        project=first_project,
+        run=first_seed.run,
+        authority=first_seed.authority,
         settings=settings,
     )
     second_grant = await issue_artifact_reference(
         session,
         artifact=second,
-        workspace_id=workspace.id,
-        created_by_user_id=user.id,
+        project=second_project,
+        run=second_seed.run,
+        authority=second_seed.authority,
         settings=settings,
     )
     first_token = urlsplit(first_grant.url).path.rsplit("/", 1)[-1]
@@ -172,7 +186,7 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
 
 @pytest.mark.asyncio
 async def test_reference_issuance_requires_project_egress_admission(
-    session: AsyncSession,
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user = User(
         email=f"reference-egress-{uuid4().hex}@example.com",
@@ -188,56 +202,80 @@ async def test_reference_issuance_requires_project_egress_admission(
         session, user=user, workspace=workspace, suffix="egress", data=b"\x89PNG\r\n\x1a\nx",
     )
     project = await session.get(Project, artifact.project_id)
+    assert project is not None
+    await SourceUseService(session, project=project, actor=user).declare(
+        artifact_id=artifact.id, allowed_uses=["creation", "external_processing"],
+        statement="Synthetic source for the domain test", request_key="reference-purpose",
+    )
     settings = Settings(
         app_env="test",
         reference_public_base_url="https://references.example",
         reference_token_ttl_seconds=60,
     )
-    # The historical default path keeps working and records its admission.
-    await issue_artifact_reference(
-        session, artifact=artifact, workspace_id=workspace.id,
-        created_by_user_id=user.id, settings=settings,
+    seed = await seed_reference_delivery(
+        session, project=project, owner=user, source=artifact, allowed=True,
     )
-    token = await session.scalar(select(ArtifactReferenceToken))
-    assert token is not None
-    assert token.egress_admission["decision"] == "allowed"
-    assert token.egress_admission["reason_code"] == "legacy_current"
-    before = await session.scalar(select(func.count()).select_from(ArtifactReferenceToken))
-    # Strict policy refuses without a declared destination and creates no grant.
-    destination = ProviderDestinationRevision(
-        workspace_id=workspace.id, binding_ref=str(uuid4()), revision=1,
-        origin_expected_revision=0, upstream_origin="https://api.example.cn:443",
-        processing_location="external", purposes=["reference_delivery"],
-        declaration_hash="a" * 64, configuration_hash="b" * 64,
-        route_manifest={"schema_version": 1}, location_evidence={}, created_by=user.id,
+    from app.providers import reference_delivery
+
+    monkeypatch.setattr(reference_delivery, "get_settings", lambda: settings)
+    resolved = await resolve_reference_for_runtime(
+        session, project=project, run=seed.run, role="reference_image", artifact=artifact,
+        content_bytes=None, mime_type=artifact.mime_type, fingerprint=artifact.content_hash,
+        provider_type=seed.connection.provider_type, reference_transport="public_url",
+        reference_authority=seed.authority,
     )
-    session.add(destination)
-    await session.flush()
-    await ProjectDataPolicy(session, actor=user, project=project).put(
-        expected_revision=0, mode="allowlisted",
-        allowed_destination_revision_ids=[str(destination.id)],
-        allowed_purposes=["reference_delivery"],
+    assert resolved.content_url is not None
+    token = resolved.content_url.rsplit("/", 1)[-1]
+    record = await session.scalar(select(ArtifactReferenceToken))
+    assert record is not None and record.egress_admission is not None
+    assert record.egress_admission["schema_version"] == 2
+    assert record.egress_admission["destination_revision_id"] == str(seed.destination.id)
+    assert (await resolve_public_reference(session, token=token)).artifact_id == artifact.id
+
+    policy = ProjectDataPolicy(session, actor=user, project=project)
+    await policy.put(
+        expected_revision=1, mode="allowlisted",
+        allowed_destination_revision_ids=[str(seed.destination.id)],
+        allowed_purposes=["image_generation"],
     )
-    with pytest.raises(ValidationAppError) as missing:
+    with pytest.raises(ValidationAppError) as missing_purpose:
         await issue_artifact_reference(
-            session, artifact=artifact, workspace_id=workspace.id,
-            created_by_user_id=user.id, settings=settings,
+            session, artifact=artifact, project=project, run=seed.run,
+            authority=seed.authority,
         )
-    assert missing.value.details["code"] == "EGRESS_DESTINATION_REQUIRED"
+    assert missing_purpose.value.details["code"] == "EGRESS_PURPOSE_NOT_ALLOWED"
     assert await session.scalar(
         select(func.count()).select_from(ArtifactReferenceToken)
-    ) == before
-    # A local-only policy cannot mint a public reference for an external fetch.
-    await ProjectDataPolicy(session, actor=user, project=project).put(
-        expected_revision=1, mode="local_only",
+    ) == 1
+
+    from app.api.v1.provider_references import provider_reference_get, provider_reference_head
+
+    async def unexpected_io(*args: object, **kwargs: object) -> bytes:
+        raise AssertionError("a denied reference must not read object bytes")
+
+    from app.api.v1 import provider_references
+
+    monkeypatch.setattr(provider_references, "read_public_reference_bytes", unexpected_io)
+    for handler, method in ((provider_reference_get, "GET"), (provider_reference_head, "HEAD")):
+        with pytest.raises(NotFoundError):
+            await handler(token, _request(method), session)
+    await policy.put(
+        expected_revision=2, mode="local_only",
         allowed_destination_revision_ids=[], allowed_purposes=[],
     )
     with pytest.raises(ValidationAppError) as local:
         await issue_artifact_reference(
-            session, artifact=artifact, workspace_id=workspace.id,
-            created_by_user_id=user.id, settings=settings,
+            session, artifact=artifact, project=project, run=seed.run,
+            authority=seed.authority, settings=settings,
         )
     assert local.value.details["code"] == "EGRESS_LOCAL_ONLY"
-    assert await session.scalar(
-        select(func.count()).select_from(ArtifactReferenceToken)
-    ) == before
+    await policy.put(
+        expected_revision=3, mode="allowlisted",
+        allowed_destination_revision_ids=[str(seed.destination.id)],
+        allowed_purposes=["image_generation", "reference_delivery"],
+    )
+    assert (await resolve_public_reference(session, token=token)).artifact_id == artifact.id
+    record.egress_admission = {"schema_version": 1, "decision": "allowed"}
+    await session.flush()
+    with pytest.raises(NotFoundError):
+        await resolve_public_reference(session, token=token)

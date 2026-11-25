@@ -11,17 +11,22 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.egress_admission import EgressAdmission
 from app.access.models import Project
 from app.assets.models import AssetVersion
 from app.assets.render_lineage import sqlite_render_lineage
 from app.config import Settings, get_settings
 from app.execution.branches import branch_priority
-from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun
-from app.providers.models import ArtifactReferenceToken
+from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun, ProviderOperation
+from app.providers.models import ArtifactReferenceToken, ProviderConnectionRevision
+from app.providers.reference_authority import (
+    ReferenceDeliveryAuthority,
+    admit_reference_delivery,
+    matches_admitted_reference_destination,
+)
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.storage.minio_store import ObjectStore, get_object_store
 
@@ -172,21 +177,16 @@ async def issue_artifact_reference(
     session: AsyncSession,
     *,
     artifact: Artifact,
-    workspace_id: UUID,
-    created_by_run_id: UUID | None = None,
-    created_by_user_id: UUID | None = None,
+    project: Project,
+    run: NodeRun,
+    authority: ReferenceDeliveryAuthority,
     settings: Settings | None = None,
-    destination_id: UUID | None = None,
-    processing_location: str = "external",
     publication_id: UUID | None = None,
     publication_item_id: UUID | None = None,
     public_asset_link_id: UUID | None = None,
     owner_user_id: UUID | None = None,
 ) -> ArtifactReferenceGrant:
-    if (created_by_run_id is None) == (created_by_user_id is None):
-        raise ValueError("reference grant requires exactly one audited creator")
-    project = await session.get(Project, artifact.project_id)
-    if project is None or project.workspace_id != workspace_id:
+    if run.project_id != project.id or artifact.project_id != project.id:
         raise NotFoundError("reference Artifact not found")
     if (
         artifact.storage_state != "available"
@@ -200,18 +200,7 @@ async def issue_artifact_reference(
         )
     # A public reference URL is an outbound path: the project policy is checked
     # before a token exists, so a refusal leaves no redeemable grant behind.
-    admission = await EgressAdmission(session).decide(
-        project,
-        purpose="reference_delivery",
-        required_purposes=["reference_delivery"],
-        destination_id=destination_id,
-        processing_location=processing_location,
-    )
-    if not admission.allowed:
-        raise ValidationAppError(
-            "项目外发策略不允许签发本次引用地址",
-            details={"code": admission.reason_code},
-        )
+    admission = await admit_reference_delivery(session, project, authority)
     cfg = settings or get_settings()
     origin = _public_origin(cfg)
     token = secrets.token_urlsafe(32)
@@ -270,14 +259,19 @@ async def issue_artifact_reference(
             )
     session.add(
         ArtifactReferenceToken(
-            workspace_id=workspace_id,
-            project_id=artifact.project_id,
+            workspace_id=project.workspace_id,
+            project_id=project.id,
             artifact_id=artifact.id,
             token_hash=token_hash,
             expires_at=expires_at,
-            created_by_run_id=created_by_run_id,
-            created_by_user_id=created_by_user_id,
-            egress_admission=admission.evidence(),
+            created_by_run_id=run.id,
+            egress_admission={
+                **admission.evidence(),
+                "schema_version": 2,
+                "authority": authority.model_dump(mode="json"),
+                "artifact_hash": artifact.content_hash,
+                "attempt_no": run.attempt_no,
+            },
             publication_id=publication_id,
             publication_item_id=publication_item_id,
             public_asset_link_id=public_asset_link_id,
@@ -322,6 +316,7 @@ async def resolve_reference_for_runtime(
     fingerprint: str | None,
     provider_type: str,
     reference_transport: str | None = None,
+    reference_authority: ReferenceDeliveryAuthority | None = None,
     publication_id: UUID | None = None,
     publication_item_id: UUID | None = None,
     public_asset_link_id: UUID | None = None,
@@ -344,11 +339,16 @@ async def resolve_reference_for_runtime(
                 "public-URL reference requires a bound image artifact",
                 details={"code": "REFERENCE_ARTIFACT_REQUIRED"},
             )
+        if reference_authority is None:
+            raise ValidationAppError(
+                "引用地址缺少冻结目的地", details={"code": "REFERENCE_DESTINATION_UNAVAILABLE"},
+            )
         grant = await issue_artifact_reference(
             session,
             artifact=artifact,
-            workspace_id=project.workspace_id,
-            created_by_run_id=run.id,
+            project=project,
+            run=run,
+            authority=reference_authority,
             publication_id=publication_id,
             publication_item_id=publication_item_id,
             public_asset_link_id=public_asset_link_id,
@@ -420,6 +420,93 @@ WITH RECURSIVE media(id, depth) AS (
 """
 
 
+async def _verify_sqlite_reference_authority(
+    session: AsyncSession, record: ArtifactReferenceToken, artifact: Artifact,
+) -> None:
+    """Match the Postgres narrow read before exposing even the object location."""
+    evidence = record.egress_admission or {}
+    if (
+        not isinstance(evidence, dict) or evidence.get("schema_version") != 2
+        or evidence.get("decision") != "allowed"
+        or evidence.get("purpose") != "reference_delivery"
+        or evidence.get("artifact_hash") != artifact.content_hash
+        or artifact.project_id != record.project_id or artifact.artifact_type != "image"
+        or not artifact.mime_type.startswith("image/") or record.created_by_run_id is None
+    ):
+        raise NotFoundError("reference not found")
+    try:
+        authority = ReferenceDeliveryAuthority.model_validate(evidence.get("authority"))
+    except ValidationError as exc:
+        raise NotFoundError("reference not found") from exc
+    if (
+        evidence.get("destination_revision_id") != str(authority.destination_revision_id)
+        or evidence.get("processing_location") != authority.processing_location
+        or evidence.get("required_purposes") != sorted(authority.purposes())
+    ):
+        raise NotFoundError("reference not found")
+    project = await session.get(Project, record.project_id, populate_existing=True)
+    run = await session.get(NodeRun, record.created_by_run_id, populate_existing=True)
+    if (
+        project is None or project.workspace_id != record.workspace_id
+        or run is None or run.project_id != project.id
+        or type(evidence.get("attempt_no")) is not int
+        or run.attempt_no != evidence.get("attempt_no")
+    ):
+        raise NotFoundError("reference not found")
+    operation = await session.scalar(select(ProviderOperation).where(
+        ProviderOperation.node_run_id == run.id,
+        ProviderOperation.attempt_no == run.attempt_no,
+        ProviderOperation.purpose == "primary",
+        ProviderOperation.status.in_((
+            "submission_started", "submitted", "running", "succeeded", "unknown_submission",
+        )),
+        ProviderOperation.model_binding_id == authority.model_binding_id,
+        ProviderOperation.provider_connection_revision_id == authority.connection_revision_id,
+        ProviderOperation.catalog_entry_id == authority.catalog_entry_id,
+        ProviderOperation.capability_manifest_hash == authority.manifest_hash,
+        ProviderOperation.actual_model == authority.invoke_model_value,
+        ProviderOperation.operation_kind == (
+            "keyframe.generate" if authority.production_purpose == "image_generation"
+            else "video.generate"
+        ),
+    ).execution_options(populate_existing=True))
+    snapshot = run.input_snapshot or {}
+    identity = snapshot.get("execution_identity")
+    revision = await session.get(ProviderConnectionRevision, authority.connection_revision_id)
+    if (
+        operation is None or revision is None or not isinstance(identity, dict)
+        or operation.connection_id != revision.connection_id
+        or operation.credential_revision_id != revision.credential_revision_id
+        or operation.actual_provider != revision.provider_type
+        or operation.protocol_profile != revision.protocol_profile
+        or identity.get("provider_model_binding_id") != str(authority.model_binding_id)
+        or identity.get("connection_id") != str(revision.connection_id)
+        or identity.get("connection_revision_id") != str(revision.id)
+    ):
+        raise NotFoundError("reference not found")
+    admitted = operation.request_summary.get("egress_admission")
+    refs = identity.get("resolved_references")
+    if (
+        admitted != snapshot.get("egress")
+        or not matches_admitted_reference_destination(
+            admitted, destination_id=authority.destination_revision_id,
+            location=authority.processing_location, purpose=authority.production_purpose,
+        )
+        or identity != operation.request_summary.get("execution_identity")
+        or identity.get("request_fingerprint") != operation.request_fingerprint
+        or not isinstance(refs, list) or not any(
+            isinstance(item, dict) and item.get("artifact_id") == str(artifact.id)
+            and item.get("fingerprint") == artifact.content_hash
+            and item.get("mime_type") == artifact.mime_type for item in refs
+        )
+    ):
+        raise NotFoundError("reference not found")
+    try:
+        await admit_reference_delivery(session, project, authority)
+    except ValidationAppError as exc:
+        raise NotFoundError("reference not found") from exc
+
+
 async def resolve_public_reference(
     session: AsyncSession,
     *,
@@ -463,9 +550,11 @@ async def resolve_public_reference(
         select(ArtifactReferenceToken).where(
             ArtifactReferenceToken.token_hash == token_hash,
             ArtifactReferenceToken.expires_at > datetime.now(UTC),
-        )
+        ).execution_options(populate_existing=True)
     )
-    artifact = await session.get(Artifact, record.artifact_id) if record else None
+    artifact = (
+        await session.get(Artifact, record.artifact_id, populate_existing=True) if record else None
+    )
     if (
         record is None
         or artifact is None
@@ -473,6 +562,7 @@ async def resolve_public_reference(
         or artifact.deleted_at is not None
     ):
         raise NotFoundError("reference not found")
+    await _verify_sqlite_reference_authority(session, record, artifact)
     blocked = await session.scalar(text(_SQLITE_REFERENCE_USE_DENIED), {
         "artifact": artifact.id.hex, "is_public": record.publication_id is not None,
     })

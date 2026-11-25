@@ -49,6 +49,11 @@ from app.providers.models import (
     ProviderConnectionRevision,
     ProviderModelBinding,
 )
+from app.providers.reference_authority import (
+    ReferenceDeliveryAuthority,
+    admit_reference_delivery,
+    freeze_reference_authority,
+)
 from app.providers.reference_delivery import (
     approved_first_frame_for_video,
     runtime_reference_transport,
@@ -82,6 +87,7 @@ async def _unified_resolved_reference(
     fingerprint: str | None,
     provider_type: str,
     reference_transport: str | None = None,
+    reference_authority: ReferenceDeliveryAuthority | None = None,
     publication_id: UUID | None = None,
     publication_item_id: UUID | None = None,
     public_asset_link_id: UUID | None = None,
@@ -101,6 +107,7 @@ async def _unified_resolved_reference(
         fingerprint=fingerprint,
         provider_type=provider_type,
         reference_transport=reference_transport,
+        reference_authority=reference_authority,
         publication_id=publication_id,
         publication_item_id=publication_item_id,
         public_asset_link_id=public_asset_link_id,
@@ -799,6 +806,26 @@ async def prepare_media_submission(
             )
     compiled: CompiledImageRequest | CompiledVideoRequest
     identity_references: list[ExecutionIdentityReference] = []
+    reference_authority: ReferenceDeliveryAuthority | None = None
+
+    async def _authority_for(transport: str | None) -> ReferenceDeliveryAuthority | None:
+        nonlocal reference_authority
+        if transport != "public_url":
+            return None
+        if connection_revision is None:
+            raise ValidationAppError(
+                "引用地址缺少冻结连接修订",
+                details={"code": "EXECUTION_IDENTITY_REVISION_UNAVAILABLE"},
+            )
+        if reference_authority is None:
+            reference_authority = await freeze_reference_authority(
+                session, project=project, binding_id=binding.id,
+                connection_revision_id=connection_revision.id,
+                production_purpose="image_generation" if node_type == "keyframe"
+                else "video_generation",
+                frozen_egress=snap.get("egress"),
+            )
+        return reference_authority
 
     async def _load_workbench_reference(
         reference: Any,
@@ -871,6 +898,7 @@ async def prepare_media_submission(
             fingerprint=str(getattr(reference, "fingerprint", None) or artifact.content_hash),
             provider_type=provider_type,
             reference_transport=reference_transport,
+            reference_authority=await _authority_for(reference_transport),
             publication_id=getattr(reference, "publication_id", None),
             publication_item_id=getattr(reference, "publication_item_id", None),
             public_asset_link_id=getattr(reference, "public_asset_link_id", None),
@@ -907,6 +935,7 @@ async def prepare_media_submission(
                     fingerprint=hashlib.sha256(canonical_image_bytes).hexdigest(),
                     provider_type=provider_type,
                     reference_transport=image_reference_transport,
+                    reference_authority=await _authority_for(image_reference_transport),
                 )
             )
         identity_references = [
@@ -1000,6 +1029,7 @@ async def prepare_media_submission(
                     fingerprint=first_frame.content_hash,
                     provider_type=provider_type,
                     reference_transport=video_reference_transport,
+                    reference_authority=await _authority_for(video_reference_transport),
                 )
             ]
         identity_references = [
@@ -1246,6 +1276,8 @@ async def prepare_media_submission(
         legacy_current=not snap.get("asset_id"),
     )
     await require_frozen_create_admission(session, identity)
+    if reference_authority is not None:
+        await admit_reference_delivery(session, project, reference_authority)
     selection_snapshot["execution_identity"] = identity_json
     snap = {
         **snap,

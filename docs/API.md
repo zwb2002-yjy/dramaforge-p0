@@ -1518,6 +1518,10 @@ purpose是主业务目的，required_purposes由服务端按真实出口/载荷�
 研究Vision请求至少research_text+vision_input，对话Vision至少director_text+vision_input；
 引用URL签发/下载独立要求reference_delivery。策略和目的地声明必须同时覆盖全部required_purposes，不能只匹配其中一个。
 此集合进入预览指纹及准入证据，客户端不可裁剪；它不是同一字段的第二可写来源。
+
+引用 URL 签发沿已确认生产预览核对原绑定、连接修订、可信目的地和实际处理位置。每次 GET 与 HEAD
+都在读取对象前核对原生产请求、素材哈希、当前连接与目的地及项目策略，继续核对来源用途与固定公共成员。
+原身份缺失、目的地换版或当前许可不足时统一返回 404。已有令牌的身份来自首次签发证据。
 原任务poll/cancel/download复用创建身份，新增未知结果origin停在recovery_blocked；补齐目的地许可只恢复原任务，
 不新Create。若撤销禁止后续联系该服务，保留原事实等待明确处理，不自行换供应商。
 

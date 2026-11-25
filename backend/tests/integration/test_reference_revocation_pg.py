@@ -1,13 +1,18 @@
 """An existing Provider URL obeys committed source declarations at read time."""
 
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from app.access.models import Project, User, Workspace
+from app.access.project_data_policy import ProjectDataPolicy
 from app.api.v1.provider_references import provider_reference_get, provider_reference_head
 from app.assets.source_use import SourceUseService
 from app.config import Settings
 from app.execution.models import Artifact, NodeRun
-from app.providers.reference_delivery import issue_artifact_reference
+from app.providers.destinations import DestinationService
+from app.providers.models import ArtifactReferenceToken, ProviderConnectionRevision
+from app.providers.reference_delivery import issue_artifact_reference, resolve_public_reference
 from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 from app.storage.minio_store import get_object_store
@@ -15,9 +20,11 @@ from sqlalchemy import select, text
 from starlette.requests import Request
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from test_project_egress_pg import egress_database, migration
 
 from fixtures.final_film_seed import _seed_renderable_final_film
 from fixtures.public_asset_seed import seed_generated_artifact_lineage
+from fixtures.reference_delivery_seed import seed_reference_delivery
 
 
 @pytest.mark.parametrize("public", [False, True], ids=["private", "published"])
@@ -52,7 +59,7 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         artifact_id=source.id,
         expected_version=0,
         state="declared",
-        allowed_uses=["external_processing", "library_reference"],
+        allowed_uses=["creation", "external_processing", "library_reference"],
         statement="Synthetic fixture",
         request_key="permit",
     )
@@ -118,11 +125,13 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
             "public_asset_link_id": link.id,
             "owner_user_id": owner.id,
         }
+    delivery = await seed_reference_delivery(db, project=project, owner=owner, source=derived)
     grant = await issue_artifact_reference(
         db,
         artifact=derived,
-        workspace_id=project.workspace_id,
-        created_by_user_id=owner.id,
+        project=project,
+        run=delivery.run,
+        authority=delivery.authority,
         **reference_scope,
         settings=Settings(
             app_env="test",
@@ -162,3 +171,140 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         with pytest.raises(NotFoundError):
             await handler(token, req(method), db)
     assert reads == [blob.object_key]
+
+
+async def _synthetic_authorized_source(db):
+    owner = User(
+        email=f"reference-{uuid4()}@example.com", display_name="Fixture", password_hash="x",
+    )
+    db.add(owner)
+    await db.flush()
+    workspace = Workspace(owner_user_id=owner.id, name="Synthetic reference authorization")
+    db.add(workspace)
+    await db.flush()
+    project = Project(
+        workspace_id=workspace.id, name="Reference proof", aspect_ratio="16:9", budget_limit=0,
+        work_type="single_comic",
+    )
+    db.add(project)
+    await db.flush()
+    db.info["selected_workspace_id"] = workspace.id
+    blob = await get_object_store().put_bytes(
+        object_key=f"fixture/{uuid4()}.png", data=b"synthetic image contents",
+        mime_type="image/png",
+    )
+    artifact = Artifact(
+        project_id=project.id, artifact_type="image", storage_state="available",
+        object_key=blob.object_key, content_hash=blob.content_hash,
+        mime_type=blob.mime_type, byte_size=blob.byte_size,
+    )
+    db.add(artifact)
+    await db.flush()
+    await SourceUseService(db, project=project, actor=owner).declare(
+        artifact_id=artifact.id, allowed_uses=["creation", "external_processing"],
+        statement="Synthetic fixture", request_key="authority-fixture",
+    )
+    return owner, workspace, project, artifact
+
+
+@pytest.mark.parametrize("location", ["local", "external"])
+async def test_token_rechecks_current_policy_and_original_destination_pg(pg_session, location):
+    db = pg_session
+    owner, workspace, project, artifact = await _synthetic_authorized_source(db)
+    seed = await seed_reference_delivery(
+        db, project=project, owner=owner, source=artifact,
+        processing_location=location, allowed=True,
+    )
+    await db.commit()
+    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
+    await set_rls_context(db, user_id=owner.id, workspace_id=workspace.id, project_id=project.id)
+    grant = await issue_artifact_reference(
+        db, artifact=artifact, project=project, run=seed.run, authority=seed.authority,
+        settings=Settings(app_env="test", reference_public_base_url="https://references.example"),
+    )
+    token = grant.url.rsplit("/", 1)[1]
+    assert not await db.scalar(text("""
+        SELECT has_function_privilege('dramaforge_app',
+                   'app.pre0139_artifact_reference_for_token(text)', 'EXECUTE')
+    """))
+    await db.commit()
+
+    async def redeem():
+        await db.execute(text("SET LOCAL ROLE dramaforge_app"))
+        try:
+            return await resolve_public_reference(db, token=token)
+        finally:
+            await db.commit()
+
+    assert (await redeem()).content_hash == artifact.content_hash
+    policy = ProjectDataPolicy(db, actor=owner, project=project)
+    await policy.put(
+        expected_revision=1, mode="local_only",
+        allowed_destination_revision_ids=[], allowed_purposes=[],
+    )
+    await db.commit()
+    if location == "local":
+        assert (await redeem()).artifact_id == artifact.id
+    else:
+        with pytest.raises(NotFoundError):
+            await redeem()
+    await policy.put(
+        expected_revision=2, mode="allowlisted",
+        allowed_destination_revision_ids=[str(seed.destination.id)],
+        allowed_purposes=["image_generation"],
+    )
+    await db.commit()
+    with pytest.raises(NotFoundError):
+        await redeem()
+    await policy.put(
+        expected_revision=3, mode="allowlisted",
+        allowed_destination_revision_ids=[str(seed.destination.id)],
+        allowed_purposes=["image_generation", "reference_delivery"],
+    )
+    await db.commit()
+    assert (await redeem()).artifact_id == artifact.id
+    if location == "local":
+        connection = seed.connection
+        previous = await db.get(ProviderConnectionRevision, seed.authority.connection_revision_id)
+        db.add(ProviderConnectionRevision(
+            connection_id=connection.id, revision_no=previous.revision_no + 1,
+            provider_type=connection.provider_type, protocol_profile=connection.protocol_profile,
+            base_url=connection.base_url, auth_mode=connection.auth_mode,
+            credential_revision_id=connection.credential_id,
+        ))
+    else:
+        successor = await DestinationService(db, actor=owner, workspace=workspace).declare(
+            binding_ref=str(seed.authority.model_binding_id), expected_revision=1,
+            expected_configuration_hash=seed.destination.configuration_hash,
+            processing_location=location, purposes=["image_generation", "reference_delivery"],
+        )
+        await policy.put(
+            expected_revision=4, mode="allowlisted",
+            allowed_destination_revision_ids=[str(seed.destination.id), str(successor.id)],
+            allowed_purposes=["image_generation", "reference_delivery"],
+        )
+    await db.commit()
+    with pytest.raises(NotFoundError):
+        await redeem()
+
+
+async def test_reference_authority_migration_refuses_rollback_with_live_grants():
+    async with egress_database() as (name, _engine, factory), factory() as db:
+        owner, workspace, project, artifact = await _synthetic_authorized_source(db)
+        protected = ArtifactReferenceToken(
+            workspace_id=workspace.id, project_id=project.id, artifact_id=artifact.id,
+            created_by_user_id=owner.id, token_hash=uuid4().hex * 2,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        db.add(protected)
+        await db.commit()
+        refused = migration(name, "downgrade", "20261125_0138")
+        assert refused.returncode != 0
+        assert "REFERENCE_DELIVERY_ROLLBACK_HAS_LIVE_GRANTS" in refused.stderr
+        protected.expires_at = datetime.now(UTC) - timedelta(seconds=10)
+        await db.commit()
+        down = migration(name, "downgrade", "20261125_0138")
+        assert down.returncode == 0, down.stderr
+        up = migration(name, "upgrade", "head")
+        assert up.returncode == 0, up.stderr
+        assert await db.scalar(select(ArtifactReferenceToken.id)) == protected.id

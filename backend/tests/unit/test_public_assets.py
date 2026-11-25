@@ -410,12 +410,16 @@ def test_project_use_content_reads_through_the_link(api, monkeypatch):
 
 async def test_public_reference_token_records_identity_and_respects_withdrawal(world):
 
+    from app.assets.source_use import SourceUseService
     from app.config import Settings
     from app.providers.reference_delivery import (
         issue_artifact_reference,
         resolve_public_reference,
     )
     from app.shared.errors import NotFoundError
+    from sqlalchemy import select
+
+    from fixtures.reference_delivery_seed import seed_reference_delivery
 
     service = world["service"]
     published = await service.publish(
@@ -429,23 +433,30 @@ async def test_public_reference_token_records_identity_and_respects_withdrawal(w
         publication_id=published.id, local_label="参考", request_key="token-link"
     )
     item_id = published.items[0].id
-    artifact_id = (
-        await world["session"].get(Artifact, published.items[0].id)
-    )
-    del artifact_id
-    from sqlalchemy import select as sql_select
-
-    artifact = await world["session"].scalar(
-        sql_select(AssetVersionReference).where(
+    reference = await world["session"].scalar(
+        select(AssetVersionReference).where(
             AssetVersionReference.asset_version_id == world["version"].id
         )
     )
+    assert reference is not None
+    artifact = await world["session"].get(Artifact, reference.artifact_id)
     assert artifact is not None
+    uses = SourceUseService(world["session"], actor=world["owner"], project=world["project"])
+    await uses.declare(
+        artifact_id=artifact.id,
+        allowed_uses=["creation", "external_processing", "library_reference"],
+        statement="合成样例许可", expected_version=world["grant"].result_version,
+        request_key="public-token-use",
+    )
+    delivery = await seed_reference_delivery(
+        world["session"], project=world["project"], owner=world["owner"], source=artifact,
+    )
     grant = await issue_artifact_reference(
         world["session"],
-        artifact=await world["session"].get(Artifact, artifact.artifact_id),
-        workspace_id=world["workspace"].id,
-        created_by_user_id=world["owner"].id,
+        artifact=artifact,
+        project=world["project"],
+        run=delivery.run,
+        authority=delivery.authority,
         settings=Settings(
             app_env="test",
             reference_public_base_url="https://references.example",
@@ -457,18 +468,6 @@ async def test_public_reference_token_records_identity_and_respects_withdrawal(w
         owner_user_id=world["owner"].id,
     )
     token = grant.url.rsplit("/", 1)[-1]
-    from app.assets.source_use import SourceUseService
-
-    with pytest.raises(NotFoundError):
-        await resolve_public_reference(world["session"], token=token)
-    uses = SourceUseService(world["session"], actor=world["owner"], project=world["project"])
-    await uses.declare(
-        artifact_id=artifact.artifact_id,
-        allowed_uses=["external_processing", "library_reference"],
-        statement="合成样例许可",
-        expected_version=world["grant"].result_version,
-        request_key="public-token-use",
-    )
     resolved = await resolve_public_reference(world["session"], token=token)
     assert resolved.publication_id == published.id
     assert resolved.publication_item_id == item_id

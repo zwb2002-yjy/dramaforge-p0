@@ -386,6 +386,98 @@ async def test_mentions_reach_the_actual_http_body_in_saved_order(session, monke
     ] == [ref.fingerprint for ref in plan.planned_references]
 
 
+async def test_workbench_prepares_two_reference_urls_on_the_frozen_allowlisted_destination(
+    session, monkeypatch,
+):
+    from app.access.models import Workspace
+    from app.access.project_data_policy import ProjectDataPolicy
+    from app.assets.source_use import SourceUseService
+    from app.providers import reference_delivery
+    from app.providers.destinations import DestinationService, destination_configuration_hash
+    from app.providers.models import ArtifactReferenceToken
+
+    project, user, _shot, binding, entry, command, _, _, blobs = await _setup(
+        session, 2, supported=2,
+    )
+    workspace = await session.get(Workspace, project.workspace_id)
+    connection = await session.get(ProviderConnection, binding.connection_id)
+    uses = SourceUseService(session, project=project, actor=user)
+    for index, ref in enumerate(command.references):
+        await uses.declare(
+            artifact_id=ref.artifact_id,
+            allowed_uses=["creation", "external_processing"],
+            statement="Synthetic Workbench reference", request_key=f"reference-{index}",
+        )
+    destination = await DestinationService(session, actor=user, workspace=workspace).declare(
+        binding_ref=str(binding.id), expected_revision=0,
+        expected_configuration_hash=destination_configuration_hash(binding, connection),
+        processing_location="external", purposes=["image_generation", "reference_delivery"],
+    )
+    await ProjectDataPolicy(session, actor=user, project=project).put(
+        expected_revision=0, mode="allowlisted",
+        allowed_destination_revision_ids=[str(destination.id)],
+        allowed_purposes=["image_generation", "reference_delivery"],
+    )
+    monkeypatch.setattr(reference_delivery, "get_settings", lambda: Settings(
+        app_env="test", reference_public_base_url="https://references.example",
+    ))
+    monkeypatch.setattr(
+        AgnesImageCompiler, "reference_transport_for", lambda self, model: "public_url",
+    )
+    service = WorkbenchExecutionService(session, user_id=user.id)
+    plan = await service.build_plan(project=project, execution_input=command)
+    proof = await service.preview_compiler_contract(project=project, plan=plan)
+    assert proof is not None and proof.wire_fingerprint is not None
+    run = await service.create_and_dispatch(
+        project=project, execution_input=command, prepared_plan=plan,
+        confirmed_compiler_wire_fingerprint=proof.wire_fingerprint,
+    )
+
+    captured = []
+
+    class SyntheticUrlCompiler(AgnesImageCompiler):
+        async def compile(self, intent, model, references, **kwargs):
+            captured.extend(references)
+            return await super().compile(intent, model, references, **kwargs)
+
+    resolved = ResolvedRuntime(
+        runtime=object(), image_compiler=SyntheticUrlCompiler(), video_compiler=None,
+        connection=connection, binding=binding, catalog_entry=entry,
+        model_id=binding.model_id, invoke_model_value=binding.invoke_model_value,
+        manifest_hash=entry.contract_manifest_hash,
+    )
+
+    async def resolve(_self, **kwargs):
+        return resolved
+
+    monkeypatch.setattr(ProviderRuntimeResolver, "resolve_runtime_for_resolution", resolve)
+    monkeypatch.setattr(ProviderRuntimeResolver, "resolve_runtime_for_identity", resolve)
+
+    class Store:
+        async def get_bytes(self, *, object_key):
+            return blobs[object_key]
+
+    prepared = await prepare_media_submission(
+        session, project=project, run=run, node_type="keyframe",
+        snap=dict(run.input_snapshot), obj_store=Store(), prompt=plan.prompt,
+        canonical_image_bytes=None, has_canonical_binding=False, canonical_artifact=None,
+        frozen_identity=None, workbench_plan=plan, op=None, now=datetime.now(UTC),
+    )
+    assert len(captured) == 2
+    assert prepared.operation.node_run_id == run.id
+    for actual, expected in zip(captured, plan.planned_references, strict=True):
+        assert actual.artifact_id == expected.artifact_id and actual.content_bytes is None
+        assert actual.content_url is not None
+        token = actual.content_url.rsplit("/", 1)[1]
+        returned = await reference_delivery.resolve_public_reference(session, token=token)
+        assert returned.artifact_id == actual.artifact_id
+    persisted = list(await session.scalars(select(ArtifactReferenceToken)))
+    assert len(persisted) == 2
+    assert {item.egress_admission["destination_revision_id"] for item in persisted} == {
+        str(destination.id),
+    }
+
+
 async def test_unbound_mentions_fail_before_any_graph_run_or_provider_operation(session):
     project, user, shot, _, _, command, _, _, _ = await _setup(session)
     shot.image_prompt = "@未绑定角色走进房间"
