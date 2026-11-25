@@ -84,7 +84,7 @@ function renderPicker(onResolutionStateChange?: (state: ReferenceResolutionState
       <AssetReferencePicker
         projectId={PROJECT_ID}
         shotId={SHOT_ID}
-        onResolutionStateChange={onResolutionStateChange}
+        onResolutionChange={onResolutionStateChange}
       />
     </QueryClientProvider>,
   );
@@ -117,7 +117,7 @@ describe("AssetReferencePicker recycled assets and empty resolution", () => {
     });
     renderPicker(state);
 
-    await waitFor(() => expect(state).toHaveBeenLastCalledWith("ready"));
+    await waitFor(() => expect(state).toHaveBeenLastCalledWith("ready", []));
     expect(requests).toEqual([expect.stringMatching(/\/shots\/[^/]+\/references$/)]);
     fireEvent.click(screen.getByRole("button", { name: "添加角色或参考" }));
     await waitFor(() => expect(requests).toContain(`/api/v1/projects/${PROJECT_ID}/assets`));

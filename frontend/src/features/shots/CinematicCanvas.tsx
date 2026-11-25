@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Aperture, CirclePause, TriangleAlert } from "lucide-react";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { SetStudioMedia } from "../../components/workstation/StudioSelection";
 
 import { artifactContentUrl } from "../../lib/api";
 import { nodeRunExecutionStatusLabel, nodeRunStatusKind } from "../../lib/runLabels";
@@ -61,31 +61,44 @@ export function CinematicCanvas({
   onCandidateSelect,
   trace = [],
 }: CinematicCanvasProps) {
-  const [localCandidate, setLocalCandidate] = useState<ShotCandidate | null>(null);
+  const [localCandidate, setLocalCandidate] = useState<{
+    scope: string;
+    candidate: ShotCandidate;
+  } | null>(null);
   const keyframeId = shot?.formal_keyframe_artifact_id ?? null;
   const videoId = shot?.formal_video_artifact_id ?? null;
+  const shotId = shot?.id;
+  const previewScope = `${shotId ?? ""}:${keyframeId ?? ""}:${videoId ?? ""}`;
   useEffect(() => {
     // Candidate previews are ephemeral UI state and never survive a Shot
     // switch or a formal-line refetch. The parent clears its controlled
     // selection at the same boundary.
     setLocalCandidate(null);
-  }, [shot?.id, keyframeId, videoId]);
+  }, [previewScope]);
 
   const parsedCandidates = useMemo(() => parseShotCandidates(candidates), [candidates]);
   const controlledCandidate = selectedCandidate ?? previewCandidate ?? null;
-  const explicitCandidate = controlledCandidate ?? localCandidate;
+  const explicitCandidate =
+    controlledCandidate ?? (localCandidate?.scope === previewScope ? localCandidate.candidate : null);
   // A server candidate is only a fallback before the Shot has a formal
   // artifact. Once the formal line exists, list_formal_candidates may still
   // return the same successful Artifact; it must not hide the formal preview.
   const candidate = explicitCandidate ?? (!videoId && !keyframeId ? parsedCandidates[0] : null);
-  const showPreview = useContext(StudioSelection)?.show;
+  const showPreview = useContext(SetStudioMedia);
   const player = useRef<HTMLVideoElement | null>(null);
+  const playbackShot = useRef(shotId);
   const artifactId = candidate?.artifactId ?? videoId ?? keyframeId;
   const contentHash =
     candidate?.contentHash ??
     parsedCandidates.find((row) => row.artifactId === artifactId)?.contentHash;
-  const shotId = shot?.id;
   const isVideo = candidate ? candidate.artifactType === "video" : Boolean(videoId);
+  useLayoutEffect(() => {
+    if (playbackShot.current !== shotId && player.current) {
+      if (!player.current.paused) player.current.pause();
+      if (player.current.currentTime > 0) player.current.currentTime = 0;
+    }
+    playbackShot.current = shotId;
+  }, [shotId]);
   useLayoutEffect(() => {
     showPreview?.(
       shotId && artifactId
@@ -99,8 +112,8 @@ export function CinematicCanvas({
           }
         : null,
     );
-    return () => showPreview?.(null);
   }, [showPreview, projectId, shotId, artifactId, isVideo, contentHash]);
+  useLayoutEffect(() => () => showPreview?.(null), [showPreview]);
   const latestTrace = latestTraceState(trace);
   const normalizedStatus = latestTrace?.status.toLowerCase() ?? "";
   const statusKind = nodeRunStatusKind(normalizedStatus, latestTrace?.errorCode);
@@ -109,7 +122,7 @@ export function CinematicCanvas({
 
   const selectCandidate = (next: ShotCandidate) => {
     if (selectedCandidate === undefined && previewCandidate === undefined) {
-      setLocalCandidate(next);
+      setLocalCandidate({ scope: previewScope, candidate: next });
     }
     onCandidateSelect?.(next);
   };

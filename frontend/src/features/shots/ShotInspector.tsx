@@ -1,4 +1,13 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   AssetReferencePicker,
@@ -6,6 +15,7 @@ import {
 } from "../../components/assets/AssetReferencePicker";
 import { Button, Disclosure } from "../../components/ui";
 import { SetShotDirectorScope } from "../../components/workstation/ShotDirectorScope";
+import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { CreativeCapabilitiesPanel } from "../production/CreativeCapabilitiesPanel";
 import { ShotDirectorSuggestionPanel } from "../director/ShotDirectorSuggestionPanel";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
@@ -16,6 +26,9 @@ import {
 } from "./ShotDesignPanel";
 import { ShotDetailsBody } from "./ShotDetailsPanel";
 import { ShotProductionActions } from "./ShotProductionActions";
+import { parseDirectorState } from "./shotDraftStorage";
+import { configuredVideoMode, shotGenerationSettings, shotVideoSettings } from "./shotNextAction";
+import { useShotProductionQueries } from "./shotProductionQueries";
 import type { ShotExecutionReference, ShotLite } from "./api";
 import type { ShotCandidate } from "./shotCandidates";
 import "./shot-inspector.css";
@@ -30,8 +43,7 @@ type ShotInspectorProps = {
   referencesReady: boolean;
   trace: unknown[];
   candidates: ShotCandidate[];
-  onReferencesChange: (references: ShotExecutionReference[]) => void;
-  onResolutionStateChange: (state: ReferenceResolutionState) => void;
+  onResolutionChange: (state: ReferenceResolutionState, references: ShotExecutionReference[]) => void;
   onExecuted: () => void | Promise<void>;
   onReviewCandidates: () => void;
   designDirty: boolean;
@@ -63,8 +75,7 @@ export const ShotInspector = memo(function ShotInspector({
   referencesReady,
   trace,
   candidates,
-  onReferencesChange,
-  onResolutionStateChange,
+  onResolutionChange,
   onExecuted,
   onReviewCandidates,
   designDirty,
@@ -91,6 +102,29 @@ export const ShotInspector = memo(function ShotInspector({
   currentShotId.current = shot?.id;
   currentDirty.current = designDirty;
   const setShotDirectorScope = useContext(SetShotDirectorScope);
+  const lastFrameCount = references.filter((reference) => reference.purpose === "last_frame").length;
+  const readMode = useMemo(() => {
+    let draftState = designDraft?.director_state ?? shot?.director_state ?? null;
+    if (designDraft?.director_state_text !== undefined) {
+      try {
+        draftState = parseDirectorState(designDraft.director_state_text);
+      } catch {
+        draftState = null;
+      }
+    }
+    return configuredVideoMode(shotVideoSettings(shotGenerationSettings(draftState)).mode_id, {
+      hasFormalKeyframe: Boolean(shot?.formal_keyframe_artifact_id),
+      lastFrameCount,
+    });
+  }, [designDraft, shot?.director_state, shot?.formal_keyframe_artifact_id, lastFrameCount]);
+  // These facts have project, workspace and mode identities. The observer can
+  // stay mounted even as the form and its per-shot operations change identity.
+  const productionQueries = useShotProductionQueries(
+    projectId,
+    getSelectedWorkspaceId(),
+    readMode,
+    Boolean(shot),
+  );
 
   const handleSaved = useCallback(async () => {
     onApplySuggestionDraft(null);
@@ -98,7 +132,11 @@ export const ShotInspector = memo(function ShotInspector({
   }, [onApplySuggestionDraft, onDesignSaved]);
 
   useLayoutEffect(() => {
-    if (!setShotDirectorScope || !shot) return;
+    if (!setShotDirectorScope) return;
+    if (!shot) {
+      setShotDirectorScope(null);
+      return;
+    }
     setShotDirectorScope({
       shot,
       dirty: designDirty,
@@ -108,8 +146,8 @@ export const ShotInspector = memo(function ShotInspector({
         else void onFactsChanged();
       },
     });
-    return () => setShotDirectorScope(null);
   }, [setShotDirectorScope, shot, designDirty, handleSaved, onFactsChanged]);
+  useLayoutEffect(() => () => setShotDirectorScope?.(null), [setShotDirectorScope]);
 
   useEffect(() => {
     setDirectorOpen(false);
@@ -189,14 +227,13 @@ export const ShotInspector = memo(function ShotInspector({
         applyDraft={suggestionDraft}
         onSaved={handleSaved}
         onDirtyChange={onDesignDirtyChange}
-        lastFrameCount={references.filter((reference) => reference.purpose === "last_frame").length}
+        lastFrameCount={lastFrameCount}
         references={
           <AssetReferencePicker
             key={`references:${shot.id}`}
             projectId={projectId}
             shotId={shot.id}
-            onReferencesChange={onReferencesChange}
-            onResolutionStateChange={onResolutionStateChange}
+            onResolutionChange={onResolutionChange}
             onLabelChanged={onReferenceLabelChanged}
           />
         }
@@ -212,6 +249,7 @@ export const ShotInspector = memo(function ShotInspector({
             promptReferencesReady={control.promptReferencesReady}
             dirty={control.dirty}
             configuredVideoMode={control.videoMode}
+            projectQueries={productionQueries}
             onVideoModeChange={control.setVideoMode}
             trace={trace}
             candidates={candidates}

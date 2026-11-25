@@ -40,6 +40,8 @@ export const StudioSelection = createContext<{
   show: (value: StudioMedia | null) => void;
 } | null>(null);
 
+export const SetStudioMedia = createContext<((value: StudioMedia | null) => void) | null>(null);
+
 export const StudioSubjectContext = createContext<StudioSubject | null>(null);
 export const SetStudioSubject = createContext<((value: StudioSubject | null) => void) | null>(null);
 

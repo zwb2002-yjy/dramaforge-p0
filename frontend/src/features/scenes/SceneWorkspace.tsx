@@ -45,6 +45,7 @@ type SceneWorkspaceProps = {
   projectId: string;
   sceneId: string;
   initialShotId?: string;
+  routeShotId?: string | null;
   openDirector?: boolean;
   openPrompts?: boolean;
   openGenerate?: boolean;
@@ -108,6 +109,7 @@ export function SceneWorkspace({
   projectId,
   sceneId,
   initialShotId,
+  routeShotId,
   openDirector = false,
   openPrompts = false,
   openGenerate = false,
@@ -118,7 +120,8 @@ export function SceneWorkspace({
   onDirtyStateChange,
   onSelectedShotChange,
 }: SceneWorkspaceProps) {
-  const [selectedShotId, setSelectedShotId] = useState<string | null>(initialShotId ?? null);
+  const [localShotId, setLocalShotId] = useState<string | null>(initialShotId ?? null);
+  const selectedShotId = routeShotId === undefined ? localShotId : routeShotId;
   const [previewCandidate, setPreviewCandidate] = useState<ShotCandidate | null>(null);
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, ShotReferenceContext>>({});
   // Inspector section requests, tray and strip are pure UI state.
@@ -151,7 +154,7 @@ export function SceneWorkspace({
   const refreshWorkspace = workspace.refetch;
 
   useEffect(() => {
-    setSelectedShotId(initialShotId ?? null);
+    setLocalShotId(initialShotId ?? null);
     setPreviewCandidate(null);
     setReferenceDrafts({});
     setFocusRequest(initialFocus(openGenerate, openPrompts, openDirector));
@@ -180,28 +183,6 @@ export function SceneWorkspace({
   ) as ShotLite | null;
   const selectedShotKey = selected?.id ?? null;
   const selectedBindingRows = (selected && data?.references?.[selected.id]) || EMPTY_BINDINGS;
-  const selectedShotHasBindings = selectedBindingRows.length > 0;
-
-  // A fallback first Shot is still a selected Shot from the user's point of
-  // view. Drafts are keyed by Shot so returning to A cannot read B's context.
-  useEffect(() => {
-    if (selectedShotKey === null) return;
-    setReferenceDrafts((current) =>
-      current[selectedShotKey]
-        ? current
-        : {
-            ...current,
-            [selectedShotKey]: {
-              ...EMPTY_REFERENCE_CONTEXT,
-              // An unbound Shot has no server resolution to wait for. Keep
-              // generation available while the References tab remains lazy;
-              // bound Shots stay fail-closed until AssetReferencePicker has
-              // resolved their concrete artifacts.
-              ready: !selectedShotHasBindings,
-            },
-          },
-    );
-  }, [selectedShotHasBindings, selectedShotKey]);
 
   useEffect(() => {
     // Canvas previews and design drafts are local and must never bleed into a
@@ -221,18 +202,18 @@ export function SceneWorkspace({
         setPendingShotId(shotId);
         return;
       }
-      setSelectedShotId(shotId);
+      if (routeShotId === undefined) setLocalShotId(shotId);
       setFocusedDiscussion(null);
       setPreviewCandidate(null);
       onSelectedShotChange?.(shotId);
     },
-    [designDirty, selectedShotId, selectedShotKey, onSelectedShotChange],
+    [designDirty, selectedShotId, selectedShotKey, onSelectedShotChange, routeShotId],
   );
   const selectFromRoute = useRef(selectShot);
   selectFromRoute.current = selectShot;
   useEffect(() => {
-    if (initialShotId) selectFromRoute.current(initialShotId);
-  }, [initialShotId]);
+    if (routeShotId === undefined && initialShotId) selectFromRoute.current(initialShotId);
+  }, [initialShotId, routeShotId]);
   useEffect(() => {
     const focus = initialFocus(openGenerate, openPrompts, openDirector);
     if (focus) setFocusRequest((current) => ({ ...focus, revision: (current?.revision ?? 0) + 1 }));
@@ -302,17 +283,20 @@ export function SceneWorkspace({
     [selectedShotKey],
   );
 
-  const updateSelectedReferences = useCallback(
-    (references: ShotExecutionReference[]) => {
+  const updateReferenceResolution = useCallback(
+    (state: ReferenceResolutionState, references: ShotExecutionReference[]) => {
       if (selectedShotKey === null) return;
       setReferenceDrafts((current) => {
         const previous = current[selectedShotKey] ?? EMPTY_REFERENCE_CONTEXT;
-        if (sameReferences(previous.references, references)) return current;
+        const ready = state === "ready";
+        if (previous.ready === ready && sameReferences(previous.references, references)) {
+          return current;
+        }
         return {
           ...current,
           [selectedShotKey]: {
             references: references.map((reference) => ({ ...reference })),
-            ready: previous.ready,
+            ready,
           },
         };
       });
@@ -320,26 +304,8 @@ export function SceneWorkspace({
     [selectedShotKey],
   );
 
-  const updateReferenceResolutionState = useCallback(
-    (state: ReferenceResolutionState) => {
-      if (selectedShotKey === null) return;
-      setReferenceDrafts((current) => {
-        const previous = current[selectedShotKey] ?? EMPTY_REFERENCE_CONTEXT;
-        const ready = state === "ready";
-        if (previous.ready === ready) return current;
-        return {
-          ...current,
-          [selectedShotKey]: { ...previous, ready },
-        };
-      });
-    },
-    [selectedShotKey],
-  );
-
-  const selectedReferenceContext = (selectedShotKey && referenceDrafts[selectedShotKey]) || {
-    ...EMPTY_REFERENCE_CONTEXT,
-    ready: !selectedShotHasBindings,
-  };
+  const selectedReferenceContext =
+    (selectedShotKey && referenceDrafts[selectedShotKey]) || EMPTY_REFERENCE_CONTEXT;
   const selectedReferences = selectedReferenceContext.references;
   const selectedReferencesReady = selectedReferenceContext.ready;
   const candidates = useMemo(
@@ -408,8 +374,8 @@ export function SceneWorkspace({
         unsavedShot: Boolean(selected && designDirty),
       });
     }
-    return () => showSubject(null);
   }, [showSubject, scene, sceneId, selected, designDirty, discussion, shots]);
+  useLayoutEffect(() => () => showSubject?.(null), [showSubject]);
   const trace = (selected && data?.trace?.[selected.id]) || EMPTY_TRACE;
   const localDraft = selected ? designDrafts[selected.id] : undefined;
   const designDraft = useMemo(
@@ -442,7 +408,7 @@ export function SceneWorkspace({
   const canvas = useMemo(
     () => (
       <ResonanceStage
-        key={`${projectId}:${sceneId}:${selectedShotKey}`}
+        key={`${projectId}:${sceneId}`}
         projectId={projectId}
         shots={shots}
         selectedShotId={selectedShotKey}
@@ -752,8 +718,7 @@ export function SceneWorkspace({
           referencesReady={selectedReferencesReady}
           trace={trace}
           candidates={parsedCandidates}
-          onReferencesChange={updateSelectedReferences}
-          onResolutionStateChange={updateReferenceResolutionState}
+          onResolutionChange={updateReferenceResolution}
           onExecuted={handleExecuted}
           onReviewCandidates={reviewCandidates}
           designDirty={designDirty}
@@ -789,7 +754,7 @@ export function SceneWorkspace({
             }
             setDesignDirty(false);
             setSuggestionDraft(null);
-            setSelectedShotId(pendingShotId);
+            if (routeShotId === undefined) setLocalShotId(pendingShotId);
             setFocusedDiscussion(null);
             onSelectedShotChange?.(pendingShotId);
             setPreviewCandidate(null);

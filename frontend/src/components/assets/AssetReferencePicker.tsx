@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { Button, Input, Select } from "../ui";
 import { fetchProjectAssets } from "../../features/assets/api";
@@ -26,8 +26,7 @@ export type AssetReferencePickerProps = {
   shotId: string;
   purpose?: string;
   /** Concrete, backend-recognised references for the selected Shot. */
-  onReferencesChange?: (references: ShotExecutionReference[]) => void;
-  onResolutionStateChange?: (state: ReferenceResolutionState) => void;
+  onResolutionChange?: (state: ReferenceResolutionState, references: ShotExecutionReference[]) => void;
   onLabelChanged?: (before: string, after: string) => void;
 };
 
@@ -82,8 +81,7 @@ export function AssetReferencePicker({
   projectId,
   shotId,
   purpose = "identity",
-  onReferencesChange,
-  onResolutionStateChange,
+  onResolutionChange,
   onLabelChanged,
 }: AssetReferencePickerProps) {
   const queryClient = useQueryClient();
@@ -128,7 +126,7 @@ export function AssetReferencePicker({
   const clearResolvedReferences = () => {
     setResolvedReferences((current) => (current.length ? [] : current));
     queryClient.setQueryData<ResolvedReferenceRead[] | undefined>(resolutionQueryKey, undefined);
-    onReferencesChange?.([]);
+    onResolutionChange?.("loading", []);
   };
 
   const invalidate = async () => {
@@ -254,20 +252,21 @@ export function AssetReferencePicker({
     (needsResolution && (!resolution.isSuccess || resolution.isFetching));
   const resolutionState = failed ? "error" : waiting ? "loading" : "ready";
   useEffect(() => {
-    onResolutionStateChange?.(resolutionState);
-  }, [onResolutionStateChange, projectId, shotId, resolutionState]);
-
-  useEffect(() => {
     if (!needsResolution) {
       setResolvedReferences((current) => (current.length ? [] : current));
-      onReferencesChange?.([]);
-      return;
+    } else if (resolutionState === "ready" && Array.isArray(resolution.data)) {
+      setResolvedReferences(resolution.data as ResolvedReferenceRead[]);
     }
-    if (resolutionState !== "ready" || !Array.isArray(resolution.data)) return;
-    const next = resolution.data as ResolvedReferenceRead[];
-    setResolvedReferences(next);
-    onReferencesChange?.(next.map(toExecutionReference));
-  }, [needsResolution, onReferencesChange, resolution.data, resolutionState]);
+  }, [needsResolution, resolution.data, resolutionState]);
+
+  useLayoutEffect(() => {
+    const active =
+      resolutionState === "ready" && needsResolution && Array.isArray(resolution.data)
+        ? (resolution.data as ResolvedReferenceRead[]).map(toExecutionReference)
+        : [];
+    // The generation gate observes the readiness and its exact material in one update.
+    onResolutionChange?.(resolutionState, active);
+  }, [needsResolution, onResolutionChange, resolution.data, resolutionState]);
 
   const resolved = resolvedReferences;
   // A binding that produced no resolved reference does not reach generation even

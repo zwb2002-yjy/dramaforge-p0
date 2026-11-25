@@ -61,7 +61,7 @@ function SceneWorkspacePage() {
         key={`${projectId}:${sceneId}:${discardRevision}`}
         projectId={projectId}
         sceneId={sceneId}
-        initialShotId={shotId}
+        routeShotId={shotId ?? null}
         openDirector={tool === "director"}
         openPrompts={tool === "prompts"}
         openGenerate={tool === "generate"}

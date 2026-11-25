@@ -20,7 +20,13 @@ import type { ShotLite, ShotVoiceSettings as ShotVoiceSettingsValue } from "./ap
 import { ShotVoiceSettings } from "./ShotVoiceSettings";
 import { AssetMentionInput, containsAssetMention } from "../../components/assets/AssetMentionInput";
 import { ShotGenerationSettings } from "./ShotGenerationSettings";
-import { defaultVideoMode, type ShotVideoMode } from "./shotNextAction";
+import { parseDirectorState } from "./shotDraftStorage";
+import {
+  configuredVideoMode,
+  shotGenerationSettings,
+  shotVideoSettings,
+  type ShotVideoMode,
+} from "./shotNextAction";
 
 /** Save control handed to the production block so "保存镜头" can be primary. */
 export type ShotDesignSaveControl = {
@@ -74,14 +80,6 @@ type PromptReferenceState = { prompt: string; ready: boolean };
 
 function serializeDirectorState(state: Record<string, unknown> | null | undefined): string {
   return JSON.stringify(state ?? {}, null, 2);
-}
-
-function parseDirectorState(text: string): Record<string, unknown> {
-  const value = JSON.parse(text.trim() || "{}");
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("导演状态必须是 JSON 对象");
-  }
-  return value as Record<string, unknown>;
 }
 
 function readVoiceSettings(state: Record<string, unknown>): ShotVoiceSettingsValue {
@@ -242,27 +240,12 @@ function ShotDesignPanelContent(
     // Keep invalid advanced JSON intact; structured controls must not erase it.
   }
   // Timeline duration and requested Provider generation duration are different facts.
-  const generationSettings =
-    parsedDirectorState?.generation_settings &&
-    typeof parsedDirectorState.generation_settings === "object" &&
-    !Array.isArray(parsedDirectorState.generation_settings)
-      ? (parsedDirectorState.generation_settings as Record<string, unknown>)
-      : {};
-  const videoSettings =
-    generationSettings.video &&
-    typeof generationSettings.video === "object" &&
-    !Array.isArray(generationSettings.video)
-      ? (generationSettings.video as Record<string, unknown>)
-      : {};
-  const videoMode =
-    typeof videoSettings.mode_id === "string"
-      ? ["image_to_video", "explicit_binding"].includes(videoSettings.mode_id)
-        ? "first_frame"
-        : (videoSettings.mode_id as ShotVideoMode)
-      : defaultVideoMode({
-          hasFormalKeyframe: Boolean(shot.formal_keyframe_artifact_id),
-          lastFrameCount,
-        });
+  const generationSettings = shotGenerationSettings(parsedDirectorState);
+  const videoSettings = shotVideoSettings(generationSettings);
+  const videoMode = configuredVideoMode(videoSettings.mode_id, {
+    hasFormalKeyframe: Boolean(shot.formal_keyframe_artifact_id),
+    lastFrameCount,
+  });
   const updateGenerationSettings = (
     stage: "image_keyframe" | "video",
     settings: Record<string, unknown>,

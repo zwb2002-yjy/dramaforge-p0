@@ -117,6 +117,32 @@ export function defaultVideoMode(input: {
   return input.hasFormalKeyframe && input.lastFrameCount === 1 ? "first_last_frame" : "first_frame";
 }
 
+export function configuredVideoMode(
+  modeId: unknown,
+  fallback: Parameters<typeof defaultVideoMode>[0],
+): ShotVideoMode {
+  if (typeof modeId !== "string") return defaultVideoMode(fallback);
+  return modeId === "image_to_video" || modeId === "explicit_binding"
+    ? "first_frame"
+    : (modeId as ShotVideoMode);
+}
+
+export function shotGenerationSettings(state: Record<string, unknown> | null | undefined) {
+  const generation = state?.generation_settings;
+  if (generation && typeof generation === "object" && !Array.isArray(generation)) {
+    return generation as Record<string, unknown>;
+  }
+  return {};
+}
+
+export function shotVideoSettings(generation: Record<string, unknown>) {
+  const video = generation.video;
+  if (video && typeof video === "object" && !Array.isArray(video)) {
+    return video as Record<string, unknown>;
+  }
+  return {};
+}
+
 export const VIDEO_MODE_LABEL: Record<ShotVideoMode, string> = {
   first_frame: "正式画面作为首帧",
   first_last_frame: "正式画面 + 尾帧",

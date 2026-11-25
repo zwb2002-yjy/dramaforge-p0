@@ -304,6 +304,7 @@ describe("SceneWorkspace", () => {
     fireEvent.change(screen.getByLabelText("图片提示词"), {
       target: { value: "A unsaved keyframe" },
     });
+    const canvas = screen.getByTestId("cinematic-canvas");
     expect(await screen.findByTestId("shot-design-dirty")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("shot-strip-card-shot-2"));
@@ -318,6 +319,7 @@ describe("SceneWorkspace", () => {
     await waitFor(() =>
       expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute("data-shot-id", "shot-2"),
     );
+    expect(screen.getByTestId("cinematic-canvas")).toBe(canvas);
     openPrompts();
     expect(screen.getByLabelText("图片提示词")).toHaveValue("second keyframe");
     expect(screen.getByLabelText("图片提示词")).not.toHaveValue("A unsaved keyframe");
@@ -609,6 +611,7 @@ describe("SceneWorkspace", () => {
   });
 
   it("submits only the selected shot's resolved references", async () => {
+    let releaseSecondBindings: (() => void) | undefined;
     const shot2 = {
       ...SHOT_1,
       id: "shot-2",
@@ -693,7 +696,7 @@ describe("SceneWorkspace", () => {
         ]);
       }
       if (url.endsWith("/shots/shot-2/references") && method === "GET") {
-        return json([
+        const bindings = [
           {
             id: "binding-b",
             project_id: "project-1",
@@ -712,7 +715,10 @@ describe("SceneWorkspace", () => {
             created_at: "",
             updated_at: "",
           },
-        ]);
+        ];
+        return new Promise((resolve) => {
+          releaseSecondBindings = () => resolve(json(bindings));
+        });
       }
       if (url.endsWith("/shots/shot-1/references/resolve") && method === "POST") {
         return json([
@@ -871,6 +877,10 @@ describe("SceneWorkspace", () => {
     );
     expect(screen.getByTestId("shot-production-trace")).toHaveAttribute("data-shot-id", "shot-2");
     const secondGenerate = screen.getByTestId("generate-keyframe");
+    expect(secondGenerate).toBeDisabled();
+    expect(calls.filter((call) => call.url.endsWith("/execution-plan"))).toHaveLength(1);
+    await waitFor(() => expect(releaseSecondBindings).toBeTypeOf("function"));
+    await act(async () => releaseSecondBindings?.());
     await waitFor(() => expect(secondGenerate).toBeEnabled());
     fireEvent.click(secondGenerate);
     await waitFor(() => {

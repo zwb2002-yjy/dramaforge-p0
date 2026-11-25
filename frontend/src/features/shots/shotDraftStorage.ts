@@ -19,6 +19,14 @@ export interface FieldConflict {
   baselineValue?: unknown;
 }
 
+export function parseDirectorState(text: string): Record<string, unknown> {
+  const value = JSON.parse(text.trim() || "{}");
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("导演状态必须是 JSON 对象");
+  }
+  return value as Record<string, unknown>;
+}
+
 function storageKey(projectId: string, shotId: string): string {
   return `df:shot-draft:${projectId}:${shotId}`;
 }

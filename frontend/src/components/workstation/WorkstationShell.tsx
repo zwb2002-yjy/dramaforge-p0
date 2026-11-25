@@ -17,7 +17,7 @@ import {
   UserRound,
   Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { resolveProjectWorkspace } from "../../features/project/api";
 import { reviewOriginSearch } from "../../features/review/reviewTarget";
@@ -32,6 +32,7 @@ import { queryKeys } from "../../lib/queryKeys";
 import { ContextNavigation } from "./ContextNavigation";
 import {
   ProjectDirectorDraftContext,
+  SetStudioMedia,
   SetStudioSubject,
   StudioSelection,
   StudioSubjectContext,
@@ -51,6 +52,56 @@ import "./navigation-shell.css";
 type WorkstationShellProps = {
   children: ReactNode;
 };
+
+function StudioSelectionProvider({
+  pathname,
+  projectId,
+  children,
+}: WorkstationShellProps & { pathname: string; projectId: string | null }) {
+  const [selectedMedia, setSelectedMedia] = useState<{
+    path: string;
+    media: StudioMedia | null;
+  } | null>(null);
+  const show = useCallback(
+    (media: StudioMedia | null) => setSelectedMedia({ path: pathname, media }),
+    [pathname],
+  );
+  const media = selectedMedia?.path === pathname ? selectedMedia.media : null;
+  const [selectedAttachment, setSelectedAttachment] = useState<{
+    project: string | null;
+    attachment: StudioAttachment | null;
+  } | null>(null);
+  const showAttachment = useCallback(
+    (attachment: StudioAttachment | null) =>
+      setSelectedAttachment({ project: projectId, attachment }),
+    [projectId],
+  );
+  const attachment =
+    selectedAttachment?.project === projectId ? selectedAttachment.attachment : null;
+  const selection = useMemo(
+    () => ({ media, show, attachment, showAttachment }),
+    [media, show, attachment, showAttachment],
+  );
+  return (
+    <SetStudioMedia.Provider value={show}>
+      <StudioSelection.Provider value={selection}>{children}</StudioSelection.Provider>
+    </SetStudioMedia.Provider>
+  );
+}
+
+function StudioProjectThumbnail() {
+  const media = useContext(StudioSelection)?.media;
+  if (!media) return null;
+  return (
+    <div className="studio-project-thumb">
+      {media.video ? (
+        <video muted playsInline src={media.url + "#t=0.01"} preload="metadata" />
+      ) : (
+        <img alt="" src={media.url} />
+      )}
+    </div>
+  );
+}
 
 function StudioSubjectProvider({
   pathname,
@@ -201,30 +252,6 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const pathname = location.pathname;
   const primary = primarySectionFromPath(pathname);
   const projectId = projectIdFromPath(pathname);
-  const [selectedMedia, setSelectedMedia] = useState<{
-    path: string;
-    media: StudioMedia | null;
-  } | null>(null);
-  const show = useCallback(
-    (media: StudioMedia | null) => setSelectedMedia({ path: pathname, media }),
-    [pathname],
-  );
-  const media = selectedMedia?.path === pathname ? selectedMedia.media : null;
-  const [selectedAttachment, setSelectedAttachment] = useState<{
-    project: string | null;
-    attachment: StudioAttachment | null;
-  } | null>(null);
-  const showAttachment = useCallback(
-    (attachment: StudioAttachment | null) =>
-      setSelectedAttachment({ project: projectId, attachment }),
-    [projectId],
-  );
-  const attachment =
-    selectedAttachment?.project === projectId ? selectedAttachment.attachment : null;
-  const studioSelection = useMemo(
-    () => ({ media, show, attachment, showAttachment }),
-    [media, show, attachment, showAttachment],
-  );
   const hasContext = primary !== "projects";
   const drawerWidth = primary === "project" ? 800 : 1100;
   const [narrow, setNarrow] = useState(() => window.innerWidth < drawerWidth);
@@ -490,7 +517,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
     children
   );
 
-  return (
+  const shell = (
     <div
       className={`df-global-shell${hasContext && secondaryOpen ? " secondary-open" : ""}`}
       data-testid="workstation-shell"
@@ -563,15 +590,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
             {primary === "project" && projectId && (
               <>
                 <header>
-                  {media && (
-                    <div className="studio-project-thumb">
-                      {media.video ? (
-                        <video muted playsInline src={media.url + "#t=0.01"} preload="metadata" />
-                      ) : (
-                        <img alt="" src={media.url} />
-                      )}
-                    </div>
-                  )}
+                  <StudioProjectThumbnail />
                   <strong title={projectName ?? undefined}>{projectName}</strong>
                   <Link to="/" search={{ create: undefined }} className="df-project-switcher">
                     切换项目
@@ -721,14 +740,17 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
 
       <div className="df-shell-content">
         {primary !== "project" && pageReturn}
-        <StudioSelection.Provider value={studioSelection}>
-          <StudioSubjectProvider pathname={pathname}>
-            <ProjectNavigationContext.Provider value={projectNavigation}>
-              {projectContent}
-            </ProjectNavigationContext.Provider>
-          </StudioSubjectProvider>
-        </StudioSelection.Provider>
+        <StudioSubjectProvider pathname={pathname}>
+          <ProjectNavigationContext.Provider value={projectNavigation}>
+            {projectContent}
+          </ProjectNavigationContext.Provider>
+        </StudioSubjectProvider>
       </div>
     </div>
+  );
+  return (
+    <StudioSelectionProvider pathname={pathname} projectId={projectId}>
+      {shell}
+    </StudioSelectionProvider>
   );
 }

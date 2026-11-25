@@ -7,7 +7,6 @@ import { Button, Disclosure, ExternalLink, Field, Select } from "../../component
 
 import { queryKeys } from "../../lib/queryKeys";
 import { ApiError } from "../../lib/api";
-import { getExecutionModelPreflight, listModels } from "../model-controls/api";
 import { ShotPreflightDrawer } from "./ShotPreflightDrawer";
 import { receiptCopy } from "./receiptCopy";
 import {
@@ -25,11 +24,7 @@ import {
   stageQueueEstimate,
   latestEffectiveTraceRows,
 } from "../production/sceneRunState";
-import {
-  fetchDirectorCapabilities,
-  productionGoalUnavailable,
-  type ProductionPlanRef,
-} from "../director/api";
+import { productionGoalUnavailable, type ProductionPlanRef } from "../director/api";
 import { ProductionGoalSelect } from "../director/ProductionGoalSelect";
 import { fetchShotReferences } from "../assets/api";
 import {
@@ -55,6 +50,7 @@ import {
   type ShotVideoMode,
 } from "./shotNextAction";
 import { isConfirmableShotCandidate, type ShotCandidate } from "./shotCandidates";
+import { useShotProductionQueries, type ShotProductionQueries } from "./shotProductionQueries";
 import {
   clearProductionOperation,
   productionOperationScope,
@@ -82,6 +78,7 @@ type ShotProductionActionsProps = {
   candidates?: ShotCandidate[];
   onReviewCandidates?: () => void;
   configuredVideoMode?: ShotVideoMode;
+  projectQueries?: ShotProductionQueries;
   onVideoModeChange?: (mode: ShotVideoMode) => void;
 };
 
@@ -205,6 +202,7 @@ export function ShotProductionActions({
   candidates = [],
   onReviewCandidates,
   configuredVideoMode,
+  projectQueries,
   onVideoModeChange,
 }: ShotProductionActionsProps) {
   const workspaceId = getSelectedWorkspaceId();
@@ -268,37 +266,13 @@ export function ShotProductionActions({
       "audio_rhythm",
     ].includes(reference.purpose),
   ).length;
-  // Deployment-level engine facts. A failed read must not hide the manual path:
-  // manual generation never depends on the Director runtime.
-  const capabilities = useQuery({
-    queryKey: queryKeys.director.capabilities(projectId),
-    queryFn: () => fetchDirectorCapabilities(projectId),
-    enabled: Boolean(projectId),
-    retry: false,
-  });
+  const sharedQueries = projectQueries?.videoMode === videoMode ? projectQueries : undefined;
+  const ownQueries = useShotProductionQueries(projectId, workspaceId, videoMode, !sharedQueries);
+  const { capabilities, models, modelPreflight } = sharedQueries ?? ownQueries;
   const directorCapabilities = capabilities.data ?? null;
-  // Display names for execution models come from the backend catalogue; the raw
-  // `provider/model` id is contract data and never rendered on this surface.
-  const models = useQuery({
-    queryKey: queryKeys.model.catalog(workspaceId),
-    queryFn: ({ signal }) => listModels(undefined, workspaceId, signal),
-    enabled: Boolean(projectId),
-    staleTime: 60_000,
-    retry: false,
-  });
-  const modelPreflight = useQuery({
-    queryKey:
-      videoMode === "first_frame"
-        ? queryKeys.model.executionPreflight(projectId)
-        : [...queryKeys.model.executionPreflight(projectId), videoMode],
-    queryFn: () => getExecutionModelPreflight(projectId, videoMode),
-    enabled: Boolean(projectId),
-    retry: false,
-  });
-  // Only an explicit `runtime_turns_available === false` closes the AUTO entry
-  // point. A failed, in-flight or malformed read must not disable it: the server
-  // re-validates every submission anyway, and a read model must never remove a
-  // working action.
+  // The user may explicitly delegate this production action to the Director.
+  // Only an explicit runtime refusal disables that action. The server checks
+  // each submission with the selected Shot and exact plan again.
   const directorDelegateBlocked = directorCapabilities?.runtime_turns_available === false;
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const [receiptCheck, setReceiptCheck] = useState(0);
@@ -359,7 +333,11 @@ export function ShotProductionActions({
    */
   useEffect(() => {
     let cancelled = false;
-    setReceiptState({ scope: receiptScope, stages: {} });
+    setReceiptState((current) =>
+      current.scope === receiptScope && !Object.keys(current.stages).length
+        ? current
+        : { scope: receiptScope, stages: {} },
+    );
     const stages: ShotExecutionStage[] = ["image_keyframe", "video"];
     const updateReceipt = (
       stage: ShotExecutionStage,

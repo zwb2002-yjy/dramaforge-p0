@@ -1,6 +1,6 @@
 import { Button } from "../../components/ui";
 import { Check, Focus, Link2, Orbit, X } from "lucide-react";
-import { useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 import { artifactContentUrl } from "../../lib/api";
 import type { ShotLite } from "../shots/api";
@@ -20,6 +20,7 @@ type Props = {
 };
 export type DiscussionSelection = { shots: ShotLite[]; identities: BindingLite[] };
 const MAX_DISCUSSION_SELECTION = 16;
+const NO_ATTENTION: string[] = [];
 
 type Point = { x: number; y: number };
 type Gesture = { start: Point; end: Point; source: string | null; pointerId: number };
@@ -42,10 +43,19 @@ export function ResonanceStage({
 }: Props) {
   const [worldOpen, setWorldOpen] = useState(false);
   const [groupMode, setGroupMode] = useState(false);
-  const [attention, setAttention] = useState<string[]>([]);
-  const [subjectAttention, setSubjectAttention] = useState<string[]>([]);
+  const [attention, setAttention] = useState(NO_ATTENTION);
+  const [subjectAttention, setSubjectAttention] = useState(NO_ATTENTION);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const suppressClick = useRef(false);
+  useLayoutEffect(() => {
+    // Reset shot-local gestures while leaving the actual media surface in place.
+    setWorldOpen(false);
+    setGroupMode(false);
+    setAttention(NO_ATTENTION);
+    setSubjectAttention(NO_ATTENTION);
+    setGesture(null);
+    suppressClick.current = false;
+  }, [selectedShotId]);
   const selected = shots.find((shot) => shot.id === selectedShotId);
   const identities = subjects.filter((subject) => subject.purpose === "identity");
   const selectedIdentities = identities.filter((subject) => subjectAttention.includes(subject.id));
