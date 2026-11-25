@@ -1089,13 +1089,16 @@ async def test_real_auth_csrf_and_selected_workspace_block_agent_before_transpor
 
 
 async def _public_vision_fixture(agent, store, png, case, tmp_path):
+    import io
     import subprocess
 
     from app.assets.public_assets import PublicAssetService, PublicDisplay
     from app.assets.source_use import SourceUseService
     from app.execution.models import Artifact
+    from PIL import Image
 
     from fixtures.public_asset_seed import _seed_asset, seed_generated_artifact_lineage
+    from fixtures.reference_delivery_seed import seed_reference_result
 
     admin = create_async_engine(_async_url(agent.database.name))
     try:
@@ -1125,29 +1128,42 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
                 )
             media.content_hash, media.byte_size = stored.content_hash, stored.byte_size
             media.mime_type = "video/mp4" if case == "public_video" else "image/png"
-            generated = await seed_generated_artifact_lineage(
-                db, project=src, owner=owner, artifact=media, asset_id=version.asset_id,
-            )
             uses = SourceUseService(db, actor=owner, project=src)
             subject = media
             if case == "public_revoked":
-                await uses.declare(artifact_id=media.id,
-                                   allowed_uses=["library_reference", "external_processing"],
-                                   statement="Synthetic derivative", request_key="derived")
-                subject = Artifact(project_id=src.id, artifact_type="image",
-                                   storage_state="available", object_key=f"fixture/{uuid4()}",
-                                   content_hash="a" * 64, mime_type="image/png", byte_size=4)
+                await uses.declare(
+                    artifact_id=media.id,
+                    allowed_uses=["creation", "library_reference", "external_processing"],
+                    statement="Synthetic derivative", request_key="derived",
+                )
+                source_image = io.BytesIO()
+                Image.new("RGB", (64, 32), "#204060").save(source_image, format="PNG")
+                source_blob = await store.put_bytes(
+                    object_key=f"fixture/{uuid4()}.png",
+                    data=source_image.getvalue(), mime_type="image/png",
+                )
+                subject = Artifact(
+                    project_id=src.id, artifact_type="image", storage_state="available",
+                    object_key=source_blob.object_key, content_hash=source_blob.content_hash,
+                    mime_type=source_blob.mime_type, byte_size=source_blob.byte_size,
+                )
                 db.add(subject)
                 await db.flush()
+            else:
+                await seed_generated_artifact_lineage(
+                    db, project=src, owner=owner, artifact=media, asset_id=version.asset_id,
+                )
+            library_uses = ["library_reference"]
+            if case == "public_revoked":
+                library_uses.append("creation")
             revision = await uses.declare(
-                artifact_id=subject.id, allowed_uses=["library_reference"],
+                artifact_id=subject.id, allowed_uses=library_uses,
                 statement="Synthetic library use", request_key="library",
             )
             if case == "public_revoked":
-                await uses.record_artifact_source_use(
-                    artifact_id=media.id, source_subject_id=revision.subject_id,
-                    source_project_id=src.id, source_revision_id=revision.id,
-                    consumer_node_run_id=generated.id, input_role="visual",
+                await seed_reference_result(
+                    db, project=src, owner=owner, artifact=media, source=subject,
+                    source_revision=revision,
                 )
             use_version = revision.result_version
             publication = await PublicAssetService(db, actor=owner).publish(
@@ -1273,6 +1289,8 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
         )
         preview_path = item_path + "/vision-preview"
         allowed_uses.append("library_reference")
+        if case == "public_revoked":
+            allowed_uses.append("creation")
     elif case != "artifact":
         from app.assets.project_files import ProjectFileService
         from app.shared.db import set_rls_context

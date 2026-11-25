@@ -7,7 +7,10 @@ from app.api.v1.final_film import FinalFilmRenderBody, render_final_film_route
 from app.assets.models import Episode, Scene
 from app.contracts.delivery_verification import DeliveryPlanRef
 from app.director.assistant_models import DirectorThread
-from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.business_flow_models import (
+    DirectorBusinessFlowStep,
+    DirectorBusinessFlowStepAttempt,
+)
 from app.director.inbox import receive_production_event
 from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalService
@@ -23,7 +26,7 @@ from app.storage.minio_store import get_object_store
 from sqlalchemy import func, select, text
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
-from test_series_delivery_pg import observe_delivery
+from test_series_delivery_pg import attach_video_lineage, observe_delivery
 from tests.unit.test_master_runs import _turn
 
 from fixtures.final_film_seed import _fake_enqueue, _seed_renderable_final_film
@@ -32,12 +35,18 @@ from fixtures.final_film_seed import _fake_enqueue, _seed_renderable_final_film
 async def test_only_exports_started_for_current_slot_can_complete_series(pg_session, monkeypatch):
     db = pg_session
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", _fake_enqueue)
-    project, owner, first_cut, shots, _ = await _seed_renderable_final_film(db, shot_count=2)
+    project, owner, first_cut, shots, videos = await _seed_renderable_final_film(db, shot_count=2)
+    await attach_video_lineage(db, project, owner, shots, videos)
     project.work_type, project.planned_episode_count = "serial_comic", 2
     first = await db.scalar(select(Episode).where(Episode.project_id == project.id))
     clips = first_cut.timeline["clips"]
     first_cut.episode_id = first.id
-    first_cut.timeline = {"clips": [{**clips[0], "subtitle": "First"}], "metadata": {}}
+    await EditingAdapter(db).save_timeline(
+        project_id=project.id,
+        session_id=first_cut.id,
+        expected_session_version=first_cut.version,
+        timeline={"clips": [{**clips[0], "subtitle": "First"}], "metadata": {}},
+    )
     thread = DirectorThread(
         project_id=project.id,
         scope_type="project",
@@ -160,6 +169,11 @@ async def test_only_exports_started_for_current_slot_can_complete_series(pg_sess
         user_id=owner.id,
         name="Second cut",
         episode_id=second.id,
+    )
+    await EditingAdapter(db).save_timeline(
+        project_id=project.id,
+        session_id=second_cut.id,
+        expected_session_version=second_cut.version,
         timeline={
             "metadata": {},
             "clips": [
@@ -215,7 +229,14 @@ async def test_only_exports_started_for_current_slot_can_complete_series(pg_sess
         await db.scalar(
             select(func.count())
             .select_from(DirectorBusinessFlowStepAttempt)
-            .where(DirectorBusinessFlowStepAttempt.supervisor_run_id == run.id)
+            .join(
+                DirectorBusinessFlowStep,
+                DirectorBusinessFlowStep.id == DirectorBusinessFlowStepAttempt.step_id,
+            )
+            .where(
+                DirectorBusinessFlowStepAttempt.supervisor_run_id == run.id,
+                DirectorBusinessFlowStep.step_key == "collect_exports",
+            )
         )
         == 1
     )
