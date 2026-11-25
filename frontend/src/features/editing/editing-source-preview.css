@@ -35,6 +35,9 @@
 .editing-project-asset-preview audio {
   width: 100%;
 }
+.editing-workspace {
+  container: editing-workspace / inline-size;
+}
 .editing-cut-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -128,9 +131,9 @@
 .editing-session-clip-actions {
   grid-column: 1 / -1;
 }
-@media (min-width: 1100px) {
+@container editing-workspace (min-width: 36rem) {
   .editing-cut-layout {
-    grid-template-columns: minmax(0, 1fr) var(--df-inspector-w);
+    grid-template-columns: minmax(0, 1fr) min(var(--df-inspector-w), 40%);
   }
   .editing-preview-stage {
     grid-column: 1;

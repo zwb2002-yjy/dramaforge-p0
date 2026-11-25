@@ -715,7 +715,10 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
   await expect(
     page.getByRole("spinbutton", { name: "时间线播放头（秒）", exact: true }),
   ).toHaveAttribute("aria-valuenow", "0.1");
-  for (const width of [1100, 1440]) {
+  for (const [width, stacked] of [
+    [1100, true],
+    [1440, false],
+  ] as const) {
     await page.setViewportSize({ width, height: 1000 });
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollWidth - element.clientWidth))
@@ -726,14 +729,24 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
     const timeline = (await page
       .getByRole("region", { name: "可视时间线", exact: true })
       .boundingBox())!;
-    expect(inspector.x).toBeGreaterThanOrEqual(stage.x + stage.width);
+    if (stacked) {
+      expect(timeline.y).toBeGreaterThanOrEqual(stage.y + stage.height);
+      expect(inspector.y).toBeGreaterThanOrEqual(timeline.y + timeline.height);
+      expect(Math.abs(inspector.x - stage.x)).toBeLessThanOrEqual(1);
+    } else {
+      expect(inspector.x).toBeGreaterThanOrEqual(stage.x + stage.width);
+      expect(stage.width).toBeGreaterThan(inspector.width);
+      expect(timeline.y).toBeGreaterThanOrEqual(
+        Math.max(stage.y + stage.height, inspector.y + inspector.height),
+      );
+    }
     expect(clipNavigation.x + clipNavigation.width).toBeLessThanOrEqual(stage.x + stage.width + 1);
-    expect(timeline.y).toBeGreaterThanOrEqual(
-      Math.max(stage.y + stage.height, inspector.y + inspector.height),
-    );
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
     );
+    const sourceTab = page.getByRole("tab", { name: "源素材" });
+    await sourceTab.click();
+    await expect(sourceTab).toHaveAttribute("aria-selected", "true");
   }
   expect(writes).toEqual([]);
   await expect(page.getByTestId("save-edit-timeline")).toBeDisabled();

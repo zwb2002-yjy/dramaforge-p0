@@ -496,7 +496,11 @@ export function EditingWorkspace({
 
   if (hasSession) {
     return (
-      <div className="qc-project-page" data-testid="editing-workspace" data-session-id={sessionId}>
+      <div
+        className="qc-project-page editing-workspace"
+        data-testid="editing-workspace"
+        data-session-id={sessionId}
+      >
         {boundNotice}
         <PageHeader
           title="剪辑成片"

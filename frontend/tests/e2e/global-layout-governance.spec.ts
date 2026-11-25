@@ -310,9 +310,27 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
       inspectorBoxInitial!.x + 2,
     );
 
-    // 2. 页面向下滚动 250px
-    await page.evaluate(() => window.scrollTo(0, 250));
-    await page.waitForTimeout(150);
+    // Measure the interval where Sticky can apply before the grid's bottom boundary.
+    const stickyRange = await inspector.evaluate((element) => {
+      const layout = element.closest(".df-scene-layout");
+      if (!layout) throw new Error("Shot inspector must be inside the scene layout");
+      const panel = element.getBoundingClientRect();
+      const inset = Number.parseFloat(getComputedStyle(element).top);
+      const maxPageScroll = document.documentElement.scrollHeight - window.innerHeight;
+      return {
+        start: Math.max(0, Math.ceil(panel.top + window.scrollY - inset)),
+        end: Math.floor(
+          Math.min(
+            maxPageScroll,
+            layout.getBoundingClientRect().bottom + window.scrollY - panel.height - inset,
+          ),
+        ),
+      };
+    });
+    expect(stickyRange.end).toBeGreaterThan(stickyRange.start + 2);
+    const stickyY = Math.floor((stickyRange.start + stickyRange.end) / 2);
+    await page.evaluate((y) => window.scrollTo(0, y), stickyY);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(stickyY);
 
     const topbarBox = await topbar.boundingBox();
     const inspectorBox = await inspector.boundingBox();
@@ -366,6 +384,24 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     expect(restoredInspectorBox!.y).toBeGreaterThanOrEqual(
       restoredBarBox!.y + restoredBarBox!.height + 6,
     );
+
+    // The column boundary may release Sticky near the page end. The inspector's
+    // heading and a usable control must still clear the fixed project chrome.
+    const endY = await page.evaluate(() => {
+      const lastY = Math.min(250, document.documentElement.scrollHeight - window.innerHeight);
+      window.scrollTo(0, 250);
+      return lastY;
+    });
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(endY);
+    expect(endY).toBeGreaterThan(stickyRange.end);
+    const heading = inspector.getByRole("heading", { name: /^镜头 \d+$/, level: 2 });
+    const endBarBox = (await topbar.boundingBox())!;
+    expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(endBarBox.y + endBarBox.height);
+    const parameters = inspector.getByRole("button", { name: /^镜头参数/ });
+    await expect(parameters).toHaveAttribute("aria-expanded", "false");
+    await parameters.click();
+    await expect(parameters).toHaveAttribute("aria-expanded", "true");
+    await expect(parameters).toBeFocused();
 
     // Layout checks must not assume a particular generation state or start a paid request.
     await expect(inspector.getByTestId("shot-production-actions")).toBeVisible();

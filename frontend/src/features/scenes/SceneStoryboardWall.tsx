@@ -149,14 +149,37 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
 
   const rows = useMemo(() => scenes.data ?? [], [scenes.data]);
   const restoredProject = useRef<string | null>(null);
+  const wall = useRef<HTMLUListElement | null>(null);
   useEffect(() => {
     if (!scenes.isSuccess || restoredProject.current === projectId) return;
     restoredProject.current = projectId;
     const previousSceneId = readSelection(projectId).sceneId;
     if (!previousSceneId || !rows.some((scene) => scene.id === previousSceneId)) return;
-    document.getElementById("scene-media-" + previousSceneId)?.scrollIntoView?.({
-      block: "center",
+    const gallery = document.getElementById("scene-media-" + previousSceneId);
+    if (!gallery) return;
+    const reveal = () => gallery.scrollIntoView?.({ block: "center" });
+    reveal();
+
+    // Galleries above the saved scene can grow after their deferred reads settle.
+    const layout = wall.current;
+    if (!layout || typeof ResizeObserver === "undefined") return;
+    const restore = new AbortController();
+    const layoutObserver = new ResizeObserver(() => {
+      if (restore.signal.aborted || !gallery.isConnected) return;
+      const box = gallery.getBoundingClientRect();
+      if (box.bottom <= 0 || box.top >= window.innerHeight) reveal();
     });
+    const stop = () => restore.abort();
+    restore.signal.addEventListener("abort", () => layoutObserver.disconnect(), { once: true });
+    for (const event of ["wheel", "pointerdown", "keydown"] as const) {
+      window.addEventListener(event, stop, {
+        capture: true,
+        passive: true,
+        signal: restore.signal,
+      });
+    }
+    layoutObserver.observe(layout);
+    return stop;
   }, [projectId, rows, scenes.isSuccess]);
 
   const filteredRows = rows.filter((scene) => sceneMatchesFilter(scene, current.filter));
@@ -257,7 +280,7 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
           </ul>
         </Dialog>
       )}
-      <ul className="qc-scene-wall-grid">
+      <ul ref={wall} className="qc-scene-wall-grid">
         {filteredRows.map((scene) => {
           const sceneKey = `${projectId}:${scene.id}`;
           const expanded = !collapsedScenes.has(sceneKey);
