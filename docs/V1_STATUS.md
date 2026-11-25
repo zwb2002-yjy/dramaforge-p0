@@ -7,7 +7,7 @@ Status: current
 
 ## 当前结论
 
-**机构版尚未发布。** Windows 常规首次导出仍有阻断。现有候选的完整门、原任务恢复后的作品交付和隔离安装恢复已分别验证。 三类作品分别走资料、研究、方向确认、生产、审片、剪辑和导出。合同适用范围见[架构宪法](CANONICAL_ARCHITECTURE.md#institution-scope)；已实施和实际验证到哪一步见[执行状态](implementation/EXECUTION_STATUS.md)。
+**机构版尚未发布。** 修复后的候选已在 Windows 工作台正常完成一次冷态首次导出，首版整体按最终候选的完整门、作品验收和 Owner 发布条件签收。 三类作品分别走资料、研究、方向确认、生产、审片、剪辑和导出。合同适用范围见[架构宪法](CANONICAL_ARCHITECTURE.md#institution-scope)；已实施和实际验证到哪一步见[执行状态](implementation/EXECUTION_STATUS.md)。
 
 本文件**不钉死** PR 编号、测试计数或 Base SHA 作为长期事实（与 CURRENT.md「计数/SHA 不作当前事实」一致）。下表只描述**状态性质**；最终候选 SHA、门结果与证据路径在发布条件勾选表中由 Owner 落笔。
 
