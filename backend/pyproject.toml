@@ -50,7 +50,7 @@ dev = [
 
 # Keep transitive DNS parsing on the patched release when relocking.
 [tool.uv]
-constraint-dependencies = ["dnspython>=2.9.0"]
+constraint-dependencies = ["dnspython>=2.9.2"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
