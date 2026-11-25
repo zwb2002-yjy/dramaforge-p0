@@ -2,6 +2,7 @@ import { createRoute, useBlocker } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
 
 import { UnsavedChangesDialog } from "../features/scenes/UnsavedChangesDialog";
+import { clearShotDraft } from "../features/shots/shotDraftStorage";
 import { LazySceneWorkspace } from "./pages";
 import { projectRoute } from "./projects.$projectId";
 
@@ -27,25 +28,27 @@ function SceneWorkspacePage() {
     projectSceneWorkspaceRoute.useSearch();
   const navigate = projectSceneWorkspaceRoute.useNavigate();
   const [hasUnsavedDesign, setHasUnsavedDesign] = useState(false);
-  const dirtyRef = useRef(false);
+  const dirtyShotRef = useRef<string | null>(null);
   const [discardRevision, setDiscardRevision] = useState(0);
   const blocker = useBlocker({
     shouldBlockFn: ({ current, next }) => {
       const before = "shotId" in current.search ? current.search.shotId : undefined;
       const after = "shotId" in next.search ? next.search.shotId : undefined;
-      return dirtyRef.current && (current.pathname !== next.pathname || before !== after);
+      return (
+        dirtyShotRef.current !== null && (current.pathname !== next.pathname || before !== after)
+      );
     },
     enableBeforeUnload: hasUnsavedDesign,
     disabled: !hasUnsavedDesign,
     withResolver: true,
   });
-  const handleDirtyState = useCallback((dirty: boolean) => {
-    dirtyRef.current = dirty;
-    setHasUnsavedDesign(dirty);
+  const handleDirtyShot = useCallback((dirtyShotId: string | null) => {
+    dirtyShotRef.current = dirtyShotId;
+    setHasUnsavedDesign(dirtyShotId !== null);
   }, []);
   const handleSelectedShot = useCallback(
     (selected: string) => {
-      handleDirtyState(false);
+      handleDirtyShot(null);
       void navigate({
         to: "/projects/$projectId/scenes/$sceneId",
         params: { projectId, sceneId },
@@ -53,7 +56,7 @@ function SceneWorkspacePage() {
         replace: true,
       });
     },
-    [handleDirtyState, navigate, projectId, sceneId],
+    [handleDirtyShot, navigate, projectId, sceneId],
   );
   return (
     <>
@@ -66,7 +69,7 @@ function SceneWorkspacePage() {
         openPrompts={tool === "prompts"}
         openGenerate={tool === "generate"}
         openCandidates={review}
-        onDirtyStateChange={handleDirtyState}
+        onDirtyShotChange={handleDirtyShot}
         onSelectedShotChange={handleSelectedShot}
         onOpenOverview={() =>
           void navigate({
@@ -94,8 +97,9 @@ function SceneWorkspacePage() {
           discardLabel="放弃并离开"
           onReturnToSave={blocker.reset}
           onDiscard={() => {
-            dirtyRef.current = false;
-            setHasUnsavedDesign(false);
+            const dirtyShotId = dirtyShotRef.current;
+            if (dirtyShotId !== null) clearShotDraft(projectId, dirtyShotId);
+            handleDirtyShot(null);
             setDiscardRevision((value) => value + 1);
             blocker.proceed();
           }}

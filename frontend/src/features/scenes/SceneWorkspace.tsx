@@ -53,7 +53,7 @@ type SceneWorkspaceProps = {
   onOpenEditing?: () => void;
   editingReturnHref?: string;
   onOpenOverview?: () => void;
-  onDirtyStateChange?: (dirty: boolean) => void;
+  onDirtyShotChange?: (shotId: string | null) => void;
   onSelectedShotChange?: (shotId: string) => void;
 };
 
@@ -124,7 +124,7 @@ export function SceneWorkspace({
   onOpenEditing,
   editingReturnHref,
   onOpenOverview,
-  onDirtyStateChange,
+  onDirtyShotChange,
   onSelectedShotChange,
 }: SceneWorkspaceProps) {
   const [localShotId, setLocalShotId] = useState<string | null>(initialShotId ?? null);
@@ -226,8 +226,8 @@ export function SceneWorkspace({
   const selectedBindingRows = (selected && data?.references?.[selected.id]) || EMPTY_BINDINGS;
 
   useEffect(() => {
-    onDirtyStateChange?.(designDirty);
-  }, [designDirty, onDirtyStateChange]);
+    onDirtyShotChange?.(designDirty ? selectedShotKey : null);
+  }, [designDirty, onDirtyShotChange, selectedShotKey]);
 
   useEffect(() => setPreviewCandidate(null), [selectedScope]);
 

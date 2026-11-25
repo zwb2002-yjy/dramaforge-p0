@@ -415,6 +415,60 @@ test("Scene draft survives collapsing its section and guards route departure", a
   ).toHaveLength(0);
 });
 
+test("Scene departure resolves with a stalled dialog animation and discards only its Shot draft", async ({
+  page,
+}) => {
+  const state = await installProfessionalMock(page);
+  const sceneUrl = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`;
+  const draft = "keep editing this prompt";
+  const currentKey = `df:shot-draft:${PROJECT_ID}:${SHOT_ID}`;
+  const otherKey = `df:shot-draft:${PROJECT_ID}:${SECOND_SHOT_ID}`;
+  const storedDraft = (key: string) => page.evaluate((item) => sessionStorage.getItem(item), key);
+
+  await page.goto(sceneUrl);
+  await page.getByTestId("shot-design-prompts").getByRole("button").first().click();
+  await page.getByLabel("图片提示词").fill(draft);
+  await expect(page.getByTestId("shot-design-dirty")).toBeVisible();
+  const currentDraft = await storedDraft(currentKey);
+  expect(currentDraft).toContain(draft);
+  const otherDraft = JSON.stringify({
+    ...JSON.parse(currentDraft ?? "{}"),
+    shotId: SECOND_SHOT_ID,
+  });
+  await page.evaluate(([key, value]) => sessionStorage.setItem(key, value), [otherKey, otherDraft]);
+
+  // The user's decision must resolve even when the modal never emits an animation end.
+  await page.addStyleTag({
+    content: `.ant-modal[class*="-leave"]:has([data-testid="unsaved-changes-guard"]) {
+      animation-play-state: paused !important;
+    }`,
+  });
+  const leave = page.getByTestId("scene-edit-entry");
+  const guard = page.getByTestId("unsaved-changes-guard");
+
+  await leave.focus();
+  await leave.press("Enter");
+  await expect(guard.getByRole("heading", { name: "离开场景前先处理当前草稿" })).toBeVisible();
+  await guard.getByRole("button", { name: "返回保存" }).click();
+  await expect(guard).toHaveCount(0);
+  await expect(page).toHaveURL(sceneUrl);
+  await expect(leave).toBeFocused();
+  await expect(page.getByLabel("图片提示词")).toHaveValue(draft);
+  expect(await storedDraft(currentKey)).toBe(currentDraft);
+
+  await leave.click();
+  await guard.getByRole("button", { name: "放弃并离开" }).click();
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/edit`);
+  expect(await storedDraft(currentKey)).toBeNull();
+  expect(await storedDraft(otherKey)).toBe(otherDraft);
+  expect(
+    state.editing.requests.filter(
+      (request) =>
+        request.method === "PATCH" && /\/shots\/[^/]+\/(canvas|design)$/.test(request.path),
+    ),
+  ).toHaveLength(0);
+});
+
 test("production monitor never surfaces legacy budget UI", async ({ page }) => {
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}/production`);
