@@ -79,7 +79,8 @@ export function CinematicCanvas({
   const parsedCandidates = useMemo(() => parseShotCandidates(candidates), [candidates]);
   const controlledCandidate = selectedCandidate ?? previewCandidate ?? null;
   const explicitCandidate =
-    controlledCandidate ?? (localCandidate?.scope === previewScope ? localCandidate.candidate : null);
+    controlledCandidate ??
+    (localCandidate?.scope === previewScope ? localCandidate.candidate : null);
   // A server candidate is only a fallback before the Shot has a formal
   // artifact. Once the formal line exists, list_formal_candidates may still
   // return the same successful Artifact; it must not hide the formal preview.

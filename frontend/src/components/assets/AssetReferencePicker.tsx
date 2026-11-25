@@ -26,7 +26,10 @@ export type AssetReferencePickerProps = {
   shotId: string;
   purpose?: string;
   /** Concrete, backend-recognised references for the selected Shot. */
-  onResolutionChange?: (state: ReferenceResolutionState, references: ShotExecutionReference[]) => void;
+  onResolutionChange?: (
+    state: ReferenceResolutionState,
+    references: ShotExecutionReference[],
+  ) => void;
   onLabelChanged?: (before: string, after: string) => void;
 };
 

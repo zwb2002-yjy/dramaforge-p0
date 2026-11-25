@@ -11,6 +11,8 @@ from app.api.v1 import research as research_api
 from app.assets.project_files import ProjectFileService
 from app.assets.research_analysis import ResearchAnalysisService
 from app.assets.source_use import SourceUseService
+from app.director.business_flow_models import DirectorBusinessFlowInstance
+from app.director.master_run_models import DirectorMasterRun
 from app.director.research_import import ResearchImportService, ResearchRequest
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import AppError
@@ -188,14 +190,22 @@ def test_http_acceptance_creates_turn_and_rejects_drift(api, monkeypatch):
     )
     assert accepted.status_code == 202, accepted.text
     payload = accepted.json()
-    assert payload["master_run_id"] is None and payload["flow_instance_id"] is None
     assert payload["accepted_revision"] == preview["preview_fingerprint"]
     turn_id = payload["turn_id"]
 
     async def read_turn() -> tuple[str, str, str]:
         async with factory() as session:
             turn = await session.get(DirectorTurn, UUID(turn_id))
+            run = await session.get(DirectorMasterRun, UUID(payload["master_run_id"]))
+            flow = await session.get(
+                DirectorBusinessFlowInstance, UUID(payload["flow_instance_id"]),
+            )
             assert turn is not None
+            assert run is not None and run.project_id == UUID(project)
+            assert flow is not None and flow.project_id == run.project_id
+            assert flow.definition_key == "research_import_v1"
+            assert turn.master_run_id == flow.supervisor_run_id == run.id
+            assert turn.scope_entity_id == UUID(revision_id)
             return turn.scope_type, turn.status, turn.request_key
 
     scope_type, status, request_key = asyncio.run(read_turn())
@@ -210,7 +220,7 @@ def test_http_acceptance_creates_turn_and_rejects_drift(api, monkeypatch):
         },
         headers={CSRF_HEADER: _csrf(client)},
     )
-    assert replay.status_code == 202 and replay.json()["turn_id"] == turn_id
+    assert replay.status_code == 202 and replay.json() == payload
     drift = client.post(
         analyses_path,
         json={
