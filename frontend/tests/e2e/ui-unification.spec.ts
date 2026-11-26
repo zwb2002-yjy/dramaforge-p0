@@ -59,8 +59,11 @@ test("real creation, model and script forms use one control recipe across lazy r
   const cardRecipe = await surfaceStyle(page.locator(".df-card").first());
   await page.goto("/?create=true");
   const creation = page.getByRole("region", { name: "新建项目" });
-  expect(await surfaceStyle(creation)).toEqual(cardRecipe);
   const input = creation.getByLabel("项目名", { exact: true });
+  const entryCard = page.locator(".df-entry-panel.df-card");
+  await expect(entryCard.getByRole("region", { name: "新建项目" })).toBeVisible();
+  await expect(entryCard.locator(".df-card")).toHaveCount(0);
+  expect(await surfaceStyle(entryCard)).toEqual(cardRecipe);
   await creation.getByRole("combobox", { name: "作品类型" }).click();
   await page.getByRole("option", { name: "动画宣传片", exact: true }).click();
   await creation.getByRole("button", { name: "作品规格与风格（可选）" }).click();
@@ -146,31 +149,59 @@ test("real creation, model and script forms use one control recipe across lazy r
   ).toEqual([]);
 });
 
-test("page headings retain the same typography and navigation tabs retain drafts", async ({
+test("page headings use shared typography and keyboard tab navigation retains drafts", async ({
   page,
 }) => {
   test.setTimeout(60_000);
-  await installProfessionalMock(page);
-  let expected: unknown;
-  for (const path of [
-    "/",
-    "/settings/models",
-    `/projects/${PROJECT_ID}/script`,
-    `/projects/${PROJECT_ID}/assets`,
-    `/projects/${PROJECT_ID}/scenes`,
-    `/projects/${PROJECT_ID}/production`,
-    `/projects/${PROJECT_ID}/review`,
-    `/projects/${PROJECT_ID}/edit`,
+  const state = await installProfessionalMock(page);
+  await page.route("**/api/v1/workspaces", (route) =>
+    route.fulfill({ json: [{ id: WORKSPACE_ID, name: "我的工作空间" }] }),
+  );
+  await page.route(`**/api/v1/workspaces/${WORKSPACE_ID}/projects`, (route) =>
+    route.fulfill({ json: [] }),
+  );
+  await page.route(`**/api/v1/projects/${PROJECT_ID}/creative-capabilities/catalog`, (route) =>
+    route.fulfill({
+      json: {
+        genres: [],
+        styles: [],
+        shot_languages: [],
+        quality_policies: [],
+        skills: [{ key: "identity", display_name: "角色一致性", description: "保持相貌一致" }],
+      },
+    }),
+  );
+  for (const [path, title] of [
+    ["/", "我的项目"],
+    ["/?create=true", "新建项目"],
+    ["/settings/models", "模型设置"],
+    [`/projects/${PROJECT_ID}/script`, "故事剧本"],
+    [`/projects/${PROJECT_ID}/assets`, "项目资产"],
+    [`/projects/${PROJECT_ID}/scenes`, "分镜总览"],
+    [`/projects/${PROJECT_ID}/production`, "制作进度"],
+    [`/projects/${PROJECT_ID}/review`, "审片确认"],
+    [`/projects/${PROJECT_ID}/edit`, "剪辑成片"],
   ]) {
     await page.goto(path);
-    const heading = page.locator(".df-page-header h1");
-    await expect(heading).toHaveCount(1);
-    const style = await heading.evaluate((el) => {
-      const s = getComputedStyle(el);
-      return { font: s.fontFamily, size: s.fontSize, weight: s.fontWeight };
-    });
-    if (!expected) expected = style;
-    expect(style).toEqual(expected);
+    const heading = page.getByRole("heading", { level: 1, name: title, exact: true });
+    await expect(heading).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+    const sizeToken = path === "/" ? "--df-text-lg" : "--df-page-title-size";
+    const { actual, expected } = await heading.evaluate((element, token) => {
+      function typography(node: Element) {
+        const style = getComputedStyle(node);
+        return { font: style.fontFamily, size: style.fontSize, weight: style.fontWeight };
+      }
+      const baseline = document.createElement("span");
+      baseline.style.fontFamily = "var(--df-font-sans)";
+      baseline.style.fontSize = `var(${token})`;
+      baseline.style.fontWeight = "var(--df-weight-semibold)";
+      document.body.append(baseline);
+      const expected = typography(baseline);
+      baseline.remove();
+      return { actual: typography(element), expected };
+    }, sizeToken);
+    expect(actual).toEqual(expected);
   }
   await page.goto(`/projects/${PROJECT_ID}/production`);
   const tabs = page.getByRole("region", { name: "制作内容", exact: true }).getByRole("tab");
@@ -178,11 +209,28 @@ test("page headings retain the same typography and navigation tabs retain drafts
   await first.focus();
   await page.keyboard.press("ArrowRight");
   await expect(tabs.filter({ hasText: "生成任务" })).toBeFocused();
-  const methods = page.getByRole("tab", { name: "导演手法", exact: true });
+  const methods = tabs.filter({ hasText: "导演手法" });
   await methods.click();
   await expect(methods).toHaveAttribute("aria-selected", "true");
+  const advanced = page.getByTestId("creative-capabilities-panel").filter({ visible: true });
+  await advanced.getByText("镜头语言、质量与创作手法", { exact: true }).click();
+  const draft = advanced.getByRole("checkbox", { name: "角色一致性", exact: true });
+  await draft.locator("xpath=ancestor::label[1]").click();
+  await expect(draft).toBeChecked();
   await methods.focus();
   await page.keyboard.press("Home");
   await expect(first).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("End");
+  await expect(methods).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(methods).toHaveAttribute("aria-selected", "true");
+  await expect(draft).toBeChecked();
   await expect(page.getByRole("tab", { name: "版本尝试" })).toHaveCount(0);
+  expect(
+    state.editing.requests.filter(
+      (request) => request.method !== "GET" && !request.path.endsWith("/workspace-state"),
+    ),
+  ).toEqual([]);
 });

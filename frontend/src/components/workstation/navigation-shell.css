@@ -301,10 +301,6 @@
   font-size: var(--df-text-xl);
 }
 
-.df-create-panel {
-  margin-bottom: var(--df-space-6);
-}
-
 .df-settings-page {
   width: min(100%, 1080px);
 }
@@ -427,10 +423,6 @@
 }
 .df-page {
   padding: var(--df-space-6);
-}
-.df-create-panel {
-  max-width: var(--df-form-page-max);
-  margin-inline: auto;
 }
 .df-settings-page .df-section-tabs {
   margin-bottom: var(--df-space-5);

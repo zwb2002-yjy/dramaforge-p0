@@ -7,7 +7,6 @@ import {
   Fieldset,
   Input,
   Select,
-  Card,
   Alert,
   Form,
   Row,
@@ -93,7 +92,7 @@ export function CreateProjectForm({
     if (open && hasWorkspace) nameInput.current?.focus();
   }, [open, hasWorkspace]);
   return (
-    <Card className="df-create-panel" aria-label="新建项目" hidden={!open}>
+    <section aria-label="新建项目" hidden={!open}>
       <Form
         name="project-create"
         form={form}
@@ -202,6 +201,6 @@ export function CreateProjectForm({
           </Button>
         </Flex>
       </Form>
-    </Card>
+    </section>
   );
 }

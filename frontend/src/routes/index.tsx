@@ -95,10 +95,10 @@ function ProjectEntry({
 }) {
   return (
     <div className="df-project-entry" data-task={task} hidden={hidden}>
-      <section className="df-entry-panel">
+      <Card className="df-entry-panel">
         {!hidden && <PageHeader title={title} actions={serviceStatus || undefined} />}
         {children}
-      </section>
+      </Card>
       {!hidden && (
         <figure className="df-entry-sample">
           <img src="/examples/lantern-scene.webp" alt="" />

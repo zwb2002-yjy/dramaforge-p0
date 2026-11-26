@@ -19,14 +19,13 @@
 
 .df-entry-panel {
   grid-area: task;
-  min-width: 0;
-  padding: clamp(var(--df-space-4), 2.6vw, var(--df-space-8));
-  border: 1px solid var(--df-institution-border);
-  border-radius: var(--df-radius-container-lg);
-  background: var(--df-institution-panel);
 }
 
-.df-entry-panel > [role="alert"] {
+.df-entry-panel > .ant-card-body {
+  padding: clamp(var(--df-space-4), 2.6vw, var(--df-space-8));
+}
+
+.df-entry-panel > .ant-card-body > [role="alert"] {
   margin-block-start: var(--df-space-4);
 }
 
@@ -74,18 +73,12 @@
   font-size: var(--df-font-size-caption);
 }
 
-.df-entry-panel .df-create-panel,
 .df-workspace-management .df-settings-card {
-  max-width: none;
   margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
   box-shadow: none;
-}
-
-.df-entry-panel .df-create-panel > .ant-card-body {
-  padding: 0;
 }
 
 @media (max-width: 799px) {
