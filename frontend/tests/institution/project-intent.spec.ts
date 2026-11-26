@@ -73,7 +73,11 @@ for (const [kind, label, episodes] of [
       await expect(page.getByRole("heading", { name: "已有素材，尚未制作镜头" })).toBeVisible();
     }
     // An empty project already has a direction; the first script remains a proposal until Apply.
-    await page.getByRole("button", { name: "创作方向", exact: true }).click();
+    await page
+      .getByRole("complementary", { name: "项目导演对话" })
+      .getByRole("button", { name: "创意助手工具", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "创作方向", exact: true }).click();
     const direction = "用祖孙两代讲述元宵灯会，只取可核对的地方习俗。";
     await page.getByRole("textbox", { name: "创作方向", exact: true }).fill(direction);
     await page.getByRole("button", { name: "保存创作方向" }).click();
