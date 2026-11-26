@@ -104,6 +104,88 @@ for (const viewport of [
   });
 }
 
+test("Shot preflight returns focus to its exact opener and respects shot changes", async ({
+  page,
+}) => {
+  const state = await installProfessionalMock(page);
+  const sceneUrl = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`;
+  const planUrl = `**/shots/${SHOT_ID}/execution-plan`;
+  let releasePlan!: () => void;
+  let planReady = new Promise<void>((resolve) => (releasePlan = resolve));
+  const holdPlan = () => {
+    planReady = new Promise<void>((resolve) => (releasePlan = resolve));
+  };
+  await page.route(planUrl, async (route) => {
+    await planReady;
+    await route.fallback();
+  });
+
+  await page.goto(sceneUrl);
+  const actions = page.getByTestId("shot-production-actions");
+  const generate = actions.getByTestId("generate-keyframe");
+  const inspect = actions.getByTestId("inspect-shot-plan");
+  const drawer = page.getByTestId("shot-preflight-drawer");
+  const navigation = page.getByTestId("project-navigation-toggle");
+  await expect(navigation).toHaveAttribute("aria-expanded", "true");
+  await expect(generate).toBeEnabled();
+  await generate.focus();
+  await page.keyboard.press("Enter");
+  await expect(generate).toBeDisabled();
+  await expect(drawer).toBeHidden();
+  releasePlan();
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(navigation).toHaveAttribute("aria-expanded", "true");
+  await expect(generate).toBeFocused();
+
+  holdPlan();
+  await inspect.click();
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(drawer).toBeHidden();
+  await expect(inspect).toBeDisabled();
+  releasePlan();
+  await expect(inspect).toBeFocused();
+
+  holdPlan();
+  const originalOpener = await inspect.elementHandle();
+  await inspect.click();
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  const secondShot = page.getByTestId(`shot-strip-card-${SECOND_SHOT_ID}`);
+  await secondShot.click();
+  await expect(actions).toHaveAttribute("data-shot-id", SECOND_SHOT_ID);
+  await expect(secondShot).toBeFocused();
+  expect(await originalOpener?.evaluate((button) => button.isConnected)).toBe(false);
+  const oldPlan = page.waitForResponse((response) =>
+    response.url().includes(`/shots/${SHOT_ID}/execution-plan`),
+  );
+  releasePlan();
+  expect((await oldPlan).ok()).toBe(true);
+  await expect(secondShot).toBeFocused();
+  await expect(drawer).toBeHidden();
+
+  state.formalKeyframeArtifactId = "55555555-5555-4555-8555-555555555555";
+  await page.goto(`${sceneUrl}?shotId=${SHOT_ID}`);
+  const secondary = actions.getByTestId("secondary-generate-keyframe");
+  holdPlan();
+  await secondary.click();
+  await expect(secondary).toHaveCount(0);
+  releasePlan();
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(drawer).toBeHidden();
+  await expect(secondary).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(navigation).toHaveAttribute("aria-expanded", "false");
+  await expect(navigation).toBeFocused();
+  expect(state.editing.requests.filter((request) => request.path.endsWith("/executions"))).toEqual(
+    [],
+  );
+});
+
 test("delegates one frozen Shot plan only after explicit confirmation", async ({ page }) => {
   const state = await installProfessionalMock(page);
   const deliveryPlan = {

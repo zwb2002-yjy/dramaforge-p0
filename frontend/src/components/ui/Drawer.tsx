@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 export function Drawer({
   open,
   onClose,
+  onRestoreFocus,
   title,
   kicker,
   children,
@@ -17,6 +18,7 @@ export function Drawer({
 }: {
   open: boolean;
   onClose: () => void;
+  onRestoreFocus?: () => void;
   title: string;
   kicker?: string;
   children?: ReactNode;
@@ -32,9 +34,15 @@ export function Drawer({
     <AntDrawer
       open={open}
       onClose={onClose}
+      afterOpenChange={
+        onRestoreFocus &&
+        ((open) => {
+          if (!open) onRestoreFocus();
+        })
+      }
       getContainer={inline ? false : undefined}
       rootStyle={inline ? { position: "fixed" } : undefined}
-      focusable={{ trap: true }}
+      focusable={onRestoreFocus ? { trap: true, focusTriggerAfterClose: false } : { trap: true }}
       title={
         <span role="heading" aria-level={2}>
           {kicker && (

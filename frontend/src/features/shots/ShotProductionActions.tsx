@@ -1,7 +1,7 @@
 import { EgressSummary } from "../../components/EgressSummary";
 import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindingSelect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { Button, Disclosure, ExternalLink, Field, Select } from "../../components/ui";
 
@@ -217,6 +217,17 @@ export function ShotProductionActions({
   const preflightSequence = useRef(0);
   const explicitCreateId = useRef(globalThis.crypto.randomUUID());
   const scope = projectId + ":" + shot.id;
+  const productionActions = useRef<HTMLElement>(null);
+  const regenerateKeyframeButton = useRef<HTMLButtonElement>(null);
+  const regenerateVideoButton = useRef<HTMLButtonElement>(null);
+  const preflightOpener = useRef<{
+    scope: string;
+    button: HTMLButtonElement;
+    replacement?: RefObject<HTMLButtonElement | null>;
+    primaryAction?: "generate_keyframe" | "generate_video";
+    phase: "opening" | "dismissing" | "closed";
+    closingDrawer?: Element | null;
+  } | null>(null);
   const [selection, setSelection] = useState<{
     scope: string;
     image_keyframe: string;
@@ -314,13 +325,14 @@ export function ShotProductionActions({
 
   useEffect(() => {
     preflightSequence.current += 1;
+    preflightOpener.current = null;
     setFeedback(null);
     setDisplayedPlan(null);
     setPendingApproximation(null);
     setPreflightDrawer(null);
     setPlanFailure(null);
     setExplicitMode(null);
-  }, [shot.id]);
+  }, [scope]);
 
   /**
    * Adopt a submission this browser already sent.
@@ -748,7 +760,28 @@ export function ShotProductionActions({
     },
   });
 
-  function showDelegationPreview(stage: ShotExecutionStage) {
+  function rememberPreflightOpener(
+    button: HTMLButtonElement,
+    replacement?: RefObject<HTMLButtonElement | null>,
+  ) {
+    preflightOpener.current = { scope, button, replacement, phase: "opening" };
+  }
+
+  function requestPreflight(
+    stage: ShotExecutionStage,
+    button: HTMLButtonElement,
+    replacement?: RefObject<HTMLButtonElement | null>,
+  ) {
+    rememberPreflightOpener(button, replacement);
+    if (!replacement && preflightOpener.current) {
+      preflightOpener.current.primaryAction =
+        stage === "video" ? "generate_video" : "generate_keyframe";
+    }
+    produce.mutate(stage);
+  }
+
+  function showDelegationPreview(stage: ShotExecutionStage, button: HTMLButtonElement) {
+    rememberPreflightOpener(button);
     setDisplayedPlan(null);
     setPendingApproximation(null);
     setApproximationsAccepted(false);
@@ -832,6 +865,32 @@ export function ShotProductionActions({
     delegate.isPending ||
     confirmApproximation.isPending ||
     Boolean(pendingApproximation);
+  const restorePreflightFocus = useCallback(() => {
+    const opener = preflightOpener.current;
+    const section = productionActions.current;
+    if (opener?.phase !== "closed" || opener.scope !== scope || !section?.isConnected) return;
+
+    const focused = document.activeElement;
+    if (focused !== document.body && !opener.closingDrawer?.contains(focused)) {
+      preflightOpener.current = null;
+      return;
+    }
+
+    // Secondary generation buttons remount when their delayed preflight completes.
+    const button = section.contains(opener.button) ? opener.button : opener.replacement?.current;
+    if (
+      !button ||
+      !section.contains(button) ||
+      button.disabled ||
+      (opener.primaryAction && section.dataset.nextAction !== opener.primaryAction)
+    ) {
+      if (!busy) preflightOpener.current = null;
+      return;
+    }
+    preflightOpener.current = null;
+    button.focus();
+  }, [busy, scope]);
+  useEffect(restorePreflightFocus, [restorePreflightFocus]);
   const keyframeDisabled =
     busy ||
     Boolean(keyframeStatus) ||
@@ -956,14 +1015,14 @@ export function ShotProductionActions({
           label: buttonLabel("image_keyframe", keyframeStatus),
           testId: "generate-keyframe",
           disabled: keyframeDisabled,
-          run: () => produce.mutate("image_keyframe"),
+          run: (button: HTMLButtonElement) => requestPreflight("image_keyframe", button),
         };
       case "generate_video":
         return {
           label: buttonLabel("video", videoStatus),
           testId: "generate-video",
           disabled: videoDisabled,
-          run: () => produce.mutate("video"),
+          run: (button: HTMLButtonElement) => requestPreflight("video", button),
         };
       case "running":
         return {
@@ -1008,9 +1067,14 @@ export function ShotProductionActions({
     primary.testId !== "generate-keyframe" && !keyframeDisabled && next.kind !== "save";
   const showVideoSecondary =
     primary.testId !== "generate-video" && !videoDisabled && next.kind !== "save";
+  // Keep the approximation opener available while its accepted preview is shown.
+  const approximation =
+    pendingApproximation ??
+    (displayedPlan === confirmApproximation.data?.preview ? confirmApproximation.variables : null);
 
   return (
     <section
+      ref={productionActions}
       className="df-shot-generate"
       data-testid="shot-production-actions"
       data-shot-id={shot.id}
@@ -1101,7 +1165,7 @@ export function ShotProductionActions({
         className="df-shot-primary"
         data-testid={primary.testId}
         disabled={primary.disabled}
-        onClick={primary.run}
+        onClick={(event) => primary.run(event.currentTarget)}
       >
         {primary.label}
       </Button>
@@ -1115,7 +1179,8 @@ export function ShotProductionActions({
         tone="ghost"
         data-testid="inspect-shot-plan"
         disabled={busy || dirty || !referencesReady || !promptReferencesReady[focusStage]}
-        onClick={() => {
+        onClick={(event) => {
+          rememberPreflightOpener(event.currentTarget);
           explicitCreateId.current = globalThis.crypto.randomUUID();
           setPreflightDrawer({ stage: focusStage });
           setApproximationsAccepted(false);
@@ -1144,18 +1209,24 @@ export function ShotProductionActions({
         <div className="df-shot-secondary">
           {showKeyframeSecondary && (
             <Button
+              ref={regenerateKeyframeButton}
               tone="ghost"
               data-testid="secondary-generate-keyframe"
-              onClick={() => produce.mutate("image_keyframe")}
+              onClick={(event) =>
+                requestPreflight("image_keyframe", event.currentTarget, regenerateKeyframeButton)
+              }
             >
               {buttonLabel("image_keyframe", keyframeStatus)}
             </Button>
           )}
           {showVideoSecondary && (
             <Button
+              ref={regenerateVideoButton}
               tone="ghost"
               data-testid="secondary-generate-video"
-              onClick={() => produce.mutate("video")}
+              onClick={(event) =>
+                requestPreflight("video", event.currentTarget, regenerateVideoButton)
+              }
             >
               {buttonLabel("video", videoStatus)}
             </Button>
@@ -1304,7 +1375,7 @@ export function ShotProductionActions({
               </Disclosure>
             </>
           )}
-          {pendingApproximation && (
+          {approximation && (
             <div className="df-shot-secondary">
               <Button
                 tone="ghost"
@@ -1312,6 +1383,7 @@ export function ShotProductionActions({
                 disabled={confirmApproximation.isPending}
                 onClick={() => {
                   setPendingApproximation(null);
+                  confirmApproximation.reset();
                   setFeedback(null);
                 }}
               >
@@ -1321,7 +1393,10 @@ export function ShotProductionActions({
                 tone="primary"
                 data-testid="confirm-shot-execution-approximation"
                 disabled={confirmApproximation.isPending}
-                onClick={() => confirmApproximation.mutate(pendingApproximation)}
+                onClick={(event) => {
+                  rememberPreflightOpener(event.currentTarget);
+                  confirmApproximation.mutate(approximation);
+                }}
               >
                 {confirmApproximation.isPending ? "正在重新校验…" : "查看近似适配请求"}
               </Button>
@@ -1402,7 +1477,7 @@ export function ShotProductionActions({
           <Button
             tone="ghost"
             data-testid="delegate-keyframe-to-director"
-            onClick={() => showDelegationPreview("image_keyframe")}
+            onClick={(event) => showDelegationPreview("image_keyframe", event.currentTarget)}
             disabled={keyframeDisabled || directorDelegateBlocked}
           >
             让导演执行画面
@@ -1410,7 +1485,7 @@ export function ShotProductionActions({
           <Button
             tone="ghost"
             data-testid="delegate-video-to-director"
-            onClick={() => showDelegationPreview("video")}
+            onClick={(event) => showDelegationPreview("video", event.currentTarget)}
             disabled={
               busy ||
               Boolean(videoStatus) ||
@@ -1430,7 +1505,20 @@ export function ShotProductionActions({
 
       <ShotPreflightDrawer
         open={preflightDrawer !== null}
-        onClose={() => setPreflightDrawer(null)}
+        onClose={() => {
+          const opener = preflightOpener.current;
+          if (opener) {
+            opener.phase = "dismissing";
+            opener.closingDrawer = document.activeElement?.closest(".df-shot-preflight-drawer");
+          }
+          setPreflightDrawer(null);
+        }}
+        onRestoreFocus={() => {
+          const opener = preflightOpener.current;
+          if (opener?.phase !== "dismissing") return;
+          opener.phase = "closed";
+          restorePreflightFocus();
+        }}
         stage={preflightDrawerStage ?? focusStage}
         rawPrompt={
           (preflightDrawerStage ?? focusStage) === "video"

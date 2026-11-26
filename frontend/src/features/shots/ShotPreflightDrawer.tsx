@@ -22,6 +22,7 @@ const { Text, Paragraph } = Typography;
 export interface ShotPreflightDrawerProps {
   open: boolean;
   onClose: () => void;
+  onRestoreFocus?: () => void;
   stage: ShotExecutionStage;
   rawPrompt: string;
   plan: ShotExecutionPlanRead | null;
@@ -43,6 +44,7 @@ export interface ShotPreflightDrawerProps {
 export function ShotPreflightDrawer({
   open,
   onClose,
+  onRestoreFocus,
   stage,
   rawPrompt,
   plan,
@@ -132,6 +134,8 @@ export function ShotPreflightDrawer({
     <Drawer
       open={open}
       onClose={onClose}
+      onRestoreFocus={onRestoreFocus}
+      className="df-shot-preflight-drawer"
       title="本次发送核对"
       kicker="同源预检"
       size="wide"

@@ -328,7 +328,12 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   useEffect(() => {
     if (!secondaryOpen || narrow) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeNavigation();
+      if (event.key !== "Escape" || event.defaultPrevented || event.cancelBubble) return;
+      // Modal layers have their own Escape handlers, even when the desktop rail is open.
+      const modalOpen = Array.from(
+        document.querySelectorAll('[role="dialog"][aria-modal="true"]'),
+      ).some((dialog) => dialog.getClientRects().length > 0);
+      if (!modalOpen) closeNavigation();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
