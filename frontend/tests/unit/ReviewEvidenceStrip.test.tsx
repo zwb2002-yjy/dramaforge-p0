@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReviewEvidenceStrip } from "../../src/features/review/ReviewEvidenceStrip";
 
@@ -108,10 +108,12 @@ describe("ReviewEvidenceStrip", () => {
   it("distinguishes missing automatic frame samples from a missing video", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => json(summary([])));
     renderStrip();
-    expect(await screen.findByTestId("review-evidence-empty")).toHaveTextContent(
-      "暂无自动抽帧检查结果，可直接播放下方视频并进行人工审片。",
+    const evidence = within(await screen.findByTestId("review-evidence-empty"));
+    expect(evidence.getByRole("status")).toHaveTextContent(
+      /暂无自动抽帧检查结果.*播放视频.*人工审片/,
     );
-    expect(screen.queryByText("当前没有可用的视频证据。")).not.toBeInTheDocument();
+    expect(evidence.getByRole("button", { name: "重新抽取首帧、中帧、尾帧" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
