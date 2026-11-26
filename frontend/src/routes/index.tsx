@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createRoute, useNavigate, redirect } from "@tanstack/react-router";
 import { Plus, Search, Settings2 } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ApiError, fetchHealth } from "../lib/api";
 import {
@@ -36,6 +36,7 @@ import { projectCopy as copy } from "../features/project/projectCopy";
 import "../features/project/project-library.css";
 import { LazyWorkspaceSettingsPage } from "./pages";
 import { rootRoute } from "./__root";
+import "./project-entry.css";
 
 export const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -78,6 +79,35 @@ export const indexRoute = createRoute({
 });
 
 const PROJECT_PAGE_SIZE = 12;
+
+function ProjectEntry({
+  task,
+  title,
+  serviceStatus,
+  hidden,
+  children,
+}: {
+  task: "account" | "create" | "workspace";
+  title: string;
+  serviceStatus: ReactNode;
+  hidden: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="df-project-entry" data-task={task} hidden={hidden}>
+      <section className="df-entry-panel">
+        {!hidden && <PageHeader title={title} actions={serviceStatus || undefined} />}
+        {children}
+      </section>
+      {!hidden && (
+        <figure className="df-entry-sample">
+          <img src="/examples/lantern-scene.webp" alt="" />
+          <figcaption>水乡灯影 · 作品示例</figcaption>
+        </figure>
+      )}
+    </div>
+  );
+}
 
 function HomePage() {
   const navigate = useNavigate();
@@ -231,6 +261,20 @@ function HomePage() {
               ? "has-projects"
               : "no-project";
   const serviceStatus = !apiLive && <span className="status-bad">服务未就绪</span>;
+  const task = currentUser.data ? (createOpen ? "create" : "workspace") : "account";
+  const taskTitle =
+    task === "create"
+      ? copy.newProject
+      : task === "workspace"
+        ? copy.workspace
+        : !bootstrapReady
+          ? "工作台"
+          : ownerInitialized
+            ? "登录工作台"
+            : "创建管理员账号";
+  const feedback = (error || queryError) && (
+    <Alert role="alert" type="error" showIcon description={<>{error ?? queryError}</>} />
+  );
 
   return (
     <main
@@ -238,273 +282,262 @@ function HomePage() {
       data-testid="home-panel"
       data-view={showLibrary ? "library" : "task"}
     >
-      {!showLibrary && (
-        <PageHeader
-          title={
-            createOpen
-              ? copy.newProject
-              : search.panel === "workspace"
-                ? copy.workspace
-                : copy.title
-          }
-          actions={serviceStatus || undefined}
-        />
-      )}
-
-      {!currentUser.data ? (
-        <Card className="auth-panel">
-          {!bootstrapReady ? (
-            <p className="muted auth-loading">正在确认实例账号状态…</p>
+      <ProjectEntry
+        task={task}
+        title={taskTitle}
+        serviceStatus={serviceStatus}
+        hidden={showLibrary}
+      >
+        {!currentUser.data ? (
+          !bootstrapReady ? (
+            <p className="muted df-entry-loading" role="status">
+              正在确认实例账号状态…
+            </p>
           ) : (
-            <>
-              <div className="auth-heading">
-                <div>
-                  <h2>{ownerInitialized ? "登录工作台" : "创建管理员账号"}</h2>
-                </div>
-              </div>
-              <form
-                className="auth-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  authenticate.mutate(ownerInitialized ? "login" : "register");
-                }}
-              >
+            <form
+              className="df-entry-auth-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                authenticate.mutate(ownerInitialized ? "login" : "register");
+              }}
+            >
+              <Field>
+                邮箱
+                <Input
+                  id="email"
+                  name="email"
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  autoComplete="username"
+                  placeholder="owner@example.com"
+                  required
+                />
+              </Field>
+              <Field>
+                密码
+                <Input
+                  id={ownerInitialized ? "current-password" : "new-password"}
+                  name="password"
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete={ownerInitialized ? "current-password" : "new-password"}
+                  placeholder="输入密码"
+                  required
+                />
+              </Field>
+              {registrationAvailable && !ownerInitialized && (
                 <Field>
-                  邮箱
+                  显示名
                   <Input
-                    id="email"
-                    name="email"
-                    type="email"
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    autoComplete="username"
-                    placeholder="owner@example.com"
-                    required
+                    id="display-name"
+                    name="display-name"
+                    value={displayName}
+                    onChange={(event) => setDisplayName(event.target.value)}
+                    autoComplete="name"
                   />
                 </Field>
-                <Field>
-                  密码
-                  <Input
-                    id={ownerInitialized ? "current-password" : "new-password"}
-                    name="password"
-                    type="password"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    autoComplete={ownerInitialized ? "current-password" : "new-password"}
-                    placeholder="输入密码"
-                    required
-                  />
-                </Field>
-                {registrationAvailable && !ownerInitialized && (
-                  <Field>
-                    显示名
-                    <Input
-                      id="display-name"
-                      name="display-name"
-                      value={displayName}
-                      onChange={(event) => setDisplayName(event.target.value)}
-                      autoComplete="name"
-                    />
-                  </Field>
+              )}
+              <div className="df-entry-auth-actions">
+                {ownerInitialized && (
+                  <Button
+                    tone="primary"
+                    type="submit"
+                    disabled={authenticate.isPending || !apiLive || !authFormReady}
+                  >
+                    登录
+                  </Button>
                 )}
-                <div className="toolbar">
-                  {ownerInitialized && (
-                    <Button
-                      tone="primary"
-                      type="submit"
-                      disabled={authenticate.isPending || !apiLive || !authFormReady}
-                    >
-                      登录
-                    </Button>
-                  )}
-                  {registrationAvailable && !ownerInitialized && (
-                    <Button
-                      tone="primary"
-                      type="submit"
-                      disabled={
-                        authenticate.isPending || !apiLive || !authFormReady || !displayName.trim()
-                      }
-                    >
-                      初始化 Owner
-                    </Button>
-                  )}
-                </div>
-              </form>
-            </>
-          )}
-        </Card>
-      ) : (
-        <>
-          <CreateProjectForm
-            open={createOpen}
-            workspaceId={selectedWorkspaceId}
-            workspaces={workspaces.data ?? []}
-            onWorkspaceChange={selectWorkspace}
-            onCancel={() => setCreateOpen(false)}
-            onCreated={(projectId) =>
-              void navigate({ to: "/projects/$projectId", params: { projectId } })
-            }
-          />
-          {!createOpen && search.panel === "workspace" && (
-            <section aria-label="管理工作空间" data-testid="workspace-management-disclosure">
-              <Suspense fallback={<p role="status">正在读取工作空间…</p>}>
-                <LazyWorkspaceSettingsPage onWorkspaceChange={selectWorkspace} />
-              </Suspense>
-            </section>
-          )}
-          {showLibrary && (
-            <ProjectLobbyStudio
-              state={studioState}
-              onCreate={() => setCreateOpen(true)}
-              onChooseProject={chooseProject}
-              sidebar={
-                <PageHeader
-                  title={copy.title}
-                  actions={
-                    <>
-                      {serviceStatus}
-                      <Button tone="primary" onClick={() => setCreateOpen(true)}>
-                        <Plus size={16} aria-hidden="true" />
-                        {copy.newProject}
-                      </Button>
-                    </>
-                  }
-                >
-                  <div className="df-workspace-filter">
-                    <Field>
-                      <span className="sr-only">{copy.workspace}</span>
-                      <Select
-                        aria-label={copy.workspaceFilter}
-                        value={selectedWorkspaceId ?? ""}
-                        onChange={(event) => selectWorkspace(event || null)}
-                      >
-                        {(workspaces.data ?? []).map((workspace) => (
-                          <option key={workspace.id} value={workspace.id}>
-                            {workspace.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
-                    <ActionLink
-                      tone="ghost"
-                      to="/"
-                      search={{ panel: "workspace" }}
-                      aria-label={copy.manageWorkspace}
-                      title={copy.manageWorkspace}
-                    >
-                      <Settings2 size={18} aria-hidden="true" />
-                    </ActionLink>
-                  </div>
-                </PageHeader>
+                {registrationAvailable && !ownerInitialized && (
+                  <Button
+                    tone="primary"
+                    type="submit"
+                    disabled={
+                      authenticate.isPending || !apiLive || !authFormReady || !displayName.trim()
+                    }
+                  >
+                    初始化 Owner
+                  </Button>
+                )}
+              </div>
+            </form>
+          )
+        ) : (
+          <>
+            <CreateProjectForm
+              open={createOpen}
+              workspaceId={selectedWorkspaceId}
+              workspaces={workspaces.data ?? []}
+              onWorkspaceChange={selectWorkspace}
+              onCancel={() => setCreateOpen(false)}
+              onCreated={(projectId) =>
+                void navigate({ to: "/projects/$projectId", params: { projectId } })
+              }
+            />
+            {!createOpen && search.panel === "workspace" && (
+              <section
+                className="df-workspace-management"
+                aria-label="管理工作空间"
+                data-testid="workspace-management-disclosure"
+              >
+                <Suspense fallback={<p role="status">正在读取工作空间…</p>}>
+                  <LazyWorkspaceSettingsPage onWorkspaceChange={selectWorkspace} />
+                </Suspense>
+              </section>
+            )}
+          </>
+        )}
+        {!showLibrary && feedback}
+      </ProjectEntry>
+      {showLibrary && (
+        <ProjectLobbyStudio
+          state={studioState}
+          onCreate={() => setCreateOpen(true)}
+          onChooseProject={chooseProject}
+          sidebar={
+            <PageHeader
+              title={copy.title}
+              actions={
+                <>
+                  {serviceStatus}
+                  <Button tone="primary" onClick={() => setCreateOpen(true)}>
+                    <Plus size={16} aria-hidden="true" />
+                    {copy.newProject}
+                  </Button>
+                </>
               }
             >
-              <section className="df-lobby-section" aria-label="项目列表与筛选">
-                <div className="df-project-filters" id="project-filters">
-                  <nav className="qc-local-tabs" aria-label="项目筛选">
-                    <Link
-                      to="/"
-                      search={{}}
-                      activeProps={{}}
-                      aria-current={search.panel !== "recent" ? "page" : undefined}
-                    >
-                      {copy.all}
-                    </Link>
-                    <Link
-                      to="/"
-                      search={{ panel: "recent" }}
-                      activeProps={{}}
-                      aria-current={search.panel === "recent" ? "page" : undefined}
-                    >
-                      {copy.recent}
-                    </Link>
-                    {projects.isSuccess && (
-                      <span className="df-project-total" aria-live="polite">
-                        {copy.count(visibleProjects.length)}
-                      </span>
-                    )}
-                  </nav>
-                  <div className="df-project-search">
-                    <Input
-                      ref={projectSearch}
-                      prefix={<Search size={16} aria-hidden="true" />}
-                      aria-label={copy.search}
-                      value={projectFilter}
-                      onChange={(event) => setProjectFilter(event.target.value)}
-                      placeholder={copy.search}
-                    />
-                  </div>
-                </div>
-
-                {studioState === "error" ? (
-                  <Card role="status">
-                    <p>无法读取项目列表，请重新加载。</p>
-                    <Button
-                      onClick={() => {
-                        void workspaces.refetch();
-                        if (selectedWorkspaceId) void projects.refetch();
-                      }}
-                    >
-                      重新加载列表
-                    </Button>
-                  </Card>
-                ) : workspaces.isPending ? (
-                  <p role="status">正在读取工作空间…</p>
-                ) : studioState === "no-workspace" ? (
-                  <Card>
-                    <p>还没有工作空间。</p>
-                    <Link to="/" search={{ panel: "workspace" }}>
-                      管理工作空间
-                    </Link>
-                  </Card>
-                ) : projects.isPending ? (
-                  <Card className="muted" role="status">
-                    正在读取项目…
-                  </Card>
-                ) : visibleProjects.length ? (
-                  <RecordList className="df-project-grid" aria-label="项目列表">
-                    {displayedProjects.map((project) => (
-                      <li key={project.id}>
-                        <ProjectCard project={project} onOpen={openProject} />
-                      </li>
+              <div className="df-workspace-filter">
+                <Field>
+                  <span className="sr-only">{copy.workspace}</span>
+                  <Select
+                    aria-label={copy.workspaceFilter}
+                    value={selectedWorkspaceId ?? ""}
+                    onChange={(event) => selectWorkspace(event || null)}
+                  >
+                    {(workspaces.data ?? []).map((workspace) => (
+                      <option key={workspace.id} value={workspace.id}>
+                        {workspace.name}
+                      </option>
                     ))}
-                  </RecordList>
-                ) : (
-                  <Card className="muted">
-                    <p>
-                      {search.panel === "recent" && !recentProject
-                        ? "当前空间还没有最近打开的项目。"
-                        : projectFilter.trim()
-                          ? "没有符合搜索条件的项目。"
-                          : "当前空间暂无项目。"}
-                    </p>
-                    {!projectFilter.trim() && search.panel !== "recent" && (
-                      <Button tone="primary" onClick={() => setCreateOpen(true)}>
-                        创建第一个项目
-                      </Button>
-                    )}
-                  </Card>
+                  </Select>
+                </Field>
+                <ActionLink
+                  tone="ghost"
+                  to="/"
+                  search={{ panel: "workspace" }}
+                  aria-label={copy.manageWorkspace}
+                  title={copy.manageWorkspace}
+                >
+                  <Settings2 size={18} aria-hidden="true" />
+                </ActionLink>
+              </div>
+            </PageHeader>
+          }
+        >
+          <section className="df-lobby-section" aria-label="项目列表与筛选">
+            <div className="df-project-filters" id="project-filters">
+              <nav className="qc-local-tabs" aria-label="项目筛选">
+                <Link
+                  to="/"
+                  search={{}}
+                  activeProps={{}}
+                  aria-current={search.panel !== "recent" ? "page" : undefined}
+                >
+                  {copy.all}
+                </Link>
+                <Link
+                  to="/"
+                  search={{ panel: "recent" }}
+                  activeProps={{}}
+                  aria-current={search.panel === "recent" ? "page" : undefined}
+                >
+                  {copy.recent}
+                </Link>
+                {projects.isSuccess && (
+                  <span className="df-project-total" aria-live="polite">
+                    {copy.count(visibleProjects.length)}
+                  </span>
                 )}
+              </nav>
+              <div className="df-project-search">
+                <Input
+                  ref={projectSearch}
+                  prefix={<Search size={16} aria-hidden="true" />}
+                  aria-label={copy.search}
+                  value={projectFilter}
+                  onChange={(event) => setProjectFilter(event.target.value)}
+                  placeholder={copy.search}
+                />
+              </div>
+            </div>
 
-                {remainingProjectCount > 0 && (
-                  <div className="df-project-more">
-                    <Button
-                      tone="ghost"
-                      type="button"
-                      onClick={() => setVisibleProjectLimit((limit) => limit + PROJECT_PAGE_SIZE)}
-                    >
-                      显示更多项目（剩余 {remainingProjectCount} 个）
-                    </Button>
-                  </div>
+            {studioState === "error" ? (
+              <Card role="status">
+                <p>无法读取项目列表，请重新加载。</p>
+                <Button
+                  onClick={() => {
+                    void workspaces.refetch();
+                    if (selectedWorkspaceId) void projects.refetch();
+                  }}
+                >
+                  重新加载列表
+                </Button>
+              </Card>
+            ) : workspaces.isPending ? (
+              <p role="status">正在读取工作空间…</p>
+            ) : studioState === "no-workspace" ? (
+              <Card>
+                <p>还没有工作空间。</p>
+                <Link to="/" search={{ panel: "workspace" }}>
+                  管理工作空间
+                </Link>
+              </Card>
+            ) : projects.isPending ? (
+              <Card className="muted" role="status">
+                正在读取项目…
+              </Card>
+            ) : visibleProjects.length ? (
+              <RecordList className="df-project-grid" aria-label="项目列表">
+                {displayedProjects.map((project) => (
+                  <li key={project.id}>
+                    <ProjectCard project={project} onOpen={openProject} />
+                  </li>
+                ))}
+              </RecordList>
+            ) : (
+              <Card className="muted">
+                <p>
+                  {search.panel === "recent" && !recentProject
+                    ? "当前空间还没有最近打开的项目。"
+                    : projectFilter.trim()
+                      ? "没有符合搜索条件的项目。"
+                      : "当前空间暂无项目。"}
+                </p>
+                {!projectFilter.trim() && search.panel !== "recent" && (
+                  <Button tone="primary" onClick={() => setCreateOpen(true)}>
+                    创建第一个项目
+                  </Button>
                 )}
-              </section>
-            </ProjectLobbyStudio>
-          )}
-        </>
-      )}
+              </Card>
+            )}
 
-      {(error || queryError) && (
-        <Alert role="alert" type="error" showIcon description={<>{error ?? queryError}</>} />
+            {remainingProjectCount > 0 && (
+              <div className="df-project-more">
+                <Button
+                  tone="ghost"
+                  type="button"
+                  onClick={() => setVisibleProjectLimit((limit) => limit + PROJECT_PAGE_SIZE)}
+                >
+                  显示更多项目（剩余 {remainingProjectCount} 个）
+                </Button>
+              </div>
+            )}
+          </section>
+        </ProjectLobbyStudio>
       )}
+      {showLibrary && feedback}
     </main>
   );
 }

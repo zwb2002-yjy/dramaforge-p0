@@ -42,32 +42,92 @@ const scenarios = [
   ]),
   ["场景画布", `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`],
 ];
+
+async function expectEntryGeometry(page: Page, wide: boolean) {
+  const sample = page.locator(".df-entry-sample");
+  const entry = page.locator(".df-entry-panel");
+  await expect(sample).toContainText("水乡灯影 · 作品示例");
+  await expect
+    .poll(() => sample.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0);
+  const sampleBox = (await sample.boundingBox())!;
+  const entryBox = (await entry.boundingBox())!;
+  if (wide) expect(sampleBox.x + sampleBox.width).toBeLessThan(entryBox.x);
+  else expect(entryBox.y + entryBox.height).toBeLessThan(sampleBox.y);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    .toBe(true);
+}
+
 for (const initialized of [true, false]) {
-  test(`account entry keeps library field geometry when owner initialized is ${initialized}`, async ({
+  test(`institution account entry keeps geometry and submits by keyboard when owner initialized is ${initialized}`, async ({
     page,
   }) => {
     await setup(page);
+    const user = { id: "owner", email: "owner@example.test", display_name: "机构用户" };
+    let authenticated = false;
+    const submitted: unknown[] = [];
     await page.route("**/api/v1/auth/me", (route) =>
-      route.fulfill({ status: 401, json: { detail: "not authenticated" } }),
+      authenticated
+        ? route.fulfill({ json: user })
+        : route.fulfill({ status: 401, json: { detail: "not authenticated" } }),
     );
     await page.route("**/api/v1/auth/bootstrap-status", (route) =>
       route.fulfill({
-        json: { owner_initialized: initialized, registration_available: !initialized },
+        json: {
+          owner_initialized: initialized || authenticated,
+          registration_available: !initialized && !authenticated,
+        },
       }),
     );
+    await page.route(`**/api/v1/auth/${initialized ? "login" : "register"}`, async (route) => {
+      expect(route.request().method()).toBe("POST");
+      submitted.push(route.request().postDataJSON());
+      authenticated = true;
+      await route.fulfill({ json: user });
+    });
     await page.goto("/");
+    const title = initialized ? "登录工作台" : "创建管理员账号";
     const email = page.getByLabel("邮箱", { exact: true });
     const password = page.getByLabel("密码", { exact: true });
+    const displayName = page.getByLabel("显示名", { exact: true });
+    const submit = page.getByRole("button", {
+      name: initialized ? "登录" : "初始化 Owner",
+      exact: true,
+    });
+    await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
     await expect(email).toBeVisible();
     await expect(password).toBeVisible();
-    for (const width of [1440, 900]) {
+    await expect(submit).toBeDisabled();
+    for (const width of [1440, 900, 390]) {
       await page.setViewportSize({ width, height: 1000 });
       const emailBox = (await email.boundingBox())!;
       const passwordBox = (await password.boundingBox())!;
       expect(emailBox.width).toBeGreaterThan(200);
       expect(Math.abs(emailBox.width - passwordBox.width)).toBeLessThan(1);
+      await expectEntryGeometry(page, width >= 800);
       await expectLibraryGeometry(page);
     }
+    await email.fill(user.email);
+    await page.keyboard.press("Tab");
+    await expect(password).toBeFocused();
+    await password.fill("test-account-password");
+    if (!initialized) {
+      await page.keyboard.press("Tab");
+      await expect(displayName).toBeFocused();
+      await displayName.fill(user.display_name);
+    }
+    await expect(submit).toBeEnabled();
+    expect(submitted).toEqual([]);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { level: 1, name: "我的项目" })).toBeVisible();
+    expect(submitted).toEqual([
+      {
+        email: user.email,
+        password: "test-account-password",
+        ...(!initialized && { display_name: user.display_name }),
+      },
+    ]);
   });
 }
 for (const width of [1920, 1440, 1024, 768]) {
@@ -128,12 +188,25 @@ test("lobby, creation and workspace management are separate tasks", async ({ pag
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await expect(page.getByRole("heading", { name: "新建项目", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();
+  const name = page.getByRole("textbox", { name: "项目名" });
+  await expect(name).toBeFocused();
   await expect(page.getByRole("combobox", { name: "作品类型" })).toBeVisible();
   await expect(page.getByRole("button", { name: "创建并进入工作台" })).toBeInViewport();
+  await expectEntryGeometry(page, false);
+  await page.setViewportSize({ width: 919, height: 900 });
+  await expectEntryGeometry(page, true);
+  await name.fill("待创建的项目");
   await page.getByRole("button", { name: "作品规格与风格（可选）" }).click();
   await expect(page.getByRole("combobox", { name: "画幅" })).toBeVisible();
-  await page.goto("/?panel=workspace");
+  await page.getByRole("button", { name: "取消", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/");
+  await page.getByRole("button", { name: "新建项目", exact: true }).click();
+  await expect(name).toHaveValue("待创建的项目");
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("link", { name: "管理工作空间", exact: true }).click();
   await expect(page.getByRole("heading", { name: "工作空间", level: 1 })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "新空间名" })).toBeFocused();
+  await expectEntryGeometry(page, true);
   await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();
 });
 

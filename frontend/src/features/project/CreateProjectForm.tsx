@@ -94,9 +94,6 @@ export function CreateProjectForm({
   }, [open, hasWorkspace]);
   return (
     <Card className="df-create-panel" aria-label="新建项目" hidden={!open}>
-      <header className="panel-header">
-        <h2>项目信息</h2>
-      </header>
       <Form
         name="project-create"
         form={form}
