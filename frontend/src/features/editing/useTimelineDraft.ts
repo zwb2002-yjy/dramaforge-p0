@@ -93,9 +93,11 @@ function reducer(state: DraftState, action: Action): DraftState {
   if (action.type === "saved") {
     if (action.input.expectedVersion !== state.baselineVersion) return state;
     const next = editableTimeline(action.session);
+    const draftMatchesRequest =
+      state.draft !== null && same(timelineForSave(state.draft), action.input.timeline);
     return {
       scope: action.scope,
-      draft: same(state.draft, action.input.timeline) ? next : state.draft,
+      draft: draftMatchesRequest ? next : state.draft,
       baseline: next,
       baselineVersion: action.session.version,
     };

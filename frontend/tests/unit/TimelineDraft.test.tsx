@@ -44,6 +44,47 @@ describe("Timeline draft lifecycle", () => {
       clips: [{ source, subtitle: "字幕" }],
     });
   });
+
+  it.each([
+    { inFlightSubtitle: undefined, dirty: false },
+    { inFlightSubtitle: "保存期间补的字幕", dirty: true },
+  ])("accepts the first public clip save with dirty=$dirty", ({ inFlightSubtitle, dirty }) => {
+    const original = { ...session(), timeline: { clips: [], metadata: {} } };
+    const { result } = renderHook(() => useTimelineDraft("p1", "s1", original));
+    expect(result.current.draft?.schema_version).toBeUndefined();
+    const source = {
+      kind: "public_material" as const,
+      publication_id: "publication-1",
+      publication_item_id: "item-1",
+      public_asset_link_id: "link-1",
+    };
+    act(() => {
+      result.current.applyCutSource(
+        { action: "append", source, seconds: 5, resetCrop: false, mediaKind: "video" },
+        "",
+      );
+      result.current.updateClipField(0, "source_out_seconds", 5);
+      result.current.updateClipField(0, "subtitle", "灯初上，水巷醒了。");
+    });
+    const input = result.current.captureSave();
+    expect(input.timeline).toMatchObject({
+      schema_version: 2,
+      clips: [
+        { source, duration_seconds: 5, source_out_seconds: 5, subtitle: "灯初上，水巷醒了。" },
+      ],
+    });
+    expect(Object.keys(input.timeline)).not.toEqual(Object.keys(result.current.draft!));
+    if (inFlightSubtitle)
+      act(() => result.current.updateClipField(0, "subtitle", inFlightSubtitle));
+
+    const saved = { ...session("s1", 2), timeline: input.timeline };
+    act(() => expect(result.current.acceptSaved(saved, input)).toBe(true));
+    expect(result.current.baselineVersion).toBe(2);
+    expect(result.current.baseline?.clips[0].subtitle).toBe("灯初上，水巷醒了。");
+    expect(result.current.draft?.clips[0].subtitle).toBe(inFlightSubtitle ?? "灯初上，水巷醒了。");
+    expect(result.current.dirty).toBe(dirty);
+  });
+
   it("updates a cropped clip atomically and rejects a moved clip's stale track index", () => {
     const { result } = mount();
     const original = result.current.draft!.clips[0];
