@@ -108,8 +108,11 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     await page.goto(`/projects/${PROJECT_ID}/scenes`);
 
     await page.waitForSelector("[data-testid='scene-storyboard-wall']");
-    const topbar = page.locator(".qc-project-bar");
+    const topbar = page.locator(".institution-brandbar");
     await expect(topbar).toBeVisible();
+    await expect(
+      page.getByTestId("project-workspace-shell").locator(":scope > header"),
+    ).toHaveCount(0);
 
     // 1. 验证顶栏计算样式为纯色不透明背景（遵循影视工作台设计基线，无毛玻璃 blur）
     const topbarStyle = await topbar.evaluate((el) => {
@@ -151,13 +154,11 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
 
     // 全局入口和项目操作均保持可见，滚过的卡片不截获顶栏点击。
     const scrolledTopbarBox = await topbar.boundingBox();
-    const brandbar = await page.locator(".institution-brandbar").boundingBox();
     const noticeBottom = await page.evaluate(
       () =>
         document.querySelector(".df-production-stream-status")?.getBoundingClientRect().bottom ?? 0,
     );
-    expect(brandbar!.y).toBe(noticeBottom);
-    expect(scrolledTopbarBox!.y).toBe(brandbar!.y + brandbar!.height);
+    expect(scrolledTopbarBox!.y).toBe(noticeBottom);
     expect(
       await topbar.evaluate((bar) => {
         const r = bar.getBoundingClientRect();
@@ -292,7 +293,7 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
 
-    const topbar = page.locator(".qc-project-bar");
+    const topbar = page.locator(".institution-brandbar");
     const inspector = page.getByTestId("shot-inspector");
     const sceneHeader = page.locator(".qc-scene-header");
     const mainCanvas = page.locator(".df-scene-main");
@@ -335,14 +336,12 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     const topbarBox = await topbar.boundingBox();
     const inspectorBox = await inspector.boundingBox();
 
-    const brandbar = (await page.locator(".institution-brandbar").boundingBox())!;
-    expect(topbarBox!.y).toBe(brandbar.y + brandbar.height);
     // 检查器在吸顶时严格位于顶栏底边缘下方，保证安全可视间距，无遮挡
     expect(inspectorBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + topbarBox!.height + 6);
 
     // 3. 动态顶栏高度联动验证：当顶栏因折行或内容增多变高时，检查器吸顶偏移自动随之调整
     await page.evaluate(() => {
-      const bar = document.querySelector(".qc-project-bar");
+      const bar = document.querySelector(".institution-brandbar");
       if (bar) {
         const dummy = document.createElement("div");
         dummy.id = "governance-dynamic-spacer";
@@ -354,9 +353,11 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
     });
 
     const measuredHeight = () => {
-      const shell = page.getByTestId("project-workspace-shell");
+      const shell = page.getByTestId("workstation-shell");
       return shell.evaluate((element) => {
-        const height = getComputedStyle(element).getPropertyValue("--df-project-topbar-height");
+        const height = getComputedStyle(element).getPropertyValue(
+          "--df-institution-brandbar-height",
+        );
         return Number.parseFloat(height);
       });
     };
@@ -444,7 +445,7 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
         expect(hasHScroll).toBe(false);
 
         // 验证如果有项目顶栏，其背景为纯色表面，绝非 transparent
-        const topbar = page.locator(".qc-project-bar");
+        const topbar = page.locator(".institution-brandbar");
         if ((await topbar.count()) > 0) {
           const bg = await topbar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
           expect(bg).not.toBe("rgba(0, 0, 0, 0)");

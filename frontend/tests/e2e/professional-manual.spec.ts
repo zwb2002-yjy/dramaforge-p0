@@ -334,7 +334,10 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
   await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
-  await expect(page.locator(".qc-project-mode")).toHaveText("分镜制作");
+  await expect(page.getByTestId("project-workspace-shell")).toHaveAttribute(
+    "data-workspace-view",
+    "scenes",
+  );
   await expect(page.getByTestId("scene-stage")).toBeVisible();
   await expect(page.getByTestId("cinematic-canvas")).toBeVisible();
   await expect(page.getByTestId("shot-strip")).toBeVisible();
@@ -358,7 +361,7 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
 
   await page.goto(`/projects/${PROJECT_ID}/production`);
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
-  await expect(page.locator(".qc-project-mode")).toHaveText("制作进度");
+  await expect(page.getByRole("heading", { name: "制作进度" })).toBeVisible();
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await expect(page.getByTestId("shot-inspector")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(910);
@@ -374,7 +377,10 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
   await page.goto(`/projects/${PROJECT_ID}/assets`);
   await expect(page.getByTestId("asset-cards-panel")).toBeVisible();
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
-  await expect(page.locator(".qc-project-mode")).toHaveText("角色与素材");
+  await expect(page.getByRole("link", { name: "素材", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
     .toBe(true);

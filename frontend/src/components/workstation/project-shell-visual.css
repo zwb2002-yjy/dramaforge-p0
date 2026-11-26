@@ -68,35 +68,6 @@
     background: var(--df-surface-0);
   }
 
-  .qc-project-bar {
-    position: sticky;
-    top: 0;
-    z-index: var(--df-z-sticky);
-    min-height: var(--df-topbar-h);
-    height: auto;
-    padding: 0 clamp(var(--df-space-4), 2.4vw, var(--df-space-8));
-    border-bottom: 1px solid var(--df-border-subtle);
-    background: var(--df-surface-1);
-    box-shadow: var(--df-shadow-sm);
-  }
-
-  .qc-project-name {
-    color: var(--df-ivory);
-    font-size: var(--df-text-md);
-    font-weight: var(--df-weight-semibold);
-  }
-
-  .qc-project-save {
-    color: var(--df-success-text);
-    font-size: var(--df-text-xs);
-  }
-
-  .qc-project-mode {
-    color: var(--df-text-muted);
-    font-size: var(--df-text-xs);
-    letter-spacing: 0.03em;
-  }
-
   .qc-avatar {
     border-radius: var(--df-radius-chip);
     border-color: var(--df-border);
@@ -298,10 +269,6 @@
     .qc-project-shell .qc-main-canvas,
     .qc-project-shell.scene-view .qc-main-canvas,
     .qc-project-shell.scene-view .qc-project-canvas {
-      padding-inline: var(--df-space-4);
-    }
-
-    .qc-project-bar {
       padding-inline: var(--df-space-4);
     }
   }
@@ -850,10 +817,6 @@
   .qc-project-shell.scene-view .qc-project-canvas {
     padding-inline: var(--df-space-4);
   }
-
-  .qc-project-shell .qc-project-bar {
-    padding-inline: var(--df-space-4);
-  }
 }
 
 /* Domain workspace density follows the same web shell geometry. */
@@ -865,30 +828,4 @@
 }
 .qc-project-canvas h3 {
   font-size: var(--df-text-lg);
-}
-.qc-project-canvas [data-testid="review-workspace"] {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--df-space-4);
-  align-items: start;
-}
-.qc-project-canvas [data-testid="review-workspace"] > * {
-  min-width: 0;
-}
-.qc-project-canvas [data-testid="review-workspace"] > .df-page-header,
-.qc-project-canvas [data-testid="review-workspace"] > [data-testid="review-annotation-list"],
-.qc-project-canvas [data-testid="review-workspace"] > [role="alert"] {
-  grid-column: 1 / -1;
-}
-.review-media,
-.review-decisions,
-.review-repair {
-  padding: var(--df-space-4);
-  border: 1px solid var(--df-border-subtle);
-  border-radius: var(--df-radius-container);
-}
-@media (max-width: 1099px) {
-  .qc-project-canvas [data-testid="review-workspace"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }

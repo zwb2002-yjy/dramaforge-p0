@@ -63,6 +63,17 @@
      Not a surface level: it must stay darker than every --df-surface-* step. */
   --df-surface-screen: #000000;
 
+  /* Institution workstation surfaces and navigation. */
+  --df-institution-canvas: #0c1718;
+  --df-institution-header: #101b1b;
+  --df-institution-navigation: #101c1c;
+  --df-institution-panel: #132321;
+  --df-institution-raised: #20322e;
+  --df-institution-border: #2d423b;
+  --df-institution-accent: #85cb9c;
+  --df-institution-on-accent: #102b24;
+  --df-institution-active: #1a382c;
+
   /* ---- Color: Border ---- */
   --df-border: rgba(214, 223, 231, 0.13);
   --df-border-strong: rgba(214, 223, 231, 0.28);
@@ -206,7 +217,6 @@
   --df-project-search-width: 22rem;
   --df-content-page-max: 1240px;
   --df-form-page-max: 720px;
-  --df-global-rail-width: 56px;
   --df-project-nav-width: 220px;
   --df-storyboard-card-min: 15rem;
   --df-storyboard-card-max: 28rem;

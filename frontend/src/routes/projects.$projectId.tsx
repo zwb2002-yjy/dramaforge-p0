@@ -97,7 +97,6 @@ function ProjectLayout() {
       projectId={projectId}
       projectWorkspaceId={projectRead?.workspace_id}
       goal={projectRead?.creative_goal}
-      projectName={projectRead?.name ?? "当前项目"}
       activeView={activeView}
     >
       {projectUnavailable && (

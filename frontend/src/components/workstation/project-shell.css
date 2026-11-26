@@ -132,17 +132,6 @@
   background: var(--df-surface-0);
 }
 
-.qc-project-bar {
-  min-height: var(--df-topbar-h);
-  height: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--df-space-3);
-  padding: 0 var(--df-space-5);
-  border-bottom: 1px solid var(--df-border-subtle);
-  background: var(--df-surface-1);
-}
-
 .qc-icon-button,
 .qc-avatar,
 .qc-idea-bar button,
@@ -164,21 +153,6 @@
   color: var(--df-text-primary);
   background: var(--df-surface-3);
   border-color: transparent;
-}
-
-.qc-project-name {
-  font-weight: var(--df-weight-semibold);
-}
-
-.qc-project-save {
-  color: var(--df-success);
-  font-size: var(--df-text-sm);
-}
-
-.qc-project-mode {
-  margin-left: auto;
-  color: var(--df-text-muted);
-  font-size: var(--df-text-sm);
 }
 
 .qc-avatar {
@@ -797,13 +771,6 @@
   }
   .qc-main-canvas {
     padding-inline: var(--df-space-4);
-  }
-  .qc-project-save,
-  .qc-project-mode {
-    display: none;
-  }
-  .qc-project-name {
-    margin-right: auto;
   }
   .director-operation-evidence dl {
     grid-template-columns: 1fr;

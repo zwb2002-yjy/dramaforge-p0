@@ -68,7 +68,7 @@ export function ProductionPage({
           label: item.label,
           children: {
             progress: (
-              <section>
+              <section className="production-progress-view" aria-label="作品进度">
                 <ProductionMonitor
                   projectId={projectId}
                   scenes={Array.isArray(scenes.data) ? scenes.data : []}

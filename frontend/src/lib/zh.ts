@@ -5,6 +5,23 @@
  * 原始值作为契约保持不变：这里只做显示层映射，不改变调用方拿到的数据。
  */
 
+import type { components } from "../shared/api/generated";
+
+type ProjectStage = components["schemas"]["ProjectStage"];
+
+const PROJECT_STAGE_LABELS: Record<ProjectStage, string> = {
+  draft: "草稿",
+  planning: "策划中",
+  production: "制作中",
+  review: "审片中",
+  delivering: "交付中",
+  archived: "已归档",
+};
+
+export function zhProjectStage(stage: ProjectStage) {
+  return PROJECT_STAGE_LABELS[stage];
+}
+
 export const ZH_REVIEW_STATE: Record<string, string> = {
   passed: "通过",
   blocked: "被阻断",

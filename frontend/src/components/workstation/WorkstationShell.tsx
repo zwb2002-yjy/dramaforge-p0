@@ -1,19 +1,22 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, defaultParseSearch, useRouter, useRouterState } from "@tanstack/react-router";
 import {
-  Aperture,
   ArrowLeft,
+  BookOpen,
+  CheckCheck,
+  ChevronRight,
   Clapperboard,
   FileText,
   Film,
-  FolderKanban,
-  FolderOpen,
+  Folder,
+  Image,
+  Layers,
   Library,
-  Package,
-  PanelLeftClose,
-  CheckCheck,
-  Scissors,
+  Menu,
+  Play,
+  Send,
   Settings,
+  Sparkles,
   UserRound,
   Wrench,
 } from "lucide-react";
@@ -21,10 +24,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 
 import { resolveProjectWorkspace } from "../../features/project/api";
@@ -37,6 +42,7 @@ import {
   validateSettingsReturnTo,
 } from "../../lib/navigationPreferences";
 import { queryKeys } from "../../lib/queryKeys";
+import { zhProjectStage } from "../../lib/zh";
 import { ContextNavigation } from "./ContextNavigation";
 import {
   ProjectDirectorDraftContext,
@@ -50,11 +56,7 @@ import {
   type ProjectDirectorDraftReader,
 } from "./StudioSelection";
 import { Disclosure, Button, Card, Alert } from "../ui";
-import {
-  ProjectNavigationContext,
-  PROJECT_VIEW_LABELS,
-  GLOBAL_NAV_LABELS,
-} from "./projectNavigation";
+import { PROJECT_VIEW_LABELS, GLOBAL_NAV_LABELS } from "./projectNavigation";
 import "./navigation-shell.css";
 
 type WorkstationShellProps = {
@@ -99,7 +101,13 @@ function StudioSelectionProvider({
 
 function StudioProjectThumbnail() {
   const media = useContext(StudioSelection)?.media;
-  if (!media) return null;
+  if (!media) {
+    return (
+      <span className="studio-project-thumb" aria-hidden="true">
+        <Folder size={24} />
+      </span>
+    );
+  }
   return (
     <div className="studio-project-thumb">
       {media.video ? (
@@ -167,24 +175,25 @@ function PrimaryLink({
   active,
   expanded,
   label,
-  visibleLabel,
   to,
   icon: Icon,
   onActivate,
   search,
+  linkRef,
 }: {
   active: boolean;
   expanded?: boolean;
   label: string;
-  visibleLabel?: string;
   to: string;
-  icon: typeof FolderKanban;
+  icon: typeof Folder;
   onActivate?: () => void;
   search?: Record<string, unknown>;
+  linkRef?: Ref<HTMLAnchorElement>;
 }) {
   return (
     <Link
       to={to}
+      ref={linkRef}
       search={search ?? {}}
       activeOptions={{ exact: true, includeSearch: true }}
       activeProps={{}}
@@ -203,8 +212,8 @@ function PrimaryLink({
         }
       }}
     >
-      <Icon size={20} aria-hidden="true" />
-      <span>{visibleLabel ?? label}</span>
+      <Icon size={18} aria-hidden="true" />
+      <span>{label}</span>
     </Link>
   );
 }
@@ -214,16 +223,14 @@ function ContextLink({
   label,
   to,
   icon: Icon,
-  description,
-  step,
+  visibleLabel,
   search,
 }: {
   active: boolean;
   label: string;
   to: string;
-  icon?: typeof FileText;
-  description?: string;
-  step?: string;
+  icon: typeof FileText;
+  visibleLabel?: string;
   search?: Record<string, unknown>;
 }) {
   return (
@@ -236,17 +243,8 @@ function ContextLink({
       aria-current={active ? "page" : undefined}
       aria-label={label}
     >
-      {step ? (
-        <span className="df-context-step" aria-hidden="true">
-          {step}
-        </span>
-      ) : (
-        Icon && <Icon size={17} aria-hidden="true" />
-      )}
-      <span className="df-context-link-copy">
-        <span>{label}</span>
-        {description && <small>{description}</small>}
-      </span>
+      <Icon size={17} aria-hidden="true" />
+      <span>{visibleLabel ?? label}</span>
     </Link>
   );
 }
@@ -260,22 +258,34 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const pathname = location.pathname;
   const primary = primarySectionFromPath(pathname);
   const projectId = projectIdFromPath(pathname);
-  const hasContext = primary !== "projects";
-  const drawerWidth = primary === "project" ? 800 : 1100;
+  const isProject = primary === "project";
+  const shellRef = useRef<HTMLDivElement>(null);
+  const brandbarRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    const brandbar = brandbarRef.current;
+    if (!shell || !brandbar) return;
+
+    const sync = () => {
+      const height = brandbar.getBoundingClientRect().height;
+      if (height > 0) shell.style.setProperty("--df-institution-brandbar-height", `${height}px`);
+    };
+    sync();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+    observer?.observe(brandbar);
+    return () => observer?.disconnect();
+  }, []);
+  const hasContext = isProject || primary === "settings";
+  const drawerWidth = isProject ? 800 : 1100;
   const [narrow, setNarrow] = useState(() => window.innerWidth < drawerWidth);
   const [secondaryOpen, setSecondaryOpen] = useState(
     () => hasContext && window.innerWidth >= drawerWidth,
   );
-  const projectTrigger = useRef<HTMLButtonElement | null>(null);
-  const focusOverviewCollapse = useRef(false);
-  const registerOverviewCollapse = useCallback((button: HTMLButtonElement | null) => {
-    if (!button || !focusOverviewCollapse.current) return;
-    focusOverviewCollapse.current = false;
-    // Let the reopened sidebar's visibility transition start before restoring keyboard focus.
-    requestAnimationFrame(() => requestAnimationFrame(() => button.isConnected && button.focus()));
-  }, []);
-  const projectOverview =
-    primary === "project" && pathname.replace(/\/$/, "") === `/projects/${projectId}`;
+  const projectTrigger = useRef<HTMLButtonElement>(null);
+  const settingsTrigger = useRef<HTMLAnchorElement>(null);
+  const [chatProjectId, setChatProjectId] = useState<string | null>(null);
+  const chatExpanded = isProject && chatProjectId !== null && chatProjectId === projectId;
+  const projectOverview = isProject && pathname.replace(/\/$/, "") === `/projects/${projectId}`;
   const restoreFocusPending = useRef(false);
   const openRef = useRef(secondaryOpen);
   openRef.current = secondaryOpen;
@@ -292,40 +302,15 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
       if (document.activeElement === trigger) restoreFocusPending.current = false;
     }
   }, [router, drawerWidth]);
-  const registerProjectTrigger = useCallback(
-    (trigger: HTMLButtonElement | null) => {
-      projectTrigger.current = trigger;
-      if (trigger) requestAnimationFrame(restoreProjectFocus);
-    },
-    [restoreProjectFocus],
-  );
-  const projectNavigation = useMemo(
-    () =>
-      primary === "project"
-        ? {
-            open: secondaryOpen,
-            toggle: () => {
-              restoreFocusPending.current = false;
-              focusOverviewCollapse.current = !secondaryOpen && !narrow && projectOverview;
-              setSecondaryOpen((open) => !open);
-            },
-            triggerRef: registerProjectTrigger,
-          }
-        : null,
-    [primary, secondaryOpen, narrow, projectOverview, registerProjectTrigger],
-  );
   const closeNavigation = useCallback(() => {
-    if (primary === "project" && openRef.current) restoreFocusPending.current = true;
+    if (isProject && openRef.current) restoreFocusPending.current = true;
     setSecondaryOpen(false);
     // Restore focus after the library has closed its modal navigation.
     requestAnimationFrame(() => {
-      if (primary === "project") restoreProjectFocus();
-      else
-        document
-          .querySelector<HTMLElement>('.df-primary-sidebar [aria-controls="context-navigation"]')
-          ?.focus();
+      if (isProject) restoreProjectFocus();
+      else settingsTrigger.current?.focus();
     });
-  }, [primary, restoreProjectFocus]);
+  }, [isProject, restoreProjectFocus]);
   const previousLocation = useRef(location.href);
   const previousPrimary = useRef(primary);
   useEffect(() => {
@@ -421,8 +406,9 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const returnTo = validateSettingsReturnTo(location.search.returnTo);
   const navigationProjectId =
     projectId ?? (returnTo ? projectIdFromPath(returnTo.split(/[?#]/)[0]) : null);
-  const projectName =
-    projectContext.data?.project.name ?? (navigationProjectId ? "当前项目" : null);
+  const project = projectContext.data?.project;
+  const projectName = project?.name ?? "当前项目";
+  const projectStage = project && zhProjectStage(project.stage);
   const settingsOrigin = primary === "settings" ? returnTo : location.href;
   const settingsSearch = settingsOrigin ? { returnTo: settingsOrigin } : {};
   const returnUrl = new URL(returnTo ?? "/", window.location.origin);
@@ -480,13 +466,20 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   }
   const pageReturn = backTarget && (
     <nav
-      className={primary === "project" ? "studio-parent-return" : "df-workspace-return"}
+      className={isProject ? "studio-parent-return" : "df-workspace-return"}
       aria-label="页面返回"
       data-testid="workspace-return"
     >
-      <Link to={backTarget.to} search={backTarget.search} hash={backTarget.hash} activeProps={{}}>
-        <ArrowLeft size={16} aria-hidden="true" />
-        {backTarget.label}
+      <Link
+        to={backTarget.to}
+        search={backTarget.search}
+        hash={backTarget.hash}
+        activeProps={{}}
+        aria-label={backTarget.label}
+        title={backTarget.label}
+      >
+        <ArrowLeft size={18} aria-hidden="true" />
+        <span>{backTarget.label}</span>
       </Link>
     </nav>
   );
@@ -527,121 +520,153 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
 
   const shell = (
     <div
+      ref={shellRef}
       className={`df-global-shell${hasContext && secondaryOpen ? " secondary-open" : ""}`}
       data-testid="workstation-shell"
       data-primary-section={primary}
+      data-chat-expanded={chatExpanded}
     >
-      {primary === "project" && (
-        <header className="institution-brandbar">
-          <Link to="/" search={{}}>
-            <span className="studio-brand-icon">
-              <Aperture size={17} />
-            </span>
-            <strong>DramaForge 机构版</strong>
-            <span> · 智能创意平台</span>
-          </Link>
-          {backTarget?.to !== "/" && pageReturn}
-          <Link to="/settings/models" search={settingsSearch} aria-label="平台设置">
-            <Settings size={18} />
-          </Link>
-        </header>
-      )}
-      <aside className="df-primary-sidebar">
+      <header className="institution-brandbar" ref={brandbarRef}>
         <Link
           to="/"
-          search={{ create: undefined }}
-          className="df-primary-brand"
+          search={{}}
+          className="studio-brand"
+          aria-label="DramaForge 机构版 · 智能创意平台"
+          title="返回我的项目"
           activeProps={{}}
-          activeOptions={{ exact: true, includeSearch: true }}
-          aria-label="DramaForge 我的项目"
         >
-          <Aperture size={23} aria-hidden="true" />
+          <span className="studio-brand-icon" aria-hidden="true">
+            <Play size={14} fill="currentColor" />
+          </span>
+          <strong>DramaForge 机构版</strong>
+          <span className="studio-brand-tagline">· 智能创意平台</span>
         </Link>
+        {isProject && (
+          <div className="studio-project-actions">
+            {pageReturn}
+            <Button
+              ref={projectTrigger}
+              tone="ghost"
+              aria-label="项目导航"
+              title={secondaryOpen ? "收起项目导航" : "展开项目导航"}
+              aria-controls="project-navigation"
+              aria-expanded={secondaryOpen}
+              data-testid="project-navigation-toggle"
+              onClick={() => {
+                restoreFocusPending.current = false;
+                setSecondaryOpen((open) => !open);
+              }}
+            >
+              <Menu size={18} aria-hidden="true" />
+            </Button>
+            <Button
+              className="studio-chat-toggle"
+              id="studio-chat-toggle"
+              tone="ghost"
+              aria-label={chatExpanded ? "返回作品" : "创意助手"}
+              title={chatExpanded ? "返回作品" : "创意助手"}
+              aria-expanded={chatExpanded}
+              aria-controls="project-chat-rail"
+              onClick={() => setChatProjectId(chatExpanded ? null : projectId)}
+            >
+              <Sparkles size={18} aria-hidden="true" />
+            </Button>
+          </div>
+        )}
         <nav aria-label="一级导航">
-          <PrimaryLink
-            active={primary === "projects" || primary === "project"}
-            label={GLOBAL_NAV_LABELS.projects}
-            visibleLabel={GLOBAL_NAV_LABELS.projectsCompact}
-            to="/"
-            icon={FolderKanban}
-          />
+          {!isProject && (
+            <PrimaryLink
+              active={primary === "projects"}
+              label={GLOBAL_NAV_LABELS.projects}
+              to="/"
+              icon={Folder}
+            />
+          )}
           <PrimaryLink
             active={primary === "knowledge"}
             label={GLOBAL_NAV_LABELS.knowledge}
-            visibleLabel={GLOBAL_NAV_LABELS.knowledgeCompact}
             to="/knowledge"
             icon={Library}
           />
-          <div className="df-primary-bottom">
+          <PrimaryLink
+            to="/settings/models"
+            search={settingsSearch}
+            active={primary === "settings"}
+            expanded={secondaryOpen}
+            label={isProject ? "平台设置" : GLOBAL_NAV_LABELS.settings}
+            icon={Settings}
+            linkRef={settingsTrigger}
+            onActivate={
+              primary === "settings" ? () => setSecondaryOpen((open) => !open) : undefined
+            }
+          />
+          {primary !== "settings" && (
             <PrimaryLink
-              to="/settings/models"
+              to="/settings/account"
               search={settingsSearch}
-              active={primary === "settings"}
-              expanded={secondaryOpen}
-              label={GLOBAL_NAV_LABELS.settings}
-              icon={Settings}
-              onActivate={() => setSecondaryOpen((open) => !open)}
+              active={false}
+              label="账号"
+              icon={UserRound}
             />
-          </div>
+          )}
         </nav>
-      </aside>
+      </header>
 
       {hasContext && (
         <ContextNavigation modal={narrow} open={secondaryOpen} onClose={closeNavigation}>
           <aside
-            id={primary === "project" ? "project-navigation" : "context-navigation"}
+            id={isProject ? "project-navigation" : "context-navigation"}
             className="df-context-sidebar"
             aria-label="二级导航"
             ref={navigationRef}
             tabIndex={-1}
           >
-            {primary === "project" && projectId && (
+            {isProject && projectId && (
               <>
-                <header>
-                  <StudioProjectThumbnail />
-                  <strong title={projectName ?? undefined}>{projectName}</strong>
-                  <Link to="/" search={{ create: undefined }} className="df-project-switcher">
-                    切换项目
+                <header className="studio-project-card">
+                  <Link
+                    to="/"
+                    search={{}}
+                    className="df-project-switcher"
+                    aria-label="切换项目"
+                    aria-describedby="studio-project-name"
+                    title="切换项目"
+                  >
+                    <StudioProjectThumbnail />
+                    <span className="studio-project-card-copy">
+                      <strong id="studio-project-name" title={projectName}>
+                        {projectName}
+                      </strong>
+                      {projectStage && <small>{projectStage}</small>}
+                    </span>
+                    <ChevronRight size={16} aria-hidden="true" />
                   </Link>
-                  {projectOverview && !narrow && secondaryOpen && (
-                    <Button
-                      ref={registerOverviewCollapse}
-                      tone="ghost"
-                      className="studio-collapse-navigation"
-                      title="收起项目导航"
-                      aria-label="收起项目导航"
-                      aria-controls="project-navigation"
-                      aria-expanded
-                      onClick={closeNavigation}
-                    >
-                      <PanelLeftClose size={18} aria-hidden="true" />
-                    </Button>
-                  )}
                 </header>
                 <nav aria-label="创作导航">
                   <ContextLink
-                    active={pathname.replace(/\/$/, "") === `/projects/${projectId}`}
+                    active={projectOverview}
                     label="项目概览"
+                    visibleLabel="项目"
                     to={`/projects/${projectId}`}
-                    icon={Clapperboard}
+                    icon={Folder}
                   />
                   <ContextLink
                     active={creationView === "files"}
                     label="资料"
                     to={`/projects/${projectId}/files`}
-                    icon={FolderOpen}
+                    icon={FileText}
                   />
                   <ContextLink
                     active={creationView === "research"}
                     label="研究"
                     to={`/projects/${projectId}/research`}
-                    icon={Library}
+                    icon={BookOpen}
                   />
                   <ContextLink
                     active={creationView === "script"}
                     label="内容"
                     to={`/projects/${projectId}/script`}
-                    icon={FileText}
+                    icon={Layers}
                   />
                   <ContextLink
                     active={
@@ -651,20 +676,20 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     }
                     label="素材"
                     to={`/projects/${projectId}/assets`}
-                    icon={Package}
+                    icon={Image}
                   />
                   <ContextLink
                     active={creationView === "edit"}
                     label="交付"
                     to={`/projects/${projectId}/edit`}
-                    icon={Scissors}
+                    icon={Send}
                   />
                   <div className="studio-nav-group">项目素材</div>
                   <ContextLink
                     active={false}
                     label="故事内容"
                     to={`/projects/${projectId}/script`}
-                    icon={FolderOpen}
+                    icon={Folder}
                   />
                   {[
                     ["character", "人物形象"],
@@ -680,7 +705,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                       label={label}
                       to={`/projects/${projectId}/assets`}
                       search={{ kind }}
-                      icon={Package}
+                      icon={Folder}
                     />
                   ))}
                   <ContextLink
@@ -692,7 +717,6 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     search={{ scope: "public" }}
                     icon={Library}
                   />
-                  <ContextLink active={false} label="文化知识库" to="/knowledge" icon={Library} />
                   <Disclosure compact title="制作工具">
                     <ContextLink
                       active={creationView === "scenes"}
@@ -747,12 +771,8 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
       )}
 
       <div className="df-shell-content">
-        {primary !== "project" && pageReturn}
-        <StudioSubjectProvider pathname={pathname}>
-          <ProjectNavigationContext.Provider value={projectNavigation}>
-            {projectContent}
-          </ProjectNavigationContext.Provider>
-        </StudioSubjectProvider>
+        {!isProject && pageReturn}
+        <StudioSubjectProvider pathname={pathname}>{projectContent}</StudioSubjectProvider>
       </div>
     </div>
   );

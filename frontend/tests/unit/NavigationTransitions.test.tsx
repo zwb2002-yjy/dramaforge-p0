@@ -107,7 +107,7 @@ it("keeps the Settings entry reachable from a Project route", async () => {
   const router = renderAt("/projects/project-1/production");
   await screen.findByTestId("production-mode");
 
-  fireEvent.click(screen.getByRole("link", { name: "设置" }));
+  fireEvent.click(screen.getByRole("link", { name: "平台设置" }));
 
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/models"));
   expect(await screen.findByTestId("model-settings-page")).toBeInTheDocument();
@@ -118,7 +118,7 @@ it("keeps the Project Lobby entry reachable from a Project route", async () => {
   const router = renderAt("/projects/project-1/production");
   await screen.findByTestId("production-mode");
 
-  fireEvent.click(screen.getByRole("link", { name: "我的项目" }));
+  fireEvent.click(screen.getByRole("link", { name: /DramaForge 机构版/ }));
 
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
 });

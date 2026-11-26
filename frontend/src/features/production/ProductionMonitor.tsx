@@ -135,92 +135,94 @@ export function ProductionMonitor({
           }
         />
       )}
-      {sceneFactsKnown && scenes.length === 0 && (
-        <section
-          className="monitor-next-step"
-          data-testid="production-first-step"
-          aria-label="下一步"
-        >
-          <div>
-            <h2>先把故事变成分镜</h2>
-            <p>写下想法或导入剧本，确认建议后再制作画面。</p>
-          </div>
-          <ActionLink tone="primary" to="/projects/$projectId/script" params={{ projectId }}>
-            开始故事剧本
-          </ActionLink>
-        </section>
-      )}
-      {sceneFactsKnown && scenes.length > 0 && (
-        <section
-          className="monitor-next-step"
-          data-testid="production-next-step"
-          aria-label="下一步"
-        >
-          <div>
-            <h2>{nextStepTitle}</h2>
-          </div>
-          <div className="monitor-next-actions">
-            {nextScene ? (
-              <ActionLink
-                tone="primary"
-                to="/projects/$projectId/scenes/$sceneId"
-                params={{ projectId, sceneId: nextScene.id }}
-                search={{ shotId: nextShot?.id, tool: undefined }}
-              >
-                {risky.length > 0 ? "检查风险场景" : "继续制作"}
-              </ActionLink>
-            ) : (
-              <ActionLink
-                tone="primary"
-                to="/projects/$projectId/edit"
-                params={{ projectId }}
-                search={{ sessionId: undefined }}
-              >
-                进入剪辑
-              </ActionLink>
-            )}
-          </div>
-        </section>
-      )}
-      <div className="monitor-overview" data-testid="monitor-stats">
-        <div>
-          <span>镜头总数</span>
-          <strong data-testid="stat-shots">
-            {!shotsLoading && !shotsError ? shots.length : "—"}
-          </strong>
-        </div>
-        <div>
-          <span>正式关键帧</span>
-          <strong data-testid="stat-formal-keyframes">
-            {sceneFactsKnown ? formalKeyframes : "—"}
-          </strong>
-        </div>
-        <div>
-          <span>正式视频</span>
-          <strong data-testid="stat-formal-videos">{sceneFactsKnown ? formalVideos : "—"}</strong>
-        </div>
-        <div>
-          <span>场景风险</span>
-          <strong
-            className={sceneFactsKnown && risks ? "status-bad" : undefined}
-            data-testid="stat-risks"
+      <section className="monitor-summary" aria-label="作品进度摘要">
+        {sceneFactsKnown && scenes.length === 0 && (
+          <section
+            className="monitor-next-step"
+            data-testid="production-first-step"
+            aria-label="下一步"
           >
-            {sceneFactsKnown ? risks : "—"}
-          </strong>
-        </div>
-      </div>
-      <p className="monitor-execution-status">
-        进行中 <strong data-testid="stat-running">{runFactsKnown ? runningRuns : "—"}</strong>
-        <span>
-          失败执行{" "}
-          <strong
-            className={runFactsKnown && failedRuns ? "status-bad" : undefined}
-            data-testid="stat-failed"
+            <div>
+              <h2>先把故事变成分镜</h2>
+              <p>写下想法或导入剧本，确认建议后再制作画面。</p>
+            </div>
+            <ActionLink tone="primary" to="/projects/$projectId/script" params={{ projectId }}>
+              开始故事剧本
+            </ActionLink>
+          </section>
+        )}
+        {sceneFactsKnown && scenes.length > 0 && (
+          <section
+            className="monitor-next-step"
+            data-testid="production-next-step"
+            aria-label="下一步"
           >
-            {runFactsKnown ? failedRuns : "—"}
-          </strong>
-        </span>
-      </p>
+            <div>
+              <h2>{nextStepTitle}</h2>
+            </div>
+            <div className="monitor-next-actions">
+              {nextScene ? (
+                <ActionLink
+                  tone="primary"
+                  to="/projects/$projectId/scenes/$sceneId"
+                  params={{ projectId, sceneId: nextScene.id }}
+                  search={{ shotId: nextShot?.id, tool: undefined }}
+                >
+                  {risky.length > 0 ? "检查风险场景" : "继续制作"}
+                </ActionLink>
+              ) : (
+                <ActionLink
+                  tone="primary"
+                  to="/projects/$projectId/edit"
+                  params={{ projectId }}
+                  search={{ sessionId: undefined }}
+                >
+                  进入剪辑
+                </ActionLink>
+              )}
+            </div>
+          </section>
+        )}
+        <div className="monitor-overview" data-testid="monitor-stats">
+          <div>
+            <span>镜头总数</span>
+            <strong data-testid="stat-shots">
+              {!shotsLoading && !shotsError ? shots.length : "—"}
+            </strong>
+          </div>
+          <div>
+            <span>正式关键帧</span>
+            <strong data-testid="stat-formal-keyframes">
+              {sceneFactsKnown ? formalKeyframes : "—"}
+            </strong>
+          </div>
+          <div>
+            <span>正式视频</span>
+            <strong data-testid="stat-formal-videos">{sceneFactsKnown ? formalVideos : "—"}</strong>
+          </div>
+          <div>
+            <span>场景风险</span>
+            <strong
+              className={sceneFactsKnown && risks ? "status-bad" : undefined}
+              data-testid="stat-risks"
+            >
+              {sceneFactsKnown ? risks : "—"}
+            </strong>
+          </div>
+        </div>
+        <p className="monitor-execution-status">
+          进行中 <strong data-testid="stat-running">{runFactsKnown ? runningRuns : "—"}</strong>
+          <span>
+            失败执行{" "}
+            <strong
+              className={runFactsKnown && failedRuns ? "status-bad" : undefined}
+              data-testid="stat-failed"
+            >
+              {runFactsKnown ? failedRuns : "—"}
+            </strong>
+          </span>
+        </p>
+      </section>
 
       <section className="monitor-scenes" aria-labelledby="monitor-scenes-title">
         <SectionHeader

@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
+import { UserRound } from "lucide-react";
 import { FormEvent, useState } from "react";
 
-import { Button, Disclosure, Input, PageHeader, Alert } from "../components/ui";
+import { Button, Disclosure, Input, MetadataList, PageHeader, Alert } from "../components/ui";
 import { ModelProfileSettings } from "../components/provider/ModelProfileSettings";
 import { ProjectModelSourceSummary } from "../components/provider/ProjectModelSourceSummary";
 import { ModelConnectionSettings } from "../components/provider/ModelConnectionSettings";
@@ -20,6 +21,7 @@ import {
 } from "../features/access/api";
 import { fetchProject } from "../features/project/api";
 import { queryKeys } from "../lib/queryKeys";
+import "./settings-page.css";
 
 function SettingsHeader({ title }: { title: string }) {
   return <PageHeader title={title} />;
@@ -66,8 +68,8 @@ export function AccountSettingsPage() {
   return (
     <main className="df-page df-settings-page" data-testid="account-settings-page">
       <SettingsHeader title="账号" />
-      <div>
-        <section className="df-settings-card">
+      <div className="df-account-settings">
+        <section className="df-settings-card df-account-card" aria-label="当前账号">
           {currentUser.isLoading ? (
             <p className="muted">正在读取账号…</p>
           ) : currentUser.isError &&
@@ -84,23 +86,24 @@ export function AccountSettingsPage() {
             </div>
           ) : !currentUser.isError && currentUser.data ? (
             <>
-              <dl>
-                <dt>显示名</dt>
-                <dd>{currentUser.data.display_name}</dd>
-                <dt>邮箱</dt>
-                <dd>{currentUser.data.email}</dd>
-              </dl>
-              <div className="toolbar">
-                <Button
-                  type="button"
-                  tone="danger"
-                  data-testid="logout-button"
-                  onClick={() => logout.mutate()}
-                  disabled={logout.isPending}
-                >
-                  {logout.isPending ? "正在退出…" : "退出登录"}
-                </Button>
+              <div className="df-account-identity">
+                <span className="df-account-mark" aria-hidden="true">
+                  <UserRound size={24} />
+                </span>
+                <div>
+                  <h2>{currentUser.data.display_name}</h2>
+                  <p>{currentUser.data.email}</p>
+                </div>
               </div>
+              <Button
+                type="button"
+                tone="danger"
+                data-testid="logout-button"
+                onClick={() => logout.mutate()}
+                disabled={logout.isPending}
+              >
+                {logout.isPending ? "正在退出…" : "退出登录"}
+              </Button>
               {logoutError && (
                 <p className="status-bad" role="alert">
                   退出失败：{logoutError}
@@ -109,7 +112,10 @@ export function AccountSettingsPage() {
             </>
           ) : (
             <p>
-              未登录。<a href="/">前往登录</a>
+              未登录。
+              <Link to="/" search={{}}>
+                前往登录
+              </Link>
             </p>
           )}
         </section>
@@ -126,12 +132,12 @@ export function AccountSettingsPage() {
                   {serviceReady ? "服务就绪" : "服务未就绪"}
                 </p>
                 {health.data && (
-                  <dl>
-                    <dt>环境</dt>
-                    <dd>{environmentLabel(health.data.env)}</dd>
-                    <dt>版本</dt>
-                    <dd>{health.data.version}</dd>
-                  </dl>
+                  <MetadataList
+                    items={[
+                      { label: "环境", value: environmentLabel(health.data.env) },
+                      { label: "版本", value: health.data.version },
+                    ]}
+                  />
                 )}
               </>
             )}

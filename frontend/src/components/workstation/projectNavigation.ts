@@ -1,11 +1,8 @@
-import { createContext, type RefCallback } from "react";
 import type { WorkspaceView } from "../../hooks/useProjectWorkspaceState";
 
 export const GLOBAL_NAV_LABELS = {
   projects: "我的项目",
-  projectsCompact: "项目",
   knowledge: "文化知识库",
-  knowledgeCompact: "知识",
   settings: "设置",
 };
 
@@ -26,10 +23,3 @@ export function focusProjectDirector() {
     document.getElementById("studio-chat-toggle")?.click();
   requestAnimationFrame(() => input?.focus());
 }
-
-/** The existing shell owns navigation visibility; the project bar is its trigger. */
-export const ProjectNavigationContext = createContext<{
-  open: boolean;
-  toggle: () => void;
-  triggerRef: RefCallback<HTMLButtonElement>;
-} | null>(null);

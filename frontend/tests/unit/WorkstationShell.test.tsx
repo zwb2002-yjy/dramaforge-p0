@@ -252,7 +252,9 @@ describe("Workstation shell", () => {
       renderApp("/projects/project-2/script");
 
       expect(await screen.findByRole("heading", { name: "故事剧本" })).toBeInTheDocument();
-      expect(screen.getAllByText("重新打开的项目")).toHaveLength(2);
+      expect(screen.getByRole("link", { name: "切换项目" })).toHaveAccessibleDescription(
+        "重新打开的项目",
+      );
       expect(projectHeaders.slice(0, 2)).toEqual(["workspace-stale", "workspace-2"]);
       expect(projectHeaders.slice(1).every((workspaceId) => workspaceId === "workspace-2")).toBe(
         true,
@@ -348,7 +350,7 @@ describe("Workstation shell", () => {
     mockAuthenticatedHome();
     renderApp("/projects/project-1/production");
 
-    const settingsLink = await screen.findByRole("link", { name: "设置" });
+    const settingsLink = await screen.findByRole("link", { name: "平台设置" });
     expect(settingsLink.getAttribute("href")).toContain("/settings/models?returnTo=");
 
     // The shell contract is the stable cross-route Settings entry and its
@@ -436,7 +438,9 @@ describe("Workstation shell", () => {
     expect(panel).toHaveTextContent("制作进度");
     const projectShell = screen.getByTestId("project-workspace-shell");
     expect(projectShell).toBeInTheDocument();
-    expect(projectShell).toHaveTextContent("乌镇宣传片");
+    expect(screen.getByRole("link", { name: "切换项目" })).toHaveAccessibleDescription(
+      "乌镇宣传片",
+    );
     const navigation = within(screen.getByRole("navigation", { name: "创作导航" }));
     fireEvent.click(navigation.getByText("制作工具"));
     expect(navigation.getByRole("link", { name: "制作进度" })).toHaveAttribute(
@@ -481,6 +485,7 @@ describe("Workstation shell", () => {
     renderApp("/projects/project-1");
     const overview = within(await screen.findByRole("region", { name: "项目概览" }));
     expect(await overview.findByText("已有故事和素材，尚未制作镜头")).toBeVisible();
+    fireEvent.click(overview.getByRole("button", { name: "项目目标与设定" }));
     expect(overview.getByRole("link", { name: "查看故事剧本" })).toBeVisible();
     expect(overview.getByRole("link", { name: "查看项目素材" })).toBeVisible();
     expect(overview.queryByText("从一个想法开始")).not.toBeInTheDocument();

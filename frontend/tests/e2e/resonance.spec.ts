@@ -248,7 +248,7 @@ test("portrait footage keeps director access within the mobile first screen", as
       .bottom,
     sections: Array.from(
       document.querySelectorAll(
-        ".qc-project-bar, .qc-scene-focus-header, .rs-stage, .qc-cinematic-canvas",
+        ".institution-brandbar, .qc-scene-focus-header, .rs-stage, .qc-cinematic-canvas",
       ),
     ).map((element) => ({
       name: element.className,

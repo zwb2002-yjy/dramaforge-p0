@@ -266,16 +266,15 @@ test("primary navigation has one selection across the list, project and settings
   const { writes, errors } = await setup(page);
   await page.setViewportSize({ width: 600, height: 900 });
   await page.goto("/");
-  const sidebar = page.locator(".df-primary-sidebar");
+  const brand = page.getByRole("link", { name: /DramaForge 机构版/ });
   const nav = page.getByRole("navigation", { name: "一级导航" });
   const expectSelection = async (label: string) => {
-    await expect(sidebar.locator("a.active")).toHaveCount(1);
     await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
     await expect(nav.getByRole("link", { name: label, exact: true })).toHaveClass("active");
-    await expect(page.getByRole("link", { name: "DramaForge 我的项目" })).not.toHaveClass(/active/);
+    await expect(brand).not.toHaveClass(/active/);
   };
   await expectSelection("我的项目");
-  await page.getByRole("link", { name: "DramaForge 我的项目" }).click();
+  await brand.click();
   await nav.getByRole("link", { name: "我的项目", exact: true }).click();
   await page.getByRole("button", { name: /进入工作台/ }).click();
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);

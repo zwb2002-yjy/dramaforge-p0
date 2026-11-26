@@ -148,7 +148,7 @@ test("narrow-window drawer remains usable after scrolling a long review", async 
   await chatButton.click();
   const director = page.getByRole("complementary", { name: "项目导演对话" });
   await expect(director).toBeVisible();
-  const navigationBar = await page.locator(".qc-project-bar").boundingBox();
+  const navigationBar = await page.locator(".institution-brandbar").boundingBox();
   expect((await director.boundingBox())!.y).toBeGreaterThanOrEqual(
     navigationBar!.y + navigationBar!.height,
   );
@@ -188,7 +188,7 @@ test("short desktop window scrolls secondary navigation independently during a s
   await page.mouse.move(panel!.x + panel!.width / 2, panel!.y + 60);
   await page.mouse.wheel(0, await secondary.evaluate((el) => el.scrollHeight));
   await expect.poll(() => secondary.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-  await expect(secondary.getByRole("link", { name: "文化知识库", exact: true })).toBeInViewport({
+  await expect(secondary.getByRole("link", { name: "公共资产", exact: true })).toBeInViewport({
     ratio: 1,
   });
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
@@ -199,14 +199,12 @@ test("short desktop window scrolls secondary navigation independently during a s
   await scrollReview(page);
   await expectPrimaryVisible(page);
   const brand = (await page.locator(".institution-brandbar").boundingBox())!;
-  const bar = (await page.locator(".qc-project-bar").boundingBox())!;
   const side = (await secondary.boundingBox())!;
   const rail = (await director.boundingBox())!;
   expect(side.y).toBe(brand.y + brand.height);
-  expect(bar.y).toBe(side.y);
-  expect(rail.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+  expect(rail.y).toBeGreaterThanOrEqual(brand.y + brand.height);
   expect(rail.y + rail.height).toBeLessThanOrEqual(321);
-  await expect(secondary.getByRole("link", { name: "文化知识库", exact: true })).toBeInViewport({
+  await expect(secondary.getByRole("link", { name: "公共资产", exact: true })).toBeInViewport({
     ratio: 1,
   });
   expect(writes).toEqual([]);

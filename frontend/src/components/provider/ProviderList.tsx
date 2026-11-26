@@ -140,7 +140,7 @@ export function ProviderList({
         <div className="df-provider-workspace" data-testid="provider-workspace">
           <nav className="df-provider-sidebar" aria-label="已连接的供应商">
             <header>
-              <span>供应商</span>
+              <span>可用连接</span>
               <span className="muted df-num">{entries.length}</span>
             </header>
             <Input

@@ -6,26 +6,41 @@ test("overview navigation can be folded and reopened by mouse and keyboard", asy
   await page.setViewportSize({ width: 949, height: 820 });
   await page.goto("/projects/" + PROJECT_ID);
   const project = page.getByRole("region", { name: "项目概览" });
-  const fold = page.getByRole("button", { name: "收起项目导航" });
-  const reopen = page.getByRole("button", { name: "项目导航", exact: true });
+  const brand = page.locator(".institution-brandbar");
+  const toggle = brand.getByRole("button", { name: "项目导航", exact: true });
+  const sidebar = page.getByRole("complementary", { name: "二级导航" });
+  const director = page.getByRole("complementary", { name: "项目导演对话" });
   const compose = page.getByRole("textbox", { name: "给导演的想法" });
   await expect(project).toBeVisible();
   await compose.fill("尚未发送的草稿");
   for (const width of [949, 1440]) {
     await page.setViewportSize({ width, height: 820 });
-    await expect(fold).toBeInViewport();
-    const box = await fold.boundingBox();
-    const sidebar = await page.getByRole("complementary", { name: "二级导航" }).boundingBox();
-    expect(box!.x + box!.width).toBeLessThanOrEqual(sidebar!.x + sidebar!.width + 1);
-    await fold.click();
-    await expect(reopen).toBeFocused();
-    await expect(reopen).toHaveAttribute("aria-expanded", "false");
-    await reopen.press("Enter");
-    await expect(fold).toBeFocused();
-    await fold.press("Space");
-    await expect(reopen).toBeFocused();
-    await reopen.click();
-    await expect(fold).toBeVisible();
+    await expect(toggle).toBeInViewport();
+    await expect(sidebar).toBeVisible();
+    const barBox = (await brand.boundingBox())!;
+    const sidebarBox = (await sidebar.boundingBox())!;
+    const centerBox = (await project.boundingBox())!;
+    const directorBox = (await director.boundingBox())!;
+    expect(barBox.width).toBe(width);
+    expect(barBox.height).toBeLessThanOrEqual(60);
+    expect(sidebarBox.x).toBe(0);
+    expect(sidebarBox.y).toBe(barBox.y + barBox.height);
+    expect(centerBox.x).toBeGreaterThanOrEqual(sidebarBox.width);
+    expect(directorBox.x).toBeGreaterThanOrEqual(centerBox.x + centerBox.width - 1);
+    expect(centerBox.width).toBeGreaterThan(directorBox.width);
+    expect(directorBox.width).toBeGreaterThan(sidebarBox.width);
+    await toggle.click();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(sidebar).toBeHidden();
+    await toggle.press("Enter");
+    await expect(toggle).toBeFocused();
+    await expect(sidebar).toBeVisible();
+    await toggle.press("Space");
+    await expect(toggle).toBeFocused();
+    await expect(sidebar).toBeHidden();
+    await toggle.click();
+    await expect(sidebar).toBeVisible();
     await expect(compose).toHaveValue("尚未发送的草稿");
     await expect(project).toBeVisible();
   }
@@ -66,9 +81,7 @@ for (const path of routes) {
       );
     }
     await page.emulateMedia({ reducedMotion: "reduce" });
-    const nav = page
-      .locator(path.startsWith("/projects/") ? ".institution-brandbar a" : ".df-primary-sidebar a")
-      .first();
+    const nav = page.locator(".institution-brandbar .studio-brand");
     // Return through the actual tab order, including routes with autofocus inputs.
     await nav.focus();
     await page.keyboard.press("Tab");
