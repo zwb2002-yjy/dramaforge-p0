@@ -42,6 +42,20 @@
 
 指定Chat另确认小草案内联的研究/视觉来源复核缺口与长草案局部修改缺项；尚未部署且未观测真实外发。真实外发暂停，继续现有架构内的来源闭包及有界typed修订补齐，见EXECUTION_STATUS。
 
+## a846cf4c 低权 PG 与真实双集渲染
+
+低权计划读取和双向锁顺序、公共剪辑三媒体撤权、两类精确分集交付与连续剧当前版本检查，共7个独立用例分别通过。最后一项双集旅程在 `df-n13-pg-e9210add` 退出0（32.63秒），真实低权角色非superuser/BYPASSRLS，一次Apply产生两份Export。上游明确使用Mock：一图Create、一视频Create及原handle轮询，实际首帧字节/冻结引用/授权与原操作逐一绑定。技术选用记录真实本地Review和规则，无虚构人工审阅。
+
+两集实际MP4为4.041/3.008秒、H.264/AAC、144×256，均完整解码；两份SRT各63字节，逐集文本/时码与计划一致。四份文件的Export/Artifact身份、HTTP MIME、字节数和SHA-256核对后又独立重算一致。本scope的容器/卷/网络均回收，61957未改。原件为 `tmp/n13-integration/pg-cross-episode-a846cf4c/df-n13-pg-e9210add/{receipt.json,run.log,episode-1.mp4,episode-1.srt,episode-2.mp4,episode-2.srt}`，receipt SHA-256为 `e09441d662b1f94becba4be4b22a04b2b94bf2b3fedb90aadb4198d9ca9a6277`。
+
+早前失败覆盖默认测试库/环境准备、目录可见性夹具、协议首帧编码、非唯一Node查询以及test模式56字节占位输出，均保留原日志，未当作成功；修正只影响隔离夹具。serial旧版本断言在保存前固定标量，保留原拒绝业务码。该结果仅证明a846产品快照与对应驱动，不是新来源闭包的PG通过或真实模型艺术效果。
+
+## 来源闭包与长方案局部修改
+
+当前在途源码六组后端首趟102通过/1个候选漂移分类失败，类型收窄及stale分类修正后定向21通过，Ruff/mypy和真实OpenAPI导出退出0。前端13项单元、类型与UI检查通过，新增差异卡的暂停讨论/冲突草稿/刷新/确认替换浏览器用例1项通过。日志分别为 `tmp/n13-integration/{long-film-revision-qa.log,long-film-revision-followup.qa.log,film-revision-diff-ui.log,film-revision-browser.log}`。新生成API来自同次后端导出。对应容器均回收。
+
+这些验证覆盖精确版本分页、Unicode/场镜定位、未改内容保全、待确认候选替换、来源依赖传递、提交前调用和原方案显示身份；闭包测试替换了实际研究许可函数，因此不证明真实研究/知识/视觉许可及PG撤回顺序。Chat整项复核未签收：需关闭全案HTTP的pending空来源及媒体纯提示词的来源首发/产物边漏核。局部改稿与差异卡未发现新的丢内容或绕确认。真实外发仍暂停，不据分组结果宣称Full或后继PG通过。
+
 ## 当前验证范围
 
 业务完成条件只维护在 [PHASE_GATES](PHASE_GATES.md)，测试选择、资源归属和完整门只维护在 [DEVELOPMENT](../DEVELOPMENT.md)。实际候选和剩余工作见 [EXECUTION_STATUS](EXECUTION_STATUS.md)。

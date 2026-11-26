@@ -120,6 +120,15 @@ async def _plan_proposal(
 async def test_complete_film_requires_exact_source_confirmation_and_preserves_pause(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
+    from app.director.agent_sources import AgentSourceBasis
+    from app.director.film_revision import (
+        FilmPlanSectionInput,
+        FilmRevisionDiff,
+        FilmRevisionInput,
+        read_film_plan_section,
+    )
+    from app.director.master_runs import pending_film_basis
+
     project, user, thread = await _seed(session, work_type="single_comic")
     turn = await _turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
@@ -181,7 +190,9 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     )
     assert refused.failed and run.current_plan_id is None
 
-    new_plan, new_proposal = await service.propose_complete_film(turn, film=film)
+    new_plan, new_proposal = await service.propose_complete_film(
+        turn, film=film, source_basis=AgentSourceBasis(),
+    )
     accepted = PartialApplyInput(decisions=[ProposalDecision(
         item_id=new_plan.decision_ref, decision="accepted",
     )])
@@ -217,6 +228,38 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     )
     assert candidate.plan_data["supersedes_plan_id"] == str(new_plan.id)
     assert run.current_plan_id == new_plan.id and run.desired_state == "pause"
+
+    revision_turn = await _turn(session, project, user, thread)
+    revision_turn.master_run_id, revision_turn.plan_revision = run.id, new_plan.revision
+    pending_base, accepted_base = await service.film_revision_bases(run)
+    assert pending_base.kind == "pending" and accepted_base.kind == "accepted"
+    revision_turn.intent_snapshot = {
+        "intent": "revise_goal", "pending_film_basis": pending_film_basis(run, candidate),
+        "film_revision_bases": [
+            base.model_dump(mode="json") for base in (pending_base, accepted_base)
+        ],
+    }
+    assert (await service.revision_film_base(revision_turn, accepted_base)).id == new_plan.id
+    source = CompleteFilmPlanInput.model_validate(candidate.plan_data["complete_film"])
+    page = read_film_plan_section(source, request=FilmPlanSectionInput(
+        base=pending_base, section="clips", episode_number=1, clip_ordinal=0,
+    ))
+    revision = FilmRevisionInput.model_validate({"base": pending_base, "changes": [{
+        "kind": "replace_clip", "episode_number": 1, "clip_ordinal": 0,
+        "expected_hash": page.items[0].item_hash,
+        "clip": {**source.episodes[0].clips[0].model_dump(mode="json"), "subtitle": "灯影入河。"},
+    }]})
+    updated, _ = await service.propose_complete_film(
+        revision_turn, revision=revision, source_basis=AgentSourceBasis(),
+    )
+    diff = FilmRevisionDiff.model_validate(updated.plan_data["film_revision"])
+    assert diff.base == pending_base and "灯影入河。" in diff.changes[0].after.summary
+    assert diff.provider_calls.before_total == diff.provider_calls.after_total == 0
+    assert run.current_plan_id == new_plan.id and run.desired_state == "pause"
+    assert {row.plan_id for row in await service._flows().list_for_run(run.id)} == {new_plan.id}
+    with pytest.raises(ConflictError) as invalid_base:
+        await service.revision_film_base(revision_turn, pending_base)
+    assert invalid_base.value.details["code"] == "MASTER_RUN_PLAN_STALE"
 
 
 def test_complete_film_draft_generation_addresses_story_slot_with_explicit_duration():

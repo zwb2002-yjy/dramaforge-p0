@@ -9,17 +9,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.contracts.agent import AgentMessage
+from app.director.agent_sources import (
+    SOURCE_BASIS_VERSION,
+    AgentSourceBasis,
+    merge_source_bases,
+    read_source_basis,
+)
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.turn_models import DirectorTurn
-from app.shared.errors import NotFoundError
+from app.shared.errors import AppError, NotFoundError
 
 
 class AgentHistoryInvalid(ValueError):
@@ -38,6 +46,8 @@ class AgentHistory:
     legacy_message_count: int
     legacy_omitted_messages: int
     audit: dict[str, object]
+    source_basis: AgentSourceBasis
+    scanned_turn_count: int
 
 
 def _json(value: object) -> str:
@@ -76,6 +86,8 @@ async def load_agent_history(
     max_turn_groups: int = 4,
     legacy_message_limit: int = 0,
     offset_groups: int = 0,
+    model_visible: bool = False,
+    source_check: Callable[[AgentSourceBasis], Awaitable[None]] | None = None,
 ) -> AgentHistory:
     """Choose newest complete turns, then render each in authoritative ordinal order.
 
@@ -106,13 +118,19 @@ async def load_agent_history(
         DirectorTurn.turn_kind == "agent",
         DirectorTurn.status == "completed",
     )
-    eligible_source = (
-        *completed,
-        # Research-derived replies are readable in the private thread. Sending a
-        # later question never implicitly authorizes re-exporting their contents.
-        DirectorTurn.intent_snapshot["research"]["ref"]["revision_id"].as_string().is_(None),
-        DirectorTurn.intent_snapshot["vision"].as_string().is_(None),
-    )
+    eligible_source: tuple[ColumnElement[bool], ...]
+    if model_visible:
+        eligible_source = (
+            *completed,
+            DirectorTurn.response_summary["source_basis"]["version"].as_string()
+            == SOURCE_BASIS_VERSION,
+        )
+    else:
+        eligible_source = (
+            *completed,
+            DirectorTurn.intent_snapshot["research"]["ref"]["revision_id"].as_string().is_(None),
+            DirectorTurn.intent_snapshot["vision"].as_string().is_(None),
+        )
     linked = (
         DirectorMessage.project_id == project_id,
         DirectorMessage.thread_id == thread_id,
@@ -160,15 +178,32 @@ async def load_agent_history(
             ).offset(offset_groups).limit(max_turn_groups)
         )
     )
-    selected = list(reversed(newest_first))
+    scanned_count = len(newest_first)
+    selected: list[DirectorTurn] = []
+    accessible_bases: list[AgentSourceBasis] = []
+    denied: list[str] = []
+    for turn in reversed(newest_first):
+        if model_visible:
+            try:
+                basis = read_source_basis(turn.response_summary.get("source_basis"))
+                if source_check is not None:
+                    await source_check(basis)
+                elif basis.origins:
+                    denied.append(str(turn.id))
+                    continue
+            except AppError:
+                denied.append(str(turn.id))
+                continue
+            accessible_bases.append(basis)
+        selected.append(turn)
     selected_ids = tuple(turn.id for turn in selected)
     boundaries = {}
     for label, ordering in (
         ("oldest", (DirectorTurn.created_at.asc(), DirectorTurn.id.asc())),
         ("newest", (DirectorTurn.created_at.desc(), DirectorTurn.id.desc())),
     ):
-        turn = await session.scalar(eligible.order_by(*ordering).limit(1))
-        boundaries[label] = _identity(turn) if turn is not None else None
+        boundary = await session.scalar(eligible.order_by(*ordering).limit(1))
+        boundaries[label] = _identity(boundary) if boundary is not None else None
     grouped: dict[UUID, list[DirectorMessage]] = {identity: [] for identity in selected_ids}
     if selected_ids:
         rows = list(
@@ -228,7 +263,7 @@ async def load_agent_history(
                         *legacy_filter,
                     )
                     .order_by(DirectorMessage.created_at.desc(), DirectorMessage.id.desc())
-                    .limit(legacy_message_limit)
+                    .limit(0 if model_visible else legacy_message_limit)
                 )
             )
         )
@@ -252,7 +287,7 @@ async def load_agent_history(
         if len(content) > 32000:
             raise AgentHistoryInvalid("Legacy advisory is too large; reduce its message window")
         legacy_advisory = AgentMessage(role="system", content=content)
-    omitted = total_groups - len(selected)
+    omitted = total_groups - scanned_count
     legacy_omitted = legacy_total - len(legacy_rows)
     audit: dict[str, object] = {
         "project_id": str(project_id),
@@ -262,7 +297,7 @@ async def load_agent_history(
         "total_completed_groups": total_groups,
         "window_omitted_groups": omitted,
         "excluded_incomplete_turns": total_turns - total_groups,
-        "excluded_protected_turns": all_completed - total_turns,
+        "excluded_protected_turns": all_completed - total_turns + len(denied),
         "boundaries": boundaries,
         "selected_turns": selected_evidence,
         "legacy_total_messages": legacy_total,
@@ -270,11 +305,16 @@ async def load_agent_history(
         "legacy_omitted_messages": legacy_omitted,
         "legacy_selection": [_message_evidence(row) for row in legacy_rows],
         "hash_scope": "selection_boundaries_counts_and_selected_contents_not_omitted_contents",
+        **({"denied_model_turn_ids": denied, "scanned_turn_count": scanned_count} if model_visible
+           else {}),
     }
     source_hash = _hash(audit)
     audit["source_range_hash"] = source_hash
     notice = None
-    if omitted or total_turns != total_groups or all_completed != total_turns or legacy_total:
+    if (
+        omitted or denied or total_turns != total_groups
+        or all_completed != total_turns or legacy_total
+    ):
         notice = AgentMessage(
             role="system",
             content=_json(
@@ -282,7 +322,7 @@ async def load_agent_history(
                     "history_window": {
                         "omitted_completed_groups": omitted,
                         "excluded_incomplete_turns": total_turns - total_groups,
-                        "excluded_protected_turns": all_completed - total_turns,
+                        "excluded_protected_turns": all_completed - total_turns + len(denied),
                         "legacy_selected_messages": len(legacy_rows),
                         "legacy_omitted_messages": legacy_omitted,
                         "source_range_hash": source_hash,
@@ -302,4 +342,6 @@ async def load_agent_history(
         legacy_message_count=len(legacy_rows),
         legacy_omitted_messages=legacy_omitted,
         audit=audit,
+        source_basis=merge_source_bases(*accessible_bases),
+        scanned_turn_count=scanned_count,
     )

@@ -33,6 +33,7 @@ from app.contracts.production_film import (
     CompleteFilmGenerationFacts,
     ProductionFilmPort,
 )
+from app.director.agent_sources import AgentSourceBasis, merge_source_bases, read_source_basis
 from app.director.business_flow_models import (
     FLOW_TERMINAL_STATUSES,
     DirectorBusinessFlowInstance,
@@ -82,6 +83,13 @@ from app.director.complete_film_plan import (
     read_story_receipt,
     require_empty_story,
     require_film_production,
+)
+from app.director.film_revision import (
+    FilmRevisionBase,
+    FilmRevisionDiff,
+    FilmRevisionInput,
+    FilmRevisionProviderCalls,
+    revise_film_plan,
 )
 from app.director.goal_limits import reserved_production_calls
 from app.director.invocation_models import DirectorInvocation
@@ -242,6 +250,17 @@ def pending_film_basis_matches(
         isinstance(expected, dict) and expected.get("run_revision") == run.revision
         and candidate is not None and candidate.created_by_turn_id == turn.id
         and candidate.revision == turn.plan_revision
+    )
+
+
+def _film_revision_ref(
+    run: DirectorMasterRun,
+    plan: DirectorMasterRunPlan,
+    kind: Literal["pending", "accepted"],
+) -> FilmRevisionBase:
+    return FilmRevisionBase(
+        kind=kind, plan_id=plan.id, plan_revision=plan.revision, plan_hash=plan.plan_hash,
+        run_revision=run.revision,
     )
 
 
@@ -523,20 +542,73 @@ class MasterRunService:
         ).limit(1))
         return earlier_plan is None and uncertain is None
 
+    async def film_revision_bases(self, run: DirectorMasterRun) -> list[FilmRevisionBase]:
+        """Capture available immutable sources while the caller holds the goal lock."""
+        pending = await latest_pending_film_plan(self._session, run)
+        bases = []
+        if (
+            pending is not None
+            and plan_hash(pending.schema_version, pending.plan_data) == pending.plan_hash
+        ):
+            bases.append(_film_revision_ref(run, pending, "pending"))
+        if current := await self.confirmed_complete_film(run):
+            bases.append(_film_revision_ref(run, current, "accepted"))
+        return bases
+
+    async def revision_film_base(
+        self, turn: DirectorTurn, base: FilmRevisionBase, *, lock: bool = True,
+    ) -> DirectorMasterRunPlan:
+        def stale() -> ConflictError:
+            return _state_conflict("MASTER_RUN_PLAN_STALE", "修订所依据的方案已变化，请重新读取。")
+
+        frozen = turn.intent_snapshot.get("film_revision_bases")
+        if (
+            turn.master_run_id is None or turn.scope_type != "project"
+            or turn.scope_entity_id != self._project.id
+            or turn.intent_snapshot.get("intent") != "revise_goal"
+            or not isinstance(frozen, list) or base.model_dump(mode="json") not in frozen
+        ):
+            raise stale()
+        run = await self._locked(turn.master_run_id) if lock else await self.get(turn.master_run_id)
+        if (
+            not can_revise_film_plan(run) or run.revision != base.run_revision
+            or turn.project_id != run.project_id or turn.actor_id != run.actor_id
+            or self._actor.id != run.actor_id or turn.thread_id != run.source_thread_id
+            or turn.workspace_id != run.workspace_id
+            or run.workspace_id != self._project.workspace_id
+        ):
+            raise stale()
+        pending = await latest_pending_film_plan(self._session, run)
+        if turn.intent_snapshot.get("pending_film_basis") != pending_film_basis(run, pending):
+            raise stale()
+        plan = pending if base.kind == "pending" else await self.current_plan(run)
+        if (
+            plan is None or plan.schema_version != COMPLETE_FILM_SCHEMA
+            or _film_revision_ref(run, plan, base.kind) != base
+            or plan_hash(plan.schema_version, plan.plan_data) != plan.plan_hash
+            or (base.kind == "accepted" and not await self._plan_confirmed(plan, lock=lock))
+        ):
+            raise stale()
+        return plan
+
     async def propose_complete_film(
-        self, turn: DirectorTurn, *, film: CompleteFilmPlanInput,
+        self, turn: DirectorTurn, *, film: CompleteFilmPlanInput | None = None,
+        revision: FilmRevisionInput | None = None,
         max_provider_calls: int | None = None,
+        source_basis: AgentSourceBasis | None = None,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
+        if (film is None) == (revision is None):
+            raise ValidationAppError("必须恰好提供一个完整成片方案或冻结方案的局部修订。")
         if turn.master_run_id is None or turn.scope_type != "project":
             raise ValidationAppError("成片计划必须来自当前作品的持续目标")
         run = await self._locked(turn.master_run_id)
         current = await self.current_plan(run)
         initial = await self._initial_plan_turn(run, turn)
-        revision = current.revision if current else None
+        current_revision = current.revision if current else None
         revision_turn = (
             turn.intent_snapshot.get("intent") == "revise_goal"
             and can_revise_film_plan(run)
-            and (current is None or turn.plan_revision == revision)
+            and (current is None or turn.plan_revision == current_revision)
         )
         if (
             turn.project_id != run.project_id or turn.actor_id != run.actor_id
@@ -550,8 +622,50 @@ class MasterRunService:
             )
         ):
             raise _state_conflict("MASTER_RUN_PLAN_STALE", "待确认方案已变化，请根据最新方案继续。")
+        if revision is not None:
+            base = await self.revision_film_base(turn, revision.base)
+            return await self._revise_complete_film(
+                run, turn, base, revision, max_provider_calls=max_provider_calls,
+                source_basis=source_basis,
+            )
+        assert film is not None
         return await self._complete_film_candidate(
             run, film, turn_id=turn.id, max_provider_calls=max_provider_calls,
+            source_basis=source_basis,
+        )
+
+    async def _revise_complete_film(
+        self,
+        run: DirectorMasterRun,
+        turn: DirectorTurn,
+        base: DirectorMasterRunPlan,
+        revision: FilmRevisionInput,
+        *,
+        max_provider_calls: int | None,
+        source_basis: AgentSourceBasis | None,
+    ) -> tuple[DirectorMasterRunPlan, UUID]:
+        if source_basis is None:
+            raise ValidationAppError("局部修订必须保留所读取方案的来源依据。")
+        source_basis = merge_source_bases(
+            source_basis, read_source_basis(base.plan_data.get("source_basis")),
+        )
+        original = CompleteFilmPlanInput.model_validate(base.plan_data["complete_film"])
+        film, changes, affected, preserved = revise_film_plan(original, revision)
+        limit = cast(dict[str, int], base.plan_data["limits"])["max_provider_calls"]
+        prior_new_calls = cast(int, base.plan_data["new_provider_calls"])
+        diff = FilmRevisionDiff(
+            base=revision.base, changes=changes, affected_generation_keys=affected,
+            preserved_episode_numbers=preserved, provider_calls=FilmRevisionProviderCalls(
+                before_total=limit, before_new=prior_new_calls, after_total=0, after_new=0,
+            ),
+        )
+        total_cap = revision.max_total_provider_calls
+        return await self._complete_film_candidate(
+            run, film, turn_id=turn.id, source_basis=source_basis, revision_diff=diff,
+            max_provider_calls=(
+                prior_new_calls if max_provider_calls is None else max_provider_calls
+            ),
+            max_total_provider_calls=limit if total_cap is None else total_cap,
         )
 
     async def propose_complete_film_for_run(
@@ -574,6 +688,9 @@ class MasterRunService:
         self, run: DirectorMasterRun, film: CompleteFilmPlanInput, *,
         turn_id: UUID | None = None,
         max_provider_calls: int | None = None,
+        source_basis: AgentSourceBasis | None = None,
+        revision_diff: FilmRevisionDiff | None = None,
+        max_total_provider_calls: int | None = None,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
         if run.actor_id != self._actor.id:
             raise ConflictError("仅当前目标的所有者可以提交制作计划")
@@ -632,10 +749,16 @@ class MasterRunService:
                 "计划中的新增生成超过已声明的次数上限。",
                 details={"code": "FLOW_PRODUCTION_LIMIT", "required": new_calls},
             )
-        timelines, generation_facts = await self._freeze_film_scope(film, carried, generation_facts)
         reserved = await reserved_production_calls(
             self._session, project_id=run.project_id, run_id=run.id,
         )
+        total_calls = reserved + new_calls
+        if max_total_provider_calls is not None and total_calls > max_total_provider_calls:
+            raise ValidationAppError(
+                "本次修订超出原方案或本次声明的累计生成次数，请核对新增操作。",
+                details={"code": "FLOW_PRODUCTION_LIMIT", "required": total_calls},
+            )
+        timelines, generation_facts = await self._freeze_film_scope(film, carried, generation_facts)
         flows, dependencies = complete_film_workflows(self._project.id, film)
         data: dict[str, object] = {
             "goal": film.title,
@@ -643,7 +766,7 @@ class MasterRunService:
             "dependencies": dependencies,
             "completion": COMPLETE_FILM_COMPLETION,
             "input_versions": inputs,
-            "limits": {**DELIVERY_LIMITS, "max_provider_calls": reserved + new_calls},
+            "limits": {**DELIVERY_LIMITS, "max_provider_calls": total_calls},
             "provider_reservations": reserved,
             "new_provider_calls": new_calls,
             "decision_basis": {
@@ -657,6 +780,20 @@ class MasterRunService:
             "carried_receipts": carried,
             "generation_facts": generation_facts,
         }
+        if source_basis is not None:
+            data["source_basis"] = source_basis.model_dump(mode="json")
+        elif turn_id is None:
+            if current is None:
+                data["source_basis"] = AgentSourceBasis().model_dump(mode="json")
+            elif "source_basis" in current.plan_data:
+                data["source_basis"] = current.plan_data["source_basis"]
+        if revision_diff is not None:
+            calls = revision_diff.provider_calls.model_copy(
+                update={"after_total": total_calls, "after_new": new_calls},
+            )
+            data["film_revision"] = revision_diff.model_copy(
+                update={"provider_calls": calls},
+            ).model_dump(mode="json")
         if current is not None:
             data.update(
                 supersedes_plan_id=str(current.id), change_reason=film.title,
@@ -974,7 +1111,7 @@ class MasterRunService:
                 "complete_film", "timelines", "carried_receipts", "generation_facts",
                 "provider_reservations", "new_provider_calls",
             }
-            optional |= {_PREVIOUS_FILM_CANDIDATE}
+            optional |= {_PREVIOUS_FILM_CANDIDATE, "film_revision", "source_basis"}
         if required - keys or keys - required - optional:
             raise ValidationAppError(
                 "计划字段不完整或包含未知字段",
@@ -1021,6 +1158,10 @@ class MasterRunService:
                     raise ValidationAppError("成片计划缺少冻结的生成槽范围。")
                 for generation in generation_facts.values():
                     CompleteFilmGenerationFacts.model_validate(generation)
+                if "film_revision" in plan_data:
+                    FilmRevisionDiff.model_validate(plan_data["film_revision"])
+                if "source_basis" in plan_data:
+                    read_source_basis(plan_data["source_basis"])
             except ValidationError as exc:
                 raise ValidationAppError("成片计划的生成与剪辑范围不完整") from exc
             if not specs:
@@ -1395,16 +1536,12 @@ class MasterRunService:
             "reason": reason or None,
         }
 
-    async def _plan_confirmed(self, plan: DirectorMasterRunPlan) -> bool:
-        decision = await self._session.scalar(
-            select(DirectorProposalItem)
-            .where(
-                DirectorProposalItem.id == plan.decision_ref,
-                DirectorProposalItem.project_id == self._project.id,
-            )
-            .with_for_update(read=True)
-            .execution_options(populate_existing=True)
-        )
+    async def _plan_confirmed(self, plan: DirectorMasterRunPlan, *, lock: bool = True) -> bool:
+        query = select(DirectorProposalItem).where(
+            DirectorProposalItem.id == plan.decision_ref,
+            DirectorProposalItem.project_id == self._project.id,
+        ).execution_options(populate_existing=True)
+        decision = await self._session.scalar(query.with_for_update(read=True) if lock else query)
         return bool(
             decision
             and decision.status == "accepted"

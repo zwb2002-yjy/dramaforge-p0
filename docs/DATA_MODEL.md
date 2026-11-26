@@ -381,30 +381,11 @@ PROPOSE 的回执与 Proposal 同事务提交。输入版本保持冻结，后�
 blocked 只作结果/UI 分类，不扩展数据库 CHECK。
 
 <a id="institution-schema"></a>
-## 机构版完整Schema设计（D2设计审查通过，未实施）
+## 机构版数据合同
 
-依据PRODUCT D1合同、Owner O1–O7/N02–N04及第三轮P1/P4/P3候选。本文是数据合同唯一回填位置，
-外部候选仅作为设计依据；D2数据结构已审查，仍须D3–D7细化执行/领域/API合同并在D8全量冻结。
-**D8之前不能据此创建迁移；D2通过不是数据库或产品测试通过。**
-现有ORM、历史迁移仍表示当前实现。当前实例不可达，以下所有新表/列均为目标。
+本节是机构版数据结构、权限和事实归属的唯一领域合同。具体已建字段与迁移头以当前 ORM/Alembic 为准；实际运行实例和验收状态见 implementation/EXECUTION_STATUS。旧设计批次的“无研究/无持续目标/实例未知”等快照不再作为现状。
 
-### D2设计范围与现有事实差异
-
-| 需求域 | 当前实际事实 | 目标处置 |
-|---|---|---|
-| 项目/三作品 | Project无独立作品类型；genre/style是创意档案 | EXTEND Project类型/目标，保留既有档案 |
-| 资料 | ProjectFile/Revision、原件、attempt、excerpts JSON | EXTEND/REFACTOR不可变解析快照与定位；不把excerpts当研究 |
-| 研究 | 无ResearchResult/修正历史 | NEW有效结果指针、不可变修订与引用 |
-| 独立文化知识 | 无发布/引用实体 | NEW同用户跨Workspace知识与显式发布内容、项目固定引用；私有来源独立受限 |
-| 资产 | Asset/Version/Reference全项目归属 | EXTEND公共发布/固定引用/变体，保留唯一版本和Artifact血缘；尚须D2/D5安全闭合 |
-| 目标/流程 | Turn已有，MasterRun/BusinessFlow未有 | NEW第三轮两业务表+控制回执、Flow三表，精确FK及状态规则回填待完成 |
-| 外发 | egress为网络守卫，没有项目策略 | NEW第三轮策略revision/head和目的地revision；准入复用Invocation/Operation |
-| 生产/编辑/交付 | 原Graph/NodeRun/Operation/Artifact、EditSession/Export | REUSE；分集交付作用域和正式完成条件需显式扩展，不加第二生产事实库 |
-
-D2当前批次已实际读取access/models、assets/models、production/models、execution/models的相关实体、
-Turn模型、0098迁移、RLS上下文/发现，以及P1/P4全稿和P3准入字段。
-Project仍含budget_limit/budget_currency历史字段；新机构设计不增加金额预算/余额/积分，
-旧列是否还有消费者需定向追踪再定处置，不在本批顺便删除。
+项目包含作品类型与分集；资料提取、研究修订、知识发布、公共固定引用、持续目标/计划/业务步骤、外发依据和成片交付分别保留自己的真实身份。生产仍归原 Graph/NodeRun/ProviderOperation/Artifact 链，不另建生产事实库。
 
 ### 新增表通用合同
 
@@ -562,7 +543,7 @@ public_source_notes与内容，不暴露私有source id、object_key、引用签
 是否引入额外中文分词/向量设施必须有检索证据，当前未引入新基础设施。
 
 
-### 公共生成资产与项目固定引用（R14–R18，目标未实施）
+### 公共生成资产与项目固定引用
 
 Owner N05已确认同一用户所有Workspace共享。下表owner_user_id是共享权限边界，
 workspace_id在Publication/Item是源空间，在ProjectLink是消费空间，二者允许不同但必须同owner。
@@ -712,7 +693,7 @@ verify事实未满足是已受理的核对，保留结果回执，但不把Run�
 
 ### BusinessFlow跨Turn数据合同（R21/R23/R30）
 
-**状态：三表已由迁移0107实施**（列/键/RLS/部分唯一槽与下列合同一致；读投影HTTP仍未实施）。
+三表由迁移0107建立；当前读投影入口与行为见 API/Director Runtime，验证状态见执行状态。
 
 Definition是版本化代码注册项，不建表：key/version/contract_hash、输入输出schema、state_schema_version、
 step_specs、completion_rule_ids、resume_rule_id、graph_entrypoint。只注册Python LangGraph入口；
@@ -1087,9 +1068,9 @@ NodeRun与Attempt图示表达引用：一个attempt至多关联一个NodeRun；�
 空新表可按反向依赖验证downgrade；存在来源/研究/公开引用/目标/回执时拒绝破坏性downgrade。
 代码回退先停止新接纳，保留读取/已有操作恢复与所有数据，不能把strict策略退成current。
 需要不可逆列删改或真实库恢复时给出备份验证、影响对象与动作，按主合同审批；隔离数据库实验允许自主。
-当前实例停止且未核验，不能给出“已可无损升级”的运行结论。
+运行与恢复结论须绑定实际实例、候选和恢复证据。
 
-### D2数据验收设计（尚未执行）
+### 数据行为验收边界
 
 | Case | 必须观察的结果 |
 |---|---|
@@ -1106,7 +1087,7 @@ NodeRun与Attempt图示表达引用：一个attempt至多关联一个NodeRun；�
 | DB11 回退 | 空表逆依赖成功、有数据破坏性降级拒绝；代码回退不降安全策略、不重放外部操作 |
 | DB12 完成核验 | 一集/一个Flow完成不能代整剧；typed输出槽只能来自当前合法计划的正式事实，无客户端成功字段 |
 
-D7再把case映射实际测试文件/命令，D2不以文字case冒称PG测试通过。
+实际验证结果见执行状态；本表不表示 PostgreSQL 验证已通过。
 
 
 ### 研究/来源JSON的类型边界（D2存储合同）
@@ -1245,7 +1226,7 @@ supervision须master_run_id非空；flow_step须business_flow_step_attempt_id非
 没有新增Runtime、根checkpoint、租约表或生产事实表。I2b需真实故障注入与PG约束证明，
 不能以本段设计审查代替实测。
 
-### D4回填：定位、处理证据与检索投影（未实施）
+### 定位、处理证据与检索投影
 
 SourceExtraction.extraction_schema_version=2用于新0-based locator；原native-text-v1的位置是1-based，
 转换显式减一并保存原locator，不能把旧数字原样当新版位置。不同schema版本不得混读。
@@ -1287,7 +1268,7 @@ scope_note/time.label及timeline各项文字），排除UUID/哈希/策略/内�
 本回填不增加表（仍27张），也不增加新Run/解析任务事实；块级中间对象位置/hash归Flow Attempt回执，
 完整Extraction只在要求块全部完成后原子发布。D7补这些列/函数/索引的实际迁移与兼容检查，I4验证真实格式和CJK检索。
 
-### D4回填：无项目知识事件的归属（未实施）
+### 无项目知识事件的归属
 
 已读EventService/EventLog/Outbox/SseHub与0005/0009迁移：旧project_id=NULL事件允许通用读取，
 且Redis SSE桥要求workspace_id。不能将新owner知识事件直接塞入旧NULL分支或以workspace_id=None订阅所有事件。
@@ -1322,7 +1303,7 @@ institution.facts.v1既有Redis上的独立topic/stream，project生产事件仍
 这只扩展原事件事实，不新增第二Outbox或通知服务。实现前必须一起更新所有writer/终态触发器/
 发现函数/死信重放/Redis桥/SSE路由及其RLS/重放测试；不能只加owner列而保留旧NULL通配策略。
 
-### D5回填：路由证据、采用回执与多模态（未实施）
+### 路由证据、采用回执与多模态
 
 provider_destination_revisions增加route_manifest JSON_DOCUMENT object N，显式包含
 {schema_version:1,gateway_origin?,processing_origin,proxy_origin?,result_origins:[],allowed_redirect_origins:[]}；
@@ -1361,10 +1342,9 @@ ProviderOperation/Invocation/token的egress_admission是单次发送准入冻结
 D2的本地Reference复合FK继续有效，source/consumer双身份在令牌/来源闭包里保持。
 本回填不增表，仍27张；I3/I5/I8需验证所有不可变、并发与拒绝零发送用例。
 
-### D5回填：可配置语音与分段（未实施）
+### 可配置语音与分段
 
-此前D5候选为ProjectCreativeProfile.voice_defaults和Shot持久模型覆盖；该两项尚未实施，
-由下文D6三级配置统一收敛到ProductionModelProfile项目行，不再新增voice_defaults列。
+语音模型默认配置统一归 ProductionModelProfile 项目行，不新增平行默认字段。
 Shot.director_state.voice保留音色/语速等创作输入，模型选择按D6本次指定或项目默认，不建立第四个隐含来源。
 新显式voice_id参数记录options_binding_id作为兼容身份；它只能使不匹配参数阻断/待重选，不能反过来选择模型。
 旧显式音色没有可证明身份时要求核对，不因另一模型有相同字符串ID就宣称声音相同；已冻结旧VoiceSpec只读不改。
@@ -1381,10 +1361,9 @@ destination修订及请求格式/规范化版本，其他引擎分支不得携�
 最后本地voice_concat Node消费有序已完成音频Artifact。其输入快照保存段NodeRun/Artifact/hash/顺序，
 输出单一规范化WAV，沿原Artifact血缘及计划用户门。拼接失败不再合成，未知段不重发。
 现有非空node_run_id唯一Operation索引保留；“同Node多Operation”旧示意不得当当前能力。
-这些是既有Graph/节点合同扩展，不新增表/Runtime。D7定义相应命令及D6项目媒体配置扩展迁移；
-I8/I9验证实际bytes/时长/字幕、配置身份、拒绝零发送和段级恢复。
+这些扩展复用既有 Graph/节点合同；验收核对实际字节/时长/字幕、配置身份、拒绝零发送和段级恢复。
 
-### D6回填：三级配置的项目唯一来源（未实施）
+### 三级配置的项目唯一来源
 
 复用production_model_profiles项目行，不新增表，27张新表清单不变；这是N08范围内工程设计选择，待D8整体冻结。
 不新增ProjectCreativeProfile.voice_defaults，不恢复audio.tts槽。现有项目唯一约束与version CAS继续使用。
@@ -1423,7 +1402,7 @@ media_config_version=2时用CHECK/受限JSON键验证禁止旧媒体键；版本
 单次requested_binding_id/参数沿原请求和执行快照保存，无单次默认表；已提交请求不受配置更新改写。
 D7须补MC01–08的PG约束、权限、迁移冲突与API回执验证；当前没有Schema或实例变化。
 
-### D7回填：公共浏览、创建回执与目的地声明（未实施）
+### 公共浏览、创建回执与目的地声明
 
 采用回执位置已在D5回填段明确收敛为AssetVersion；Publication无重复adoption三列。
 AssetVersion.creation三列绑定创建时Asset.version，adoption三列绑定采用时Asset.version，
@@ -1459,7 +1438,7 @@ SourceUse旧对象不存在subject时PUT expected0：Project锁下创建subject 
 origin_expected_version记录内部1，request_hash仍绑定原HTTP expected0；重放先查项目request_key，不再建立subject。
 不同key的expected0在subject已存在时冲突；GET missing仍零写入。SourceUse首条声明不能冒充过去的许可。
 
-### D8补齐：解析重受理与有限生命周期（未实施）
+### 解析重受理与有限生命周期
 
 旧ProjectFileService.retry_extraction实际复用EventLog.retry_key，目标沿该事实扩展，不加第二解析Job表。
 project_file.extraction_requested schema2含request_key/hash/accepted_attempt/processor_profile_revision；
@@ -1488,7 +1467,7 @@ SourceUse初始unreviewed，用户declared/revoked可在二者间显式切换；
 Result归档只改元数据/version，不删除current内容；无current的新发现归档同样合法，事件revision_id可NULL。
 这些转换不新增状态真相，API/触发器/事件与相应回执遵守同一规则。
 
-### D8补齐：资产生产目标与计划确认依据（未实施）
+### 资产生产目标与计划确认依据
 
 独立资产媒体生成复用Asset作为明确候选目标、ProductionGraph/NodeRun/Operation/Artifact作为生产事实，
 不新增表，27表清单不变。Asset无current版本只表示尚未采用，不得从status=active推导已有正式形象。

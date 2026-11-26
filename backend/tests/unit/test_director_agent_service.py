@@ -9,9 +9,11 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.egress_admission import AdmissionDecision
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
@@ -26,10 +28,11 @@ from app.director.agent_service import (
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.base import Base
-from app.shared.errors import ConflictError, NotFoundError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -155,6 +158,117 @@ async def replay(
     acceptance, created = await world.service.accept(thread_id, request, model=model)
     assert not created, "a repeated request key must replay the original acceptance"
     return acceptance, await execute(world, acceptance, model=model)
+
+
+def _selected_research_fixture(monkeypatch: pytest.MonkeyPatch):
+    state = SimpleNamespace(allowed=True, original_reads=[], rechecked_models=[])
+    admission = AdmissionDecision(
+        allowed=True, mode="fixture", purpose="research_text",
+        required_purposes=("research_text", "director_text"),
+        policy_revision_id=None, policy_revision=1, destination_revision_id=uuid4(),
+        processing_location="local", reason_code="ALLOWED",
+    )
+    grants = {"fixture": "frozen-eligibility"}
+
+    async def discussion(_session, _project, ref, resolution, *, actor_id, expected=None):
+        basis = {
+            "ref": ref.model_dump(mode="json"), "model": dict(resolution),
+            "source_grants": grants, "egress": admission.evidence(),
+        }
+        state.original_reads.append((ref, expected is not None))
+        assert expected is None or expected == basis
+        evidence = '{"body":"ORIGINAL-ATTACHMENT-BODY"}' if expected else None
+        return basis, admission, evidence
+
+    async def authorizes(_session, *, project, actor_id, snapshot, resolution):
+        assert snapshot["source_grants"] == grants
+        state.rechecked_models.append(resolution["model_id"])
+        if not state.allowed:
+            raise ValidationAppError("Synthetic source permission was withdrawn")
+        return {"source_grants": grants, "egress": admission.evidence()}
+
+    monkeypatch.setattr("app.director.agent_service.read_discussion", discussion)
+    monkeypatch.setattr("app.director.agent_sources.require_discussion_source", authorizes)
+    return state
+
+
+@pytest.mark.parametrize("kind", ["research", "knowledge"])
+async def test_derived_history_keeps_sources_across_turns_and_fences_the_submission_marker(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    world = agent_world
+    permissions = _selected_research_fixture(monkeypatch)
+    thread = await world.service.open_thread(AgentThreadCreate())
+    source_ref = (
+        {"research_ref": ResearchDiscussionRef(
+            result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+        )}
+        if kind == "research" else {"knowledge_ref": KnowledgeDiscussionRef(
+            reference_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+        )}
+    )
+    source = await submit(
+        world, thread.id, AgentRequest(content="Discuss selected material", request_key="source",
+                                       **source_ref),
+        model=ScriptedModel(AgentModelResponse(text="PROTECTED-FIRST-REPLY")),
+    )
+    assert source.status == "completed"
+    for index, previous in enumerate(("PROTECTED-FIRST-REPLY", "PROTECTED-DERIVED-0")):
+        model = ScriptedModel(AgentModelResponse(text=f"PROTECTED-DERIVED-{index}"))
+        model.resolution = {**model.resolution, "model_id": f"historical-{index}"}
+        derived = await submit(
+            world, thread.id,
+            AgentRequest(content="Continue in your own words", request_key=f"derived-{index}"),
+            model=model,
+        )
+        assert derived.status == "completed" and previous in str(model.calls[0]["messages"])
+        assert "ORIGINAL-ATTACHMENT-BODY" not in str(model.calls[0]["messages"])
+        assert "images" not in model.calls[0]
+        async with world.factory() as session:
+            saved = await session.get(DirectorTurn, derived.turn_id)
+            assert saved is not None
+            [origin] = saved.response_summary["source_basis"]["origins"]
+            assert origin["turn_id"] == str(source.turn_id) and origin["kind"] == "research"
+            assert "research" not in saved.intent_snapshot and "vision" not in saved.intent_snapshot
+            invocation = await session.scalar(select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == derived.turn_id,
+            ))
+            assert invocation is not None
+            [proof] = invocation.request_snapshot["source_admissions"]
+            assert proof["origin"] == origin and proof["egress"]["decision"] == "allowed"
+            assert "ORIGINAL-ATTACHMENT-BODY" not in str(proof)
+    assert {"historical-0", "historical-1"} <= set(permissions.rechecked_models)
+    assert len(permissions.original_reads) == 2
+
+    marker_model = ScriptedModel()
+    accepted = await accept_turn(
+        world, thread.id, AgentRequest(content="One more detail", request_key="at-marker"),
+        model=marker_model,
+    )
+    start = world.service._model_step
+
+    async def revoke_before_marker(*args, **kwargs):
+        permissions.allowed = False
+        return await start(*args, **kwargs)
+
+    with monkeypatch.context() as at_marker:
+        at_marker.setattr(world.service, "_model_step", revoke_before_marker)
+        denied = await execute(world, accepted, model=marker_model)
+    assert denied.stop_reason == "context_stale" and not marker_model.calls
+    async with world.factory() as session:
+        assert await session.scalar(select(DirectorInvocation.id).where(
+            DirectorInvocation.turn_id == denied.turn_id,
+        )) is None
+        assert await session.scalar(select(DirectorMessage.content).where(
+            DirectorMessage.turn_id == source.turn_id, DirectorMessage.role == "assistant",
+        )) == "PROTECTED-FIRST-REPLY"
+
+    fresh_model = ScriptedModel(AgentModelResponse(text="Start a fresh, source-free discussion"))
+    fresh = await submit(
+        world, thread.id, AgentRequest(content="We can start fresh", request_key="after-revoked"),
+        model=fresh_model,
+    )
+    assert fresh.status == "completed" and "PROTECTED-" not in str(fresh_model.calls[0]["messages"])
 
 
 def read_shot(shot_id: UUID, call_id: str = "read-shot") -> AgentModelResponse:
@@ -628,8 +742,9 @@ async def test_create_goal_binds_one_run_while_conversation_creates_none(
         assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 1
 
 
+@pytest.mark.parametrize("protected_base", [False, True])
 async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_draft(
-    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch,
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, protected_base: bool,
 ) -> None:
     from hashlib import sha256
 
@@ -678,19 +793,26 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
         )]))
 
     thread = await world.service.open_thread(AgentThreadCreate())
+    permissions = _selected_research_fixture(monkeypatch) if protected_base else None
+    research_ref = ResearchDiscussionRef(
+        result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+    ) if protected_base else None
     clarification = ScriptedModel(AgentModelResponse(text="请确认使用哪个素材。"))
     first = await submit(
         world, thread.id,
-        AgentRequest(content="做桥边短片", request_key="create-bridge", intent="create_goal"),
+        AgentRequest(
+            content="做桥边短片", request_key="create-bridge", intent="create_goal",
+            research_ref=research_ref,
+        ),
         model=clarification,
     )
     assert first.status == "completed" and first.master_run_id is not None
     run_id = first.master_run_id
 
-    def revision(content: str, key: str) -> AgentRequest:
+    def revision(content: str, key: str, *, model_calls: int = 1) -> AgentRequest:
         return AgentRequest(
             content=content, request_key=key, intent="revise_goal", master_run_id=run_id,
-            expected_run_revision=1, limits={"model_calls": 1, "tool_calls": 1},
+            expected_run_revision=1, limits={"model_calls": model_calls, "tool_calls": 2},
         )
 
     draft_model = plan_model("初稿版")
@@ -705,6 +827,64 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
         }
     draft = await execute(world, submitted, model=draft_model)
     assert draft.status == "completed" and draft.plan_id is not None
+
+    if permissions is not None:
+        async def queue_read(key: str, model: ScriptedModel):
+            accepted = await accept_turn(
+                world, thread.id, revision("读取镜头故事", key, model_calls=2), model=model,
+            )
+            async with world.factory() as session:
+                queued = await session.get(DirectorTurn, accepted.turn_id)
+                assert queued is not None and "pending_film_draft" not in queued.intent_snapshot
+                [base] = queued.intent_snapshot["film_revision_bases"]
+                assert base["plan_id"] == str(draft.plan_id)
+            read = AgentModelResponse(tool_calls=[AgentToolCall(
+                call_id="read-film", name="project_film_plan_section_get",
+                arguments={"base": base, "section": "story", "episode_number": 1},
+            )])
+            return accepted, read
+
+        permissions.allowed = False
+        denied_model = ScriptedModel()
+        pending, read = await queue_read("denied-page", denied_model)
+        denied_model.responses.extend([read, AgentModelResponse(text="需要重新确认来源")])
+        denied = await execute(world, pending, model=denied_model)
+        assert denied_model.calls and all(
+            "初稿版" not in str(call["messages"]) for call in denied_model.calls
+        )
+        async with world.factory() as session:
+            blocked = await session.scalar(select(DirectorToolCall).where(
+                DirectorToolCall.turn_id == denied.turn_id, DirectorToolCall.call_id == "read-film",
+            ))
+            assert blocked is not None and blocked.result["data"] is None
+
+        permissions.allowed = True
+        replay_model = ScriptedModel()
+        pending, read = await queue_read("revoked-replay", replay_model)
+        replay_model.responses.extend([read, read])
+        generate = replay_model.generate
+
+        async def revoke_when_the_page_has_been_read(**kwargs):
+            result = await generate(**kwargs)
+            if len(replay_model.calls) == 2:
+                permissions.allowed = False
+            return result
+
+        monkeypatch.setattr(replay_model, "generate", revoke_when_the_page_has_been_read)
+        replayed = await execute(world, pending, model=replay_model)
+        assert replayed.stop_reason == "context_stale" and len(replay_model.calls) == 2
+        assert "初稿版" in str(replay_model.calls[0]["messages"])
+        assert all("ORIGINAL-ATTACHMENT-BODY" not in str(call["messages"])
+                   for call in replay_model.calls)
+        async with world.factory() as session:
+            plan = await session.get(DirectorMasterRunPlan, draft.plan_id)
+            assert plan is not None and plan.plan_data["source_basis"]["origins"]
+            [original] = list(await session.scalars(select(DirectorToolCall).where(
+                DirectorToolCall.turn_id == replayed.turn_id,
+                DirectorToolCall.call_id == "read-film",
+            )))
+            assert original.result["ok"] is True
+        return
 
     revised_model = plan_model("调整版")
     revised = await submit(
@@ -851,6 +1031,117 @@ async def test_queued_revision_without_its_frozen_pending_basis_never_calls_text
         await session.commit()
     result = await execute(world, accepted, model=model)
     assert result.stop_reason == "context_stale" and not model.calls
+
+
+async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from hashlib import sha256
+
+    from app.assets.models import ScriptDocument
+    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+
+    world = agent_world
+    paragraph = "The lantern lanterns illuminate the reflections below the bridge. "
+    script = (
+        "# Episode 1 — Bridge\n## Scene 1 — Bridge / day\n### Shot 1 — wide\nVisual: "
+        + paragraph * 400
+    ).strip()
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        assert project is not None
+        project.work_type, project.planned_episode_count = "single_comic", 1
+        session.add(ScriptDocument(
+            project_id=project.id, imported_by=world.service.actor_id,
+            filename="bridge.md", raw_text=script, content_hash=sha256(script.encode()).hexdigest(),
+        ))
+        await session.commit()
+
+    async def licensed_source_fixture(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", licensed_source_fixture)
+    original_clip = {
+        "source": {"kind": "public_material", "publication_id": str(uuid4()),
+                   "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4())},
+        "duration_seconds": 2, "subtitle": "灯起",
+    }
+    thread = await world.service.open_thread(AgentThreadCreate())
+    draft = await submit(
+        world, thread.id,
+        AgentRequest(content="先拟桥边短片方案", request_key="long-film", intent="create_goal"),
+        model=ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="propose-original", name="project_delivery_plan_propose", arguments={
+                "complete_film": {"title": "桥边", "episodes": [{
+                    "episode_number": 1, "title": "桥边", "story_markdown": script,
+                    "clips": [original_clip],
+                }]},
+            },
+        )])),
+    )
+    assert draft.status == "completed" and draft.master_run_id is not None
+    assert draft.plan_id is not None
+
+    class ReadThenRevise(ScriptedModel):
+        async def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            messages = kwargs["messages"]
+            assert paragraph * 2 not in str(messages)
+            tool_results = [item for item in messages if item.role == "tool"]
+            if not tool_results:
+                system = [
+                    json.loads(item.content) for item in messages
+                    if item.role == "system" and item.content.startswith("{")
+                ]
+                bases = [
+                    base for item in system
+                    for base in item.get("recorded_facts", {}).get("film_revision_bases", [])
+                ]
+                [base] = bases
+                assert base["plan_id"] == str(draft.plan_id)
+                return AgentModelResponse(tool_calls=[AgentToolCall(
+                    call_id="read-clip", name="project_film_plan_section_get", arguments={
+                        "base": base, "section": "clips", "episode_number": 1, "clip_ordinal": 0,
+                    },
+                )])
+            receipt = json.loads(tool_results[-1].content)
+            page = receipt["data"]
+            assert receipt["ok"] and page["next_cursor"] is None
+            [row] = page["items"]
+            clip = json.loads(row["fragment"])
+            assert clip["subtitle"] == "灯起"
+            return AgentModelResponse(tool_calls=[AgentToolCall(
+                call_id="revise-clip", name="project_delivery_plan_propose", arguments={
+                    "revision": {"base": page["base"], "changes": [{
+                        "kind": "replace_clip", "episode_number": 1, "clip_ordinal": 0,
+                        "expected_hash": row["item_hash"],
+                        "clip": {**clip, "subtitle": "灯照桥面。"},
+                    }]},
+                },
+            )])
+
+    model = ReadThenRevise()
+    revised = await submit(
+        world, thread.id,
+        AgentRequest(
+            content="只改第一条字幕", request_key="long-film-revise", intent="revise_goal",
+            master_run_id=draft.master_run_id, expected_run_revision=1,
+        ),
+        model=model,
+    )
+    assert revised.status == "completed" and revised.plan_id not in {None, draft.plan_id}
+    assert len(model.calls) == 2
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, draft.master_run_id)
+        plan = await session.get(DirectorMasterRunPlan, revised.plan_id)
+        assert run is not None and run.current_plan_id is None and plan is not None
+        episode = plan.plan_data["complete_film"]["episodes"][0]
+        assert episode["story_markdown"] == script
+        assert episode["clips"][0]["subtitle"] == "灯照桥面。"
+        assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
 
 
 def test_agent_request_intent_contract_rejects_inconsistent_bindings() -> None:

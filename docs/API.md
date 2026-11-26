@@ -2,7 +2,7 @@
 
 Status: current
 Source: backend/app/api/v1 and generated OpenAPI
-Updated: 2026-10-29
+Updated: 2026-11-27
 Migration authority: [DATA_MODEL.md](DATA_MODEL.md)
 （入口见 [CURRENT.md](CURRENT.md)）
 
@@ -13,6 +13,8 @@ N13 expands the existing project Director surfaces. `AgentRequest.intent` suppor
 `POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` requires `expected_revision` and a new `request_key`; the original submitted intent is read server-side and uncertain or already-effectful calls are not replayed. `GET /projects/{project_id}/director/turns/{turn_id}/skill-product` reads an owned successful method result by `call_id`.
 
 `PlanRead.complete_film` projects the typed per-episode production scope, frozen sources and generation facts, changes, outputs and instance-scoped step receipts. Confirming its existing proposal item authorizes only that plan. `POST /projects/{project_id}/director/master-runs/{run_id}/retry-step` requires current revision, instance and step identity. `RunRead.retryable_steps` identifies eligible targets, and `production_stop` reports original operations after cancellation. Exact schema and optional fields are defined by the current generated OpenAPI.
+
+`PlanRead.film_revision` is the typed local-edit comparison: exact base identity, actual before/after summaries with truncation flags, preserved episodes, affected generation keys and operation-count changes. It does not authorize execution or replace the complete new plan preview. The existing exact-plan GET remains the read-only source for the original plan.
 
 The shipped gateway bounds login/register requests by TCP peer address. Excess
 requests return 429 Problem Details (`AUTH_RATE_LIMITED`) with `Retry-After: 12`
@@ -673,7 +675,7 @@ PDF 和音视频在块之间轮转并复用同一 attempt 的已校验私有回�
 
 ## 机构版三级模型配置 API
 
-依据Owner N06/N08，持久字段唯一归[DATA_MODEL](DATA_MODEL.md#d6回填三级配置的项目唯一来源未实施)，
+依据Owner N06/N08，持久字段唯一归[DATA_MODEL](DATA_MODEL.md#三级配置的项目唯一来源)，
 选择/解析规则归[MODEL_PROVIDER](MODEL_PROVIDER.md#机构版三级模型配置收敛)。
 复用原model-profile及生产预览/提交路径，不新增可直接生成的“模型管理API”。
 工作空间的 model-profiles 路径管理语言模型方案。项目默认及旧媒体核对通过如下项目路径读写。
@@ -1095,7 +1097,7 @@ wire仍是`id/event/data`：id使用持久EventLog.event_id，event为上表even
 所有新增公开路由必须同时生成OpenAPI并更新前端generated引用；具体测试文件、容器命令与故障fixture在D7测试批次落实。
 本节当前只完成设计，不是已部署API或测试PASS。
 
-## 机构版API合同：Director、持续目标与业务流程（D7设计；消息受理已实施）
+## Director、持续目标与业务流程
 
 状态边、锁序、epoch、checkpoint和执行限额唯一归DIRECTOR_RUNTIME D3；数据字段归DATA_MODEL。
 本节规定对外请求/读投影，不再定义第二套状态机。**已实施**：202受理、`director.turn.accepted`
@@ -1152,8 +1154,7 @@ status:"queued",accepted_revision:int,read_url:string,request_key}`。
 固定研究操作同样使用合法origin Turn/Thread但不伪造LLM调用。普通聊天无Run、无Flow。
 模型/工具执行交给既有worker-director与统一控制；HTTP断开不撤销已受理工作，不允许内存background task。
 同key同规范化请求重放200原AgentAcceptance（原受理事实不随完成改写）；同key异输入409。
-请求hash冻结在原Turn输入快照（`request_summary.request`/`input_hash`）。多版本规范化兼容规则
-（旧key按旧schema核对、新字段全空才沿用旧输入）尚未实施；当前未发布，旧key不跨schema版本存在。
+请求hash冻结在原Turn输入快照（`request_summary.request`/`input_hash`）。不提供多版本规范化适配；原请求键只核对其冻结的原始请求，不能解释为新版本请求或重放外部操作。
 受理失败且未写入返回错误并标request_accepted=false；状态不确定先查既有requests读取入口，不换key重新发。
 原`GET /threads/{t}/requests?request_key=…`保留并返回该受理与当前Turn摘要，404只表示当前权限下未找到，
 客户端不能据一次超时/404自动重做可能已计费请求。checkpoint/队列暂不可用时仍可读已持久回执。
@@ -1179,24 +1180,19 @@ I2a-01已实施：`director_master_runs`/`_plans`/`_control_receipts`三表与Tu
 create_goal 在 202 受理事务内建立来源 Run，普通问答保持原有行为。
 
 没有独立可任意提交origin_turn_id的Run创建端点；建立只沿上面的create_goal或固定用户操作受理。
-服务不能把普通问答自动升级为持续目标。计划生成先形成typed Proposal；确认计划不授权之后所有正式门。
+服务不能把普通问答自动升级为持续目标。计划生成先形成typed Proposal；完整制作计划确认只授权其中明确列出的业务范围，未列出的动作不获授权。
 
-`MasterRunRead={id,project_id,source_thread_id,origin_turn_id,goal,status,desired_state,revision,control_epoch,
-current_plan_id:UUID|null,current_plan_revision:int|null,wait_reason:string|null,deadline_at,finished_at,archived_at,
-progress:{required_steps,completed_steps,waiting_user,waiting_execution,blocked_steps},
-unresolved_external_count:int,available_actions:(pause|resume|cancel)[],last_verification}`。
-所有计数来自原Flow/Step/Attempt/NodeRun事实，缓存不得独立授权；字段unknown不等于0。
-各status/desired_state严格使用D3已列有限枚举；revision/epoch/计数整数，deadline_at/finished_at/archived_at为UTC|null。
-暂无法取得计数时progress或unresolved_external_count返回null并带read_blockers，不能把暂缺证据序列化成零。
+`RunRead` 的精确字段与可空性以生成 OpenAPI 为准。进度来自原 Flow/Step/Attempt/NodeRun 事实，缓存不得独立授权。
+`available_actions` 按实际状态及当前计划资格返回 pause/resume/cancel/replan/retry 等可用操作；退役影视计划不提供修改或恢复入口。
 目标UI使用中文状态和等待原因，不展示Harness/LangGraph术语，诊断身份按需展开。
 
 | 方法/路径（/projects/{p}/director下） | 输入 | 输出/限制 |
 |---|---|---|
-| GET /master-runs | status?、include_archived=false、limit/cursor | Page<MasterRunRead> |
-| GET /master-runs/{r} | 无 | MasterRunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
+| GET /master-runs | status?、include_archived=false、limit/offset | RunPage |
+| GET /master-runs/{r} | 无 | RunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
 | GET /master-runs/{r}/plans | limit/offset | PlanRead列表，读取实际计划身份 |
 | GET /master-runs/{r}/plans/{plan} | 无 | PlanRead，含当前完整制作预览及输入失效原因 |
-| POST /master-runs/{r}/plans/complete-film | 当前版本、完整制作范围及允许的新操作上限，精确字段以OpenAPI为准 | PlanRead，等待明确确认 |
+| POST /master-runs/{r}/plans/complete-film | expected_run_revision、film | PlanRead，等待明确确认 |
 | POST /master-runs/{r}/retry-step | expected_revision、instance_id、step_key | RunRead，只重试符合当前状态的指定步骤 |
 | POST /master-runs/{r}/pause | {expected_revision:int>=1,reason?:string<=1000} | ControlReceipt，停止新推进并封锁旧epoch，已发远端任务仍需核对 |
 | POST /master-runs/{r}/resume | 同上 | 重新核对当前计划/授权，未知任务不重新Create |
@@ -1209,8 +1205,7 @@ unresolved_external_count,reason}`。
 即使当前已终态也允许读取本人的既有回执。异hash409；新控制命令在非法状态409且无写入。
 成功无变化命令仍按D3保留回执与revision增量。终态没有新的恢复或重启操作。
 
-`MasterRunPlanRead={id,master_run_id,revision,schema_version,plan_hash,decision_ref,created_at,
-plan_data:{goal,flows,dependencies,completion,input_versions,limits,decision_basis,flow_dispositions?}}`。
+`PlanRead` 返回真实计划身份、原提案项状态、完整制作预览和可选局部修改投影，精确结构由生成 OpenAPI 定义。
 flows是服务注册定义的业务步骤投影；definition_key/version与输入hash只读，UI按业务任务名称呈现。
 limits仅模型/工具/步骤/时间/并发/生产次数，不新增金额预算。
 新计划通过既有`POST …/director/proposals/{proposal}/apply`的PartialApplyInput决定：
@@ -1225,7 +1220,7 @@ PartialApplyResult继续accepted/rejected/failed，但failed目标收敛为`{ite
 不让任意dict/异常正文流出。失败项不写目标事实，成功项的实际回执可单独重读；整体HTTP成功不等于每项采用成功。
 查看/展开/选择候选、Director聊天中的“看起来不错”不触发此正式Apply。
 
-**完整制作方案**。项目对话明确建立或修改目标后，计划工具只接受必填的 complete_film。方案按集列出故事、素材、每项生成与前驱、剪辑内容、选用规则及输出。供应商新增次数不得超过方案声明的上限，跟进讨论使用显式单轮权限。
+**完整制作方案**。项目对话明确建立或修改目标后，计划工具接受完整 complete_film 或精确基线的 typed revision，严格二选一。局部修改由服务端保全其余内容并重新校验完整方案，不能通过 JSONPatch、隐式增删或重命名绕过范围。只读工具可按冻结版本和范围分页取故事片段、镜头、剪辑片段及生成项，旧游标和失效来源拒绝。方案按集列出故事、素材、每项生成与前驱、剪辑内容、选用规则及输出。新增供应商调用受实际确认的方案上限约束，跟进讨论使用显式单轮权限。
 
 用户确认实际计划提案项后，单个受控 BusinessFlow 体系按真实领域回执推进剧本采用、每项生成和选用、每集保存与导出。跨步对象身份只来自同计划已提交的前驱回执，执行时重新核对当前输入、许可、计划和控制代次。没有预先存在的镜头时，方案绑定草稿中的位置，实际采用后才解析真实 ID。
 

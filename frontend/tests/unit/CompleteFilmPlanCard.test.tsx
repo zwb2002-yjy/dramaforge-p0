@@ -1,8 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { UiProvider } from "../../src/components/ui";
 import { CompleteFilmPlanCard } from "../../src/features/director/CompleteFilmPlanCard";
+import { FilmPlanRevision } from "../../src/features/director/FilmPlanRevision";
 import type { components } from "../../src/shared/api/generated";
+
+afterEach(() => vi.unstubAllGlobals());
 
 function fixture(): components["schemas"]["CompleteFilmPreview"] {
   return {
@@ -49,6 +53,72 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it.each([true, false])(
+    "shows the actual local edit and only reads the exact base on demand (matching=%s)",
+    async (matching) => {
+      const revision: components["schemas"]["FilmRevisionDiff"] = {
+        base: {
+          kind: "pending",
+          plan_id: "base-plan",
+          plan_revision: 2,
+          plan_hash: "a".repeat(64),
+          run_revision: 4,
+        },
+        changes: [
+          {
+            kind: "replace_clip",
+            episode_number: 2,
+            clip_ordinal: 0,
+            before: { hash: "b".repeat(64), summary: "旧字幕：走过石桥", truncated: true },
+            after: { hash: "c".repeat(64), summary: "新字幕：灯影映着石桥", truncated: false },
+          },
+        ],
+        affected_generation_keys: { "2": ["lantern-video"] },
+        preserved_episode_numbers: [1],
+        provider_calls: { before_total: 2, after_total: 2, before_new: 0, after_new: 1 },
+      };
+      const read = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        expect(String(input)).toContain("/master-runs/run/plans/base-plan");
+        expect(init?.method ?? "GET").toBe("GET");
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: "base-plan",
+              master_run_id: "run",
+              revision: 2,
+              plan_hash: matching ? revision.base.plan_hash : "d".repeat(64),
+              complete_film: fixture(),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      });
+      vi.stubGlobal("fetch", read);
+      render(
+        <UiProvider>
+          <QueryClientProvider
+            client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+          >
+            <FilmPlanRevision projectId="project-1" runId="run" revision={revision} />
+          </QueryClientProvider>
+        </UiProvider>,
+      );
+      expect(screen.getByText("未改动：第 1 集。")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "第 2 集 · 第 1 个剪辑片段" }));
+      expect(screen.getByText("旧字幕：走过石桥")).toBeVisible();
+      expect(screen.getByText("新字幕：灯影映着石桥")).toBeVisible();
+      expect(screen.getByText(/原内容这里只显示摘要/)).toBeVisible();
+      expect(read).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "查看原方案" }));
+      if (matching) expect(await screen.findByRole("heading", { name: "灯会两集" })).toBeVisible();
+      else {
+        expect(await screen.findByText("原方案身份不匹配，请重新读取当前方案。")).toBeVisible();
+        expect(screen.queryByRole("heading", { name: "灯会两集" })).not.toBeInTheDocument();
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("shows the approved per-episode scope and keeps unfinished work out of deliverables", () => {
     render(
       <UiProvider>

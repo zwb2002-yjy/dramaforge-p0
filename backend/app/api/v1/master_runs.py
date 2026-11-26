@@ -14,6 +14,7 @@ from app.contracts.delivery_verification import (
     DeliveryPackage,
 )
 from app.director.complete_film_plan import CompleteFilmPlanInput, CompleteFilmPreview, FilmStepKey
+from app.director.film_revision import FilmRevisionDiff
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
 from app.director.plan_retirement import is_retired_film_plan
@@ -90,6 +91,7 @@ class PlanRead(BaseModel):
     proposal_id: UUID
     decision_status: str
     complete_film: CompleteFilmPreview | None = None
+    film_revision: FilmRevisionDiff | None = None
 
 
 async def _plan_read(
@@ -102,11 +104,12 @@ async def _plan_read(
             **{
                 key: getattr(plan, key)
                 for key in PlanRead.model_fields
-                if key not in {"proposal_id", "decision_status", "complete_film"}
+                if key not in {"proposal_id", "decision_status", "complete_film", "film_revision"}
             },
             "proposal_id": item.proposal_id,
             "decision_status": item.status,
             "complete_film": await service.complete_film_preview(plan),
+            "film_revision": plan.plan_data.get("film_revision"),
         }
     )
 

@@ -240,6 +240,7 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
     incomplete = await series_delivery_summary(db, project)
     assert not incomplete.ready and incomplete.episodes[1].blockers == ["DELIVERY_SRT_MISSING"]
     assert incomplete.episodes[0] == first_package
+    exported_timeline_version = saved.version
     await adapter.save_timeline(
         project_id=project.id,
         session_id=saved.id,
@@ -251,7 +252,7 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
     assert revised.episodes[1].blockers == ["DELIVERY_CURRENT_EXPORT_MISSING"]
     outdated = await verify_delivery_target(
         db, project_id=project.id, episode_id=second.id, edit_session_id=saved.id,
-        timeline_version=saved.version, export_id=receipt.id,
+        timeline_version=exported_timeline_version, export_id=receipt.id,
     )
     assert outdated.blockers == ["DELIVERY_TIMELINE_CHANGED"]
 

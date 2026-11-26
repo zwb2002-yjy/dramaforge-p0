@@ -115,11 +115,11 @@ PostgreSQL 迁移检查和容器质量门共同强制该边界。
 网络内部使用。发布拓扑没有 `build` 字段：普通用户消费版本化镜像，不在安装机
 编译。
 
-## 机构版总体架构目标（D3，未实施）
+## 机构版总体架构
 
 继续使用当前FastAPI、React、PostgreSQL、Redis、对象存储、内部LiteLLM和容器拓扑。
 Owner N03要求保持本地现有部署方式；不新增Agent集群、消息基础设施、搜索/向量服务或第二执行Runtime。
-以下为目标，不能由图推断当前源码已接线。
+图说明领域与调用边界；当前候选及验收状态见 EXECUTION_STATUS。
 
 ~~~mermaid
 flowchart TD

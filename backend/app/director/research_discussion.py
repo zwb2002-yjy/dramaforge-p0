@@ -7,7 +7,7 @@ import json
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -135,6 +135,41 @@ async def read_discussion(
                 "研究正文超出导演上下文上限", details={"code": "RESEARCH_CONTEXT_TOO_LARGE"}
             )
     return basis, decision, evidence
+
+
+async def require_discussion_source(
+    session: AsyncSession,
+    *,
+    project: Project,
+    actor_id: UUID,
+    snapshot: dict[str, object],
+    resolution: dict[str, object],
+) -> dict[str, object]:
+    """Reauthorize text derived from an exact source without preparing an attachment."""
+    raw = snapshot.get("ref")
+    try:
+        ref = (
+            KnowledgeDiscussionRef.model_validate(raw)
+            if isinstance(raw, dict) and "reference_id" in raw
+            else ResearchDiscussionRef.model_validate(raw)
+        )
+    except ValidationError as exc:
+        raise ValidationAppError(
+            "无法核对派生文本的研究来源", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+        ) from exc
+    basis, decision, _ = await read_discussion(
+        session, project, ref, resolution, actor_id=actor_id,
+    )
+    if (
+        decision.destination_revision_id is None
+        or decision.processing_location not in {"local", "external"}
+        or basis["source_grants"] != snapshot.get("source_grants")
+    ):
+        raise ValidationAppError(
+            "派生文本的研究来源或目的地无法核对",
+            details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+        )
+    return {"source_grants": basis["source_grants"], "egress": decision.evidence()}
 
 
 def discussion_messages(

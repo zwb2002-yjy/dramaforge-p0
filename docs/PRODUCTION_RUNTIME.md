@@ -346,7 +346,7 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
 三类真实作品和作品评审按[机构版验收矩阵](implementation/TEST_EVIDENCE.md)的 T15、T16 验收。
 不在本节新增运行部署、付费操作或迁移授权。
 
-## 机构业务流程的生产交接目标（D3，未实施）
+## 机构业务流程的生产交接
 
 BusinessFlow只提交一个业务动作对应的原生产命令，返回现有五字段ExecutionReceipt，不复制生产状态。
 Run/Plan/Step/Attempt不进入Production表作为另一层调度权威；source关联可用于血缘但不替代当前授权。

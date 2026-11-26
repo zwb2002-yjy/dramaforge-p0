@@ -35,15 +35,13 @@ from app.access.models import Project, ProjectCreativeProfile, User
 from app.assets.agent_read_service import AgentReadService
 from app.assets.from_artifact_service import read_media_shot_id, read_media_source
 from app.assets.models import Asset, Episode, Scene, Shot
-from app.assets.source_use import vision_source_revisions
 from app.assets.vision_media import VisionFrame, prepare_vision_frame, resolve_visual_source
-from app.assets.vision_public import public_visual_source
 from app.config import Settings, get_settings
 from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.director_runtime import RuntimeScope
 from app.contracts.production_film import ProductionFilmPort
-from app.director.agent_audit import AgentToolAudit, public_summary
+from app.director.agent_audit import AgentToolAudit, public_summary, result_fingerprint
 from app.director.agent_context import AgentContext, fit_agent_context
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_facts import goal_state_fact, project_intent_fact, read_director_ledger
@@ -60,6 +58,15 @@ from app.director.agent_queue import (
     enqueue_agent_turn,
     release_agent_successor,
 )
+from app.director.agent_sources import (
+    AgentSourceBasis,
+    direct_source_basis,
+    merge_source_bases,
+    read_source_basis,
+    require_plan_sources,
+    require_source_basis,
+    vision_revision_basis,
+)
 from app.director.agent_tools import (
     ToolContext,
     ToolError,
@@ -69,9 +76,16 @@ from app.director.agent_tools import (
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
+from app.director.complete_film_plan import CompleteFilmPlanInput
 from app.director.creative_capabilities.agent_skills import SkillProduct, build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.skill_library import WORK_METHODS
+from app.director.film_revision import (
+    FilmPlanSectionInput,
+    FilmPlanSectionRead,
+    FilmRevisionBase,
+    read_film_plan_section,
+)
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
@@ -809,6 +823,7 @@ class DirectorAgentService:
                 "scope_entity_id": thread.scope_entity_id,
                 "expected_versions": request.expected_versions,
                 "goal_planning": request.intent in {"create_goal", "revise_goal"},
+                "goal_revision": request.intent == "revise_goal",
                 "deadline": deadline,
             }
         )
@@ -834,10 +849,9 @@ class DirectorAgentService:
             scope_entity_id=context.scope_entity_id,
         )
         try:
-            history = await load_agent_history(
+            history = await self._model_history(
                 session,
-                project_id=self.project_id,
-                thread_id=thread_id,
+                project=project, thread_id=thread_id, model_resolution=model.resolution,
             )
         except AgentHistoryInvalid as exc:
             raise ValidationAppError(
@@ -1113,7 +1127,7 @@ class DirectorAgentService:
                     or not pending_film_basis_matches(turn, run, pending)
                 ):
                     raise AgentHalt("context_stale")
-                for key in ("pending_film_basis", "pending_film_draft"):
+                for key in ("pending_film_basis", "film_revision_bases"):
                     if key in deferred:
                         snapshot[key] = deferred[key]
             elif not _goal_allows_text(run, discussion=discussion):
@@ -1348,15 +1362,15 @@ class DirectorAgentService:
                             details={"code": "MASTER_RUN_PLAN_STALE", "request_accepted": False},
                         )
                     turn.intent_snapshot = {**turn.intent_snapshot, "pending_film_basis": basis}
-                    if pending is not None:
-                        film = pending.plan_data.get("complete_film")
-                        cap = min(16384, request.limits.context_bytes // 6)
-                        if isinstance(film, dict) and len(
-                            json.dumps(film, ensure_ascii=False).encode(),
-                        ) <= cap:
-                            turn.intent_snapshot = {
-                                **turn.intent_snapshot, "pending_film_draft": film,
-                            }
+                    if request.intent == "revise_goal":
+                        planner = await self._film_planner(session, project)
+                        turn.intent_snapshot = {
+                            **turn.intent_snapshot,
+                            "film_revision_bases": [
+                                base.model_dump(mode="json")
+                                for base in await planner.film_revision_bases(bound)
+                            ],
+                        }
                 turn.context_hash = fingerprint(turn.intent_snapshot)
             if not deferred:
                 await DirectorRuntimeControlService(session).bind(
@@ -1474,7 +1488,9 @@ class DirectorAgentService:
                     )
                 except ValueError as exc:
                     raise AgentHalt("tool_contract_changed") from exc
-                messages = await self._execution_inputs(session, turn=turn, context=context)
+                messages, initial_sources = await self._execution_inputs(
+                    session, turn=turn, context=context,
+                )
                 if model is None:
                     project = await self._reader(session).project()
                     model = await resolve_agent_text_model(session, project=project)
@@ -1540,6 +1556,7 @@ class DirectorAgentService:
                 step,
                 context_evidence=harness.last_context,
                 prepared=prepared,
+                initial_sources=initial_sources,
             )
 
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
@@ -1603,9 +1620,79 @@ class DirectorAgentService:
                 "scope_entity_id": turn.scope_entity_id,
                 "expected_versions": dict(turn.input_versions),
                 "goal_planning": isinstance(scope, dict) and scope.get("goal_planning") is True,
+                "goal_revision": isinstance(scope, dict) and scope.get("goal_revision") is True,
                 "deadline": utc(turn.deadline) if turn.deadline is not None else None,
             }
         )
+
+    async def _model_history(
+        self, session: AsyncSession, *, project: Project, thread_id: UUID,
+        model_resolution: dict[str, object], max_turn_groups: int = 4, offset_groups: int = 0,
+    ) -> AgentHistory:
+        async def check(basis: AgentSourceBasis) -> None:
+            await require_source_basis(
+                session, basis=basis, project=project, actor_id=self.actor_id,
+                thread_id=thread_id, model_resolution=model_resolution,
+            )
+
+        return await load_agent_history(
+            session, project_id=project.id, thread_id=thread_id,
+            max_turn_groups=max_turn_groups, offset_groups=offset_groups,
+            model_visible=True, source_check=check,
+        )
+
+    async def _film_planner(
+        self, session: AsyncSession, project: Project,
+    ) -> MasterRunService:
+        owner = await session.get(User, self.actor_id)
+        if owner is None:
+            raise NotFoundError("Director goal owner not found")
+        return MasterRunService(
+            session, actor=owner, project=project,
+            film_production=(
+                self.film_production_factory(session) if self.film_production_factory else None
+            ),
+        )
+
+    async def _plan_sources(
+        self, session: AsyncSession, *,
+        turn: DirectorTurn, project: Project, plan: DirectorMasterRunPlan,
+    ) -> AgentSourceBasis:
+        assert turn.thread_id is not None
+        return await require_plan_sources(
+            session, plan=plan, project=project, actor_id=self.actor_id,
+            thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
+        )
+
+    async def _inline_film_draft(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
+    ) -> tuple[dict[str, object] | None, AgentSourceBasis]:
+        frozen = turn.intent_snapshot.get("film_revision_bases")
+        if not isinstance(frozen, list):
+            return None, AgentSourceBasis()
+        for raw in frozen:
+            if not isinstance(raw, dict) or raw.get("kind") != "pending":
+                continue
+            try:
+                base = FilmRevisionBase.model_validate(raw)
+                planner = await self._film_planner(session, project)
+                plan = await planner.revision_film_base(turn, base)
+            except (ConflictError, NotFoundError, ValidationError) as exc:
+                raise AgentHalt("context_stale") from exc
+            film = plan.plan_data.get("complete_film")
+            limit = AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes
+            if isinstance(film, dict) and len(
+                json.dumps(film, ensure_ascii=False).encode("utf-8")
+            ) <= min(16384, limit // 6):
+                try:
+                    sources = await self._plan_sources(
+                        session, turn=turn, project=project, plan=plan,
+                    )
+                except AppError:
+                    # The local historical plan is intact. Only its model projection is withheld.
+                    return None, AgentSourceBasis()
+                return film, sources
+        return None, AgentSourceBasis()
 
     async def _execution_inputs(
         self,
@@ -1613,18 +1700,18 @@ class DirectorAgentService:
         *,
         turn: DirectorTurn,
         context: ToolContext,
-    ) -> list[AgentMessage]:
+    ) -> tuple[list[AgentMessage], AgentSourceBasis]:
         """Rebuild the exact prompt from the frozen acceptance snapshot."""
         assert turn.thread_id is not None
         message = await self._user_message(session, turn)
         snapshot = turn.intent_snapshot or {}
         skills = snapshot.get("skills")
         creative_state = snapshot.get("creative_state")
+        project = await self._reader(session).project()
         try:
-            history = await load_agent_history(
-                session,
-                project_id=self.project_id,
-                thread_id=turn.thread_id,
+            history = await self._model_history(
+                session, project=project, thread_id=turn.thread_id,
+                model_resolution=dict(turn.model_resolution),
             )
         except AgentHistoryInvalid as exc:
             raise AgentHalt("history_invalid") from exc
@@ -1653,14 +1740,21 @@ class DirectorAgentService:
                 content=json.dumps({"creative_state": creative_state}, ensure_ascii=False),
             ),
         ]
-        facts = {
+        facts: dict[str, object] = {
             key: snapshot[key]
             for key in (
                 "project_intent", "confirmed_direction", "goal_state", "director_ledger",
-                "pending_film_basis", "pending_film_draft",
+                "pending_film_basis", "film_revision_bases",
             )
             if key in snapshot
         }
+        if isinstance(goal_state := facts.get("goal_state"), dict):
+            facts["goal_state"] = {**goal_state, "confirmed_objective": None}
+        draft, plan_sources = await self._inline_film_draft(
+            session, turn=turn, project=project,
+        )
+        if draft is not None:
+            facts["pending_film_draft"] = draft
         if facts:
             messages.append(
                 AgentMessage(
@@ -1694,7 +1788,7 @@ class DirectorAgentService:
             )
         messages.extend(history.messages)
         messages.append(AgentMessage(role="user", content=message.content))
-        return messages
+        return messages, merge_source_bases(history.source_basis, plan_sources)
 
     async def _user_message(self, session: AsyncSession, turn: DirectorTurn) -> DirectorMessage:
         message = await session.scalar(
@@ -1825,6 +1919,8 @@ class DirectorAgentService:
             raise AgentHalt("context_stale")
         if lease.runtime is not None and (revising or "pending_film_basis" in turn.intent_snapshot):
             if run is None or "pending_film_basis" not in turn.intent_snapshot:
+                raise AgentHalt("context_stale")
+            if revising and not isinstance(turn.intent_snapshot.get("film_revision_bases"), list):
                 raise AgentHalt("context_stale")
             pending = await latest_pending_film_plan(session, run)
             if not pending_film_basis_matches(turn, run, pending):
@@ -1975,16 +2071,7 @@ class DirectorAgentService:
     async def _vision_revisions(
         self, session: AsyncSession, parts: list[SourceMediaInput],
     ) -> list[str]:
-        revisions = await vision_source_revisions(
-            session, project_id=self.project_id,
-            artifact_ids=[p.artifact_id for p in parts if p.kind == "artifact"],
-            file_revision_ids=tuple(p.file_revision_id for p in parts if p.kind == "file"),
-        )
-        for part in parts:
-            if part.kind == "public_asset":
-                _, stamp = await public_visual_source(session, self.project_id, part)
-                revisions.append(stamp)
-        return sorted(revisions)
+        return await vision_revision_basis(session, project_id=self.project_id, parts=parts)
 
     async def _check_vision(
         self,
@@ -1992,12 +2079,79 @@ class DirectorAgentService:
         parts: list[SourceMediaInput],
         frozen: dict[str, Any],
         egress: dict[str, object],
-    ) -> None:
+    ) -> list[str]:
         if egress != frozen["egress"] or egress["decision"] != "allowed":
             raise AgentHalt("VISION_PERMISSION_CHANGED")
         revisions = await self._vision_revisions(session, parts)
         if revisions != frozen["source_revisions"]:
             raise AgentHalt("VISION_PERMISSION_CHANGED")
+        return revisions
+
+    async def _check_turn_sources(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
+        basis: AgentSourceBasis,
+    ) -> list[dict[str, object]]:
+        assert turn.thread_id is not None
+        return await require_source_basis(
+            session, basis=basis, project=project, actor_id=self.actor_id,
+            thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
+        )
+
+    @staticmethod
+    def _remember_tool_sources(
+        turn: DirectorTurn, *, call_id: str, receipt: dict[str, object], basis: AgentSourceBasis,
+    ) -> None:
+        if receipt.get("ok") is not True:
+            return
+        saved = turn.response_summary.get("tool_source_bases")
+        records: dict[str, object] = dict(saved) if isinstance(saved, dict) else {}
+        records[call_id] = {
+            "result_hash": receipt["result_hash"],
+            "source_basis": basis.model_dump(mode="json"),
+        }
+        turn.response_summary = {**turn.response_summary, "tool_source_bases": records}
+
+    @staticmethod
+    def _tool_sources(
+        turn: DirectorTurn, *, call_id: str, receipt: dict[str, object],
+    ) -> AgentSourceBasis:
+        if receipt.get("ok") is not True:
+            return AgentSourceBasis()
+        records = turn.response_summary.get("tool_source_bases")
+        record = records.get(call_id) if isinstance(records, dict) else None
+        if (
+            not isinstance(record, dict)
+            or not isinstance(receipt.get("result_hash"), str)
+            or record.get("result_hash") != receipt["result_hash"]
+            or result_fingerprint(receipt) != receipt["result_hash"]
+        ):
+            raise ValidationAppError(
+                "无法核对工具回执的来源", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+            )
+        return read_source_basis(record.get("source_basis"))
+
+    async def _message_tool_sources(
+        self, session: AsyncSession, *, turn: DirectorTurn, messages: list[AgentMessage],
+    ) -> AgentSourceBasis:
+        tool_messages = [message for message in messages if message.role == "tool"]
+        if not tool_messages:
+            return AgentSourceBasis()
+        calls = [message.tool_call_id for message in tool_messages]
+        rows = await session.scalars(select(DirectorToolCall).where(
+            DirectorToolCall.project_id == self.project_id, DirectorToolCall.turn_id == turn.id,
+            DirectorToolCall.call_id.in_(calls),
+        ))
+        known = {row.call_id: row.result for row in rows}
+        sources = []
+        for message in tool_messages:
+            assert message.tool_call_id is not None
+            receipt = known.get(message.tool_call_id)
+            if receipt is None or json.loads(message.content) != receipt:
+                raise ValidationAppError(
+                    "模型工具正文与原回执不符", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+                )
+            sources.append(self._tool_sources(turn, call_id=message.tool_call_id, receipt=receipt))
+        return merge_source_bases(*sources)
 
     async def _model_step(
         self,
@@ -2010,6 +2164,7 @@ class DirectorAgentService:
         *,
         context_evidence: AgentContext | None = None,
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None = None,
+        initial_sources: AgentSourceBasis,
     ) -> AgentModelResponse:
         async with self._db() as session:
             turn = await self._guard(session, turn_id, lease)
@@ -2038,6 +2193,23 @@ class DirectorAgentService:
                     raise AgentHalt("context_stale") from exc
             attachment_evidence: dict[str, object] = {}
             try:
+                previous = turn.response_summary.get("source_basis")
+                if previous is None and step == 1:
+                    previous_basis = AgentSourceBasis()
+                else:
+                    previous_basis = read_source_basis(previous)
+                sources = merge_source_bases(
+                    initial_sources, previous_basis,
+                    await self._message_tool_sources(session, turn=turn, messages=messages),
+                )
+                # Maintain the same Project lock and authorization transaction through start().
+                inherited = AgentSourceBasis(
+                    origins=tuple(origin for origin in sources.origins if origin.turn_id != turn.id)
+                )
+                source_admissions = await self._check_turn_sources(
+                    session, turn=turn, project=project, basis=inherited,
+                )
+                attached = AgentSourceBasis()
                 frozen_research = turn.intent_snapshot.get("research")
                 if isinstance(frozen_research, dict):
                     raw_ref = frozen_research["ref"]
@@ -2046,7 +2218,7 @@ class DirectorAgentService:
                         if "reference_id" in raw_ref
                         else ResearchDiscussionRef.model_validate(raw_ref)
                     )
-                    _, admission, evidence = await read_discussion(
+                    research_basis, admission, evidence = await read_discussion(
                         session,
                         project,
                         ref,
@@ -2069,6 +2241,12 @@ class DirectorAgentService:
                         if isinstance(ref, KnowledgeDiscussionRef)
                         else "research_ref"
                     ] = ref.model_dump(mode="json")
+                    attached = direct_source_basis(turn, "research")
+                    source_admissions.append({
+                        "origin": attached.origins[0].model_dump(mode="json"),
+                        "source_grants": research_basis["source_grants"],
+                        "egress": admission.evidence(),
+                    })
                 else:
                     admission = await director_egress_decision(
                         session,
@@ -2082,14 +2260,27 @@ class DirectorAgentService:
                     frozen = turn.intent_snapshot.get("vision")
                     if not isinstance(frozen, dict):
                         raise AgentHalt("VISION_PERMISSION_CHANGED")
-                    await self._check_vision(
+                    revisions = await self._check_vision(
                         session, [part for part, _ in prepared], frozen, admission.evidence()
                     )
                     attachment_evidence = {
                         "media_parts": [frame.evidence(part) for part, frame in prepared],
-                        "source_revisions": frozen["source_revisions"],
+                        "source_revisions": revisions,
                     }
-            except ValidationAppError as exc:
+                    vision_basis = direct_source_basis(turn, "vision")
+                    source_admissions.append({
+                        "origin": vision_basis.origins[0].model_dump(mode="json"),
+                        "source_revisions": revisions,
+                        "egress": admission.evidence(),
+                    })
+                    attached = merge_source_bases(attached, vision_basis)
+                if any(
+                    origin.turn_id == turn.id and origin not in attached.origins
+                    for origin in sources.origins
+                ):
+                    raise AgentHalt("context_stale")
+                sources = merge_source_bases(sources, attached)
+            except (AppError, ValueError) as exc:
                 raise AgentHalt("context_stale") from exc
             if not admission.allowed:
                 raise AgentHalt(admission.reason_code)
@@ -2112,6 +2303,8 @@ class DirectorAgentService:
                     "tools": tools,
                     "context_projection": context_summary,
                     "egress_admission": admission.evidence(),
+                    "source_basis": sources.model_dump(mode="json"),
+                    "source_admissions": source_admissions,
                     **attachment_evidence,
                 },
                 output_schema=AgentModelResponse.model_json_schema(),
@@ -2130,6 +2323,7 @@ class DirectorAgentService:
             turn.response_summary = {
                 **turn.response_summary,
                 "context": context_summary,
+                "source_basis": sources.model_dump(mode="json"),
             }
             turn.revision += 1
         # There is no open application transaction while awaiting the network.
@@ -2296,7 +2490,17 @@ class DirectorAgentService:
             }
             if not admission.should_execute:
                 assert admission.result is not None
-                return dict(admission.result)
+                receipt = dict(admission.result)
+                if receipt.get("ok") is True:
+                    try:
+                        project = await self._reader(session).project()
+                        await self._check_turn_sources(
+                            session, turn=turn, project=project,
+                            basis=self._tool_sources(turn, call_id=call.call_id, receipt=receipt),
+                        )
+                    except AppError as exc:
+                        raise AgentHalt("context_stale") from exc
+                return receipt
             if spec is None:
                 unavailable = ToolResult(
                     call_id=call.call_id, ok=False,
@@ -2322,27 +2526,52 @@ class DirectorAgentService:
 
                 try:
                     proposal: AgentProposalRead | DeliveryPlanProposalRead
+                    sources = read_source_basis(turn.response_summary.get("source_basis"))
+                    project = await self._reader(session).project()
+                    await self._check_turn_sources(
+                        session, turn=turn, project=project, basis=sources,
+                    )
                     if call.name == "project_delivery_plan_propose":
                         plan_input = DeliveryPlanProposalInput.model_validate(call.arguments)
-                        if turn.intent_snapshot.get("research") and plan_input.max_provider_calls:
+                        if turn.master_run_id is None:
+                            raise ValidationAppError("当前轮次没有已绑定的成片目标")
+                        planner = await self._film_planner(session, project)
+                        run = await planner.get(turn.master_run_id)
+                        current = await planner.current_plan(run)
+                        base = (
+                            await planner.revision_film_base(turn, plan_input.revision.base)
+                            if plan_input.revision is not None else None
+                        )
+                        inherited = {plan.id: plan for plan in (current, base) if plan is not None}
+                        for plan in inherited.values():
+                            sources = merge_source_bases(
+                                sources,
+                                await self._plan_sources(
+                                    session, turn=turn, project=project, plan=plan,
+                                ),
+                            )
+                        inherit_cap = (
+                            base is not None
+                            and "max_provider_calls" not in plan_input.model_fields_set
+                        )
+                        max_calls = None if inherit_cap else plan_input.max_provider_calls
+                        inherited_calls = base.plan_data.get("new_provider_calls") if base else 0
+                        creates_media = (
+                            max_calls != 0 if max_calls is not None else inherited_calls != 0
+                        )
+                        if creates_media and any(
+                            source.kind == "research" for source in sources.origins
+                        ):
                             raise ValidationAppError(
                                 "所选研究只授权当前文字协作。计划可使用已许可素材制作，"
                                 "新增供应商生成须另按对应媒体用途核对来源许可。",
                                 details={"code": "ToolPermissionDenied"},
                             )
-                        project = await self._reader(session).project()
-                        owner = await session.get(User, self.actor_id)
-                        if owner is None:
-                            raise NotFoundError("Director goal owner not found")
                         async with session.begin_nested():
-                            planner = MasterRunService(
-                                session, actor=owner, project=project,
-                                film_production=(self.film_production_factory(session)
-                                                 if self.film_production_factory else None),
-                            )
                             plan, proposal_id = await planner.propose_complete_film(
                                 turn, film=plan_input.complete_film,
-                                max_provider_calls=plan_input.max_provider_calls,
+                                revision=plan_input.revision, max_provider_calls=max_calls,
+                                source_basis=sources,
                             )
                         proposal = DeliveryPlanProposalRead(
                             proposal_ids=[proposal_id],
@@ -2398,6 +2627,9 @@ class DirectorAgentService:
                     latency_ms=int((perf_counter() - started_at) * 1000),
                 )
                 if receipt.get("ok"):
+                    self._remember_tool_sources(
+                        turn, call_id=call.call_id, receipt=receipt, basis=sources,
+                    )
                     data = receipt["data"]
                     assert isinstance(data, dict)
                     ids = data["proposal_ids"]
@@ -2414,10 +2646,49 @@ class DirectorAgentService:
             async with self._db() as session:
                 await self._guard(session, context.turn_id, lease)
 
+        read_sources = AgentSourceBasis()
+
+        async def read_film(
+            session: AsyncSession, scope: ToolContext, request: FilmPlanSectionInput,
+        ) -> FilmPlanSectionRead:
+            nonlocal read_sources
+            turn = await self._turn(session, scope.turn_id)
+            project = await self._reader(session).project()
+            planner = await self._film_planner(session, project)
+            plan = await planner.revision_film_base(turn, request.base, lock=False)
+            read_sources = await self._plan_sources(
+                session, turn=turn, project=project, plan=plan,
+            )
+            limit = AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes
+            return read_film_plan_section(
+                CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film")),
+                request=request, content_bytes=min(4096, limit // 8),
+            )
+
+        async def read_history(
+            session: AsyncSession,
+            context: ToolContext,
+            *,
+            max_turn_groups: int,
+            offset_groups: int,
+        ) -> AgentHistory:
+            nonlocal read_sources
+            turn = await self._turn(session, context.turn_id)
+            project = await self._reader(session).project()
+            history = await self._model_history(
+                session, project=project, thread_id=context.thread_id,
+                model_resolution=dict(turn.model_resolution),
+                max_turn_groups=max_turn_groups, offset_groups=offset_groups,
+            )
+            read_sources = history.source_basis
+            return history
+
         read_result = await ToolExecutor(
             self.factory,
             self.registry,
             model_tools=self.model_tools,
+            film_plan_reader=read_film,
+            history_reader=read_history,
             skill_snapshot=skill_snapshot,
             allowed_tools=frozenset(item.name for item in specs),
         ).execute(
@@ -2428,12 +2699,27 @@ class DirectorAgentService:
             recheck=recheck,
         )
         async with self._db() as session:
+            turn = await self._guard(session, context.turn_id, lease)
+            if read_result.ok:
+                try:
+                    read_sources = merge_source_bases(
+                        read_source_basis(turn.response_summary.get("source_basis")), read_sources,
+                    )
+                    project = await self._reader(session).project()
+                    await self._check_turn_sources(
+                        session, turn=turn, project=project, basis=read_sources,
+                    )
+                except AppError as exc:
+                    raise AgentHalt("context_stale") from exc
             receipt = await AgentToolAudit(session).complete(
                 project_id=self.project_id,
                 turn_id=context.turn_id,
                 call_id=call.call_id,
                 result=read_result.model_dump(mode="json"),
                 latency_ms=int((perf_counter() - started_at) * 1000),
+            )
+            self._remember_tool_sources(
+                turn, call_id=call.call_id, receipt=receipt, basis=read_sources,
             )
             return dict(receipt)
 

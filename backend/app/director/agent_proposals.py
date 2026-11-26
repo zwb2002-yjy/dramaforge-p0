@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.assets.agent_read_service import AgentReadService
 from app.director.assistant_models import DirectorThread
 from app.director.complete_film_plan import CompleteFilmPlanInput
+from app.director.film_revision import FilmRevisionInput
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -50,11 +51,27 @@ class AgentProposalRead(BaseModel):
 
 
 class DeliveryPlanProposalInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    complete_film: CompleteFilmPlanInput
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"oneOf": [
+            {"required": ["complete_film"], "not": {"required": ["revision"]}},
+            {"required": ["revision"], "not": {"required": ["complete_film"]}},
+        ]},
+    )
+    complete_film: CompleteFilmPlanInput | None = None
+    revision: FilmRevisionInput | None = None
     max_model_calls: int = Field(default=0, strict=True, ge=0, le=0)
     max_tool_calls: int = Field(default=0, strict=True, ge=0, le=0)
     max_provider_calls: int = Field(default=0, strict=True, ge=0, le=1000)
+
+    @model_validator(mode="after")
+    def exactly_one_plan_input(self) -> Self:
+        if (
+            len(self.model_fields_set & {"complete_film", "revision"}) != 1
+            or (self.complete_film is None) == (self.revision is None)
+        ):
+            raise ValueError("Provide one complete film or one scoped revision of a frozen base.")
+        return self
 
 
 class DeliveryPlanProposalRead(BaseModel):

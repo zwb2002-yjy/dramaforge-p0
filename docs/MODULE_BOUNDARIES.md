@@ -240,7 +240,7 @@ facade / compatibility import；当前未发布策略要求直接更新调用方
 - 检查覆盖 backend 的绝对/相对 import、package re-export 与字符串字面量动态导入；
   不证明反射/计算式导入、前端 HTTP 路径或业务调用语义合规，这些仍由专门测试和 Review 验证。
 
-## 机构版执行与领域装配目标（D3，未实施）
+## 机构版执行与领域装配
 
 沿现有分类和ALLOWED依赖，不新增任意跨层的Application/Composition包。
 具体新叶模块可按实现切片细分，但所有者如下，不能通过路径重分类改变正式事实归属。

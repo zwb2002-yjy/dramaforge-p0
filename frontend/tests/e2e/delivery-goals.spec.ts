@@ -215,6 +215,42 @@ function planFor(run: Run, film: Film, previous?: Plan): Plan {
       },
     },
     complete_film: film,
+    film_revision: previous?.complete_film
+      ? {
+          base: {
+            kind: "accepted",
+            plan_id: previous.id,
+            plan_revision: previous.revision,
+            plan_hash: previous.plan_hash,
+            run_revision: run.revision,
+          },
+          changes: [
+            {
+              kind: "replace_clip",
+              episode_number: 2,
+              clip_ordinal: 0,
+              before: {
+                hash: digest,
+                summary: previous.complete_film.episodes[1].clips[0].subtitle ?? "",
+                truncated: false,
+              },
+              after: {
+                hash: "e".repeat(64),
+                summary: film.episodes[1].clips[0].subtitle ?? "",
+                truncated: false,
+              },
+            },
+          ],
+          affected_generation_keys: {},
+          preserved_episode_numbers: [1],
+          provider_calls: {
+            before_total: previous.complete_film.max_provider_calls,
+            after_total: film.max_provider_calls,
+            before_new: previous.complete_film.new_provider_calls,
+            after_new: film.new_provider_calls,
+          },
+        }
+      : null,
   };
 }
 
@@ -656,6 +692,11 @@ test("暂停仍可讨论，修改冲突保留草稿，刷新后在原对话确�
     content: instruction,
   });
   expect(state.run.current_plan_id).toBe("film-plan-1");
+  const changes = goals.getByRole("region", { name: "本次方案修改" });
+  await expect(changes.getByText("未改动：第 1 集。")).toBeVisible();
+  await changes.getByRole("button", { name: "第 2 集 · 第 1 个剪辑片段" }).click();
+  await expect(changes.getByText("下一集来到桥头。", { exact: true })).toBeVisible();
+  await expect(changes.getByText("桥头灯廊，延续旧街的灯俗。", { exact: true })).toBeVisible();
   const card = goals.getByRole("region", { name: "完整制作方案" });
   await card.getByRole("button", { name: "第 1 集 · 水巷亮灯" }).click();
   await expect(card.getByText("保留已有剪辑。")).toBeVisible();

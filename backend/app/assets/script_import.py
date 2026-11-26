@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -89,6 +90,43 @@ class ImportResult:
     outcome: str = IMPORT_OUTCOME_CREATED
 
 
+def _script_lines(text: str) -> Iterator[tuple[int, str]]:
+    offset = 0
+    for line in text.split("\n"):
+        yield offset, line.rstrip()
+        offset += len(line) + 1
+
+
+def script_scope_range(
+    text: str, *, scene_number: int, shot_number: int | None = None,
+) -> tuple[int, int]:
+    """Locate canonical scene/shot headings while preserving original character offsets."""
+    start: int | None = None
+    ranges: list[tuple[int, int]] = []
+    in_scene = False
+    matched_scenes = 0
+    for offset, line in _script_lines(text):
+        if scene := _SCENE_RE.match(line):
+            if start is not None:
+                ranges.append((start, offset))
+                start = None
+            in_scene = int(scene.group(1)) == scene_number
+            matched_scenes += int(in_scene)
+            if in_scene and shot_number is None:
+                start = offset
+        elif in_scene and shot_number is not None and (shot := _SHOT_RE.match(line)):
+            if start is not None:
+                ranges.append((start, offset))
+                start = None
+            if int(shot.group(1)) == shot_number:
+                start = offset
+    if start is not None:
+        ranges.append((start, len(text)))
+    if matched_scenes != 1 or len(ranges) != 1:
+        raise ValidationAppError("请指定冻结故事中的唯一场景或镜头。")
+    return ranges[0]
+
+
 def parse_script_markdown(text: str) -> ParsedScript:
     """Parse a simple markdown script fixture into episodes/scenes/shots.
 
@@ -108,7 +146,6 @@ def parse_script_markdown(text: str) -> ParsedScript:
     size_error = script_text_size_error(text)
     if size_error is not None:
         raise ValidationAppError(size_error, details={"code": "SCRIPT_TEXT_TOO_LARGE"})
-    lines = text.replace("\r\n", "\n").split("\n")
     episode_number = 1
     title = "Untitled"
     synopsis_parts: list[str] = []
@@ -155,8 +192,7 @@ def parse_script_markdown(text: str) -> ParsedScript:
         cur_scene = None
 
     episode_header_seen = False
-    for raw in lines:
-        line = raw.rstrip()
+    for _, line in _script_lines(text):
         if not line.strip():
             continue
         m_ep = _EPISODE_RE.match(line)

@@ -12,7 +12,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
@@ -40,7 +40,7 @@ from app.director.agent_facts import (
     read_film_materials,
     read_goal_state,
 )
-from app.director.agent_history import AgentHistoryInvalid, load_agent_history
+from app.director.agent_history import AgentHistory, AgentHistoryInvalid, load_agent_history
 from app.director.agent_proposals import (
     AgentProposalRead,
     DeliveryPlanProposalInput,
@@ -52,6 +52,7 @@ from app.director.creative_capabilities.agent_skills import (
     SkillProduct,
     compile_skill_product,
 )
+from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
 from app.shared.errors import AppError
 
 
@@ -81,6 +82,19 @@ class ToolContext(_Strict):
     expected_versions: dict[str, int] = Field(default_factory=dict)
     deadline: AwareDatetime | None = None
     goal_planning: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+
+
+FilmPlanReader = Callable[
+    [AsyncSession, ToolContext, FilmPlanSectionInput], Awaitable[FilmPlanSectionRead]
+]
+
+
+class AgentHistoryReader(Protocol):
+    async def __call__(
+        self, session: AsyncSession, context: ToolContext, *, max_turn_groups: int,
+        offset_groups: int,
+    ) -> AgentHistory: ...
 
 
 class ToolError(_Strict):
@@ -359,12 +373,28 @@ _DELIVERY_PLAN = _Definition(
     "and cite that generation's key in first_frame. The keyframe may be an intermediate source. "
     "Set max_provider_calls to the allowed number of new media requests; use zero if none. "
     "The approved production flow has no additional model or tool calls. "
-    "A proposal waits for explicit user confirmation and does not execute. "
+    "For an existing film revision, read the frozen plan with project_film_plan_section_get "
+    "and use revision with exact returned hashes to change only selected content. "
+    "Send one of complete_film or revision. A proposal waits for explicit user confirmation "
+    "and does not execute. "
     "Never guess a saved clip, binding, contract, authorization, or upload identity.",
     DeliveryPlanProposalInput,
     DeliveryPlanProposalRead,
     ("project",),
     risk="PROPOSE",
+)
+
+_FILM_PLAN_SECTION = _Definition(
+    "project_film_plan_section_get",
+    "Read the exact frozen pending or approved film base for this revision. "
+    "Use index for episode numbers, then page through story, clips or generations. "
+    "Story reads can jump to a numbered scene or to a numbered shot within that scene. "
+    "Clip ordinals start at zero. Use item_hash for clip/generation replacements and "
+    "the returned start, end and fragment_hash for a story segment. Continue only with "
+    "next_cursor. Concatenate fragments of the same item in offset order.",
+    FilmPlanSectionInput,
+    FilmPlanSectionRead,
+    ("project",),
 )
 
 _FILM_MATERIALS = _Definition(
@@ -406,7 +436,8 @@ class ToolRegistry:
 
     def _available(self, context: ToolContext | None) -> tuple[_Definition, ...]:
         if context is not None and context.goal_planning:
-            return (*self._definitions, _FILM_MATERIALS, _DELIVERY_PLAN)
+            revision = (_FILM_PLAN_SECTION,) if context.goal_revision else ()
+            return (*self._definitions, _FILM_MATERIALS, *revision, _DELIVERY_PLAN)
         return self._definitions
 
     def fingerprint(self, context: ToolContext | None = None) -> str:
@@ -508,12 +539,16 @@ class ToolExecutor:
         model_tools: ModelToolsPort | None = None,
         skill_snapshot: object = None,
         allowed_tools: frozenset[str] = frozenset(),
+        film_plan_reader: FilmPlanReader | None = None,
+        history_reader: AgentHistoryReader | None = None,
     ) -> None:
         self._factory = factory
         self._model_tools = model_tools
         self.registry = registry or ToolRegistry(include_model_tools=model_tools is not None)
         self._skill_snapshot = skill_snapshot
         self._allowed_tools = allowed_tools
+        self._film_plan_reader = film_plan_reader
+        self._history_reader = history_reader
 
     async def execute(
         self,
@@ -726,13 +761,18 @@ class ToolExecutor:
             if definition.name == "project_intent_get":
                 return project_intent_fact(project)
             if isinstance(inputs, GoalStateInput):
-                return await read_goal_state(
+                goal = await read_goal_state(
                     session,
                     project_id=project.id,
                     actor_id=context.actor_id,
                     thread_id=context.thread_id,
                     run_id=inputs.master_run_id,
                 )
+                return goal.model_copy(update={"confirmed_objective": None})
+            if isinstance(inputs, FilmPlanSectionInput):
+                if self._film_plan_reader is None:
+                    raise _failure("ToolPermissionDenied", "Frozen film reads are unavailable.")
+                return await self._film_plan_reader(session, context, inputs)
             if definition.name == "director_ledger_get":
                 return await read_director_ledger(
                     session,
@@ -742,18 +782,25 @@ class ToolExecutor:
                 )
             if isinstance(inputs, HistoryRangeInput):
                 try:
-                    history = await load_agent_history(
-                        session,
-                        project_id=project.id,
-                        thread_id=context.thread_id,
-                        max_turn_groups=inputs.limit_groups,
-                        offset_groups=inputs.offset_groups,
-                    )
+                    if self._history_reader is None:
+                        history = await load_agent_history(
+                            session,
+                            project_id=project.id,
+                            thread_id=context.thread_id,
+                            max_turn_groups=inputs.limit_groups,
+                            offset_groups=inputs.offset_groups,
+                            model_visible=True,
+                        )
+                    else:
+                        history = await self._history_reader(
+                            session, context, max_turn_groups=inputs.limit_groups,
+                            offset_groups=inputs.offset_groups,
+                        )
                 except AgentHistoryInvalid as exc:
                     raise _failure(
                         "ContextStale", "The source history range is unavailable."
                     ) from exc
-                offset = inputs.offset_groups + len(history.selected_turn_ids)
+                offset = inputs.offset_groups + history.scanned_turn_count
                 return HistoryRangeRead(
                     thread_id=context.thread_id,
                     messages=list(history.messages),

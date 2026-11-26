@@ -283,7 +283,7 @@ Review 节点产出证据 Artifact，作为分支判定依据。
   `EditingGraph` / `UIWorkflowGraph`）；
 - 引入 `GenerationTask` / `RenderTask` / `WorkflowTask` / `MediaJob` 等同义概念。
 
-## 机构语音分段计划目标（D5，未实施）
+## 机构语音分段计划
 
 当前ORM与0004迁移对非空ProviderOperation.node_run_id有唯一索引，D8已同步修正上文旧多Operation示意。
 本期不放宽此索引，重做/未知提交仍按MODEL_PROVIDER的证据与授权处理，不把新用户动作塞进旧操作身份。
@@ -298,9 +298,9 @@ voice_concat键/版本/输入schema/边集合进入GraphVersion.definition_hash�
 
 预检展示段数与最大外部操作范围，完整声音预览/审片仍针对最终音轨。边界停顿与字幕时间
 根据实际片段时长统一映射，不能把计划时长当真实产物时长。不得通过多个“音频任务”同义实体
-或取消唯一索引来绕开原命令幂等。实施与回归见D7及I8/I9合同。
+或取消唯一索引来绕开原命令幂等。验证结果见当前执行状态。
 
-## 独立资产媒体节点目标（D8，未实施）
+## 独立资产媒体节点
 
 新增注册asset_image/asset_video/asset_voice节点合同（各自v1），Graph scope为真实asset，template_key为asset-media-v1。
 只由可信服务构造该固定定义，不恢复graph_factory或接收用户JSON DAG。相同Asset复用其Graph，

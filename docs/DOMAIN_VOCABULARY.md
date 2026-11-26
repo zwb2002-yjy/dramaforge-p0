@@ -187,7 +187,7 @@ explicit user value > accepted proposal > project override > pack default
 | `Character`、`CharacterReference`（兼容层） | **AssetVersionReference** |
 | `Quick Creation`、`V1 Workbench`、`Professional`（作为并列产品） | 只有一个产品主链 |
 
-## 机构版新增领域术语（D2目标，未实施）
+## 机构版领域术语
 
 本节补充共享概念，具体表列/生命周期以[DATA_MODEL](DATA_MODEL.md#institution-schema)和Runtime权威为准。
 新概念与旧事实不同，不将新增目标描述为当前代码能力；D2数据设计已审查，D8前继续与执行/API合同交叉核对。
@@ -217,9 +217,9 @@ explicit user value > accepted proposal > project override > pack default
 
 Project含单部作品或同一连续系列，Episode表示分集。Character可在用户语言中表示角色，
 代码仍以Asset/AssetVersion/Reference为身份，不恢复旧Character兼容表。
-公共资产已核对卡片/引用API/编译/令牌消费者，目标限制传播/组合键/API合同回填DATA_MODEL、MODEL_PROVIDER、API；仍未实施，不能创建第二套可变Asset真相。
+公共资产的引用、限制传播和实际取材遵循 DATA_MODEL、MODEL_PROVIDER 和 API；不得建立第二套可变 Asset 事实。
 旧Workflow符号的正式改名按模板/生产读模型/创意规划分别处理，保留不同含义的turn_kind='workflow'，
-不机械全仓替换。具体命名映射见DIRECTOR_RUNTIME的O2消费者合同，尚待实施。
+不机械全仓替换。现行命名见 DIRECTOR_RUNTIME，退役标识不得重新注册。
 
 **已存在的同义风险（当前处置见映射，不按历史 Phase 编号启动新任务，见
 [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md)）：**

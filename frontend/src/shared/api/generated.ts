@@ -8410,6 +8410,78 @@ export interface components {
              */
             source_fragment_id: string;
         };
+        /** FilmRevisionBase */
+        FilmRevisionBase: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pending" | "accepted";
+            /**
+             * Plan Id
+             * Format: uuid
+             */
+            plan_id: string;
+            /** Plan Revision */
+            plan_revision: number;
+            /** Plan Hash */
+            plan_hash: string;
+            /** Run Revision */
+            run_revision: number;
+        };
+        /** FilmRevisionChange */
+        FilmRevisionChange: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "replace_story_segment" | "replace_clip" | "replace_generation";
+            /** Episode Number */
+            episode_number: number;
+            /** Clip Ordinal */
+            clip_ordinal?: number | null;
+            /** Generation Key */
+            generation_key?: string | null;
+            /** Story Start */
+            story_start?: number | null;
+            /** Story End */
+            story_end?: number | null;
+            before: components["schemas"]["FilmRevisionValue"];
+            after: components["schemas"]["FilmRevisionValue"];
+        };
+        /** FilmRevisionDiff */
+        FilmRevisionDiff: {
+            base: components["schemas"]["FilmRevisionBase"];
+            /** Changes */
+            changes: components["schemas"]["FilmRevisionChange"][];
+            /** Affected Generation Keys */
+            affected_generation_keys: {
+                [key: string]: string[];
+            };
+            /** Preserved Episode Numbers */
+            preserved_episode_numbers: number[];
+            provider_calls: components["schemas"]["FilmRevisionProviderCalls"];
+        };
+        /** FilmRevisionProviderCalls */
+        FilmRevisionProviderCalls: {
+            /** Before Total */
+            before_total: number;
+            /** After Total */
+            after_total: number;
+            /** Before New */
+            before_new: number;
+            /** After New */
+            after_new: number;
+        };
+        /** FilmRevisionValue */
+        FilmRevisionValue: {
+            /** Hash */
+            hash: string;
+            /** Summary */
+            summary: string;
+            /** Truncated */
+            truncated: boolean;
+        };
         /** FinalFilmApproveBody */
         FinalFilmApproveBody: {
             /**
@@ -10092,6 +10164,7 @@ export interface components {
             /** Decision Status */
             decision_status: string;
             complete_film?: components["schemas"]["CompleteFilmPreview"] | null;
+            film_revision?: components["schemas"]["FilmRevisionDiff"] | null;
         };
         /**
          * PlannedReference

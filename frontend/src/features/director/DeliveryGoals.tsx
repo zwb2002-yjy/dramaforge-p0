@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { BusinessFlowPanel } from "./BusinessFlowPanel";
 import { CompleteFilmPlanCard } from "./CompleteFilmPlanCard";
+import { FilmPlanRevision } from "./FilmPlanRevision";
 import { filmStepNames } from "./completeFilmLabels";
 
 type Goal = components["schemas"]["RunRead"];
@@ -301,6 +302,14 @@ function GoalDetail({
         </Dialog>
       )}
       {plans.isError && <p role="alert">无法读取计划</p>}
+      {plan?.film_revision && (
+        <FilmPlanRevision
+          key={plan.id}
+          projectId={projectId}
+          runId={goal.id}
+          revision={plan.film_revision}
+        />
+      )}
       {plan?.complete_film && (
         <CompleteFilmPlanCard projectId={projectId} plan={plan.complete_film} />
       )}
