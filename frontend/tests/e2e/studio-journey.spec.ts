@@ -40,19 +40,28 @@ test("each creative workspace can reach the next stage through studio navigation
   expect(state.editing.requests.filter((request) => request.method === "POST")).toEqual([]);
 });
 
-test("the studio uses the documented neutral workbench tokens at a wide desktop size", async ({
+test("the studio uses the shared institution canvas and fits visible desktop work areas", async ({
   page,
 }) => {
   await installProfessionalMock(page);
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto(`/projects/${PROJECT_ID}/production`);
   await expect(page.locator(".qc-project-canvas")).toBeVisible();
+  await expect(page.locator("#project-chat-rail")).toBeVisible();
   const values = await page.evaluate(() => {
     const style = getComputedStyle(document.querySelector(".df-global-shell")!);
+    const institutionCanvas = getComputedStyle(document.documentElement)
+      .getPropertyValue("--df-institution-canvas")
+      .trim();
+    const colorSample = document.createElement("span");
+    colorSample.style.backgroundColor = institutionCanvas;
     const canvas = document.querySelector(".qc-project-canvas")!.getBoundingClientRect();
     return {
       control: style.getPropertyValue("--df-radius-control").trim(),
       background: style.getPropertyValue("--df-surface-0").trim(),
+      institutionCanvas,
+      canvasColor: colorSample.style.backgroundColor,
+      shellColor: style.backgroundColor,
       width: canvas.width,
       canvasRight: canvas.right,
       directorLeft: document.querySelector("#project-chat-rail")!.getBoundingClientRect().left,
@@ -62,7 +71,9 @@ test("the studio uses the documented neutral workbench tokens at a wide desktop 
     };
   });
   expect(values.control).toBe("6px");
-  expect(values.background).toBe("#0d1819");
+  expect(values.canvasColor).not.toBe("");
+  expect(values.background).toBe(values.institutionCanvas);
+  expect(values.shellColor).toBe(values.canvasColor);
   expect(values.width).toBeGreaterThan(values.viewport / 2);
   expect(values.directorWidth).toBeGreaterThan(250);
   expect(values.canvasRight).toBeLessThanOrEqual(values.directorLeft + 1);
