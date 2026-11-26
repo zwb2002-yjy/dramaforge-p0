@@ -15,6 +15,7 @@ from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEl
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import CompleteFilmGenerationFacts
 from app.delivery.models import HumanReviewDecision
+from app.director.agent_sources import AgentSourceBasis
 from app.director.assistant_models import DirectorThread
 from app.director.complete_film_plan import (
     STORY_FLOW_KEY,
@@ -308,7 +309,7 @@ async def planned_selection_fixture(
                                   "compiler_wire_fingerprint": "e" * 64},
                 }],
             }],
-        }),
+        }), source_basis=AgentSourceBasis(),
     )
     # A committed provider receipt is the fixture input to adoption. No generation runs here.
     origin = PlannedExecution(

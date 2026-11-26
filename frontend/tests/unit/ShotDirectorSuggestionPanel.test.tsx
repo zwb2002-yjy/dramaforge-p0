@@ -93,6 +93,7 @@ function directorTurn(
     runtime_revision: 2,
     request_summary: { task, max_steps: 4 },
     response_summary: { actual_model: "upstream/director-v1" },
+    source_evidence_redacted: false,
     token_usage: { total_tokens: 42 },
     reported_cost: "0.0042",
     cost_status: "reported",

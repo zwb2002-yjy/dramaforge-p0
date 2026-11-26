@@ -28,6 +28,7 @@ from app.shared.errors import (
     ProviderTaskPendingError,
 )
 from app.shared.model_registry import load_all_models
+from app.shared.production_source_evidence import SOURCE_ADMISSION_FAILURES
 from app.shared.runtime_admission import record_ready
 from app.storage.scratch import sweep_owned_media
 from app.workers.heavy_redis import use_heavy_job_pool
@@ -59,7 +60,7 @@ def _worker_failure_code(exc: Exception) -> str:
         return prefix
     if isinstance(exc, AppError):
         detail = exc.details.get("code")
-        if isinstance(detail, str) and detail in {
+        if isinstance(detail, str) and detail in SOURCE_ADMISSION_FAILURES | {
             "COMPLETE_FILM_INPUT_CHANGED",
             "FILM_PLAN_RETIRED",
             "PLANNED_EXECUTION_STALE",

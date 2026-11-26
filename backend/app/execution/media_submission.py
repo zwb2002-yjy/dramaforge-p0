@@ -16,6 +16,8 @@ from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
+from app.contracts.egress_preview import EgressPreview
+from app.contracts.production_film import PlannedMediaSourceProof
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.production_source_use import freeze_media_production_sources
 from app.execution.run_state import (
@@ -74,8 +76,12 @@ from app.shared.errors import (
     ValidationAppError,
 )
 from app.shared.production_source_evidence import (
+    MEDIA_CONTEXT_SOURCE_EVIDENCE,
     PRODUCTION_SOURCE_GRANTS,
+    MediaContextSourceEvidence,
     media_completion_grants,
+    media_execution_hash,
+    production_source_error,
     serialized_grants,
 )
 from app.storage.minio_store import ObjectStore
@@ -131,6 +137,49 @@ class PreparedMediaSubmission:
     identity_json: dict[str, Any]
 
 
+async def _admit_media_context(
+    run: NodeRun, *, proof: PlannedMediaSourceProof, identity: ExecutionIdentitySnapshot,
+    admission: EgressPreview, verified_wire: object,
+) -> MediaContextSourceEvidence:
+    approved = proof.generation
+    frozen = approved.egress
+    if (
+        run.id != proof.node_run_id
+        or run.input_snapshot.get("planned_execution") != proof.scope.model_dump(mode="json")
+        or identity.provider_model_binding_id != approved.binding_id
+        or identity.resolved_model != approved.model_id
+        or identity.model_revision != approved.model_revision
+        or identity.connection_revision_id != approved.connection_revision_id
+        or identity.credential_revision_id != approved.credential_revision_id
+        or identity.manifest_hash != approved.manifest_hash
+        or not isinstance(verified_wire, str)
+        or (approved.wire_fingerprint is not None and verified_wire != approved.wire_fingerprint)
+        or (approved.context_sources and (
+            admission.destination_revision_id is None
+            or admission.destination_revision_id != frozen.destination_revision_id
+            or admission.actual_processing_location not in {"local", "external"}
+            or admission.actual_processing_location != frozen.actual_processing_location
+            or admission.mode != frozen.mode
+            or admission.policy_revision_id != frozen.policy_revision_id
+            or admission.policy_revision != frozen.policy_revision
+            or admission.purpose != frozen.purpose
+            or frozen.blockers or admission.blockers or not admission.source_eligibility.allowed
+        ))
+    ):
+        raise ValidationAppError(
+            "成片上下文所批准的模型或实际媒体目的地已变化",
+            details={"code": "MEDIA_CONTEXT_DESTINATION_UNAVAILABLE"},
+        )
+    await proof.recheck()
+    return MediaContextSourceEvidence(
+        plan_id=proof.scope.plan_id, plan_revision=proof.scope.plan_revision,
+        plan_hash=proof.scope.plan_hash, node_run_id=run.id, episode_number=proof.episode_number,
+        generation_key=proof.generation_key, source_basis_hash=proof.source_basis_hash,
+        execution_identity_hash=media_execution_hash(identity.model_dump(mode="json")),
+        egress=admission.model_dump(mode="json"), sources=approved.context_sources,
+    )
+
+
 async def prepare_media_submission(
     session: AsyncSession,
     *,
@@ -147,7 +196,9 @@ async def prepare_media_submission(
     workbench_plan: WorkbenchExecutionPlan | None,
     op: ProviderOperation | None,
     now: datetime,
-    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
+    before_planned_dispatch: (
+        Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+    ) = None,
 ) -> PreparedMediaSubmission:
     """Resolve and compile before durably marking submission; never call submit/poll.
 
@@ -1086,6 +1137,7 @@ async def prepare_media_submission(
                 invoke_model_value=invoke_model_value,
             )
 
+    verified_wire = None
     if workbench_plan is not None:
         expected_wire = snap.get("confirmed_compiler_wire_fingerprint")
         if snap.get("professional_unified") is True and not (
@@ -1109,6 +1161,7 @@ async def prepare_media_submission(
                     "Provider compiler wire changed after user confirmation",
                     details={"code": "COMPILER_WIRE_FINGERPRINT_MISMATCH"},
                 )
+            verified_wire = compiled_wire_hash
 
     if workbench_planned_references:
         expected_reference_ids = [
@@ -1273,10 +1326,11 @@ async def prepare_media_submission(
     # strict-policy job without a frozen preview needs a new explicit decision.
     from app.production.media_egress import require_media_egress
 
+    context_proof = None
     if before_planned_dispatch is not None:
         # Follow Project → Run → destination/source locks without a lock upgrade.
         # The operation marker is the last durable action before the external POST.
-        await before_planned_dispatch(session, run)
+        context_proof = await before_planned_dispatch(session, run)
     elif snap.get("planned_execution") is not None:
         raise ValidationAppError(
             "媒体任务没有可用的方案授权检查",
@@ -1309,6 +1363,26 @@ async def prepare_media_submission(
         allow_undeclared=admission.source_eligibility.status == "legacy_undeclared",
     )
     if (
+        MEDIA_CONTEXT_SOURCE_EVIDENCE in snap
+        or op is not None and MEDIA_CONTEXT_SOURCE_EVIDENCE in op.request_summary
+    ):
+        # The existing marker belongs to its original operation; never create it again.
+        raise production_source_error()
+    context_fields: dict[str, object] = {}
+    if context_proof is not None:
+        if not isinstance(context_proof, PlannedMediaSourceProof) or op is not None or (
+            sum(len(grant.source_revisions) for grant in context_proof.generation.context_sources)
+            + sum(len(grant["source_revisions"]) for grant in source_grants) > 1024
+        ):
+            raise production_source_error()
+        context_evidence = await _admit_media_context(
+            run, proof=context_proof, identity=identity, admission=admission,
+            verified_wire=verified_wire,
+        )
+        context_fields[MEDIA_CONTEXT_SOURCE_EVIDENCE] = context_evidence.model_dump(
+            mode="json", exclude_none=True,
+        )
+    if (
         op is not None
         and (PRODUCTION_SOURCE_GRANTS in run.input_snapshot
              or PRODUCTION_SOURCE_GRANTS in op.request_summary)
@@ -1324,6 +1398,7 @@ async def prepare_media_submission(
         **snap,
         "execution_identity": identity_json,
         PRODUCTION_SOURCE_GRANTS: source_grants,
+        **context_fields,
     }
     if frozen_identity is not None:
         snap["selection_plan"] = selection_snapshot
@@ -1364,6 +1439,7 @@ async def prepare_media_submission(
                     "provider_connection_revision_id": str(connection_revision.id),
                     "execution_identity": identity_json,
                     PRODUCTION_SOURCE_GRANTS: source_grants,
+                    **context_fields,
                     "capability_manifest_hash": plan.manifest_hash,
                     "execution_model_resolution": plan.execution_model_resolution.model_dump(
                         mode="json"

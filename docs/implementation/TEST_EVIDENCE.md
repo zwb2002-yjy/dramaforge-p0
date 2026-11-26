@@ -56,6 +56,16 @@
 
 这些验证覆盖精确版本分页、Unicode/场镜定位、未改内容保全、待确认候选替换、来源依赖传递、提交前调用和原方案显示身份；闭包测试替换了实际研究许可函数，因此不证明真实研究/知识/视觉许可及PG撤回顺序。Chat整项复核未签收：需关闭全案HTTP的pending空来源及媒体纯提示词的来源首发/产物边漏核。局部改稿与差异卡未发现新的丢内容或绕确认。真实外发仍暂停，不据分组结果宣称Full或后继PG通过。
 
+## 媒体、成片与跨项目来源桥在途候选
+
+本批包括全案base绑定、实际媒体首次发送/结算来源、自动/手工本地导出、公共与知识来源窄权限、逻辑零边来源、原生受控生成父来源，以及API/Timeline JSON/OpenCut安全投影。0141–0143只准备在隔离库升级，尚未部署。
+
+具名断网后端首轮19文件264通过/2个渲染夹具失败；修正旧会话绑定时机及嵌套JSON持久化后，受影响74项全部通过。类型问题只做局部变量/参数表达修正，最终全app strict mypy覆盖473文件和Ruff退出0。源码挂载前后指纹一致。原件在 `tmp/n13-integration/source-bridge-qa/{run.log,followup.log,type-only-final.log}`，实际命令和源码清单同目录。
+
+公开生成事实另拆为真正read模型，修复“输出省略但OpenAPI必填”的不一致；10项精确后端回归、类型、Ruff、真实OpenAPI重新导出通过，内部grant不再作为HTTP可读取字段。前端五组75项、typecheck、生成类型权威和UI权威通过，相关具名容器均回收。日志为 `preview-contract.log`、`frontend-final.log`，此前不一致保留于 `frontend.log`。此组仍不证明0141–0143在真实PG的权限与并发通过。
+
+正式场镜的四个READ与机器复制/拆分已由Chat确认为同类剩余出口，当前仅完成设计，未计入这批通过数。真实外发保持暂停。
+
 ## 当前验证范围
 
 业务完成条件只维护在 [PHASE_GATES](PHASE_GATES.md)，测试选择、资源归属和完整门只维护在 [DEVELOPMENT](../DEVELOPMENT.md)。实际候选和剩余工作见 [EXECUTION_STATUS](EXECUTION_STATUS.md)。

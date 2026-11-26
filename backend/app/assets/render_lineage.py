@@ -14,8 +14,9 @@ ProductionUse = Literal["library_reference", "creation", "export", "external_pro
 
 @lru_cache(maxsize=8)
 def sqlite_render_lineage(root: str) -> str:
+    templates = Path(__file__).with_name("sql")
     return (
-        (Path(__file__).with_name("sql") / "render_lineage_v1.sql")
+        (templates / "render_lineage_v2.sql")
         .read_text(encoding="utf-8")
         .format(
             root=root,
@@ -24,6 +25,13 @@ def sqlite_render_lineage(root: str) -> str:
             json_type="json_type",
             library_allowed=("EXISTS (SELECT 1 FROM json_each(r.allowed_uses) "
                              "WHERE value='library_reference')"),
+            array_each="json_each", object_each="json_each", document="text", ordinality="",
+            index="CAST(grant_row.key AS integer)",
+            render_allowed=(
+                "(SELECT count(DISTINCT value) FROM json_each(current_revision.allowed_uses) "
+                "WHERE value IN ('creation','export'))=2"
+            ),
+            cross_edge_match="0", cross_access_current="0", cross_logical_match="0",
         )
     )
 
@@ -31,7 +39,7 @@ def sqlite_render_lineage(root: str) -> str:
 @lru_cache(maxsize=8)
 def sqlite_production_lineage(root: str, purposes: str) -> str:
     return (
-        (Path(__file__).with_name("sql") / "production_origins_v1.sql")
+        (Path(__file__).with_name("sql") / "production_origins_v2.sql")
         .read_text(encoding="utf-8")
         .format(
             root=root, schema="", array_each="json_each", object_each="json_each",
@@ -111,4 +119,18 @@ async def render_origins_available(
             ),
             {"artifact": artifact_id.hex},
         )
+    )
+
+
+async def context_origins_available(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID, *,
+    purposes: list[ProductionUse], lock: bool,
+) -> bool:
+    """Recheck protected derived media without entering any source project scope."""
+    if lock and session.get_bind().dialect.name == "postgresql":
+        return bool(await session.scalar(text(
+            "SELECT app.lock_project_context_origins(:project,:artifact,CAST(:purposes AS text[]))"
+        ), {"project": project_id, "artifact": artifact_id, "purposes": purposes}))
+    return await _production_origins_available(
+        session, project_id, artifact_id, purposes=purposes, check_render=True,
     )

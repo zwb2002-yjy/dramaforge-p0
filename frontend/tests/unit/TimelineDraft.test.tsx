@@ -18,6 +18,7 @@ function session(id = "s1", version = 1): EditSessionRead {
       metadata: {},
     },
     production_lineage: { readonly: true },
+    source_evidence_redacted: false,
     created_at: "2026-09-01T00:00:00Z",
     updated_at: "2026-09-01T00:00:00Z",
   };

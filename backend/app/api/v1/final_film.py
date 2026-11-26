@@ -21,6 +21,7 @@ from app.production.final_film import (
     preview_formal_tail,
     queue_final_film_render,
 )
+from app.workers.render_context import resolve_manual_render_context
 
 router = APIRouter(tags=["final-film"], dependencies=[Depends(require_selected_workspace)])
 
@@ -133,6 +134,7 @@ async def render_final_film_route(
         actor_id=user.id,
         idempotency_key=idempotency_key,
         name=body.name,
+        resolve_context=resolve_manual_render_context,
     )
 
 

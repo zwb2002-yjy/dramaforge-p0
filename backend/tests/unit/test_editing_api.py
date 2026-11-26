@@ -580,6 +580,86 @@ async def _delivery_notices(
         return [(event, outbox) for event, outbox in rows]
 
 
+def test_editing_json_and_export_receipts_omit_source_proofs(
+    api: tuple[TestClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    from app.delivery.models import Export
+    from app.editing.models import EditSession
+    from app.shared.production_source_evidence import RENDER_CONTEXT_SOURCE_EVIDENCE
+
+    client, factory = api
+    _register(client)
+    project_id = _create_project(client, name="Editing projection")
+    source_project = _create_project(client, name="Unrelated source")
+    _run(factory, _seed_formal_facts(factory, project_id))
+    base = f"/api/v1/projects/{project_id}/edit-sessions"
+    headers = {CSRF_HEADER: _csrf(client)}
+    created = client.post(base, json={}, headers=headers)
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+    file_id, source_subject, source_revision, link_id = (str(uuid4()) for _ in range(4))
+    proof = {"project_id": source_project, "file_id": file_id,
+             "source_revisions": {source_subject: source_revision}}
+    caption = "Keep source_basis as caption text."
+
+    async def seed_timeline() -> None:
+        async with factory() as db:
+            row = await db.get(EditSession, UUID(session_id))
+            assert row is not None
+            clip = {
+                **row.timeline["clips"][0],
+                "subtitle": caption,
+                "selection_snapshot": {"source_revisions": proof["source_revisions"]},
+            }
+            row.timeline = {**row.timeline, "clips": [clip], "metadata": {"source_basis": "note"}}
+            await db.commit()
+
+    _run(factory, seed_timeline())
+    export_body = {"format": "timeline_json", "idempotency_key": "keep-install-hash"}
+    first = client.post(f"{base}/{session_id}/exports", json=export_body, headers=headers)
+    assert first.status_code == 201, first.text
+    first_receipt = first.json()
+
+    async def seed_receipt() -> None:
+        async with factory() as db:
+            row = await db.get(Export, UUID(first_receipt["id"]))
+            assert row is not None
+            row.manifest = {
+                **row.manifest, RENDER_CONTEXT_SOURCE_EVIDENCE: proof,
+                "public_inputs": [{"public_asset_link_id": link_id}],
+            }
+            await db.commit()
+
+    _run(factory, seed_receipt())
+    replay = client.post(f"{base}/{session_id}/exports", json=export_body, headers=headers)
+    reopened = client.get(f"{base}/{session_id}")
+    exported = client.get(f"{base}/{session_id}/export")
+    assert replay.status_code == reopened.status_code == exported.status_code == 200
+    for result in (replay, reopened, exported):
+        assert result.json()["source_evidence_redacted"] is True
+        assert all(identity not in result.text for identity in (
+            source_project, file_id, source_subject, source_revision,
+        ))
+    assert replay.json()["timeline_hash"] == first_receipt["timeline_hash"]
+    assert replay.json()["manifest"]["public_inputs"] == [{"public_asset_link_id": link_id}]
+    assert reopened.json()["timeline"]["metadata"] == {"source_basis": "note"}
+    assert exported.json()["clips"][0]["subtitle"] == caption
+    assert "source_revisions" not in exported.json()["clips"][0]["selection_snapshot"]
+
+    async def check_original() -> None:
+        async with factory() as db:
+            edit = await db.get(EditSession, UUID(session_id))
+            export = await db.get(Export, UUID(first_receipt["id"]))
+            assert edit is not None and export is not None
+            assert edit.timeline["clips"][0]["selection_snapshot"] == {
+                "source_revisions": proof["source_revisions"],
+            }
+            assert export.manifest[RENDER_CONTEXT_SOURCE_EVIDENCE] == proof
+            assert export.timeline_hash == first_receipt["timeline_hash"]
+
+    _run(factory, check_original())
+
+
 def test_editing_http_lifecycle_preserves_formal_facts(
     api: tuple[TestClient, async_sessionmaker[AsyncSession]],
 ) -> None:

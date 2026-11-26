@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.voice import VoiceExecutionSpec
+from app.contracts.production_film import PlannedMediaSourceProof
 from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.branches import is_retired_experiment_run
 from app.execution.models import GraphNode, NodeRun, ProviderOperation
@@ -40,7 +41,9 @@ async def execute_voice_node_run(
     snapshot: dict[str, object],
     store: ObjectStore,
     prompt: str,
-    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
+    before_planned_dispatch: (
+        Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+    ) = None,
 ) -> ExecuteNodeResult:
     """Execute the speech identity frozen by the explicit Export/production gate."""
 

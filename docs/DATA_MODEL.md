@@ -1,8 +1,8 @@
 # DATA_MODEL — 数据模型权威
 
 Status: current
-Date: 2026-11-20
-Alembic head: 20261125_0140（0140 为新使用核验冻结生产来源、原分段回执及来源边，并在原引用权限检查后核对用途。0139 核对 Provider 引用的原目的地与当前许可；0138 同步本地分段配音拼接的节点类型；0137 允许同项目资产生产图；0136 冻结导演 v2 检查点身份；0135 保存当前已确认计划的系统交付核对结果；0134 退役项目级导演档位并区分明确生产委派；0133 保存同项目场景合并前内容与镜头位置；0132 限定扫描过期本地成片任务；0131 为仅恢复模式提供受限已提交到期任务扫描；0130 返回同一 Owner 在其它项目的来源使用聚合计数；0129 为新渲染产物保存并核对冻结的公共来源依据；0128 按项目固定链接与当前来源许可解析导演画面；0127 为公共素材卡片提供跨工作区安全成员投影；0126 新增剪辑及导出固定链接按用途窄读函数；0125 新增限定当前 Owner 或消费项目链接的公共内容读取函数；0124 在原令牌读取函数内核对来源用途当前修订与依赖闭包；0123 以外键 RESTRICT 保护已有导出的分集；0122 冻结导出的会话版本、时间线 hash 与渲染身份；0121 为剪辑会话增加分集作用域；0120给production_command_authorizations的shot_id改可空、新增asset_id与单目标CHECK/索引，授权可指向shot或asset；0119给production_model_profiles新增media_config_version/image/video/voice三个binding与voice_options、项目行三binding组合FK与workspace-level空媒体CHECK，旧行回填version=1；0118给artifact_reference_tokens新增公共身份四列与三个组合FK并替换token解析函数；0117给asset_versions新增creation_request_key/hash与CHECK/部分唯一索引；0116新增adoption_request_key/hash/adopted_asset_revision与CHECK/部分唯一索引；0115给shot_reference_bindings新增public_asset_link_id/publication_item_id与单源CHECK、公共链接组合FK、resolution_mode新增public_link；0114新增公共资产三表、AssetVersion两个公共base列与组合FK、asset_versions/asset_version_references候选键；0113新增独立知识四表、knowledge_entry_guard指针守卫、research/knowledge的search_text投影列与pg_trgm GIN索引；0112只新增queued research-analysis Turn的窄作用域扫描函数`app.pending_research_analysis_turns`；0111新增研究分析清单/调用证据/结果链接三表与ProjectFileRevision.current_analysis_id；0110新增研究结果/不可变修订/引用三表与current指针守卫，并给director_invocations补(id,project_id)候选键；0109为解析受理冻结处理器profile并加事件schema2部分唯一表达式索引，无新表；0108只新增BusinessFlow Worker扫描函数`app.pending_business_flow_contexts`；0107新增BusinessFlow实例/步骤/尝试三表、Turn→Attempt链接与NodeRun/批准命令候选键；0106新增/替换导演Worker的窄作用域SECURITY DEFINER扫描；此前0100–0105为项目意图、解析快照、MasterRun、外发策略/目的地、来源用途与引用准入；隔离质量库已验证升级/约束与0109升降级，当前本地运行库仍为20261113_0099）
+Date: 2026-11-27
+Alembic source head: 20261127_0143（当前在途源码；0141扩展媒体上下文来源核验，0142覆盖本地成片，0143覆盖严格用途的公共素材与知识来源。实际升级/权限/回退验证见EXECUTION_STATUS，不表示运行实例已升级。）
 
 当前 Alembic 入口跨越 0084 前强制检查已存在的两张实验表和十张旧模型保障表，锁表后
 非空即阻断升级；事务回滚保留原数据和迁移版本。空库初始化中历史迁移生成的静态目录副本
@@ -10,7 +10,7 @@ Alembic head: 20261125_0140（0140 为新使用核验冻结生产来源、原分
 也可在维护权限下运行 `scripts/audit_model_migration.py`：以 PostgreSQL READ ONLY
 事务核对 0084 涉及的两张实验表和十张旧模型保障表，非空时退出码 1，要求先归档并核验
 恢复。该命令不执行迁移、不删除数据、不把备份存在当作恢复通过；不改写已冻结的 0084。
-Revisions: 124（Git HEAD基线含103项；工作区新增0100–0120，容器内alembic heads确认唯一源码头；隔离质量库已验证升降级边界与无模型漂移，本地实例未升级）
+迁移及依赖链由 backend/alembic/versions 维护，不在本页复制历史阶段或过时数量。现用实例的已核版本见 EXECUTION_STATUS。
 （入口见 [CURRENT.md](CURRENT.md)）
 
 ### 单次导演委派与历史档位
@@ -31,10 +31,10 @@ Revisions: 124（Git HEAD基线含103项；工作区新增0100–0120，容器�
 相同字节可共享项目内对象，但关联、提取结果与授权不合并；不对外暴露跨项目去重结果。
 
 更新追加修订并保留历史；解除关联只设置 detached_at，历史来源标记不可用，不能继续
-作为当前有效依据。提取旧修订不修改当前版本。用户研究修正、研究历史及模型分析尚未
-接入本表，不得用原文提取冒充分析。上传与提取请求 Outbox 同事务；重试身份保存在
+作为当前有效依据。提取旧修订不修改当前版本。用户研究修正、研究历史及模型分析由独立
+研究实体承载，不得用原文提取冒充分析。上传与提取请求 Outbox 同事务；重试身份保存在
 对应修订的 extraction_requested 事件中，处理再次失败后的网络重发也不新增任务。
-HTTP 上传与现有 dispatcher 中的资料处理循环已接入；界面和语义研究尚未接入。
+HTTP 上传、资料界面和 dispatcher 处理循环沿同一修订身份接线，语义研究通过自己的分析清单与调用回执关联。
 0099 增加 attempt 与 pending 扫描索引，重试递增 attempt，迟到的成功/失败结果不能
 覆盖新的重试。受限的 pending_project_file_contexts 只返回待处理修订及数据库确定的
 归属；处理前重新鉴权。待处理状态在 PostgreSQL，进程重启后扫描恢复，Outbox 保持
@@ -372,9 +372,8 @@ PROPOSE 的回执与 Proposal 同事务提交。输入版本保持冻结，后�
 - 工具调用明细保存 turn/step/call_id、ToolSpec version/hash、脱敏参数、结果摘要/hash、
   observed_versions、latency、status/error；唯一键支持重放，沿用项目 FK、RLS 和索引。
   它不替代模型 Invocation，Agent/Workflow 不共同拥有同一 Turn 的状态写权。
-- ThreadSummary 尚未实现，仅在摘要阶段加入，保存 source message range/hash、版本和 stale 标记；
-  不复制 Shot、Model、Formal 等实时领域事实。CreativeDecision 优先复用既有提案决议，
-  没有独立生命周期前不新增表。
+- 上下文复用已确认事实、原提案决定和有界历史范围/hash，明确省略范围；较早内容通过受限工具回读。
+  不为已淘汰的摘要阶段预建 ThreadSummary 或 CreativeDecision 平行表，也不复制实时生产事实。
 
 实现时按当前迁移 head 直接演进未发布合同并更新全部调用方；保留历史数据，不生成
 空迁移、平行兼容写路径或无消费者的预备表。完成/失败/取消/stale 沿用现有 Turn 状态；
@@ -1270,38 +1269,11 @@ scope_note/time.label及timeline各项文字），排除UUID/哈希/策略/内�
 
 ### 无项目知识事件的归属
 
-已读EventService/EventLog/Outbox/SseHub与0005/0009迁移：旧project_id=NULL事件允许通用读取，
-且Redis SSE桥要求workspace_id。不能将新owner知识事件直接塞入旧NULL分支或以workspace_id=None订阅所有事件。
+当前知识决定沿原 EventLog/Outbox 写入具体 KnowledgeEntry 和修订，project_id 为 NULL，EventLog.actor_id 记录发起者。发起者不是任意跨 Owner 读取的授权；读取和投递必须核对真实知识对象归属。
 
-event_log、outbox_events、outbox_dead_letters增加scope_kind String16 N及owner_user_id UUID? FK users RESTRICT。
-scope_kind=project/owner/legacy。project事件保持原project身份，owner_id为空；owner事件project_id必须NULL、
-owner_id必须非空；legacy仅保留无法归属的历史NULL事件，禁止普通运行入口新建或广播。
-现存project非空行迁移为project，旧NULL行先标legacy，不猜actor就是数据owner、不删除旧证据。
-EventLog/DeadLetter历史project在合法硬清理后被原FK置NULL仍保留scope_kind=project，
-不因此转成可全局读事件；新INSERT的project事件必须非空project，INSERT约束/服务守住该条件。
+当前 SSE 使用已认证且明确选定的 Workspace 过滤，不能用 NULL project 或 workspace_id=None 广播给所有用户。Owner 级跨 Workspace 的实时通知不能据现有记录冒称已实现；HTTP 对 current 事实的读取和使用前的来源复核仍是权威，通知不授予权限。
 
-RLS替换旧NULL通配分支：
-- project：project_id=current_project，且有可信当前项目归属；NULL历史项目对普通请求不可见。
-- owner：owner_user_id=current_user且project_id=NULL。
-- legacy：普通app无读写，只有明确维护/审查路径可核验。
-同样限制WITH CHECK；应用不可改事件归属，EventLog保持追加写。Outbox仅允许现有投递状态字段更新，
-DeadLetter重放必须原scope，不从请求payload重建owner。索引EventLog(owner_user_id,occurred_at,event_id)
-及Outbox/DeadLetter按owner的查找索引，现有pending索引保留。
-
-窄pending_outbox_event_contexts扩展返回scope_kind和DB确定的owner：project从Project→Workspace链，
-owner直接用持久owner_user_id并核对User有效；legacy排除普通自动发布并报告scope_unknown数量。
-Worker按该scope设置GUC后处理，不信payload里的owner。Knowledge变更与owner事件同事务，
-不要求先创建一个假Project来获得通知。
-
-SSE新增明确OwnerEventScope或WorkspaceEventScope，均由已认证身份构造；禁止用None表示跨用户全读。
-缓冲重放、Last-Event-ID未知回退与Redis桥每次都先按scope过滤。知识/公共库通知使用
-institution.facts.v1既有Redis上的独立topic/stream，project生产事件仍使用原production.facts.v1；
-不把新知识通知伪装生产成功事件。公开payload只有对象/版本/变更种类，不带私有来源正文或地址。
-同owner各Workspace都收到其共享库失效通知，异owner永远不可收到。
-事件丢失时HTTP读取current事实仍正确，UI通知不是权限权威。
-
-这只扩展原事件事实，不新增第二Outbox或通知服务。实现前必须一起更新所有writer/终态触发器/
-发现函数/死信重放/Redis桥/SSE路由及其RLS/重放测试；不能只加owner列而保留旧NULL通配策略。
+旧阶段提议的 scope_kind/owner_user_id 列、OwnerEventScope 和新 stream 安排退出当前数据合同；不因读到旧设计就创建迁移或平行事件模式。事件仍只记录对象身份、版本、种类和必要原因，不携私有正文、对象键或凭据。
 
 ### 路由证据、采用回执与多模态
 
@@ -1400,7 +1372,7 @@ media_config_version=2时用CHECK/受限JSON键验证禁止旧媒体键；版本
 
 旧ProjectProviderBinding及Profile媒体键仅在迁移核对阶段可读；切换完成不保留双写与fallback。
 单次requested_binding_id/参数沿原请求和执行快照保存，无单次默认表；已提交请求不受配置更新改写。
-D7须补MC01–08的PG约束、权限、迁移冲突与API回执验证；当前没有Schema或实例变化。
+配置约束、权限、迁移冲突与回执以对应实际验证为准；源码和运行实例分别记录。
 
 ### 公共浏览、创建回执与目的地声明
 

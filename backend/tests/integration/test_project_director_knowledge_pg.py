@@ -1,22 +1,36 @@
 """The director consumes a public knowledge snapshot only through a current, purpose-bound pin."""
 
 import json
+from uuid import UUID
 
 import httpx
+import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.project_files import ProjectFileService
 from app.assets.research import CitationInput, ResearchService
 from app.assets.source_use import SourceUseService
+from app.director.agent_sources import (
+    freeze_media_context_sources,
+    read_source_basis,
+    require_source_basis,
+)
+from app.director.research_discussion import require_discussion_source
+from app.director.turn_models import DirectorTurn
 from app.shared.db import set_rls_context
+from app.shared.errors import AppError
 from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy.orm import Session
-from test_director_agent_http_pg import _accept, _settle
+from test_director_agent_http_pg import _accept, _agent_scope, _settle
+from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
 
-async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revocation(http_agent):
+async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revocation(
+    http_agent,
+    agent_destinations,
+):
     a = http_agent
     with Session(a.database.engine) as seed:
         owner = seed.get(Workspace, a.workspace_id).owner_user_id
@@ -57,7 +71,7 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
         )
         await SourceUseService(db, actor=actor, project=project).declare(
             file_revision_id=media.id,
-            allowed_uses=["research", "external_processing"],
+            allowed_uses=["research", "external_processing", "creation", "export"],
             statement="不可共享的声明",
             request_key="grant",
         )
@@ -72,7 +86,7 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
             "operation": "publish",
             "title": "合成桥志",
             "body": {"text": "已发布的知识正文"},
-            "allowed_uses": ["research", "external_processing"],
+            "allowed_uses": ["research", "external_processing", "creation", "export"],
             "source_links": [
                 {"project_id": str(origin), "research_revision_id": str(private.revision_id)}
             ],
@@ -159,6 +173,79 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
     assert (
         saved[0]["knowledge_ref"] == msg["knowledge_ref"] and saved[-1]["content"] == "知识派生回答"
     )
+    async with a.factory() as db:
+        actor, project = await _agent_scope(a, db)
+        turn = await db.get(DirectorTurn, UUID(accepted["turn_id"]))
+        assert turn is not None
+        basis = read_source_basis(turn.response_summary["source_basis"])
+        assert [(item.turn_id, item.kind) for item in basis.origins] == [(turn.id, "research")]
+        for destination, resolution in agent_destinations:
+            proof = await require_discussion_source(
+                db,
+                project=project,
+                actor_id=actor.id,
+                snapshot=turn.intent_snapshot["research"],
+                resolution=resolution,
+            )
+            [bound] = await require_source_basis(
+                db,
+                basis=basis,
+                project=project,
+                actor_id=actor.id,
+                thread_id=UUID(thread["id"]),
+                model_resolution=resolution,
+            )
+            assert proof["egress"]["destination_revision_id"] == str(destination)
+            assert bound["source_grants"] == proof["source_grants"]
+            assert set(bound["source_grants"]) == {"eligibility_hash"}
+            assert str(origin) not in str(bound) and str(private.revision_id) not in str(bound)
+        with pytest.raises(AppError) as no_media_basis:
+            await freeze_media_context_sources(
+                db,
+                basis=basis,
+                project=project,
+                actor_id=actor.id,
+                thread_id=UUID(thread["id"]),
+            )
+        assert no_media_basis.value.details["code"] == "SOURCE_USE_BLOCKED"
+    creation = await pin("creation")
+    async with a.factory() as db:
+        actor, project = await _agent_scope(a, db)
+        [provider_source] = await freeze_media_context_sources(
+            db,
+            basis=basis,
+            project=project,
+            actor_id=actor.id,
+            thread_id=UUID(thread["id"]),
+        )
+        assert provider_source.file_revision_id == media.id and provider_source.artifact_id is None
+        assert provider_source.access.kind == "published_knowledge"
+        assert provider_source.access.source_kind == "file"
+        assert str(provider_source.access.pins["creation"].id) == creation["reference_id"]
+        assert set(provider_source.access.source_projects.values()) == {origin}
+        with pytest.raises(AppError) as absent_export:
+            await freeze_media_context_sources(
+                db,
+                basis=basis,
+                project=project,
+                actor_id=actor.id,
+                thread_id=UUID(thread["id"]),
+                purpose="render",
+            )
+        assert absent_export.value.details["code"] == "SOURCE_USE_BLOCKED"
+    export = await pin("export")
+    async with a.factory() as db:
+        actor, project = await _agent_scope(a, db)
+        [render_source] = await freeze_media_context_sources(
+            db,
+            basis=basis,
+            project=project,
+            actor_id=actor.id,
+            thread_id=UUID(thread["id"]),
+            purpose="render",
+        )
+        assert render_source.file_revision_id == media.id
+        assert str(render_source.access.pins["export"].id) == export["reference_id"]
     second = await _accept(a, thread["id"], {**msg, "request_key": "again"})
     async with a.factory() as db:
         actor, project = await context(db)
@@ -169,6 +256,18 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
             request_key="narrow",
         )
         await db.commit()
+    async with a.factory() as db:
+        actor, project = await _agent_scope(a, db)
+        with pytest.raises(AppError) as denied_basis:
+            await require_source_basis(
+                db,
+                basis=basis,
+                project=project,
+                actor_id=actor.id,
+                thread_id=UUID(thread["id"]),
+                model_resolution=agent_destinations[0][1],
+            )
+        assert denied_basis.value.details["code"] == "KNOWLEDGE_CONTEXT_STALE"
     assert (await _settle(a, thread["id"], second))["turn"]["status"] == "stale"
     assert len(calls) == 1
     ordinary = await _accept(a, thread["id"], {"content": "换话题", "request_key": "plain"})

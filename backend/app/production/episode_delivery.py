@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import Episode
+from app.contracts.render_context import ManualRenderContextResolver
 from app.delivery.models import Export
 from app.editing.models import EditSession
 from app.execution.models import NodeRun
@@ -183,6 +184,7 @@ class EpisodeDeliveryService:
         *,
         project: Project,
         actor_id: UUID,
+        resolve_context: ManualRenderContextResolver,
         format: str = "mp4",
     ) -> list[EpisodeDeliveryItem]:
         """Freeze one export and one render run for every ready episode.
@@ -203,6 +205,7 @@ class EpisodeDeliveryService:
                         item=item,
                         exports=exports,
                         actor_id=actor_id,
+                        resolve_context=resolve_context,
                         format=format,
                     )
                 started.append(result)
@@ -228,6 +231,7 @@ class EpisodeDeliveryService:
         item: EpisodeDeliveryItem,
         exports: SessionExports,
         actor_id: UUID,
+        resolve_context: ManualRenderContextResolver,
         format: str,
     ) -> EpisodeDeliveryItem:
         assert item.session_id is not None
@@ -257,6 +261,7 @@ class EpisodeDeliveryService:
             session_id=item.session_id,
             export_id=export.id,
             actor_id=actor_id,
+            resolve_context=resolve_context,
         )
         return _with_run(item, export, run)
 

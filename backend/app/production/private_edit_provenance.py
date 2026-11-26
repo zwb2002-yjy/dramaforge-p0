@@ -98,6 +98,7 @@ async def complete_private_render_grants(
             ArtifactSourceUse.project_id == run.project_id,
             ArtifactSourceUse.artifact_id == artifact.id,
             ArtifactSourceUse.source_access_kind == "private",
+            ArtifactSourceUse.input_role.not_like("context:%"),
         )))
         actual = {
             (edge.input_role, edge.source_subject_id): edge.source_revision_id

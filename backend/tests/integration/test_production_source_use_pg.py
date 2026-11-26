@@ -1,41 +1,773 @@
 """Freeze and persist real per-input source facts without a Provider request."""
 
+import json
+import subprocess
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
-from uuid import uuid4
+from io import BytesIO
+from uuid import UUID, uuid4
 
+import httpx
 import pytest
+from app.access.models import Project, User, Workspace
 from app.assets.from_artifact_service import read_verified_production_sources
 from app.assets.models import Asset
+from app.assets.render_lineage import production_origins_available, reference_source_available
 from app.assets.source_use import SourceUseService, vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse
+from app.config import get_settings
+from app.delivery.models import Export
+from app.director.agent_sources import freeze_media_context_sources, read_source_basis
+from app.director.business_flow_models import DirectorBusinessFlowInstance
+from app.director.complete_film_plan import STORY_FLOW_KEY, film_episode_key, film_media_key
+from app.director.master_run_models import DirectorMasterRunPlan
+from app.director.turn_models import DirectorTurn
+from app.execution import media_io
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.production_source_use import (
     freeze_media_production_sources,
     persist_production_artifact,
 )
+from app.production import timeline_renderer
 from app.production.service import GraphService
+from app.providers import agnes, connection_service
+from app.providers.availability_models import ProviderModelAvailability
 from app.providers.catalog_models import ModelCatalogEntry
+from app.providers.destinations import DestinationService, destination_configuration_hash
 from app.providers.execution_identity import ExecutionIdentityReference, ExecutionIdentitySnapshot
 from app.providers.model_profiles.orm import ProductionModelProfile
-from app.providers.models import ProviderConnectionRevision, ProviderModelBinding
+from app.providers.models import (
+    ProviderConnection,
+    ProviderConnectionRevision,
+    ProviderModelBinding,
+)
+from app.providers.workspace_credentials import configured_byok_keyring
 from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
-from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS, media_completion_grants
+from app.shared.production_source_evidence import (
+    MEDIA_CONTEXT_SOURCE_EVIDENCE,
+    PRODUCTION_SOURCE_GRANTS,
+    MediaContextSourceEvidence,
+    media_completion_grants,
+)
+from app.storage import minio_store
 from app.storage.minio_store import StoredObject
+from app.workers import director, jobs
+from arq import Retry
+from PIL import Image
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 from test_asset_adoption_pg import AdoptionWorld
 from test_asset_adoption_pg import world as world
-from test_director_agent_http_pg import HttpDatabase
+from test_director_agent_http_pg import (
+    HttpDatabase,
+    _accept,
+    _agent_scope,
+    _open_thread,
+    _public_vision_fixture,
+    _settle,
+)
+from test_director_agent_http_pg import agent_destinations as agent_destinations
+from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import _async_url
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from test_project_director_research_pg import (
+    _chat_text,
+    _chat_tool,
+    _seed_film,
+    _seed_research,
+    _set_file_use,
+)
+from tests.unit import model_infra_fixture
 from tests.unit.model_infra_fixture import seed_model_infra
 
 
 def _hash(value: str) -> str:
     return sha256(value.encode()).hexdigest()
+
+
+async def _context_media_binding(agent, monkeypatch):
+    """Provision the existing synthetic catalog through real discovery and destination services."""
+    engine = create_async_engine(_async_url(agent.database.name))
+    fixture = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with fixture() as db:
+            workspace = agent.workspace_id
+            owner = await db.get(User, agent.actor_id)
+            assert owner is not None
+            seed = Project(
+                workspace_id=workspace, name="Catalog fixture", aspect_ratio="16:9", budget_limit=0
+            )
+            db.add(seed)
+            await db.flush()
+            encrypted = configured_byok_keyring().encrypt("synthetic-context-media-fixture")
+            credential = model_infra_fixture.EncryptedProviderCredential
+            with monkeypatch.context() as patch:
+
+                def encrypted_fixture(**values):
+                    return credential(
+                        **{
+                            **values,
+                            "ciphertext": encrypted.ciphertext,
+                            "key_version": encrypted.key_version,
+                        }
+                    )
+
+                patch.setattr(model_infra_fixture, "EncryptedProviderCredential", encrypted_fixture)
+                await seed_model_infra(db, project=seed, user=owner)
+            binding = await db.scalars(
+                select(ProviderModelBinding).where(
+                    ProviderModelBinding.workspace_id == workspace,
+                    ProviderModelBinding.media_type == "image",
+                )
+            ).one()
+            assert binding is not None
+            profile = await db.scalars(
+                select(ProductionModelProfile).where(
+                    ProductionModelProfile.project_id == agent.project_id,
+                )
+            ).one()
+            profile.image_model_binding_id = binding.id
+            binding_id, connection_id = binding.id, binding.connection_id
+            await db.commit()
+    finally:
+        await engine.dispose()
+
+    async def model_list(request):
+        assert request.method == "GET" and request.url.host == "api.agnes-ai.cn"
+        assert request.url.path.endswith("/models")
+        return httpx.Response(
+            200, json={"data": [{"id": "unit-agnes-image"}, {"id": "unit-agnes-video"}]}
+        )
+
+    client = httpx.AsyncClient
+    with monkeypatch.context() as patch:
+
+        def transport(*args, **kwargs):
+            return client(*args, **{**kwargs, "transport": httpx.MockTransport(model_list)})
+
+        patch.setattr(connection_service.httpx, "AsyncClient", transport)
+        async with agent.factory() as db:
+            owner, _ = await _agent_scope(agent, db)
+            result = await connection_service.ProviderConnectionService(db).probe(
+                workspace_id=agent.workspace_id,
+                connection_id=connection_id,
+                actor=owner,
+                capability="auth_models",
+            )
+            assert result.status == "passed"
+            visible = await db.scalars(
+                select(ProviderModelAvailability).where(
+                    ProviderModelAvailability.connection_id == connection_id,
+                    ProviderModelAvailability.remote_model_id == "unit-agnes-image",
+                )
+            ).one()
+            assert (
+                visible.effective_status == "visible" and visible.positive_evidence_id is not None
+            )
+            await db.commit()
+
+    async with agent.factory() as db:
+        actor, _ = await _agent_scope(agent, db)
+        workspace_row = await db.get(Workspace, agent.workspace_id)
+        binding_row = await db.get(ProviderModelBinding, binding_id)
+        connection = await db.get(ProviderConnection, connection_id)
+        assert workspace_row is not None and binding_row is not None and connection is not None
+        admitted = await DestinationService(db, actor=actor, workspace=workspace_row).declare(
+            binding_ref=str(binding_id),
+            expected_revision=0,
+            expected_configuration_hash=destination_configuration_hash(binding_row, connection),
+            processing_location="external",
+            purposes=["image_generation"],
+            additional_result_origins=["https://8.8.8.8"],
+        )
+        await db.commit()
+        return binding_id, admitted.id
+
+
+@dataclass
+class ContextOrigin:
+    attachment: dict
+    scope: UUID
+    source_id: UUID | None
+    revisions: dict[UUID, UUID]
+    kind: str | None
+    withdraw: Callable[[], Awaitable[None]]
+
+    @property
+    def private_ids(self):
+        if self.kind is None:
+            return []
+        return [
+            str(item)
+            for item in (self.scope, self.source_id, *self.revisions, *self.revisions.values())
+            if item is not None
+        ]
+
+
+async def _context_origin(agent, store, outcome, tmp_path):
+    uses = ["research", "external_processing", "creation", "export"]
+    if outcome in {"public", "public_withdrawn"}:
+        image = BytesIO()
+        Image.new("RGB", (192, 108), "#b06010").save(image, format="PNG")
+        url, headers, version, part, _, _ = await _public_vision_fixture(
+            agent,
+            store,
+            image.getvalue(),
+            "public_inherited",
+            tmp_path,
+        )
+        scope, identifier = (UUID(value) for value in url.split("/")[-3::2])
+        assert version == 0
+        with Session(agent.database.engine) as db:
+            inherited = db.scalars(select(ArtifactSourceUse).where(
+                ArtifactSourceUse.artifact_id == identifier,
+                ArtifactSourceUse.source_project_id == scope,
+            )).one()
+            revisions = {inherited.source_subject_id: inherited.source_revision_id}
+
+        async def withdraw_public():
+            response = await agent.client.put(
+                url + "/source-use",
+                headers=headers,
+                json={
+                    "expected_version": 0,
+                    "state": "declared",
+                    "allowed_uses": ["library_reference"],
+                    "statement": "公开成员继续可查看，禁止派生",
+                    "request_key": "context-withdraw",
+                },
+            )
+            assert response.status_code == 201, response.text
+
+        return ContextOrigin(
+            {"media_parts": [part]},
+            scope,
+            identifier,
+            revisions,
+            "public_asset",
+            withdraw_public,
+        )
+
+    if outcome in {"knowledge", "knowledge_only"}:
+        scope, identifier, revisions, links = agent.other_workspace_id, None, {}, []
+        if outcome == "knowledge":
+            with Session(agent.database.engine) as db:
+                project = Project(
+                    workspace_id=scope, name="私有原件现场", aspect_ratio="16:9", budget_limit=0
+                )
+                db.add(project)
+                db.flush()
+                scope = project.id
+                db.commit()
+            source = replace(agent, workspace_id=agent.other_workspace_id, project_id=scope)
+            file, research, _ = await _seed_research(source, store)
+            grant = await _set_file_use(source, file.id, allowed_uses=uses)
+            identifier = file.id
+            revisions = {grant.subject_id: grant.id}
+            links = [{"project_id": str(scope), "research_revision_id": str(research.revision_id)}]
+        entries = "/api/v1/knowledge/entries"
+        response = await agent.client.post(
+            entries,
+            headers=agent.headers,
+            json={
+                "workspace_id": str(agent.workspace_id),
+                "request_key": "context-knowledge",
+                "kind": "summary",
+                "operation": "publish",
+                "title": "已核石桥知识",
+                "body": {"text": "公开的桥梁史料摘要"},
+                "allowed_uses": uses,
+                "source_links": links,
+            },
+        )
+        assert response.status_code == 201, response.text
+        publication = response.json()
+        pins = {}
+        for use in ("external_processing", "creation", "export"):
+            current = await agent.client.post(
+                f"/api/v1/projects/{agent.project_id}/knowledge-references",
+                headers=agent.headers,
+                json={
+                    "knowledge_entry_id": publication["entry_id"],
+                    "knowledge_revision_id": publication["revision_id"],
+                    "allowed_use": use,
+                },
+            )
+            assert current.status_code == 201, current.text
+            pins[use] = current.json()["id"]
+
+        async def withdraw_knowledge():
+            response = await agent.client.post(
+                f"{entries}/{publication['entry_id']}/withdraw",
+                headers=agent.headers,
+                json={
+                    "expected_version": publication["result_entry_version"],
+                    "request_key": "context-withdraw",
+                },
+            )
+            assert response.status_code == 201, response.text
+
+        return ContextOrigin(
+            {
+                "knowledge_ref": {
+                    "reference_id": pins["external_processing"],
+                    "revision_id": publication["revision_id"],
+                    "content_hash": publication["content_hash"],
+                }
+            },
+            scope,
+            identifier,
+            revisions,
+            "published_knowledge",
+            withdraw_knowledge,
+        )
+
+    file, _, ref = await _seed_research(agent, store)
+    original = await _set_file_use(agent, file.id, allowed_uses=uses)
+
+    async def withdraw_research():
+        await _set_file_use(agent, file.id, state="revoked")
+
+    return ContextOrigin(
+        {"research_ref": ref},
+        agent.project_id,
+        file.id,
+        {original.subject_id: original.id},
+        None,
+        withdraw_research,
+    )
+
+
+async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_path):
+    settings = timeline_renderer.get_settings().model_copy(update={"app_env": "development"})
+    monkeypatch.setattr(timeline_renderer, "get_settings", lambda: settings)
+    selected_flows = [
+        str(flows[film_media_key(1, "bridge-frame")]),
+        str(flows[film_episode_key(1)]),
+    ]
+    for _ in range(20):
+        for flow in selected_flows:
+            await director.execute_business_flow({}, flow)
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            export = await db.scalars(
+                select(Export).where(
+                    Export.project_id == agent.project_id,
+                    Export.status == "completed",
+                )
+            ).one_or_none()
+            latest = list(
+                await db.scalars(
+                    select(NodeRun.id)
+                    .where(
+                        NodeRun.project_id == agent.project_id,
+                        NodeRun.status == "queued",
+                        (
+                            NodeRun.next_attempt_at.is_(None)
+                            | (NodeRun.next_attempt_at <= datetime.now(UTC))
+                        ),
+                    )
+                    .order_by(NodeRun.created_at, NodeRun.id)
+                )
+            )
+            if export is not None:
+                break
+        for node in latest:
+            try:
+                result = await jobs.execute_node_run({}, str(node))
+            except Retry:
+                continue
+            assert result["status"] != "failed", result
+    else:
+        pytest.fail("The original cross-project film delivery did not produce its Export")
+
+    snapshot_key = "render_context_source_evidence"
+    assert export.render_node_run_id and export.result_artifact_id
+    subtitle_id = UUID(export.manifest["subtitle_artifact_id"])
+    artifacts = [export.result_artifact_id, subtitle_id]
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        render = await db.get(NodeRun, export.render_node_run_id)
+        operation = await db.scalars(
+            select(ProviderOperation).where(
+                ProviderOperation.node_run_id == export.render_node_run_id,
+            )
+        ).one()
+        assert render is not None and render.status == "completed"
+        assert operation.status == "succeeded" and operation.actual_provider == "local_ffmpeg"
+        assert render.input_snapshot[snapshot_key] == operation.request_summary[snapshot_key]
+        assert render.input_snapshot[snapshot_key] == export.manifest[snapshot_key]
+        for artifact_id, mime in zip(artifacts, ("video/mp4", "application/x-subrip"), strict=True):
+            artifact = await db.get(Artifact, artifact_id)
+            assert artifact is not None and artifact.produced_by_run_id == render.id
+            assert artifact.mime_type == mime
+            content = await store.get_bytes(object_key=artifact.object_key)
+            assert (sha256(content).hexdigest(), len(content)) == (
+                artifact.content_hash,
+                artifact.byte_size,
+            )
+            edges = list(
+                await db.scalars(
+                    select(ArtifactSourceUse).where(
+                        ArtifactSourceUse.artifact_id == artifact_id,
+                        ArtifactSourceUse.input_role == "context:0",
+                    )
+                )
+            )
+            assert {
+                edge.source_subject_id: edge.source_revision_id for edge in edges
+            } == context.revisions
+            assert len(edges) == len(context.revisions)
+            assert all(edge.source_access_kind == context.kind for edge in edges)
+            if mime == "video/mp4":
+                path = tmp_path / "context-film.mp4"
+                path.write_bytes(content)
+                subprocess.run(
+                    ["ffmpeg", "-v", "error", "-threads", "1", "-i", str(path), "-f", "null", "-"],
+                    check=True,
+                    timeout=45,
+                    capture_output=True,
+                )
+            else:
+                assert content.decode("utf-8").splitlines() == [
+                    "1",
+                    "00:00:00,000 --> 00:00:02,000",
+                    "桥亭试片。",
+                ]
+    final = await agent.client.get(
+        f"/api/v1/projects/{agent.project_id}/final-film/runs/{render.id}"
+    )
+    assert final.status_code == 200, final.text
+    result = final.json()["result"]
+    assert result["export_id"] == str(export.id) and result["artifact_id"] == str(artifacts[0])
+    assert result["subtitle_artifact_id"] == str(artifacts[1])
+    assert all(identifier not in final.text for identifier in context.private_ids)
+    return artifacts
+
+
+@pytest.mark.parametrize("http_agent", ["chat_tools_vision_v1"], indirect=True)
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "completed",
+        "withdrawn",
+        "unknown",
+        "knowledge",
+        "public",
+        "public_withdrawn",
+        "knowledge_only",
+    ],
+)
+async def test_prompt_media_uses_real_current_rights_and_original_operation(
+    http_agent,
+    agent_destinations,
+    monkeypatch,
+    outcome,
+    tmp_path,
+):
+    agent = http_agent
+    binding_id, destination_id = await _context_media_binding(agent, monkeypatch)
+    store = minio_store.reset_object_store_for_tests()
+    context = await _context_origin(agent, store, outcome, tmp_path)
+    film = await _seed_film(agent, store, image_binding=binding_id)
+    thread = await _open_thread(agent, project_scope=True)
+
+    async def discuss(request):
+        assert all(identifier not in request.content.decode() for identifier in context.private_ids)
+        return _chat_text(request, "研究派生的一束石桥灯影")
+
+    agent.chat.handle = discuss
+    origin = await _accept(
+        agent,
+        thread,
+        {
+            "content": "按研究制作短片",
+            "request_key": "media-context-origin",
+            **context.attachment,
+        },
+    )
+    settled_origin = (await _settle(agent, thread, origin))["turn"]
+    assert settled_origin["status"] == "completed", settled_origin
+    async with agent.factory() as db:
+        actor, project = await _agent_scope(agent, db)
+        turn = await db.get(DirectorTurn, UUID(origin["turn_id"]))
+        assert turn is not None
+        sources = await freeze_media_context_sources(
+            db,
+            basis=read_source_basis(turn.response_summary["source_basis"]),
+            project=project,
+            actor_id=actor.id,
+            thread_id=UUID(thread),
+        )
+        [source] = sources
+        real_source = (
+            source.artifact_id if context.kind == "public_asset" else source.file_revision_id
+        )
+        assert real_source == context.source_id and source.source_revisions == context.revisions
+        assert (source.access.kind if source.access else None) == context.kind
+
+    async def plan_json(request):
+        payload = json.loads(request.content)
+        assert "研究派生的一束石桥灯影" in str(payload["messages"])
+        assert all(identifier not in request.content.decode() for identifier in context.private_ids)
+        return _chat_tool(
+            request,
+            "project_delivery_plan_propose",
+            {"complete_film": film, "max_provider_calls": 1},
+        )
+
+    agent.chat.handle = plan_json
+    draft = await _accept(
+        agent,
+        thread,
+        {
+            "content": "拟定一镜静态成片",
+            "request_key": "media-context-draft",
+            "intent": "create_goal",
+        },
+    )
+    planned = (await _settle(agent, thread, draft))["turn"]
+    assert planned["status"] == "completed" and planned["plan_id"], planned
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        plan = await db.get(DirectorMasterRunPlan, UUID(planned["plan_id"]))
+        assert plan is not None
+        facts = plan.plan_data["generation_facts"][film_media_key(1, "bridge-frame")]
+        assert facts["context_sources"] == [source.model_dump(mode="json")]
+        assert facts["egress"]["destination_revision_id"] == str(destination_id)
+    applied = await agent.client.post(
+        f"/api/v1/projects/{agent.project_id}/director/proposals/{plan.proposal_id}/apply",
+        headers=agent.headers,
+        json={"decisions": [{"item_id": str(plan.decision_ref), "decision": "accepted"}]},
+    )
+    assert applied.status_code == 200 and applied.json()["accepted"] == [str(plan.decision_ref)], (
+        applied.text
+    )
+
+    monkeypatch.setattr(director, "get_session_factory", lambda: agent.factory)
+    monkeypatch.setattr(jobs, "get_session_factory", lambda: agent.factory)
+    # Keep storage reads and writes on the actual isolated MinIO endpoint.
+    output_store = minio_store.MinioObjectStore(get_settings())
+    monkeypatch.setattr(minio_store, "_MEMORY_SINGLETON", output_store)
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        flows = {
+            flow.flow_key: flow.id
+            for flow in await db.scalars(
+                select(DirectorBusinessFlowInstance).where(
+                    DirectorBusinessFlowInstance.plan_id == plan.id,
+                )
+            )
+        }
+    media_flow = str(flows[film_media_key(1, "bridge-frame")])
+    await director.execute_business_flow({}, str(flows[STORY_FLOW_KEY]))
+    await director.execute_business_flow({}, media_flow)
+
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        nodes = list(
+            await db.scalars(select(NodeRun).where(NodeRun.project_id == agent.project_id))
+        )
+        [generation] = [node for node in nodes if node.input_snapshot.get("planned_execution")]
+        assert generation.status == "queued"
+        assert generation.input_snapshot["workbench_plan"]["planned_references"] == []
+        assert not list(await db.scalars(select(ProviderOperation)))
+
+    if outcome in {"withdrawn", "public_withdrawn"}:
+        await context.withdraw()
+
+    payload = BytesIO()
+    Image.new("RGB", (192, 108), "#204060").save(payload, format="PNG")
+    image = payload.getvalue()
+    result_url = "https://8.8.8.8/context-fixture/result.png"
+    posts = []
+
+    async def media_http(request):
+        assert request.method == "POST" and request.url.host == "api.agnes-ai.cn"
+        assert request.url.path == agnes.AGNES_IMAGE_PATH
+        request_body = json.loads(request.content)
+        assert request_body["prompt"] == "由研究转述而来的一束石桥灯影"
+        assert request_body["extra_body"] == {"response_format": "url"}
+        assert all(identifier not in request.content.decode() for identifier in context.private_ids)
+        posts.append(request.url.path)
+        if outcome == "unknown":
+            raise httpx.ReadTimeout("Synthetic response disappeared after Create", request=request)
+        return httpx.Response(200, json={"data": [{"url": result_url}]})
+
+    async def media_download(request):
+        assert request.method == "GET" and str(request.url) == result_url
+        return httpx.Response(200, headers={"Content-Type": "image/png"}, content=image)
+
+    original_runtime, original_download = (
+        agnes.AgnesRuntime.__init__,
+        media_io._download_provider_media,
+    )
+
+    def inject_runtime(self, **kwargs):
+        original_runtime(self, **{**kwargs, "transport": httpx.MockTransport(media_http)})
+
+    async def inject_download(**kwargs):
+        return await original_download(
+            **{**kwargs, "transport": httpx.MockTransport(media_download)}
+        )
+
+    monkeypatch.setattr(agnes.AgnesRuntime, "__init__", inject_runtime)
+    monkeypatch.setattr(media_io, "_download_provider_media", inject_download)
+
+    for prerequisite in nodes:
+        if prerequisite.id != generation.id and prerequisite.status == "queued":
+            try:
+                await jobs.execute_node_run({}, str(prerequisite.id))
+            except Retry:
+                continue
+    result = await jobs.execute_node_run({}, str(generation.id))
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        run = await db.get(NodeRun, generation.id)
+        assert run is not None
+        operations = list(
+            await db.scalars(
+                select(ProviderOperation).where(ProviderOperation.node_run_id == run.id)
+            )
+        )
+        if outcome in {"withdrawn", "public_withdrawn"}:
+            assert result["status"] == "failed" and not operations and not posts
+            assert run.error_code == "SOURCE_USE_BLOCKED" and run.result_artifact_id is None
+            return
+        [operation] = operations
+        assert len(posts) == 1 and operation.purpose == "primary"
+        assert operation.request_summary["execution_identity"]["resolved_references"] == []
+        assert (
+            run.input_snapshot[MEDIA_CONTEXT_SOURCE_EVIDENCE]
+            == operation.request_summary[MEDIA_CONTEXT_SOURCE_EVIDENCE]
+        )
+        evidence = MediaContextSourceEvidence.model_validate(
+            run.input_snapshot[MEDIA_CONTEXT_SOURCE_EVIDENCE]
+        )
+        assert (evidence.node_run_id, evidence.plan_id, evidence.plan_hash) == (
+            run.id,
+            plan.id,
+            plan.plan_hash,
+        )
+        assert evidence.sources == sources and evidence.egress["destination_revision_id"] == str(
+            destination_id
+        )
+        if outcome == "unknown":
+            assert operation.status == "unknown_submission" and run.result_artifact_id is None
+            assert operation.provider_operation_id is None
+            original_operation = operation.id
+        else:
+            assert result["status"] == "completed" and operation.status == "succeeded"
+            artifact_id = UUID(result["artifact_id"])
+            assert run.result_artifact_id == artifact_id
+            artifact = await db.get(Artifact, artifact_id)
+            assert artifact is not None and artifact.content_hash == sha256(image).hexdigest()
+            assert await output_store.get_bytes(object_key=artifact.object_key) == image
+            edges = list(
+                await db.scalars(
+                    select(ArtifactSourceUse).where(ArtifactSourceUse.artifact_id == artifact_id)
+                )
+            )
+            assert {
+                edge.source_subject_id: edge.source_revision_id for edge in edges
+            } == context.revisions
+            assert len(edges) == len(context.revisions)
+            for edge in edges:
+                assert edge.consumer_node_run_id == run.id and edge.input_role == "context:0"
+                assert (edge.source_project_id, edge.source_access_kind) == (
+                    context.scope,
+                    context.kind or "private",
+                )
+            assert await read_verified_production_sources(db, agent.project_id, [artifact_id]) == {
+                artifact_id: ()
+            }
+            assert await reference_source_available(db, agent.project_id, artifact_id, public=False)
+            if context.kind is None:
+                assert await vision_source_revisions(
+                    db,
+                    project_id=agent.project_id,
+                    artifact_ids=[artifact_id],
+                ) == [str(rev) for rev in context.revisions.values()]
+
+    if outcome in {"knowledge", "knowledge_only", "public"}:
+        project_path = f"/api/v1/projects/{agent.project_id}"
+        for path in (
+            f"{project_path}/director/master-runs/{plan.master_run_id}/plans/{plan.id}",
+            f"{project_path}/snapshot",
+            f"{project_path}/director/turns/{origin['turn_id']}",
+        ):
+            response = await agent.client.get(path)
+            assert response.status_code == 200, response.text
+            assert all(identifier not in response.text for identifier in context.private_ids)
+        rendered = await _finish_context_film(
+            agent, monkeypatch, flows, context, output_store, tmp_path
+        )
+        assert len(posts) == 1
+    if outcome in {"knowledge", "knowledge_only"}:
+        apparent = source.model_dump(mode="json")
+        apparent.update(
+            file_revision_id=None,
+            artifact_id=None,
+            source_revisions={},
+            content_hash=apparent["access"]["knowledge_content_hash"],
+        )
+        apparent["access"].update(source_kind="knowledge_only", source_projects={})
+        with Session(agent.database.engine) as fixture_owner:
+            accepted_empty = fixture_owner.scalar(
+                text("""
+                SELECT app.context_knowledge_only_matches(:consumer,CAST(:source AS jsonb),true,
+                    ARRAY['creation','external_processing'])
+            """),
+                {"consumer": agent.project_id, "source": json.dumps(apparent)},
+            )
+            assert accepted_empty is (outcome == "knowledge_only")
+    await context.withdraw()
+    if outcome == "unknown":
+        await director.execute_business_flow({}, media_flow)
+        await jobs.execute_node_run({}, str(generation.id))
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            current_operations = list(await db.scalars(select(ProviderOperation)))
+            assert [(op.id, op.status) for op in current_operations] == [
+                (original_operation, "unknown_submission")
+            ]
+        assert len(posts) == 1
+    else:
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            assert not await reference_source_available(
+                db,
+                agent.project_id,
+                artifact_id,
+                public=False,
+            )
+            assert await production_origins_available(
+                db,
+                agent.project_id,
+                artifact_id,
+                purpose=None,
+            )
+            with pytest.raises(ValidationAppError) as withdrawn:
+                await vision_source_revisions(
+                    db, project_id=agent.project_id, artifact_ids=[artifact_id]
+                )
+            assert withdrawn.value.details["code"] == "SOURCE_USE_BLOCKED"
+            historic = await db.get(Artifact, artifact_id)
+            assert historic is not None and historic.produced_by_run_id == generation.id
+            if outcome in {"knowledge", "knowledge_only", "public"}:
+                for delivered_id in rendered:
+                    assert await db.get(Artifact, delivered_id) is not None
+                    assert not await reference_source_available(
+                        db,
+                        agent.project_id,
+                        delivered_id,
+                        public=False,
+                    )
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])

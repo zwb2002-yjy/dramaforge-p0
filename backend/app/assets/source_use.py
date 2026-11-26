@@ -11,15 +11,20 @@ import hashlib
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
-from app.assets.from_artifact_service import read_verified_production_sources
-from app.assets.render_lineage import render_origins_available
+from app.assets.from_artifact_service import (
+    lock_artifact_source_subject_target,
+    read_media_origin_snapshots,
+    read_verified_production_sources,
+    verified_native_edit_media,
+)
+from app.assets.render_lineage import context_origins_available, render_origins_available
 from app.assets.source_use_models import (
     USE_PURPOSES,
     ArtifactSourceUse,
@@ -27,6 +32,7 @@ from app.assets.source_use_models import (
     SourceUseSubject,
 )
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import has_external_context
 
 
 def _canonical(value: object) -> str:
@@ -170,6 +176,8 @@ class SourceUseService:
         await self._session.scalar(
             select(Project.id).where(Project.id == self._project.id).with_for_update()
         )
+        if artifact_id is not None:
+            await lock_artifact_source_subject_target(self._session, self._project.id, artifact_id)
         subject = await self._subject(
             file_revision_id=file_revision_id, artifact_id=artifact_id,
         )
@@ -378,9 +386,10 @@ async def vision_source_revisions(
     artifact_ids: list[UUID],
     file_revision_ids: tuple[UUID, ...] = (),
     required_uses: frozenset[str] = frozenset({"external_processing"}),
+    production_reference_lock: bool | None = None,
 ) -> list[str]:
     """Freeze current declared uses of every private source of every attachment."""
-    from app.assets.private_edit_media import _bounded_private_graph
+    from app.assets.private_edit_media import _bounded_private_graph, _render_inputs
 
     revisions: set[str] = set()
     if file_revision_ids:
@@ -409,6 +418,7 @@ async def vision_source_revisions(
         seen: set[UUID] = set()
         frontier = {root}
         graph: dict[UUID, set[UUID]] = {}
+        original_runs: dict[UUID, tuple[UUID | None, dict[str, Any] | None]] = {}
         found = False
         for _ in range(33):
             if not frontier:
@@ -429,11 +439,37 @@ async def vision_source_revisions(
                     .limit(1025)
                 )
             )
-            if len(edges) > 1024 or any(
-                row.source_project_id != project_id or row.source_access_kind != "private"
-                for row in edges
+            if len(edges) > 1024:
+                raise _vision_denied()
+            protected = [edge for edge in edges if edge.source_access_kind != "private"]
+            edges = [edge for edge in edges if edge.source_access_kind == "private"]
+            originals = await read_media_origin_snapshots(session, project_id, frontier)
+            original_runs.update(originals)
+            derived = {edge.artifact_id for edge in protected}
+            derived.update(
+                artifact_id for artifact_id, (_, snapshot) in originals.items()
+                if snapshot is not None and has_external_context(snapshot)
+            )
+            if any(edge.source_project_id != project_id for edge in edges) or (
+                derived and production_reference_lock is None
             ):
                 raise _vision_denied()
+            if derived:
+                if any(
+                    edge.source_access_kind not in {"public_asset", "published_knowledge"}
+                    or not edge.input_role.startswith("context:") for edge in protected
+                ):
+                    raise _vision_denied()
+                for artifact_id in sorted(derived):
+                    if not await context_origins_available(
+                        session, project_id, artifact_id,
+                        purposes=["creation", "external_processing"],
+                        lock=bool(production_reference_lock),
+                    ):
+                        raise _vision_denied()
+                # The original artifact is frozen as the reference parent. Its
+                # cross-project declarations stay with that original producer.
+                found = True
             required = {row.source_subject_id for row in edges}
             subjects = list(
                 await session.scalars(
@@ -476,9 +512,28 @@ async def vision_source_revisions(
                 parent = origin[edge.source_subject_id]
                 if parent is not None:
                     parents[edge.artifact_id].add(parent)
+            for artifact_id, (run_id, snapshot) in originals.items():
+                if snapshot is None or run_id is None:
+                    continue
+                try:
+                    frozen_edges, local_parents = _render_inputs(snapshot)
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise _vision_denied() from exc
+                actual_edges = {
+                    (edge.input_role, edge.source_subject_id, edge.source_revision_id)
+                    for edge in edges if edge.artifact_id == artifact_id
+                    and edge.consumer_node_run_id == run_id
+                }
+                if not frozen_edges.issubset(actual_edges):
+                    raise _vision_denied()
+                parents[artifact_id].update(local_parents)
             graph.update(parents)
             frontier = {parent for inputs in parents.values() for parent in inputs} - seen
-        if frontier or not found or not _bounded_private_graph(graph):
+        if frontier or not _bounded_private_graph(graph):
+            raise _vision_denied()
+        if not found and seen != await verified_native_edit_media(
+            session, project_id, original_runs, require_source_basis=True,
+        ):
             raise _vision_denied()
     return sorted(revisions)
 

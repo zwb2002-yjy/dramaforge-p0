@@ -203,6 +203,7 @@ async def complete_public_render_grants(
                 ArtifactSourceUse.project_id == run.project_id,
                 ArtifactSourceUse.artifact_id == artifact.id,
                 ArtifactSourceUse.source_access_kind == "public_asset",
+                ArtifactSourceUse.input_role.not_like("context:%"),
             )
         )
     )

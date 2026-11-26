@@ -6443,7 +6443,7 @@ export interface components {
             source_facts: components["schemas"]["CompleteFilmSourceFact"][];
             /** Generation Facts */
             generation_facts: {
-                [key: string]: components["schemas"]["CompleteFilmGenerationFacts"];
+                [key: string]: components["schemas"]["CompleteFilmGenerationPreview"];
             };
             render_frame?: components["schemas"]["CompleteFilmRenderFrame"] | null;
             changes: components["schemas"]["CompleteFilmChanges"];
@@ -6527,8 +6527,11 @@ export interface components {
             shot_id: string;
             execution: components["schemas"]["ExecutionBody"];
         };
-        /** CompleteFilmGenerationFacts */
-        CompleteFilmGenerationFacts: {
+        /**
+         * CompleteFilmGenerationPreview
+         * @description Public model and compiler facts for one generation slot.
+         */
+        CompleteFilmGenerationPreview: {
             /** Model Id */
             model_id: string;
             /** Model Revision */
@@ -6573,6 +6576,7 @@ export interface components {
             /** Expected Run Revision */
             expected_run_revision: number;
             film: components["schemas"]["CompleteFilmPlanInput"];
+            base?: components["schemas"]["FilmRevisionBase"] | null;
         };
         /** CompleteFilmPreview */
         CompleteFilmPreview: {
@@ -7418,6 +7422,11 @@ export interface components {
             response_summary: {
                 [key: string]: unknown;
             };
+            /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
             /** Token Usage */
             token_usage: {
                 [key: string]: unknown;
@@ -7544,6 +7553,11 @@ export interface components {
             production_lineage: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+            /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
         };
         /** EditSessionCreateRequest */
         EditSessionCreateRequest: {
@@ -7593,6 +7607,11 @@ export interface components {
             production_lineage: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+            /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
             /**
              * Created At
              * Format: date-time
@@ -8277,6 +8296,11 @@ export interface components {
             manifest?: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+            /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
             /** Result Artifact Id */
             result_artifact_id?: string | null;
             /**
@@ -9785,6 +9809,11 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
+            /**
              * Idempotency Key
              * @default
              */
@@ -9940,6 +9969,11 @@ export interface components {
             effective_request?: {
                 [key: string]: unknown;
             };
+            /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
         };
         /** OpenCutTrack */
         OpenCutTrack: {
@@ -10165,6 +10199,11 @@ export interface components {
             decision_status: string;
             complete_film?: components["schemas"]["CompleteFilmPreview"] | null;
             film_revision?: components["schemas"]["FilmRevisionDiff"] | null;
+            /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
         };
         /**
          * PlannedReference
@@ -11072,6 +11111,11 @@ export interface components {
             response_summary: {
                 [key: string]: unknown;
             };
+            /**
+             * Source Evidence Redacted
+             * @default false
+             */
+            source_evidence_redacted: boolean;
             /** Model Binding Id */
             model_binding_id: string | null;
             /** Catalog Entry Id */

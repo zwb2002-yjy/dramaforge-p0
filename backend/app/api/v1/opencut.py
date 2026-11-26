@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from app.access.projects import ProjectService
 from app.api.deps import CurrentUser, SessionDep, require_selected_workspace
+from app.api.public_metadata import public_provider_request, public_render_metadata
 from app.assets.models import Episode, Scene, Shot
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.shared.execution_branch import experiment_id as run_experiment_id
@@ -33,6 +34,7 @@ class OpenCutTrace(BaseModel):
     reference_artifact_ids: list[UUID] = Field(default_factory=list)
     parameters: dict[str, object] = Field(default_factory=dict)
     effective_request: dict[str, object] = Field(default_factory=dict)
+    source_evidence_redacted: bool = False
 
 
 class OpenCutClip(BaseModel):
@@ -206,8 +208,10 @@ async def _trace_for_run(
             artifact_id=artifact.id if artifact is not None else None,
             source_kind="formal_artifact" if artifact is not None else "script",
         )
-    snapshot = dict(run.input_snapshot or {})
+    projected = public_render_metadata(run.input_snapshot)
+    snapshot = projected.values
     operation = operation_by_run.get(run.id)
+    request = public_provider_request(operation.request_summary if operation else None)
     raw_experiment = snapshot.get("adopted_from_experiment_id")
     adopted_experiment: UUID | None = None
     if raw_experiment is not None:
@@ -231,9 +235,9 @@ async def _trace_for_run(
         prompt=str(snapshot.get("prompt")) if snapshot.get("prompt") else None,
         reference_artifact_ids=_reference_artifact_ids(snapshot),
         parameters=parameters,
-        effective_request=(
-            dict(operation.request_summary or {}) if operation is not None else {}
-        ),
+        effective_request=request.values,
+        source_evidence_redacted=request.source_evidence_redacted
+        or projected.source_evidence_redacted,
     )
 
 

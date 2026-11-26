@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from hashlib import sha256
 from math import gcd
@@ -31,9 +32,17 @@ from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
     CompleteFilmGenerationFacts,
+    CompleteFilmGenerationPreview,
     ProductionFilmPort,
 )
-from app.director.agent_sources import AgentSourceBasis, merge_source_bases, read_source_basis
+from app.director.agent_sources import (
+    AgentSourceBasis,
+    SourceKind,
+    direct_source_basis,
+    freeze_media_context_sources,
+    merge_source_bases,
+    read_source_basis,
+)
 from app.director.business_flow_models import (
     FLOW_TERMINAL_STATUSES,
     DirectorBusinessFlowInstance,
@@ -109,6 +118,11 @@ from app.director.turn_models import DirectorTurn
 from app.editing.models import EditSession
 from app.editing.timeline_schema import timeline_hash
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import (
+    MEDIA_PLAN_CONTEXT_SOURCES,
+    PLAN_SOURCE_BASIS,
+    RENDER_PLAN_CONTEXT_SOURCES,
+)
 
 PLAN_COMMAND = "director.master_run_plan_apply"
 PLAN_SCHEMA_VERSION = "master_plan_v1"
@@ -205,6 +219,13 @@ def _film_plan_scope(run: DirectorMasterRun) -> Select[tuple[DirectorMasterRunPl
         DirectorMasterRunPlan.master_run_id == run.id,
         DirectorMasterRunPlan.project_id == run.project_id,
         DirectorMasterRunPlan.schema_version == COMPLETE_FILM_SCHEMA,
+    )
+
+
+def _film_generation_keys(film: CompleteFilmPlanInput) -> Iterator[str]:
+    return (
+        film_media_key(episode.episode_number, generation.key)
+        for episode in film.episodes for generation in episode.generations
     )
 
 
@@ -595,7 +616,7 @@ class MasterRunService:
         self, turn: DirectorTurn, *, film: CompleteFilmPlanInput | None = None,
         revision: FilmRevisionInput | None = None,
         max_provider_calls: int | None = None,
-        source_basis: AgentSourceBasis | None = None,
+        source_basis: AgentSourceBasis,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
         if (film is None) == (revision is None):
             raise ValidationAppError("必须恰好提供一个完整成片方案或冻结方案的局部修订。")
@@ -642,13 +663,8 @@ class MasterRunService:
         revision: FilmRevisionInput,
         *,
         max_provider_calls: int | None,
-        source_basis: AgentSourceBasis | None,
+        source_basis: AgentSourceBasis,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
-        if source_basis is None:
-            raise ValidationAppError("局部修订必须保留所读取方案的来源依据。")
-        source_basis = merge_source_bases(
-            source_basis, read_source_basis(base.plan_data.get("source_basis")),
-        )
         original = CompleteFilmPlanInput.model_validate(base.plan_data["complete_film"])
         film, changes, affected, preserved = revise_film_plan(original, revision)
         limit = cast(dict[str, int], base.plan_data["limits"])["max_provider_calls"]
@@ -670,12 +686,87 @@ class MasterRunService:
 
     async def propose_complete_film_for_run(
         self, *, run_id: UUID, expected_run_revision: int, film: CompleteFilmPlanInput,
+        base: FilmRevisionBase | None = None,
     ) -> DirectorMasterRunPlan:
         run = await self._locked(run_id)
+        if run.actor_id != self._actor.id:
+            raise ConflictError("仅当前目标的所有者可以提交制作计划")
         if expected_run_revision != run.revision:
             raise _state_conflict("MASTER_RUN_PLAN_STALE", "目标已变化，请重新预览")
-        plan, _ = await self._complete_film_candidate(run, film)
+        current = await self.current_plan(run)
+        if is_retired_film_plan(current):
+            raise retired_film_plan()
+        pending = await latest_pending_film_plan(self._session, run)
+        prior = pending if pending is not None else current
+        if prior is not None and base is None:
+            raise _state_conflict("MASTER_RUN_PLAN_BASE_REQUIRED", "请提交当前成片方案的准确版本。")
+        if prior is None:
+            matches = base is None and run.current_plan_id is None
+        else:
+            kind: Literal["pending", "accepted"] = "pending" if pending is not None else "accepted"
+            matches = base == _film_revision_ref(run, prior, kind) and self._film_plan_intact(prior)
+        if not matches:
+            raise _state_conflict("MASTER_RUN_PLAN_STALE", "原成片方案已变化，请重新读取。")
+        plan, _ = await self._complete_film_candidate(
+            run, film, source_basis=await self._manual_film_origin(run),
+        )
         return plan
+
+    @staticmethod
+    def _film_plan_intact(plan: DirectorMasterRunPlan) -> bool:
+        return (
+            plan.schema_version == COMPLETE_FILM_SCHEMA
+            and plan_hash(plan.schema_version, plan.plan_data) == plan.plan_hash
+        )
+
+    async def _manual_film_origin(self, run: DirectorMasterRun) -> AgentSourceBasis:
+        origin = await self._session.scalar(select(DirectorTurn).where(
+            DirectorTurn.id == run.origin_turn_id,
+            DirectorTurn.project_id == run.project_id,
+            DirectorTurn.workspace_id == run.workspace_id,
+            DirectorTurn.actor_id == run.actor_id,
+            DirectorTurn.thread_id == run.source_thread_id,
+            DirectorTurn.turn_kind == "agent",
+        ))
+        if origin is None:
+            return read_source_basis(None)
+        raw = origin.response_summary.get("source_basis")
+        kinds: tuple[SourceKind, ...] = ("research", "vision")
+        protected = [kind for kind in kinds if isinstance(origin.intent_snapshot.get(kind), dict)]
+        if (
+            "source_basis" not in origin.response_summary and not protected
+            and origin.transport_status in {"created", "not_required"}
+            and origin.response_summary.get("model_calls") in (None, 0)
+        ):
+            return AgentSourceBasis()
+        basis = read_source_basis(raw)
+        if any(direct_source_basis(origin, kind).origins[0] not in basis.origins
+               for kind in protected):
+            return read_source_basis(None)
+        return basis
+
+    async def _film_candidate_sources(
+        self, run: DirectorMasterRun, current: DirectorMasterRunPlan | None,
+        supplied: AgentSourceBasis,
+    ) -> AgentSourceBasis:
+        pending = await latest_pending_film_plan(self._session, run)
+        prior = [plan for plan in (current, pending) if plan is not None]
+        if not prior:
+            # Rejection does not make earlier protected provenance disappear.
+            historical = (await self._session.execute(
+                _film_plan_scope(run).order_by(DirectorMasterRunPlan.revision.desc()).limit(1)
+            )).scalar_one_or_none()
+            if historical is not None:
+                prior.append(historical)
+        if any(
+            plan.master_run_id != run.id or plan.project_id != run.project_id
+            or plan.created_by_actor_id != run.actor_id or not self._film_plan_intact(plan)
+            for plan in prior
+        ):
+            raise _state_conflict("MASTER_RUN_PLAN_STALE", "原成片方案已变化，请重新读取。")
+        return merge_source_bases(
+            supplied, *(read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS)) for plan in prior),
+        )
 
     async def require_revisable_film_plan(self, plan: DirectorMasterRunPlan) -> None:
         if is_retired_film_plan(plan):
@@ -688,7 +779,7 @@ class MasterRunService:
         self, run: DirectorMasterRun, film: CompleteFilmPlanInput, *,
         turn_id: UUID | None = None,
         max_provider_calls: int | None = None,
-        source_basis: AgentSourceBasis | None = None,
+        source_basis: AgentSourceBasis,
         revision_diff: FilmRevisionDiff | None = None,
         max_total_provider_calls: int | None = None,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
@@ -699,6 +790,8 @@ class MasterRunService:
             lock=True,
         )
         current = await self.current_plan(run)
+        if run.current_plan_id is not None and current is None:
+            raise _state_conflict("MASTER_RUN_PLAN_STALE", "当前成片方案已无法核对。")
         carried: FilmReceipts = {}
         dispositions: dict[str, str] = {}
         generation_facts: dict[str, object] = {}
@@ -729,6 +822,7 @@ class MasterRunService:
                 ),
                 current_story=current_story,
             )
+        sources = await self._film_candidate_sources(run, current, source_basis)
 
         if STORY_FLOW_KEY not in carried and (
             story := await existing_story_receipt(
@@ -739,11 +833,9 @@ class MasterRunService:
         if STORY_FLOW_KEY not in carried:
             await require_empty_story(self._session, self._project.id)
 
-        media_keys = (
-            film_media_key(episode.episode_number, generation.key)
-            for episode in film.episodes for generation in episode.generations
+        new_calls = sum(
+            "generate_media" not in carried.get(key, {}) for key in _film_generation_keys(film)
         )
-        new_calls = sum("generate_media" not in carried.get(key, {}) for key in media_keys)
         if max_provider_calls is not None and new_calls > max_provider_calls:
             raise ValidationAppError(
                 "计划中的新增生成超过已声明的次数上限。",
@@ -758,7 +850,10 @@ class MasterRunService:
                 "本次修订超出原方案或本次声明的累计生成次数，请核对新增操作。",
                 details={"code": "FLOW_PRODUCTION_LIMIT", "required": total_calls},
             )
-        timelines, generation_facts = await self._freeze_film_scope(film, carried, generation_facts)
+        timelines, generation_facts = await self._freeze_film_scope(
+            run, film, carried, generation_facts, sources=sources,
+        )
+        render_sources = await self._freeze_film_render_sources(run, film, carried, sources)
         flows, dependencies = complete_film_workflows(self._project.id, film)
         data: dict[str, object] = {
             "goal": film.title,
@@ -779,14 +874,8 @@ class MasterRunService:
             "timelines": timelines,
             "carried_receipts": carried,
             "generation_facts": generation_facts,
+            PLAN_SOURCE_BASIS: sources.model_dump(mode="json"),
         }
-        if source_basis is not None:
-            data["source_basis"] = source_basis.model_dump(mode="json")
-        elif turn_id is None:
-            if current is None:
-                data["source_basis"] = AgentSourceBasis().model_dump(mode="json")
-            elif "source_basis" in current.plan_data:
-                data["source_basis"] = current.plan_data["source_basis"]
         if revision_diff is not None:
             calls = revision_diff.provider_calls.model_copy(
                 update={"after_total": total_calls, "after_new": new_calls},
@@ -794,6 +883,8 @@ class MasterRunService:
             data["film_revision"] = revision_diff.model_copy(
                 update={"provider_calls": calls},
             ).model_dump(mode="json")
+        if render_sources:
+            data[RENDER_PLAN_CONTEXT_SOURCES] = render_sources
         if current is not None:
             data.update(
                 supersedes_plan_id=str(current.id), change_reason=film.title,
@@ -928,7 +1019,8 @@ class MasterRunService:
         return carried, facts
 
     async def _freeze_film_scope(
-        self, film: CompleteFilmPlanInput, carried: FilmReceipts, retained_facts: dict[str, object],
+        self, run: DirectorMasterRun, film: CompleteFilmPlanInput, carried: FilmReceipts,
+        retained_facts: dict[str, object], *, sources: AgentSourceBasis,
     ) -> tuple[dict[str, object], dict[str, object]]:
         numbers = {episode.episode_number for episode in film.episodes}
         if self._project.work_type == "serial_comic":
@@ -947,7 +1039,8 @@ class MasterRunService:
         story = carried.get(STORY_FLOW_KEY, {}).get("apply_story")
         story_episodes = cast(dict[str, dict[str, object]], story["episodes"]) if story else {}
         timelines: dict[str, object] = {}
-        gen_facts = {}
+        gen_facts: dict[str, object] = {}
+        new_generations: dict[str, CompleteFilmGenerationFacts] = {}
         for episode in film.episodes:
             number = episode.episode_number
             script = parse_script_markdown(episode.story_markdown)
@@ -991,12 +1084,11 @@ class MasterRunService:
                         )
                     gen_facts[key] = retained_facts[key]
                 else:
-                    generation_basis = await freeze_generation(
+                    new_generations[key] = await freeze_generation(
                         self._session, actor=self._actor, project=self._project, film=episode,
                         generation=generation, story_receipt=observed,
                         production=self._film_production,
                     )
-                    gen_facts[key] = generation_basis.model_dump(mode="json")
             for (identity, stage), command in identities.items():
                 frame = identities.get((identity, "image_keyframe"))
                 if stage != "video" or frame is None:
@@ -1007,7 +1099,57 @@ class MasterRunService:
                     or command.first_frame.generation_key != frame.key
                 ):
                     raise ValidationAppError("同镜头的两阶段生成须绑定到明确的首帧来源。")
+        # Freeze the actual media destinations before acquiring the source declaration locks.
+        if new_generations and sources.origins:
+            for facts in new_generations.values():
+                egress = facts.egress
+                if (
+                    egress.blockers or not egress.source_eligibility.allowed
+                    or egress.destination_revision_id is None
+                    or egress.actual_processing_location == "unknown"
+                    or facts.connection_revision_id is None
+                ):
+                    raise ValidationAppError(
+                        "无法核对派生内容的媒体处理目的地和许可。",
+                        details={"code": "MEDIA_CONTEXT_DESTINATION_UNAVAILABLE"},
+                    )
+            grants = await freeze_media_context_sources(
+                self._session, basis=sources, project=self._project,
+                actor_id=self._actor.id, thread_id=run.source_thread_id,
+            )
+            if not grants:
+                raise ValidationAppError(
+                    "无法核对派生内容的媒体来源和许可。",
+                    details={"code": "MEDIA_CONTEXT_SOURCE_UNAVAILABLE"},
+                )
+            new_generations = {
+                key: generation.model_copy(update={MEDIA_PLAN_CONTEXT_SOURCES: grants})
+                for key, generation in new_generations.items()
+            }
+        gen_facts.update({
+            key: generation.model_dump(mode="json") for key, generation in new_generations.items()
+        })
         return timelines, gen_facts
+
+    async def _freeze_film_render_sources(
+        self, run: DirectorMasterRun, film: CompleteFilmPlanInput, carried: FilmReceipts,
+        sources: AgentSourceBasis,
+    ) -> list[dict[str, object]]:
+        if not sources.origins or all(
+            "deliver" in carried.get(film_episode_key(episode.episode_number), {})
+            for episode in film.episodes
+        ):
+            return []
+        grants = await freeze_media_context_sources(
+            self._session, basis=sources, project=self._project, actor_id=self._actor.id,
+            thread_id=run.source_thread_id, purpose="render",
+        )
+        if not grants:
+            raise ValidationAppError(
+                "无法核对本地成片使用的派生内容和导出许可。",
+                details={"code": "RENDER_CONTEXT_SOURCE_UNAVAILABLE"},
+            )
+        return [grant.model_dump(mode="json") for grant in grants]
 
     async def _check_film_episode(
         self, story: dict[str, object], edit: dict[str, object] | None,
@@ -1111,7 +1253,10 @@ class MasterRunService:
                 "complete_film", "timelines", "carried_receipts", "generation_facts",
                 "provider_reservations", "new_provider_calls",
             }
-            optional |= {_PREVIOUS_FILM_CANDIDATE, "film_revision", "source_basis"}
+            optional |= {
+                _PREVIOUS_FILM_CANDIDATE, "film_revision", PLAN_SOURCE_BASIS,
+                RENDER_PLAN_CONTEXT_SOURCES,
+            }
         if required - keys or keys - required - optional:
             raise ValidationAppError(
                 "计划字段不完整或包含未知字段",
@@ -1152,16 +1297,14 @@ class MasterRunService:
             try:
                 film = CompleteFilmPlanInput.model_validate(plan_data["complete_film"])
                 generation_facts = cast(dict[str, object], plan_data["generation_facts"])
-                keys = {film_media_key(episode.episode_number, command.key)
-                        for episode in film.episodes for command in episode.generations}
+                keys = set(_film_generation_keys(film))
                 if generation_facts.keys() != keys:
                     raise ValidationAppError("成片计划缺少冻结的生成槽范围。")
                 for generation in generation_facts.values():
                     CompleteFilmGenerationFacts.model_validate(generation)
                 if "film_revision" in plan_data:
                     FilmRevisionDiff.model_validate(plan_data["film_revision"])
-                if "source_basis" in plan_data:
-                    read_source_basis(plan_data["source_basis"])
+                read_source_basis(plan_data.get(PLAN_SOURCE_BASIS))
             except ValidationError as exc:
                 raise ValidationAppError("成片计划的生成与剪辑范围不完整") from exc
             if not specs:
@@ -1358,8 +1501,15 @@ class MasterRunService:
             if STORY_FLOW_KEY not in carried:
                 await require_empty_story(self._session, self._project.id)
             frozen_facts = cast(dict[str, object], plan.plan_data["generation_facts"])
-            timelines, facts = await self._freeze_film_scope(film, carried, frozen_facts)
-            if timelines != plan.plan_data["timelines"] or facts != frozen_facts:
+            sources = read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
+            timelines, facts = await self._freeze_film_scope(
+                run, film, carried, frozen_facts, sources=sources,
+            )
+            render_sources = await self._freeze_film_render_sources(run, film, carried, sources)
+            if (
+                timelines != plan.plan_data["timelines"] or facts != frozen_facts
+                or render_sources != plan.plan_data.get(RENDER_PLAN_CONTEXT_SOURCES, [])
+            ):
                 raise _state_conflict(
                     "COMPLETE_FILM_PLAN_STALE", "素材、模型或外发许可已变化，请重新预览",
                 )
@@ -1690,7 +1840,7 @@ class MasterRunService:
                 outputs=("mp4", "srt") if episode.expects_subtitles else ("mp4",),
                 render_frame=frame, source_facts=source_facts,
                 generation_facts={
-                    command.key: CompleteFilmGenerationFacts.model_validate(
+                    command.key: CompleteFilmGenerationPreview.model_validate(
                         generation_facts[film_media_key(number, command.key)],
                     ) for command in episode.generations
                 },

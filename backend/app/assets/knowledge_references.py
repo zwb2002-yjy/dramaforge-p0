@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -24,9 +25,10 @@ from app.assets.knowledge_models import (
     ProjectKnowledgeReference,
 )
 from app.assets.knowledge_public import shared_revisions
-from app.assets.knowledge_sources import KnowledgeSources, SourceLinkInput
+from app.assets.knowledge_sources import KnowledgeMediaFile, KnowledgeSources, SourceLinkInput
 from app.assets.source_use_models import USE_PURPOSES
 from app.shared.errors import AppError, NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import KnowledgeContextPin
 
 
 class KnowledgeReferenceConflictError(AppError):
@@ -46,14 +48,30 @@ class ReferenceRead:
     availability: str
 
 
+@dataclass(frozen=True)
+class KnowledgeMediaContext:
+    entry_id: UUID
+    revision_id: UUID
+    head_revision_id: UUID
+    content_hash: str
+    pins: dict[Literal["creation", "external_processing", "export"], KnowledgeContextPin]
+    files: tuple[KnowledgeMediaFile, ...]
+    has_source_links: bool
+
+
 class KnowledgeReferenceService:
     """Caller owns commit; every operation re-checks project ownership and RLS scope."""
 
-    def __init__(self, session: AsyncSession, *, actor: User, project_id: UUID) -> None:
+    def __init__(
+        self, session: AsyncSession, *, actor: User, project_id: UUID,
+        workspace_id: UUID | None = None,
+    ) -> None:
         self.session = session
         self.actor = actor
         self.project_id = project_id
-        self.sources = KnowledgeSources(session, actor, consumer=project_id)
+        self.sources = KnowledgeSources(
+            session, actor, consumer=project_id, consumer_workspace=workspace_id,
+        )
 
     async def _project(self) -> Project:
         return await ProjectService(self.session).get_project_for_owner(
@@ -98,6 +116,7 @@ class KnowledgeReferenceService:
         known: dict[UUID, set[SourceLinkInput]] | None = None,
         grant_revisions: dict[str, str] | None = None,
         additional_uses: tuple[str, ...] = (),
+        media_files: dict[UUID, KnowledgeMediaFile] | None = None,
     ) -> bool:
         current = await self._current(entry)
         if current is None or entry.publication_status != "published":
@@ -118,7 +137,8 @@ class KnowledgeReferenceService:
         links = {link for row in rows for link in known.get(row.id, set())}
         try:
             await self.sources.resolve(
-                links, uses=required_uses, lock=lock, grant_revisions=grant_revisions
+                links, uses=required_uses, lock=lock, grant_revisions=grant_revisions,
+                media_files=media_files,
             )
         except ValidationAppError:
             return False
@@ -180,6 +200,65 @@ class KnowledgeReferenceService:
                 "source_grants": grants,
             },
             public.body,
+        )
+
+    async def media_context_snapshot(
+        self, reference_id: UUID, revision_id: UUID, content_hash: str, *,
+        purpose: Literal["provider", "render"],
+    ) -> KnowledgeMediaContext:
+        """Verify the original pin and the separate project pins for this production use."""
+        def blocked() -> ValidationAppError:
+            return ValidationAppError(
+                "固定知识版本缺少当前制作或交付所需的项目引用和来源许可",
+                details={"code": "SOURCE_USE_BLOCKED"},
+            )
+
+        uses: tuple[Literal["creation", "external_processing", "export"], ...] = (
+            ("creation", "external_processing", "export") if purpose == "render"
+            else ("creation", "external_processing")
+        )
+        refs = list(await self.session.scalars(select(ProjectKnowledgeReference).where(
+            ProjectKnowledgeReference.project_id == self.project_id,
+            ProjectKnowledgeReference.owner_user_id == self.actor.id,
+            ProjectKnowledgeReference.detached_at.is_(None),
+            ProjectKnowledgeReference.allowed_use.in_(uses),
+            ProjectKnowledgeReference.knowledge_revision_id == revision_id,
+        ).order_by(ProjectKnowledgeReference.id).with_for_update(read=True).execution_options(
+            populate_existing=True,
+        )))
+        by_use = {ref.allowed_use: ref for ref in refs}
+        if by_use.keys() != set(uses):
+            raise blocked()
+        original = by_use["external_processing"]
+        if original.id != reference_id or any(
+            ref.knowledge_entry_id != original.knowledge_entry_id for ref in refs
+        ):
+            raise blocked()
+        try:
+            entry = await self._entry(original.knowledge_entry_id)
+            pinned = await self._revision(entry.id, revision_id)
+        except NotFoundError as exc:
+            raise blocked() from exc
+        current = await self._current(entry)
+        if current is None or pinned.content_hash != content_hash:
+            raise blocked()
+        known = await self.sources.stored({pinned.id, current.id})
+        has_source_links = any(known.values())
+        files: dict[UUID, KnowledgeMediaFile] = {}
+        if (
+            not await self._usable(
+                entry, pinned, "creation", lock=True, known=known, media_files=files,
+                additional_uses=("export",) if purpose == "render" else ("external_processing",),
+            )
+            or current.id != entry.current_revision_id
+        ):
+            raise blocked()
+        pins = {
+            use: KnowledgeContextPin(id=by_use[use].id, version=by_use[use].version) for use in uses
+        }
+        return KnowledgeMediaContext(
+            entry.id, pinned.id, current.id, pinned.content_hash,
+            pins, tuple(files[file_id] for file_id in sorted(files)), has_source_links,
         )
 
     async def availability(

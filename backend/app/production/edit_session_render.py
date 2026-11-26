@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.assets.from_artifact_service import MediaSource
 from app.config import get_settings
+from app.contracts.production_film import PlannedMediaSourceProof
+from app.contracts.render_context import ManualRenderContextResolver
 from app.delivery.models import Export
 from app.editing.models import EditSession
 from app.editing.timeline_schema import (
@@ -51,8 +54,13 @@ from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
 )
+from app.production.render_context_provenance import (
+    complete_render_context_grants,
+    read_render_context,
+)
 from app.shared.db import set_node_run_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import RENDER_CONTEXT_SOURCE_EVIDENCE
 from app.storage.minio_store import ObjectStore
 from app.storage.scratch import OwnedMediaDirectory
 
@@ -71,6 +79,7 @@ async def create_edit_session_render(
     session_id: UUID,
     export_id: UUID,
     actor_id: UUID,
+    resolve_context: ManualRenderContextResolver,
 ) -> NodeRun:
     """Queue one render run for the export's frozen timeline version."""
     # The render graph and attempt sequence are shared by the project's exports.
@@ -120,11 +129,25 @@ async def create_edit_session_render(
             "frozen timeline hash no longer matches the session",
             details={"code": "RENDER_HASH_MISMATCH"},
         )
+    digest = export.timeline_hash or timeline_hash(document)
+    context = await resolve_context(
+        session, project_id=project_id, actor_id=actor_id, edit_session_id=session_id,
+        timeline_version=edit_session.version, timeline_hash=digest,
+    )
+    if context is not None and (
+        context.project_id != project_id or context.actor_id != actor_id
+        or context.execution is not None or context.edit_session_id != session_id
+        or context.timeline_version != edit_session.version or context.timeline_hash != digest
+    ):
+        raise ValidationAppError(
+            "本地渲染的来源未绑定当前剪辑。",
+            details={"code": "RENDER_CONTEXT_SOURCE_CHANGED"},
+        )
     public_inputs = await public_render_inputs(session, project_id, document)
     plan = build_render_plan(
         edit_session_id=edit_session.id,
         timeline_version=edit_session.version,
-        timeline_hash=export.timeline_hash or timeline_hash(document),
+        timeline_hash=digest,
         episode_id=edit_session.episode_id,
         document=document,
         public_visual_kinds=public_visual_media_kinds(public_inputs),
@@ -166,6 +189,8 @@ async def create_edit_session_render(
         "private_source_grants": private_sources,
         "source_hashes": {str(key): row.content_hash for key, row in sources.items()},
     }
+    if context is not None:
+        snapshot[RENDER_CONTEXT_SOURCE_EVIDENCE] = context.model_dump(mode="json")
     input_hash = _snapshot_hash(snapshot)
     _, materialized = await delivery_graph(session, project_id=project_id, actor_id=actor_id)
     node = materialized.nodes[EDIT_RENDER_NODE_KEY]
@@ -277,6 +302,9 @@ async def execute_edit_session_render(
     run: NodeRun,
     node: GraphNode,
     obj_store: Any,
+    before_planned_dispatch: (
+        Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+    ) = None,
 ) -> ExecuteNodeResult:
     """Render the frozen snapshot into MP4 + SRT and bind it to the export."""
     from app.production.timeline_renderer import (
@@ -290,6 +318,15 @@ async def execute_edit_session_render(
         raise ValidationAppError(
             "render snapshot changed", details={"code": "RENDER_SNAPSHOT_INVALID"},
         )
+
+    async def recheck_context() -> None:
+        if before_planned_dispatch is not None:
+            await before_planned_dispatch(session, run)
+        elif read_render_context(run) is not None:
+            raise ValidationAppError(
+                "本地渲染缺少可用的来源检查。",
+                details={"code": "RENDER_CONTEXT_SOURCE_UNAVAILABLE"},
+            )
     raw_instructions = snapshot.get("instructions")
     if not isinstance(raw_instructions, list) or not raw_instructions:
         raise ValidationAppError(
@@ -371,6 +408,10 @@ async def execute_edit_session_render(
         raise ValidationAppError(
             "render input hashes are invalid", details={"code": "RENDER_SNAPSHOT_INVALID"}
         )
+    if before_planned_dispatch is not None or read_render_context(run) is not None:
+        await recheck_context()
+        await session.commit()
+        await set_node_run_rls_context(session, node_run_id=run.id)
     with OwnedMediaDirectory(operation_id=run.id) as directory:
         paths: dict[str, Path] = {}
         for artifact in artifacts.values():
@@ -417,6 +458,7 @@ async def execute_edit_session_render(
                 "the frozen timeline could not be rendered",
                 details={"code": "RENDER_FAILED"},
             ) from exc
+        await recheck_context()
         await lock_active_render(session, run)
         prefix = f"projects/{run.project_id}/edit-exports/{run.id}/{uuid4()}"
         mp4_key = f"{prefix}.mp4"
@@ -434,6 +476,10 @@ async def execute_edit_session_render(
             request_summary={
                 "upload_objects": [mp4_key] + ([prefix + ".srt"] if rendered.subtitle_data else []),
                 "uploads_finished": False,
+                **(
+                    {RENDER_CONTEXT_SOURCE_EVIDENCE: snapshot[RENDER_CONTEXT_SOURCE_EVIDENCE]}
+                    if RENDER_CONTEXT_SOURCE_EVIDENCE in snapshot else {}
+                ),
             },
             response_summary={},
         )
@@ -453,6 +499,7 @@ async def execute_edit_session_render(
             )
 
     await set_node_run_rls_context(session, node_run_id=run.id)
+    await recheck_context()
     await lock_active_render(session, run)
     await session.refresh(operation, with_for_update=True)
     await session.refresh(export, with_for_update=True)
@@ -477,6 +524,7 @@ async def execute_edit_session_render(
     await complete_public_render_grants(session, run, mp4)
     await complete_private_render_grants(session, run, mp4)
     deliverable = mp4
+    subtitle: Artifact | None = None
     subtitle_artifact_id: str | None = None
     if subtitle_stored is not None:
         subtitle = await get_or_create_artifact(
@@ -507,6 +555,10 @@ async def execute_edit_session_render(
     export.completed_at = datetime.now(UTC)
     export.manifest = {
         **(export.manifest or {}),
+        **(
+            {RENDER_CONTEXT_SOURCE_EVIDENCE: snapshot[RENDER_CONTEXT_SOURCE_EVIDENCE]}
+            if RENDER_CONTEXT_SOURCE_EVIDENCE in snapshot else {}
+        ),
         "render_node_run_id": str(run.id),
         "rendered_artifact_id": str(mp4.id),
         "subtitle_artifact_id": subtitle_artifact_id,
@@ -515,6 +567,12 @@ async def execute_edit_session_render(
     run.result_artifact_id = mp4.id
     run.status = "completed"
     run.finished_at = datetime.now(UTC)
+    await session.flush()
+    await complete_render_context_grants(session, run=run, operation=operation, artifact=mp4)
+    if subtitle is not None:
+        await complete_render_context_grants(
+            session, run=run, operation=operation, artifact=subtitle,
+        )
     await append_delivery_facts_changed(
         session, project_id=run.project_id, actor_id=run.created_by,
     )

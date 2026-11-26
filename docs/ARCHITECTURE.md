@@ -345,8 +345,8 @@ KnowledgePublished/Withdrawn、SourceUseChanged、ProjectKnowledgeReferenceChang
 变更与Outbox同事务，重复/丢失通知由事实扫描恢复，不用事件副本作为研究current权威。
 知识事件不能广播到其他owner；跨Workspace共享只向同owner通知，源私有事件不跟公共频道传播原文。
 
-实际事件模型当前没有owner作用域，旧NULL project策略不能承载新知识事件。按DATA_MODEL的D4回填
-扩展scope_kind/owner_user_id、窄发现函数及SSE的显式OwnerEventScope；遗留无法归属事件不广播。
+知识决定目前写入原 EventLog/Outbox，以 actor_id 和具体知识对象归属核对；SSE 仍按已鉴权 Workspace 过滤。
+不能把 NULL project 当作所有 Owner 的广播授权；Owner 级跨 Workspace 通知并未由这些记录自动实现，不据旧阶段方案新增并行事件模式。
 不能以workspace_id=None订阅所有用户，不能伪造Project来绕过独立知识业务。
 
 ### D4验证矩阵

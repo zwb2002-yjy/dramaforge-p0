@@ -14,6 +14,11 @@ from sqlalchemy import select
 
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.public_metadata import (
+    public_provider_request,
+    public_provider_response,
+    public_render_metadata,
+)
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.batch_plan import ProductionBatchPlanRead, ProductionBatchPlanService
 from app.production.read_models import (
@@ -46,41 +51,6 @@ from app.shared.vision import (
 )
 
 router = APIRouter(tags=["production"], dependencies=[Depends(require_selected_workspace)])
-
-
-def _public_provider_request_summary(operation: ProviderOperation) -> dict[str, object]:
-    summary = dict(operation.request_summary or {})
-    return {
-        key: summary[key]
-        for key in (
-            "kind",
-            "execution_path",
-            "compiled_request",
-            "effective_request_redacted",
-            "translation_report",
-            "reference_artifact_ids",
-            "reference_fingerprints",
-            "frozen_model_binding_id",
-            "capability_manifest_hash",
-        )
-        if key in summary
-    }
-
-
-def _public_provider_response_summary(operation: ProviderOperation) -> dict[str, object]:
-    summary = dict(operation.response_summary or {})
-    return {
-        key: summary[key]
-        for key in (
-            "create_status",
-            "final_status",
-            "poll_count",
-            "query_kind",
-            "provider_reported_cost",
-            "cost_status",
-        )
-        if key in summary
-    }
 
 
 @router.get(
@@ -468,24 +438,8 @@ async def project_snapshot(
         project_id=project.id,
         name=project.name,
         node_runs=[
-            NodeRunRead(
-                id=r.id,
-                attempt_no=r.attempt_no,
-                status=r.status,
-                node_key=nodes[r.graph_node_id].node_key,
-                input_hash=r.input_hash,
-                result_artifact_id=r.result_artifact_id,
-                provider_cost=str(r.provider_cost),
-                output_summary=dict(r.output_summary or {}),
-                input_snapshot=dict(r.input_snapshot or {}),
-                idempotency_key=str(r.idempotency_key or ""),
-                started_at=r.started_at.isoformat() if r.started_at else None,
-                finished_at=r.finished_at.isoformat() if r.finished_at else None,
-                error_code=r.error_code,
-                error_summary=(r.error_summary or "")[:500] or None,
-                upstream_dependencies=dependency_by_run[r.id],
-            )
-            for r in runs
+            _node_run_read(run, nodes[run.graph_node_id], dependency_by_run[run.id])
+            for run in runs
         ],
         artifacts=[
             ArtifactRead(
@@ -504,39 +458,64 @@ async def project_snapshot(
             )
             for a in arts
         ],
-        provider_operations=[
-            ProviderOperationRead(
-                id=operation.id,
-                node_run_id=operation.node_run_id,
-                operation_kind=operation.operation_kind,
-                actual_provider=operation.actual_provider,
-                actual_model=operation.actual_model,
-                provider_request_id=operation.provider_operation_id,
-                protocol_profile=operation.protocol_profile,
-                status=operation.status,
-                request_fingerprint=operation.request_fingerprint,
-                request_summary=_public_provider_request_summary(operation),
-                response_summary=_public_provider_response_summary(operation),
-                model_binding_id=operation.model_binding_id,
-                catalog_entry_id=operation.catalog_entry_id,
-                capability_manifest_hash=operation.capability_manifest_hash,
-                connection_id=operation.connection_id,
-                provider_connection_revision_id=operation.provider_connection_revision_id,
-                credential_revision_id=operation.credential_revision_id,
-                execution_path_version=operation.execution_path_version,
-                provider_cost=(
-                    str(operation.provider_cost) if operation.provider_cost is not None else None
-                ),
-                currency=operation.currency,
-                submitted_at=(
-                    operation.submitted_at.isoformat() if operation.submitted_at else None
-                ),
-                completed_at=(
-                    operation.completed_at.isoformat() if operation.completed_at else None
-                ),
-            )
-            for operation in operations
-        ],
+        provider_operations=[_provider_operation_read(operation) for operation in operations],
+    )
+
+
+def _node_run_read(
+    run: NodeRun, node: GraphNode, dependencies: list[UpstreamDependencyRead],
+) -> NodeRunRead:
+    inputs = public_render_metadata(run.input_snapshot)
+    outputs = public_render_metadata(run.output_summary)
+    return NodeRunRead(
+        id=run.id,
+        attempt_no=run.attempt_no,
+        status=run.status,
+        node_key=node.node_key,
+        input_hash=run.input_hash,
+        result_artifact_id=run.result_artifact_id,
+        provider_cost=str(run.provider_cost),
+        output_summary=outputs.values,
+        input_snapshot=inputs.values,
+        source_evidence_redacted=inputs.source_evidence_redacted
+        or outputs.source_evidence_redacted,
+        idempotency_key=str(run.idempotency_key or ""),
+        started_at=run.started_at.isoformat() if run.started_at else None,
+        finished_at=run.finished_at.isoformat() if run.finished_at else None,
+        error_code=run.error_code,
+        error_summary=(run.error_summary or "")[:500] or None,
+        upstream_dependencies=dependencies,
+    )
+
+
+def _provider_operation_read(operation: ProviderOperation) -> ProviderOperationRead:
+    request = public_provider_request(operation.request_summary)
+    response = public_provider_response(operation.response_summary)
+    return ProviderOperationRead(
+        id=operation.id,
+        node_run_id=operation.node_run_id,
+        operation_kind=operation.operation_kind,
+        actual_provider=operation.actual_provider,
+        actual_model=operation.actual_model,
+        provider_request_id=operation.provider_operation_id,
+        protocol_profile=operation.protocol_profile,
+        status=operation.status,
+        request_fingerprint=operation.request_fingerprint,
+        request_summary=request.values,
+        response_summary=response.values,
+        source_evidence_redacted=request.source_evidence_redacted
+        or response.source_evidence_redacted,
+        model_binding_id=operation.model_binding_id,
+        catalog_entry_id=operation.catalog_entry_id,
+        capability_manifest_hash=operation.capability_manifest_hash,
+        connection_id=operation.connection_id,
+        provider_connection_revision_id=operation.provider_connection_revision_id,
+        credential_revision_id=operation.credential_revision_id,
+        execution_path_version=operation.execution_path_version,
+        provider_cost=str(operation.provider_cost) if operation.provider_cost is not None else None,
+        currency=operation.currency,
+        submitted_at=operation.submitted_at.isoformat() if operation.submitted_at else None,
+        completed_at=operation.completed_at.isoformat() if operation.completed_at else None,
     )
 
 

@@ -10,6 +10,7 @@ from app.delivery.models import Export
 from app.editing.adapter import EditingAdapter
 from app.editing.timeline_builder import build_edit_session_for_project
 from app.production.episode_delivery import EpisodeDeliveryService
+from app.workers.render_context import resolve_manual_render_context
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.unit.test_edit_session_render import _exported_session
@@ -71,7 +72,8 @@ async def test_start_freezes_one_export_and_render_per_episode(
     assert built["clips"]
 
     started = await EpisodeDeliveryService(session).start(
-        project=project, actor_id=user.id, format="mp4"
+        project=project, actor_id=user.id, format="mp4",
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
 
@@ -90,7 +92,8 @@ async def test_start_freezes_one_export_and_render_per_episode(
 
     # Replaying the batch returns the same receipt instead of a second one.
     again = await EpisodeDeliveryService(session).start(
-        project=project, actor_id=user.id, format="mp4"
+        project=project, actor_id=user.id, format="mp4",
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     assert {i.episode_number: i.export_id for i in again}[1] == export.id
@@ -135,7 +138,8 @@ async def test_one_failing_episode_does_not_abort_the_batch(session: AsyncSessio
     await session.flush()
 
     started = await EpisodeDeliveryService(session).start(
-        project=project, actor_id=user.id, format="mp4"
+        project=project, actor_id=user.id, format="mp4",
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     by_episode = {item.episode_number: item for item in started}
@@ -175,7 +179,8 @@ async def test_a_blocked_episode_recovers_after_the_cause_is_fixed(
     broken.timeline = timeline
     await session.flush()
     first = await EpisodeDeliveryService(session).start(
-        project=project, actor_id=user.id, format="mp4"
+        project=project, actor_id=user.id, format="mp4",
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     assert first[0].status == "blocked"
@@ -185,7 +190,8 @@ async def test_a_blocked_episode_recovers_after_the_cause_is_fixed(
     broken.timeline = original
     await session.flush()
     second = await EpisodeDeliveryService(session).start(
-        project=project, actor_id=user.id, format="mp4"
+        project=project, actor_id=user.id, format="mp4",
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     assert second[0].status == "started"
@@ -194,7 +200,8 @@ async def test_a_blocked_episode_recovers_after_the_cause_is_fixed(
 
     # A further re-run is idempotent: same receipt, no second export.
     third = await EpisodeDeliveryService(session).start(
-        project=project, actor_id=user.id, format="mp4"
+        project=project, actor_id=user.id, format="mp4",
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     assert third[0].export_id == second[0].export_id
@@ -223,7 +230,10 @@ async def test_failed_episode_is_visible_and_explicit_start_creates_one_local_re
     project, user, *_ = await _exported_session(session)
     await _episode_scoped_sessions(session, project.id, user.id)
     service = EpisodeDeliveryService(session)
-    first = (await service.start(project=project, actor_id=user.id))[0]
+    args = dict(
+        project=project, actor_id=user.id, resolve_context=resolve_manual_render_context,
+    )
+    first = (await service.start(**args))[0]
     await session.commit()
     previous = await session.get(NodeRun, first.node_run_id)
     receipt = await session.get(Export, first.export_id)
@@ -234,10 +244,8 @@ async def test_failed_episode_is_visible_and_explicit_start_creates_one_local_re
     read = (await service.plan(project_id=project.id))[0]
     assert read.status == "blocked" and read.node_run_id == first.node_run_id
     assert read.blockers == ("LOCAL_RENDER_INTERRUPTED",)
-    retried = (await service.start(project=project, actor_id=user.id))[0]
+    retried = (await service.start(**args))[0]
     await session.commit()
     assert retried.status == "started" and retried.export_id == first.export_id
     assert retried.node_run_id != first.node_run_id
-    assert (await service.start(project=project, actor_id=user.id))[
-        0
-    ].node_run_id == retried.node_run_id
+    assert (await service.start(**args))[0].node_run_id == retried.node_run_id

@@ -12,7 +12,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -22,6 +22,11 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.config import clear_settings_cache, get_settings
 from app.director import agent_worker
+from app.director.agent_sources import (
+    freeze_media_context_sources,
+    read_source_basis,
+    require_source_basis,
+)
 from app.director.agent_tools import ToolExecutor
 from app.director.agent_worker import execute_accepted_agent_turn
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
@@ -30,17 +35,20 @@ from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.runtime.versions import AGENT_V2
+from app.director.text_transport import content_hash
 from app.director.turn_models import DirectorTurn
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
 from app.main import create_app
 from app.production.model_tools import DirectorModelTools
+from app.providers.destinations import DestinationService
 from app.providers.litellm_gateway.client import LiteLLMGatewayClient
 from app.providers.litellm_gateway.management import GatewayManagementClient, GatewayReference
 from app.providers.litellm_gateway.management_service import GatewayModelService
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection
-from app.shared.db import get_session
+from app.shared.db import get_session, set_rls_context
+from app.shared.errors import AppError
 from app.shared.model_registry import load_all_models
 from app.shared.security import CSRF_HEADER, hash_password
 from cryptography.fernet import Fernet
@@ -158,6 +166,8 @@ class HttpAgent:
     other_shot_id: UUID
     chat: SyntheticChat
     csrf: str
+    actor_id: UUID
+    management: ProxyFixture
 
     @property
     def threads_path(self) -> str:
@@ -332,6 +342,8 @@ async def http_agent(
                 shots[1].id,
                 chat,
                 csrf.json()["csrf_token"],
+                owner.id,
+                management,
             )
         app.dependency_overrides.clear()
     finally:
@@ -340,10 +352,84 @@ async def http_agent(
         clear_settings_cache()
 
 
-async def _open_thread(agent: HttpAgent) -> str:
+async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, Project]:
+    assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
+    await set_rls_context(
+        session,
+        user_id=agent.actor_id,
+        workspace_id=agent.workspace_id,
+        project_id=agent.project_id,
+    )
+    session.info["selected_workspace_id"] = agent.workspace_id
+    actor = await session.get(User, agent.actor_id)
+    project = await session.get(Project, agent.project_id)
+    assert actor is not None and project is not None
+    return actor, project
+
+
+@pytest.fixture
+async def agent_destinations(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch):
+    """Two real destination revisions served by independent synthetic upstreams."""
+    agent = http_agent
+    original = GatewayManagementClient.__init__
+
+    def inject(self, settings, *, transport=None):
+        original(
+            self, settings, transport=transport or httpx.MockTransport(agent.management.handle)
+        )
+
+    monkeypatch.setattr(GatewayManagementClient, "__init__", inject)
+    async with agent.factory() as session:
+        actor, _ = await _agent_scope(agent, session)
+        current = await session.scalars(
+            select(ProviderConnection).where(
+                ProviderConnection.workspace_id == agent.workspace_id,
+                ProviderConnection.provider_type == "litellm",
+            )
+        ).one()
+        current_ref = GatewayReference.model_validate(current.gateway_ref)
+        alternate = await GatewayModelService(session).register(
+            workspace_id=agent.workspace_id,
+            actor=actor,
+            body=model().model_copy(
+                update={
+                    "base_url": "http://second-origin:4000/v1",
+                    "model_id": "physical-local-test",
+                    "contract_profile": current_ref.contract_profile,
+                }
+            ),
+        )
+        alternate_ref = GatewayReference.model_validate(alternate.gateway_ref)
+        await session.commit()
+
+    targets = []
+    for ref, location in ((current_ref, "external"), (alternate_ref, "local")):
+        async with agent.factory() as session:
+            actor, _ = await _agent_scope(agent, session)
+            workspace = await session.get(Workspace, agent.workspace_id)
+            assert workspace is not None
+            model_id = f"litellm/{ref.connection_id}/{ref.alias}"
+            frozen = ref.execution_reference()
+            target = await DestinationService(session, actor=actor, workspace=workspace).declare(
+                binding_ref=model_id,
+                expected_revision=0,
+                expected_configuration_hash=content_hash(frozen),
+                processing_location=location,
+                purposes=["research_text", "director_text", "vision_input"],
+            )
+            await session.commit()
+            targets.append((target.id, {"model_id": model_id, "gateway_reference": frozen}))
+    assert targets[0][0] != targets[1][0]
+    return targets
+
+
+async def _open_thread(agent: HttpAgent, *, project_scope: bool = False) -> str:
     response = await agent.client.post(
         agent.threads_path,
-        json={"scope_type": "shot", "scope_entity_id": str(agent.shot_id)},
+        json={
+            "scope_type": "project" if project_scope else "shot",
+            "scope_entity_id": str(agent.project_id if project_scope else agent.shot_id),
+        },
         headers=agent.headers,
     )
     assert response.status_code == 201, response.text
@@ -1135,12 +1221,14 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
             media.mime_type = "video/mp4" if case == "public_video" else "image/png"
             uses = SourceUseService(db, actor=owner, project=src)
             subject = media
-            if case == "public_revoked":
-                await uses.declare(
-                    artifact_id=media.id,
-                    allowed_uses=["creation", "library_reference", "external_processing"],
-                    statement="Synthetic derivative", request_key="derived",
-                )
+            if case in {"public_revoked", "public_inherited"}:
+                if case == "public_revoked":
+                    await uses.declare(
+                        artifact_id=media.id,
+                        allowed_uses=["creation", "library_reference", "external_processing"],
+                        statement="Synthetic derivative",
+                        request_key="derived",
+                    )
                 source_image = io.BytesIO()
                 Image.new("RGB", (64, 32), "#204060").save(source_image, format="PNG")
                 source_blob = await store.put_bytes(
@@ -1159,18 +1247,20 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
                     db, project=src, owner=owner, artifact=media, asset_id=version.asset_id,
                 )
             library_uses = ["library_reference"]
-            if case == "public_revoked":
+            if case in {"public_revoked", "public_inherited"}:
                 library_uses.append("creation")
+            if case == "public_inherited":
+                library_uses.extend(("external_processing", "export"))
             revision = await uses.declare(
                 artifact_id=subject.id, allowed_uses=library_uses,
                 statement="Synthetic library use", request_key="library",
             )
-            if case == "public_revoked":
+            if case in {"public_revoked", "public_inherited"}:
                 await seed_reference_result(
                     db, project=src, owner=owner, artifact=media, source=subject,
                     source_revision=revision,
                 )
-            use_version = revision.result_version
+            use_version = 0 if case == "public_inherited" else revision.result_version
             publication = await PublicAssetService(db, actor=owner).publish(
                 version.id,
                 display=PublicDisplay(name="Public frame", description="", style_labels=[]),
@@ -1187,13 +1277,129 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
     item_path = f"{links}/{link_id}/items/{item_id}"
     head = await agent.client.head(item_path + "/content")
     assert head.status_code == 200 and head.headers["ETag"] == f'"{stored.content_hash}"'
-    artifact = f"/api/v1/projects/{src.id}/artifacts/{subject.id}"
+    target = media.id if case == "public_inherited" else subject.id
+    artifact = f"/api/v1/projects/{src.id}/artifacts/{target}"
     use_headers = {**agent.headers, "X-Workspace-Id": str(ws.id)}
     part = {"kind": "public_asset", "public_asset_link_id": link_id,
             "publication_item_id": item_id, "expected_content_hash": stored.content_hash}
     if case == "public_video":
         part["transform"] = {"frame_time_ms": 750}
     return artifact, use_headers, use_version, part, item_path, link_id
+
+
+@pytest.mark.parametrize("first", ["source_read", "first_restrictive_declaration"])
+async def test_public_media_first_direct_declaration_orders_with_source_read(
+    http_agent,
+    tmp_path,
+    first,
+):
+    from io import BytesIO
+
+    from app.assets.source_use import SourceUseService
+    from app.storage.minio_store import reset_object_store_for_tests
+    from PIL import Image
+    from test_project_director_research_pg import _assert_pg_wait
+
+    agent = http_agent
+    image = BytesIO()
+    Image.new("RGB", (48, 32), "#102030").save(image, format="PNG")
+    url, _, version, part, _, _ = await _public_vision_fixture(
+        agent,
+        reset_object_store_for_tests(),
+        image.getvalue(),
+        "public_inherited",
+        tmp_path,
+    )
+    assert version == 0
+    project_id, artifact_id = (UUID(value) for value in url.split("/")[-3::2])
+    source = replace(agent, project_id=project_id, workspace_id=agent.other_workspace_id)
+    production_uses = ["creation", "external_processing"]
+
+    async def grants(session, purposes=production_uses, project=agent.project_id):
+        return (
+            await session.execute(
+                text("""
+            SELECT * FROM app.public_media_context_source(:project,:link,:item,:digest,
+                CAST(:purposes AS text[]),true)
+        """),
+                {
+                    "project": project,
+                    "link": UUID(part["public_asset_link_id"]),
+                    "item": UUID(part["publication_item_id"]),
+                    "digest": part["expected_content_hash"],
+                    "purposes": purposes,
+                },
+            )
+        ).all()
+
+    async def declare(session):
+        actor, project = await _agent_scope(source, session)
+        return await SourceUseService(session, actor=actor, project=project).declare(
+            artifact_id=artifact_id,
+            expected_version=0,
+            allowed_uses=["library_reference"],
+            statement="仅允许库中查看，撤销派生用途",
+            request_key="first-restrictive-declaration",
+        )
+
+    async with agent.factory() as session:
+        await _agent_scope(agent, session)
+        acl = (await session.execute(text("""
+            SELECT has_function_privilege(current_user,
+                'app.public_media_context_source(uuid,uuid,uuid,text,text[],boolean)','EXECUTE'),
+                has_function_privilege(current_user,'app.media_context_public_artifacts(uuid)','EXECUTE'),
+                has_function_privilege(current_user,
+                    'app.context_knowledge_only_matches(uuid,jsonb,boolean,text[])','EXECUTE')
+        """))).one()
+        assert tuple(acl) == (True, False, False)
+        for no_admission in ([], ["external_processing"], ["creation"], ["creation", "unknown"]):
+            assert not await grants(session, no_admission)
+        assert not await grants(session, project=project_id)
+        [eligible] = await grants(session)
+        assert eligible.artifact_id == artifact_id and eligible.source_project_id == project_id
+        await session.commit()
+
+    waiting = asyncio.Queue()
+    async with agent.factory() as holder:
+        if first == "source_read":
+            await _agent_scope(agent, holder)
+            assert await grants(holder)
+
+            async def run_waiter():
+                async with agent.factory() as session:
+                    waiting.put_nowait(await session.scalar(text("SELECT pg_backend_pid()")))
+                    row = await declare(session)
+                    await session.commit()
+                    return row.state
+        else:
+            await declare(holder)
+
+            async def run_waiter():
+                async with agent.factory() as session:
+                    await _agent_scope(agent, session)
+                    waiting.put_nowait(await session.scalar(text("SELECT pg_backend_pid()")))
+                    return await grants(session)
+
+        holder_pid = await holder.scalar(text("SELECT pg_backend_pid()"))
+        waiter = asyncio.create_task(run_waiter())
+        try:
+            await _assert_pg_wait(
+                agent,
+                waiter=waiter,
+                holder_pid=holder_pid,
+                waiting_pid=await asyncio.wait_for(waiting.get(), timeout=10),
+            )
+            await holder.commit()
+            assert await asyncio.wait_for(waiter, timeout=10) == (
+                "declared" if first == "source_read" else []
+            )
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+    async with agent.factory() as session:
+        await _agent_scope(agent, session)
+        assert not await grants(session)
 
 
 @pytest.mark.parametrize("http_agent", ["chat_tools_vision_v1"], indirect=True)
@@ -1473,3 +1679,102 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
                 == hashlib.sha256(preview.content).hexdigest()
             )
             assert "data:image" not in json.dumps(entry.request_snapshot)
+
+    if case in {"artifact", "file", "public_image"}:
+        async with agent.factory() as db:
+            actor, project = await _agent_scope(agent, db)
+            turn = await db.get(DirectorTurn, UUID(accepted["turn_id"]))
+            assert turn is not None
+            basis = read_source_basis(turn.response_summary["source_basis"])
+            assert [(item.turn_id, item.kind) for item in basis.origins] == [(turn.id, "vision")]
+            resolution = dict(turn.model_resolution)
+            [evidence] = await require_source_basis(
+                db,
+                basis=basis,
+                project=project,
+                actor_id=actor.id,
+                thread_id=UUID(tid),
+                model_resolution=resolution,
+            )
+            assert (
+                evidence["source_revisions"] == turn.intent_snapshot["vision"]["source_revisions"]
+            )
+            assert evidence["egress"]["destination_revision_id"] == route.json()["id"]
+            assert "data:image" not in json.dumps(evidence)
+            with pytest.raises(AppError) as media_denied:
+                await freeze_media_context_sources(
+                    db,
+                    basis=basis,
+                    project=project,
+                    actor_id=actor.id,
+                    thread_id=UUID(tid),
+                )
+            expected = "SOURCE_USE_BLOCKED"
+            assert media_denied.value.details["code"] == expected
+        current_version = grant.json()["result_version"]
+        upgrade = await agent.client.put(
+            artifact + "/source-use",
+            headers=use_headers,
+            json={
+                "expected_version": current_version,
+                "state": "declared",
+                "allowed_uses": ["creation", "external_processing", "library_reference", "export"]
+                if public
+                else ["creation", "external_processing"],
+                "statement": "授予两项许可",
+                "request_key": "grant-media-context",
+            },
+        )
+        assert upgrade.status_code == 200, upgrade.text
+        current_version = upgrade.json()["result_version"]
+        async with agent.factory() as db:
+            actor, project = await _agent_scope(agent, db)
+            [vision] = await freeze_media_context_sources(
+                db,
+                basis=basis,
+                project=project,
+                actor_id=actor.id,
+                thread_id=UUID(tid),
+            )
+            assert (
+                vision.origin_turn_id == turn.id
+                and vision.content_hash == part["expected_content_hash"]
+            )
+            assert (
+                str(vision.artifact_id)
+                if case in {"artifact", "public_image"}
+                else str(vision.file_revision_id)
+            ) == (
+                artifact.rsplit("/", 1)[1]
+                if public
+                else part["artifact_id"]
+                if case == "artifact"
+                else part["file_revision_id"]
+            )
+            assert {str(revision) for revision in vision.source_revisions.values()} == {
+                upgrade.json()["revision_id"],
+            }
+        withdrawn = await agent.client.put(
+            artifact + "/source-use",
+            headers=use_headers,
+            json={
+                "expected_version": current_version,
+                "state": "revoked",
+                "allowed_uses": [],
+                "request_key": "revoke-derived-vision",
+            },
+        )
+        assert withdrawn.status_code == 200, withdrawn.text
+        async with agent.factory() as db:
+            actor, project = await _agent_scope(agent, db)
+            with pytest.raises(AppError) as denied_basis:
+                await require_source_basis(
+                    db,
+                    basis=basis,
+                    project=project,
+                    actor_id=actor.id,
+                    thread_id=UUID(tid),
+                    model_resolution=resolution,
+                )
+            assert denied_basis.value.details["code"] == "SOURCE_USE_BLOCKED"
+        assert len(agent.chat.requests) == 2

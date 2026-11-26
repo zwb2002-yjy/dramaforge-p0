@@ -17,6 +17,7 @@ from app.production.final_film import (
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.db import set_rls_context
 from app.storage.minio_store import get_object_store
+from app.workers.render_context import resolve_manual_render_context
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_phase5_restart_recovery_pg import pg_session as pg_session
@@ -45,6 +46,7 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         actor_id=user.id,
         idempotency_key=key,
         name="PG subtitle",
+        resolve_context=resolve_manual_render_context,
     )
     # Change live dialogue after dispatch; output must use the frozen default.
     shots[0].dialogue = "Do not leak new dialogue into the queued version"
@@ -57,6 +59,7 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         actor_id=user.id,
         idempotency_key=key,
         name="PG subtitle",
+        resolve_context=resolve_manual_render_context,
     )
     assert replay.node_run_id == queued.node_run_id
     run = await session.get(NodeRun, queued.node_run_id)
@@ -136,6 +139,7 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         actor_id=user.id,
         idempotency_key=f"pg-srt:{uuid4().hex}",
         name="Muted subtitle revision",
+        resolve_context=resolve_manual_render_context,
     )
     second_run = await session.get(NodeRun, second.node_run_id)
     second_run.status = "running"

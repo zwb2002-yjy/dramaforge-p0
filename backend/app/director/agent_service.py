@@ -2555,18 +2555,6 @@ class DirectorAgentService:
                             and "max_provider_calls" not in plan_input.model_fields_set
                         )
                         max_calls = None if inherit_cap else plan_input.max_provider_calls
-                        inherited_calls = base.plan_data.get("new_provider_calls") if base else 0
-                        creates_media = (
-                            max_calls != 0 if max_calls is not None else inherited_calls != 0
-                        )
-                        if creates_media and any(
-                            source.kind == "research" for source in sources.origins
-                        ):
-                            raise ValidationAppError(
-                                "所选研究只授权当前文字协作。计划可使用已许可素材制作，"
-                                "新增供应商生成须另按对应媒体用途核对来源许可。",
-                                details={"code": "ToolPermissionDenied"},
-                            )
                         async with session.begin_nested():
                             plan, proposal_id = await planner.propose_complete_film(
                                 turn, film=plan_input.complete_film,

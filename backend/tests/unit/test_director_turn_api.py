@@ -149,6 +149,51 @@ def test_turn_read_list_are_scoped_and_typed(
     assert cross_project.status_code == 404
 
 
+def test_turn_http_omits_internal_source_grants_and_keeps_the_user_request(api) -> None:
+    client, factory = api
+    workspace_id = _register(client)
+    project_id = _project(client, workspace_id, "Protected turn")
+    source_project = _project(client, workspace_id, "Unrelated source")
+    turn = _seed_turn(factory, workspace_id=workspace_id, project_id=project_id)
+    source_file, source_subject, source_revision, public_link = (str(uuid4()) for _ in range(4))
+    proof = {"project": source_project, "file": source_file,
+             "revisions": {source_subject: source_revision}}
+    request = {
+        "task": "shot_director_suggestion", "source_admissions": [proof],
+        "request": {"content": "Keep the phrase source_basis.", "link_id": public_link},
+    }
+    response = {"actual_model": "fixture", "source_basis": proof, "tool_source_bases": {"a": proof}}
+
+    async def seed() -> None:
+        async with factory() as session:
+            row = await session.get(DirectorTurn, turn.id)
+            assert row is not None
+            row.intent_snapshot = {"user_instruction": "Keep the bridges", "source_basis": proof}
+            row.request_summary = request
+            row.response_summary = response
+            await session.commit()
+
+    _run(seed())
+    result = client.get(f"/api/v1/projects/{project_id}/director/turns/{turn.id}")
+    assert result.status_code == 200, result.text
+    data = result.json()
+    assert data["source_evidence_redacted"] is True
+    assert data["request_summary"]["request"] == request["request"]
+    assert data["intent_snapshot"] == {"user_instruction": "Keep the bridges"}
+    assert data["response_summary"] == {"actual_model": "fixture"}
+    assert data["context_hash"] == turn.context_hash and data["output_hash"] == turn.output_hash
+    for identity in (source_project, source_file, source_subject, source_revision):
+        assert identity not in result.text
+
+    async def check_original() -> None:
+        async with factory() as session:
+            row = await session.get(DirectorTurn, turn.id)
+            assert row is not None and row.request_summary == request
+            assert row.response_summary == response and row.intent_snapshot["source_basis"] == proof
+
+    _run(check_original())
+
+
 def test_legacy_turn_mutation_routes_are_not_served(api: tuple[TestClient, Any]) -> None:
     client, factory = api
     workspace_id = _register(client)

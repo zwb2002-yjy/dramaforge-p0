@@ -19,9 +19,10 @@ from app.assets.from_artifact_service import (
     read_verified_production_sources,
     verified_native_edit_media,
 )
-from app.assets.render_lineage import render_origins_available
+from app.assets.render_lineage import context_origins_available, render_origins_available
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
 from app.shared.errors import ValidationAppError
+from app.shared.production_source_evidence import has_external_context
 
 EditMediaKind = Literal["image", "video", "audio"]
 EditUsePurpose = Literal["creation", "export"]
@@ -134,7 +135,7 @@ async def read_private_edit_media(
 async def private_source_revisions(
     session: AsyncSession, project_id: UUID, artifact_id: UUID, *, purpose: EditUsePurpose,
 ) -> dict[UUID, UUID]:
-    """Recheck the bounded, entirely private dependency closure for this purpose."""
+    """Recheck an adopted asset and return only consumer-project declarations."""
     def denied() -> ValidationAppError:
         return ValidationAppError(
             "素材的当前来源用途或引用范围不允许本次剪辑",
@@ -154,9 +155,13 @@ async def private_source_revisions(
         uses = list(await session.scalars(select(ArtifactSourceUse).where(
             ArtifactSourceUse.project_id == project_id, ArtifactSourceUse.artifact_id.in_(frontier),
         ).limit(1025)))
-        if len(uses) > 1024 or any(
-            use.source_project_id != project_id or use.source_access_kind != "private"
-            for use in uses
+        if len(uses) > 1024:
+            raise denied()
+        protected = [use for use in uses if use.source_access_kind != "private"]
+        uses = [use for use in uses if use.source_access_kind == "private"]
+        if any(use.source_project_id != project_id for use in uses) or any(
+            use.source_access_kind not in {"public_asset", "published_knowledge"}
+            or not use.input_role.startswith("context:") for use in protected
         ):
             raise denied()
         required = {use.source_subject_id for use in uses}
@@ -187,6 +192,18 @@ async def private_source_revisions(
         originals = await read_media_origin_snapshots(session, project_id, frontier)
         if set(originals) != frontier:
             raise denied()
+        derived = {use.artifact_id for use in protected}
+        derived.update(
+            artifact_id for artifact_id, (_, snapshot) in originals.items()
+            if snapshot is not None and has_external_context(snapshot)
+        )
+        for derived_artifact in sorted(derived):
+            if not await context_origins_available(
+                session, project_id, derived_artifact,
+                purposes=["creation", "export"] if purpose == "export" else ["creation"],
+                lock=purpose == "export",
+            ):
+                raise denied()
         production_sources = await read_verified_production_sources(session, project_id, frontier)
         if set(production_sources) != frontier:
             raise denied()

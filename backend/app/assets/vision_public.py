@@ -1,16 +1,19 @@
 """Resolve a fixed library member without entering the source project's private scope."""
 
 import hashlib
+import json
 from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.from_artifact_service import MediaSource
 from app.assets.public_assets import _sqlite_public_item_sql
 from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import PublicContextAccess
 from app.shared.vision import PublicVisionInput
 
 
@@ -28,10 +31,10 @@ def _sqlite_sql() -> str:
     )
 
 
-async def public_visual_source(
+async def _public_visual_row(
     session: AsyncSession, project_id: UUID, part: PublicVisionInput, *,
-    preview: bool = False, lock: bool = False,
-) -> tuple[MediaSource, str]:
+    preview: bool, lock: bool,
+) -> RowMapping | None:
     ids = {"project": project_id, "link": part.public_asset_link_id,
            "item": part.publication_item_id}
     if session.get_bind().dialect.name == "postgresql":
@@ -44,11 +47,18 @@ async def public_visual_source(
             "JOIN workspaces w ON p.workspace_id=w.id WHERE p.id=:project"
         ), {"project": project_id.hex})).one_or_none()
         if scope is None:
-            raise NotFoundError("公共画面不可用")
+            return None
         selected = session.info.get("selected_workspace_id") or scope.workspace_id
         params = {key: value.hex for key, value in ids.items()}
         params.update(preview=preview, actor=scope.owner_user_id, workspace=UUID(str(selected)).hex)
-    row = (await session.execute(stmt, params)).mappings().one_or_none()
+    return (await session.execute(stmt, params)).mappings().one_or_none()
+
+
+async def public_visual_source(
+    session: AsyncSession, project_id: UUID, part: PublicVisionInput, *,
+    preview: bool = False, lock: bool = False,
+) -> tuple[MediaSource, str]:
+    row = await _public_visual_row(session, project_id, part, preview=preview, lock=lock)
     if row is None:
         if preview:
             raise NotFoundError("公共画面不可用")
@@ -61,3 +71,60 @@ async def public_visual_source(
     stamp = "|".join([str(part.public_asset_link_id), str(part.publication_item_id), *revisions])
     values.update(id=UUID(str(values["id"])), project_id=UUID(str(values["project_id"])))
     return MediaSource(**values), hashlib.sha256(stamp.encode()).hexdigest()
+
+
+async def public_media_context_source(
+    session: AsyncSession, project_id: UUID, part: PublicVisionInput, *, uses: frozenset[str],
+) -> tuple[UUID, PublicContextAccess, dict[UUID, UUID]]:
+    """Lock the fixed library member and read only its declaration identities."""
+    def blocked() -> ValidationAppError:
+        return ValidationAppError(
+            "固定公共画面缺少本次制作或交付的来源许可",
+            details={"code": "SOURCE_USE_BLOCKED"},
+        )
+
+    if session.get_bind().dialect.name == "postgresql":
+        rows = (await session.execute(text(
+            "SELECT * FROM app.public_media_context_source("
+            ":project,:link,:item,:content_hash,CAST(:purposes AS text[]),true)"
+        ), {
+            "project": project_id, "link": part.public_asset_link_id,
+            "item": part.publication_item_id, "content_hash": part.expected_content_hash,
+            "purposes": sorted(uses),
+        })).mappings().all()
+        if not rows or len({
+            (row["artifact_id"], row["link_version"], row["publication_revision"])
+            for row in rows
+        }) != 1 or any(row["content_hash"] != part.expected_content_hash for row in rows):
+            raise blocked()
+        first = rows[0]
+        artifact_id = UUID(str(first["artifact_id"]))
+        link_version = first["link_version"]
+        publication_revision = first["publication_revision"]
+    else:
+        member = await _public_visual_row(session, project_id, part, preview=True, lock=False)
+        if member is None or member["content_hash"] != part.expected_content_hash:
+            raise blocked()
+        artifact_id = UUID(str(member["id"]))
+        link_version = member["link_version"]
+        publication_revision = member["publication_revision"]
+        rows = (await session.execute(text(_sqlite_media_context_sql()), {
+            "artifact": artifact_id.hex, "uses": json.dumps(sorted({*uses, "library_reference"})),
+        })).mappings().all()
+    if not rows or len(rows) > 1024:
+        raise blocked()
+    projects = {
+        UUID(str(row["subject_id"])): UUID(str(row["source_project_id"])) for row in rows
+    }
+    revisions = {UUID(str(row["subject_id"])): UUID(str(row["revision_id"])) for row in rows}
+    return artifact_id, PublicContextAccess(
+        source_projects=projects, public_asset_link_id=part.public_asset_link_id,
+        publication_item_id=part.publication_item_id, link_version=link_version,
+        publication_revision=publication_revision,
+    ), revisions
+
+
+@lru_cache(maxsize=1)
+def _sqlite_media_context_sql() -> str:
+    template = Path(__file__).with_name("sql") / "public_media_context_eligibility_v1.sql"
+    return template.read_text(encoding="utf-8")

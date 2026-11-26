@@ -8,29 +8,42 @@ from pydantic import ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.models import Project
 from app.assets.models import Shot
 from app.contracts.planned_execution import PlannedExecution
-from app.contracts.production_film import CompleteFilmDraftGeneration
+from app.contracts.production_film import (
+    CompleteFilmDraftGeneration,
+    CompleteFilmGenerationFacts,
+    PlannedMediaSourceProof,
+)
+from app.director.agent_sources import freeze_media_context_sources, read_source_basis
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
     DirectorBusinessFlowStep,
     DirectorBusinessFlowStepAttempt,
 )
 from app.director.complete_film_inputs import require_complete_film_episode_input
-from app.director.master_run_models import DirectorMasterRunPlan
+from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.plan_retirement import is_retired_film_plan, retired_film_plan
 from app.director.planned_dispatch import planned_execution_expired, require_planned_execution
 from app.execution.models import NodeRun
 from app.production.film_port import require_film_first_frame
 from app.production.planned_selection import PlannedTechnicalSelection, matches_planned_first_frame
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.production_source_evidence import (
+    PLAN_SOURCE_BASIS,
+    media_execution_hash,
+    production_source_error,
+)
+from app.workers.render_context import require_manual_render_sources, require_planned_render_sources
 
 
-async def require_node_run_dispatch(session: AsyncSession, run: NodeRun) -> None:
+async def require_node_run_dispatch(
+    session: AsyncSession, run: NodeRun,
+) -> PlannedMediaSourceProof | None:
     snapshot = run.input_snapshot or {}
     if snapshot.get("planned_execution") is not None:
-        await require_planned_node_run(session, run)
-        return
+        return await require_planned_node_run(session, run)
     prior_plans = await session.scalars(select(DirectorMasterRunPlan).join(
         DirectorBusinessFlowStepAttempt,
         DirectorBusinessFlowStepAttempt.plan_id == DirectorMasterRunPlan.id,
@@ -45,6 +58,9 @@ async def require_node_run_dispatch(session: AsyncSession, run: NodeRun) -> None
     ))
     if any(is_retired_film_plan(plan) for plan in prior_plans):
         raise retired_film_plan()
+    if snapshot.get("node_key") in {"final_film_assembly", "edit_session_render"}:
+        await require_manual_render_sources(session, run)
+    return None
 
 
 async def _require_current_first_frame(
@@ -125,7 +141,58 @@ async def _require_current_first_frame(
         raise planned_execution_expired()
 
 
-async def require_planned_node_run(session: AsyncSession, run: NodeRun) -> None:
+async def _planned_media_source_proof(
+    session: AsyncSession, *, run: NodeRun, scope: PlannedExecution, plan: DirectorMasterRunPlan,
+    attempt: DirectorBusinessFlowStepAttempt,
+) -> PlannedMediaSourceProof:
+    from app.director.complete_film_plan import film_media_key
+
+    number = attempt.input_snapshot.get("episode_number")
+    key = attempt.input_snapshot.get("generation_key")
+    facts = plan.plan_data.get("generation_facts")
+    if type(number) is not int or not isinstance(key, str) or not isinstance(facts, dict):
+        raise planned_execution_expired()
+    source_basis = read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
+    try:
+        generation = CompleteFilmGenerationFacts.model_validate(
+            facts.get(film_media_key(number, key)),
+        )
+    except ValidationError as exc:
+        raise production_source_error() from exc
+    if bool(source_basis.origins) != bool(generation.context_sources):
+        raise production_source_error()
+    async def recheck() -> None:
+        if not source_basis.origins:
+            return
+        project = await session.get(Project, scope.project_id)
+        thread_id = await session.scalar(select(DirectorMasterRun.source_thread_id).where(
+            DirectorMasterRun.id == scope.master_run_id,
+            DirectorMasterRun.project_id == scope.project_id,
+            DirectorMasterRun.workspace_id == scope.workspace_id,
+            DirectorMasterRun.actor_id == scope.actor_id,
+        ))
+        if project is None or thread_id is None:
+            raise planned_execution_expired()
+        current = await freeze_media_context_sources(
+            session, basis=source_basis, project=project, actor_id=scope.actor_id,
+            thread_id=thread_id,
+        )
+        if current != generation.context_sources:
+            raise ValidationAppError(
+                "成片上下文来源的媒体许可已变化",
+                details={"code": "SOURCE_USE_BLOCKED"},
+            )
+
+    return PlannedMediaSourceProof(
+        scope=scope, node_run_id=run.id, episode_number=number, generation_key=key,
+        source_basis_hash=media_execution_hash(source_basis.model_dump(mode="json")),
+        generation=generation, recheck=recheck,
+    )
+
+
+async def require_planned_node_run(
+    session: AsyncSession, run: NodeRun,
+) -> PlannedMediaSourceProof | None:
     """Match the one committed attempt receipt before starting a new dispatch."""
     from app.director.complete_film_plan import complete_film_story_matches
 
@@ -169,6 +236,12 @@ async def require_planned_node_run(session: AsyncSession, run: NodeRun) -> None:
                 "成片任务所依据的剧本或镜头已变化",
                 details={"code": "COMPLETE_FILM_INPUT_CHANGED"},
             )
+        episode_number = story.get("episode_number")
+        if type(episode_number) is not int:
+            raise planned_execution_expired()
+        await require_planned_render_sources(
+            session, run, scope=scope, plan=plan, episode_number=episode_number,
+        )
 
     if attempt.action_key == "complete_film.generate_media":
         story = (attempt.receipt_ref or {}).get("story")
@@ -197,6 +270,9 @@ async def require_planned_node_run(session: AsyncSession, run: NodeRun) -> None:
             shot_id=UUID(shot_id),
             shot_version=shot_version,
             workbench=planned,
+        )
+        return await _planned_media_source_proof(
+            session, run=run, scope=scope, plan=plan, attempt=attempt,
         )
     elif raw_selections := snapshot.get("technical_selections"):
         if not isinstance(raw_selections, list):
@@ -229,3 +305,4 @@ async def require_planned_node_run(session: AsyncSession, run: NodeRun) -> None:
                 or (row.receipt_ref or {}).get("technical_selection") != raw
             ):
                 raise planned_execution_expired()
+    return None

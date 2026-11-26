@@ -20,6 +20,7 @@ class NodeRunRead(BaseModel):
     provider_cost: str
     output_summary: dict[str, object]
     input_snapshot: dict[str, object] = Field(default_factory=dict)
+    source_evidence_redacted: bool = False
     idempotency_key: str = ""
     started_at: str | None = None
     finished_at: str | None = None
@@ -65,6 +66,7 @@ class ProviderOperationRead(BaseModel):
     request_fingerprint: str
     request_summary: dict[str, object]
     response_summary: dict[str, object]
+    source_evidence_redacted: bool = False
     model_binding_id: UUID | None
     catalog_entry_id: UUID | None
     capability_manifest_hash: str | None

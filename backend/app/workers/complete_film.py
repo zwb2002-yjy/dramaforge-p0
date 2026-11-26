@@ -58,6 +58,7 @@ from app.production.planned_selection import (
 )
 from app.production.series_delivery import verify_delivery_target
 from app.shared.errors import ConflictError, ValidationAppError
+from app.workers.render_context import freeze_planned_render_context
 
 
 def _invalid(message: str) -> ValidationAppError:
@@ -577,12 +578,19 @@ async def _queue_export(
     session: AsyncSession,
     *,
     scope: PlannedExecution,
+    plan: DirectorMasterRunPlan,
+    episode_number: int,
     saved: dict[str, object],
     story: dict[str, object],
     title: str,
     technical_selections: tuple[PlannedTechnicalSelection, ...],
 ) -> dict[str, object]:
     edit = await _load_saved_edit(session, scope.project_id, saved)
+    render_context = await freeze_planned_render_context(
+        session, scope=scope, plan=plan, episode_number=episode_number,
+        edit_session_id=edit.id, timeline_version=edit.version,
+        timeline_hash=timeline_hash(edit.timeline),
+    )
     job = await queue_final_film_render(
         session,
         project_id=scope.project_id,
@@ -593,6 +601,7 @@ async def _queue_export(
         name=title,
         planned_execution=scope,
         technical_selections=technical_selections,
+        render_context=render_context,
     )
     return {**saved, "node_run_id": str(job.node_run_id), "story": story}
 
@@ -804,6 +813,8 @@ async def execute_complete_film_step(
             return await _queue_export(
                 session,
                 scope=scope,
+                plan=plan,
+                episode_number=episode.episode_number,
                 saved=saved,
                 story=current_story,
                 title=episode.title,

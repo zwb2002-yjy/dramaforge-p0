@@ -19,6 +19,11 @@ from sqlalchemy import select
 from app.access.models import User
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.public_metadata import (
+    public_render_metadata,
+    public_source_metadata,
+    public_timeline_metadata,
+)
 from app.assets.private_edit_media import EditAssetSourcePage, list_private_edit_media
 from app.delivery.models import Export
 from app.director.editing_repair import (
@@ -45,6 +50,7 @@ from app.production.final_film import TimelinePreviewRead, preview_timeline
 from app.production.series_delivery import SeriesDeliverySummary, series_delivery_summary
 from app.production.session_exports import SessionExports
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.workers.render_context import resolve_manual_render_context
 
 router = APIRouter(tags=["editing"], dependencies=[Depends(require_selected_workspace)])
 
@@ -115,6 +121,7 @@ class EditSessionRead(BaseModel):
     version: int
     timeline: dict[str, JsonValue]
     production_lineage: dict[str, JsonValue]
+    source_evidence_redacted: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -128,6 +135,7 @@ class EditExportRead(BaseModel):
     duration_seconds: float
     clips: list[dict[str, JsonValue]]
     production_lineage: dict[str, JsonValue]
+    source_evidence_redacted: bool = False
 
 
 class EditingDirectorSuggestionRead(BaseModel):
@@ -165,6 +173,10 @@ def _reject_production_lineage(value: object, *, path: str = "timeline") -> None
 
 
 def _edit_session_read(row: EditSession) -> EditSessionRead:
+    timeline = public_timeline_metadata(row.timeline)
+    lineage = public_source_metadata(
+        row.production_lineage, paths=(("clips", "*"), ("shots", "*")),
+    )
     return EditSessionRead(
         id=row.id,
         project_id=row.project_id,
@@ -172,8 +184,10 @@ def _edit_session_read(row: EditSession) -> EditSessionRead:
         name=row.name,
         status=row.status,
         version=row.version,
-        timeline=cast(dict[str, JsonValue], dict(row.timeline or {})),
-        production_lineage=cast(dict[str, JsonValue], dict(row.production_lineage or {})),
+        timeline=cast(dict[str, JsonValue], timeline.values),
+        production_lineage=cast(dict[str, JsonValue], lineage.values),
+        source_evidence_redacted=timeline.source_evidence_redacted
+        or lineage.source_evidence_redacted,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -381,6 +395,7 @@ class ExportReceiptRead(BaseModel):
     timeline_version: int | None = None
     timeline_hash: str | None = None
     manifest: dict[str, JsonValue] = Field(default_factory=dict)
+    source_evidence_redacted: bool = False
     result_artifact_id: UUID | None = None
     created_at: datetime
 
@@ -393,6 +408,7 @@ class EditSessionExportRequest(BaseModel):
 
 
 def _export_read(row: Export) -> ExportReceiptRead:
+    manifest = public_render_metadata(row.manifest)
     return ExportReceiptRead(
         id=row.id,
         project_id=row.project_id,
@@ -402,7 +418,8 @@ def _export_read(row: Export) -> ExportReceiptRead:
         status=row.status,
         timeline_version=row.timeline_version,
         timeline_hash=row.timeline_hash,
-        manifest=cast(dict[str, JsonValue], dict(row.manifest or {})),
+        manifest=cast(dict[str, JsonValue], manifest.values),
+        source_evidence_redacted=manifest.source_evidence_redacted,
         result_artifact_id=row.result_artifact_id,
         created_at=row.created_at,
     )
@@ -474,6 +491,7 @@ async def create_export_render(
         session_id=export.edit_session_id,
         export_id=export.id,
         actor_id=user.id,
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     return ExportRenderRead(
@@ -596,7 +614,8 @@ async def start_episode_deliveries(
     """Freeze an export and a render run for every ready episode."""
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     items = await EpisodeDeliveryService(session).start(
-        project=project, actor_id=user.id, format=format
+        project=project, actor_id=user.id, format=format,
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     return _delivery_read(project_id, items)
@@ -772,7 +791,10 @@ async def export_edit_session(
         project_id=project_id,
         session_id=session_id,
     )
-    return EditExportRead.model_validate(manifest)
+    projected = public_timeline_metadata(manifest)
+    return EditExportRead.model_validate({
+        **projected.values, "source_evidence_redacted": projected.source_evidence_redacted,
+    })
 
 
 __all__ = [

@@ -209,9 +209,20 @@ async def test_complete_film_goal_via_project_conversation(http_agent, monkeypat
     paused = await control("pause", running["revision"])
     assert paused["status"] == "paused"
     old_revision = paused["result_revision"]
+
+    def base_ref(candidate, kind):
+        return {
+            "kind": kind,
+            "plan_id": candidate["id"],
+            "plan_revision": candidate["revision"],
+            "plan_hash": candidate["plan_hash"],
+            "run_revision": old_revision,
+        }
+
     replacement_body = {
         "expected_run_revision": old_revision,
         "film": {**film, "title": "Bridge at dusk"},
+        "base": base_ref(plan, "accepted"),
     }
 
     async def propose(body):
@@ -223,10 +234,21 @@ async def test_complete_film_goal_via_project_conversation(http_agent, monkeypat
 
     stale = await propose({**replacement_body, "expected_run_revision": old_revision - 1})
     assert stale.status_code == 409
+    missing = await propose({
+        key: value for key, value in replacement_body.items() if key != "base"
+    })
+    assert missing.status_code == 409 and "MASTER_RUN_PLAN_BASE_REQUIRED" in missing.text
+    wrong_hash = await propose({
+        **replacement_body, "base": {**replacement_body["base"], "plan_hash": "0" * 64},
+    })
+    assert wrong_hash.status_code == 409 and "MASTER_RUN_PLAN_STALE" in wrong_hash.text
     proposed = await propose(replacement_body)
     assert proposed.status_code == 201, proposed.text
     replacement = proposed.json()
-    assert (await propose(replacement_body)).json() == replacement
+    stale_base = await propose(replacement_body)
+    assert stale_base.status_code == 409 and "MASTER_RUN_PLAN_STALE" in stale_base.text
+    pending_body = {**replacement_body, "base": base_ref(replacement, "pending")}
+    assert (await propose(pending_body)).json() == replacement
     assert replacement["decision_status"] == "pending"
     assert (await agent.client.get(path)).json()["current_plan_id"] == plan["id"]
 
@@ -236,7 +258,8 @@ async def test_complete_film_goal_via_project_conversation(http_agent, monkeypat
         db.commit()
     stale_apply = await approve(replacement)
     assert stale_apply.json()["failed"] and not stale_apply.json()["accepted"], stale_apply.text
-    refreshed = await propose(replacement_body)
+    refreshed = await propose(pending_body)
+    assert refreshed.status_code == 201, refreshed.text
     refreshed_plan = refreshed.json()
     assert refreshed_plan["id"] != replacement["id"]
     approved = await approve(refreshed_plan)

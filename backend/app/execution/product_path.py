@@ -13,6 +13,7 @@ from app.consistency.identity_policy import (
     validate_identity_evidence_policy,
 )
 from app.contracts.domain_events import ExecutionStarted
+from app.contracts.production_film import PlannedMediaSourceProof
 from app.events.models import EventLog
 from app.execution.artifact_inputs import (
     _bind_review_input_artifacts,
@@ -139,7 +140,9 @@ async def execute_media_node_run(
     require_canonical: bool = False,
     canonical_image_bytes: bytes | None = None,
     already_claimed: bool = False,
-    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
+    before_planned_dispatch: (
+        Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+    ) = None,
 ) -> ExecuteNodeResult:
     """Worker entry for shot-p0-v1 media nodes. Never called from user Route."""
 
@@ -174,6 +177,7 @@ async def execute_media_node_run(
             run=run,
             node=node,
             obj_store=obj_store,
+            before_planned_dispatch=before_planned_dispatch,
         )
     if node.node_key == "final_film_assembly":
         from app.production.final_film import execute_final_film_node_run

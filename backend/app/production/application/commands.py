@@ -119,10 +119,12 @@ class ProductionCommands:
             )
         command_input = execution_input(project_id, shot_id, body)
         approved = body.planned_output_options
-        plan = await service.build_plan(
-            project=project, execution_input=command_input,
-            **({"approved_output_options": approved} if approved is not None else {}),
-        )
+        if approved is None:
+            plan = await service.build_plan(project=project, execution_input=command_input)
+        else:
+            plan = await service.build_plan(
+                project=project, execution_input=command_input, approved_output_options=approved,
+            )
         if plan.egress is None or plan.egress.blockers:
             raise ValidationAppError(
                 "项目外发策略或参考素材许可不允许本次生成",

@@ -22,6 +22,7 @@ import pytest
 from app.config import get_settings
 from app.production import timeline_renderer as renderer
 from app.production.timeline_renderer import TimelineRenderClip, TimelineRenderError
+from app.workers.render_context import resolve_manual_render_context
 
 
 async def _decode_whole_file(path: Path) -> str:
@@ -548,7 +549,9 @@ async def test_saved_episode_cut_delivers_playable_mp4_and_matching_srt(
         project_id=project.id, session_id=saved.id, requested_by=owner.id, format="mp4"
     )
     run = await create_edit_session_render(
-        session, project_id=project.id, session_id=saved.id, export_id=receipt.id, actor_id=owner.id
+        session, project_id=project.id, session_id=saved.id, export_id=receipt.id,
+        actor_id=owner.id,
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     settings = get_settings().model_copy(update={"app_env": "development"})

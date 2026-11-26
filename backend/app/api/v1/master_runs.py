@@ -9,12 +9,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.public_metadata import public_film_plan_data, public_source_metadata
 from app.contracts.delivery_verification import (
     AppliedEpisodeReceipt,
     DeliveryPackage,
 )
-from app.director.complete_film_plan import CompleteFilmPlanInput, CompleteFilmPreview, FilmStepKey
-from app.director.film_revision import FilmRevisionDiff
+from app.director.complete_film_plan import (
+    CompleteFilmPlanInput,
+    CompleteFilmPreview,
+    CompleteFilmStepPreview,
+    FilmStepKey,
+)
+from app.director.film_revision import FilmRevisionBase, FilmRevisionDiff
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
 from app.director.plan_retirement import is_retired_film_plan
@@ -92,6 +98,47 @@ class PlanRead(BaseModel):
     decision_status: str
     complete_film: CompleteFilmPreview | None = None
     film_revision: FilmRevisionDiff | None = None
+    source_evidence_redacted: bool = False
+
+
+def _public_film_step(step: CompleteFilmStepPreview) -> tuple[CompleteFilmStepPreview, bool]:
+    if step.receipt is None:
+        return step, False
+    receipt = public_source_metadata(step.receipt, paths=(("technical_selection",),))
+    return step.model_copy(update={"receipt": receipt.values}), receipt.source_evidence_redacted
+
+
+def _public_film_preview(
+    preview: CompleteFilmPreview | None,
+) -> tuple[CompleteFilmPreview | None, bool]:
+    if preview is None:
+        return None, False
+    story_step, redacted = _public_film_step(preview.story_step)
+    episodes = []
+    for episode in preview.episodes:
+        redacted |= any(fact.source_revisions for fact in episode.source_facts)
+        source_facts = [
+            fact.model_copy(update={"source_revisions": {}}) for fact in episode.source_facts
+        ]
+        steps = []
+        for step in episode.steps:
+            copied, changed = _public_film_step(step)
+            steps.append(copied)
+            redacted |= changed
+        changes = {}
+        for field, prior in (
+            ("prior_story", episode.changes.prior_story),
+            ("prior_edit", episode.changes.prior_edit),
+        ):
+            if prior is not None:
+                projected = public_source_metadata(prior)
+                changes[field] = projected.values
+                redacted |= projected.source_evidence_redacted
+        episodes.append(episode.model_copy(update={
+            "source_facts": source_facts, "steps": steps,
+            "changes": episode.changes.model_copy(update=changes),
+        }))
+    return preview.model_copy(update={"episodes": episodes, "story_step": story_step}), redacted
 
 
 async def _plan_read(
@@ -99,17 +146,24 @@ async def _plan_read(
 ) -> PlanRead:
     item = await session.get(DirectorProposalItem, plan.decision_ref)
     assert item is not None
+    data = public_film_plan_data(plan.plan_data)
+    preview, preview_redacted = _public_film_preview(await service.complete_film_preview(plan))
     return PlanRead.model_validate(
         {
             **{
                 key: getattr(plan, key)
                 for key in PlanRead.model_fields
-                if key not in {"proposal_id", "decision_status", "complete_film", "film_revision"}
+                if key not in {
+                    "proposal_id", "decision_status", "complete_film", "film_revision",
+                    "plan_data", "source_evidence_redacted",
+                }
             },
             "proposal_id": item.proposal_id,
             "decision_status": item.status,
-            "complete_film": await service.complete_film_preview(plan),
+            "plan_data": data.values,
+            "complete_film": preview,
             "film_revision": plan.plan_data.get("film_revision"),
+            "source_evidence_redacted": data.source_evidence_redacted or preview_redacted,
         }
     )
 
@@ -124,6 +178,7 @@ class CompleteFilmPlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_run_revision: int = Field(strict=True, ge=1)
     film: CompleteFilmPlanInput
+    base: FilmRevisionBase | None = None
 
 
 class CompleteFilmRetryRequest(CompleteFilmRetryTarget):
@@ -268,6 +323,7 @@ async def propose_complete_film_plan(
 ) -> PlanRead:
     plan = await service.propose_complete_film_for_run(
         run_id=run_id, expected_run_revision=body.expected_run_revision, film=body.film,
+        base=body.base,
     )
     result = await _plan_read(plan, session, service)
     await session.commit()

@@ -33,6 +33,7 @@ from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.base import Base
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import MediaContextSourceGrant
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -809,6 +810,27 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
     assert first.status == "completed" and first.master_run_id is not None
     run_id = first.master_run_id
 
+    if protected_base:
+        fixture_file, fixture_subject, fixture_revision = uuid4(), uuid4(), uuid4()
+
+        async def licensed_local_render(
+            _session, *, basis, project, actor_id, thread_id, purpose,
+        ):
+            # This test withdraws the text permission independently of render eligibility.
+            assert purpose == "render" and project.id == world.service.project_id
+            assert actor_id == world.service.actor_id and thread_id == thread.id
+            [origin] = basis.origins
+            assert origin.turn_id == first.turn_id
+            return (MediaContextSourceGrant(
+                origin_turn_id=origin.turn_id, origin_snapshot_hash=origin.snapshot_hash,
+                input_role="context:0", file_revision_id=fixture_file, content_hash="a" * 64,
+                source_revisions={fixture_subject: fixture_revision},
+            ),)
+
+        monkeypatch.setattr(
+            "app.director.master_runs.freeze_media_context_sources", licensed_local_render,
+        )
+
     def revision(content: str, key: str, *, model_calls: int = 1) -> AgentRequest:
         return AgentRequest(
             content=content, request_key=key, intent="revise_goal", master_run_id=run_id,
@@ -922,9 +944,11 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
         actor = await session.get(User, world.service.actor_id)
         assert project and actor
         planner = MasterRunService(session, actor=actor, project=project)
+        [pending_base] = await planner.film_revision_bases(await planner.get(run_id))
         manual = await planner.propose_complete_film_for_run(
             run_id=run_id, expected_run_revision=1,
             film=CompleteFilmPlanInput.model_validate(outline("初稿版")),
+            base=pending_base,
         )
         # Re-entering the same old content creates a fresh candidate, not a stale hash replay.
         assert manual.id != draft.plan_id

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.public_metadata import public_source_metadata
 from app.config import get_settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.production_commands import ExecutionBody
@@ -93,6 +94,7 @@ class DirectorTurnRead(BaseModel):
     runtime_revision: int | None
     request_summary: dict[str, object]
     response_summary: dict[str, object]
+    source_evidence_redacted: bool = False
     token_usage: dict[str, object]
     reported_cost: str | None
     cost_status: str
@@ -114,9 +116,17 @@ class DirectorTurnRead(BaseModel):
 
     @classmethod
     def from_model(cls, turn: DirectorTurn) -> DirectorTurnRead:
-        intent = dict(turn.intent_snapshot or {})
-        resolution = dict(turn.model_resolution or {})
+        intent_metadata = public_source_metadata(turn.intent_snapshot, paths=(("scope",),))
+        model_metadata = public_source_metadata(turn.model_resolution)
+        request = public_source_metadata(turn.request_summary)
+        response = public_source_metadata(turn.response_summary)
+        output = public_source_metadata(turn.output_snapshot)
+        intent, resolution = intent_metadata.values, model_metadata.values
+        redacted = any(item.source_evidence_redacted for item in (
+            intent_metadata, model_metadata, request, response, output,
+        ))
         if turn.turn_kind == "agent":
+            redacted |= any(key in intent for key in ("vision", "research"))
             raw_skills = intent.get("skills")
             skills = raw_skills if isinstance(raw_skills, dict) else {}
             raw_tools = intent.get("tools")
@@ -152,15 +162,16 @@ class DirectorTurnRead(BaseModel):
             state_schema_version=turn.state_schema_version,
             runtime_execution_id=turn.runtime_execution_id,
             runtime_revision=turn.runtime_revision,
-            request_summary=dict(turn.request_summary or {}),
-            response_summary=dict(turn.response_summary or {}),
+            request_summary=request.values,
+            response_summary=response.values,
+            source_evidence_redacted=redacted,
             token_usage=dict(turn.token_usage or {}),
             reported_cost=(str(turn.provider_cost) if turn.provider_cost is not None else None),
             cost_status=turn.cost_status,
             currency=turn.currency,
             schema_repair_count=turn.schema_repair_count,
             output_hash=turn.output_hash,
-            output_snapshot=dict(turn.output_snapshot or {}),
+            output_snapshot=output.values,
             status=turn.status,
             wait_reason=turn.wait_reason,
             revision=turn.revision,

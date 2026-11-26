@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.consistency.identity_policy import (
     identity_evidence_policy_snapshot,
 )
+from app.contracts.production_film import PlannedMediaSourceProof
 from app.events.models import OutboxEvent
 from app.execution.branches import is_retired_experiment_run
 from app.execution.media_io import (
@@ -50,7 +51,12 @@ from app.shared.errors import (
     ProviderTaskPendingError,
     ValidationAppError,
 )
-from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS, media_completion_grants
+from app.shared.production_source_evidence import (
+    MEDIA_CONTEXT_SOURCE_EVIDENCE,
+    PRODUCTION_SOURCE_GRANTS,
+    media_completion_grants,
+    media_context_completion_evidence,
+)
 from app.storage.minio_store import ObjectStore
 from app.storage.scratch import OwnedMediaDirectory
 
@@ -246,7 +252,9 @@ async def _execute_unified_media_node_run(
     lead_identity_required: bool,
     has_canonical_binding: bool,
     canonical_artifact: Artifact | None = None,
-    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
+    before_planned_dispatch: (
+        Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+    ) = None,
 ) -> ExecuteNodeResult:
     """Stage B4: binding-driven unified execution path.
 
@@ -590,9 +598,12 @@ async def _execute_unified_media_node_run(
                 "synchronous_result": sync_receipt.model_dump(mode="json"),
             }
         # Synchronous image submissions already carry the result URL; no poll.
+        immutable_evidence = {PRODUCTION_SOURCE_GRANTS, MEDIA_CONTEXT_SOURCE_EVIDENCE}
+        if MEDIA_CONTEXT_SOURCE_EVIDENCE in op.request_summary:
+            immutable_evidence.add("egress_admission")
         adapter_summary = {
             key: value for key, value in result.request_summary.items()
-            if key != PRODUCTION_SOURCE_GRANTS
+            if key not in immutable_evidence
         }
         op.request_summary = {
             **op.request_summary,
@@ -813,9 +824,13 @@ async def _execute_unified_media_node_run(
     if not same_provider_attempt(run.started_at, attempt_started_at):
         raise NodeRunAlreadyClaimedError()
     source_grants = media_completion_grants(run.input_snapshot, op.request_summary)
+    context = media_context_completion_evidence(
+        run.input_snapshot, op.request_summary, node_run_id=run.id,
+    )
 
     art = await persist_production_artifact(
         session, run=run, artifact_type=art_type, stored=stored, grants=source_grants,
+        context=context,
     )
     if art.produced_by_run_id == run.id:
         _apply_media_metadata(art, media_metadata)

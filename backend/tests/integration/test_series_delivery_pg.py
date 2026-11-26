@@ -20,6 +20,7 @@ from app.production.session_exports import SessionExports
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.db import set_rls_context
 from app.storage.minio_store import get_object_store
+from app.workers.render_context import resolve_manual_render_context
 from sqlalchemy import select, text
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
@@ -98,6 +99,7 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
             actor_id=user.id,
             idempotency_key="episode-1",
             name="Episode one",
+            resolve_context=resolve_manual_render_context,
         )
 
     # Seed an authentic queued request in the former one-node graph.
@@ -205,6 +207,7 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
         session_id=saved.id,
         export_id=receipt.id,
         actor_id=user.id,
+        resolve_context=resolve_manual_render_context,
     )
     assert not (await series_delivery_summary(db, project)).ready
     pending = await verify_delivery_target(
@@ -299,6 +302,7 @@ async def test_export_package_checks_exact_work_scope_and_saved_inputs(
         actor_id=owner.id,
         idempotency_key="work-scope",
         name="Closing",
+        resolve_context=resolve_manual_render_context,
     )
     render = await db.get(NodeRun, job.node_run_id)
     render.status = "running"

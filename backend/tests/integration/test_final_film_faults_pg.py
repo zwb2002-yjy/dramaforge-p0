@@ -21,6 +21,7 @@ from app.production.final_film_uploads import cleanup_final_film_uploads
 from app.runtime.scheduler import NodeRunScheduler
 from app.storage import scratch
 from app.storage.minio_store import MinioObjectStore
+from app.workers.render_context import resolve_manual_render_context
 from minio import Minio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -47,6 +48,7 @@ async def _queued(session, monkeypatch, store, *, key, caption: str | None = Non
         actor_id=user.id,
         idempotency_key=key,
         name="Fault proof",
+        resolve_context=resolve_manual_render_context,
     )
     await session.commit()
     return project.id, user.id, edit.id, queued.node_run_id
@@ -265,6 +267,7 @@ async def test_two_process_scoped_export_requests_share_one_run_and_completed_ar
                 actor_id=actor_id,
                 idempotency_key="concurrent-export",
                 name="Concurrent",
+                resolve_context=resolve_manual_render_context,
             )
             await separate.commit()
             return result
@@ -458,6 +461,7 @@ async def test_killed_local_worker_replays_one_explicit_retry(pg_session, monkey
             actor_id=owner,
             idempotency_key="local-crash-" + phase,
             name="Fault proof",
+            resolve_context=resolve_manual_render_context,
         )
         retry = await queue_final_film_render(session, **args)
         assert retry.node_run_id != old and retry.attempt_no == 2
@@ -515,7 +519,10 @@ async def test_killed_legacy_edit_upload_keeps_receipt_and_retries_cleanly(pg_se
         format="mp4",
         idempotency_key="interrupted-edit",
     )
-    args = dict(project_id=project.id, session_id=edit.id, export_id=receipt.id, actor_id=user.id)
+    args = dict(
+        project_id=project.id, session_id=edit.id, export_id=receipt.id, actor_id=user.id,
+        resolve_context=resolve_manual_render_context,
+    )
     first = await create_edit_session_render(db, **args)
     await db.commit()
     process = subprocess.Popen(
@@ -614,6 +621,7 @@ async def test_waiting_film_retry_returns_the_cancelled_attempt(
                 session, project_id=project_id, edit_session_id=edit_id,
                 expected_timeline_version=1, actor_id=actor_id, idempotency_key="cancel-retry",
                 name="Fault proof",
+                resolve_context=resolve_manual_render_context,
             )
             await session.commit()
             return job

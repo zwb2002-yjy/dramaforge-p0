@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.contracts.production_film import PlannedMediaSourceProof
 from app.events.outbox import OutboxDispatcher, StreamPublisher
 from app.execution.models import GraphNode, NodeRun
 from app.execution.scheduling import (
@@ -29,6 +30,7 @@ from app.shared.db import (
     set_rls_context,
 )
 from app.shared.errors import (
+    AppError,
     NodeRunAlreadyClaimedError,
     NotFoundError,
     ProviderRateLimitedError,
@@ -36,6 +38,7 @@ from app.shared.errors import (
     ProviderTaskPendingError,
     ValidationAppError,
 )
+from app.shared.production_source_evidence import SOURCE_ADMISSION_FAILURES
 
 
 def queue_scoped_job_id(
@@ -374,7 +377,9 @@ class WorkerRuntime:
 
     def __init__(
         self, session: AsyncSession, *,
-        before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
+        before_planned_dispatch: (
+            Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+        ) = None,
     ) -> None:
         self._session = session
         self._before_planned_dispatch = before_planned_dispatch or self._unconfigured_dispatch
@@ -502,7 +507,12 @@ class WorkerRuntime:
                     current = await self._session.get(NodeRun, run_id)
                     if current is not None and current.status in {"queued", "running"}:
                         current.status = "failed"
-                        current.error_code = getattr(exc, "code", None) or "NODE_EXECUTION_FAILED"
+                        detail = exc.details.get("code") if isinstance(exc, AppError) else None
+                        current.error_code = (
+                            detail
+                            if isinstance(detail, str) and detail in SOURCE_ADMISSION_FAILURES
+                            else getattr(exc, "code", None) or "NODE_EXECUTION_FAILED"
+                        )
                         current.error_summary = str(exc)[:500]
 
                         current.finished_at = datetime.now(UTC)

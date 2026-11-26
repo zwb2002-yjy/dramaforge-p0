@@ -1,5 +1,6 @@
 """Neutral, transaction-local production operations used by approved film plans."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
@@ -9,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody
+from app.shared.production_source_evidence import MAX_MEDIA_CONTEXT_SOURCES, MediaContextSourceGrant
 
 FilmGenerationKey = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,48}$")]
 
@@ -105,7 +107,9 @@ class CompleteFilmFirstFrameApproval(CompleteFilmFirstFrame):
     model_native_options: dict[str, object]
 
 
-class CompleteFilmGenerationFacts(BaseModel):
+class CompleteFilmGenerationPreview(BaseModel):
+    """Public model and compiler facts for one generation slot."""
+
     model_id: str
     model_revision: str | None
     binding_id: UUID
@@ -127,6 +131,25 @@ class CompleteFilmGenerationFacts(BaseModel):
         if (self.reference_scope is None) != (self.wire_fingerprint is not None):
             raise ValueError("未来首帧须在物化时编译，不得预填执行指纹。")
         return self
+
+
+class CompleteFilmGenerationFacts(CompleteFilmGenerationPreview):
+    """Frozen production facts with the internal source admission proof."""
+
+    context_sources: tuple[MediaContextSourceGrant, ...] = Field(
+        default=(), max_length=MAX_MEDIA_CONTEXT_SOURCES, exclude_if=lambda value: not value,
+    )
+
+
+@dataclass(frozen=True)
+class PlannedMediaSourceProof:
+    scope: PlannedExecution
+    node_run_id: UUID
+    episode_number: int
+    generation_key: str
+    source_basis_hash: str
+    generation: CompleteFilmGenerationFacts
+    recheck: Callable[[], Awaitable[None]]
 
 
 @dataclass(frozen=True)

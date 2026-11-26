@@ -28,6 +28,11 @@ from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
+from app.contracts.production_film import PlannedMediaSourceProof
+from app.contracts.render_context import (
+    ManualRenderContextResolver,
+    RenderContextSourceEvidence,
+)
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
 from app.editing.timeline_rules import clip_audio_volume, clip_transition, timeline_number
@@ -51,6 +56,10 @@ from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
 )
+from app.production.render_context_provenance import (
+    complete_render_context_grants,
+    read_render_context,
+)
 from app.providers.voice_config import freeze_project_voice
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.errors import (
@@ -59,6 +68,7 @@ from app.shared.errors import (
     ProviderTaskPendingError,
     ValidationAppError,
 )
+from app.shared.production_source_evidence import RENDER_CONTEXT_SOURCE_EVIDENCE
 from app.storage.materialized import MaterializedFile, MediaTransferError, materialize_stream
 from app.storage.minio_store import ObjectStore
 from app.storage.scratch import OwnedMediaDirectory
@@ -1713,6 +1723,7 @@ async def existing_film_command(
     name: str,
     key: str,
     planned_execution: PlannedExecution | None = None,
+    render_context: RenderContextSourceEvidence | None = None,
 ) -> FinalFilmJobRead | None:
     """Re-read the exact frozen submission even after a plan stops accepting new exports."""
     run = await session.scalar(
@@ -1734,6 +1745,10 @@ async def existing_film_command(
         or snapshot.get("planned_execution") != (
             planned_execution.model_dump(mode="json") if planned_execution else None
         )
+        or (planned_execution is not None
+            and snapshot.get(RENDER_CONTEXT_SOURCE_EVIDENCE) != (
+                render_context.model_dump(mode="json") if render_context else None
+            ))
         or snapshot.get("edit_session_id") != str(edit_session_id)
         or snapshot.get("timeline_version") != version
         or snapshot.get("name") != name
@@ -1758,6 +1773,8 @@ async def queue_final_film_render(
     name: str,
     planned_execution: PlannedExecution | None = None,
     technical_selections: tuple[PlannedTechnicalSelection, ...] = (),
+    render_context: RenderContextSourceEvidence | None = None,
+    resolve_context: ManualRenderContextResolver | None = None,
 ) -> FinalFilmJobRead:
     await _project_or_404(session, project_id)
     if planned_execution is not None and (
@@ -1781,6 +1798,7 @@ async def queue_final_film_render(
             name=name,
             key=idempotency_key.strip(),
             planned_execution=planned_execution,
+            render_context=render_context,
         )
         if original is not None:
             current_version = await session.scalar(
@@ -1806,6 +1824,28 @@ async def queue_final_film_render(
         edit_session_id=edit_session_id,
         expected_timeline_version=expected_timeline_version,
     )
+    frozen_timeline_hash = saved_timeline_hash(edit_session.timeline)
+    if planned_execution is None:
+        if render_context is not None or resolve_context is None:
+            raise ValidationAppError(
+                "本地成片缺少可用的来源检查。",
+                details={"code": "RENDER_CONTEXT_SOURCE_UNAVAILABLE"},
+            )
+        render_context = await resolve_context(
+            session, project_id=project_id, actor_id=actor_id, edit_session_id=edit_session.id,
+            timeline_version=edit_session.version, timeline_hash=frozen_timeline_hash,
+        )
+    if render_context is not None and (
+        render_context.project_id != project_id or render_context.actor_id != actor_id
+        or render_context.execution != planned_execution
+        or render_context.edit_session_id != edit_session.id
+        or render_context.timeline_version != edit_session.version
+        or render_context.timeline_hash != frozen_timeline_hash
+    ):
+        raise ValidationAppError(
+            "本地成片的来源未绑定当前剪辑。",
+            details={"code": "RENDER_CONTEXT_SOURCE_CHANGED"},
+        )
     typed = edit_session.timeline.get("schema_version") == 2
     if not edit_session.timeline.get("clips"):
         raise ValidationAppError("no timeline clips", details={"code": "EMPTY_TIMELINE"})
@@ -1851,6 +1891,8 @@ async def queue_final_film_render(
         request_payload["technical_selections"] = [
             selection.model_dump(mode="json") for selection in technical_selections
         ]
+    if render_context is not None:
+        request_payload[RENDER_CONTEXT_SOURCE_EVIDENCE] = render_context.model_dump(mode="json")
     request_fingerprint = hashlib.sha256(
         json.dumps(request_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -1953,7 +1995,6 @@ async def queue_final_film_render(
         select(func.max(NodeRun.attempt_no)).where(NodeRun.graph_node_id == node.id)
     )
     next_attempt = max(current_attempt or 0, max((r.attempt_no for r in matching), default=0)) + 1
-    frozen_timeline_hash = saved_timeline_hash(edit_session.timeline)
     typed_provenance: dict[str, Any] = {}
     if typed:
         from app.editing.timeline_schema import public_render_inputs
@@ -2437,6 +2478,10 @@ async def _stage_final_film_delivery(
                 {"technical_selections": snapshot["technical_selections"]}
                 if "technical_selections" in snapshot else {}
             ),
+            **(
+                {RENDER_CONTEXT_SOURCE_EVIDENCE: snapshot[RENDER_CONTEXT_SOURCE_EVIDENCE]}
+                if RENDER_CONTEXT_SOURCE_EVIDENCE in snapshot else {}
+            ),
             **subtitle_delivery,
         },
         result_artifact_id=artifact.id,
@@ -2444,6 +2489,11 @@ async def _stage_final_film_delivery(
     )
     session.add(export)
     await session.flush()
+    await complete_render_context_grants(session, run=run, operation=operation, artifact=artifact)
+    if subtitle_artifact is not None:
+        await complete_render_context_grants(
+            session, run=run, operation=operation, artifact=subtitle_artifact,
+        )
     for ordinal, item in enumerate(formal_lineage, start=1):
         session.add(
             ExportItem(
@@ -2487,7 +2537,9 @@ async def execute_final_film_node_run(
     run: NodeRun,
     node: GraphNode,
     obj_store: ObjectStore,
-    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
+    before_planned_dispatch: (
+        Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+    ) = None,
 ) -> ExecuteNodeResult:
     """Worker-only Final Film execution after NodeRun claim."""
     from app.execution.product_path import ExecuteNodeResult
@@ -2503,13 +2555,14 @@ async def execute_final_film_node_run(
         )
 
     async def lock_current_render() -> None:
-        if snapshot.get("planned_execution") is not None:
-            if before_planned_dispatch is None:
-                raise ValidationAppError(
-                    "成片任务没有可用的方案授权检查",
-                    details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
-                )
+        if before_planned_dispatch is not None:
             await before_planned_dispatch(session, run)
+        elif snapshot.get("planned_execution") is not None or read_render_context(run) is not None:
+            raise ValidationAppError(
+                "成片任务没有可用的方案授权检查",
+                details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
+            )
+        if snapshot.get("planned_execution") is not None:
             saved = await session.scalar(select(EditSession).where(
                 EditSession.id == UUID(str(edit_session_id)),
                 EditSession.project_id == run.project_id,
@@ -2575,6 +2628,10 @@ async def execute_final_film_node_run(
             request_summary={
                 "execution_path": "local-final-film-worker-v2",
                 "timeline_version": snapshot.get("timeline_version"),
+                **(
+                    {RENDER_CONTEXT_SOURCE_EVIDENCE: snapshot[RENDER_CONTEXT_SOURCE_EVIDENCE]}
+                    if RENDER_CONTEXT_SOURCE_EVIDENCE in snapshot else {}
+                ),
             },
             response_summary={},
             submitted_at=datetime.now(UTC),
@@ -2583,6 +2640,7 @@ async def execute_final_film_node_run(
             execution_path_version="local-final-film-worker-v2",
         )
         session.add(operation)
+    read_render_context(run, operation)
     await session.flush()
     await session.commit()
     if await set_node_run_rls_context(session, node_run_id=run.id) is None:

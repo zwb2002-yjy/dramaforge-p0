@@ -9,8 +9,10 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.api.v1.opencut import opencut_manifest
+from app.api.v1.production import project_snapshot
 from app.assets.models import Episode, Scene, Shot
-from app.execution.models import Artifact, GraphNode, NodeRun
+from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.shared.production_source_evidence import MEDIA_CONTEXT_SOURCE_EVIDENCE
 from app.shared.security import hash_password
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -200,6 +202,31 @@ async def test_manifest_uses_only_formal_video_pointer_and_canonical_order(
         label="cross-project",
     )
     shot_e2.formal_video_artifact_id = cross_project.id
+    private_file, private_subject, private_revision, public_link = (str(uuid4()) for _ in range(4))
+    proof = {
+        "sources": [{
+            "file_revision_id": private_file,
+            "source_revisions": {private_subject: private_revision},
+            "access": {"source_projects": {private_subject: str(other_project.id)}},
+        }],
+    }
+    compiled = {"effective_options": {"source_basis": "vendor option", "fps": 24}}
+    formal_run.input_snapshot = {
+        **formal_run.input_snapshot, MEDIA_CONTEXT_SOURCE_EVIDENCE: proof,
+        "public_inputs": [{"public_asset_link_id": public_link}],
+        "selection_plan": {MEDIA_CONTEXT_SOURCE_EVIDENCE: proof, "requested": {"fps": 24}},
+    }
+    raw_request = {
+        "kind": "video", "compiled_request": compiled, MEDIA_CONTEXT_SOURCE_EVIDENCE: proof,
+        "internal_other": {"url": "private-transport"},
+    }
+    operation = ProviderOperation(
+        node_run_id=formal_run.id, operation_kind="video.generate", actual_provider="fixture",
+        actual_model="movie", request_fingerprint=formal_run.input_hash,
+        status="succeeded", request_summary=raw_request,
+        response_summary={"final_status": "completed", "source_admissions": [proof]},
+    )
+    session.add(operation)
     await session.flush()
 
     # The direct function call exercises the same DB-backed GET assembler used
@@ -211,6 +238,22 @@ async def test_manifest_uses_only_formal_video_pointer_and_canonical_order(
     assert [clip.artifact_id for clip in video_track.clips] == [formal.id]
     assert video_track.clips[0].trace.artifact_id == formal.id
     assert video_track.clips[0].trace.node_run_id == formal_run.id
+    trace = video_track.clips[0].trace
+    assert trace.source_evidence_redacted is True
+    assert trace.effective_request == {"kind": "video", "compiled_request": compiled}
+    assert trace.parameters["selection_plan"] == {"requested": {"fps": 24}}
+    snapshot = await project_snapshot(project.id, user, session)
+    shown_run = next(run for run in snapshot.node_runs if run.id == formal_run.id)
+    shown_operation = next(item for item in snapshot.provider_operations if item.id == operation.id)
+    assert shown_run.source_evidence_redacted and shown_operation.source_evidence_redacted
+    assert shown_run.input_snapshot["public_inputs"] == [{"public_asset_link_id": public_link}]
+    assert shown_operation.request_summary == trace.effective_request
+    assert shown_operation.response_summary == {"final_status": "completed"}
+    assert shown_run.input_hash == formal_run.input_hash == operation.request_fingerprint
+    assert formal_run.input_snapshot[MEDIA_CONTEXT_SOURCE_EVIDENCE] == proof
+    assert operation.request_summary == raw_request
+    for private_id in (str(other_project.id), private_file, private_subject, private_revision):
+        assert private_id not in result.model_dump_json() + snapshot.model_dump_json()
     assert video_track.clips[0].source_url == (
         f"/api/v1/projects/{project.id}/artifacts/{formal.id}/content"
     )

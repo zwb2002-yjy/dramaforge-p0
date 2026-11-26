@@ -13,6 +13,7 @@ from app.assets.script_import import parse_script_markdown
 from app.contracts.domain_events import MasterRunPlanApplied, MasterRunPlanProposed
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import CompleteFilmDraftGeneration
+from app.director.agent_sources import AgentSourceBasis, direct_source_basis
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
@@ -120,7 +121,6 @@ async def _plan_proposal(
 async def test_complete_film_requires_exact_source_confirmation_and_preserves_pause(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
-    from app.director.agent_sources import AgentSourceBasis
     from app.director.film_revision import (
         FilmPlanSectionInput,
         FilmRevisionDiff,
@@ -156,7 +156,9 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
         }
 
     monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
-    plan, proposal_id = await service.propose_complete_film(turn, film=film)
+    plan, proposal_id = await service.propose_complete_film(
+        turn, film=film, source_basis=AgentSourceBasis(),
+    )
     assert run.current_plan_id is None
     assert await service._flows().list_for_run(run.id) == []
     assert (await service.complete_film_preview(plan)).max_provider_calls == 0
@@ -171,7 +173,9 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     assert refused.failed and run.current_plan_id is None
     assert await service._flows().list_for_run(run.id) == []
 
-    direction_plan, direction_proposal = await service.propose_complete_film(turn, film=film)
+    direction_plan, direction_proposal = await service.propose_complete_film(
+        turn, film=film, source_basis=AgentSourceBasis(),
+    )
     project_version = project.version
     assert not (await service.complete_film_preview(direction_plan)).input_stale_reasons
     await ProjectService(session).set_creative_direction(
@@ -223,8 +227,9 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
         run_id=run.id, operation="pause", expected_revision=run.revision, reason="调整字幕",
     )
     revised = film.model_copy(update={"title": "水巷亮灯"})
+    [accepted_base] = await service.film_revision_bases(run)
     candidate = await service.propose_complete_film_for_run(
-        run_id=run.id, expected_run_revision=run.revision, film=revised,
+        run_id=run.id, expected_run_revision=run.revision, film=revised, base=accepted_base,
     )
     assert candidate.plan_data["supersedes_plan_id"] == str(new_plan.id)
     assert run.current_plan_id == new_plan.id and run.desired_state == "pause"
@@ -260,6 +265,228 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     with pytest.raises(ConflictError) as invalid_base:
         await service.revision_film_base(revision_turn, pending_base)
     assert invalid_base.value.details["code"] == "MASTER_RUN_PLAN_STALE"
+
+
+async def test_whole_film_authoring_inherits_the_exact_pending_source_basis(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.director.master_runs import pending_film_basis
+    from app.shared.production_source_evidence import MediaContextSourceGrant
+
+    project, actor, thread = await _seed(session, work_type="single_comic")
+    origin = await _turn(session, project, actor, thread)
+    origin.intent_snapshot = {
+        "intent": "create_goal", "vision": {"source_revisions": ["protected"]},
+    }
+    service = MasterRunService(session, actor=actor, project=project)
+    run = await service.create_for_origin_turn(turn_id=origin.id, goal="桥下短片")
+    film = CompleteFilmPlanInput.model_validate({
+        "title": "桥", "episodes": [{
+            "episode_number": 1, "title": "桥",
+            "story_markdown": "# 第1集：桥\n## 场景1：桥底\n### 镜头1：远景\n画面：河灯。",
+            "clips": [{"source": {
+                "kind": "public_material", "publication_id": str(uuid4()),
+                "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4()),
+            }, "duration_seconds": 2}],
+        }],
+    })
+
+    async def frozen_timeline(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timeline)
+    request = {"run_id": run.id, "expected_run_revision": run.revision, "film": film}
+    with pytest.raises(ValidationAppError) as unknown_origin:
+        await service.propose_complete_film_for_run(**request)
+    assert unknown_origin.value.details["code"] == "CONTEXT_SOURCE_UNPROVEN"
+    protected_snapshot = origin.intent_snapshot
+    origin.intent_snapshot = {"intent": "create_goal"}
+    origin.transport_status = "succeeded"
+    with pytest.raises(ValidationAppError) as unrecorded_model:
+        await service.propose_complete_film_for_run(**request)
+    assert unrecorded_model.value.details["code"] == "CONTEXT_SOURCE_UNPROVEN"
+    origin.intent_snapshot = protected_snapshot
+    assert not await service.list_plans(run.id)
+
+    protected = direct_source_basis(origin, "vision")
+    origin.response_summary = {"source_basis": protected.model_dump(mode="json")}
+    grant = MediaContextSourceGrant(
+        origin_turn_id=origin.id, origin_snapshot_hash=protected.origins[0].snapshot_hash,
+        artifact_id=uuid4(), content_hash="a" * 64, input_role="context:0",
+        source_revisions={uuid4(): uuid4()},
+    )
+
+    async def render_sources(*args, **kwargs):
+        assert kwargs["basis"] == protected and kwargs["purpose"] == "render"
+        return (grant,)
+
+    monkeypatch.setattr("app.director.master_runs.freeze_media_context_sources", render_sources)
+    first, _ = await service.propose_complete_film(origin, film=film, source_basis=protected)
+    [first_base] = await service.film_revision_bases(run)
+    expected = protected.model_dump(mode="json")
+    assert first_base.kind == "pending" and first.plan_data["source_basis"] == expected
+    assert first.plan_data["render_context_sources"] == [grant.model_dump(mode="json")]
+    with pytest.raises(ConflictError) as missing_base:
+        await service.propose_complete_film_for_run(**request)
+    assert missing_base.value.details["code"] == "MASTER_RUN_PLAN_BASE_REQUIRED"
+    with pytest.raises(ConflictError) as wrong_base:
+        await service.propose_complete_film_for_run(
+            **request, base=first_base.model_copy(update={"plan_hash": "0" * 64}),
+        )
+    assert wrong_base.value.details["code"] == "MASTER_RUN_PLAN_STALE"
+    manual = await service.propose_complete_film_for_run(
+        **{**request, "film": film.model_copy(update={"title": "人工整案"})}, base=first_base,
+    )
+    assert manual.id != first.id and manual.plan_data["source_basis"] == expected
+    with pytest.raises(ConflictError) as stale_base:
+        await service.propose_complete_film_for_run(**request, base=first_base)
+    assert stale_base.value.details["code"] == "MASTER_RUN_PLAN_STALE"
+
+    revise = await _turn(session, project, actor, thread)
+    revise.master_run_id = run.id
+    revise.intent_snapshot = {
+        "intent": "revise_goal", "pending_film_basis": pending_film_basis(run, manual),
+    }
+    candidate, _ = await service.propose_complete_film(
+        revise, film=film.model_copy(update={"title": "导演整案"}),
+        source_basis=AgentSourceBasis(),
+    )
+    assert candidate.plan_data["source_basis"] == expected
+    assert run.current_plan_id is None and not await service._flows().list_for_run(run.id)
+
+    # Represent an older persisted candidate whose integrity is known but provenance is missing.
+    candidate.plan_data = {
+        key: value for key, value in candidate.plan_data.items() if key != "source_basis"
+    }
+    candidate.plan_hash = plan_hash(candidate.schema_version, candidate.plan_data)
+    item = await session.get(DirectorProposalItem, candidate.decision_ref)
+    assert item is not None
+    item.payload = {**item.payload, "plan_hash": candidate.plan_hash}
+    await session.flush()
+    [unknown_base] = await service.film_revision_bases(run)
+    with pytest.raises(ValidationAppError) as unproven:
+        await service.propose_complete_film_for_run(**request, base=unknown_base)
+    assert unproven.value.details["code"] == "CONTEXT_SOURCE_UNPROVEN"
+    assert len(await service.list_plans(run.id)) == 3 and run.current_plan_id is None
+
+
+async def test_film_candidate_and_apply_verify_the_same_media_context_grant(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api.v1.master_runs import _plan_read
+    from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
+    from app.contracts.production_film import (
+        CompleteFilmGenerationFacts,
+        CompleteFilmGenerationPreview,
+    )
+    from app.shared.production_source_evidence import MediaContextSourceGrant
+
+    project, actor, thread = await _seed(session, work_type="single_comic")
+    turn = await _turn(session, project, actor, thread)
+    turn.intent_snapshot = {"intent": "create_goal", "research": {"fixture": "approved file"}}
+    sources = direct_source_basis(turn, "research")
+    service = MasterRunService(session, actor=actor, project=project)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="用研究制作桥边短片")
+    binding_id, connection, destination, file_revision = (
+        uuid4(), uuid4(), uuid4(), uuid4(),
+    )
+    film = CompleteFilmPlanInput.model_validate({
+        "title": "桥", "episodes": [{
+            "episode_number": 1, "title": "桥",
+            "story_markdown": "# 第1集：桥\n## 场景1：桥底\n### 镜头1：远景\n画面：河灯。",
+            "clips": [{"source": {"kind": "generated_media", "generation_key": "bridge"},
+                       "duration_seconds": 2}],
+            "generations": [{
+                "key": "bridge", "draft_shot": {"scene_number": 1, "shot_number": 1},
+                "selection_rule": "approved_plan_technical_selection_v1",
+                "execution": {
+                    "stage": "image_keyframe", "mode_id": "text_to_image",
+                    "requested_binding_id": str(binding_id), "prompt": "河灯",
+                    "output": {"aspect_ratio": "9:16"},
+                },
+            }],
+        }],
+    })
+    grant = MediaContextSourceGrant(
+        origin_turn_id=turn.id, origin_snapshot_hash=sources.origins[0].snapshot_hash,
+        file_revision_id=file_revision, content_hash="d" * 64,
+        input_role="context:0", source_revisions={uuid4(): uuid4()},
+    )
+
+    eligible_destination, allowed_sources = False, True
+    calls: list[str] = []
+
+    async def frozen_timeline(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    async def freeze_generation(*args, **kwargs):
+        calls.append("destination")
+        return CompleteFilmGenerationFacts(
+            model_id="fixture/image", model_revision="1", binding_id=binding_id,
+            connection_revision_id=connection, credential_revision_id=None,
+            manifest_hash="e" * 64, wire_fingerprint="f" * 64, effective_prompt="河灯",
+            egress=EgressPreview(
+                mode="fixture", policy_revision=1, policy_revision_id=None,
+                actual_processing_location="external",
+                destination_revision_id=destination if eligible_destination else None,
+                destination_host="fixture.invalid", purpose="image_generation",
+                required_purposes=[], payload_summary=PayloadSummary(), blockers=[],
+                source_eligibility=SourceEligibility(
+                    allowed=True, status="no_source_inputs", eligibility_fingerprint="a" * 64,
+                ),
+            ),
+        )
+
+    async def freeze_sources(*args, **kwargs):
+        calls.append(kwargs.get("purpose", "provider"))
+        assert kwargs["basis"] == sources and kwargs["thread_id"] == thread.id
+        if not allowed_sources:
+            return ()
+        return (grant,)
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timeline)
+    monkeypatch.setattr("app.director.master_runs.freeze_generation", freeze_generation)
+    monkeypatch.setattr("app.director.master_runs.freeze_media_context_sources", freeze_sources)
+    with pytest.raises(ValidationAppError) as invalid_destination:
+        await service.propose_complete_film(turn, film=film, source_basis=sources)
+    assert invalid_destination.value.details["code"] == "MEDIA_CONTEXT_DESTINATION_UNAVAILABLE"
+    assert calls == ["destination"] and not await service.list_plans(run.id)
+
+    eligible_destination = True
+    plan, proposal_id = await service.propose_complete_film(turn, film=film, source_basis=sources)
+    facts = CompleteFilmGenerationFacts.model_validate(
+        plan.plan_data["generation_facts"][film_media_key(1, "bridge")],
+    )
+    assert facts.context_sources == (grant,)
+    assert calls[-3:] == ["destination", "provider", "render"] and run.current_plan_id is None
+    shown = await _plan_read(plan, session, service)
+    assert shown.source_evidence_redacted and shown.complete_film is not None
+    assert shown.plan_hash == plan.plan_hash == plan_hash(plan.schema_version, plan.plan_data)
+    assert shown.plan_data["complete_film"] == film.model_dump(mode="json")
+    public_facts = shown.complete_film.episodes[0].generation_facts["bridge"]
+    assert type(public_facts) is CompleteFilmGenerationPreview
+    assert public_facts.effective_prompt == facts.effective_prompt
+    assert "context_sources" not in public_facts.model_dump()
+    assert "context_sources" not in public_facts.model_json_schema(
+        mode="serialization",
+    )["properties"]
+    for private_id in (grant.file_revision_id, *grant.source_revisions,
+                       *grant.source_revisions.values()):
+        assert str(private_id) not in shown.model_dump_json()
+    assert plan.plan_data["generation_facts"][film_media_key(1, "bridge")] == facts.model_dump(
+        mode="json",
+    )
+
+    allowed_sources = False
+    decision = PartialApplyInput(decisions=[ProposalDecision(
+        item_id=plan.decision_ref, decision="accepted",
+    )])
+    result = await ProposalService(session, actor=actor).partial_apply(
+        project=project, proposal_id=proposal_id, apply_input=decision,
+    )
+    assert not result.accepted and result.failed[0]["code"] == "MEDIA_CONTEXT_SOURCE_UNAVAILABLE"
+    assert calls[-2:] == ["destination", "provider"]
+    assert run.current_plan_id is None and not await service._flows().list_for_run(run.id)
 
 
 def test_complete_film_draft_generation_addresses_story_slot_with_explicit_duration():
@@ -351,6 +578,7 @@ async def test_agent_film_plan_cannot_exceed_declared_new_provider_limit(session
     with pytest.raises(ValidationAppError) as over_limit:
         await service.propose_complete_film(
             turn, film=proposed.complete_film, max_provider_calls=proposed.max_provider_calls,
+            source_basis=AgentSourceBasis(),
         )
     assert over_limit.value.details["code"] == "FLOW_PRODUCTION_LIMIT"
     assert await service.list_plans(run.id) == [] and run.current_plan_id is None
@@ -429,7 +657,9 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
         return {"schema_version": 2, "clips": []}
 
     monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
-    plan, proposal_id = await scope.propose_complete_film(turn, film=film)
+    plan, proposal_id = await scope.propose_complete_film(
+        turn, film=film, source_basis=AgentSourceBasis(),
+    )
     result = await ProposalService(session, actor=user).partial_apply(
         project=project, proposal_id=proposal_id,
         apply_input=PartialApplyInput(decisions=[ProposalDecision(
@@ -549,8 +779,9 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
     assert await scope.activity(run) == ("waiting", "unknown_submission")
     await scope.control(run_id=run.id, operation="pause", expected_revision=revision)
     assert await scope.activity(run) == ("paused", "user_decision")
+    [accepted_base] = await scope.film_revision_bases(run)
     replacement = await scope.propose_complete_film_for_run(
-        run_id=run.id, expected_run_revision=run.revision, film=film,
+        run_id=run.id, expected_run_revision=run.revision, film=film, base=accepted_base,
     )
     replacement_story = replacement.plan_data["carried_receipts"][STORY_FLOW_KEY]["apply_story"]
     assert replacement_story["episodes"]["1"]["shot_versions"][shot_id] == (

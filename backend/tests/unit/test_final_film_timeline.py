@@ -23,6 +23,7 @@ from app.runtime.scheduler import NodeRunScheduler
 from app.shared.base import Base
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.storage.minio_store import get_object_store, reset_object_store_for_tests
+from app.workers.render_context import resolve_manual_render_context
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -59,6 +60,7 @@ async def test_final_film_releases_transaction_at_every_io_boundary(session, mon
         actor_id=user.id,
         idempotency_key="io-boundaries",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     run = await session.get(NodeRun, queued.node_run_id)
     run.status = "running"
@@ -110,6 +112,7 @@ async def test_crashed_upload_is_journaled_and_cleanup_failure_is_retried(sessio
         actor_id=user.id,
         idempotency_key="crashed-upload",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     run = await session.get(NodeRun, queued.node_run_id)
     run.status = "running"
@@ -176,6 +179,7 @@ async def test_late_upload_after_cleanup_cannot_escape_reclamation(session, monk
         actor_id=user.id,
         idempotency_key="late-upload",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     run_id = queued.node_run_id
     run = await session.get(NodeRun, run_id)
@@ -264,6 +268,7 @@ async def test_delivery_requires_a_human_decision_for_every_clip(
             actor_id=user.id,
             idempotency_key=None,
             name="Unapproved delivery",
+            resolve_context=resolve_manual_render_context,
         )
 
     assert blocked.value.details.get("code") == "DELIVERY_REVIEW_REQUIRED"
@@ -348,6 +353,7 @@ async def test_queue_rejects_empty_timeline(
             actor_id=user.id,
             idempotency_key=None,
             name="Final",
+            resolve_context=resolve_manual_render_context,
         )
     assert exc.value.details.get("code") == "EMPTY_TIMELINE"
 
@@ -359,14 +365,15 @@ async def test_queue_freezes_timeline_and_does_not_execute_provider(
 ) -> None:
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", _fake_enqueue)
     project, user, edit, _shots, _videos = await _seed_renderable_final_film(session)
-    edit.timeline["clips"][0].update(
-        {
-            "source_in_seconds": 1,
-            "duration_seconds": 2,
-            "subtitle": "Edited subtitle",
-            "transition": {"kind": "crossfade", "duration_seconds": 0.2},
-        }
-    )
+    clips = edit.timeline["clips"]
+    edited_clip = {
+        **clips[0],
+        "source_in_seconds": 1,
+        "duration_seconds": 2,
+        "subtitle": "Edited subtitle",
+        "transition": {"kind": "crossfade", "duration_seconds": 0.2},
+    }
+    edit.timeline = {**edit.timeline, "clips": [edited_clip, *clips[1:]]}
     edit.version = 2
     await session.commit()
     result = await queue_final_film_render(
@@ -377,6 +384,7 @@ async def test_queue_freezes_timeline_and_does_not_execute_provider(
         actor_id=user.id,
         idempotency_key="timeline-request-1",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     assert result.status == "queued"
     run = await session.get(NodeRun, result.node_run_id)
@@ -404,6 +412,7 @@ async def test_failed_final_film_retry_uses_next_attempt_and_same_external_key(
         actor_id=user.id,
         idempotency_key="retryable-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     first_run = await session.get(NodeRun, first.node_run_id)
     assert first_run is not None
@@ -418,6 +427,7 @@ async def test_failed_final_film_retry_uses_next_attempt_and_same_external_key(
         actor_id=user.id,
         idempotency_key="retryable-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     second_run = await session.get(NodeRun, second.node_run_id)
     assert second_run is not None
@@ -437,6 +447,7 @@ async def test_failed_final_film_retry_uses_next_attempt_and_same_external_key(
         actor_id=user.id,
         idempotency_key="retryable-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     assert historical.node_run_id == second_run.id and historical.status == "failed"
 
@@ -520,6 +531,7 @@ async def test_queued_retry_is_idempotent_and_key_reuse_is_rejected(
         actor_id=user.id,
         idempotency_key="completed-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     same = await queue_final_film_render(
         session,
@@ -529,6 +541,7 @@ async def test_queued_retry_is_idempotent_and_key_reuse_is_rejected(
         actor_id=user.id,
         idempotency_key="completed-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     assert same.node_run_id == first.node_run_id
     run = await session.get(NodeRun, first.node_run_id)
@@ -543,6 +556,7 @@ async def test_queued_retry_is_idempotent_and_key_reuse_is_rejected(
         actor_id=user.id,
         idempotency_key="completed-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     assert retry.node_run_id != run.id
     assert retry.attempt_no == 2
@@ -559,6 +573,7 @@ async def test_queued_retry_is_idempotent_and_key_reuse_is_rejected(
         actor_id=user.id,
         idempotency_key="completed-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     assert historic.node_run_id == retry.node_run_id
     with pytest.raises(ValidationAppError) as exc:
@@ -570,6 +585,7 @@ async def test_queued_retry_is_idempotent_and_key_reuse_is_rejected(
             actor_id=user.id,
             idempotency_key="completed-final",
             name="Final",
+            resolve_context=resolve_manual_render_context,
         )
     assert exc.value.details["code"] == "IDEMPOTENCY_KEY_REUSED"
 
@@ -598,6 +614,7 @@ async def test_worker_renders_frozen_timeline_and_persists_lineage(
         actor_id=user.id,
         idempotency_key="worker-final",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     run = await session.get(NodeRun, queued.node_run_id)
     assert run is not None
@@ -686,6 +703,7 @@ async def test_missing_edit_session_is_not_found(session: AsyncSession) -> None:
             actor_id=user.id,
             idempotency_key=None,
             name="Final",
+            resolve_context=resolve_manual_render_context,
         )
 
 
@@ -709,6 +727,7 @@ async def test_history_uses_frozen_timeline_and_survives_unavailable_media(
         actor_id=user.id,
         idempotency_key="history-only-fixture",
         name="History fixture",
+        resolve_context=resolve_manual_render_context,
     )
     run = await session.get(NodeRun, job.node_run_id)
     assert run is not None
@@ -799,6 +818,7 @@ async def test_subtitle_export_is_frozen_and_rerender_never_creates_media(sessio
             actor_id=user.id,
             idempotency_key=key,
             name="Frozen subtitle",
+            resolve_context=resolve_manual_render_context,
         )
         run = await session.get(NodeRun, queued.node_run_id)
         run.status = "running"
@@ -883,6 +903,7 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
             actor_id=user.id,
             idempotency_key=key,
             name="Re-export",
+            resolve_context=resolve_manual_render_context,
         )
         run = await session.get(NodeRun, queued.node_run_id)
         run.status = "running"
@@ -915,6 +936,7 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
         actor_id=user.id,
         idempotency_key="reexport:second",
         name="Re-export",
+        resolve_context=resolve_manual_render_context,
     )
     assert replay.node_run_id == second.node_run_id
     assert await _delivery_notice_count(session, project.id) == 2
@@ -936,6 +958,7 @@ async def test_subtitle_store_failure_does_not_publish_half_an_export(session, m
         actor_id=user.id,
         idempotency_key="fail-srt",
         name="Final",
+        resolve_context=resolve_manual_render_context,
     )
     run = await session.get(NodeRun, queued.node_run_id)
     run.status = "running"

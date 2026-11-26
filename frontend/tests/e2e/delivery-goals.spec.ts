@@ -200,6 +200,7 @@ function planFor(run: Run, film: Film, previous?: Plan): Plan {
     created_at: date,
     proposal_id: `film-proposal-${revision}`,
     decision_status: "pending",
+    source_evidence_redacted: true,
     plan_data: {
       goal: film.title,
       ...(previous && {

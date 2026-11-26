@@ -31,6 +31,7 @@ from app.contracts.production_film import (
     CompleteFilmGeneration,
     CompleteFilmGenerationFacts,
     CompleteFilmGenerationInput,
+    CompleteFilmGenerationPreview,
     FilmGenerationKey,
     FilmShotTarget,
     ProductionFilmPort,
@@ -232,7 +233,7 @@ class CompleteFilmRenderFrame(BaseModel):
 class CompleteFilmEpisodePreview(CompleteFilmEpisodeInput):
     outputs: tuple[Literal["mp4"]] | tuple[Literal["mp4"], Literal["srt"]]
     source_facts: list[CompleteFilmSourceFact]
-    generation_facts: dict[str, CompleteFilmGenerationFacts]
+    generation_facts: dict[str, CompleteFilmGenerationPreview]
     render_frame: CompleteFilmRenderFrame | None = None
     changes: CompleteFilmChanges
     steps: list[CompleteFilmStepPreview]

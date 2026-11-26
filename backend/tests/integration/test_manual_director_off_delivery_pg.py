@@ -45,6 +45,7 @@ from app.runtime.scheduler import NodeRunScheduler
 from app.shared.db import set_rls_context
 from app.shared.security import hash_password
 from app.storage.minio_store import get_object_store, reset_object_store_for_tests
+from app.workers.render_context import resolve_manual_render_context
 from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -224,6 +225,7 @@ async def _render_final(session, *, project_id: UUID, edit: EditSession, actor_i
         actor_id=actor_id,
         idempotency_key=key,
         name="MANUAL director-off delivery",
+        resolve_context=resolve_manual_render_context,
     )
     run = await session.get(NodeRun, queued.node_run_id)
     assert run is not None

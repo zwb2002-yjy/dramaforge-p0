@@ -16,6 +16,8 @@ N13 expands the existing project Director surfaces. `AgentRequest.intent` suppor
 
 `PlanRead.film_revision` is the typed local-edit comparison: exact base identity, actual before/after summaries with truncation flags, preserved episodes, affected generation keys and operation-count changes. It does not authorize execution or replace the complete new plan preview. The existing exact-plan GET remains the read-only source for the original plan.
 
+Source proofs remain internal. Plan, production, Director, editing/export and OpenCut reads use explicit safe projections and expose `source_evidence_redacted` when source evidence was omitted. Stored payloads, original plan/input hashes, user-authored text, supported vendor options and public material identities are preserved. Typed film preview facts do not expose the internal context grants.
+
 The shipped gateway bounds login/register requests by TCP peer address. Excess
 requests return 429 Problem Details (`AUTH_RATE_LIMITED`) with `Retry-After: 12`
 and `Cache-Control: no-store`; no user identity or password is included. The API

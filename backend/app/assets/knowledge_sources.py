@@ -15,8 +15,10 @@ from sqlalchemy.orm import aliased
 
 from app.access.models import Project, User, Workspace
 from app.assets.knowledge_models import KnowledgeRevision, KnowledgeSourceLink
+from app.assets.models import ProjectFileRevision
 from app.assets.research_models import ResearchResultRevision
 from app.assets.research_source_access import research_source_permissions
+from app.assets.source_use_models import SourceUseRevision, SourceUseSubject
 from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
 
@@ -27,11 +29,24 @@ class SourceLinkInput:
     research_revision_id: UUID
 
 
+@dataclass(frozen=True)
+class KnowledgeMediaFile:
+    project_id: UUID
+    file_revision_id: UUID
+    content_hash: str
+    subject_id: UUID
+    revision_id: UUID
+
+
 class KnowledgeSources:
-    def __init__(self, session: AsyncSession, actor: User, *, consumer: UUID | None = None):
+    def __init__(
+        self, session: AsyncSession, actor: User, *, consumer: UUID | None = None,
+        consumer_workspace: UUID | None = None,
+    ):
         self.session = session
         self.actor = actor
         self.consumer = consumer
+        self.consumer_workspace = consumer_workspace
 
     @asynccontextmanager
     async def _scope(self, workspace: UUID, project: UUID | None = None) -> AsyncIterator[None]:
@@ -50,7 +65,9 @@ class KnowledgeSources:
                 await set_rls_context(
                     self.session,
                     user_id=self.actor.id,
-                    workspace_id=self.session.info.get("selected_workspace_id"),
+                    workspace_id=(
+                        self.consumer_workspace or self.session.info.get("selected_workspace_id")
+                    ),
                     project_id=self.consumer,
                 )
 
@@ -108,6 +125,7 @@ class KnowledgeSources:
         lock: bool,
         explicit: Iterable[SourceLinkInput] = (),
         grant_revisions: dict[str, str] | None = None,
+        media_files: dict[UUID, KnowledgeMediaFile] | None = None,
     ) -> dict[UUID, UUID]:
         grouped: dict[UUID, set[UUID]] = defaultdict(set)
         for link in links:
@@ -127,7 +145,7 @@ class KnowledgeSources:
                 )
                 if project in explicit_projects:
                     q = q.where(Project.deleted_at.is_(None))
-                if lock:
+                if lock and media_files is None:
                     q = q.with_for_update(read=True)
                 if (
                     await self.session.scalar(q) is None
@@ -155,7 +173,42 @@ class KnowledgeSources:
                         )
                     if grant_revisions is not None:
                         grant_revisions.update(current)
+                    if media_files is not None:
+                        media_files.update(await self._media_files(project, current))
         return scopes
+
+    async def _media_files(
+        self, project: UUID, declarations: dict[str, str],
+    ) -> dict[UUID, KnowledgeMediaFile]:
+        if not declarations:
+            return {}
+        expected = {UUID(file_id): UUID(rev) for file_id, rev in declarations.items()}
+        # The file rows have already been locked. A declaration writer takes
+        # its project lock before updating the subject, which this read pins.
+        rows = await self.session.execute(select(
+            ProjectFileRevision.id, ProjectFileRevision.content_hash,
+            SourceUseSubject.id, SourceUseRevision.id,
+        ).join(
+            SourceUseSubject, SourceUseSubject.file_revision_id == ProjectFileRevision.id,
+        ).join(
+            SourceUseRevision, SourceUseRevision.id == SourceUseSubject.current_revision_id,
+        ).where(
+            ProjectFileRevision.project_id == project,
+            ProjectFileRevision.id.in_(expected),
+            SourceUseSubject.project_id == project,
+            SourceUseRevision.project_id == project,
+            SourceUseRevision.subject_id == SourceUseSubject.id,
+        ).order_by(SourceUseSubject.id).with_for_update(read=True, of=SourceUseSubject))
+        result = {
+            file_id: KnowledgeMediaFile(project, file_id, digest, subject_id, revision_id)
+            for file_id, digest, subject_id, revision_id in rows if digest
+        }
+        if {key: value.revision_id for key, value in result.items()} != expected:
+            raise ValidationAppError(
+                "研究来源的当前声明已变化",
+                details={"code": "KNOWLEDGE_SOURCE_USE_RESTRICTED"},
+            )
+        return result
 
     async def persist(
         self, revision_id: UUID, links: set[SourceLinkInput], scopes: dict[UUID, UUID]

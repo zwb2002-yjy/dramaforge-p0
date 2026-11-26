@@ -17,22 +17,28 @@ from uuid import UUID
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, User
+from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.domain_events import emit
-from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
+from app.assets.models import Asset, AssetVersion, AssetVersionReference, ProjectFileRevision, Shot
 from app.assets.public_asset_models import PublicAssetPublication
-from app.assets.source_use_models import ArtifactSourceUse
+from app.assets.render_lineage import production_origins_available
+from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
 from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun, ProviderOperation
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.execution_branch import experiment_id, is_experiment_run
 from app.shared.production_source_evidence import (
     MAX_PRODUCTION_INPUTS,
     PRODUCTION_SOURCE_GRANTS,
+    ContextSourceEdge,
+    MediaContextSourceGrant,
     ProductionSourceGrant,
+    context_source_edges,
     load_production_source_grants,
     media_completion_grants,
+    media_context_completion_evidence,
     production_references_match,
+    source_free_native_authorization,
 )
 
 if TYPE_CHECKING:
@@ -581,7 +587,9 @@ async def read_verified_production_sources(
         )
     ).all()
     result: dict[UUID, tuple[UUID, ...]] = {}
-    expected: dict[UUID, tuple[UUID, list[ProductionSourceGrant]]] = {}
+    expected: dict[
+        UUID, tuple[UUID, list[ProductionSourceGrant | MediaContextSourceGrant]]
+    ] = {}
     for artifact, run, node_type, operation in rows:
         if artifact.produced_by_run_id is None:
             result[artifact.id] = ()
@@ -603,6 +611,7 @@ async def read_verified_production_sources(
         ):
             continue
         try:
+            context_grants: tuple[MediaContextSourceGrant, ...] = ()
             if node_type == "voice_concat":
                 grants = load_production_source_grants(
                     run.input_snapshot.get(PRODUCTION_SOURCE_GRANTS),
@@ -625,13 +634,22 @@ async def read_verified_production_sources(
                 grants = media_completion_grants(run.input_snapshot, operation.request_summary)
                 if not production_references_match(refs, grants):
                     continue
+                context = media_context_completion_evidence(
+                    run.input_snapshot, operation.request_summary, node_run_id=run.id,
+                )
+                if context is not None:
+                    context_grants = context.sources
         except ValidationAppError:
             continue
-        expected[artifact.id] = (run.id, grants)
+        expected[artifact.id] = (run.id, [*grants, *context_grants])
     if not expected:
         return result
 
-    input_ids = {grant.artifact_id for _, grants in expected.values() for grant in grants}
+    input_ids = {
+        grant.artifact_id for _, grants in expected.values() for grant in grants
+        if grant.artifact_id is not None
+        and (isinstance(grant, ProductionSourceGrant) or grant.access is None)
+    }
     input_hashes: dict[UUID, str] = (
         dict(
             (
@@ -650,6 +668,33 @@ async def read_verified_production_sources(
         if input_ids
         else {}
     )
+    native_ids = {
+        grant.artifact_id for _, grants in expected.values() for grant in grants
+        if isinstance(grant, MediaContextSourceGrant) and grant.native_producer_run_id is not None
+        and grant.artifact_id is not None
+    }
+    native = await _direct_generated_artifacts(
+        session, project_id=project_id, artifact_ids=tuple(native_ids), require_source_basis=True,
+    )
+    file_ids = {
+        grant.file_revision_id for _, grants in expected.values() for grant in grants
+        if isinstance(grant, MediaContextSourceGrant) and grant.file_revision_id is not None
+        and grant.access is None
+    }
+    file_hashes: dict[UUID, str | None] = {}
+    file_subjects: dict[UUID, UUID | None] = {}
+    if file_ids:
+        file_hashes = dict((await session.execute(select(
+            ProjectFileRevision.id, ProjectFileRevision.content_hash,
+        ).where(
+            ProjectFileRevision.project_id == project_id, ProjectFileRevision.id.in_(file_ids),
+        ))).tuples())
+        file_subjects = dict((await session.execute(select(
+            SourceUseSubject.id, SourceUseSubject.file_revision_id,
+        ).where(
+            SourceUseSubject.project_id == project_id,
+            SourceUseSubject.file_revision_id.in_(file_ids),
+        ))).tuples())
 
     # The recorded edge set must be exactly the one committed with this original result.
     edges = (
@@ -662,6 +707,7 @@ async def read_verified_production_sources(
                 ArtifactSourceUse.source_revision_id,
                 ArtifactSourceUse.source_project_id,
                 ArtifactSourceUse.source_access_kind,
+                ArtifactSourceUse.access_basis,
             )
             .where(
                 ArtifactSourceUse.project_id == project_id,
@@ -672,29 +718,78 @@ async def read_verified_production_sources(
     ).all()
     if len(edges) > 1024:
         return result
-    actual: dict[UUID, set[tuple[UUID, str, UUID, UUID, UUID, str]]] = {}
-    for artifact_id, consumer, role, subject, revision, source_project, kind in edges:
-        actual.setdefault(artifact_id, set()).add(
-            (consumer, role, subject, revision, source_project, kind)
+    actual: dict[UUID, dict[tuple[str, UUID], tuple[UUID, UUID, UUID, str, object]]] = {}
+    for artifact_id, consumer, role, subject, revision, source_project, kind, basis in edges:
+        actual.setdefault(artifact_id, {})[(role, subject)] = (
+            consumer, revision, source_project, kind, basis,
         )
-    for artifact_id, (producer_id, grants) in expected.items():
-        wanted = {
-            (producer_id, grant.input_role, subject_id, revision_id, project_id, "private")
-            for grant in grants
+    for artifact_id, (producer_id, expected_grants) in expected.items():
+        committed_context_grants = [
+            grant for grant in expected_grants if isinstance(grant, MediaContextSourceGrant)
+        ]
+        wanted = context_source_edges(committed_context_grants, project_id=project_id)
+        wanted.update({
+            (grant.input_role, subject_id): ContextSourceEdge(
+                revision_id, project_id, "private", {},
+            ) for grant in expected_grants if isinstance(grant, ProductionSourceGrant)
             for subject_id, revision_id in grant.source_revisions.items()
-        }
-        if actual.get(artifact_id, set()) == wanted and all(
-            grant.artifact_id != artifact_id
-            and input_hashes.get(grant.artifact_id) == grant.content_hash
-            for grant in grants
+        })
+        expected_edges = {key: (producer_id, *edge) for key, edge in wanted.items()}
+        if actual.get(artifact_id, {}) != expected_edges:
+            continue
+        if (
+            any(grant.access is not None for grant in committed_context_grants)
+            and not await production_origins_available(
+                session, project_id, artifact_id, purpose=None,
+            )
         ):
-            result[artifact_id] = tuple(dict.fromkeys(grant.artifact_id for grant in grants))
+            continue
+        parents = []
+        for grant in expected_grants:
+            if isinstance(grant, MediaContextSourceGrant) and grant.access is not None:
+                # The scoped closure above verifies the cross-project inputs without
+                # returning their identities to RLS-local callers.
+                continue
+            parent = grant.artifact_id
+            if parent is not None:
+                if parent == artifact_id or input_hashes.get(parent) != grant.content_hash:
+                    break
+                if isinstance(grant, MediaContextSourceGrant) and grant.native_producer_run_id:
+                    source = native.get(parent)
+                    if source is None or source.produced_by_run_id != grant.native_producer_run_id:
+                        break
+                parents.append(parent)
+            elif (
+                not isinstance(grant, MediaContextSourceGrant)
+                or grant.file_revision_id is None
+                or file_hashes.get(grant.file_revision_id) != grant.content_hash
+                or any(
+                    file_subjects.get(subject) != grant.file_revision_id
+                    for subject in grant.source_revisions
+                )
+            ):
+                break
+        else:
+            result[artifact_id] = tuple(dict.fromkeys(parents))
     return result
+
+
+async def lock_artifact_source_subject_target(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID,
+) -> None:
+    """Serialize even the first declaration against a fixed public source read."""
+    row = await session.scalar(select(Artifact.id).where(
+        Artifact.id == artifact_id,
+        Artifact.project_id == project_id,
+    ).with_for_update(of=Artifact, key_share=True))
+    if row is None:
+        raise NotFoundError("artifact not found")
 
 
 async def verified_native_edit_media(
     session: AsyncSession, project_id: UUID,
     originals: dict[UUID, tuple[UUID | None, dict[str, Any] | None]],
+    *, require_source_basis: bool = False,
 ) -> set[UUID]:
     """Recognize complete provider input facts without inferring permission from absence."""
     candidates = {
@@ -704,6 +799,7 @@ async def verified_native_edit_media(
     }
     generated = await _direct_generated_artifacts(
         session, project_id=project_id, artifact_ids=tuple(candidates),
+        require_source_basis=require_source_basis,
     )
     return set(generated)
 
@@ -832,11 +928,12 @@ def _freezes_generated_model(
 
 async def _direct_generated_artifacts(
     session: AsyncSession, *, project_id: UUID, artifact_ids: Sequence[UUID],
+    require_source_basis: bool = False,
 ) -> dict[UUID, Artifact]:
     """Read original producer and result facts for expressly adopted media."""
     if not artifact_ids:
         return {}
-    evidence = (await session.execute(
+    query = (
         select(Artifact, NodeRun, ProviderOperation)
         .join(NodeRun, NodeRun.id == Artifact.produced_by_run_id)
         .join(ProviderOperation, ProviderOperation.node_run_id == NodeRun.id)
@@ -852,7 +949,12 @@ async def _direct_generated_artifacts(
             ProviderOperation.completed_at.is_not(None),
         )
         .execution_options(populate_existing=True)
-    )).all()
+    )
+    if require_source_basis:
+        query = query.join(Project, Project.id == NodeRun.project_id).join(
+            Workspace, Workspace.id == Project.workspace_id,
+        ).where(Workspace.owner_user_id == NodeRun.created_by)
+    evidence = (await session.execute(query)).all()
     promotions = await historical_promotion_runs(
         session, project_id=project_id, producers=[run for _, run, _ in evidence],
     )
@@ -862,6 +964,9 @@ async def _direct_generated_artifacts(
         if run.output_summary.get("artifact_id") == str(artifact.id)
         and run.output_summary.get("content_hash") == artifact.content_hash
         and _freezes_generated_model(artifact, run, operation)
+        and (not require_source_basis or source_free_native_authorization(
+            run.input_snapshot, operation.request_summary, node_run_id=run.id,
+        ))
         and (
             not is_experiment_run(run.input_snapshot)
             or any(
