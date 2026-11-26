@@ -11,7 +11,7 @@
   grid-template-columns:
     clamp(calc(var(--df-project-nav-width) * 0.78), 18vw, var(--df-project-nav-width))
     minmax(0, 1fr) minmax(var(--df-project-nav-width), 29%);
-  min-height: calc(100dvh - var(--df-topbar-h));
+  min-height: var(--df-workstation-height);
 }
 .df-lobby-sidebar {
   padding: var(--df-space-5) var(--df-space-3);
@@ -107,11 +107,14 @@
   background: var(--df-institution-panel);
 }
 .df-lobby-director {
+  position: sticky;
+  top: calc(var(--df-workstation-top) + var(--df-space-3));
   align-self: start;
   display: flex;
   flex-direction: column;
-  min-height: calc(var(--df-empty-min-height) + var(--df-space-8));
-  margin: var(--df-space-3) var(--df-space-3) var(--df-space-6) 0;
+  min-height: max(0px, calc(var(--df-workstation-height) - 2 * var(--df-space-3)));
+  gap: var(--df-space-3);
+  margin: var(--df-space-3) var(--df-space-3) var(--df-space-3) 0;
   padding: var(--df-space-4);
   border: 1px solid var(--df-institution-border);
   border-radius: var(--df-radius-container-lg);
@@ -257,8 +260,8 @@
     grid-row: span 2;
   }
   .df-lobby-director {
+    position: static;
     min-height: auto;
-    gap: var(--df-space-3);
     margin: 0 var(--df-space-3) var(--df-space-4);
   }
   .df-project-card-row {

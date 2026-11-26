@@ -374,7 +374,7 @@ test("A10-A11: empty list, search miss and explicit creation have distinct paths
   expect(writes).toEqual(["/api/v1/projects"]);
 });
 
-test("lobby at 919px plays a labeled example and keeps director actions project-scoped", async ({
+test("lobby fits desktop and stacked views, plays its example and scopes director actions", async ({
   page,
 }) => {
   const { writes } = await setup(page, 0);
@@ -387,12 +387,29 @@ test("lobby at 919px plays a labeled example and keeps director actions project-
   const director = page.getByRole("complementary", { name: "AI 创意助手" });
   const example = preview.locator("video");
   await expect(preview.getByText("水乡灯影 · 示例预览")).toBeVisible();
-  const sidebarBox = (await workspaces.boundingBox())!;
-  const previewBox = (await preview.boundingBox())!;
-  const directorBox = (await director.boundingBox())!;
-  expect(sidebarBox.x + sidebarBox.width).toBeLessThan(previewBox.x);
-  expect(previewBox.x + previewBox.width).toBeLessThan(directorBox.x);
-  expect(directorBox.x + directorBox.width).toBeLessThanOrEqual(919);
+  for (const [width, height] of [
+    [919, 1073],
+    [1440, 900],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const sidebarBox = (await workspaces.boundingBox())!;
+    const previewBox = (await preview.boundingBox())!;
+    const directorBox = (await director.boundingBox())!;
+    const actionBox = (await director.getByRole("button", { name: "先创建项目" }).boundingBox())!;
+    const directorBottom = directorBox.y + directorBox.height;
+    expect(sidebarBox.x + sidebarBox.width).toBeLessThan(previewBox.x);
+    expect(previewBox.x + previewBox.width).toBeLessThan(directorBox.x);
+    expect(directorBox.x + directorBox.width).toBeLessThanOrEqual(width);
+    expect(directorBottom).toBeGreaterThan(height - 24);
+    expect(directorBottom).toBeLessThanOrEqual(height);
+    expect(directorBottom - (actionBox.y + actionBox.height)).toBeLessThan(36);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const stackedPreview = (await preview.boundingBox())!;
+  const stackedDirector = (await director.boundingBox())!;
+  expect(stackedDirector.y).toBeGreaterThan(stackedPreview.y + stackedPreview.height);
+  expect(stackedDirector.height).toBeLessThan(260);
+  await page.setViewportSize({ width: 919, height: 1073 });
   await expect(example).toHaveAttribute("controls", "");
   await example.evaluate((video: HTMLVideoElement) => video.play());
   await expect
