@@ -165,7 +165,7 @@ async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRea
     }.get(run.status, [])
     if is_retired_film_plan(plan) and "resume" in actions:
         actions.remove("resume")
-    if run.status == "paused" and film is not None:
+    if run.status in {"waiting", "running", "paused"} and film is not None:
         actions.append("replan")
     retryable_steps = []
     if film and run.desired_state == "run" and run.status in {"waiting", "running"}:

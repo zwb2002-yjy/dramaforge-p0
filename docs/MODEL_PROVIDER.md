@@ -1265,22 +1265,11 @@ catalog_entry_id/manifest_hash/compiler_version/destination_revision_id、voice�
 I8必须完成配置→预检→授权→生成→解码→使用→重启恢复的音频切片，
 不能以静音、固定两音色或仅schema代替该产品验收。
 
-### D5审查结论
-
-设计审查通过：公共采用两入口、私有/公开引用与变体、source许可、三路径准入、Vision/音频接入、
-文本/媒体/TTS/引用/存储/日志出口、撤销和未知提交边界均有合同与SEC01–14测试落点。
-新N06已覆盖此前Edge补guard方案：删除活动Edge配置/依赖/入口，项目语音Binding未配置则提示设置，
-保留历史只读，不重新生成。旧音频槽不恢复，不把固定TTS或模拟音频当作模型接入已完成。
-源码/官方锁定SDK审查发现429重提、SDK分块/环境代理、当前唯一Operation索引与旧例图差异，已进入实施约束。
-DATA_MODEL已回填route_manifest、采用回执、媒体证据；原voice_defaults候选由D6统一项目Profile替代。
-D7还需明确所有代码文件、请求schema和迁移序列。
-当前没有实际外发/权限/模型账号测试PASS，I3/I5/I8必须用受限PG和请求计数验证，不以本设计代替正式门。
-
-独立资产图像生产按D8 API/Graph合同扩展同一图片链。当前image Binding的purpose=keyframe是既有图像协议分类值，
-不会因此要求创建Shot；新asset目标按media_type=image及实际image.generate/image.edit能力验证，
-不原地重命名旧Binding破坏历史身份，也不生成一套同名“资产模型”连接。正式资产采用仍是独立用户决定。
-
 ## 机构版三级模型配置收敛
+
+独立资产图像生产使用同一图片链。image Binding 的 purpose=keyframe 是既有图像协议分类值，
+不要求创建 Shot；asset 目标按 media_type=image 及实际 image.generate/image.edit 能力验证。
+不重命名冻结 Binding 或创建第二套资产模型连接；正式资产采用须符合当前明确授权。
 
 依据 Owner N06/N08/N10，平台接入、项目默认和本次生成选择使用具体绑定。运行时沿既有外发与执行身份合同。
 

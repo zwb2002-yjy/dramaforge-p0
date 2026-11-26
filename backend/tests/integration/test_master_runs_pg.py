@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -419,3 +420,154 @@ async def test_populated_master_run_history_blocks_downgrade():
     finally:
         await engine.dispose()
         await _drop_database(name)
+
+
+async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() -> None:
+    from app.contracts.planned_execution import PlannedExecution
+    from app.director.planned_dispatch import require_planned_execution
+    from app.director.proposal_service import ProposalDecision
+    from app.events.models import EventLog
+    from app.execution.models import NodeRun, ProviderOperation
+    from app.production.application.events import append_delivery_facts_changed
+
+    async with master_database() as (_name, engine, factory), factory() as session:
+        owner, _, workspace, _, project, _, _, turn, proposal = await _seed(session)
+        await session.commit()
+
+        async def enter_app_scope(target) -> None:
+            await target.execute(text("SET LOCAL ROLE dramaforge_app"))
+            await set_rls_context(
+                target, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
+            )
+            target.info["selected_workspace_id"] = workspace.id
+
+        async def wait_for_blocker(waiter, pid: int, holder_pid: int) -> None:
+            async with engine.connect() as observer, asyncio.timeout(10):
+                while True:
+                    if waiter.done():
+                        await waiter
+                        raise AssertionError("Expected a real PostgreSQL row-lock wait")
+                    blockers = await observer.scalar(
+                        text("SELECT pg_blocking_pids(:pid)"), {"pid": pid},
+                    )
+                    if holder_pid in blockers:
+                        return
+                    await asyncio.sleep(0.01)
+
+        await enter_app_scope(session)
+        service = MasterRunService(session, actor=owner, project=project)
+        run = await service.create_for_origin_turn(turn_id=turn.id, goal="核对正式方案")
+        plan = await service.append_plan(
+            run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run),
+        )
+        accepted = await ProposalService(session, actor=owner).partial_apply(
+            project=project, proposal_id=proposal.id,
+            apply_input=PartialApplyInput(decisions=[ProposalDecision(
+                item_id=plan.decision_ref, decision="accepted",
+            )]),
+        )
+        assert accepted.accepted == [plan.decision_ref]
+        await session.commit()
+        await enter_app_scope(session)
+
+        privileges = (await session.execute(text("""
+            SELECT current_user,
+                   has_table_privilege(current_user, 'director_master_run_plans', 'SELECT'),
+                   has_table_privilege(current_user, 'director_master_run_plans', 'UPDATE')
+        """))).one()
+        assert tuple(privileges) == ("dramaforge_app", True, False)
+        scope = PlannedExecution(
+            project_id=project.id, workspace_id=workspace.id, actor_id=owner.id,
+            master_run_id=run.id, plan_id=plan.id, plan_revision=plan.revision,
+            plan_hash=plan.plan_hash, control_epoch=run.control_epoch,
+            project_version=project.version, command_key=f"guard:{uuid4()}",
+        )
+        checked = await require_planned_execution(session, scope)
+        assert (checked.id, checked.plan_hash) == (plan.id, plan.plan_hash)
+
+        wrong_hash = ("1" if plan.plan_hash[0] == "0" else "0") + plan.plan_hash[1:]
+        with pytest.raises(ConflictError) as different_plan:
+            await require_planned_execution(session, scope.model_copy(update={
+                "plan_hash": wrong_hash,
+            }))
+        assert different_plan.value.details["code"] == "PLANNED_EXECUTION_STALE"
+
+        # Execution holds Project → Run and can commit an in-scope step fact.
+        # Control must wait for that transaction, then fence subsequent execution.
+        notice_count = select(func.count(EventLog.id)).where(
+            EventLog.project_id == project.id, EventLog.event_type == "delivery_facts_changed",
+        )
+        count_before = await session.scalar(notice_count)
+        await append_delivery_facts_changed(session, project_id=project.id, actor_id=owner.id)
+        holder = await session.scalar(text("SELECT pg_backend_pid()"))
+        expected_revision = run.revision
+        control_pid: asyncio.Queue[int] = asyncio.Queue()
+
+        async def pause_after_step():
+            async with factory() as controller:
+                await enter_app_scope(controller)
+                control_pid.put_nowait(await controller.scalar(text("SELECT pg_backend_pid()")))
+                result = await MasterRunService(controller, actor=owner, project=project).control(
+                    run_id=run.id, operation="pause", expected_revision=expected_revision,
+                )
+                committed_count = await controller.scalar(notice_count)
+                await controller.commit()
+                return result, committed_count
+
+        control_waiter = asyncio.create_task(pause_after_step())
+        try:
+            await wait_for_blocker(
+                control_waiter, await asyncio.wait_for(control_pid.get(), timeout=10), holder,
+            )
+            await session.commit()
+            paused, committed_count = await asyncio.wait_for(control_waiter, timeout=10)
+        finally:
+            if not control_waiter.done():
+                control_waiter.cancel()
+            await asyncio.gather(control_waiter, return_exceptions=True)
+        assert paused["status"] == "paused" and committed_count == count_before + 1
+        await enter_app_scope(session)
+        with pytest.raises(ConflictError) as prior_epoch:
+            await require_planned_execution(session, scope)
+        assert prior_epoch.value.details["code"] == "PLANNED_EXECUTION_STALE"
+
+        resumed = await service.control(
+            run_id=run.id, operation="resume", expected_revision=paused["result_revision"],
+        )
+        current_scope = scope.model_copy(update={"control_epoch": resumed["control_epoch"]})
+        assert (await require_planned_execution(session, current_scope)).id == plan.id
+        await session.commit()
+        await enter_app_scope(session)
+
+        # Control holds the same locks first. An already waiting worker must
+        # re-read the committed control state when it acquires the Project lock.
+        before_dispatch = await service.control(
+            run_id=run.id, operation="pause", expected_revision=resumed["result_revision"],
+        )
+        holder = await session.scalar(text("SELECT pg_backend_pid()"))
+        execution_pid: asyncio.Queue[int] = asyncio.Queue()
+
+        async def attempt_dispatch():
+            async with factory() as worker:
+                await enter_app_scope(worker)
+                execution_pid.put_nowait(await worker.scalar(text("SELECT pg_backend_pid()")))
+                return await require_planned_execution(worker, current_scope)
+
+        execution_waiter = asyncio.create_task(attempt_dispatch())
+        try:
+            await wait_for_blocker(
+                execution_waiter, await asyncio.wait_for(execution_pid.get(), timeout=10), holder,
+            )
+            await session.commit()
+            with pytest.raises(ConflictError) as stale_execution:
+                await asyncio.wait_for(execution_waiter, timeout=10)
+        finally:
+            if not execution_waiter.done():
+                execution_waiter.cancel()
+            await asyncio.gather(execution_waiter, return_exceptions=True)
+        assert before_dispatch["status"] == "paused"
+        assert stale_execution.value.details["code"] == "PLANNED_EXECUTION_STALE"
+
+        await enter_app_scope(session)
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0

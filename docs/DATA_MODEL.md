@@ -878,27 +878,20 @@ ExportItem固定MP4/SRT来源Artifact；成片完成条件核对Export、items�
 原render NodeRun结果。下载链接/按钮出现不等于字节已验证；I9/I10执行ffprobe/字幕/实际下载检查。
 源Episode不能因删除变NULL冒充项目级导出；归档保留既有交付。
 
-### 目标完成条件的数据表达（R20/R33–R35）
+### 当前计划的完成事实
 
-保留P1 shot_formal_artifact_v1精确已知Artifact核验，但它不是完整机构目标唯一predicate。
-Plan.completion为注册的typed声明，至少一项且all_required=true，不接受任意脚本、SQL或客户端结果。
-D3注册以下可表达未来输出的合同，声明是目标，完成时读取真实正式事实：
+Plan.completion 只接受当前注册的 typed 声明，不接受任意脚本、SQL或客户端成功结果。
+完整制作计划由实际故事、逐项媒体和逐集交付流程组成；全部必需步骤满足注册完成规则，且无未决外部提交，才可完成目标。
+文件提取与研究仍使用各自的固定流程，检查真实 Extraction、覆盖清单、来源和版本。
 
-| predicate | 冻结输入 | 服务端事实核对 |
-|---|---|---|
-| shot_formal_artifact_v1 | shot_id、stage、artifact_id、expected_shot_version | 精确版本与Formal指针、可用Artifact及合法血缘；不自动Formal |
-| asset_version_adopted_v1 | asset_id/asset_version_id或注册采用输出槽、require_current、required_reference_roles、require_publication、required_use可选 | 同项目已采用不可变版本、实际Reference/Artifact可用；要求current则当前指针一致；要求发布则记录未withdrawn，要求用途则实时资格通过；生成候选不能满足 |
-| research_ready_v1 | 明确file_revision_ids、要求的六类kind集合、最低coverage、是否允许unverified | 全部源修订解析覆盖与当前研究结果/引用有效、没有未处理文件；不以一条摘要代替全量 |
-| source_extraction_ready_v1 | file_revision_id、accepted_attempt、processor_profile_revision、要求处理范围/coverage | 当前可用源修订/attempt的成功Extraction及完整所需块/hash，未知/旧attempt/incomplete不算完成；不要求调用LLM |
-| business_flow_completed_v1 | 当前计划flow_key、definition key/version/hash | 合法当前/retain实例全部required步骤的注册完成规则满足；不是仅看一列succeeded |
-| episode_export_ready_v1 | episode_id或注册Flow输出槽、所需MP4/SRT、输入版本要求 | 解析槽必须来自本Run当前计划的正式Apply/交付回执；同项目/指定集、保存timeline、完整ExportItem及可用媒体 |
-| project_delivery_ready_v1 | work_type、所需集列表或当前计划分集Apply输出槽、交付规格 | type匹配；全部指定集出口成立；宣传片可项目级输出；多集必须逐集检查，不用单集成功代替 |
+故事 Apply 回执解析真实分集与镜头；媒体步骤核对原 NodeRun、Artifact、审片依据和采用回执；
+交付步骤核对同集 EditSession、timeline version/hash、render NodeRun、ExportItem 和实际 MP4/SRT。
+无字幕的明确计划仅要求 MP4；有字幕的计划还要求对应 SRT。单集成功不能替代多集完成。
+注册流程的输入、定义 hash 和实际命令回执共同确定版本身份，不能把模型自报 ID 或临时候选当作正式结果。
 
-输出槽只允许注册step_key+typed output field，不接受任意JSONPath；创建后由已有正式命令回执解析ID，
-验证来源项目、计划、定义和版本。用户未Apply的提案、模型自报ID或临时候选不能满足槽。
-目标不能通过换新计划偷偷减少已承诺集数：新范围需用户明确计划确认并记录变更原因。
-验证结果保存在原控制回执/事件中，可重算；不新建独立“目标产物”或通用完成事实表。
-本表是D2结构与实体落点；锁序、每个predicate的精确类型/错误与并发原子核验在D3/D7细化。
+换计划缩减集数、素材或交付范围须用户明确确认，并保留变更原因与原成果身份。
+旧影视观察计划及其输出槽不再注册、创建或恢复；历史计划只按原身份读取，不转换成当前授权。
+验证使用已有 Flow/Step/Attempt 与领域回执，不另建“目标产物”事实表。
 
 
 ### 研究覆盖清单与零发现（R05/R06/R09）
@@ -1217,27 +1210,6 @@ FileRevision.current_analysis_id只表示最近一次已发布的分析清单，
 Result/Entry的current=NULL仅允许初始化或待采用对象。普通研究/知识检索排除无current对象，
 建议列表需显式请求；知识published时current不得NULL，由约束触发器强制且指向本Entry的publish修订。
 SourceSubject.current=NULL解释为unreviewed；无策略head解释为O4的current继承，两者不是同一安全含义。
-
-### D2审查结论与后续合同
-
-数据设计审查通过，尚未实施。审查覆盖新增表及既有扩展的字段/类型/NULL/默认、候选键、FK、
-索引、RLS、不可变与删除边界、JSON核心形状、ER、迁移顺序/回退及DB01–12负向设计。
-27张表定义存在性与3幅ER围栏已静态核对；这仅佐证交付完整性，不作为数据库行为测试。
-
-关系审查逐链核对：原件→Extraction→Analysis/Fragment→ResearchRevision/Citation；
-Knowledge/SourceLink/ProjectReference同owner跨空间且私有来源不公开；Publication/Item/Link/Variant/Token
-在源项目、消费项目、owner间完整绑定；Run/Plan/Turn/Flow/Attempt回到唯一NodeRun；Egress准入回到原调用；
-EditSession/Export回到确定Episode及原render快照。复合外键的nullable例外有同空/同非空或状态前置检查，
-JSON引用明确由typed服务/约束触发器核验，不伪称数据库天然FK。
-
-审查修复：六类零发现不能伪造条目；研究采纳/恢复必须不可变回执；当前指针变更匹配新受理版本；
-同用户跨Workspace共享不能被旧同workspace键缩小；新发送与在途结果落库的资格检查时间不同；
-归档不CASCADE删除公共引用；旧成片记录不补造不存在的timeline绑定。
-
-D3继续精确锁序、状态边、predicate及Runtime控制；D4补解析/研究算法与上下文；D5补所有实际出口
-和撤销竞态；D7确定DDL/调用错误与自动化文件，D8交叉审计所有回填。它们是后续执行合同，
-不是另一个数据事实源。后续发现字段/约束不足必须返回本节修订及复查，不能直接偏离实施。
-运行Schema、真实角色、PG约束/并发及迁移验证仍未证明；I0/各实施门必须取得实际证据，不降低最终验收。
 
 ### D3回填：控制位置与监督槽
 

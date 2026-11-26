@@ -2,6 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import type { components } from "../../src/shared/api/generated";
 import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID } from "./professional-mocks";
 
+// These journeys include planning, confirmation, a reload, and delivery controls.
+// Per-assertion waits and the separate shot-switch performance gate stay unchanged.
+test.describe.configure({ timeout: 60_000 });
+
 type Schema = components["schemas"];
 type WorkType = NonNullable<Schema["ProjectRead"]["work_type"]>;
 type Episode = Schema["CompleteFilmEpisodePreview"];
@@ -219,6 +223,8 @@ function applyPlan(run: Run, plan: Plan) {
   run.goal = String(plan.plan_data.goal);
   run.current_plan_id = plan.id;
   run.current_plan_revision = plan.revision;
+  run.available_actions =
+    run.status === "paused" ? ["resume", "cancel", "replan"] : ["pause", "cancel", "replan"];
   run.revision++;
   run.control_epoch++;
   if (run.desired_state === "run") {
@@ -445,9 +451,9 @@ async function installFilmConversation(
         run.desired_state = action === "pause" ? "pause" : action === "resume" ? "run" : "cancel";
         run.available_actions =
           action === "pause"
-            ? ["resume", "cancel"]
+            ? ["resume", "cancel", "replan"]
             : action === "resume"
-              ? ["pause", "cancel"]
+              ? ["pause", "cancel", "replan"]
               : [];
         state.writes.push(action);
         const receipt: Schema["ControlReceipt"] = {
@@ -515,7 +521,9 @@ for (const { workType, title, episodeCount, output } of cases) {
     let card = conversation.getByRole("region", { name: "完整制作方案" });
     await expect(card.getByText(`共 ${episodeCount} 集。`, { exact: false })).toBeVisible();
     await card.getByRole("button", { name: "第 1 集 · 水巷亮灯" }).click();
-    await expect(card.getByText(`交付${output}。`, { exact: false })).toBeVisible();
+    await expect(
+      card.getByText(new RegExp(`交付\\s*${output}。`)).filter({ visible: true }),
+    ).toBeVisible();
     await card.getByRole("button", { name: "本集故事与片段安排" }).click();
     await expect(card.getByText("第 1 集的馆藏灯影")).toBeVisible();
     if (workType === "serial_comic") {

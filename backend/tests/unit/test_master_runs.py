@@ -542,15 +542,9 @@ def _plan(run: DirectorMasterRun, **overrides) -> dict[str, object]:
 
 @pytest.mark.parametrize("completion", [
     [],
-    [{"rule_id": "project_delivery_ready_v1", "work_type": "serial_comic", "targets": []}],
-    [{"rule_id": "episode_export_ready_v1", "target": {"episode_id": None}}],
-    [{"rule_id": "episode_export_ready_v1", "target": {"episode_id": str(uuid4()),
-                                                       "timeline_version": 1}}],
     [{"rule_id": "all_required_steps_succeeded", "satisfied": True}],
-    [{"rule_id": "project_delivery_ready_v1", "work_type": "single_comic",
-      "targets": [{"episode_id": str(uuid4()), "predicate_results": []}]}],
 ])
-def test_plan_completion_accepts_only_declared_targets(completion):
+def test_plan_completion_accepts_only_registered_flow_rules(completion):
     basis = {"expected_run_revision": 1, "expected_control_epoch": 0,
              "current_plan_id": None, "current_plan_revision": None}
     with pytest.raises(ValidationAppError) as refused:
@@ -562,14 +556,28 @@ def test_plan_completion_accepts_only_declared_targets(completion):
 
 
 @pytest.mark.parametrize(
-    "field,flows,code",
+    "completion,flows",
     [
-        ("proposal_ids", [], "MASTER_RUN_COMPLETION_SHAPE"),
-        ("episode_exports", [], "MASTER_RUN_OUTPUT_SLOT"),
+        (
+            [{
+                "rule_id": "project_delivery_ready_v1", "work_type": "serial_comic",
+                "planned_episode_count": 2,
+                "output_slot": {
+                    "flow_key": "episode_delivery", "step_key": "collect_exports",
+                    "field": "episode_exports",
+                },
+            }],
+            [],
+        ),
+        ([{"rule_id": "episode_export_ready_v1", "target": {"episode_id": str(uuid4())}}], []),
+        (
+            [{"rule_id": "business_flow_completed_v1"}],
+            [{"definition_key": "story_development_v1"}],
+        ),
     ],
 )
-def test_future_slot_requires_registered_field_and_matching_flow(field, flows, code):
-    with pytest.raises(ValidationAppError) as refused:
+def test_plan_writer_refuses_retired_film_rules_or_definitions(completion, flows):
+    with pytest.raises(ConflictError) as refused:
         MasterRunService.validate_plan_data(
             {
                 "goal": "Deliver",
@@ -583,21 +591,10 @@ def test_future_slot_requires_registered_field_and_matching_flow(field, flows, c
                     "current_plan_id": None,
                     "current_plan_revision": None,
                 },
-                "completion": [
-                    {
-                        "rule_id": "project_delivery_ready_v1",
-                        "work_type": "serial_comic",
-                        "planned_episode_count": 2,
-                        "output_slot": {
-                            "flow_key": "episode_delivery",
-                            "step_key": "collect_exports",
-                            "field": field,
-                        },
-                    }
-                ],
+                "completion": completion,
             }
         )
-    assert refused.value.details["code"] == code
+    assert refused.value.details["code"] == "FILM_PLAN_RETIRED"
 
 
 async def test_only_a_thread_bound_agent_turn_can_originate_one_goal(session: AsyncSession):

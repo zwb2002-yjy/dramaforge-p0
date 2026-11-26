@@ -1435,13 +1435,12 @@ async def test_first_send_fences_queued_legacy_binding_and_accepts_current_film(
 
     from app.api.v1 import worker
     from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
-    from app.director.business_flows import BusinessFlowService, DomainFlowObservation, project_flow
+    from app.director.business_flows import BusinessFlowService, DomainFlowObservation
     from app.director.complete_film_plan import film_media_key
-    from app.director.creative_goal_flows import creative_goal_definitions
     from app.director.turn_models import DirectorTurn
     from app.runtime.scheduler import WorkerRuntime
     from app.workers.planned_dispatch import require_node_run_dispatch
-    from tests.fixtures.persisted_delivery_plans import seed_persisted_plan
+    from tests.fixtures.persisted_delivery_plans import seed_persisted_flow, seed_persisted_plan
 
     fixture = planned_selection_fixture
     await fixture.approve(session)
@@ -1479,14 +1478,11 @@ async def test_first_send_fences_queued_legacy_binding_and_accepts_current_film(
     await session.flush()
     master = MasterRunService(session, project=fixture.project, actor=fixture.actor)
     historical = await master.create_for_origin_turn(turn_id=origin.id, goal="历史素材计划")
-    _, asset = creative_goal_definitions()
     old_plan, _ = await seed_persisted_plan(
-        session, master, historical, origin, completion={"rule_id": "business_flow_completed_v1"},
-        flows=[project_flow(asset, fixture.project.id, {})],
+        session, historical, origin, definition_key="asset_preparation_v1",
     )
-    [old_instance] = await flows.create_from_plan(run=historical, plan=old_plan)
-    old_step = next(step for step in await flows.steps(old_instance.id)
-                    if step.step_key == "asset_ready")
+    old_instance, old_steps = await seed_persisted_flow(session, old_plan, "asset_preparation_v1")
+    old_step = old_steps["asset_ready"]
     queued = NodeRun(
         project_id=fixture.project.id, graph_version_id=fixture.candidate.graph_version_id,
         graph_node_id=fixture.candidate.graph_node_id, attempt_no=2,

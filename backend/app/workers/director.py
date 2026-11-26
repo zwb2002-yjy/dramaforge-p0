@@ -6,23 +6,27 @@ import hashlib
 import logging
 import os
 import socket
+from collections import defaultdict
 from typing import Any
 from uuid import UUID, uuid4
 
 from arq import cron, func
 from arq.connections import RedisSettings
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.config import get_settings
 from app.contracts.agent import MAX_AGENT_DEADLINE_SECONDS
+from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.event_consumer import DirectorEventConsumer
+from app.director.plan_retirement import RETIRED_FILM_DEFINITIONS
 from app.director.wakeup import process_director_wakeup
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
 from app.runtime.resources import shutdown_runtime_resources
-from app.shared.db import get_session_factory
+from app.shared.db import get_session_factory, set_rls_context
 from app.shared.model_registry import load_all_models
+from app.shared.rls_scopes import DirectorTurnRlsScope
 from app.shared.runtime_admission import record_ready
 from app.workers.jobs import reconcile_waiting_director_turns, recover_interrupted_director_turns
 
@@ -204,22 +208,39 @@ async def dispatch_business_flows(ctx: dict[str, Any]) -> int:
 
     scan = ctx.setdefault("business_flow_scan_state", {"cursor": None})
     cursor = scan["cursor"]
+    eligible: set[UUID] = set()
     async with get_session_factory()() as session:
         candidates = await list_pending_business_flow_rls_scopes(
             session,
             limit=50,
             after_instance_id=UUID(cursor) if cursor else None,
         )
+        candidates_by_scope: dict[DirectorTurnRlsScope, list[UUID]] = defaultdict(list)
+        for instance_id, scope in candidates:
+            candidates_by_scope[scope].append(instance_id)
+        for scope, instance_ids in candidates_by_scope.items():
+            await set_rls_context(
+                session, user_id=scope.user_id, workspace_id=scope.workspace_id,
+                project_id=scope.project_id,
+            )
+            eligible.update(await session.scalars(select(DirectorBusinessFlowInstance.id).where(
+                DirectorBusinessFlowInstance.project_id == scope.project_id,
+                DirectorBusinessFlowInstance.id.in_(instance_ids),
+                DirectorBusinessFlowInstance.definition_key.not_in(RETIRED_FILM_DEFINITIONS),
+            )))
+    # Advance across the original page, including when it contains only historical rows.
     scan["cursor"] = str(candidates[-1][0]) if candidates else None
     queue_scope = hashlib.sha256(QUEUE_NAME.encode()).hexdigest()[:12]
     for instance_id, _scope in candidates:
+        if instance_id not in eligible:
+            continue
         await ctx["redis"].enqueue_job(
             "execute_business_flow",
             str(instance_id),
             _job_id=f"business-flow:{queue_scope}:{instance_id}",
             _queue_name=QUEUE_NAME,
         )
-    return len(candidates)
+    return len(eligible)
 
 
 async def dispatch_research_analyses(ctx: dict[str, Any]) -> int:

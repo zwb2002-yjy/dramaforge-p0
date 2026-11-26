@@ -4,8 +4,6 @@ from uuid import UUID, uuid4
 
 from app.access.models import Project, User, Workspace
 from app.director.business_flow_worker import execute_business_flow
-from app.director.business_flows import BusinessFlowService, project_flow
-from app.director.creative_goal_flows import creative_goal_definitions
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposalItem
 from app.director.turn_models import DirectorTurn
@@ -16,7 +14,7 @@ from sqlalchemy.orm import Session
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-from tests.fixtures.persisted_delivery_plans import seed_persisted_plan
+from tests.fixtures.persisted_delivery_plans import seed_persisted_flow, seed_persisted_plan
 
 
 async def test_retired_film_scope_keeps_history_but_blocks_apply_resume_and_worker(http_agent):
@@ -49,10 +47,8 @@ async def test_retired_film_scope_keeps_history_but_blocks_apply_resume_and_work
         await db.flush()
         service = MasterRunService(db, project=project, actor=owner)
         goal = await service.create_for_origin_turn(turn_id=turn.id, goal="历史影视计划")
-        story, _ = creative_goal_definitions()
         plan, proposal = await seed_persisted_plan(
-            db, service, goal, turn, completion={"rule_id": "business_flow_completed_v1"},
-            flows=[project_flow(story, project.id, {})],
+            db, goal, turn, definition_key="story_development_v1",
         )
         goal_id, plan_id, proposal_id, item_id = goal.id, plan.id, proposal.id, plan.decision_ref
         await db.commit()
@@ -79,9 +75,7 @@ async def test_retired_film_scope_keeps_history_but_blocks_apply_resume_and_work
         goal.current_plan_id = plan.id
         goal.status = "paused"
         goal.desired_state = "pause"
-        [flow] = await BusinessFlowService(db, actor=owner, project=project).create_from_plan(
-            run=goal, plan=plan,
-        )
+        flow, _ = await seed_persisted_flow(db, plan, "story_development_v1")
         flow_id, revision = flow.id, goal.revision
         await db.commit()
 
@@ -92,6 +86,15 @@ async def test_retired_film_scope_keeps_history_but_blocks_apply_resume_and_work
     current = (await agent.client.get(path)).json()
     assert current["status"] == "paused" and current["revision"] == revision
     assert "resume" not in current["available_actions"]
+    revise = await agent.client.post(
+        f"{agent.threads_path}/{thread.json()['id']}/messages", headers=agent.headers,
+        json={
+            "content": "修改旧影视计划", "intent": "revise_goal",
+            "request_key": str(uuid4()), "master_run_id": str(goal_id),
+            "expected_run_revision": revision,
+        },
+    )
+    assert revise.status_code == 409 and "FILM_PLAN_RETIRED" in revise.text
     history = (await agent.client.get(f"{path}/plans/{plan_id}")).json()
     assert history["decision_status"] == "accepted"
     assert history["plan_data"]["flows"][0]["definition_key"] == "story_development_v1"

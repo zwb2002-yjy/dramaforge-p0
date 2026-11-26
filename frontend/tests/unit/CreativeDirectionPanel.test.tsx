@@ -39,6 +39,78 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("continues an unfinished plan in the same goal without confirming or creating another goal", async () => {
+    const messages: Array<Record<string, unknown>> = [];
+    const writes: string[] = [];
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const goal = {
+      id: "goal",
+      project_id: PROJECT,
+      source_thread_id: thread.id,
+      goal: "两集灯会短片",
+      status: "planning",
+      desired_state: "run",
+      current_plan_id: null,
+      revision: 4,
+      available_actions: [],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (init?.method === "POST") writes.push(url.pathname);
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (url.pathname.endsWith("/threads")) return json(init?.method === "POST" ? thread : null);
+        if (url.pathname.endsWith("/threads/thread/messages")) {
+          const body = JSON.parse(String(init?.body));
+          messages.push(body);
+          return json(
+            {
+              thread_id: thread.id,
+              turn_id: `turn-${messages.length}`,
+              master_run_id: goal.id,
+              request_key: body.request_key,
+              accepted_revision: 1,
+              status: "queued",
+            },
+            202,
+          );
+        }
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: { request_key: messages.at(-1)?.request_key },
+            turn: { status: "awaiting_user", transport_status: "succeeded" },
+          });
+        if (url.pathname.endsWith("/master-runs/goal")) return json(goal);
+        if (url.pathname.endsWith("/plans")) return json([]);
+        return json({ ...thread, messages: [] });
+      }),
+    );
+    renderPanel();
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "两集灯会短片" } });
+    fireEvent.click(screen.getByRole("button", { name: "制定完整制作方案" }));
+    const continuePlan = await screen.findByRole("button", { name: "按这条要求继续制定方案" });
+    await waitFor(() => expect(composer).toHaveValue(""));
+    fireEvent.change(composer, { target: { value: "每集五秒，先讲扎灯再讲游灯" } });
+    fireEvent.click(continuePlan);
+    await waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages[0].intent).toBe("create_goal");
+    expect(messages[1]).toMatchObject({
+      intent: "revise_goal",
+      master_run_id: goal.id,
+      expected_run_revision: 4,
+      content: "每集五秒，先讲扎灯再讲游灯",
+    });
+    expect(messages[1].request_key).not.toBe(messages[0].request_key);
+    expect(writes).toEqual([
+      `/api/v1/projects/${PROJECT}/director/threads`,
+      `/api/v1/projects/${PROJECT}/director/threads/thread/messages`,
+      `/api/v1/projects/${PROJECT}/director/threads/thread/messages`,
+    ]);
+  });
+
   it("queues an explicit supplement behind the accepted round with a new request key", async () => {
     const messages: Array<Record<string, unknown>> = [];
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };

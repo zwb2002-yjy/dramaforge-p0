@@ -20,10 +20,14 @@ _RETIRED_COMPLETION_RULES = frozenset({"project_delivery_ready_v1", "episode_exp
 
 
 def is_retired_film_plan(plan: "DirectorMasterRunPlan | None") -> bool:
-    if plan is None or plan.schema_version != "master_plan_v1":
+    return plan is not None and is_retired_film_plan_data(plan.schema_version, plan.plan_data)
+
+
+def is_retired_film_plan_data(schema_version: str, plan_data: dict[str, object]) -> bool:
+    if schema_version != "master_plan_v1":
         return False
-    flows = plan.plan_data.get("flows")
-    completion = plan.plan_data.get("completion")
+    flows = plan_data.get("flows")
+    completion = plan_data.get("completion")
     return (
         isinstance(flows, list)
         and any(isinstance(flow, dict) and isinstance(flow.get("definition_key"), str)

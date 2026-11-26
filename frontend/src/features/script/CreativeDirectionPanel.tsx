@@ -539,9 +539,11 @@ export function CreativeDirectionPanel({
   const predecessorTurnId = acceptedPending?.turn_id ?? (awaitingReply ? observed?.id : null);
   const canSupplement = Boolean(awaitingReply && predecessorTurnId && !submitting);
   const canReviseGoal = Boolean(
+    currentGoalReady &&
     currentGoalRead.data &&
-    currentGoalRead.data.source_thread_id === threadId &&
-    ["running", "waiting", "paused"].includes(currentGoalRead.data.status),
+    (currentGoalRead.data.current_plan_id
+      ? currentGoalRead.data.available_actions?.includes("replan")
+      : currentGoalRead.data.status === "planning" && currentGoalRead.data.desired_state === "run"),
   );
   const activeTurn = receipt.data?.turn ?? observedReceipt.data?.turn ?? observed;
   const turnSummary = receipt.data?.turn ?? observedReceipt.data?.turn;
@@ -596,7 +598,9 @@ export function CreativeDirectionPanel({
     if (reuseKey) {
       if (submitLock.current || !composerReady || scopePending || shotDirty) return;
       try {
-        const frozen = JSON.parse(sessionStorage.getItem(pendingKey + ":body") ?? "null") as ConversationInput | null;
+        const frozen = JSON.parse(
+          sessionStorage.getItem(pendingKey + ":body") ?? "null",
+        ) as ConversationInput | null;
         if (!frozen || typeof frozen.content !== "string" || frozen.content !== question.trim()) {
           setError("内容已变化，请先核对原请求回执。新要求需要单独发送。");
           return;
@@ -619,12 +623,9 @@ export function CreativeDirectionPanel({
       (awaitingReply && !action)
     )
       return;
-    const intent = action ??
-        (currentGoal
-          ? "continue_goal"
-          : continuing && !knowledge
-            ? "create_goal"
-            : "conversation");
+    const intent =
+      action ??
+      (currentGoal ? "continue_goal" : continuing && !knowledge ? "create_goal" : "conversation");
     if (intent === "supplement" && !canSupplement) return;
     if (intent === "revise_goal" && !canReviseGoal) return;
     if (intent === "continue_goal" && (!currentGoal || !currentGoalReady)) {
@@ -1284,7 +1285,9 @@ export function CreativeDirectionPanel({
               disabled={!question.trim() || send.isPending || shotDirty || scopePending}
               onClick={() => submitMessage(undefined, false, "revise_goal")}
             >
-              按这条要求调整制作方案
+              {currentGoalRead.data?.current_plan_id
+                ? "按这条要求调整制作方案"
+                : "按这条要求继续制定方案"}
             </Button>
           )}
         </div>

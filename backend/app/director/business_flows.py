@@ -24,10 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, Shot
-from app.contracts.delivery_verification import (
-    EpisodeArrangementSlot,
-    SeriesSlot,
-)
 from app.contracts.domain_events import BusinessFlowChanged, BusinessStepChanged, MasterRunChanged
 from app.contracts.production_facts import ProductionRunPort
 from app.director.agent_tools import ToolRegistry
@@ -39,6 +35,7 @@ from app.director.business_flow_models import (
 )
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_run_notices import append_master_run_notice
+from app.director.plan_retirement import RETIRED_FILM_DEFINITIONS
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -46,11 +43,7 @@ STEP_ACTION_KINDS = frozenset({"read", "proposal", "apply", "production", "repai
 INSTANCE_TERMINAL = FLOW_TERMINAL_STATUSES
 STEP_TERMINAL = frozenset({"succeeded", "failed", "skipped", "cancelled", "superseded"})
 FLOW_SCOPE_TYPES = frozenset({"project", "scene", "shot"})
-DOMAIN_RECEIPTS = frozenset({
-    "source_extraction", "research_analysis", "work_delivery",
-    "story_basis", "story_propose", "story_apply", "asset_setting", "asset_ready",
-    "complete_film",
-})
+DOMAIN_RECEIPTS = frozenset({"source_extraction", "research_analysis", "complete_film"})
 # Read/proposal actions are database-only; a running attempt older than this lost
 # its owner. It is failed, never replayed (a proposal may already be committed).
 FLOW_ATTEMPT_STALE_SECONDS = 300
@@ -365,63 +358,6 @@ PROJECT_ASSET_AUDIT_V1 = BusinessFlowDefinition(
     graph_entrypoint="project_asset_audit_v1",
 )
 
-SERIES_EXPORTS = BusinessFlowDefinition(
-    flow_key="episode_delivery",
-    definition_key="episode_delivery",
-    definition_version="1",
-    state_schema_version="business-flow-state-v1",
-    scope_type="project",
-    steps=(
-        FlowStepSpec(
-            step_key="collect_exports",
-            tool_name="final_film.export_receipts",
-            action_kind="review",
-            input_keys=("planned_episode_count",),
-            completion_rule_id="confirmed_episode_exports",
-        ),
-    ),
-    completion_rule_ids=("all_required_steps_succeeded", "no_unresolved_external"),
-    resume_rule_id="retain_completed_steps",
-    graph_entrypoint="episode_delivery_v1",
-)
-
-SERIES_ARRANGEMENT = BusinessFlowDefinition(
-    flow_key="episode_arrangement",
-    definition_key="episode_arrangement",
-    definition_version="1",
-    state_schema_version="business-flow-state-v1",
-    scope_type="project",
-    steps=(
-        FlowStepSpec(
-            step_key="apply_episodes",
-            tool_name="story.upsert_episode",
-            action_kind="apply",
-            input_keys=("planned_episode_count",),
-            completion_rule_id="confirmed_episode_items",
-        ),
-    ),
-    completion_rule_ids=("all_required_steps_succeeded", "no_unresolved_external"),
-    resume_rule_id="retain_completed_steps",
-    graph_entrypoint="episode_arrangement_v1",
-)
-
-
-def slot_definition(slot: SeriesSlot) -> BusinessFlowDefinition:
-    return SERIES_ARRANGEMENT if isinstance(slot, EpisodeArrangementSlot) else SERIES_EXPORTS
-
-
-def series_flow(project_id: UUID, episode_count: int, slot: SeriesSlot) -> dict[str, object]:
-    definition = slot_definition(slot)
-    return {
-        "flow_key": definition.flow_key,
-        "definition_key": definition.definition_key,
-        "definition_version": definition.definition_version,
-        "scope_type": "project",
-        "scope_entity_id": str(project_id),
-        "input": {"planned_episode_count": episode_count},
-    }
-
-
 SOURCE_EXTRACT_V1 = BusinessFlowDefinition(
     flow_key="source_extract_v1",
     definition_key="source_extract_v1",
@@ -472,8 +408,6 @@ DEFAULT_DEFINITIONS = BusinessFlowDefinitionRegistry(
         SCENE_PROMPT_REVIEW_V1,
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         PROJECT_ASSET_AUDIT_V1,
-        SERIES_EXPORTS,
-        SERIES_ARRANGEMENT,
         SOURCE_EXTRACT_V1,
         RESEARCH_IMPORT_V1,
     )
@@ -483,13 +417,8 @@ DEFAULT_DEFINITIONS = BusinessFlowDefinitionRegistry(
 def definition_registry() -> BusinessFlowDefinitionRegistry:
     """Process-wide registry; tests may register fixtures on a private instance."""
     from app.director.complete_film_plan import complete_film_definitions
-    from app.director.creative_goal_flows import creative_goal_definitions
-    from app.director.work_delivery_flows import work_delivery_definitions
 
-    for definition in (
-        *creative_goal_definitions(), *work_delivery_definitions(),
-        *complete_film_definitions(),
-    ):
+    for definition in complete_film_definitions():
         DEFAULT_DEFINITIONS.register(definition)
     return DEFAULT_DEFINITIONS
 
@@ -758,18 +687,15 @@ class BusinessFlowService:
                     "流程作用域与注册定义不一致",
                     details={"code": "BUSINESS_FLOW_SCOPE"},
                 )
-            # This registered review step observes explicitly requested exports at Verify.
-            # It never dispatches a model tool or a production command from the worker.
-            manual = definition in (SERIES_EXPORTS, SERIES_ARRANGEMENT)
             external = all(
-                step.domain_receipt in {"work_delivery", "source_extraction", "research_analysis"}
+                step.domain_receipt in {"source_extraction", "research_analysis"}
                 for step in definition.steps
             )
             unknown_tools = sorted(
                 {step.tool_name for step in definition.steps if step.domain_receipt is None}
                 - controlled
             )
-            if unknown_tools and not manual:
+            if unknown_tools:
                 raise ValidationAppError(
                     "流程引用了未注册的受控工具",
                     details={
@@ -803,10 +729,8 @@ class BusinessFlowService:
                 scope_type=spec.scope_type,
                 scope_entity_id=spec.scope_entity_id,
                 created_by_turn_id=created_by_turn_id,
-                status="waiting" if manual or external else "pending",
-                wait_reason=(
-                    "user_decision" if manual else "production_pending" if external else None
-                ),
+                status="waiting" if external else "pending",
+                wait_reason="production_pending" if external else None,
                 revision=1,
             )
             self._session.add(instance)
@@ -831,16 +755,8 @@ class BusinessFlowService:
                         completion_spec={"rule_id": step_spec.completion_rule_id},
                         dependencies=list(step_spec.dependencies),
                         result_refs=[],
-                        status=(
-                            "waiting_user" if manual
-                            else "waiting_execution" if external
-                            else "pending"
-                        ),
-                        wait_reason=(
-                            definition.steps[0].completion_rule_id if manual
-                            else f"{step_spec.domain_receipt}_pending" if external
-                            else None
-                        ),
+                        status="waiting_execution" if external else "pending",
+                        wait_reason=f"{step_spec.domain_receipt}_pending" if external else None,
                     )
                 )
             await self._session.flush()
@@ -915,8 +831,7 @@ class BusinessFlowService:
                 spec = current.get(instance.flow_key)
                 if (
                     spec is None
-                    or instance.definition_key
-                    in {SERIES_EXPORTS.definition_key, SERIES_ARRANGEMENT.definition_key}
+                    or instance.definition_key in RETIRED_FILM_DEFINITIONS
                     or spec.definition_key != instance.definition_key
                     or spec.definition_version != instance.definition_version
                     or spec.scope_type != instance.scope_type

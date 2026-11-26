@@ -16,15 +16,12 @@ from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.assets.script_import import parse_script_markdown, parse_serial_draft
-from app.contracts.delivery_verification import (
-    COMPLETION_RULES,
-    ProjectDeliveryGoal,
-)
+from app.contracts.delivery_verification import COMPLETION_RULES
 from app.contracts.domain_events import (
     MasterRunChanged,
     MasterRunPlanApplied,
@@ -46,7 +43,6 @@ from app.director.business_flows import (
     BusinessFlowDefinitionRegistry,
     BusinessFlowService,
     normalize_dispositions,
-    slot_definition,
     validate_plan_flows,
 )
 from app.director.cancel_execution import run_production_stop
@@ -95,12 +91,13 @@ from app.director.master_run_models import (
     DirectorMasterRunPlan,
 )
 from app.director.master_run_notices import append_master_run_notice
-from app.director.plan_retirement import is_retired_film_plan, retired_film_plan
+from app.director.plan_retirement import (
+    is_retired_film_plan,
+    is_retired_film_plan_data,
+    retired_film_plan,
+)
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.turn_models import DirectorTurn
-from app.director.work_delivery_flows import (
-    WORK_DELIVERY_KEYS,
-)
 from app.editing.models import EditSession
 from app.editing.timeline_schema import timeline_hash
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -111,6 +108,7 @@ PLAN_TOP_LEVEL_KEYS = frozenset(
     {"goal", "flows", "dependencies", "completion", "input_versions", "limits", "decision_basis"}
 )
 PLAN_OPTIONAL_KEYS = frozenset({"supersedes_plan_id", "change_reason", "flow_dispositions"})
+_PREVIOUS_FILM_CANDIDATE = "previous_candidate_plan_id"
 
 TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 _GENERATION_CONFIRMATION_FIELDS: dict[str, Literal[True] | set[str]] = {
@@ -182,6 +180,69 @@ def _request_hash(operation: str, expected_revision: int, reason: str) -> str:
 
 def _state_conflict(code: str, message: str, **details: object) -> ConflictError:
     return ConflictError(message, details={"code": code, **details})
+
+
+def is_unconfirmed_film_planning(run: DirectorMasterRun) -> bool:
+    return run.status == "planning" and run.desired_state == "run" and run.current_plan_id is None
+
+
+def can_revise_film_plan(run: DirectorMasterRun) -> bool:
+    return is_unconfirmed_film_planning(run) or (
+        run.status == "paused" and run.desired_state == "pause" and run.current_plan_id is not None
+    )
+
+
+def _film_plan_scope(run: DirectorMasterRun) -> Select[tuple[DirectorMasterRunPlan]]:
+    return select(DirectorMasterRunPlan).where(
+        DirectorMasterRunPlan.master_run_id == run.id,
+        DirectorMasterRunPlan.project_id == run.project_id,
+        DirectorMasterRunPlan.schema_version == COMPLETE_FILM_SCHEMA,
+    )
+
+
+async def latest_pending_film_plan(
+    session: AsyncSession, run: DirectorMasterRun,
+) -> DirectorMasterRunPlan | None:
+    result = await session.execute(
+        _film_plan_scope(run).join(
+            DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref,
+        ).where(
+            DirectorProposalItem.project_id == run.project_id,
+            DirectorProposalItem.command == PLAN_COMMAND,
+            DirectorProposalItem.status == "pending",
+        ).order_by(DirectorMasterRunPlan.revision.desc()).limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+def pending_film_basis(
+    run: DirectorMasterRun, candidate: DirectorMasterRunPlan | None,
+) -> dict[str, object]:
+    return {
+        "run_revision": run.revision,
+        "pending_plan": ({
+            "plan_id": str(candidate.id), "revision": candidate.revision,
+            "plan_hash": candidate.plan_hash,
+        } if candidate is not None else None),
+    }
+
+
+def pending_film_basis_matches(
+    turn: DirectorTurn, run: DirectorMasterRun, candidate: DirectorMasterRunPlan | None,
+) -> bool:
+    if candidate is not None and (
+        plan_hash(candidate.schema_version, candidate.plan_data) != candidate.plan_hash
+    ):
+        return False
+    expected = turn.intent_snapshot.get("pending_film_basis")
+    if expected == pending_film_basis(run, candidate):
+        return True
+    # A later step of this same Turn may observe the candidate it wrote.
+    return (
+        isinstance(expected, dict) and expected.get("run_revision") == run.revision
+        and candidate is not None and candidate.created_by_turn_id == turn.id
+        and candidate.revision == turn.plan_revision
+    )
 
 
 class MasterRunService:
@@ -474,8 +535,8 @@ class MasterRunService:
         revision = current.revision if current else None
         revision_turn = (
             turn.intent_snapshot.get("intent") == "revise_goal"
-            and run.desired_state == "pause"
-            and turn.plan_revision == revision
+            and can_revise_film_plan(run)
+            and (current is None or turn.plan_revision == revision)
         )
         if (
             turn.project_id != run.project_id or turn.actor_id != run.actor_id
@@ -483,6 +544,12 @@ class MasterRunService:
             or not (initial or revision_turn)
         ):
             raise ConflictError("当前对话轮次无法更改该成片计划")
+        if (revision_turn or "pending_film_basis" in turn.intent_snapshot) and not (
+            pending_film_basis_matches(
+                turn, run, await latest_pending_film_plan(self._session, run),
+            )
+        ):
+            raise _state_conflict("MASTER_RUN_PLAN_STALE", "待确认方案已变化，请根据最新方案继续。")
         return await self._complete_film_candidate(
             run, film, turn_id=turn.id, max_provider_calls=max_provider_calls,
         )
@@ -495,6 +562,13 @@ class MasterRunService:
             raise _state_conflict("MASTER_RUN_PLAN_STALE", "目标已变化，请重新预览")
         plan, _ = await self._complete_film_candidate(run, film)
         return plan
+
+    async def require_revisable_film_plan(self, plan: DirectorMasterRunPlan) -> None:
+        if is_retired_film_plan(plan):
+            raise retired_film_plan()
+        if plan.schema_version != COMPLETE_FILM_SCHEMA or not await self._plan_confirmed(plan):
+            raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "当前目标没有已确认的成片计划")
+        self.validate_plan_data(plan.plan_data, plan.schema_version)
 
     async def _complete_film_candidate(
         self, run: DirectorMasterRun, film: CompleteFilmPlanInput, *,
@@ -515,11 +589,9 @@ class MasterRunService:
             if run.status not in {"planning", "paused"}:
                 raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "目标已离开规划状态")
         else:
-            if (
-                run.status != "paused" or current.schema_version != COMPLETE_FILM_SCHEMA
-                or not await self._plan_confirmed(current)
-            ):
+            if run.status != "paused":
                 raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "请从当前已暂停的成片计划修改")
+            await self.require_revisable_film_plan(current)
             previous = CompleteFilmPlanInput.model_validate(current.plan_data["complete_film"])
             retained = cast(FilmReceipts, current.plan_data["carried_receipts"])
             committed = {key: dict(receipts) for key, receipts in retained.items()}
@@ -829,6 +901,22 @@ class MasterRunService:
         self, run: DirectorMasterRun, data: dict[str, object], *, turn_id: UUID | None = None,
         schema_version: str = PLAN_SCHEMA_VERSION,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
+        if schema_version == COMPLETE_FILM_SCHEMA:
+            pending = await latest_pending_film_plan(self._session, run)
+            if (pending is not None
+                    and pending.plan_hash == plan_hash(pending.schema_version, pending.plan_data)
+                    and {
+                        key: value for key, value in pending.plan_data.items()
+                        if key != _PREVIOUS_FILM_CANDIDATE
+                    } == data):
+                decision = await self._session.get(DirectorProposalItem, pending.decision_ref)
+                assert decision is not None
+                return pending, decision.proposal_id
+            previous = await self._session.scalar(
+                _film_plan_scope(run).order_by(DirectorMasterRunPlan.revision.desc()).limit(1)
+            )
+            if previous is not None:
+                data = {**data, _PREVIOUS_FILM_CANDIDATE: str(previous.id)}
         proposal = DirectorProposal(
             project_id=run.project_id,
             thread_id=run.source_thread_id,
@@ -849,20 +937,45 @@ class MasterRunService:
         assert item is not None
         if item.proposal_id != proposal.id:
             await self._session.delete(proposal)
+        elif schema_version == COMPLETE_FILM_SCHEMA:
+            await self._stale_prior_film_candidates(run, plan)
         return plan, item.proposal_id
+
+    async def _stale_prior_film_candidates(
+        self, run: DirectorMasterRun, plan: DirectorMasterRunPlan,
+    ) -> None:
+        rows = await self._session.execute(select(DirectorProposalItem, DirectorProposal).join(
+            DirectorMasterRunPlan, DirectorMasterRunPlan.decision_ref == DirectorProposalItem.id,
+        ).join(DirectorProposal, DirectorProposal.id == DirectorProposalItem.proposal_id).where(
+            DirectorMasterRunPlan.project_id == run.project_id,
+            DirectorMasterRunPlan.master_run_id == run.id,
+            DirectorMasterRunPlan.schema_version == COMPLETE_FILM_SCHEMA,
+            DirectorMasterRunPlan.revision < plan.revision,
+            DirectorProposalItem.project_id == run.project_id,
+            DirectorProposalItem.command == PLAN_COMMAND,
+            DirectorProposalItem.status == "pending",
+        ).with_for_update(of=(DirectorProposalItem, DirectorProposal)))
+        decided_at = datetime.now(UTC)
+        for item, proposal in rows:
+            item.status, item.decided_at = "stale", decided_at
+            proposal.status, proposal.decided_at = "stale", decided_at
 
     @staticmethod
     def validate_plan_data(
         plan_data: dict[str, object], schema_version: str = PLAN_SCHEMA_VERSION,
     ) -> None:
+        if is_retired_film_plan_data(schema_version, plan_data):
+            raise retired_film_plan()
         keys = set(plan_data)
         required = PLAN_TOP_LEVEL_KEYS
+        optional = PLAN_OPTIONAL_KEYS
         if schema_version == COMPLETE_FILM_SCHEMA:
             required |= {
                 "complete_film", "timelines", "carried_receipts", "generation_facts",
                 "provider_reservations", "new_provider_calls",
             }
-        if required - keys or keys - required - PLAN_OPTIONAL_KEYS:
+            optional |= {_PREVIOUS_FILM_CANDIDATE}
+        if required - keys or keys - required - optional:
             raise ValidationAppError(
                 "计划字段不完整或包含未知字段",
                 details={"code": "MASTER_RUN_PLAN_SHAPE"},
@@ -890,7 +1003,7 @@ class MasterRunService:
                 details={"code": "MASTER_RUN_PLAN_BASIS"},
             )
         try:
-            declarations = COMPLETION_RULES.validate_python(plan_data.get("completion"))
+            COMPLETION_RULES.validate_python(plan_data.get("completion"))
         except ValidationError as exc:
             raise ValidationAppError(
                 "完成条件必须是已注册的目标声明",
@@ -928,33 +1041,6 @@ class MasterRunService:
                 }
             ):
                 raise ValidationAppError("成片计划须绑定登记的步骤、完成规则和制作次数")
-        for declaration in declarations:
-            if not isinstance(declaration, ProjectDeliveryGoal):
-                continue
-            if declaration.awaiting_story and not any(
-                spec.definition_key == WORK_DELIVERY_KEYS[declaration.work_type]
-                and spec.flow_key == spec.definition_key
-                for spec in specs
-            ):
-                raise ValidationAppError(
-                    "待采纳的作品范围必须绑定登记的业务流程",
-                    details={"code": "MASTER_RUN_WORK_FLOW_REQUIRED"},
-                )
-            if declaration.output_slot is None:
-                continue
-            if not any(
-                spec.flow_key == declaration.output_slot.flow_key
-                and spec.definition_key == slot_definition(declaration.output_slot).definition_key
-                and spec.definition_version
-                == slot_definition(declaration.output_slot).definition_version
-                and spec.scope_type == "project"
-                and spec.input == {"planned_episode_count": declaration.planned_episode_count}
-                for spec in specs
-            ):
-                raise ValidationAppError(
-                    "输出槽必须对应计划内已注册的分集交付步骤",
-                    details={"code": "MASTER_RUN_OUTPUT_SLOT"},
-                )
 
     async def _basis_matches(self, run: DirectorMasterRun, basis: dict[str, object]) -> bool:
         current = await self.current_plan(run)
@@ -1112,6 +1198,11 @@ class MasterRunService:
         if not isinstance(basis, dict) or not await self._basis_matches(run, basis):
             raise _state_conflict("MASTER_RUN_PLAN_STALE", "计划的原始确认依据已变化，请重新预览")
         if plan.schema_version == COMPLETE_FILM_SCHEMA:
+            pending = await latest_pending_film_plan(self._session, run)
+            if pending is None or pending.id != plan.id:
+                raise _state_conflict(
+                    "MASTER_RUN_PLAN_STALE", "此方案已失效，请核对最新待确认方案。",
+                )
             await require_complete_film_inputs(
                 self._session, project_id=run.project_id, project_version=self._project.version,
                 expected=plan.plan_data["input_versions"],

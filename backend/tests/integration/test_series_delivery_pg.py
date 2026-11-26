@@ -12,11 +12,11 @@ from app.production.edit_session_render import (
     execute_edit_session_render,
 )
 from app.production.final_film import execute_final_film_node_run, queue_final_film_render
+from app.production.formal_selection import list_formal_candidates
 from app.production.models import ProductionGraph
 from app.production.series_delivery import series_delivery_summary, verify_delivery_target
 from app.production.service import GraphService
 from app.production.session_exports import SessionExports
-from app.production.work_delivery import observe_shot_production
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.db import set_rls_context
 from app.storage.minio_store import get_object_store
@@ -264,10 +264,16 @@ async def test_export_package_checks_exact_work_scope_and_saved_inputs(
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", _fake_enqueue)
     project, owner, edit, shots, videos = await _seed_renderable_final_film(db, shot_count=2)
     await attach_video_lineage(db, project, owner, shots, videos)
-    proof = await observe_shot_production(
-        db, project_id=project.id, selected=None, shot_ids=tuple(shot.id for shot in shots),
+    candidates = await list_formal_candidates(
+        db, project_id=project.id, shot_ids=[shot.id for shot in shots],
     )
-    assert set(proof.progress.values()) == {"ready_to_edit"}
+    for shot, video in zip(shots, videos, strict=True):
+        assert shot.formal_video_artifact_id == video.id
+        [candidate] = [
+            fact for fact in candidates[shot.id] if fact["artifact_id"] == video.id
+        ]
+        assert candidate["node_run_id"] == video.produced_by_run_id
+        assert candidate["stage"] == "video" and candidate["review_allowed"] is True
     project.work_type = work_type
     episode = await db.scalar(select(Episode).where(Episode.project_id == project.id))
     scoped = episode.id if work_type == "single_comic" else None

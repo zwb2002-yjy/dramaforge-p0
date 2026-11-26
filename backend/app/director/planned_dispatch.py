@@ -69,6 +69,7 @@ async def require_planned_execution(
         )
     ):
         raise planned_execution_expired()
+    # Project and MasterRun locks protect the active pointer. Plan rows are immutable.
     plan = await session.scalar(
         select(DirectorMasterRunPlan)
         .where(
@@ -76,7 +77,6 @@ async def require_planned_execution(
             DirectorMasterRunPlan.project_id == scope.project_id,
             DirectorMasterRunPlan.master_run_id == scope.master_run_id,
         )
-        .with_for_update(read=True)
         .execution_options(populate_existing=True)
     )
     if (

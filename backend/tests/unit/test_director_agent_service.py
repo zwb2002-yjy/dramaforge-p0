@@ -628,6 +628,231 @@ async def test_create_goal_binds_one_run_while_conversation_creates_none(
         assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 1
 
 
+async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_draft(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hashlib import sha256
+
+    from app.assets.models import ScriptDocument
+    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.director.complete_film_plan import CompleteFilmPlanInput
+    from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+    from app.director.master_runs import MasterRunService
+    from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+
+    world = agent_world
+    script = (
+        "# Episode 1 — Bridge\n## Scene 1 — Bridge / day\n"
+        "### Shot 1 — wide\nVisual: The documented stone bridge."
+    )
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        assert project is not None
+        project.work_type, project.planned_episode_count = "single_comic", 1
+        session.add(ScriptDocument(
+            project_id=project.id, imported_by=world.service.actor_id,
+            filename="bridge.md", raw_text=script,
+            content_hash=sha256(script.encode()).hexdigest(),
+        ))
+        await session.commit()
+
+    async def licensed_source_fixture(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", licensed_source_fixture)
+    source = {
+        "kind": "public_material", "publication_id": str(uuid4()),
+        "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4()),
+    }
+
+    def outline(title: str):
+        return {"title": title, "episodes": [{
+            "episode_number": 1, "title": "桥", "story_markdown": script,
+            "clips": [{"source": source, "duration_seconds": 2}],
+        }]}
+
+    def plan_model(title: str):
+        return ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="film-draft", name="project_delivery_plan_propose",
+            arguments={"complete_film": outline(title), "max_provider_calls": 0},
+        )]))
+
+    thread = await world.service.open_thread(AgentThreadCreate())
+    clarification = ScriptedModel(AgentModelResponse(text="请确认使用哪个素材。"))
+    first = await submit(
+        world, thread.id,
+        AgentRequest(content="做桥边短片", request_key="create-bridge", intent="create_goal"),
+        model=clarification,
+    )
+    assert first.status == "completed" and first.master_run_id is not None
+    run_id = first.master_run_id
+
+    def revision(content: str, key: str) -> AgentRequest:
+        return AgentRequest(
+            content=content, request_key=key, intent="revise_goal", master_run_id=run_id,
+            expected_run_revision=1, limits={"model_calls": 1, "tool_calls": 1},
+        )
+
+    draft_model = plan_model("初稿版")
+    submitted = await accept_turn(
+        world, thread.id, revision("素材已确认，继续制定。", "continue-bridge"), model=draft_model,
+    )
+    async with world.factory() as session:
+        accepted = await session.get(DirectorTurn, submitted.turn_id)
+        assert accepted is not None
+        assert accepted.intent_snapshot["pending_film_basis"] == {
+            "run_revision": 1, "pending_plan": None,
+        }
+    draft = await execute(world, submitted, model=draft_model)
+    assert draft.status == "completed" and draft.plan_id is not None
+
+    revised_model = plan_model("调整版")
+    revised = await submit(
+        world, thread.id, revision("只调整这个待确认方案。", "revise-bridge"),
+        model=revised_model,
+    )
+    assert revised.status == "completed" and revised.plan_id not in {None, draft.plan_id}
+    assert len(revised_model.calls) == 1 and "初稿版" in str(revised_model.calls[0]["messages"])
+    async with world.factory() as session:
+        first_plan = await session.get(DirectorMasterRunPlan, draft.plan_id)
+        new_turn = await session.get(DirectorTurn, revised.turn_id)
+        assert first_plan is not None and new_turn is not None
+        assert new_turn.intent_snapshot["pending_film_basis"]["pending_plan"] == {
+            "plan_id": str(first_plan.id), "revision": first_plan.revision,
+            "plan_hash": first_plan.plan_hash,
+        }
+        item = await session.get(DirectorProposalItem, first_plan.decision_ref)
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert item and project and actor and item.status == "stale"
+        denied = await ProposalService(session, actor=actor).partial_apply(
+            project=project, proposal_id=item.proposal_id,
+            apply_input=PartialApplyInput(decisions=[ProposalDecision(
+                item_id=item.id, decision="accepted",
+            )]),
+        )
+        assert not denied.accepted and denied.failed[0]["error"] == "item is stale"
+
+    stale_model = ScriptedModel()
+    pending = await accept_turn(
+        world, thread.id, revision("我想再次调整。", "stale-bridge"), model=stale_model,
+    )
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert project and actor
+        planner = MasterRunService(session, actor=actor, project=project)
+        manual = await planner.propose_complete_film_for_run(
+            run_id=run_id, expected_run_revision=1,
+            film=CompleteFilmPlanInput.model_validate(outline("初稿版")),
+        )
+        # Re-entering the same old content creates a fresh candidate, not a stale hash replay.
+        assert manual.id != draft.plan_id
+        await session.commit()
+    stale = await execute(world, pending, model=stale_model)
+    assert stale.stop_reason == "context_stale" and not stale_model.calls
+    assert len(clarification.calls) == len(draft_model.calls) == 1
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, run_id)
+        assert run is not None and run.status == "planning" and run.current_plan_id is None
+        assert run.revision == 1 and run.control_epoch == 0
+        assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 1
+        assert await session.scalar(select(func.count(DirectorMasterRunPlan.id))) == 3
+        assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+
+
+async def test_retired_film_revision_is_refused_before_preparing_a_new_turn(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
+    from tests.fixtures.persisted_delivery_plans import seed_persisted_plan
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    original = await submit(
+        world, thread.id,
+        AgentRequest(content="旧作品", request_key="old-film", intent="create_goal"),
+        model=ScriptedModel(AgentModelResponse(text="原制作安排。")),
+    )
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, original.master_run_id)
+        turn = await session.get(DirectorTurn, original.turn_id)
+        assert run is not None and turn is not None
+        plan, _ = await seed_persisted_plan(
+            session, run, turn, definition_key="story_development_v1",
+        )
+        item = await session.get(DirectorProposalItem, plan.decision_ref)
+        assert item is not None
+        item.status = "accepted"
+        run.current_plan_id, run.status, run.control_epoch = plan.id, "waiting", 1
+        run_id, plan_id, revision = run.id, plan.id, run.revision
+        await session.commit()
+
+    async def unexpected_preparation(*args, **kwargs):
+        pytest.fail("Retired film revision reached model preparation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.service, "_prepared_snapshot", unexpected_preparation)
+        with pytest.raises(ConflictError) as refused:
+            await world.service.accept(thread.id, AgentRequest(
+                content="调整旧作品", request_key="revise-old-film", intent="revise_goal",
+                master_run_id=run_id, expected_run_revision=revision,
+            ))
+    assert refused.value.details == {"code": "FILM_PLAN_RETIRED", "request_accepted": False}
+
+    discussion = await submit(
+        world, thread.id,
+        AgentRequest(
+            content="看看旧作品状态", request_key="discuss-old-film", intent="continue_goal",
+            purpose="discussion", master_run_id=run_id, expected_run_revision=revision,
+        ),
+        model=ScriptedModel(AgentModelResponse(text="原计划供历史查询。")),
+    )
+    assert discussion.status == "completed" and discussion.master_run_id == run_id
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, run_id)
+        assert run is not None and run.status == "waiting" and run.desired_state == "run"
+        assert run.current_plan_id == plan_id and run.revision == revision
+        assert run.control_epoch == 1
+        assert await session.scalar(select(func.count(DirectorTurn.id))) == 2
+        assert await session.scalar(select(func.count(DirectorMasterRunControlReceipt.id))) == 0
+
+
+async def test_queued_revision_without_its_frozen_pending_basis_never_calls_text(
+    agent_world: AgentWorld,
+) -> None:
+    from app.director.agent_service import fingerprint
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    original = await submit(
+        world, thread.id,
+        AgentRequest(content="准备做短片", request_key="plan-origin", intent="create_goal"),
+        model=ScriptedModel(AgentModelResponse(text="请补充故事。")),
+    )
+    assert original.master_run_id is not None
+    model = ScriptedModel()
+    accepted = await accept_turn(
+        world, thread.id,
+        AgentRequest(
+            content="补充故事", request_key="queued-revise", intent="revise_goal",
+            master_run_id=original.master_run_id, expected_run_revision=1,
+        ),
+        model=model,
+    )
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, accepted.turn_id)
+        assert turn is not None
+        # The earlier queue schema did not capture the pending-candidate basis.
+        snapshot = dict(turn.intent_snapshot)
+        del snapshot["pending_film_basis"]
+        turn.intent_snapshot, turn.context_hash = snapshot, fingerprint(snapshot)
+        await session.commit()
+    result = await execute(world, accepted, model=model)
+    assert result.stop_reason == "context_stale" and not model.calls
+
+
 def test_agent_request_intent_contract_rejects_inconsistent_bindings() -> None:
     from app.director.agent_service import AgentRequest
 

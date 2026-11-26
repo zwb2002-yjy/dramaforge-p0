@@ -5,15 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Mapping
-from copy import deepcopy
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from app.assets.models import Episode, Scene, Shot
-from app.contracts.delivery_verification import (
-    DeliveryTarget,
-    ProjectDeliveryGoal,
-)
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
     DirectorBusinessFlowStep,
@@ -27,14 +24,7 @@ from app.director.business_flows import (
     FlowStepSpec,
 )
 from app.director.master_runs import MasterRunService
-from app.director.work_delivery_flows import (
-    read_story_scope,
-    story_scope_changes,
-    story_scope_hash,
-    work_delivery_flow,
-)
 from app.shared.errors import ConflictError, ValidationAppError
-from app.workbench.shot_service import ShotDesignService
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -191,56 +181,6 @@ async def _run_with_plan(
     )
     await session.refresh(run)
     return service, project, user, thread, run, plan
-
-
-@pytest.mark.parametrize("field", ["image_prompt", "video_prompt"])
-async def test_historical_story_scope_keeps_frozen_prompt_evidence(
-    session: AsyncSession, field: str,
-) -> None:
-    project, user, thread = await _seed(session)
-    episodes = [Episode(project_id=project.id, episode_number=number) for number in (1, 2)]
-    session.add_all(episodes)
-    await session.flush()
-    scenes = [Scene(episode_id=episode.id, scene_number=1, location_name="水巷", time_of_day="夜")
-              for episode in episodes]
-    session.add_all(scenes)
-    await session.flush()
-    shots = [Shot(
-        project_id=project.id, scene_id=scene.id, shot_number=1, sort_order=1,
-        visual_description="纸灯亮起", image_prompt="纸灯静止", video_prompt="镜头慢推",
-    ) for scene in scenes]
-    session.add_all(shots)
-    await session.flush()
-    goal = ProjectDeliveryGoal(
-        rule_id="project_delivery_ready_v1", work_type="serial_comic",
-        targets=[DeliveryTarget(episode_id=episode.id, episode_number=episode.episode_number)
-                 for episode in episodes],
-    )
-    frozen = await read_story_scope(session, project_id=project.id, goal=goal)
-    assert frozen is not None
-    document = work_delivery_flow(project.id, goal, frozen)
-    frozen_input = deepcopy(document["input"]["story_scope"])
-
-    shot = shots[1]
-
-    async def save_prompt(value: str) -> None:
-        await ShotDesignService(session).update_shot_design(
-            project_id=project.id, shot_id=shot.id, actor=user, expected_version=shot.version,
-            **{field: value},
-        )
-
-    version = shot.version
-    await save_prompt(getattr(shot, field))
-    assert shot.version == version + 1
-    assert await read_story_scope(session, project_id=project.id, goal=goal) == frozen
-    await save_prompt("从河面仰拍雨中的灯笼")
-    current = await read_story_scope(session, project_id=project.id, goal=goal)
-    assert current is not None and current[0] == frozen[0]
-    assert current[1].shot_ids == frozen[1].shot_ids
-    assert story_scope_hash(current) != story_scope_hash(frozen)
-
-    assert story_scope_changes(frozen_input, current) == (2,)
-    assert document["input"]["story_scope"] == frozen_input
 
 
 def test_registry_freezes_contracts_and_rejects_unknown_versions() -> None:
@@ -748,6 +688,64 @@ async def test_worker_scan_finds_only_instances_with_actionable_steps(
         assert await list_pending_business_flow_rls_scopes(session, limit=10) == []
 
 
+async def test_dispatch_skips_a_retired_page_and_reaches_the_next_current_flow(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.director.proposal_models import DirectorProposalItem
+    from app.shared import db
+    from app.workers import director
+    from tests.fixtures.persisted_delivery_plans import seed_persisted_flow, seed_persisted_plan
+
+    service, project, user, thread, _run, _plan_row = await _run_with_plan(session)
+    current = await session.scalar(select(DirectorBusinessFlowInstance))
+    assert current is not None
+    origin = await _turn(session, project, user, thread)
+    retired_run = await service.create_for_origin_turn(turn_id=origin.id, goal="历史影视计划")
+    retired_plan, _ = await seed_persisted_plan(
+        session, retired_run, origin, definition_key="story_development_v1",
+    )
+    decision = await session.get(DirectorProposalItem, retired_plan.decision_ref)
+    assert decision is not None
+    decision.status = "accepted"
+    retired_run.current_plan_id = retired_plan.id
+    retired_run.status = "waiting"
+    retired_run.wait_reason = "production_pending"
+    retired, _ = await seed_persisted_flow(session, retired_plan, "story_development_v1")
+    scope = await db.resolve_business_flow_rls_scope(session, instance_id=retired.id)
+    assert scope is not None and scope.project_id == project.id
+    seen: list[UUID | None] = []
+
+    async def page(_session, *, limit, after_instance_id):
+        assert limit == 50
+        seen.append(after_instance_id)
+        if after_instance_id is None:
+            return [(retired.id, scope)]
+        if after_instance_id == retired.id:
+            return [(current.id, scope)]
+        assert after_instance_id == current.id
+        return []
+
+    @asynccontextmanager
+    async def borrow_session():
+        yield session
+
+    enqueue = AsyncMock()
+    redis = SimpleNamespace(enqueue_job=enqueue)
+    ctx = {"redis": redis}
+    monkeypatch.setattr(director, "get_session_factory", lambda: borrow_session)
+    monkeypatch.setattr(db, "list_pending_business_flow_rls_scopes", page)
+
+    assert await director.dispatch_business_flows(ctx) == 0
+    enqueue.assert_not_awaited()
+    assert await director.dispatch_business_flows(ctx) == 1
+    assert enqueue.await_args.args == ("execute_business_flow", str(current.id))
+    assert await director.dispatch_business_flows(ctx) == 0
+    assert seen == [None, retired.id, current.id]
+    assert await db.resolve_business_flow_rls_scope(session, instance_id=retired.id) == scope
+    await session.refresh(retired)
+    assert retired.status == "pending"
+
+
 async def test_completion_requires_every_registered_rule(session: AsyncSession) -> None:
     _service, project, user, _thread, run, plan = await _run_with_plan(session)
     flows = BusinessFlowService(session, actor=user, project=project, registry=REGISTRY)
@@ -769,8 +767,6 @@ def test_default_registry_carries_the_domain_flows() -> None:
         PROJECT_ASSET_AUDIT_V1,
         RESEARCH_IMPORT_V1,
         SCENE_PROMPT_REVIEW_V1,
-        SERIES_ARRANGEMENT,
-        SERIES_EXPORTS,
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         SHOT_PROMPT_REVIEW_V1,
         SOURCE_EXTRACT_V1,
@@ -781,17 +777,10 @@ def test_default_registry_carries_the_domain_flows() -> None:
     assert set(registry.keys()) == {
         SHOT_PROMPT_REVIEW_V1.flow_key,
         SCENE_PROMPT_REVIEW_V1.flow_key,
-        SERIES_ARRANGEMENT.flow_key,
-        SERIES_EXPORTS.flow_key,
         SHOT_MODEL_CONTRACT_REVIEW_V1.flow_key,
         PROJECT_ASSET_AUDIT_V1.flow_key,
         RESEARCH_IMPORT_V1.flow_key,
         SOURCE_EXTRACT_V1.flow_key,
-        "story_development_v1",
-        "asset_preparation_v1",
-        "animation_promo_v1",
-        "single_comic_v1",
-        "serial_comic_v1",
         "complete_film_story_v1",
         "complete_film_media_v1",
         "complete_film_episode_v1",
@@ -799,8 +788,6 @@ def test_default_registry_carries_the_domain_flows() -> None:
     for definition in (
         SHOT_PROMPT_REVIEW_V1,
         SCENE_PROMPT_REVIEW_V1,
-        SERIES_ARRANGEMENT,
-        SERIES_EXPORTS,
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         PROJECT_ASSET_AUDIT_V1,
         RESEARCH_IMPORT_V1,
@@ -819,22 +806,11 @@ def test_default_registry_carries_the_domain_flows() -> None:
 
 def test_domain_flow_tools_exist_in_the_worker_registry() -> None:
     from app.director.agent_tools import ToolRegistry
-    from app.director.business_flows import (
-        DOMAIN_RECEIPTS,
-        SERIES_ARRANGEMENT,
-        SERIES_EXPORTS,
-        definition_registry,
-    )
+    from app.director.business_flows import DOMAIN_RECEIPTS, definition_registry
 
     names = {spec.name for spec in ToolRegistry(include_model_tools=True).specs()}
     for definition in definition_registry().definitions():
         for step in definition.steps:
-            if definition == SERIES_ARRANGEMENT:
-                assert step.action_kind == "apply" and step.tool_name not in names
-                continue
-            if definition == SERIES_EXPORTS:
-                assert step.action_kind == "review" and step.tool_name not in names
-                continue
             if step.domain_receipt is not None:
                 assert step.domain_receipt in DOMAIN_RECEIPTS
                 assert step.tool_name not in names

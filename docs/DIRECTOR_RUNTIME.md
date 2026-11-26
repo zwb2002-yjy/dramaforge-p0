@@ -333,7 +333,7 @@ ResearchAnalysis是结果覆盖清单，KnowledgeRevision是发布内容，Publi
 私有资料本地提取继续由既有dispatcher有界处理，语义研究通过受控Turn/BusinessFlow；
 技能只提供规则与输入输出约束，不获得独立授权。
 
-### I6a-01已实施：BusinessFlow 持久化与服务
+### BusinessFlow 持久化与服务
 
 - 三表：`director_business_flow_instances` / `_steps` / `_step_attempts`（迁移 0107），
   项目FORCE RLS、运行角色只SELECT/INSERT/UPDATE；复合候选键拒绝跨项目伪造；
@@ -351,12 +351,12 @@ ResearchAnalysis是结果覆盖清单，KnowledgeRevision是发布内容，Publi
 - 计划接线：`MasterRunService.apply_plan` 在同一事务写指针、处置旧实例并创建新实例。
   `control(cancel)` 取消未完成流程。
   `summary` 返回真实计数。生产动作等待当前范围的明确授权，绑定后观察原受理回执。
-- 交付核对由 Director Worker 消费持久事件。计划接受、目标恢复、分集采纳、项目意图、剪辑及导出事实变化触发复核。
-  确认范围与控制代次在项目锁内重验，暂停、取消和终态拒绝推进。结果更新与 Flow/Run 完成在同一事务提交，同一结果重放不新建控制回执。
+- 完整制作由当前注册的故事、媒体和分集流程驱动。交付步骤读取实际剪辑与导出回执，全部必需步骤及未决提交条件共同决定目标完成。
+  确认范围、输入版本与控制代次在项目锁内重验；暂停、取消和终态拒绝后续推进。退役影视观察流程不再进入活动注册表或周期调度。
 - 现有目标页读取 `master-runs/{run_id}/business-flows` 与实例的步骤、尝试投影。
   这些 HTTP 读取返回已存事实。推进来自受控 Worker 和实际领域决定。
 
-### I6a-02已实施：Worker 驱动与受控工具执行
+### Worker 驱动与受控工具执行
 
 - 迁移 0108 只新增 `app.pending_business_flow_contexts(limit, after, instance_id)`：
   返回仍有 `pending/ready/running` 步骤的非终态实例（或按 id 解析单实例作用域）的
@@ -375,23 +375,21 @@ ResearchAnalysis是结果覆盖清单，KnowledgeRevision是发布内容，Publi
 
 
 
-### RuntimeControl接口与O6切换
+### RuntimeControl 与冻结执行身份
 
 Scope={project_id,workspace_id,actor_id}从可信鉴权或DB归属发现获取；Lease包含turn_id、
 runtime_execution_id、worker_id、epoch、expires_at。方法包括bind、claim、heartbeat、check、
 claim_signal、settle、request_stop、mark_project_stale，全部拒绝任意客户端claim。
 
-P2a/I2a先统一接口：旧Agent同样已有runtime_execution_id，不能据其有无选adapter。
-已冻结state_schema_version=director-agent-v1的Agent使用AgentTurnAdapter写旧lease；
-现有director-runtime-state-v1固定图使用ControlTableAdapter；新director-agent-v2及director-runtime-state-v2
-使用带epoch checkpoint隔离的ControlTableAdapter。旧v1不得被当作v2读取。
+执行路由由冻结的 state_schema_version 和 engine_version 确定，不能只据 runtime_execution_id 是否存在选择。
+当前新轮使用 director-agent-v2 或 director-runtime-state-v2，以控制表和 epoch 隔离 checkpoint。
+已有 v1 记录仅按其真实版本边界读取和核对，不能当作 v2 输入。
 精确engine_version还须命中相应版本注册表。选择来自已持久化版本绑定，不在失败时自动切adapter。
 有不完整/相互矛盾的引擎字段则拒绝，不同时写两套lease。D2不新增第三张租约表。
 
-I3外发/授权通过后I2b才接纳新的Worker Agent Turn，冻结精确engine/state schema/runtime_execution_id，
-以ControlTableAdapter写控制。旧Turn不静默改引擎或拷checkpoint到新格式；继续原身份核对结果，
+Worker Agent Turn冻结精确engine/state schema/runtime_execution_id，使用当前控制表。
+旧Turn不静默改引擎或拷checkpoint到新格式；继续原身份核对结果，
 不支持恢复的旧状态明确stale，必要的新目标动作须重新确认，不重发可能计费的原调用。
-stop/late/restart回归和旧路径排空后，再评估删旧Turn lease；“考虑删除”不是必删或提前删。
 
 新执行生命周期：短事务claim→提交→锁外图步骤/网络→独立短事务heartbeat→每次写入/发送前重验
 Run epoch、当前计划new/retain资格、权限、版本及外发许可→短事务settle/CAS。
@@ -401,12 +399,12 @@ v2 claim、校验和续租使用数据库时钟。运行配置为 `DIRECTOR_RUNT
 heartbeat用独立短事务，仅CAS当前Control owner/epoch/active资格，不反向持Control锁再取Project/Run锁；
 每次新写/发送仍按完整锁序验证Run epoch与权限。续租不延长Turn/Run deadline或重置限额。
 heartbeat/DB失联后禁止新副作用，已有响应按原调用身份保留待落库；不可凭客户端时间或“上次还活着”继续发送。
-I2b用真实PG时间与故障屏障验证续租、超时接管、旧epoch迟到写；I0/I10再校准设备指标，不以改大TTL掩盖失控长事务。
+使用真实PG时间与故障屏障验证续租、超时接管、旧epoch迟到写；设备指标由目标机验证，不以改大TTL掩盖失控长事务。
 Run暂停/取消/换计划提高epoch，过期执行者只能补原Invocation/Operation证据，不能推进正式状态。
 
-### 当前源码揭示的事务缺口
+### 短事务执行与领域写入
 
-I2a-02已实施：删除跨步持锁的`control.guard`，改为
+执行采用
 `begin_step(lease)→StepTicket(epoch,revision)`（短事务校验lease后提交并释放行锁）与
 `commit_step(ticket,…)`（短事务重新加锁；epoch/行revision/lease owner/stop任一变化即
 `DIRECTOR_RUNTIME_LEASE_STALE`且零写入）。executor的start/resume按
@@ -415,9 +413,7 @@ v2 的 `domain_tools.py::submit_execution` 在既有受理事务内先校验项�
 再使用同一 Session 消费持久生产授权。图步骤及结果准备在应用锁外运行，心跳使用独立短事务。
 agent_harness使用同LangGraph model/tools循环，其原有调用回执必须保留。
 
-同时读production/application/commands.py：ProductionCommands注入session，**调用方拥有commit**；
-生产服务并非必须自行打开事务。本文上方“生产命令入口拥有自己的事务”是旧概述，
-不能据此设计成在持有Project/Run锁时开启另一个会话争抢Project锁。
+ProductionCommands 注入 session，由调用方拥有 commit；不得在持有 Project/Run 锁时另开会话争抢 Project 锁。
 
 目标：由受限的入站装配适配器拥有一次短受理事务，调用Director域的资格校验与Production域的
 既有授权受理，各域分别写自己的事实；Production不import Director，不读取其ORM，不获得LangGraph状态。
@@ -438,8 +434,8 @@ status/plan_fingerprint。响应丢失先按原command_key/hash查回执，unkno
 
 事件/Redis只是通知，丢失后从持久Proposal决定、Flow/Attempt、原生产事实重建等待与唤醒。
 每次resume先校验注册定义key/version/hash及当前计划资格，缺定义等待，不载最新版，不复活终态。
-retain只保留原输入/定义不变实例，supersede/cancel不删除成功产物；新计划已确认也不自动Formal或导出。
-全作品完成必须按D2注册predicate读取正式事实；未知结果、缺集、待用户判断不能称为成功。
+retain只保留原输入/定义不变实例，supersede/cancel不删除成功产物；只有完整制作计划中明确批准的选用及导出步骤可持续执行。
+全作品完成必须读取全部分集的正式交付事实；未知结果、缺集、待用户判断不能称为成功。
 
 
 ### D3执行端口与短事务受理
@@ -580,8 +576,8 @@ production_pending、resource_unavailable排列；详细等待列表是只读投
 Plan Apply必须非终态；暂停时可以保存新计划但保持paused，只有resume才回waiting/planning。
 候选计划的decision_basis绑定Run revision/epoch/当前计划并纳入hash；仅生成候选不改变Run业务revision。
 控制版本变化后通过完整重验生成新候选，不能在旧Plan上更新CAS参数，也不能让同内容去重永久返回无法再确认的旧basis。
-新增verify仅在desired_state=run且waiting的已确认非空计划上执行；未满足记录核验回执，
-不改为成功。旧成功命令重放可读原回执，不能复活终态。业务完成事件也须经过同一谓词检查。
+当前计划由注册业务步骤推进并核对实际结果，不提供独立 verify 控制入口。
+旧成功命令重放只读原回执，不能复活终态。
 
 | DirectorTurn起点 | 原有合法目标（保持20条） |
 |---|---|
@@ -648,12 +644,12 @@ ProposalItem决定、Run当前计划、Flow等待输入/attempt原命令回执�
 
 ### 完成谓词与限额
 
-D2及D8补齐的七类predicate由服务端注册（含独立资产采用/本地提取），输入采用严格DTO且不接受predicate_results/succeeded字段。
-验证先取得同一已确认Plan及输入版本、解析正式输出槽，再按相同Project/目标锁序核对。
-predicate必须检查其数据仍可用、范围/版本符合、用户决定有效；完成回执带事实ID/版本/hash，
+完成规则由当前业务流程注册，输入采用严格DTO且不接受predicate_results/succeeded字段。
+验证先取得同一已确认Plan及输入版本、原步骤的正式命令回执，再按相同Project/目标锁序核对。
+完成规则必须检查其数据仍可用、范围/版本符合、用户决定有效；完成回执带事实ID/版本/hash，
 同事务CAS标Run成功。期间Plan/epoch/源状态变化则核验失败，不能用旧快照写成功。
 
-research_ready允许已检查类别none，拒绝incomplete；episode/project交付核对指定所有集与MP4/SRT，
+研究覆盖允许已检查类别none，拒绝incomplete；完整制作核对计划全部分集与明确约定的MP4/SRT，
 一条Export或Flow成功不能代表完整作品。技术成功和文化/美术人工判断分别纳入目标要求，
 缺少必须人工判断则waiting/user_decision，不由LLM打分代替。
 
@@ -724,7 +720,7 @@ repair登记与repair真实生产是两个明确动作。任何新定义必须�
 - turn_kind='workflow'保持原有不同事实；停止禁止“所有workflow字符串”的粗暴扫描。
   新业务编排统一BusinessFlow，旧DirectorWorkflowRun等退役表面仍不可恢复。
 
-### D3验证矩阵
+### Runtime 行为验证边界
 
 | Case | 必须证明的行为 |
 |---|---|
@@ -741,14 +737,4 @@ repair登记与repair真实生产是两个明确动作。任何新定义必须�
 | RT11 | 跨Turn/换计划限额不能重置；等待不空转模型，真实权限撤销后不继续行动 |
 | RT12 | 手动生产在Director停用时仍可用；O2更名更新所有消费者，无第二实现/新增跨层债务 |
 
-本矩阵是D7/I阶段的测试输入，当前未运行。D3交叉检查必须把以上规则与DATA_MODEL索引、
-MODULE_BOUNDARIES、Production受理/外发以及D1确认节点核对后才能判定设计退出。
-
-### D3审查结论
-
-设计审查通过：O1–O7逐项对应目标/命名/两Runtime/外发门/Worker文本/控制切换/资料接入顺序；
-Run、Turn、Flow、Step、Attempt及控制状态边已区分；受理、发送和checkpoint提交缝隙有确定恢复规则；
-入站适配使用当前允许依赖，不新增跨层豁免；O2保持三类事实和退役边界。D2新增控制指针/claim结果/槽索引已回填。
-源码审查纠正了旧Agent已经有execution ID、授权锁早于Shot、Production caller-owned commit及reconcile覆盖有限四点。
-RT01–12为可执行验证输入，当前没有运行通过证据。下一步D4补逐格式资料/研究/上下文合同，D5补实际出口，
-D7落实精确API和测试文件；最终实现与故障恢复必须实测，不能以本节设计审查代替Full或真实运行验收。
+按 DEVELOPMENT 选择受影响验证，实际结果只记录于当前执行状态；此表不是已通过证明或另一份阶段计划。

@@ -75,7 +75,14 @@ from app.director.creative_capabilities.skill_library import WORK_METHODS
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
-from app.director.master_runs import MasterRunService
+from app.director.master_runs import (
+    MasterRunService,
+    can_revise_film_plan,
+    is_unconfirmed_film_planning,
+    latest_pending_film_plan,
+    pending_film_basis,
+    pending_film_basis_matches,
+)
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
@@ -952,6 +959,35 @@ class DirectorAgentService:
             raise NotFoundError("Director project not found")
         return project
 
+    async def _revision_target(
+        self,
+        session: AsyncSession,
+        *,
+        project: Project,
+        thread_id: UUID,
+        request: AgentRequest,
+        retry_source: DirectorTurn | None,
+    ) -> tuple[DirectorMasterRun, DirectorMasterRunPlan | None]:
+        assert request.master_run_id is not None
+        actor = await session.get(User, self.actor_id)
+        if actor is None:
+            raise NotFoundError("Director goal scope not found")
+        service = MasterRunService(session, actor=actor, project=project)
+        run = await service._locked(request.master_run_id)
+        if run.source_thread_id != thread_id or run.actor_id != self.actor_id:
+            raise NotFoundError("Director goal scope not found")
+        if retry_source is None and run.revision != request.expected_run_revision:
+            raise ConflictError(
+                "目标版本已变化", details={"code": "MASTER_RUN_VERSION_CONFLICT"},
+            )
+        if is_unconfirmed_film_planning(run):
+            return run, None
+        current = await service.current_plan(run)
+        if current is None:
+            raise ConflictError("原计划不可用")
+        await service.require_revisable_film_plan(current)
+        return run, current
+
     async def _bind_goal(
         self,
         session: AsyncSession,
@@ -963,6 +999,7 @@ class DirectorAgentService:
         deferred: bool = False,
         retry_source: DirectorTurn | None = None,
         discussion: bool = False,
+        revision_target: tuple[DirectorMasterRun, DirectorMasterRunPlan | None] | None = None,
     ) -> DirectorMasterRun | None:
         inherited = (
             predecessor.master_run_id if request.intent == "supplement" and predecessor else None
@@ -979,7 +1016,7 @@ class DirectorAgentService:
         if retry_source is not None and request.intent == "create_goal":
             run_id = retry_source.master_run_id
         assert run_id is not None
-        run = await service._locked(run_id)
+        run = revision_target[0] if revision_target is not None else await service._locked(run_id)
         if run.source_thread_id != turn.thread_id or run.actor_id != self.actor_id:
             raise NotFoundError("Director goal scope not found")
         if retry_source is not None and (
@@ -993,23 +1030,17 @@ class DirectorAgentService:
                 },
             )
         if request.intent == "revise_goal":
-            if run.current_plan_id is None or (
-                retry_source is None and run.revision != request.expected_run_revision
-            ):
-                raise ConflictError(
-                    "目标版本已变化", details={"code": "MASTER_RUN_VERSION_CONFLICT"}
-                )
-            if run.desired_state != "pause":
-                await service.control(
-                    operation="pause",
-                    run_id=run.id,
-                    expected_revision=run.revision,
-                    reason="User requested a replacement plan.",
-                )
-            current = await service.current_plan(run)
-            if current is None:
-                raise ConflictError("原计划不可用")
-            turn.plan_revision = current.revision
+            assert revision_target is not None
+            current = revision_target[1]
+            if current is not None:
+                if run.desired_state != "pause":
+                    await service.control(
+                        operation="pause",
+                        run_id=run.id,
+                        expected_revision=run.revision,
+                        reason="User requested a replacement plan.",
+                    )
+                turn.plan_revision = current.revision
         elif (
             discussion
             and retry_source is None
@@ -1075,10 +1106,16 @@ class DirectorAgentService:
             if run is None:
                 raise AgentHalt("context_stale")
             if request.intent == "revise_goal":
-                if run.desired_state != "pause" or self._run_basis(run) != deferred.get(
-                    "master_run_basis"
+                pending = await latest_pending_film_plan(session, run)
+                if (
+                    not can_revise_film_plan(run)
+                    or self._run_basis(run) != deferred.get("master_run_basis")
+                    or not pending_film_basis_matches(turn, run, pending)
                 ):
                     raise AgentHalt("context_stale")
+                for key in ("pending_film_basis", "pending_film_draft"):
+                    if key in deferred:
+                        snapshot[key] = deferred[key]
             elif not _goal_allows_text(run, discussion=discussion):
                 raise AgentHalt("MASTER_RUN_CONTROL_FENCED")
             snapshot["master_run_basis"] = self._run_basis(run)
@@ -1194,6 +1231,16 @@ class DirectorAgentService:
                 and predecessor is not None
                 and predecessor.intent_snapshot.get("purpose") == "discussion"
             )
+            revision_target = None
+            if request.intent == "revise_goal":
+                try:
+                    revision_target = await self._revision_target(
+                        session, project=project, thread_id=thread_id, request=request,
+                        retry_source=retry_source,
+                    )
+                except AppError as exc:
+                    exc.details = {**exc.details, "request_accepted": False}
+                    raise
             turn_id = uuid4()
             admitted_at = datetime.now(UTC)
             deadline = admitted_at + timedelta(seconds=request.limits.deadline_seconds)
@@ -1279,6 +1326,7 @@ class DirectorAgentService:
                     deferred=deferred,
                     retry_source=retry_source,
                     discussion=discussion,
+                    revision_target=revision_target,
                 )
             except AppError as exc:
                 exc.details = {**exc.details, "request_accepted": False}
@@ -1289,6 +1337,26 @@ class DirectorAgentService:
                     "master_run_basis": self._run_basis(bound),
                     "goal_state": goal_state_fact(bound).model_dump(mode="json"),
                 }
+                if request.intent in {"create_goal", "revise_goal"}:
+                    pending = await latest_pending_film_plan(session, bound)
+                    basis = pending_film_basis(bound, pending)
+                    if retry_source is not None and (
+                        retry_source.intent_snapshot.get("pending_film_basis") != basis
+                    ):
+                        raise ConflictError(
+                            "待确认方案已变化，请根据最新方案继续。",
+                            details={"code": "MASTER_RUN_PLAN_STALE", "request_accepted": False},
+                        )
+                    turn.intent_snapshot = {**turn.intent_snapshot, "pending_film_basis": basis}
+                    if pending is not None:
+                        film = pending.plan_data.get("complete_film")
+                        cap = min(16384, request.limits.context_bytes // 6)
+                        if isinstance(film, dict) and len(
+                            json.dumps(film, ensure_ascii=False).encode(),
+                        ) <= cap:
+                            turn.intent_snapshot = {
+                                **turn.intent_snapshot, "pending_film_draft": film,
+                            }
                 turn.context_hash = fingerprint(turn.intent_snapshot)
             if not deferred:
                 await DirectorRuntimeControlService(session).bind(
@@ -1587,7 +1655,10 @@ class DirectorAgentService:
         ]
         facts = {
             key: snapshot[key]
-            for key in ("project_intent", "confirmed_direction", "goal_state", "director_ledger")
+            for key in (
+                "project_intent", "confirmed_direction", "goal_state", "director_ledger",
+                "pending_film_basis", "pending_film_draft",
+            )
             if key in snapshot
         }
         if facts:
@@ -1739,7 +1810,7 @@ class DirectorAgentService:
             and (
                 run is None
                 or (
-                    run.desired_state != "pause" or run.status != "paused"
+                    not can_revise_film_plan(run)
                     if revising
                     else not _goal_allows_text(run, discussion=discussing)
                 )
@@ -1752,6 +1823,12 @@ class DirectorAgentService:
             )
         ):
             raise AgentHalt("context_stale")
+        if lease.runtime is not None and (revising or "pending_film_basis" in turn.intent_snapshot):
+            if run is None or "pending_film_basis" not in turn.intent_snapshot:
+                raise AgentHalt("context_stale")
+            pending = await latest_pending_film_plan(session, run)
+            if not pending_film_basis_matches(turn, run, pending):
+                raise AgentHalt("context_stale")
         reader = self._reader(session)
         observed = dict(turn.input_versions)
         creative_state = turn.intent_snapshot.get("creative_state", {})
