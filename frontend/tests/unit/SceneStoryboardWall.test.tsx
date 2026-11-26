@@ -188,8 +188,7 @@ describe("SceneStoryboardWall", () => {
     const cards = await screen.findAllByTestId("scene-card");
     expect(cards).toHaveLength(2);
     expect(screen.getByText("Studio")).toBeInTheDocument();
-    expect(screen.getByText(/1.1 · 白天/)).toBeInTheDocument();
-    expect(screen.getByText("2 镜头")).toBeInTheDocument();
+    expect(screen.getByText(/1\.1 · 白天/)).toHaveTextContent("2 镜头");
     expect(screen.getByText(/1 风险/)).toBeInTheDocument();
   });
 
