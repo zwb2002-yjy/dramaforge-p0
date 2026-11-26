@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createRoute, useNavigate, redirect } from "@tanstack/react-router";
 import { Plus, Search, Settings2 } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, fetchHealth } from "../lib/api";
 import {
@@ -31,6 +31,7 @@ import {
 } from "../components/ui";
 import { CreateProjectForm } from "../features/project/CreateProjectForm";
 import { ProjectCard } from "../features/project/ProjectCard";
+import { ProjectLobbyStudio } from "../features/project/ProjectLobbyStudio";
 import { projectCopy as copy } from "../features/project/projectCopy";
 import "../features/project/project-library.css";
 import { LazyWorkspaceSettingsPage } from "./pages";
@@ -114,6 +115,7 @@ function HomePage() {
   const setCreateOpen = (open: boolean) =>
     void navigate({ to: "/", search: { ...search, create: open || undefined } });
   const [projectFilter, setProjectFilter] = useState("");
+  const projectSearch = useRef<HTMLInputElement>(null);
   const [visibleProjectLimit, setVisibleProjectLimit] = useState(PROJECT_PAGE_SIZE);
   const [error, setError] = useState<string | null>(null);
 
@@ -210,58 +212,44 @@ function HomePage() {
     void navigate({ to: "/projects/$projectId", params: { projectId } });
   }
 
+  function chooseProject() {
+    if (search.panel === "recent") void navigate({ to: "/", search: {} });
+    projectSearch.current?.focus();
+  }
+
+  const showLibrary = Boolean(currentUser.data && !createOpen && search.panel !== "workspace");
+  const studioState =
+    workspaces.isError || projects.isError
+      ? "error"
+      : workspaces.isPending
+        ? "loading"
+        : !workspaces.data?.length
+          ? "no-workspace"
+          : projects.isPending
+            ? "loading"
+            : projects.data?.length
+              ? "has-projects"
+              : "no-project";
+  const serviceStatus = !apiLive && <span className="status-bad">服务未就绪</span>;
+
   return (
     <main
       className="df-page df-project-lobby"
       data-testid="home-panel"
-      data-view={
-        currentUser.data && !createOpen && search.panel !== "workspace" ? "library" : "task"
-      }
+      data-view={showLibrary ? "library" : "task"}
     >
-      <PageHeader
-        title={
-          createOpen ? copy.newProject : search.panel === "workspace" ? copy.workspace : copy.title
-        }
-        actions={
-          <>
-            {!apiLive && <span className="status-bad">服务未就绪</span>}
-            {currentUser.data && !createOpen && search.panel !== "workspace" && (
-              <Button tone="primary" onClick={() => setCreateOpen(true)}>
-                <Plus size={16} aria-hidden="true" />
-                {copy.newProject}
-              </Button>
-            )}
-          </>
-        }
-      >
-        {currentUser.data && !createOpen && search.panel !== "workspace" && (
-          <div className="df-workspace-filter">
-            <Field>
-              <span className="sr-only">{copy.workspace}</span>
-              <Select
-                aria-label={copy.workspaceFilter}
-                value={selectedWorkspaceId ?? ""}
-                onChange={(event) => selectWorkspace(event || null)}
-              >
-                {(workspaces.data ?? []).map((workspace) => (
-                  <option key={workspace.id} value={workspace.id}>
-                    {workspace.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <ActionLink
-              tone="ghost"
-              to="/"
-              search={{ panel: "workspace" }}
-              aria-label={copy.manageWorkspace}
-              title={copy.manageWorkspace}
-            >
-              <Settings2 size={18} aria-hidden="true" />
-            </ActionLink>
-          </div>
-        )}
-      </PageHeader>
+      {!showLibrary && (
+        <PageHeader
+          title={
+            createOpen
+              ? copy.newProject
+              : search.panel === "workspace"
+                ? copy.workspace
+                : copy.title
+          }
+          actions={serviceStatus || undefined}
+        />
+      )}
 
       {!currentUser.data ? (
         <Card className="auth-panel">
@@ -364,108 +352,153 @@ function HomePage() {
               </Suspense>
             </section>
           )}
-          <section
-            hidden={createOpen || search.panel === "workspace"}
-            className="df-lobby-section"
-            aria-label="项目列表与筛选"
-          >
-            <div className="df-project-filters" id="project-filters">
-              <nav className="qc-local-tabs" aria-label="项目筛选">
-                <Link
-                  to="/"
-                  search={{}}
-                  activeProps={{}}
-                  aria-current={search.panel !== "recent" ? "page" : undefined}
+          {showLibrary && (
+            <ProjectLobbyStudio
+              state={studioState}
+              onCreate={() => setCreateOpen(true)}
+              onChooseProject={chooseProject}
+              sidebar={
+                <PageHeader
+                  title={copy.title}
+                  actions={
+                    <>
+                      {serviceStatus}
+                      <Button tone="primary" onClick={() => setCreateOpen(true)}>
+                        <Plus size={16} aria-hidden="true" />
+                        {copy.newProject}
+                      </Button>
+                    </>
+                  }
                 >
-                  {copy.all}
-                </Link>
-                <Link
-                  to="/"
-                  search={{ panel: "recent" }}
-                  activeProps={{}}
-                  aria-current={search.panel === "recent" ? "page" : undefined}
-                >
-                  {copy.recent}
-                </Link>
-                {projects.isSuccess && (
-                  <span className="df-project-total" aria-live="polite">
-                    {copy.count(visibleProjects.length)}
-                  </span>
-                )}
-              </nav>
-              <div className="df-project-search">
-                <Input
-                  prefix={<Search size={16} aria-hidden="true" />}
-                  aria-label={copy.search}
-                  value={projectFilter}
-                  onChange={(event) => setProjectFilter(event.target.value)}
-                  placeholder={copy.search}
-                />
-              </div>
-            </div>
+                  <div className="df-workspace-filter">
+                    <Field>
+                      <span className="sr-only">{copy.workspace}</span>
+                      <Select
+                        aria-label={copy.workspaceFilter}
+                        value={selectedWorkspaceId ?? ""}
+                        onChange={(event) => selectWorkspace(event || null)}
+                      >
+                        {(workspaces.data ?? []).map((workspace) => (
+                          <option key={workspace.id} value={workspace.id}>
+                            {workspace.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <ActionLink
+                      tone="ghost"
+                      to="/"
+                      search={{ panel: "workspace" }}
+                      aria-label={copy.manageWorkspace}
+                      title={copy.manageWorkspace}
+                    >
+                      <Settings2 size={18} aria-hidden="true" />
+                    </ActionLink>
+                  </div>
+                </PageHeader>
+              }
+            >
+              <section className="df-lobby-section" aria-label="项目列表与筛选">
+                <div className="df-project-filters" id="project-filters">
+                  <nav className="qc-local-tabs" aria-label="项目筛选">
+                    <Link
+                      to="/"
+                      search={{}}
+                      activeProps={{}}
+                      aria-current={search.panel !== "recent" ? "page" : undefined}
+                    >
+                      {copy.all}
+                    </Link>
+                    <Link
+                      to="/"
+                      search={{ panel: "recent" }}
+                      activeProps={{}}
+                      aria-current={search.panel === "recent" ? "page" : undefined}
+                    >
+                      {copy.recent}
+                    </Link>
+                    {projects.isSuccess && (
+                      <span className="df-project-total" aria-live="polite">
+                        {copy.count(visibleProjects.length)}
+                      </span>
+                    )}
+                  </nav>
+                  <div className="df-project-search">
+                    <Input
+                      ref={projectSearch}
+                      prefix={<Search size={16} aria-hidden="true" />}
+                      aria-label={copy.search}
+                      value={projectFilter}
+                      onChange={(event) => setProjectFilter(event.target.value)}
+                      placeholder={copy.search}
+                    />
+                  </div>
+                </div>
 
-            {workspaces.isError || projects.isError ? (
-              <Card role="status">
-                <p>无法读取项目列表，请重新加载。</p>
-                <Button
-                  onClick={() => {
-                    void workspaces.refetch();
-                    if (selectedWorkspaceId) void projects.refetch();
-                  }}
-                >
-                  重新加载列表
-                </Button>
-              </Card>
-            ) : workspaces.isPending ? (
-              <p role="status">正在读取工作空间…</p>
-            ) : !workspaces.data?.length ? (
-              <Card>
-                <p>还没有工作空间。</p>
-                <Link to="/" search={{ panel: "workspace" }}>
-                  管理工作空间
-                </Link>
-              </Card>
-            ) : projects.isPending ? (
-              <Card className="muted" role="status">
-                正在读取项目…
-              </Card>
-            ) : visibleProjects.length ? (
-              <RecordList className="df-project-grid" aria-label="项目列表">
-                {displayedProjects.map((project) => (
-                  <li key={project.id}>
-                    <ProjectCard project={project} onOpen={openProject} />
-                  </li>
-                ))}
-              </RecordList>
-            ) : (
-              <Card className="muted">
-                <p>
-                  {search.panel === "recent" && !recentProject
-                    ? "当前空间还没有最近打开的项目。"
-                    : projectFilter.trim()
-                      ? "没有符合搜索条件的项目。"
-                      : "当前空间暂无项目。"}
-                </p>
-                {!projectFilter.trim() && search.panel !== "recent" && (
-                  <Button tone="primary" onClick={() => setCreateOpen(true)}>
-                    创建第一个项目
-                  </Button>
+                {studioState === "error" ? (
+                  <Card role="status">
+                    <p>无法读取项目列表，请重新加载。</p>
+                    <Button
+                      onClick={() => {
+                        void workspaces.refetch();
+                        if (selectedWorkspaceId) void projects.refetch();
+                      }}
+                    >
+                      重新加载列表
+                    </Button>
+                  </Card>
+                ) : workspaces.isPending ? (
+                  <p role="status">正在读取工作空间…</p>
+                ) : studioState === "no-workspace" ? (
+                  <Card>
+                    <p>还没有工作空间。</p>
+                    <Link to="/" search={{ panel: "workspace" }}>
+                      管理工作空间
+                    </Link>
+                  </Card>
+                ) : projects.isPending ? (
+                  <Card className="muted" role="status">
+                    正在读取项目…
+                  </Card>
+                ) : visibleProjects.length ? (
+                  <RecordList className="df-project-grid" aria-label="项目列表">
+                    {displayedProjects.map((project) => (
+                      <li key={project.id}>
+                        <ProjectCard project={project} onOpen={openProject} />
+                      </li>
+                    ))}
+                  </RecordList>
+                ) : (
+                  <Card className="muted">
+                    <p>
+                      {search.panel === "recent" && !recentProject
+                        ? "当前空间还没有最近打开的项目。"
+                        : projectFilter.trim()
+                          ? "没有符合搜索条件的项目。"
+                          : "当前空间暂无项目。"}
+                    </p>
+                    {!projectFilter.trim() && search.panel !== "recent" && (
+                      <Button tone="primary" onClick={() => setCreateOpen(true)}>
+                        创建第一个项目
+                      </Button>
+                    )}
+                  </Card>
                 )}
-              </Card>
-            )}
 
-            {remainingProjectCount > 0 && (
-              <div className="df-project-more">
-                <Button
-                  tone="ghost"
-                  type="button"
-                  onClick={() => setVisibleProjectLimit((limit) => limit + PROJECT_PAGE_SIZE)}
-                >
-                  显示更多项目（剩余 {remainingProjectCount} 个）
-                </Button>
-              </div>
-            )}
-          </section>
+                {remainingProjectCount > 0 && (
+                  <div className="df-project-more">
+                    <Button
+                      tone="ghost"
+                      type="button"
+                      onClick={() => setVisibleProjectLimit((limit) => limit + PROJECT_PAGE_SIZE)}
+                    >
+                      显示更多项目（剩余 {remainingProjectCount} 个）
+                    </Button>
+                  </div>
+                )}
+              </section>
+            </ProjectLobbyStudio>
+          )}
         </>
       )}
 

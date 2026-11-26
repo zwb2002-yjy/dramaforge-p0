@@ -212,7 +212,11 @@ test("A01-A05: one global entry, reading order and a single card action", async 
   const { writes, errors } = await setup(page);
   await page.goto("/");
   const primary = page.getByRole("navigation", { name: "一级导航" });
-  await expect(primary.getByRole("link")).toHaveCount(3);
+  await expect(primary.getByRole("link")).toHaveCount(4);
+  await expect(primary.getByRole("link", { name: "账号", exact: true })).toHaveAttribute(
+    "href",
+    /\/settings\/account/,
+  );
   await expect(primary).toHaveText(/项目.*设置/s);
   await expect(primary.getByRole("link", { name: "我的项目", exact: true })).toHaveAttribute(
     "href",
@@ -361,12 +365,48 @@ test("A10-A11: empty list, search miss and explicit creation have distinct paths
     route.fulfill({ status: 201, json: { id: PROJECT_ID } }),
   );
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
+  await page.getByRole("textbox", { name: "项目名", exact: true }).fill("第一个作品");
   await page.getByRole("combobox", { name: "作品类型", exact: true }).click();
   await page.getByRole("option", { name: "动画宣传片", exact: true }).click();
   await page.getByRole("button", { name: "创建并进入工作台" }).click();
   await expect(page).toHaveURL(ROOT);
   await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
   expect(writes).toEqual(["/api/v1/projects"]);
+});
+
+test("lobby at 919px plays a labeled example and keeps director actions project-scoped", async ({
+  page,
+}) => {
+  const { writes } = await setup(page, 0);
+  await page.setViewportSize({ width: 919, height: 1073 });
+  await page.goto("/");
+
+  const workspaces = page.getByRole("complementary", { name: "项目与工作空间" });
+  const preview = page.getByRole("region", { name: "作品预览" });
+  const candidates = page.getByRole("region", { name: "生成结果" });
+  const director = page.getByRole("complementary", { name: "AI 创意助手" });
+  const example = preview.locator("video");
+  await expect(preview.getByText("水乡灯影 · 示例预览")).toBeVisible();
+  const sidebarBox = (await workspaces.boundingBox())!;
+  const previewBox = (await preview.boundingBox())!;
+  const directorBox = (await director.boundingBox())!;
+  expect(sidebarBox.x + sidebarBox.width).toBeLessThan(previewBox.x);
+  expect(previewBox.x + previewBox.width).toBeLessThan(directorBox.x);
+  expect(directorBox.x + directorBox.width).toBeLessThanOrEqual(919);
+  await expect(example).toHaveAttribute("controls", "");
+  await example.evaluate((video: HTMLVideoElement) => video.play());
+  await expect
+    .poll(() => example.evaluate((video: HTMLVideoElement) => video.currentTime))
+    .toBeGreaterThan(0);
+  await expect(candidates.locator("video, img")).toHaveCount(0);
+  await expect(director.getByRole("textbox")).toHaveCount(0);
+
+  await selectValue(workspaces.getByRole("combobox", { name: "工作空间筛选" }), OTHER_WS);
+  await expect(example).toHaveCount(0);
+  await director.getByRole("button", { name: "选择项目" }).click();
+  await expect(page.getByRole("textbox", { name: "搜索项目" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "进入工作台 项目二" })).toBeVisible();
+  expect(writes).toEqual([]);
 });
 
 for (const lastView of ["review", null, "planning"] as const) {
