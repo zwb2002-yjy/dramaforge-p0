@@ -338,10 +338,15 @@ describe("KnowledgePanel", () => {
       }),
     );
     renderWithClient(<KnowledgePanel />);
-    fireEvent.change(await screen.findByLabelText("新版本内容"), { target: { value: "李某" } });
+    expect(await screen.findByRole("heading", { name: "古桥匠人" })).toBeTruthy();
+    expect(screen.queryByLabelText("新版本内容")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "新建知识条目" }));
     fireEvent.change(screen.getByLabelText("内容", { exact: true }), {
       target: { value: "另一条草稿" },
     });
+    fireEvent.click(screen.getByRole("button", { name: "返回条目" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑新版本" }));
+    fireEvent.change(await screen.findByLabelText("新版本内容"), { target: { value: "李某" } });
     fireEvent.click(screen.getByRole("button", { name: "预览发布新版本" }));
     let dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText("匠人", { exact: true })).toBeTruthy();
@@ -430,7 +435,9 @@ describe("KnowledgePanel", () => {
     expect((await screen.findAllByText("古桥匠人")).length).toBeGreaterThan(0);
     expect((await screen.findAllByText("已发布")).length).toBeGreaterThan(0);
     expect(await screen.findByText(/项目引用受限/)).toBeTruthy();
+    fireEvent.click(screen.getByText("历史版本", { exact: true }));
     expect(await screen.findByText(/部分内容已隐藏/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "新建知识条目" }));
     const draft = screen.getByRole("button", { name: "保存草稿" });
     expect(draft.hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText("标题"), { target: { value: "新知识" } });

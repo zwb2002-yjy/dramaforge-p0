@@ -255,7 +255,7 @@ for (const path of routes) {
         canvas: s.getPropertyValue("--df-surface-0").trim(),
       };
     });
-    expect(theme).toEqual({ control: "6px", card: "10px", canvas: "#111315" });
+    expect(theme).toEqual({ control: "6px", card: "10px", canvas: "#0c1617" });
     for (const width of [1440, 900, 390]) {
       await page.setViewportSize({ width, height: 900 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(

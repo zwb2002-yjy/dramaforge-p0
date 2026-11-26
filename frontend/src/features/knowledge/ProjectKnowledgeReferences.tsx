@@ -1,3 +1,5 @@
+import { BookOpen, Bookmark, Search } from "lucide-react";
+import "./knowledge-desk.css";
 import { useContext, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Disclosure, Field, Input, Select } from "../../components/ui";
@@ -69,12 +71,18 @@ function ReferenceRow({
   }
   return (
     <li>
-      <strong>
-        {revision.data?.title ?? (revision.isError ? "版本读取失败" : "正在读取固定版本…")}
-      </strong>
-      {revision.data && <> · 版本 {revision.data.number}</>} ·{" "}
-      {knowledgeUses[row.allowed_use] ?? row.allowed_use} ·{" "}
-      {row.detached_at ? "已解除" : (statuses[row.availability] ?? row.availability)}
+      <div className="knowledge-ref-heading">
+        <Bookmark size={16} aria-hidden="true" />
+        <strong>
+          {revision.data?.title ?? (revision.isError ? "版本读取失败" : "正在读取固定版本…")}
+        </strong>
+      </div>
+      <p className="knowledge-ref-state">
+        {revision.data && <>版本 {revision.data.number} · </>}
+        {knowledgeUses[row.allowed_use] ?? row.allowed_use}
+        {" · "}
+        {row.detached_at ? "已解除" : (statuses[row.availability] ?? row.availability)}
+      </p>
       {revision.data && (
         <Disclosure title="查看固定内容" compact lazy>
           <ContentFields value={revision.data.body} />
@@ -120,7 +128,7 @@ function Selection({
   const revision = useFixedRevision(entry.id, entry.current_revision_id!);
   const [use, setUse] = useState(entry.allowed_uses[0] ?? "");
   return (
-    <section aria-label="待引用知识">
+    <section className="knowledge-reference-detail" aria-label="待引用知识">
       <h4>{entry.title}</h4>
       {revision.isError && <Alert type="error" description="无法读取此版本，请重新检索。" />}
       {revision.data && (
@@ -216,8 +224,9 @@ function ReferenceManager({ projectId }: { projectId: string }) {
     mutation.mutate({ row, attached });
   }
   return (
-    <section aria-label="项目知识引用">
+    <section className="knowledge-reference-manager" aria-label="项目知识引用">
       <form
+        className="knowledge-search"
         onSubmit={(e) => {
           e.preventDefault();
           setEntry(null);
@@ -235,6 +244,7 @@ function ReferenceManager({ projectId }: { projectId: string }) {
           <Input value={search} maxLength={200} onChange={(e) => setSearch(e.target.value)} />
         </Field>
         <Button type="submit" disabled={mutation.isPending}>
+          <Search size={15} aria-hidden="true" />
           检索已发布知识
         </Button>
       </form>
@@ -243,7 +253,7 @@ function ReferenceManager({ projectId }: { projectId: string }) {
       {results.data && (
         <>
           {results.data.total === 0 && <p>没有找到已发布的知识。</p>}
-          <ul aria-label="知识检索结果">
+          <ul className="knowledge-reference-results" aria-label="知识检索结果">
             {results.data.items.map((item) => (
               <li key={item.id}>
                 <Button
@@ -314,10 +324,14 @@ function ReferenceManager({ projectId }: { projectId: string }) {
           重新引用此版本
         </Button>
       )}
-      <h4>本项目固定引用</h4>
+      <div className="knowledge-ref-heading">
+        <BookOpen size={17} aria-hidden="true" />
+        <h4>本项目固定引用</h4>
+        {refs.data && <span className="knowledge-ref-state">{refs.data.total} 条</span>}
+      </div>
       {refs.isError && <Alert type="error" description="项目引用读取失败。" />}
       {refs.data?.total === 0 && <p>项目尚无固定引用。</p>}
-      <ul aria-label="本项目固定引用">
+      <ul className="knowledge-reference-rows" aria-label="本项目固定引用">
         {refs.data?.items.map((row) => (
           <ReferenceRow key={row.id} row={row} change={change} pending={mutation.isPending} />
         ))}

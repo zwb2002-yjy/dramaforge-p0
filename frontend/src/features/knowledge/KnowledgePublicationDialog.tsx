@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { BookOpen, Share2 } from "lucide-react";
+import "./knowledge-desk.css";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, Dialog, Field, Textarea } from "../../components/ui";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
@@ -63,6 +65,7 @@ export function KnowledgePublicationDialog({
     <Dialog
       open
       title="知识发布预览"
+      size="wide"
       onClose={() => {
         if (!publication.isPending) onClose();
       }}
@@ -72,6 +75,7 @@ export function KnowledgePublicationDialog({
             取消
           </Button>
           <Button
+            tone="primary"
             disabled={!title.trim() || publication.isPending}
             onClick={() => publication.mutate()}
           >
@@ -80,50 +84,62 @@ export function KnowledgePublicationDialog({
         </>
       }
     >
-      <p>
-        发布后，你的所有工作区都可检索这份知识。研究引文、原件和私有来源映射仅在来源项目内可读。
-      </p>
-      {snapshot.sourceLabel && <p>{snapshot.sourceLabel}</p>}
-      <Field>
-        <span>发布标题</span>
-        <Textarea
-          maxLength={240}
-          rows={1}
-          value={title}
-          disabled={publication.isPending}
-          onChange={(e) => {
-            edit();
-            setTitle(e.target.value);
-          }}
-        />
-      </Field>
-      <h3>共享正文</h3>
-      <ContentFields value={snapshot.body} />
-      {snapshot.publicSourceNotes?.length ? (
-        <section aria-label="公开来源注记">
-          <h3>公开来源注记</h3>
-          {snapshot.publicSourceNotes.map((note, i) => (
-            <ContentFields key={i} value={note} />
-          ))}
-        </section>
-      ) : null}
-      <fieldset>
-        <legend>允许项目用于</legend>
-        {Object.entries(knowledgeUses).map(([id, label]) => (
-          <Field key={id}>
-            <Checkbox
-              checked={uses.includes(id)}
+      <div className="knowledge-publish-layout">
+        <section className="knowledge-publish-copy" aria-label="待发布条目">
+          <p className="knowledge-hint">
+            发布后，你的所有工作区都可检索这份知识。研究引文、原件和私有来源映射仅在来源项目内可读。
+          </p>
+          {snapshot.sourceLabel && <p>{snapshot.sourceLabel}</p>}
+          <Field>
+            <span>发布标题</span>
+            <Textarea
+              maxLength={240}
+              rows={1}
+              value={title}
               disabled={publication.isPending}
               onChange={(e) => {
                 edit();
-                setUses(e.target.checked ? [...uses, id] : uses.filter((v) => v !== id));
+                setTitle(e.target.value);
               }}
             />
-            {label}
           </Field>
-        ))}
-      </fieldset>
-      {!uses.length && <p>未选择用途，项目将无法引用此版本。</p>}
+          <h3 className="knowledge-ref-heading">
+            <BookOpen size={17} aria-hidden="true" />
+            共享正文
+          </h3>
+          <div className="knowledge-body">
+            <ContentFields value={snapshot.body} />
+          </div>
+          {snapshot.publicSourceNotes?.length ? (
+            <section className="knowledge-notes" aria-label="公开来源注记">
+              <h3>公开来源注记</h3>
+              {snapshot.publicSourceNotes.map((note, i) => (
+                <ContentFields key={i} value={note} />
+              ))}
+            </section>
+          ) : null}
+        </section>
+        <fieldset className="knowledge-publish-uses">
+          <legend>
+            <Share2 size={16} aria-hidden="true" />
+            允许项目用于
+          </legend>
+          {Object.entries(knowledgeUses).map(([id, label]) => (
+            <Field key={id}>
+              <Checkbox
+                checked={uses.includes(id)}
+                disabled={publication.isPending}
+                onChange={(e) => {
+                  edit();
+                  setUses(e.target.checked ? [...uses, id] : uses.filter((v) => v !== id));
+                }}
+              />
+              {label}
+            </Field>
+          ))}
+          {!uses.length && <p className="knowledge-hint">未选择用途，项目将无法引用此版本。</p>}
+        </fieldset>
+      </div>
       {publication.error && <Alert type="error" description={publication.error.message} />}
     </Dialog>
   );

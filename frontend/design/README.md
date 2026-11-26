@@ -23,7 +23,7 @@ Owner提供的[首版交互参考图](prototypes/owner-reference.png)为原样�
 
 | Token                                 | 用途                                       |
 | ------------------------------------- | ------------------------------------------ |
-| --df-verdigris                        | 主操作、active、progress（青色）           |
+| --df-verdigris                        | 主操作、active、progress（参考图的青绿色） |
 | --df-brass                            | 注意、导演介入、人工确认、proposal（暖金） |
 | --df-success/warning/danger/info 系列 | 成功、警告、失败、信息状态                 |
 

@@ -18,12 +18,12 @@
   --df-edit-thumbnail-height: 56px;
   --df-edit-toolbar-range-width: 10rem;
   /* ---- Color: Core Palette ---- */
-  --df-obsidian: #111315;
-  --df-ink: #1b1e22;
-  --df-ink-light: #30363d;
-  --df-verdigris: #64dbe3;
-  --df-verdigris-dim: #46c4ce;
-  --df-verdigris-tint: rgba(100, 219, 227, 0.1);
+  --df-obsidian: var(--df-institution-canvas);
+  --df-ink: var(--df-institution-panel);
+  --df-ink-light: var(--df-institution-raised);
+  --df-verdigris: var(--df-institution-accent);
+  --df-verdigris-dim: #6cb989;
+  --df-verdigris-tint: rgba(133, 203, 156, 0.1);
   --df-brass: #dcc18a;
   --df-brass-dim: #c5a76e;
   --df-brass-tint: rgba(220, 193, 138, 0.1);
@@ -46,29 +46,29 @@
   --df-info: #6f91a8;
   --df-info-dim: rgba(111, 145, 168, 0.15);
   --df-info-border: rgba(111, 145, 168, 0.38);
-  --df-focus-ring: rgba(100, 219, 227, 0.45);
-  --df-selection: rgba(100, 219, 227, 0.24);
+  --df-focus-ring: rgba(133, 203, 156, 0.45);
+  --df-selection: rgba(133, 203, 156, 0.24);
 
   /* ---- Color: Surface ---- */
-  --df-surface-0: #111315;
-  --df-surface-1: #16191c;
+  --df-surface-0: var(--df-institution-canvas);
+  --df-surface-1: var(--df-institution-header);
   /* Secondary ink surface: first raised step above the page background.
      Exists so container-tier elements never need a hardcoded surface value. */
-  --df-surface-1b: #1b1e22;
-  --df-surface-2: #23282e;
-  --df-surface-3: #2b3138;
-  --df-surface-raised: #353d46;
-  --df-surface-overlay: rgba(22, 25, 28, 0.98);
+  --df-surface-1b: var(--df-institution-panel);
+  --df-surface-2: var(--df-institution-raised);
+  --df-surface-3: #273c35;
+  --df-surface-raised: #314a40;
+  --df-surface-overlay: rgba(19, 35, 33, 0.98);
   /* Neutral media backdrop for 9:16 stage frames, storyboard thumbs and previews.
      Not a surface level: it must stay darker than every --df-surface-* step. */
   --df-surface-screen: #000000;
 
   /* Institution workstation surfaces and navigation. */
-  --df-institution-canvas: #0c1718;
-  --df-institution-header: #101b1b;
-  --df-institution-navigation: #101c1c;
-  --df-institution-panel: #132321;
-  --df-institution-raised: #20322e;
+  --df-institution-canvas: #0c1617;
+  --df-institution-header: #0e1919;
+  --df-institution-navigation: #0d1818;
+  --df-institution-panel: #0e1a19;
+  --df-institution-raised: #1d2a29;
   --df-institution-border: #2d423b;
   --df-institution-accent: #85cb9c;
   --df-institution-on-accent: #102b24;
@@ -83,7 +83,7 @@
   --df-text-primary: #f2f4f7;
   --df-text-secondary: #b9c1ca;
   --df-text-muted: #929da9;
-  --df-text-inverse: #111315;
+  --df-text-inverse: var(--df-institution-on-accent);
 
   /* ---- Typography ---- */
   --df-font-display: var(--df-font-sans);
