@@ -15,9 +15,12 @@ import {
   MetadataList,
   PageHeader,
   Select,
+  SectionHeader,
   Textarea,
 } from "../../components/ui";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
+import "../../components/workstation/resource-browser.css";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import { readBusinessFlow } from "../director/api";
@@ -77,7 +80,9 @@ export function ResearchPanel({
     baseVersion: number;
   } | null>(null);
   const [publication, setPublication] = useState<PublicationSnapshot | null>(null);
-  const [correction, setCorrection] = useState("");
+  const [correctionDraft, setCorrectionDraft] = useState<{ resultId: string; text: string } | null>(
+    null,
+  );
   const [draftText, setDraftText] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -112,6 +117,8 @@ export function ResearchPanel({
   });
   const selected: ResearchResultRead | undefined =
     results.data?.items.find((item) => item.id === selectedId) ?? results.data?.items[0];
+  const correction =
+    correctionDraft?.resultId === selected?.id ? (correctionDraft?.text ?? "") : "";
   const currentRevision = useQuery({
     queryKey: queryKeys.research.revision(projectId, selected?.current_revision_id),
     queryFn: () => readResearchRevision(projectId, selected!.current_revision_id!),
@@ -140,9 +147,7 @@ export function ResearchPanel({
       body: rev.body,
       prompt,
     });
-    const input = document.getElementById("project-director-message");
-    if (!input?.getClientRects().length) document.getElementById("studio-chat-toggle")?.click();
-    requestAnimationFrame(() => input?.focus());
+    focusProjectDirector();
   }
   const revisions = useQuery({
     queryKey: queryKeys.research.revisions(projectId, selected?.id),
@@ -241,8 +246,9 @@ export function ResearchPanel({
   });
 
   const correct = useMutation({
-    mutationFn: () => {
-      if (!selected || !currentRevision.data) throw new Error("未选择研究条目");
+    mutationFn: (draft: NonNullable<typeof correctionDraft>) => {
+      if (!selected || draft.resultId !== selected.id || !currentRevision.data)
+        throw new Error("未选择研究条目");
       return appendResearchRevision(projectId, selected.id, {
         requestKey: requestKey("research-correct"),
         expectedVersion: selected.version,
@@ -250,7 +256,7 @@ export function ResearchPanel({
         body: correctedBody(
           selected.kind as ResearchKind,
           currentRevision.data.body,
-          correction.trim(),
+          draft.text.trim(),
         ),
         verification: "user_asserted",
         citations: currentRevision.data.citations.map(
@@ -264,10 +270,10 @@ export function ResearchPanel({
         ),
       });
     },
-    onSuccess: () => {
+    onSuccess: (_, savedDraft) => {
       setError(null);
       setNotice("已保存用户修正为新版本。");
-      setCorrection("");
+      setCorrectionDraft((current) => (current === savedDraft ? null : current));
       refresh();
     },
     onError: (caught) => setError(caught instanceof Error ? caught.message : "修正失败"),
@@ -299,7 +305,6 @@ export function ResearchPanel({
     },
     onSuccess: () => {
       setHistoryRevision(null);
-      setCorrection("");
       setError(null);
       setNotice("已保存选定内容为新版本。");
       refresh();
@@ -381,16 +386,13 @@ export function ResearchPanel({
   });
 
   return (
-    <section className="df-research" aria-label="文化研究">
-      <PageHeader
-        title="文化研究"
-        description="按摘要、人物、地点、事件、时间线、文化线索浏览研究结果；修正保存为新版本，机器分析需显式预览与确认。"
-      />
+    <section className="df-resource-page df-resource-stack" aria-label="文化研究">
+      <PageHeader title="文化研究" description="查看研究条目及原文依据，保存修正或对照历史版本。" />
       {notice && <p role="status">{notice}</p>}
       {error && <Alert type="error" description={error} />}
-      <ProjectKnowledgeReferences projectId={projectId} />
-      <div className="df-research-grid">
-        <Card aria-label="研究条目">
+      <div className="df-resource-browser">
+        <section className="df-resource-picker" aria-label="研究条目">
+          <SectionHeader title="研究条目" />
           <Field>
             <span>类别</span>
             <Select
@@ -407,7 +409,7 @@ export function ResearchPanel({
           {results.data && results.data.items.length === 0 && (
             <EmptyState
               title="还没有研究条目"
-              description="可在右侧新建，或先完成资料解析与分析。"
+              description="可新建条目，或根据已解析资料生成研究建议。"
             />
           )}
           <ul aria-label="研究结果列表">
@@ -416,11 +418,10 @@ export function ResearchPanel({
                 <Button
                   tone="ghost"
                   block
-                  className="df-research-item"
+                  className="df-resource-select"
                   aria-pressed={selected?.id === item.id}
                   onClick={() => {
                     setSelectedId(item.id);
-                    setCorrection("");
                   }}
                 >
                   <strong>{item.current?.summary || "（无摘要）"}</strong>
@@ -432,11 +433,11 @@ export function ResearchPanel({
               </li>
             ))}
           </ul>
-        </Card>
-        <Card aria-label="研究详情">
+        </section>
+        <section className="df-resource-reader" aria-label="研究详情">
           {selected && currentRevision.data ? (
             <>
-              <h3>{selected.current?.summary}</h3>
+              <SectionHeader title={selected.current?.summary || "研究详情"} />
               <MetadataList
                 items={[
                   {
@@ -452,7 +453,7 @@ export function ResearchPanel({
                 selected.current_revision_id === currentRevision.data.id &&
                 currentRevision.data.content_hash &&
                 !selected.archived_at && (
-                  <div className="df-actions">
+                  <div className="df-resource-actions">
                     <Button onClick={() => attachForDiscussion("请解释这条研究的含义与依据。")}>
                       请导演解释
                     </Button>
@@ -498,76 +499,93 @@ export function ResearchPanel({
                 <Textarea
                   id="research-correct-text"
                   value={correction}
-                  onChange={(event) => setCorrection(event.target.value)}
+                  onChange={(event) =>
+                    setCorrectionDraft({ resultId: selected.id, text: event.target.value })
+                  }
                   rows={3}
                   placeholder={bodyText(currentRevision.data.body) || "输入修正内容"}
                 />
               </Field>
               <Button
                 disabled={!correction.trim() || correct.isPending}
-                onClick={() => correct.mutate()}
+                onClick={() => {
+                  if (correctionDraft) correct.mutate(correctionDraft);
+                }}
               >
                 保存修正为新版本
               </Button>
-              <h4>历史版本</h4>
-              <ul aria-label="研究历史版本">
-                {revisions.data?.items.map((revision) => (
-                  <li key={revision.id}>
-                    <Badge>{revision.origin}</Badge> 版本 {revision.number} ·{" "}
-                    {revision.summary || "（无摘要）"}
-                    {revision.id !== selected.current_revision_id && (
-                      <Button
-                        tone="ghost"
-                        onClick={() =>
-                          setHistoryRevision({
-                            resultId: selected.id,
-                            revisionId: revision.id,
-                            baseVersion: selected.version,
-                          })
-                        }
-                      >
-                        查看版本 {revision.number}
-                      </Button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-              {historyId && (
-                <section aria-label="历史版本对照">
-                  {historical.isError && <Alert type="error" description="无法读取历史版本。" />}
-                  {historical.data && (
-                    <>
-                      <h4>当前版本 {currentRevision.data.number}</h4>
-                      <RevisionDetails projectId={projectId} revision={currentRevision.data} />
-                      <h4>
-                        {historical.data.applied_result_version === null ? "研究候选" : "历史版本"}{" "}
-                        {historical.data.number}
-                      </h4>
-                      <RevisionDetails projectId={projectId} revision={historical.data} />
-                      {correction.trim() && <p>请先保存或清空正在编辑的修正。</p>}
-                      {historyRevision?.baseVersion !== selected.version && (
-                        <p>研究已更新，请重新选择版本对照。</p>
+              <div className="df-resource-divider">
+                <SectionHeader title="历史版本" />
+                <ul aria-label="研究历史版本">
+                  {revisions.data?.items.map((revision) => (
+                    <li key={revision.id}>
+                      <Badge>{revision.origin}</Badge> 版本 {revision.number} ·{" "}
+                      {revision.summary || "（无摘要）"}
+                      {revision.id !== selected.current_revision_id && (
+                        <Button
+                          tone="ghost"
+                          onClick={() =>
+                            setHistoryRevision({
+                              resultId: selected.id,
+                              revisionId: revision.id,
+                              baseVersion: selected.version,
+                            })
+                          }
+                        >
+                          查看版本 {revision.number}
+                        </Button>
                       )}
-                      <Button
-                        disabled={
-                          restore.isPending ||
-                          historyRevision?.baseVersion !== selected.version ||
-                          !!correction.trim() ||
-                          historical.data.id === selected.current_revision_id
-                        }
-                        onClick={() => restore.mutate()}
-                      >
-                        {historical.data.applied_result_version === null
-                          ? "采纳候选为新版本"
-                          : "恢复此版本为新版本"}
-                      </Button>
-                    </>
-                  )}
-                  <Button tone="ghost" onClick={() => setHistoryRevision(null)}>
-                    关闭对照
-                  </Button>
-                </section>
-              )}
+                    </li>
+                  ))}
+                </ul>
+                {historyId && (
+                  <section aria-label="历史版本对照">
+                    {historical.isError && <Alert type="error" description="无法读取历史版本。" />}
+                    {historical.data && (
+                      <>
+                        <div className="df-resource-compare">
+                          <article>
+                            <h3>当前版本 {currentRevision.data.number}</h3>
+                            <RevisionDetails
+                              projectId={projectId}
+                              revision={currentRevision.data}
+                            />
+                          </article>
+                          <article>
+                            <h3>
+                              {historical.data.applied_result_version === null
+                                ? "研究候选"
+                                : "历史版本"}{" "}
+                              {historical.data.number}
+                            </h3>
+                            <RevisionDetails projectId={projectId} revision={historical.data} />
+                          </article>
+                        </div>
+                        {correction.trim() && <p>请先保存或清空正在编辑的修正。</p>}
+                        {historyRevision?.baseVersion !== selected.version && (
+                          <p>研究已更新，请重新选择版本对照。</p>
+                        )}
+                        <Button
+                          disabled={
+                            restore.isPending ||
+                            historyRevision?.baseVersion !== selected.version ||
+                            !!correction.trim() ||
+                            historical.data.id === selected.current_revision_id
+                          }
+                          onClick={() => restore.mutate()}
+                        >
+                          {historical.data.applied_result_version === null
+                            ? "采纳候选为新版本"
+                            : "恢复此版本为新版本"}
+                        </Button>
+                      </>
+                    )}
+                    <Button tone="ghost" onClick={() => setHistoryRevision(null)}>
+                      关闭对照
+                    </Button>
+                  </section>
+                )}
+              </div>
             </>
           ) : selected && currentRevision.isError ? (
             <Alert
@@ -588,10 +606,13 @@ export function ResearchPanel({
           ) : results.isLoading ? (
             <p role="status">正在读取研究条目…</p>
           ) : (
-            <EmptyState title="选择研究条目" description="左侧选择条目后查看正文与引用。" />
+            <EmptyState title="选择研究条目" description="选择条目后查看正文与引用。" />
           )}
-        </Card>
+        </section>
+      </div>
+      <div className="df-resource-compare">
         <Card aria-label="新建研究条目">
+          <SectionHeader title="新建研究条目" />
           <Field>
             <span>类别</span>
             <Select
@@ -628,7 +649,9 @@ export function ResearchPanel({
           >
             保存研究条目
           </Button>
-          <h4>机器分析</h4>
+        </Card>
+        <Card aria-label="机器分析">
+          <SectionHeader title="机器分析" />
           <Field>
             <span>资料</span>
             <Select
@@ -742,6 +765,7 @@ export function ResearchPanel({
           )}
         </Card>
       </div>
+      <ProjectKnowledgeReferences projectId={projectId} />
       {publication && (
         <KnowledgePublicationDialog
           snapshot={publication}

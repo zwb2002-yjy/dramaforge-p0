@@ -10,6 +10,7 @@ import {
   EmptyState,
   Badge,
   Alert,
+  SectionHeader,
 } from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useState, useRef } from "react";
@@ -58,6 +59,14 @@ const VERSION_STATUS_LABEL: Record<string, string> = {
   formal: "正式",
   historical: "历史",
   rejected: "已拒绝",
+};
+
+const ASSET_VIEW_TITLES: Record<string, string> = {
+  character: "人物形象",
+  scene: "场景环境",
+  image: "图片素材",
+  video: "视频素材",
+  audio: "音频素材",
 };
 
 type AssetCardsPanelProps = {
@@ -148,14 +157,13 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
   const rows = assets.data ?? [];
 
   return (
-    <div data-testid="asset-cards-panel" className="qc-project-page">
+    <div data-testid="asset-cards-panel" className="qc-project-page df-asset-library">
       <PageHeader
-        title="项目资产"
+        title={ASSET_VIEW_TITLES[initialKind ?? ""] ?? "项目资产"}
         actions={
-          <>
-            <Badge>{assets.isPending ? "读取中…" : `${rows.length} 项素材`}</Badge>
-            <Button onClick={() => setNewSetting(true)}>新建素材设定</Button>
-          </>
+          <Button tone="primary" onClick={() => setNewSetting(true)}>
+            新建素材设定
+          </Button>
         }
       />
 
@@ -237,84 +245,90 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
         />
       )}
 
-      <ul className="qc-asset-grid">
-        {rows.map((asset) => (
-          <li key={asset.id} className="qc-asset-card" data-testid="asset-card">
-            <AssetCover kind={asset.kind} />
-            <div className="qc-asset-card-body">
-              <header>
-                <strong>{asset.name}</strong>
-                <span>
-                  {assetKindLabel(asset.kind)} · 第 {asset.version} 版
-                </span>
-              </header>
-              {asset.description && <p className="qc-asset-description">{asset.description}</p>}
-              {asset.tags?.length > 0 && (
-                <div className="qc-asset-tags">
-                  {asset.tags.map((tag) => (
-                    <Badge key={tag}>{tag}</Badge>
-                  ))}
-                </div>
-              )}
-              <footer>
-                <span
-                  className={`qc-asset-status ${asset.status}`}
-                  data-status={asset.status}
-                  title={assetStatusLabel(asset.status)}
-                >
-                  {assetStatusLabel(asset.status)}
-                </span>
-                {["character", "scene", "image", "video", "audio"].includes(asset.kind) &&
-                  asset.status !== "recycled" && (
-                    <Disclosure
-                      compact
-                      lazy
-                      title={
-                        asset.kind === "audio"
-                          ? "制作语音"
-                          : asset.kind === "video"
-                            ? "制作视频"
-                            : "制作图片"
-                      }
-                    >
-                      <AssetProductionPanel projectId={projectId} asset={asset} />
-                    </Disclosure>
-                  )}
-                <Disclosure compact title="管理素材">
-                  <TagEditor
-                    options={tagOptions}
-                    onSave={(names) => setTags.mutateAsync({ assetId: asset.id, names })}
-                  />
-                  {asset.status === "recycled" ? (
-                    <Button
-                      type="button"
-                      onClick={() => {
-                        restore.mutate(asset.id, {
-                          onSuccess: () => setFeedback(`已恢复「${asset.name}」。`),
-                        });
-                      }}
-                    >
-                      恢复
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      onClick={() => {
-                        if (
-                          !window.confirm(
-                            `回收「${asset.name}」？回收后资产不再出现在正式选择中，可在本页“恢复”。`,
-                          )
-                        ) {
-                          return;
+      <section className="df-asset-results" aria-label="项目素材列表">
+        <SectionHeader
+          title="素材"
+          actions={assets.isSuccess ? <Badge>{rows.length} 项素材</Badge> : undefined}
+        />
+        <ul className="qc-asset-grid" aria-label="项目素材">
+          {rows.map((asset) => (
+            <li key={asset.id} className="qc-asset-card" data-testid="asset-card">
+              <AssetCover kind={asset.kind} />
+              <div className="qc-asset-card-body">
+                <header>
+                  <strong>{asset.name}</strong>
+                  <span>
+                    {assetKindLabel(asset.kind)} · 第 {asset.version} 版
+                  </span>
+                </header>
+                {asset.description && <p className="qc-asset-description">{asset.description}</p>}
+                {asset.tags?.length > 0 && (
+                  <div className="qc-asset-tags">
+                    {asset.tags.map((tag) => (
+                      <Badge key={tag}>{tag}</Badge>
+                    ))}
+                  </div>
+                )}
+                <footer>
+                  <span
+                    className={`qc-asset-status ${asset.status}`}
+                    data-status={asset.status}
+                    title={assetStatusLabel(asset.status)}
+                  >
+                    {assetStatusLabel(asset.status)}
+                  </span>
+                  {["character", "scene", "image", "video", "audio"].includes(asset.kind) &&
+                    asset.status !== "recycled" && (
+                      <Disclosure
+                        compact
+                        lazy
+                        title={
+                          asset.kind === "audio"
+                            ? "制作语音"
+                            : asset.kind === "video"
+                              ? "制作视频"
+                              : "制作图片"
                         }
-                        recycle.mutate(asset.id, {
-                          onSuccess: () => setFeedback(`已回收「${asset.name}」，可在本页恢复。`),
-                        });
-                      }}
-                    >
-                      回收
-                    </Button>
-                  )}
+                      >
+                        <AssetProductionPanel projectId={projectId} asset={asset} />
+                      </Disclosure>
+                    )}
+                  <Disclosure compact title="管理素材">
+                    <TagEditor
+                      options={tagOptions}
+                      onSave={(names) => setTags.mutateAsync({ assetId: asset.id, names })}
+                    />
+                    {asset.status === "recycled" ? (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          restore.mutate(asset.id, {
+                            onSuccess: () => setFeedback(`已恢复「${asset.name}」。`),
+                          });
+                        }}
+                      >
+                        恢复
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          if (
+                            !window.confirm(
+                              `回收「${asset.name}」？回收后资产不再出现在正式选择中，可在本页“恢复”。`,
+                            )
+                          ) {
+                            return;
+                          }
+                          recycle.mutate(asset.id, {
+                            onSuccess: () => setFeedback(`已回收「${asset.name}」，可在本页恢复。`),
+                          });
+                        }}
+                      >
+                        回收
+                      </Button>
+                    )}
+                  </Disclosure>
                   <VersionControls
                     asset={asset}
                     projectId={projectId}
@@ -330,48 +344,48 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
                     }}
                     onReject={(versionId) => reject.mutate({ assetId: asset.id, versionId })}
                   />
-                </Disclosure>
-              </footer>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {(addCandidate.error || reject.error) && (
-        <p role="alert">{(addCandidate.error ?? reject.error)?.message}</p>
-      )}
-      {assets.isPending && (
-        <p role="status" className="muted">
-          正在整理素材…
-        </p>
-      )}
-      {!assets.isPending && !assets.isError && rows.length === 0 && (
-        <EmptyState
-          icon={<Package />}
-          title={
-            kindFilter || statusFilter || nameFilter || tagFilter
-              ? "没有找到匹配的素材"
-              : "故事的素材，从这里积累"
-          }
-          description={
-            kindFilter || statusFilter || nameFilter || tagFilter
-              ? "试试其他名称或筛选条件。"
-              : "把生成结果“加入资产”后，就能在这里整理和复用。"
-          }
-        >
-          {(kindFilter || statusFilter || nameFilter || tagFilter) && (
-            <Button
-              onClick={() => {
-                setKindFilter("");
-                setStatusFilter("");
-                setNameFilter("");
-                setTagFilter("");
-              }}
-            >
-              清除筛选
-            </Button>
-          )}
-        </EmptyState>
-      )}
+                </footer>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {(addCandidate.error || reject.error) && (
+          <p role="alert">{(addCandidate.error ?? reject.error)?.message}</p>
+        )}
+        {assets.isPending && (
+          <p role="status" className="muted">
+            正在整理素材…
+          </p>
+        )}
+        {!assets.isPending && !assets.isError && rows.length === 0 && (
+          <EmptyState
+            icon={<Package />}
+            title={
+              kindFilter || statusFilter || nameFilter || tagFilter
+                ? "没有找到匹配的素材"
+                : "故事的素材，从这里积累"
+            }
+            description={
+              kindFilter || statusFilter || nameFilter || tagFilter
+                ? "试试其他名称或筛选条件。"
+                : "把生成结果“加入资产”后，就能在这里整理和复用。"
+            }
+          >
+            {(kindFilter || statusFilter || nameFilter || tagFilter) && (
+              <Button
+                onClick={() => {
+                  setKindFilter("");
+                  setStatusFilter("");
+                  setNameFilter("");
+                  setTagFilter("");
+                }}
+              >
+                清除筛选
+              </Button>
+            )}
+          </EmptyState>
+        )}
+      </section>
       {feedback && <Alert role="status" type="success" showIcon description={<>{feedback}</>} />}
     </div>
   );

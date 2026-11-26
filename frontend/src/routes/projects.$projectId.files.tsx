@@ -11,5 +11,5 @@ export const projectFilesRoute = createRoute({
 
 function ProjectFilesRoute() {
   const { projectId } = projectFilesRoute.useParams();
-  return <ProjectFilesPanel projectId={projectId} />;
+  return <ProjectFilesPanel key={projectId} projectId={projectId} />;
 }
