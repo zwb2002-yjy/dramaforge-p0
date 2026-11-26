@@ -20,7 +20,7 @@ from app.shared.db import set_rls_context
 from app.shared.errors import AppError
 from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy.orm import Session
-from test_director_agent_http_pg import _accept, _agent_scope, _settle
+from test_director_agent_http_pg import _accept, _agent_scope, _settle, _turn_failure
 from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
@@ -134,11 +134,11 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
         if len(calls) == 1:
             assert all(
                 key not in payload for key in ("tools", "tool_choice", "parallel_tool_calls")
-            )
+            ), "Direct knowledge discussion unexpectedly offered executable tools"
             assert (
                 messages[-1]["role"] == "tool" and messages[-1]["name"] == "read_pinned_knowledge"
             )
-            assert "已发布的知识正文" in messages[-1]["content"]
+            assert "已发布的知识正文" in messages[-1]["content"], "Published body was absent"
             for hidden in (
                 "项目私有研究全文",
                 "绝不进入公共上下文的原句",
@@ -168,7 +168,8 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
 
     a.chat.handle = respond
     accepted = await _accept(a, thread["id"], msg)
-    assert (await _settle(a, thread["id"], accepted))["turn"]["status"] == "completed"
+    first = (await _settle(a, thread["id"], accepted))["turn"]
+    assert first["status"] == "completed", await _turn_failure(a, first)
     saved = (await a.client.get(path)).json()["messages"]
     assert (
         saved[0]["knowledge_ref"] == msg["knowledge_ref"] and saved[-1]["content"] == "知识派生回答"

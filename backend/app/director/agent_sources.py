@@ -415,7 +415,7 @@ async def freeze_media_context_sources(
                 ProjectFileRevision.id, ProjectFileRevision.content_hash,
             ).where(
                 ProjectFileRevision.project_id == project.id, ProjectFileRevision.id.in_(files),
-            ))).tuples())
+            ))).tuples().all())
             if documents.keys() != files.keys():
                 raise _media_source_blocked()
             for file_id, revision in files.items():

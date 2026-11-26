@@ -34,7 +34,14 @@ from app.shared.errors import AppError
 from app.storage.minio_store import InMemoryObjectStore
 from PIL import Image
 from sqlalchemy import select, text
-from test_director_agent_http_pg import _accept, _agent_scope, _execute, _open_thread, _settle
+from test_director_agent_http_pg import (
+    _accept,
+    _agent_scope,
+    _execute,
+    _open_thread,
+    _settle,
+    _turn_failure,
+)
 from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
@@ -239,7 +246,8 @@ def _chat_text(request, text):
 
 def _chat_tool(request, name, arguments):
     body = json.loads(request.content)
-    assert name in {tool["function"]["name"] for tool in body["tools"]}
+    tools = {tool["function"]["name"] for tool in body.get("tools", [])}
+    assert name in tools, f"Agent did not offer {name} in {sorted(tools)}"
     return httpx.Response(
         200,
         json={
@@ -448,8 +456,10 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
     async def draft(request):
         body = json.loads(request.content)
         calls.append(body)
-        assert "使用所选桥梁研究确认方向" in str(body["messages"])
-        assert "研究结论是岩桥" not in str(body["messages"])
+        assert "使用所选桥梁研究确认方向" in str(body["messages"]), "Derived reply was absent"
+        assert "研究结论是岩桥" not in str(body["messages"]), (
+            "Original source unexpectedly reattached"
+        )
         return _chat_tool(
             request,
             "project_delivery_plan_propose",
@@ -471,7 +481,9 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
         },
     )
     drafted = (await _settle(agent, thread, prepared))["turn"]
-    assert drafted["status"] == "completed" and drafted["plan_id"], drafted
+    assert drafted["status"] == "completed" and drafted["plan_id"], await _turn_failure(
+        agent, drafted
+    )
     async with agent.factory() as db:
         actor, project = await _agent_scope(agent, db)
         plan = await db.get(DirectorMasterRunPlan, UUID(drafted["plan_id"]))

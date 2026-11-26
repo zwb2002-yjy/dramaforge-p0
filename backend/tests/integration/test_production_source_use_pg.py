@@ -69,6 +69,7 @@ from test_director_agent_http_pg import (
     _open_thread,
     _public_vision_fixture,
     _settle,
+    _turn_failure,
 )
 from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import http_agent as http_agent
@@ -513,8 +514,10 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
 
     async def plan_json(request):
         payload = json.loads(request.content)
-        assert "研究派生的一束石桥灯影" in str(payload["messages"])
-        assert all(identifier not in request.content.decode() for identifier in context.private_ids)
+        assert "研究派生的一束石桥灯影" in str(payload["messages"]), "Derived reply was absent"
+        assert all(
+            identifier not in request.content.decode() for identifier in context.private_ids
+        ), "Outbound text included private source identity"
         return _chat_tool(
             request,
             "project_delivery_plan_propose",
@@ -532,7 +535,9 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         },
     )
     planned = (await _settle(agent, thread, draft))["turn"]
-    assert planned["status"] == "completed" and planned["plan_id"], planned
+    assert planned["status"] == "completed" and planned["plan_id"], await _turn_failure(
+        agent, planned
+    )
     async with agent.factory() as db:
         await _agent_scope(agent, db)
         plan = await db.get(DirectorMasterRunPlan, UUID(planned["plan_id"]))

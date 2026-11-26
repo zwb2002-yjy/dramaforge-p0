@@ -688,13 +688,13 @@ async def read_verified_production_sources(
             ProjectFileRevision.id, ProjectFileRevision.content_hash,
         ).where(
             ProjectFileRevision.project_id == project_id, ProjectFileRevision.id.in_(file_ids),
-        ))).tuples())
+        ))).tuples().all())
         file_subjects = dict((await session.execute(select(
             SourceUseSubject.id, SourceUseSubject.file_revision_id,
         ).where(
             SourceUseSubject.project_id == project_id,
             SourceUseSubject.file_revision_id.in_(file_ids),
-        ))).tuples())
+        ))).tuples().all())
 
     # The recorded edge set must be exactly the one committed with this original result.
     edges = (

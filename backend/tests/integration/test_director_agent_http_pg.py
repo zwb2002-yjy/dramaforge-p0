@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import wraps
 from uuid import UUID, uuid4
 
 import httpx
@@ -22,6 +23,7 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.config import clear_settings_cache, get_settings
 from app.director import agent_worker
+from app.director.agent_service import DirectorAgentService
 from app.director.agent_sources import (
     freeze_media_context_sources,
     read_source_basis,
@@ -168,6 +170,7 @@ class HttpAgent:
     csrf: str
     actor_id: UUID
     management: ProxyFixture
+    captured_failures: list[dict[str, object]] = field(default_factory=list)
 
     @property
     def threads_path(self) -> str:
@@ -373,6 +376,35 @@ async def agent_destinations(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPa
     agent = http_agent
     original = GatewayManagementClient.__init__
 
+    def observed(method, handler):
+        @wraps(handler)
+        async def run(*args, **kwargs):
+            try:
+                return await handler(*args, **kwargs)
+            except Exception as exc:
+                causes = []
+                cause = exc
+                while cause is not None:
+                    details = getattr(cause, "details", None)
+                    causes.append(
+                        {
+                            "type": type(cause).__name__,
+                            "code": details.get("code") if isinstance(details, dict) else None,
+                            "assertion": str(cause).partition("\n")[0][:160]
+                            if isinstance(cause, AssertionError)
+                            else None,
+                        }
+                    )
+                    cause = cause.__cause__
+                agent.captured_failures.append({"method": method, "causes": causes})
+                raise
+
+        return run
+
+    for method in ("_execution_inputs", "_model_step", "_tool_step"):
+        handler = getattr(DirectorAgentService, method)
+        monkeypatch.setattr(DirectorAgentService, method, observed(method, handler))
+
     def inject(self, settings, *, transport=None):
         original(
             self, settings, transport=transport or httpx.MockTransport(agent.management.handle)
@@ -488,6 +520,42 @@ async def _settle(
         if state["turn"]["status"] in {"completed", "failed", "cancelled", "stale"}:
             return state
     raise AssertionError("accepted Agent work did not reach a terminal receipt")
+
+
+async def _turn_failure(agent, result):
+    turn_id = UUID(result["turn_id"])
+    async with agent.factory() as session:
+        await _agent_scope(agent, session)
+        turn = await session.get(DirectorTurn, turn_id)
+        calls = await session.scalars(
+            select(DirectorToolCall).where(
+                DirectorToolCall.turn_id == turn_id,
+            )
+        )
+        invocations = await session.scalars(
+            select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == turn_id,
+            )
+        )
+        diagnostic = {
+            "stop_reason": result["stop_reason"],
+            "transport_status": result["transport_status"],
+            "last_error": turn.last_error,
+            "tools": [
+                (
+                    call.tool_name,
+                    call.status,
+                    call.result.get("error"),
+                    call.result.get("error_code"),
+                )
+                for call in calls
+            ],
+            "invocations": [
+                (call.invocation_key, call.status, call.error_code) for call in invocations
+            ],
+            "exceptions": agent.captured_failures,
+        }
+    return json.dumps(diagnostic, ensure_ascii=False, default=str, indent=2)
 
 
 @pytest.mark.asyncio
