@@ -42,64 +42,7 @@ export function EditingDeliverables({
   currentVersion?: number;
 }) {
   return (
-    <section className="editing-deliverables" aria-label={copy.region} data-has-film={!!film}>
-      <Card className="editing-film-history">
-        <SectionHeader
-          title={copy.history}
-          actions={
-            <Button
-              tone="ghost"
-              aria-label={copy.refresh}
-              onClick={onRefresh}
-              disabled={refreshing}
-            >
-              <RefreshCw size={16} aria-hidden="true" />
-            </Button>
-          }
-        >
-          <Badge>{history.length}</Badge>
-        </SectionHeader>
-        {loading && (
-          <p className="muted" role="status">
-            {copy.loading}
-          </p>
-        )}
-        {failed && <Alert role="alert" type="error" showIcon description={<>{copy.loadError}</>} />}
-        {!loading && !failed && history.length === 0 && <p className="muted">{copy.empty}</p>}
-        <RecordList aria-label={copy.historyList}>
-          {history.map((job, index) => (
-            <RecordItem
-              key={job.node_run_id}
-              selected={film?.node_run_id === job.node_run_id}
-              title={copy.version(job.timeline_version)}
-              status={<RunStatusBadge status={job.status} />}
-              meta={[
-                copy.record(index),
-                ...(job.result
-                  ? [
-                      formatMediaDuration(job.result.duration_seconds),
-                      formatFileSize(job.result.byte_size),
-                    ]
-                  : []),
-              ].join(" · ")}
-              actions={
-                job.result && (
-                  <Button
-                    tone="ghost"
-                    aria-label={copy.viewRecord(job.timeline_version, index)}
-                    aria-pressed={film?.node_run_id === job.node_run_id}
-                    onClick={() => onSelect(job.node_run_id)}
-                  >
-                    {copy.view}
-                  </Button>
-                )
-              }
-            >
-              {job.error_summary && <p role="status">{job.error_summary}</p>}
-            </RecordItem>
-          ))}
-        </RecordList>
-      </Card>
+    <section className="editing-deliverables" aria-label={copy.region}>
       {film && (
         <Card className="final-film-result" data-testid="final-film-result">
           <SectionHeader title={`${copy.film} · v${film.timeline_version}`}>
@@ -191,6 +134,63 @@ export function EditingDeliverables({
           </Disclosure>
         </Card>
       )}
+      <Card className="editing-film-history">
+        <SectionHeader
+          title={copy.history}
+          actions={
+            <Button
+              tone="ghost"
+              aria-label={copy.refresh}
+              onClick={onRefresh}
+              disabled={refreshing}
+            >
+              <RefreshCw size={16} aria-hidden="true" />
+            </Button>
+          }
+        >
+          <Badge>{history.length}</Badge>
+        </SectionHeader>
+        {loading && (
+          <p className="muted" role="status">
+            {copy.loading}
+          </p>
+        )}
+        {failed && <Alert role="alert" type="error" showIcon description={<>{copy.loadError}</>} />}
+        {!loading && !failed && history.length === 0 && <p className="muted">{copy.empty}</p>}
+        <RecordList aria-label={copy.historyList}>
+          {history.map((job, index) => (
+            <RecordItem
+              key={job.node_run_id}
+              selected={film?.node_run_id === job.node_run_id}
+              title={copy.version(job.timeline_version)}
+              status={<RunStatusBadge status={job.status} />}
+              meta={[
+                copy.record(index),
+                ...(job.result
+                  ? [
+                      formatMediaDuration(job.result.duration_seconds),
+                      formatFileSize(job.result.byte_size),
+                    ]
+                  : []),
+              ].join(" · ")}
+              actions={
+                job.result && (
+                  <Button
+                    tone="ghost"
+                    aria-label={copy.viewRecord(job.timeline_version, index)}
+                    aria-pressed={film?.node_run_id === job.node_run_id}
+                    onClick={() => onSelect(job.node_run_id)}
+                  >
+                    {copy.view}
+                  </Button>
+                )
+              }
+            >
+              {job.error_summary && <p role="status">{job.error_summary}</p>}
+            </RecordItem>
+          ))}
+        </RecordList>
+      </Card>
     </section>
   );
 }

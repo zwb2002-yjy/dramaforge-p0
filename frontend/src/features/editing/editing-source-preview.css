@@ -53,6 +53,20 @@
   min-width: 0;
   gap: var(--df-space-3);
 }
+.editing-secondary-tools {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--df-space-2);
+}
+.editing-secondary-tools > .ant-collapse {
+  flex: 1 1 min(100%, var(--df-storyboard-card-min));
+  min-width: 0;
+}
+.editing-workbench-entry .editing-create-session {
+  background: var(--df-institution-panel, var(--df-surface-1));
+  border-color: var(--df-institution-border, var(--df-border-subtle));
+}
 .editing-preview-toolbar {
   display: flex;
   align-items: center;
@@ -131,9 +145,9 @@
 .editing-session-clip-actions {
   grid-column: 1 / -1;
 }
-@container editing-workspace (min-width: 36rem) {
+@container editing-workspace (min-width: 48rem) {
   .editing-cut-layout {
-    grid-template-columns: minmax(0, 1fr) min(var(--df-inspector-w), 40%);
+    grid-template-columns: minmax(0, 1fr) min(var(--df-inspector-w), 34%);
   }
   .editing-preview-stage {
     grid-column: 1;

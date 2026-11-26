@@ -6,6 +6,7 @@ import { ChevronDown, ChevronUp, Layers } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { artifactContentUrl } from "../../lib/api";
+import { StudioMediaThumbnail } from "../../components/workstation/StudioMediaThumbnail";
 import { queryKeys } from "../../lib/queryKeys";
 import { AddArtifactToAssetDialog } from "../assets/AddArtifactToAssetDialog";
 import { HumanReviewDecisionPanel } from "../review";
@@ -200,17 +201,6 @@ export function ShotCandidateTray({
           </Button>
         )}
       </header>
-      {current && (
-        <CompareCandidates
-          key={shot.id + ":" + current.artifactId}
-          projectId={projectId}
-          current={current}
-          alternatives={parsedCandidates.filter(
-            (item) => item.stage === current.stage && item.artifactId !== current.artifactId,
-          )}
-        />
-      )}
-
       {parsedCandidates.length === 0 ? (
         <p className="df-candidates-empty" data-testid="shot-candidate-empty">
           生成完成后，候选会出现在这里。
@@ -243,19 +233,10 @@ export function ShotCandidateTray({
                   aria-pressed={selected}
                   onClick={() => onPreviewCandidate?.(candidate)}
                 >
-                  {candidate.artifactType === "video" ? (
-                    <video
-                      muted
-                      preload="metadata"
-                      src={artifactContentUrl(projectId, candidate.artifactId)}
-                      aria-label={`${label}候选 ${candidate.artifactId}`}
-                    />
-                  ) : (
-                    <img
-                      src={artifactContentUrl(projectId, candidate.artifactId)}
-                      alt={`${label}候选 ${candidate.artifactId}`}
-                    />
-                  )}
+                  <StudioMediaThumbnail
+                    url={artifactContentUrl(projectId, candidate.artifactId)}
+                    video={candidate.artifactType === "video"}
+                  />
                   <span className="df-candidate-badge">{selected ? "预览中" : label}</span>
                 </Button>
                 <span
@@ -388,6 +369,17 @@ export function ShotCandidateTray({
             );
           })}
         </div>
+      )}
+
+      {current && (
+        <CompareCandidates
+          key={shot.id + ":" + current.artifactId}
+          projectId={projectId}
+          current={current}
+          alternatives={parsedCandidates.filter(
+            (item) => item.stage === current.stage && item.artifactId !== current.artifactId,
+          )}
+        />
       )}
 
       {assetCandidate && (

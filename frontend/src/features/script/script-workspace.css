@@ -162,3 +162,20 @@
     grid-template-columns: 1fr;
   }
 }
+.script-story-structure {
+  display: grid;
+  gap: var(--df-space-3);
+}
+
+.script-story-structure .qc-script-episode {
+  margin: 0;
+  background: var(--df-institution-panel, var(--df-surface-1));
+}
+
+.script-story-structure .qc-script-scene {
+  border-color: var(--df-institution-border, var(--df-border-subtle));
+}
+
+.script-workbench [data-testid="story-proposal-composer"] > .ant-form-item {
+  margin-bottom: var(--df-space-3);
+}

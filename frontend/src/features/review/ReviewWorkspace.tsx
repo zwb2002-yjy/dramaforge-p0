@@ -1,9 +1,20 @@
 import { CompareCandidates } from "../shots/CompareCandidates";
-import { Button, Field, Input, Select, PageHeader, ActionLink, Alert } from "../../components/ui";
+import {
+  Button,
+  Disclosure,
+  Field,
+  Input,
+  Select,
+  PageHeader,
+  SectionHeader,
+  ActionLink,
+  Alert,
+} from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useContext, useEffect, useRef, useState } from "react";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { StudioMediaThumbnail } from "../../components/workstation/StudioMediaThumbnail";
 
 import { artifactContentUrl } from "../../lib/api";
 import {
@@ -23,6 +34,7 @@ import { MediaReviewCanvas, type NormalizedRegion } from "./MediaReviewCanvas";
 import { ReviewEvidenceStrip } from "./ReviewEvidenceStrip";
 import { RepairPlanPanel } from "./RepairPlanPanel";
 import { VideoReviewTimeline, type VideoAnnotation } from "./VideoReviewTimeline";
+import "./review-workbench.css";
 
 type ReviewWorkspaceProps = {
   projectId: string;
@@ -249,7 +261,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
   if (explicitTarget && !targetValid) return <p role="status">正在核对指定审查结果…</p>;
 
   return (
-    <div className="qc-project-page" data-testid="review-workspace">
+    <div className="qc-project-page review-workbench" data-testid="review-workspace">
       <PageHeader
         title="审片确认"
         actions={
@@ -274,7 +286,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
           description={<>无法读取镜头：{String(shots.error)}</>}
         />
       )}
-      <Field>
+      <Field layout="inline" className="review-shot-selector">
         当前镜头
         <Select
           aria-label="当前镜头"
@@ -304,40 +316,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
         <p>当前没有可审查的镜头。</p>
       ) : (
         <>
-          {activeMedia && (
-            <CompareCandidates
-              key={projectId + ":" + shotId + ":" + activeMedia.artifactId}
-              projectId={projectId}
-              current={activeMedia}
-              alternatives={candidates.filter(
-                (item) =>
-                  item.artifactId !== activeMedia.artifactId && item.stage === activeMedia.stage,
-              )}
-            />
-          )}
-          {!explicitTarget && alternatives.length > 0 && (
-            <section aria-label="可选择的审片候选">
-              <h2>候选素材</h2>
-              {alternatives.map((candidate, index) => (
-                <ActionLink
-                  key={candidate.artifactId}
-                  tone="default"
-                  to="/projects/$projectId/review"
-                  params={{ projectId }}
-                  search={{
-                    ...origin,
-                    shotId: shot.id,
-                    artifactId: candidate.artifactId,
-                    stage: candidate.stage === "video" ? "formal_video" : "formal_keyframe",
-                    reviewKind: candidate.stage === "video" ? "video_drift" : "identity",
-                  }}
-                >
-                  审查{candidate.stage === "video" ? "视频" : "关键帧"}候选 {index + 1}
-                </ActionLink>
-              ))}
-            </section>
-          )}
-          <Field>
+          <Field layout="inline" className="review-note-field">
             批注说明
             <Input
               aria-label="批注说明"
@@ -347,6 +326,49 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
             />
           </Field>
 
+          {(!explicitTarget || videoId) && (
+            <section className="review-media">
+              <h2>视频时间线</h2>
+              {shot && videoId ? (
+                <>
+                  <VideoReviewTimeline
+                    key={`${shot.id}:${videoId}`}
+                    videoUrl={artifactContentUrl(projectId, videoId)}
+                    previewPlayer={player}
+                    seekToSeconds={evidenceTime}
+                    mediaLabel={explicitTarget ? "指定视频" : "正式视频"}
+                    durationSeconds={durationSeconds}
+                    annotations={videoRows}
+                    note={note}
+                    pending={addAnnotation.isPending}
+                    onAddAnnotation={async (startSeconds, endSeconds) => {
+                      if (!shotId || !note.trim() || addAnnotation.isPending) return;
+                      await addAnnotation.mutateAsync({
+                        shotId,
+                        artifact_id: videoId,
+                        target_kind: "video_time",
+                        note: note.trim(),
+                        time_start: String(startSeconds),
+                        time_end: endSeconds === null ? null : String(endSeconds),
+                      });
+                    }}
+                  />
+                  <Disclosure title="视频抽帧证据" compact lazy>
+                    <ReviewEvidenceStrip
+                      projectId={projectId}
+                      shotId={shot.id}
+                      artifactId={videoId}
+                      reviewKind="video_drift"
+                      stage="formal_video"
+                      onSelectTime={setEvidenceTime}
+                    />
+                  </Disclosure>
+                </>
+              ) : (
+                <p className="muted">尚未选择正式视频，当前没有可供时间批注的正式产物。</p>
+              )}
+            </section>
+          )}
           {shot && keyframeId ? (
             <section className="review-media">
               <h2>关键帧</h2>
@@ -373,52 +395,8 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
             <p className="muted">尚未选择正式关键帧，当前没有可供图片批注的正式产物。</p>
           ) : null}
 
-          {(!explicitTarget || videoId) && (
-            <section className="review-media">
-              <h2>视频时间线</h2>
-              {shot && videoId ? (
-                <>
-                  <ReviewEvidenceStrip
-                    projectId={projectId}
-                    shotId={shot.id}
-                    artifactId={videoId}
-                    reviewKind="video_drift"
-                    stage="formal_video"
-                    onSelectTime={setEvidenceTime}
-                  />
-                  <VideoReviewTimeline
-                    key={`${shot.id}:${videoId}`}
-                    videoUrl={artifactContentUrl(projectId, videoId)}
-                    previewPlayer={player}
-                    seekToSeconds={evidenceTime}
-                    mediaLabel={explicitTarget ? "指定视频" : "正式视频"}
-                    durationSeconds={durationSeconds}
-                    annotations={videoRows}
-                    note={note}
-                    pending={addAnnotation.isPending}
-                    onAddAnnotation={async (startSeconds, endSeconds) => {
-                      if (!shotId || !note.trim() || addAnnotation.isPending) return;
-                      await addAnnotation.mutateAsync({
-                        shotId,
-                        artifact_id: videoId,
-                        target_kind: "video_time",
-                        note: note.trim(),
-                        time_start: String(startSeconds),
-                        time_end: endSeconds === null ? null : String(endSeconds),
-                      });
-                    }}
-                  />
-                </>
-              ) : (
-                <p className="muted">尚未选择正式视频，当前没有可供时间批注的正式产物。</p>
-              )}
-            </section>
-          )}
           <section className="review-decisions">
-            <h2>人工判断</h2>
-            <p className="muted">
-              可直接“通过并设为正式”继续流水审片；单独判断保留为高级模式。自动检查结果只作初筛。
-            </p>
+            <SectionHeader title="人工判断" />
             {shot && keyframeId ? (
               <HumanReviewDecisionPanel
                 projectId={projectId}
@@ -447,6 +425,46 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
             )}
           </section>
 
+          {activeMedia && (
+            <CompareCandidates
+              key={projectId + ":" + shotId + ":" + activeMedia.artifactId}
+              projectId={projectId}
+              current={activeMedia}
+              alternatives={candidates.filter(
+                (item) =>
+                  item.artifactId !== activeMedia.artifactId && item.stage === activeMedia.stage,
+              )}
+            />
+          )}
+          {!explicitTarget && alternatives.length > 0 && (
+            <section aria-label="可选择的审片候选">
+              <SectionHeader title="候选素材" />
+              <div className="review-candidate-strip">
+                {alternatives.map((candidate, index) => (
+                  <ActionLink
+                    key={candidate.artifactId}
+                    tone="default"
+                    className="review-candidate-link"
+                    to="/projects/$projectId/review"
+                    params={{ projectId }}
+                    search={{
+                      ...origin,
+                      shotId: shot.id,
+                      artifactId: candidate.artifactId,
+                      stage: candidate.stage === "video" ? "formal_video" : "formal_keyframe",
+                      reviewKind: candidate.stage === "video" ? "video_drift" : "identity",
+                    }}
+                  >
+                    <StudioMediaThumbnail
+                      url={artifactContentUrl(projectId, candidate.artifactId)}
+                      video={candidate.stage === "video"}
+                    />
+                    审查{candidate.stage === "video" ? "视频" : "关键帧"}候选 {index + 1}
+                  </ActionLink>
+                ))}
+              </div>
+            </section>
+          )}
           <section className="review-repair">
             <h2>修复</h2>
             <Button
@@ -469,7 +487,13 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
           <section data-testid="review-annotation-list">
             <h2>批注清单</h2>
             <p className="muted">解决批注不修改正式版本，也不放行生产。</p>
-            {annotations.isLoading ? (
+            {annotations.isError ? (
+              <Alert
+                type="error"
+                description="无法读取批注。"
+                action={<Button onClick={() => void annotations.refetch()}>重试读取批注</Button>}
+              />
+            ) : annotations.isLoading ? (
               <p className="muted" role="status">
                 正在读取批注…
               </p>

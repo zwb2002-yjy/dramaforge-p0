@@ -229,7 +229,8 @@ describe("SceneStoryboardWall", () => {
       </QueryClientProvider>,
     );
     await screen.findAllByTestId("scene-card");
-    fireEvent.click(screen.getAllByRole("button", { name: "复制场景" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /场景操作$/ })[0]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "复制场景" }));
     await waitFor(() => {
       expect(calls.some((call) => call.method === "POST" && call.url.includes("/copy"))).toBe(true);
     });

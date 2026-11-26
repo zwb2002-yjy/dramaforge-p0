@@ -12,14 +12,18 @@ import { SetStudioSubject } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 
 import type { ReferenceResolutionState } from "../../components/assets/AssetReferencePicker";
-import { Button, Dialog, Alert, Field, Select } from "../../components/ui";
+import { Button, Dialog, Alert, Disclosure, Field, Select } from "../../components/ui";
 import { timeOfDayLabel } from "../../lib/sceneLabels";
 import { CinematicCanvas } from "../shots/CinematicCanvas";
 import { ShotCandidateTray } from "../shots/ShotCandidateTray";
 import { ShotInspector, type InspectorFocus } from "../shots/ShotInspector";
 import { ShotStrip } from "../shots/ShotStrip";
 import { ShotContinuityCompare } from "../shots/ShotContinuityCompare";
-import { parseShotCandidates, type ShotCandidate } from "../shots/shotCandidates";
+import {
+  isConfirmableShotCandidate,
+  parseShotCandidates,
+  type ShotCandidate,
+} from "../shots/shotCandidates";
 import type { ShotExecutionReference, ShotLite } from "../shots/api";
 import type { ShotDesignDraft } from "../shots/ShotDesignPanel";
 import {
@@ -138,7 +142,7 @@ export function SceneWorkspace({
   const [focusRequest, setFocusRequest] = useState(() =>
     initialFocus(openGenerate, openPrompts, openDirector),
   );
-  const [trayExpanded, setTrayExpanded] = useState(openCandidates);
+  const [trayExpanded, setTrayExpanded] = useState<boolean | null>(openCandidates ? true : null);
   const [stripExpanded, setStripExpanded] = useState(false);
   const trayAnchor = useRef<HTMLDivElement>(null);
   const sceneHeader = useRef<HTMLElement>(null);
@@ -174,7 +178,7 @@ export function SceneWorkspace({
     setPreviewCandidate(null);
     setReferenceDrafts({});
     setFocusRequest(initialFocus(openGenerate, openPrompts, openDirector));
-    setTrayExpanded(openCandidates);
+    setTrayExpanded(openCandidates ? true : null);
     setStripExpanded(false);
     setFocusedDiscussion(null);
     setDesignDrafts({});
@@ -355,6 +359,7 @@ export function SceneWorkspace({
     [data?.candidates, selected],
   );
   const parsedCandidates = useMemo(() => parseShotCandidates(candidates), [candidates]);
+  const hasReadyCandidates = parsedCandidates.some(isConfirmableShotCandidate);
   const currentPreview =
     previewCandidate?.scope === selectedScope
       ? (parsedCandidates.find(
@@ -588,7 +593,6 @@ export function SceneWorkspace({
           >
             场景连播
           </Button>
-          <BatchFillActions projectId={projectId} sceneId={sceneId} />
           <a
             className="qc-overview-primary"
             href={editingReturnHref ?? `/projects/${projectId}/edit`}
@@ -724,13 +728,6 @@ export function SceneWorkspace({
       <div className="df-scene-layout" data-selected-shot-id={selectedShotKey ?? undefined}>
         <div className="df-scene-main" data-testid="scene-stage">
           {canvas}
-          <ShotContinuityCompare
-            projectId={projectId}
-            shots={shots}
-            shotId={selectedShotKey}
-            candidate={currentPreview}
-            bindings={selectedBindingRows}
-          />
           <div ref={trayAnchor}>
             <ShotCandidateTray
               key={selectedScope}
@@ -739,8 +736,8 @@ export function SceneWorkspace({
               candidates={candidates}
               references={selectedReferences}
               selectedCandidate={currentPreview}
-              expanded={trayExpanded}
-              onToggleExpanded={() => setTrayExpanded((value) => !value)}
+              expanded={trayExpanded ?? hasReadyCandidates}
+              onToggleExpanded={() => setTrayExpanded((value) => !(value ?? hasReadyCandidates))}
               onPreviewCandidate={(candidate) => {
                 if (activeVisit.current !== visit) return;
                 setPreviewCandidate(
@@ -762,6 +759,16 @@ export function SceneWorkspace({
             onToggleExpanded={() => setStripExpanded((value) => !value)}
             traceByShot={(data?.trace ?? {}) as Record<string, unknown[]>}
           />
+          <ShotContinuityCompare
+            projectId={projectId}
+            shots={shots}
+            shotId={selectedShotKey}
+            candidate={currentPreview}
+            bindings={selectedBindingRows}
+          />
+          <Disclosure title="批量制作" compact lazy>
+            <BatchFillActions projectId={projectId} sceneId={sceneId} />
+          </Disclosure>
         </div>
         <ShotInspector
           projectId={projectId}

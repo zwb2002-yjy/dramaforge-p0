@@ -1,0 +1,39 @@
+.review-workbench {
+  display: grid;
+  gap: var(--df-space-4);
+  min-width: 0;
+}
+
+.review-workbench > :is(.review-shot-selector, .review-note-field) {
+  margin-block-end: 0;
+}
+
+.review-workbench .review-media {
+  min-width: 0;
+  padding: var(--df-space-4);
+  background: var(--df-institution-panel, var(--df-surface-1));
+  border: 1px solid var(--df-institution-border, var(--df-border-subtle));
+  border-radius: var(--df-radius-container);
+}
+
+.review-candidate-strip {
+  display: flex;
+  overflow-x: auto;
+  gap: var(--df-space-3);
+  padding-block: var(--df-space-2);
+}
+
+.review-candidate-strip > .review-candidate-link {
+  display: grid;
+  flex: 0 0 min(72%, var(--df-candidate-min));
+  height: auto;
+  gap: var(--df-space-2);
+  min-width: 0;
+  padding: var(--df-space-2);
+  text-align: start;
+}
+
+.review-candidate-link > .studio-media-thumbnail {
+  aspect-ratio: 16 / 10;
+  border-radius: var(--df-radius-control);
+}

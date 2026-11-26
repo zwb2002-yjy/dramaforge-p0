@@ -51,7 +51,8 @@ test("续聊绑定同一持续目标，退出后回到普通项目对话", async
   await page.goto(`/projects/${PROJECT_ID}`, { waitUntil: "domcontentloaded" });
   const rail = page.getByRole("complementary", { name: "项目导演对话" });
   const draft = rail.getByRole("textbox", { name: "给导演的想法" });
-  await rail.getByRole("button", { name: "持续目标", exact: true }).click();
+  await rail.getByRole("button", { name: "创意助手工具" }).click();
+  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
   await rail.getByRole("button", { name: "暂停中的剪辑", exact: true }).click();
   await expect(rail.getByRole("button", { name: "继续讨论这个目标" })).toHaveCount(0);
   await rail.getByRole("button", { name: "核对项目资料", exact: true }).click();
@@ -156,7 +157,8 @@ test("从目标进入剧本后只将点选的分集采纳绑定到该计划", as
     },
   );
   await page.goto(`/projects/${PROJECT_ID}`);
-  await page.getByRole("button", { name: "持续目标" }).click();
+  await page.getByRole("button", { name: "创意助手工具" }).click();
+  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
   await page.getByRole("link", { name: "按此计划采纳分集" }).click();
   await expect(page.getByText(/此次采纳的分集将作为交付核验依据/)).toBeVisible();
   await page.getByLabel("故事方向").fill("两集灯会");
@@ -243,7 +245,8 @@ test("从已确认的未来分集计划进入剪辑，显式导出绑定同一�
     },
   );
   await page.goto(`/projects/${PROJECT_ID}`);
-  await page.getByRole("button", { name: "持续目标" }).click();
+  await page.getByRole("button", { name: "创意助手工具" }).click();
+  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
   await expect(page.getByText(/依次交付第 1 至 2 集/)).toBeVisible();
   await page.getByRole("link", { name: "按此计划导出分集" }).click();
   await page.getByRole("button", { name: /灯会第二集/ }).click();
@@ -340,7 +343,8 @@ test("用户确认交付范围后查看系统核对结果和缺集原因", async
   );
   await page.goto(`/projects/${PROJECT_ID}`);
   const panel = page.getByRole("complementary", { name: "项目导演对话" });
-  await panel.getByRole("button", { name: "持续目标" }).click();
+  await panel.getByRole("button", { name: "创意助手工具" }).click();
+  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
   await expect(panel.getByText("暂无持续目标")).toBeVisible();
   await panel.getByRole("textbox", { name: "给导演的想法" }).fill("核对灯会两集交付");
   await panel.getByRole("button", { name: "按这次要求持续推进" }).click();
@@ -350,7 +354,8 @@ test("用户确认交付范围后查看系统核对结果和缺集原因", async
   await expect(panel.getByRole("button", { name: "核验已确认计划" })).toHaveCount(0);
   await expect(panel.getByText("第 2 集 · 当前剪辑尚无对应成片")).toBeVisible();
   await page.reload();
-  await panel.getByRole("button", { name: "持续目标" }).click();
+  await panel.getByRole("button", { name: "创意助手工具" }).click();
+  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
   await expect(panel.getByText("第 2 集 · 当前剪辑尚无对应成片")).toBeVisible();
 });
 
@@ -488,7 +493,8 @@ test("在项目导演中控制同一目标并显式采用变更后的交付计�
 
   await page.goto(`/projects/${PROJECT_ID}`);
   const director = page.getByRole("complementary", { name: "项目导演对话" });
-  await director.getByRole("button", { name: "持续目标" }).click();
+  await director.getByRole("button", { name: "创意助手工具" }).click();
+  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
   const goal = director.getByRole("article");
   await expect(goal.getByText(/计划 v1.*第 1 集、第 2 集/)).toBeVisible();
   expect(writes).toEqual([]);

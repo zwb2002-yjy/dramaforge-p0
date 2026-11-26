@@ -18,18 +18,20 @@ import {
   fileVisionPreviewUrl,
   publicVisionPreviewUrl,
 } from "../../lib/api";
-import { Sparkles, Send } from "lucide-react";
+import { MoreHorizontal, Send, Sparkle, UserRound } from "lucide-react";
 import {
   ProjectDirectorDraftContext,
   StudioSelection,
   StudioSubjectContext,
 } from "../../components/workstation/StudioSelection";
 import type { ShotDirectorScope } from "../../components/workstation/ShotDirectorScope";
+import { StudioMediaThumbnail } from "../../components/workstation/StudioMediaThumbnail";
 import {
   ActionLink,
   Button,
   Dialog,
   Disclosure,
+  Dropdown,
   ExternalLink,
   Field,
   Textarea,
@@ -60,14 +62,28 @@ import {
 import { StoryDirectionComparison, DirectionDiscussionSource } from "./StoryDirectionComparison";
 import { compareDirectionPrompt, directionsInReply, emptyDirection } from "./storyDirectionOptions";
 import type { components } from "../../shared/api/generated";
+import "./creative-direction.css";
 
 type CreativeDirectionPanelProps = {
   projectId: string;
   projectWorkspaceId?: string;
   goal?: string;
   shotScope?: ShotDirectorScope | null;
+  onOpenModelSettings?: () => void;
 };
 type ConversationInput = Omit<components["schemas"]["AgentRequest"], "request_key">;
+
+const MEDIA_PROMPTS = [
+  { label: "修改画面", text: "我想修改当前画面的" },
+  { label: "调整风格", text: "我想把当前画面的风格调整为" },
+  { label: "继续优化", text: "请在当前画面的基础上继续优化，重点是" },
+];
+
+const STORY_PROMPTS = [
+  { label: "讨论构思", text: "我想和你讨论这个构思" },
+  { label: "调整风格", text: "我希望这个项目的风格是" },
+  { label: "完善故事", text: "请帮我完善故事，重点是" },
+];
 
 function DirectionReplyActions({
   text,
@@ -96,7 +112,9 @@ export function CreativeDirectionPanel({
   projectWorkspaceId,
   goal,
   shotScope,
+  onOpenModelSettings,
 }: CreativeDirectionPanelProps) {
+  const modelSettingsHref = `/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`;
   const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
   const workspaceMatches = !projectWorkspaceId || workspaceId === projectWorkspaceId;
   const studio = useContext(StudioSelection);
@@ -201,6 +219,7 @@ export function CreativeDirectionPanel({
     };
   }, []);
   const transcript = useRef<HTMLDivElement>(null);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
@@ -316,6 +335,16 @@ export function CreativeDirectionPanel({
 
   const messages = thread.data?.messages ?? [];
   const last = messages.at(-1);
+  const inlineMediaMessage =
+    preview &&
+    [...messages].reverse().find((item) => {
+      const references = item.context?.selected_refs ?? [];
+      return (
+        item.role === "assistant" &&
+        references.some((ref) => ref.kind === "shot" && ref.id === preview.shotId) &&
+        references.some((ref) => ref.kind === "artifact" && ref.id === preview.id)
+      );
+    });
   const lastMessageId = last?.id;
   const lastTurnId = last?.turn_id;
   const previous = useQuery({
@@ -345,7 +374,7 @@ export function CreativeDirectionPanel({
   useEffect(() => {
     const list = transcript.current;
     if (list && followLatest.current) list.scrollTop = list.scrollHeight;
-  }, [lastMessageId, awaitingReply]);
+  }, [lastMessageId, awaitingReply, preview?.id, previewUrl, selection]);
   const receipt = useQuery({
     queryKey: ["project-director-receipt", projectId, threadId, pendingRequest],
     queryFn: ({ signal }) => getDirectorAgentRequest(projectId, threadId!, pendingRequest!, signal),
@@ -542,6 +571,19 @@ export function CreativeDirectionPanel({
     send.mutate({ input, reuseKey });
   }
 
+  function fillPrompt(prompt: string) {
+    setQuestion((current) => {
+      const separator = current.endsWith("\n") ? "" : "\n";
+      const next = current.trim() ? `${current}${separator}${prompt}` : prompt;
+      return current.endsWith(prompt) || next.length > 16000 ? current : next;
+    });
+    requestAnimationFrame(() => {
+      const input = composerInput.current;
+      input?.focus();
+      input?.setSelectionRange(input.value.length, input.value.length);
+    });
+  }
+
   return (
     <aside
       id="project-chat-rail"
@@ -549,128 +591,147 @@ export function CreativeDirectionPanel({
       aria-label="项目导演对话"
       data-testid="creative-direction"
     >
-      <header>
-        <h2>
-          <Sparkles size={20} /> AI 创意助手
-        </h2>
-        <Button
-          tone="ghost"
-          aria-expanded={goalsOpen}
-          onClick={() => {
-            setGoalsOpen(!goalsOpen);
-          }}
-        >
-          持续目标
-        </Button>
-        <Button tone="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-          创作方向
-        </Button>
-      </header>
-      {goalsOpen && workspaceMatches && (
-        <DeliveryGoals
-          key={projectId}
-          projectId={projectId}
-          onDiscuss={(target) => {
-            if (target.source_thread_id !== threadId) {
-              setError("当前对话无法继续此目标，请刷新后重新选择。");
-              return;
-            }
-            setGoalDiscussion({ projectId, target });
-            document.getElementById("project-director-message")?.focus();
-          }}
-        />
-      )}
-      {shotScope && shotScope.shot.id === scopedShot && (
-        <Disclosure key={scopedShot} title="过往镜头对话与提案" compact lazy>
-          <DirectorAgentPanel
-            projectId={projectId}
-            {...shotScope}
-            draftTarget={
-              draftKey
-                ? {
-                    hasText: question.length > 0,
-                    copy: (text) => {
-                      setQuestion((current) => (current.length > 0 ? current : text));
-                      document.getElementById("project-director-message")?.focus();
-                    },
-                  }
-                : undefined
-            }
-          />
-        </Disclosure>
-      )}
-      <p className="studio-chat-intro">随时告诉我你的想法，一起修改和完善作品。</p>
-      {open && workspaceMatches && (
-        <div className="direction-editor">
-          <Button
-            tone="ghost"
-            aria-expanded={compareOpen}
-            onClick={() => void openComparison().catch(() => setError("无法读取创作方向"))}
-          >
-            比较故事方向
-          </Button>
-          {comparison && compareOpen && (
-            <Dialog open size="wide" title="比较故事方向" onClose={() => setCompareOpen(false)}>
-              <Button
-                tone="ghost"
-                disabled={!!question.trim() && question !== discussion?.prompt}
-                onClick={() => {
-                  setQuestion(compareDirectionPrompt);
-                  setCompareOpen(false);
-                }}
-              >
-                请导演提供备选方向
-              </Button>
-              <StoryDirectionComparison
-                options={comparison.options}
-                selected={comparison.selected}
-                onChange={(options) => {
-                  setComparison({ ...comparison, options, selected: null });
-                  if (edit?.comparison) setEdit(null);
-                }}
-                onPick={(index) => {
-                  setComparison({ ...comparison, selected: index });
-                  setCompareOpen(false);
-                  setEdit({
-                    text: comparison.options[index].direction,
-                    baseVersion: comparison.baseVersion,
-                    comparison: {
-                      options: comparison.options,
-                      selected_index: index,
-                      ...(comparison.sourceMessageId && {
-                        source_message_id: comparison.sourceMessageId,
-                      }),
-                    },
-                  });
-                }}
-              />
-              {comparison.sourceMessageId && threadId && (
-                <DirectionDiscussionSource
-                  key={comparison.sourceMessageId}
-                  projectId={projectId}
-                  threadId={threadId}
-                  messageId={comparison.sourceMessageId}
-                />
-              )}
-            </Dialog>
-          )}
-          <Field>
-            <span>方向说明</span>
-            <Textarea
-              aria-label="创作方向"
-              rows={3}
-              value={draft}
-              disabled={!direction.data || save.isPending}
-              onChange={(event) => setDirectionDraft(event.target.value)}
-            />
-          </Field>
-          {direction.isError && <p role="alert">无法读取方向说明。</p>}
-          <Button disabled={!edit || save.isPending || !draft.trim()} onClick={() => save.mutate()}>
-            保存创作方向
-          </Button>
+      <header className="studio-chat-header">
+        <Sparkle className="studio-chat-emblem" size={24} fill="currentColor" aria-hidden="true" />
+        <div>
+          <h2>AI 创意助手</h2>
+          <p>随时告诉我你的想法，一起修改和完善作品。</p>
         </div>
-      )}
-      {message && <p role="status">{message}</p>}
+        {workspaceMatches && (
+          <Dropdown
+            trigger={["click"]}
+            menu={{
+              selectedKeys: [...(goalsOpen ? ["goals"] : []), ...(open ? ["direction"] : [])],
+              items: [
+                { key: "goals", label: "持续目标", onClick: () => setGoalsOpen(!goalsOpen) },
+                { key: "direction", label: "创作方向", onClick: () => setOpen(!open) },
+                ...(onOpenModelSettings
+                  ? [
+                      {
+                        key: "models",
+                        label: "配置项目模型",
+                        onClick: onOpenModelSettings,
+                      },
+                    ]
+                  : []),
+              ],
+            }}
+          >
+            <Button tone="ghost" size="small" aria-label="创意助手工具" aria-haspopup="menu">
+              <MoreHorizontal size={18} aria-hidden="true" />
+            </Button>
+          </Dropdown>
+        )}
+      </header>
+      <div className="studio-chat-tools">
+        {goalsOpen && workspaceMatches && (
+          <DeliveryGoals
+            key={projectId}
+            projectId={projectId}
+            onDiscuss={(target) => {
+              if (target.source_thread_id !== threadId) {
+                setError("当前对话无法继续此目标，请刷新后重新选择。");
+                return;
+              }
+              setGoalDiscussion({ projectId, target });
+              document.getElementById("project-director-message")?.focus();
+            }}
+          />
+        )}
+        {shotScope && shotScope.shot.id === scopedShot && (
+          <Disclosure key={scopedShot} title="过往镜头对话与提案" compact lazy>
+            <DirectorAgentPanel
+              projectId={projectId}
+              {...shotScope}
+              draftTarget={
+                draftKey
+                  ? {
+                      hasText: question.length > 0,
+                      copy: (text) => {
+                        setQuestion((current) => (current.length > 0 ? current : text));
+                        document.getElementById("project-director-message")?.focus();
+                      },
+                    }
+                  : undefined
+              }
+            />
+          </Disclosure>
+        )}
+        {open && workspaceMatches && (
+          <div className="direction-editor">
+            <Button
+              tone="ghost"
+              aria-expanded={compareOpen}
+              onClick={() => void openComparison().catch(() => setError("无法读取创作方向"))}
+            >
+              比较故事方向
+            </Button>
+            {comparison && compareOpen && (
+              <Dialog open size="wide" title="比较故事方向" onClose={() => setCompareOpen(false)}>
+                <Button
+                  tone="ghost"
+                  disabled={!!question.trim() && question !== discussion?.prompt}
+                  onClick={() => {
+                    setQuestion(compareDirectionPrompt);
+                    setCompareOpen(false);
+                  }}
+                >
+                  请导演提供备选方向
+                </Button>
+                <StoryDirectionComparison
+                  options={comparison.options}
+                  selected={comparison.selected}
+                  onChange={(options) => {
+                    setComparison({ ...comparison, options, selected: null });
+                    if (edit?.comparison) setEdit(null);
+                  }}
+                  onPick={(index) => {
+                    setComparison({ ...comparison, selected: index });
+                    setCompareOpen(false);
+                    setEdit({
+                      text: comparison.options[index].direction,
+                      baseVersion: comparison.baseVersion,
+                      comparison: {
+                        options: comparison.options,
+                        selected_index: index,
+                        ...(comparison.sourceMessageId && {
+                          source_message_id: comparison.sourceMessageId,
+                        }),
+                      },
+                    });
+                  }}
+                />
+                {comparison.sourceMessageId && threadId && (
+                  <DirectionDiscussionSource
+                    key={comparison.sourceMessageId}
+                    projectId={projectId}
+                    threadId={threadId}
+                    messageId={comparison.sourceMessageId}
+                  />
+                )}
+              </Dialog>
+            )}
+            <Field>
+              <span>方向说明</span>
+              <Textarea
+                aria-label="创作方向"
+                rows={3}
+                value={draft}
+                disabled={!direction.data || save.isPending}
+                onChange={(event) => setDirectionDraft(event.target.value)}
+              />
+            </Field>
+            {direction.isError && <p role="alert">无法读取方向说明。</p>}
+            <Button
+              disabled={!edit || save.isPending || !draft.trim()}
+              onClick={() => save.mutate()}
+            >
+              保存创作方向
+            </Button>
+          </div>
+        )}
+        {message && <p role="status">{message}</p>}
+      </div>
       <div
         className="institution-conversation"
         aria-label="项目对话记录"
@@ -691,12 +752,131 @@ export function CreativeDirectionPanel({
             读取对话失败。<Button onClick={() => void thread.refetch()}>重试</Button>
           </p>
         )}
-        {!messages.length && goal && (
-          <article data-role="user">
-            <strong>项目目标</strong>
-            <p>{goal}</p>
+        {!messages.length &&
+          !discovery.isError &&
+          !thread.isError &&
+          workspaceMatches &&
+          (goal ? (
+            <div className="studio-chat-project-goal">
+              <strong>项目目标</strong>
+              <p>{goal}</p>
+            </div>
+          ) : (
+            !discovery.isPending &&
+            (!threadId || !thread.isPending) && (
+              <p className="studio-chat-empty">从一个想法或一条修改意见开始。</p>
+            )
+          ))}
+        {messages.map((item) => (
+          <article key={item.id} className="studio-chat-row" data-role={item.role}>
+            <span className="studio-chat-avatar" aria-hidden="true">
+              {item.role === "assistant" ? (
+                <Sparkle size={15} fill="currentColor" />
+              ) : (
+                <UserRound size={15} />
+              )}
+            </span>
+            <div className="studio-chat-bubble">
+              <span className="sr-only">{item.role === "assistant" ? "导演" : "你"}</span>
+              <p>{item.content}</p>
+              {item.role === "user" && "knowledge_ref" in item && !!item.knowledge_ref && (
+                <small>已引用项目固定知识版本</small>
+              )}
+              {item.role === "user" && "research_ref" in item && !!item.research_ref && (
+                <small>已引用固定研究版本</small>
+              )}
+              {item.role === "user" &&
+                item.media_parts?.map((part, index) => (
+                  <img
+                    key={index}
+                    className="studio-chat-attachment"
+                    alt="发送给导演的画面"
+                    loading="lazy"
+                    src={
+                      part.kind === "public_asset"
+                        ? publicVisionPreviewUrl(projectId, part)
+                        : part.kind === "file"
+                          ? fileVisionPreviewUrl(
+                              projectId,
+                              part.file_revision_id,
+                              part.source_fragment_id,
+                              part.expected_content_hash,
+                              part.transform,
+                            )
+                          : artifactVisionPreviewUrl(
+                              projectId,
+                              part.artifact_id,
+                              part.expected_content_hash,
+                              part.transform?.frame_time_ms ?? null,
+                              part.transform?.max_edge,
+                              part.transform?.crop,
+                            )
+                    }
+                  />
+                ))}
+              {item.context?.selected_refs
+                ?.filter((ref) => ref.kind === "artifact")
+                .map((ref) => (
+                  <ActionLink
+                    key={ref.id}
+                    tone="ghost"
+                    to="/projects/$projectId"
+                    params={{ projectId }}
+                    search={{
+                      previewShot: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
+                      previewArtifact: ref.id,
+                    }}
+                    className={
+                      item === inlineMediaMessage && preview?.id === ref.id
+                        ? "studio-thread-media"
+                        : undefined
+                    }
+                  >
+                    {item === inlineMediaMessage && preview?.id === ref.id && (
+                      <StudioMediaThumbnail
+                        key={preview.id}
+                        url={preview.url}
+                        video={preview.video}
+                      />
+                    )}
+                    查看本条讨论的画面
+                  </ActionLink>
+                ))}
+              {item.role === "assistant" && (
+                <>
+                  <DirectionReplyActions
+                    text={item.content}
+                    onCompare={(options) => {
+                      void openComparison(options, item.id).catch(() =>
+                        setError("无法读取创作方向"),
+                      );
+                    }}
+                  />
+                  <Disclosure title="回复操作" compact lazy>
+                    <Button
+                      tone="ghost"
+                      onClick={() => {
+                        setOpen(true);
+                        setComparison(null);
+                        queryClient
+                          .fetchQuery({
+                            queryKey: ["creative-direction", projectId],
+                            queryFn: () => fetchCreativeDirection(projectId),
+                          })
+                          .then((row) =>
+                            setEdit({ text: item.content, baseVersion: row.profile_version }),
+                          )
+                          .catch(() => setError("无法读取创作方向"));
+                      }}
+                    >
+                      采用为方向草稿
+                    </Button>
+                  </Disclosure>
+                </>
+              )}
+            </div>
           </article>
-        )}
+        ))}
         {discussion && (
           <article
             className="studio-context-card"
@@ -732,13 +912,14 @@ export function CreativeDirectionPanel({
           </article>
         )}
         {preview && (
-          <article className="studio-context-card">
+          <article className="studio-context-card" aria-label="当前讨论的画面">
             <strong>当前讨论的画面</strong>
             {!attached &&
               (preview.video ? (
                 <video
                   key={preview.id}
                   controls
+                  playsInline
                   preload="metadata"
                   src={preview.url}
                   onPlay={(event) => {
@@ -773,90 +954,6 @@ export function CreativeDirectionPanel({
             )}
           </article>
         )}
-        {messages.map((item) => (
-          <article key={item.id} data-role={item.role}>
-            <strong>{item.role === "assistant" ? "导演" : "你"}</strong>
-            <p>{item.content}</p>
-            {item.role === "user" && "knowledge_ref" in item && !!item.knowledge_ref && (
-              <small>已引用项目固定知识版本</small>
-            )}
-            {item.role === "user" && "research_ref" in item && !!item.research_ref && (
-              <small>已引用固定研究版本</small>
-            )}
-            {item.role === "user" &&
-              item.media_parts?.map((part, index) => (
-                <img
-                  key={index}
-                  alt="发送给导演的画面"
-                  loading="lazy"
-                  src={
-                    part.kind === "public_asset"
-                      ? publicVisionPreviewUrl(projectId, part)
-                      : part.kind === "file"
-                        ? fileVisionPreviewUrl(
-                            projectId,
-                            part.file_revision_id,
-                            part.source_fragment_id,
-                            part.expected_content_hash,
-                            part.transform,
-                          )
-                        : artifactVisionPreviewUrl(
-                            projectId,
-                            part.artifact_id,
-                            part.expected_content_hash,
-                            part.transform?.frame_time_ms ?? null,
-                            part.transform?.max_edge,
-                            part.transform?.crop,
-                          )
-                  }
-                />
-              ))}
-            {item.context?.selected_refs
-              ?.filter((ref) => ref.kind === "artifact")
-              .map((ref) => (
-                <ActionLink
-                  key={ref.id}
-                  tone="ghost"
-                  to="/projects/$projectId"
-                  params={{ projectId }}
-                  search={{
-                    previewShot: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
-                    previewArtifact: ref.id,
-                  }}
-                >
-                  查看本条讨论的画面
-                </ActionLink>
-              ))}
-            {item.role === "assistant" && (
-              <DirectionReplyActions
-                text={item.content}
-                onCompare={(options) => {
-                  void openComparison(options, item.id).catch(() => setError("无法读取创作方向"));
-                }}
-              />
-            )}
-            {item.role === "assistant" && (
-              <Button
-                tone="ghost"
-                onClick={() => {
-                  setOpen(true);
-                  setComparison(null);
-                  queryClient
-                    .fetchQuery({
-                      queryKey: ["creative-direction", projectId],
-                      queryFn: () => fetchCreativeDirection(projectId),
-                    })
-                    .then((row) =>
-                      setEdit({ text: item.content, baseVersion: row.profile_version }),
-                    )
-                    .catch(() => setError("无法读取创作方向"));
-                }}
-              >
-                采用为方向草稿
-              </Button>
-            )}
-          </article>
-        ))}
         {!pendingRequest && !error && observed?.status === "failed" && (
           <p role="alert">
             {observed.transport_status === "unknown_submission"
@@ -873,148 +970,172 @@ export function CreativeDirectionPanel({
                 : "正在等待导演回复…"}
           </p>
         )}
+        {shotScope &&
+          shotScope.shot.id === scopedShot &&
+          threadId &&
+          shotProposalIds.map((proposalId) => (
+            <AgentProposalCard
+              key={`${scopedShot}:${proposalId}`}
+              proposalId={proposalId}
+              projectId={projectId}
+              shot={shotScope.shot}
+              dirty={shotScope.dirty}
+              threadId={threadId}
+              queryPrefix={["direction-thread", projectId, threadId, "shot-proposal"]}
+              enabled
+              hideOtherScopes
+              onApplied={shotScope.onApplied}
+              onReadRefresh={async () => {
+                await queryClient.invalidateQueries({
+                  queryKey: queryKeys.scene.workspace(projectId, shotScope.shot.scene_id),
+                });
+              }}
+            />
+          ))}
       </div>
-      {shotScope &&
-        shotScope.shot.id === scopedShot &&
-        threadId &&
-        shotProposalIds.map((proposalId) => (
-          <AgentProposalCard
-            key={`${scopedShot}:${proposalId}`}
-            proposalId={proposalId}
-            projectId={projectId}
-            shot={shotScope.shot}
-            dirty={shotScope.dirty}
-            threadId={threadId}
-            queryPrefix={["direction-thread", projectId, threadId, "shot-proposal"]}
-            enabled
-            hideOtherScopes
-            onApplied={shotScope.onApplied}
-            onReadRefresh={async () => {
-              await queryClient.invalidateQueries({
-                queryKey: queryKeys.scene.workspace(projectId, shotScope.shot.scene_id),
-              });
-            }}
-          />
-        ))}
-      {pendingRequest && !submitting && (receipt.isError || receipt.data === null) && (
-        <Button tone="ghost" onClick={() => void receipt.refetch()}>
-          重新读取本次回执
-        </Button>
-      )}
-      {pendingRequest && receipt.data === null && !receipt.isFetching && !submitting && (
-        <Button
-          tone="ghost"
-          disabled={!question.trim() || (!!previewUrl && loadedPreview !== previewUrl)}
-          onClick={() => submitMessage(pendingRequest)}
-        >
-          按原请求键发送当前内容
-        </Button>
-      )}
-      {error && (
-        <p role="alert">
-          {error}
-          {modelSetup && (
-            <ExternalLink
-              type="link"
-              href={`/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`}
-            >
-              配置项目模型
-            </ExternalLink>
-          )}
-        </p>
-      )}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          submitMessage();
-        }}
-      >
-        {subject && (
-          <p data-testid="director-current-scope" className="muted">
-            当前讨论 · {subject.label}
-          </p>
-        )}
-        {currentGoal && (
-          <div className="df-section-actions">
-            <span>继续讨论 · {currentGoalRead.data?.goal ?? currentGoal.goal}</span>
-            {currentGoalRead.isFetching && <span role="status">正在读取目标状态…</span>}
-            {currentGoalRead.isError && (
-              <Button type="button" onClick={() => void currentGoalRead.refetch()}>
-                重新读取目标
-              </Button>
-            )}
-            {currentGoalRead.data && !currentGoalReady && <span>此目标当前无法续聊。</span>}
-            <Button type="button" onClick={() => setGoalDiscussion(null)}>
-              退出目标讨论
+      <div className="studio-chat-composer">
+        <div className="studio-chat-feedback">
+          {pendingRequest && !submitting && (receipt.isError || receipt.data === null) && (
+            <Button tone="ghost" onClick={() => void receipt.refetch()}>
+              重新读取本次回执
             </Button>
+          )}
+          {pendingRequest && receipt.data === null && !receipt.isFetching && !submitting && (
+            <Button
+              tone="ghost"
+              disabled={!question.trim() || (!!previewUrl && loadedPreview !== previewUrl)}
+              onClick={() => submitMessage(pendingRequest)}
+            >
+              按原请求键发送当前内容
+            </Button>
+          )}
+          {error && (
+            <p role="alert">
+              {error}
+              {modelSetup && (
+                <ExternalLink
+                  type="link"
+                  href={modelSettingsHref}
+                  onClick={
+                    onOpenModelSettings &&
+                    ((event) => {
+                      event.preventDefault();
+                      onOpenModelSettings();
+                    })
+                  }
+                >
+                  配置项目模型
+                </ExternalLink>
+              )}
+            </p>
+          )}
+          {subject && (
+            <p data-testid="director-current-scope" className="muted">
+              当前讨论 · {subject.label}
+            </p>
+          )}
+          {currentGoal && (
+            <div className="df-section-actions">
+              <span>继续讨论 · {currentGoalRead.data?.goal ?? currentGoal.goal}</span>
+              {currentGoalRead.isFetching && <span role="status">正在读取目标状态…</span>}
+              {currentGoalRead.isError && (
+                <Button type="button" onClick={() => void currentGoalRead.refetch()}>
+                  重新读取目标
+                </Button>
+              )}
+              {currentGoalRead.data && !currentGoalReady && <span>此目标当前无法续聊。</span>}
+              <Button onClick={() => setGoalDiscussion(null)}>退出目标讨论</Button>
+            </div>
+          )}
+          {shotDirty && (
+            <p role="status" data-testid="director-agent-dirty-guard">
+              镜头有未保存修改，请先保存后发送或采纳。
+            </p>
+          )}
+          {composer?.setActionHost && (
+            <div ref={composer.setActionHost} className="df-section-actions" />
+          )}
+          {goalsOpen && !knowledge && !currentGoal && (
+            <Button
+              disabled={
+                !composerReady ||
+                !question.trim() ||
+                send.isPending ||
+                awaitingReply ||
+                !!pendingRequest ||
+                shotDirty ||
+                scopePending
+              }
+              onClick={() => submitMessage(undefined, true)}
+            >
+              {research ? "根据这份研究持续推进故事" : "按这次要求持续推进"}
+            </Button>
+          )}
+        </div>
+        {composerReady && (
+          <div className="studio-chat-shortcuts" role="group" aria-label="快捷创作建议">
+            {(preview ? MEDIA_PROMPTS : STORY_PROMPTS).map(({ label, text }) => (
+              <Button
+                key={label}
+                className="studio-chat-shortcut"
+                size="small"
+                onClick={() => fillPrompt(text)}
+              >
+                <Sparkle size={12} fill="currentColor" aria-hidden="true" />
+                {label}
+              </Button>
+            ))}
           </div>
         )}
-        {shotDirty && (
-          <p role="status" data-testid="director-agent-dirty-guard">
-            镜头有未保存修改，请先保存后发送或采纳。
-          </p>
-        )}
-        <Textarea
-          id="project-director-message"
-          aria-label="给导演的想法"
-          placeholder="给导演留言，Enter 发送，Shift+Enter 换行"
-          onKeyDown={(event) => {
-            if (
-              event.key !== "Enter" ||
-              event.shiftKey ||
-              event.nativeEvent.isComposing ||
-              event.nativeEvent.keyCode === 229
-            )
-              return;
+        <form
+          className="studio-chat-input"
+          onSubmit={(event) => {
             event.preventDefault();
-            if (!event.repeat) submitMessage();
+            submitMessage();
           }}
-          rows={3}
-          maxLength={16000}
-          disabled={!composerReady}
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-        />
-        {composer?.setActionHost && (
-          <div ref={composer.setActionHost} className="df-section-actions" />
-        )}
-        {goalsOpen && !knowledge && !currentGoal && (
+        >
+          <Textarea
+            ref={composerInput}
+            id="project-director-message"
+            aria-label="给导演的想法"
+            placeholder="输入你想修改或完善的地方…"
+            onKeyDown={(event) => {
+              if (
+                event.key !== "Enter" ||
+                event.shiftKey ||
+                event.nativeEvent.isComposing ||
+                event.nativeEvent.keyCode === 229
+              )
+                return;
+              event.preventDefault();
+              if (!event.repeat) submitMessage();
+            }}
+            rows={2}
+            maxLength={16000}
+            disabled={!composerReady}
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+          />
           <Button
-            type="button"
-            tone="default"
+            aria-label="发送给导演"
+            data-testid="director-agent-send"
+            type="submit"
+            tone="primary"
             disabled={
+              (!!previewUrl && loadedPreview !== previewUrl) ||
               !composerReady ||
               !question.trim() ||
               send.isPending ||
-              awaitingReply ||
-              !!pendingRequest ||
               shotDirty ||
-              scopePending
+              scopePending ||
+              (currentGoal != null && !currentGoalReady) ||
+              awaitingReply
             }
-            onClick={() => submitMessage(undefined, true)}
           >
-            {research ? "根据这份研究持续推进故事" : "按这次要求持续推进"}
+            <Send size={17} />
           </Button>
-        )}
-        <Button
-          aria-label="发送给导演"
-          data-testid="director-agent-send"
-          type="submit"
-          tone="primary"
-          disabled={
-            (!!previewUrl && loadedPreview !== previewUrl) ||
-            !composerReady ||
-            !question.trim() ||
-            send.isPending ||
-            shotDirty ||
-            scopePending ||
-            (currentGoal != null && !currentGoalReady) ||
-            awaitingReply
-          }
-        >
-          <Send size={17} />
-        </Button>
-      </form>
+        </form>
+      </div>
     </aside>
   );
 }

@@ -108,15 +108,14 @@ test("film records keep selection, file details and downloads on the same frozen
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
     );
-    const left = (await page.locator(".editing-film-history").boundingBox())!;
-    const right = (await result.boundingBox())!;
+    const history = (await page.locator(".editing-film-history").boundingBox())!;
+    const playback = (await result.boundingBox())!;
     const body = (await result.locator(".ant-card-body").boundingBox())!;
     const video = (await page.getByTestId("final-film-player").boundingBox())!;
     expect(video.width).toBeGreaterThan(body.width * 0.85);
     expect(video.width).toBeLessThanOrEqual(body.width);
     expect(video.height).toBeGreaterThan(180);
-    if (width >= 1100) expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
-    else expect(right.y).toBeGreaterThanOrEqual(left.y + left.height);
+    expect(history.y).toBeGreaterThanOrEqual(playback.y + playback.height);
   }
   await expect(page.getByTestId("save-edit-timeline")).toBeDisabled();
   expect(writes).toEqual([]);

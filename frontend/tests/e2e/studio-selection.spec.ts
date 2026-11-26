@@ -1,5 +1,6 @@
 import { servePlaybackFixture } from "./playback-fixture";
 import { expect, test } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 import { installProfessionalMock, PROJECT_ID, SHOT_ID } from "./professional-mocks";
 
 for (const mode of ["reference", "image", "video"] as const) {
@@ -9,7 +10,8 @@ for (const mode of ["reference", "image", "video"] as const) {
   test(`project chat keeps the selected candidate across reload (${mode})`, async ({ page }) => {
     await installProfessionalMock(page);
     const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
-      second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+      second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+      third = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
     const thread = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
       turn = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     const context = {
@@ -21,11 +23,12 @@ for (const mode of ["reference", "image", "video"] as const) {
     let requestKey = "",
       submissions = 0,
       complete = false;
+    await page.route("**/opencut-manifest", (route) => route.fulfill({ json: { tracks: [] } }));
     await page.route(`**/shots/${SHOT_ID}/workbench`, (route) =>
       route.fulfill({
         json: {
           shot: { id: SHOT_ID },
-          candidates: [first, second].map((id) => ({
+          candidates: [first, second, third].map((id) => ({
             stage: video ? "video" : "image_keyframe",
             artifact_id: id,
             artifact_type: video ? "video" : "image",
@@ -95,17 +98,45 @@ for (const mode of ["reference", "image", "video"] as const) {
                   context,
                 },
               ]
-            : [],
+            : video
+              ? [{ id: "previous-reply", role: "assistant", content: "可以先调整明暗。", context }]
+              : [],
         },
       });
     });
     if (video) {
       await servePlaybackFixture(page, "**/artifacts/*/content**");
+    } else {
+      const path = fileURLToPath(
+        new URL("../../../fixtures/playback/blue-frame.png", import.meta.url),
+      );
+      await page.route("**/artifacts/*/content", (route) => route.fulfill({ path }));
     }
     await page.goto(`/projects/${PROJECT_ID}`);
     await page.getByRole("button", { name: candidateLabel }).click();
     expect(submissions).toBe(0);
     if (video) {
+      const candidates = page.getByRole("region", { name: "生成结果", exact: true });
+      await expect(candidates.getByRole("heading")).toContainText("（3）");
+      const thumbnails = candidates.getByRole("button", { name: /预览第 \d 个视频/ });
+      await expect(thumbnails).toHaveCount(3);
+      const [left, middle, right] = await Promise.all(
+        (await thumbnails.all()).map((item) => item.boundingBox()),
+      );
+      expect(left!.y).toBe(middle!.y);
+      expect(middle!.y).toBe(right!.y);
+      expect(left!.x + left!.width).toBeLessThan(middle!.x);
+      expect(middle!.x + middle!.width).toBeLessThan(right!.x);
+      await expect(thumbnails.nth(1).locator(".studio-media-duration")).toHaveText(/00:\d\d/);
+      const assistantMedia = page.getByRole("link", { name: "查看本条讨论的画面" });
+      await expect(assistantMedia.locator("video")).toHaveAttribute("src", new RegExp(second));
+
+      const input = page.getByRole("textbox", { name: "给导演的想法" });
+      await input.fill("先保留这个动作");
+      await page.getByRole("button", { name: "继续优化" }).click();
+      await expect(input).toHaveValue("先保留这个动作\n请在当前画面的基础上继续优化，重点是");
+      await expect(input).toBeFocused();
+      expect(submissions).toBe(0);
       const main = page.getByLabel("作品预览", { exact: true });
       await expect(main).toHaveAttribute("src", new RegExp(second));
       await main.evaluate(async (el: HTMLVideoElement) => {

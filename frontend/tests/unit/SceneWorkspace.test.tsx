@@ -584,7 +584,7 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
-    expect(screen.getByTestId("shot-candidate-tray")).toHaveAttribute("data-expanded", "false");
+    expect(screen.getByTestId("shot-candidate-tray")).toHaveAttribute("data-expanded", "true");
     expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute(
       "data-preview-candidate",
       "image_keyframe:artifact-1",

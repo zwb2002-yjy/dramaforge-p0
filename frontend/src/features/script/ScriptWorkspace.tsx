@@ -7,6 +7,7 @@ import {
   Input,
   Textarea,
   PageHeader,
+  SectionHeader,
   Alert,
 } from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -617,7 +618,19 @@ export function ScriptWorkspace({
   );
 
   return (
-    <div data-testid="project-script-page" className="qc-project-page">
+    <div data-testid="project-script-page" className="qc-project-page script-workbench">
+      <PageHeader
+        title="故事剧本"
+        description={project?.audience ? `受众 · ${project.audience}` : undefined}
+        actions={
+          <Button
+            tone={data?.episodes?.length ? "ghost" : "primary"}
+            onClick={focusProjectDirector}
+          >
+            和导演讨论
+          </Button>
+        }
+      />
       {arrangementPlan && (
         <p role="status">
           关联持续目标 · {destination.data?.goal ?? (destination.isError ? "读取失败" : "读取中")}。
@@ -632,8 +645,6 @@ export function ScriptWorkspace({
           </ActionLink>
         </p>
       )}
-      <PageHeader title="故事剧本" />
-
       {workspace.isError && (
         <Alert
           role="alert"
@@ -644,7 +655,12 @@ export function ScriptWorkspace({
       )}
 
       {data?.episodes?.length ? (
-        <section data-testid="script-episodes">
+        <section
+          data-testid="script-episodes"
+          className="script-story-structure"
+          aria-label="正式故事结构"
+        >
+          <SectionHeader title="正式故事" />
           {data.episodes.map((episode) => (
             <article key={episode.id} className="qc-script-episode">
               <h3>
@@ -680,136 +696,6 @@ export function ScriptWorkspace({
           还没有正式剧本。可以先和导演讨论，或准备剧本提案供确认。
         </p>
       ) : null}
-
-      <section className="qc-settings-band" data-testid="story-proposal-composer">
-        <h2>{workType ? `${WORK_TYPE_LABELS[workType]}的故事方向` : "从一个故事开始"}</h2>
-        {project?.audience && <p>受众 · {project.audience}</p>}
-        <Button tone="primary" onClick={focusProjectDirector}>
-          和导演讨论
-        </Button>
-        <Field>
-          故事方向
-          <Textarea
-            aria-label="故事方向"
-            value={brief}
-            onChange={(event) => updateDraft({ brief: event.target.value })}
-            rows={3}
-            placeholder={storyPrompt}
-            disabled={createMut.isPending || generateMut.isPending}
-          />
-        </Field>
-        <Button
-          type="button"
-          data-testid="story-proposal-generate"
-          disabled={generateMut.isPending || createMut.isPending || !brief.trim()}
-          onClick={() => generateMut.mutate()}
-        >
-          {generateMut.isPending ? "模型正在写剧本提案…" : "生成剧本提案"}
-        </Button>
-        {currentDraftAlreadyProposed && (
-          <p className="muted" data-testid="story-proposal-saved-note">
-            {proposedDraft?.state === "decided"
-              ? "本次提案已经处理。"
-              : "提案已保存，请预览后选择采用。"}
-          </p>
-        )}
-        {generationEvidence && (
-          <p className="muted" data-testid="story-generation-evidence">
-            模型 {generationEvidence.actual_model ?? generationEvidence.model_id} ·
-            {generationEvidence.cost_status === "reported"
-              ? ` ${generationEvidence.reported_cost} ${generationEvidence.currency}`
-              : " 费用未返回"}
-          </p>
-        )}
-        {formError && <Alert role="alert" type="error" showIcon description={<>{formError}</>} />}
-      </section>
-
-      <Disclosure title="手工编辑或导入">
-        {data?.document && (
-          <Disclosure title={`当前正式剧本 · ${data.document.filename}`}>
-            <section className="qc-script-document" data-testid="script-document">
-              <h2>{data.document.filename}</h2>
-              <code className="qc-script-raw">{data.document.raw_text}</code>
-            </section>
-          </Disclosure>
-        )}
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (
-              !currentDraftAlreadyProposed &&
-              draftText.trim() &&
-              !createMut.isPending &&
-              !generateMut.isPending
-            )
-              createMut.mutate();
-          }}
-        >
-          <Field>
-            剧本文档名
-            <Input
-              aria-label="剧本文档名"
-              value={filename}
-              onChange={(event) => updateDraft({ filename: event.target.value })}
-              disabled={createMut.isPending || generateMut.isPending}
-            />
-          </Field>
-          <Field>
-            Markdown 草稿
-            <Textarea
-              aria-label="剧本文本"
-              value={draftText}
-              onChange={(event) => updateDraft({ draftText: event.target.value })}
-              rows={12}
-              placeholder={
-                "# 第 1 集 — 标题\n## 场景 1 — 地点 / 日间\n本场梗概\n### 镜头 1 — 中景\n画面: ...\n对白: ..."
-              }
-              disabled={createMut.isPending || generateMut.isPending}
-            />
-          </Field>
-          {!currentDraftAlreadyProposed && (
-            <Button
-              type="submit"
-              tone="primary"
-              data-testid="story-proposal-create"
-              disabled={createMut.isPending || generateMut.isPending || !draftText.trim()}
-            >
-              {createMut.isPending ? "创建中…" : "创建剧本提案"}
-            </Button>
-          )}
-        </form>
-        {proposedDraft && (
-          <section
-            className="qc-settings-band qc-story-draft-preview"
-            data-testid="story-draft-preview"
-          >
-            <header>
-              <h2>当前提案中的完整剧本</h2>
-              <p className="muted">
-                {proposedDraft.filename} ·
-                {proposedDraft.state === "pending" ? " 尚未写入正式剧本" : " 本次提案已处理"}
-              </p>
-            </header>
-            <code className="qc-script-raw">{proposedDraft.draftText}</code>
-          </section>
-        )}
-        <Disclosure title="导入已有剧本" description="支持文本文件或粘贴结构化剧本" lazy>
-          <ScriptImportPanel
-            projectId={projectId}
-            onImported={async () => {
-              await Promise.all([
-                queryClient.invalidateQueries({ queryKey: queryKeys.script.workspace(projectId) }),
-                queryClient.invalidateQueries({ queryKey: queryKeys.scene.summaries(projectId) }),
-                queryClient.invalidateQueries({ queryKey: queryKeys.shot.review(projectId) }),
-              ]);
-            }}
-            onOpenFirstShot={() => {
-              const firstScene = data?.episodes[0]?.scenes[0];
-              if (firstScene) onOpenScene?.(firstScene.id);
-            }}
-          />
-        </Disclosure>
-      </Disclosure>
 
       {pendingProposals.length > 0 && (
         <section className="qc-settings-band">
@@ -852,6 +738,47 @@ export function ScriptWorkspace({
           已保存提案读取失败。<Button onClick={() => void proposals.refetch()}>重新读取提案</Button>
         </p>
       )}
+
+      <section className="qc-settings-band" data-testid="story-proposal-composer">
+        <h2>{workType ? `${WORK_TYPE_LABELS[workType]}的故事方向` : "从一个故事开始"}</h2>
+        <Field>
+          故事方向
+          <Textarea
+            aria-label="故事方向"
+            value={brief}
+            onChange={(event) => updateDraft({ brief: event.target.value })}
+            rows={3}
+            placeholder={storyPrompt}
+            disabled={createMut.isPending || generateMut.isPending}
+          />
+        </Field>
+        <Button
+          type="button"
+          data-testid="story-proposal-generate"
+          disabled={generateMut.isPending || createMut.isPending || !brief.trim()}
+          onClick={() => generateMut.mutate()}
+        >
+          {generateMut.isPending ? "模型正在写剧本提案…" : "生成剧本提案"}
+        </Button>
+        {currentDraftAlreadyProposed && (
+          <p className="muted" data-testid="story-proposal-saved-note">
+            {proposedDraft?.state === "decided"
+              ? "本次提案已经处理。"
+              : "提案已保存，请预览后选择采用。"}
+          </p>
+        )}
+        {generationEvidence && (
+          <Disclosure title="查看本次提案模型" compact>
+            <p className="muted" data-testid="story-generation-evidence">
+              模型 {generationEvidence.actual_model ?? generationEvidence.model_id} ·
+              {generationEvidence.cost_status === "reported"
+                ? ` ${generationEvidence.reported_cost} ${generationEvidence.currency}`
+                : " 费用未返回"}
+            </p>
+          </Disclosure>
+        )}
+        {formError && <Alert role="alert" type="error" showIcon description={<>{formError}</>} />}
+      </section>
 
       {activeProposal && (
         <section className="qc-settings-band" data-testid="story-proposal-preview">
@@ -1296,6 +1223,92 @@ export function ScriptWorkspace({
       {applyMessage && (
         <Alert role="status" type="success" showIcon description={<>{applyMessage}</>} />
       )}
+      <Disclosure title="手工编辑或导入">
+        {data?.document && (
+          <Disclosure title={`当前正式剧本 · ${data.document.filename}`}>
+            <section className="qc-script-document" data-testid="script-document">
+              <h2>{data.document.filename}</h2>
+              <code className="qc-script-raw">{data.document.raw_text}</code>
+            </section>
+          </Disclosure>
+        )}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (
+              !currentDraftAlreadyProposed &&
+              draftText.trim() &&
+              !createMut.isPending &&
+              !generateMut.isPending
+            )
+              createMut.mutate();
+          }}
+        >
+          <Field>
+            剧本文档名
+            <Input
+              aria-label="剧本文档名"
+              value={filename}
+              onChange={(event) => updateDraft({ filename: event.target.value })}
+              disabled={createMut.isPending || generateMut.isPending}
+            />
+          </Field>
+          <Field>
+            Markdown 草稿
+            <Textarea
+              aria-label="剧本文本"
+              value={draftText}
+              onChange={(event) => updateDraft({ draftText: event.target.value })}
+              rows={12}
+              placeholder={
+                "# 第 1 集 — 标题\n## 场景 1 — 地点 / 日间\n本场梗概\n### 镜头 1 — 中景\n画面: ...\n对白: ..."
+              }
+              disabled={createMut.isPending || generateMut.isPending}
+            />
+          </Field>
+          {!currentDraftAlreadyProposed && (
+            <Button
+              type="submit"
+              tone="primary"
+              data-testid="story-proposal-create"
+              disabled={createMut.isPending || generateMut.isPending || !draftText.trim()}
+            >
+              {createMut.isPending ? "创建中…" : "创建剧本提案"}
+            </Button>
+          )}
+        </form>
+        {proposedDraft && (
+          <section
+            className="qc-settings-band qc-story-draft-preview"
+            data-testid="story-draft-preview"
+          >
+            <header>
+              <h2>当前提案中的完整剧本</h2>
+              <p className="muted">
+                {proposedDraft.filename} ·
+                {proposedDraft.state === "pending" ? " 尚未写入正式剧本" : " 本次提案已处理"}
+              </p>
+            </header>
+            <code className="qc-script-raw">{proposedDraft.draftText}</code>
+          </section>
+        )}
+        <Disclosure title="导入已有剧本" description="支持文本文件或粘贴结构化剧本" lazy>
+          <ScriptImportPanel
+            projectId={projectId}
+            onImported={async () => {
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: queryKeys.script.workspace(projectId) }),
+                queryClient.invalidateQueries({ queryKey: queryKeys.scene.summaries(projectId) }),
+                queryClient.invalidateQueries({ queryKey: queryKeys.shot.review(projectId) }),
+              ]);
+            }}
+            onOpenFirstShot={() => {
+              const firstScene = data?.episodes?.[0]?.scenes[0];
+              if (firstScene) onOpenScene?.(firstScene.id);
+            }}
+          />
+        </Disclosure>
+      </Disclosure>
     </div>
   );
 }

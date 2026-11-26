@@ -3,10 +3,12 @@ import {
   EmptyState,
   Button,
   Dialog,
+  Dropdown,
   ActionLink,
   Alert,
   SegmentedControl,
 } from "../../components/ui";
+import { MoreHorizontal } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SceneMediaGallery } from "./SceneMediaGallery";
@@ -306,33 +308,33 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
                   >
                     {scene.location_name}
                   </a>
-                  <span>
+                  <span className="scene-wall-count">
                     {scene.episode_number}.{scene.scene_number} ·{" "}
-                    {timeOfDayLabel(scene.time_of_day)}
+                    {timeOfDayLabel(scene.time_of_day)} · {scene.shot_count} 镜头 · 画面{" "}
+                    {scene.formal_keyframe_count}/{scene.shot_count} · 视频{" "}
+                    {scene.formal_video_count}/{scene.shot_count}
                   </span>
+                  <div className="scene-card-status">
+                    {scene.risk_count > 0 && (
+                      <span className="qc-risk">{scene.risk_count} 风险</span>
+                    )}
+                    {scene.pending_review_count > 0 && (
+                      <span className="scene-wall-count">待审 {scene.pending_review_count}</span>
+                    )}
+                    {scene.generating_count > 0 && (
+                      <span className="scene-wall-count">生成中 {scene.generating_count}</span>
+                    )}
+                    {scene.failed_count > 0 && (
+                      <span className="scene-wall-count">失败或阻断 {scene.failed_count}</span>
+                    )}
+                    {scene.unknown_count > 0 && (
+                      <span className="scene-wall-count">待核对 {scene.unknown_count}</span>
+                    )}
+                  </div>
                 </div>
                 <div className="scene-header-actions">
-                  <span className="scene-wall-count">{scene.shot_count} 镜头</span>
-                  <span className="scene-wall-count">
-                    画面 {scene.formal_keyframe_count}/{scene.shot_count}
-                  </span>
-                  <span className="scene-wall-count">
-                    视频 {scene.formal_video_count}/{scene.shot_count}
-                  </span>
-                  {scene.risk_count > 0 && <span className="qc-risk">{scene.risk_count} 风险</span>}
-                  {scene.pending_review_count > 0 && (
-                    <span className="scene-wall-count">待审 {scene.pending_review_count}</span>
-                  )}
-                  {scene.generating_count > 0 && (
-                    <span className="scene-wall-count">生成中 {scene.generating_count}</span>
-                  )}
-                  {scene.failed_count > 0 && (
-                    <span className="scene-wall-count">失败或阻断 {scene.failed_count}</span>
-                  )}
-                  {scene.unknown_count > 0 && (
-                    <span className="scene-wall-count">待核对 {scene.unknown_count}</span>
-                  )}
                   <Button
+                    tone="ghost"
                     aria-expanded={expanded}
                     aria-controls={"scene-media-" + scene.id}
                     onClick={() => {
@@ -347,13 +349,27 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
                   >
                     {expanded ? viewCopy.collapse : viewCopy.expand}
                   </Button>
-                  <Button
-                    disabled={copy.isPending}
-                    onClick={() => copy.mutate(scene.id)}
-                    title={"复制「" + scene.location_name + "」为新的场景草稿"}
+                  <Dropdown
+                    trigger={["click"]}
+                    menu={{
+                      items: [
+                        {
+                          key: "copy",
+                          label: "复制场景",
+                          disabled: copy.isPending,
+                          onClick: () => copy.mutate(scene.id),
+                        },
+                      ],
+                    }}
                   >
-                    复制场景
-                  </Button>
+                    <Button
+                      tone="ghost"
+                      aria-label={`${scene.location_name}场景操作`}
+                      aria-haspopup="menu"
+                    >
+                      <MoreHorizontal size={18} aria-hidden="true" />
+                    </Button>
+                  </Dropdown>
                 </div>
               </header>
               {scene.synopsis && <p className="qc-scene-card-synopsis">{scene.synopsis}</p>}

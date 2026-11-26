@@ -62,7 +62,7 @@ export function ReviewEvidenceStrip({
   if (frames.length === 0) {
     return (
       <div data-testid="review-evidence-empty">
-        <p className="muted">暂无自动抽帧检查结果，可直接播放下方视频并进行人工审片。</p>
+        <p className="muted">暂无自动抽帧检查结果，可直接播放视频进行人工审片。</p>
         {stage === "formal_video" && (
           <Button type="button" disabled={regenerate.isPending} onClick={() => regenerate.mutate()}>
             {regenerate.isPending ? "正在重新抽取首中尾帧…" : "重新抽取首帧、中帧、尾帧"}

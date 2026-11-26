@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { CreativeDirectionPanel } from "../../features/script/CreativeDirectionPanel";
 import "./institution-studio.css";
 import { SetShotDirectorScope, type ShotDirectorScope } from "./ShotDirectorScope";
@@ -32,6 +33,8 @@ export function ProjectWorkspaceShell({
   children,
   goal,
 }: ProjectWorkspaceShellProps) {
+  const navigate = useNavigate();
+  const returnTo = useRouterState({ select: (state) => state.location.href });
   const [shotDirectorScope, setShotDirectorScope] = useState<ShotDirectorScope | null>(null);
   const activeShot =
     activeView === "scenes" && shotDirectorScope?.shot.project_id === projectId
@@ -56,6 +59,13 @@ export function ProjectWorkspaceShell({
           projectWorkspaceId={projectWorkspaceId}
           goal={goal}
           shotScope={activeShot}
+          onOpenModelSettings={() =>
+            void navigate({
+              to: "/settings/projects/$projectId",
+              params: { projectId },
+              search: { returnTo },
+            })
+          }
         />
       </div>
     </div>

@@ -253,16 +253,15 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
         await expect(sceneTitle).toHaveText(`场景 ${i + 1} 赛博街道与超长测试地名·夜雨转晴`);
 
         const expectedLabels = [
-          "4 镜头",
-          "画面 2/4",
-          "视频 1/4",
           ...(i === 0 ? ["2 风险"] : []),
           "待审 1",
           ...(i === 1 ? ["生成中 1"] : []),
           ...(i === 2 ? ["失败或阻断 1"] : []),
           ...(i === 3 ? ["待核对 1"] : []),
         ];
-        const labels = card.locator(".scene-header-actions > span");
+        const summary = card.locator(".scene-heading > span");
+        await expect(summary).toContainText("4 镜头 · 画面 2/4 · 视频 1/4");
+        const labels = card.locator(".scene-card-status > span");
         await expect(labels).toHaveText(expectedLabels);
 
         // 操作组内部所有徽标与按钮的成对几何碰撞检测
@@ -272,17 +271,26 @@ test.describe("DramaForge 全局布局与滚动重叠治理", () => {
           ":scope > *",
         );
         expect(collisionResult.found).toBe(true);
-        // Includes the real .scene-wall-count / .qc-risk spans as well as buttons.
-        expect(collisionResult.count).toBe(expectedLabels.length + 2);
+        expect(collisionResult.count).toBe(2);
         expect(collisionResult.overlaps).toEqual([]);
         expect(collisionResult.clipped).toEqual([]);
+        const statusCollisions = await inspectGeometricCollisions(
+          page,
+          `${cardSelector} .scene-card-status`,
+          ":scope > *",
+        );
+        expect(statusCollisions.count).toBe(expectedLabels.length);
+        expect(statusCollisions.overlaps).toEqual([]);
+        expect(statusCollisions.clipped).toEqual([]);
       }
 
       // 验证卡片内的重要操作按钮保持可见且可点击
       const firstCard = page.locator(".qc-scene-card").first();
-      const copyBtn = firstCard.getByRole("button", { name: "复制场景" });
+      await firstCard.getByRole("button", { name: /场景操作$/ }).click();
+      const copyBtn = page.getByRole("menuitem", { name: "复制场景" });
       await expect(copyBtn).toBeVisible();
       await expect(copyBtn).toBeEnabled();
+      await page.keyboard.press("Escape");
     }
   });
 

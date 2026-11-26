@@ -73,6 +73,15 @@
 .scene-heading > span {
   font-size: var(--df-font-size-caption);
   color: var(--df-text-muted);
+  white-space: normal;
+}
+.scene-card-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--df-space-2);
+}
+.scene-card-status:empty {
+  display: none;
 }
 .scene-browser .qc-scene-card > header {
   display: flex;

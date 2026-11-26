@@ -28,6 +28,11 @@ function renderPanel() {
   );
 }
 
+async function openDirectionTool() {
+  fireEvent.click(screen.getByRole("button", { name: "创意助手工具" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "创作方向" }));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   sessionStorage.clear();
@@ -103,7 +108,7 @@ describe("CreativeDirectionPanel", () => {
     );
     first.unmount();
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: /^创作方向$/ }));
+    await openDirectionTool();
     fireEvent.click(await screen.findByRole("button", { name: "比较故事方向" }));
     expect(await screen.findByRole("group", { name: "方向 2（已选）" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看原讨论与依据" }));
@@ -128,7 +133,7 @@ describe("CreativeDirectionPanel", () => {
       }),
     );
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: "创作方向" }));
+    await openDirectionTool();
     const textarea = await screen.findByLabelText("创作方向");
     await waitFor(() => expect(textarea).toHaveValue("旧方向"));
     fireEvent.change(textarea, { target: { value: "明代江南，克制含蓄。" } });
@@ -194,6 +199,7 @@ describe("CreativeDirectionPanel", () => {
     finish();
     expect(await screen.findByText(assistant)).toBeTruthy();
     expect(input).toHaveValue("下一条意见");
+    fireEvent.click(screen.getByRole("button", { name: "回复操作" }));
     fireEvent.click(screen.getByRole("button", { name: "采用为方向草稿" }));
     await waitFor(() => expect(screen.getByLabelText("创作方向")).toHaveValue(assistant));
     first.unmount();
@@ -312,7 +318,7 @@ describe("CreativeDirectionPanel", () => {
       vi.fn(() => json({ profile_version: 1, direction: "" })),
     );
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: "创作方向" }));
+    await openDirectionTool();
     const button = await screen.findByRole("button", { name: "保存创作方向" });
     expect(button).toBeDisabled();
   });

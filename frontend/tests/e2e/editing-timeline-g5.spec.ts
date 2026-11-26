@@ -718,7 +718,8 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
   ).toHaveAttribute("aria-valuenow", "0.1");
   for (const [width, stacked] of [
     [1100, true],
-    [1440, false],
+    [1440, true],
+    [1920, false],
   ] as const) {
     await page.setViewportSize({ width, height: 1000 });
     await expect

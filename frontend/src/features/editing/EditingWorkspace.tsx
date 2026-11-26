@@ -548,18 +548,6 @@ export function EditingWorkspace({
             )
           }
         />
-        {draft?.schema_version !== 2 && draft?.clips.length ? (
-          <Disclosure compact title="本次导出配音">
-            <ExecutionBindingSelect
-              kind="voice"
-              bindingId={voiceChoice.bindingId}
-              voiceId={voiceChoice.voiceId}
-              disabled={finalFilmPending !== null}
-              onChange={(id) => changeVoice(id, "")}
-              onVoiceChange={(id) => changeVoice(voiceChoice.bindingId, id)}
-            />
-          </Disclosure>
-        ) : null}
         {preparationPreview && (
           <Card>
             <SectionHeader title="成片素材确认" />
@@ -618,17 +606,6 @@ export function EditingWorkspace({
             </Button>
           </Card>
         )}
-        <Disclosure title="切换已有剪辑">
-          <EditingSessionPicker
-            projectId={projectId}
-            sessionId={sessionId}
-            disabled={
-              dirty || finalFilmPending !== null || save.isPending || exportMutation.isPending
-            }
-            onSelect={onSessionSelected}
-          />
-        </Disclosure>
-
         {persistedSession.isLoading && (
           <p className="muted" data-testid="editing-session-loading">
             正在读取剪辑会话…
@@ -1306,7 +1283,32 @@ export function EditingWorkspace({
                 </Disclosure>
               </div>
             </div>
-            {workType === "serial_comic" && <SeriesDeliveryPanel projectId={projectId} />}
+
+            <div className="editing-secondary-tools">
+              <Disclosure title="切换已有剪辑">
+                <EditingSessionPicker
+                  projectId={projectId}
+                  sessionId={sessionId}
+                  disabled={
+                    dirty || finalFilmPending !== null || save.isPending || exportMutation.isPending
+                  }
+                  onSelect={onSessionSelected}
+                />
+              </Disclosure>
+
+              {draft?.schema_version !== 2 && draft?.clips.length ? (
+                <Disclosure compact title="本次导出配音">
+                  <ExecutionBindingSelect
+                    kind="voice"
+                    bindingId={voiceChoice.bindingId}
+                    voiceId={voiceChoice.voiceId}
+                    disabled={finalFilmPending !== null}
+                    onChange={(id) => changeVoice(id, "")}
+                    onVoiceChange={(id) => changeVoice(voiceChoice.bindingId, id)}
+                  />
+                </Disclosure>
+              ) : null}
+            </div>
             <EditingDeliverables
               projectId={projectId}
               history={filmHistory.data ?? []}
@@ -1318,6 +1320,7 @@ export function EditingWorkspace({
               film={displayedFilm}
               currentVersion={currentSessionVersion}
             />
+            {workType === "serial_comic" && <SeriesDeliveryPanel projectId={projectId} />}
             {finalFilmError && (
               <Alert
                 data-testid="final-film-error"
@@ -1362,7 +1365,7 @@ export function EditingWorkspace({
   const isEmptyProject = manifest.data?.shots.length === 0 && clips.length === 0;
 
   return (
-    <div className="qc-project-page" data-testid="editing-workspace">
+    <div className="qc-project-page editing-workbench-entry" data-testid="editing-workspace">
       <PageHeader
         title="剪辑成片"
         description="选择已有剪辑，或用正式镜头和已采用的素材创建时间线。"
@@ -1371,66 +1374,69 @@ export function EditingWorkspace({
       </PageHeader>
       {boundNotice}
       <EditingSessionPicker projectId={projectId} onSelect={onSessionSelected} />
-      {workType === "serial_comic" && <SeriesDeliveryPanel projectId={projectId} />}
-      {manifest.isLoading && (
-        <p className="muted" data-testid="editing-loading">
-          正在读取正式剪辑时间线…
-        </p>
-      )}
-      {manifest.isError && (
-        <Alert
-          role="note"
-          type="error"
-          showIcon
-          description={<>无法读取剪辑时间线：{errorMessage(manifest.error)}</>}
-        />
-      )}
-      {!manifest.isLoading && !manifest.isError && !manifest.data && (
-        <p className="muted" data-testid="editing-empty-project">
-          项目暂无可交接的正式视频。
-        </p>
-      )}
-      {episodic && (
-        <Field>
-          <span>剪辑范围</span>
-          <Select
-            aria-label="剪辑范围"
-            value={episode?.id ?? scopeChoice}
-            onChange={setScopeChoice}
-            disabled={create.isPending || script.isPending}
-            options={[
-              { value: "", label: "选择分集" },
-              ...episodes.map((item) => ({
-                value: item.id,
-                label: `第 ${item.episode_number} 集 · ${item.title || "未命名"}`,
-              })),
-              ...(workType === "serial_comic" ? [{ value: "project", label: "整剧汇编" }] : []),
-            ]}
+      <Card className="editing-create-session">
+        <SectionHeader title="新建剪辑" />
+        {manifest.isLoading && (
+          <p className="muted" data-testid="editing-loading">
+            正在读取正式剪辑时间线…
+          </p>
+        )}
+        {manifest.isError && (
+          <Alert
+            role="note"
+            type="error"
+            showIcon
+            description={<>无法读取剪辑时间线：{errorMessage(manifest.error)}</>}
           />
-        </Field>
-      )}
-      {episodic && script.isError && (
-        <Alert
-          type="error"
-          description="无法读取分集，请重新加载。"
-          action={<Button onClick={() => void script.refetch()}>重试</Button>}
-        />
-      )}
-      {!manifest.isError && (
-        <Button
-          type="button"
-          tone="primary"
-          data-testid="create-edit-session"
-          onClick={() => create.mutate()}
-          disabled={create.isPending || manifest.isLoading || !manifest.data || !scopeReady}
-        >
-          {create.isPending
-            ? "正在创建剪辑会话…"
-            : formalVideoClips.length === 0
-              ? "创建空剪辑草稿"
-              : "创建可编辑剪辑会话"}
-        </Button>
-      )}
+        )}
+        {!manifest.isLoading && !manifest.isError && !manifest.data && (
+          <p className="muted" data-testid="editing-empty-project">
+            项目暂无可交接的正式视频。
+          </p>
+        )}
+        {episodic && (
+          <Field>
+            <span>剪辑范围</span>
+            <Select
+              aria-label="剪辑范围"
+              value={episode?.id ?? scopeChoice}
+              onChange={setScopeChoice}
+              disabled={create.isPending || script.isPending}
+              options={[
+                { value: "", label: "选择分集" },
+                ...episodes.map((item) => ({
+                  value: item.id,
+                  label: `第 ${item.episode_number} 集 · ${item.title || "未命名"}`,
+                })),
+                ...(workType === "serial_comic" ? [{ value: "project", label: "整剧汇编" }] : []),
+              ]}
+            />
+          </Field>
+        )}
+        {episodic && script.isError && (
+          <Alert
+            type="error"
+            description="无法读取分集，请重新加载。"
+            action={<Button onClick={() => void script.refetch()}>重试</Button>}
+          />
+        )}
+        {!manifest.isError && (
+          <Button
+            type="button"
+            tone="primary"
+            data-testid="create-edit-session"
+            onClick={() => create.mutate()}
+            disabled={create.isPending || manifest.isLoading || !manifest.data || !scopeReady}
+          >
+            {create.isPending
+              ? "正在创建剪辑会话…"
+              : formalVideoClips.length === 0
+                ? "创建空剪辑草稿"
+                : "创建可编辑剪辑会话"}
+          </Button>
+        )}
+      </Card>
+      {workType === "serial_comic" && <SeriesDeliveryPanel projectId={projectId} />}
       {manifest.data && !manifest.isError && (
         <>
           <MetadataList

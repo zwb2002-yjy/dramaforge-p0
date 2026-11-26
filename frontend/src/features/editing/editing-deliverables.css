@@ -36,8 +36,3 @@
   gap: var(--df-space-2);
   margin-top: var(--df-space-3);
 }
-@media (min-width: 1100px) {
-  .editing-deliverables[data-has-film="true"] {
-    grid-template-columns: minmax(0, min(32%, var(--df-record-list-width))) minmax(0, 1fr);
-  }
-}
