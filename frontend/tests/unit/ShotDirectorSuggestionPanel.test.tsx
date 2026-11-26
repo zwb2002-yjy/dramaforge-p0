@@ -250,6 +250,7 @@ describe("ShotDirectorSuggestionPanel", () => {
 
   it("requests the selected shot, renders old/new diff, and applies only to draft", async () => {
     const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    let generated = false;
     const turn = directorTurn("shot_director_suggestion", suggestionOutput(), {
       engine_version: "langgraph:1.2.11:director-runtime-state-v1",
       state_schema_version: "director-runtime-state-v1",
@@ -264,7 +265,7 @@ describe("ShotDirectorSuggestionPanel", () => {
         : undefined;
       calls.push({ url, method, body });
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
-      if (url.includes("/director/turns?")) return Promise.resolve(json([]));
+      if (url.includes("/director/turns?")) return Promise.resolve(json(generated ? [turn] : []));
       if (url.endsWith(`/turns/${turn.id}`)) return Promise.resolve(json(turn));
       if (url.endsWith(`/runtime/turns/${turn.id}/decision`)) {
         return Promise.resolve(
@@ -275,7 +276,10 @@ describe("ShotDirectorSuggestionPanel", () => {
           }),
         );
       }
-      if (url.endsWith("/suggestion")) return Promise.resolve(json(suggestion()));
+      if (url.endsWith("/suggestion")) {
+        generated = true;
+        return Promise.resolve(json(suggestion()));
+      }
       return Promise.resolve(json({}));
     });
     const onApplyDraft = vi.fn();
@@ -309,7 +313,9 @@ describe("ShotDirectorSuggestionPanel", () => {
       request_key: expect.stringMatching(/^suggestion:shot-1:[0-9a-f-]{36}$/),
     });
 
-    fireEvent.click(screen.getByTestId("apply-shot-director-suggestion"));
+    const apply = screen.getByTestId("apply-shot-director-suggestion");
+    await waitFor(() => expect(apply).toBeEnabled());
+    fireEvent.click(apply);
     await waitFor(() =>
       expect(onApplyDraft).toHaveBeenCalledWith({
         image_prompt: "new image prompt",
@@ -330,6 +336,125 @@ describe("ShotDirectorSuggestionPanel", () => {
       decision: "accept",
       accepted_operation_indices: [0],
     });
+  });
+
+  it.each(["new", "restored"] as const)(
+    "enables a %s suggestion only after polling its own decision checkpoint",
+    async (entry) => {
+      const waiting = directorTurn("shot_director_suggestion", suggestionOutput(), {
+        runtime_revision: null,
+        revision: 5,
+      });
+      const ready = { ...waiting, runtime_revision: 2, revision: 6 };
+      const previous = { ...ready, id: "previous-turn", status: "completed" };
+      let current = waiting;
+      let generated = entry === "restored";
+      let readOnlyPreviousTurn = false;
+      const decisions: unknown[] = [];
+      const readVersions: Array<number | null> = [];
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        const url = String(input);
+        if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
+        if (url.includes("/director/turns?")) {
+          if (generated && entry === "new" && current === waiting) {
+            readOnlyPreviousTurn = true;
+            return Promise.resolve(json([previous]));
+          }
+          return Promise.resolve(json(generated ? [current] : []));
+        }
+        if (url.endsWith("/suggestion")) {
+          generated = true;
+          return Promise.resolve(json(suggestion()));
+        }
+        if (url.endsWith(`/director/turns/${waiting.id}`)) {
+          readVersions.push(current.runtime_revision);
+          return Promise.resolve(json(current));
+        }
+        if (url.endsWith("/decision")) {
+          decisions.push(JSON.parse(String(init?.body)));
+          return Promise.resolve(
+            json({ ...current, wait_reason: "runtime_decision_pending" }, 202),
+          );
+        }
+        return Promise.resolve(json({}));
+      });
+      const onApplyDraft = vi.fn();
+      renderPanel(onApplyDraft);
+      if (entry === "new") {
+        fireEvent.change(screen.getByLabelText("给导演的想法"), {
+          target: { value: "保持镜头稳定" },
+        });
+        fireEvent.click(screen.getByTestId("request-shot-director-suggestion"));
+      }
+
+      await screen.findByText("正在准备这条建议，完成后可采纳或丢弃。");
+      if (entry === "new") await waitFor(() => expect(readOnlyPreviousTurn).toBe(true));
+      const apply = screen.getByTestId("apply-shot-director-suggestion");
+      const discard = screen.getByTestId("discard-shot-director-suggestion");
+      expect(apply).toBeDisabled();
+      expect(discard).toBeDisabled();
+      fireEvent.click(apply);
+      fireEvent.click(discard);
+      expect(readVersions).toEqual([]);
+      expect(decisions).toEqual([]);
+
+      current = ready;
+      await waitFor(() => expect(apply).toBeEnabled(), { timeout: 7000 });
+      expect(discard).toBeEnabled();
+      expect(decisions).toEqual([]);
+      expect(onApplyDraft).not.toHaveBeenCalled();
+
+      fireEvent.click(apply);
+      await waitFor(() => expect(onApplyDraft).toHaveBeenCalledTimes(1));
+      expect(readVersions).toEqual([2]);
+      expect(decisions).toMatchObject([
+        { expected_revision: 6, expected_runtime_revision: 2, decision: "accept" },
+      ]);
+      expect(
+        fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/suggestion")),
+      ).toHaveLength(entry === "new" ? 1 : 0);
+    },
+  );
+
+  it("keeps decisions disabled for another turn or a failed status read and allows rereading", async () => {
+    const matching = directorTurn("shot_director_suggestion", suggestionOutput());
+    const previous = { ...matching, id: "previous-turn", status: "completed" };
+    let generated = false;
+    let round: "previous" | "error" | "matching" = "previous";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
+      if (url.endsWith("/suggestion")) {
+        generated = true;
+        return Promise.resolve(json(suggestion()));
+      }
+      if (url.includes("/director/turns?")) {
+        if (!generated) return Promise.resolve(json([]));
+        if (round === "error") return Promise.resolve(json({ detail: "读取失败" }, 503));
+        return Promise.resolve(json([round === "previous" ? previous : matching]));
+      }
+      return Promise.resolve(json({}));
+    });
+    renderPanel();
+    fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: "保持镜头稳定" } });
+    fireEvent.click(screen.getByTestId("request-shot-director-suggestion"));
+
+    const reread = await screen.findByRole("button", { name: "重新读取建议状态" });
+    const apply = screen.getByTestId("apply-shot-director-suggestion");
+    const discard = screen.getByTestId("discard-shot-director-suggestion");
+    expect(apply).toBeDisabled();
+    expect(discard).toBeDisabled();
+    round = "error";
+    fireEvent.click(reread);
+    await screen.findByTestId("director-sync-error");
+    expect(apply).toBeDisabled();
+    expect(discard).toBeDisabled();
+
+    round = "matching";
+    fireEvent.click(screen.getByRole("button", { name: "重新读取建议状态" }));
+    await waitFor(() => expect(apply).toBeEnabled());
+    expect(discard).toBeEnabled();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/decision"))).toBe(false);
   });
 
   it("blocks requests while the Shot Design draft is dirty", () => {
@@ -471,11 +596,15 @@ describe("ShotDirectorSuggestionPanel", () => {
 
   it("does not touch the draft when the durable decision fails", async () => {
     const turn = directorTurn("shot_director_suggestion", suggestionOutput());
+    let generated = false;
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
-      if (url.includes("/director/turns?")) return Promise.resolve(json([]));
+      if (url.includes("/director/turns?")) return Promise.resolve(json(generated ? [turn] : []));
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
-      if (url.endsWith("/suggestion")) return Promise.resolve(json(suggestion()));
+      if (url.endsWith("/suggestion")) {
+        generated = true;
+        return Promise.resolve(json(suggestion()));
+      }
       if (url.endsWith(`/turns/${turn.id}`)) return Promise.resolve(json(turn));
       if (url.endsWith(`/runtime/turns/${turn.id}/decision`)) {
         return Promise.resolve(
@@ -489,7 +618,9 @@ describe("ShotDirectorSuggestionPanel", () => {
     fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: "要求" } });
     fireEvent.click(screen.getByTestId("request-shot-director-suggestion"));
     await screen.findByTestId("shot-director-suggestion-proposal");
-    fireEvent.click(screen.getByTestId("apply-shot-director-suggestion"));
+    const apply = screen.getByTestId("apply-shot-director-suggestion");
+    await waitFor(() => expect(apply).toBeEnabled());
+    fireEvent.click(apply);
     expect(await screen.findByText(/保存建议决定失败/)).toBeInTheDocument();
     expect(onApplyDraft).not.toHaveBeenCalled();
   });

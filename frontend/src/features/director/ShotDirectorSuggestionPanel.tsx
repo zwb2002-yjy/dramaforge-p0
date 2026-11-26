@@ -145,13 +145,22 @@ export function ShotDirectorSuggestionPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [dismissedTurnIds, setDismissedTurnIds] = useState<Set<string>>(() => new Set());
 
+  const proposalTurnId = proposal?.director_evidence?.turn_id;
+  const stale = proposal !== null && proposal.base_shot_version !== shot.version;
   const turnsKey = queryKeys.director.turns(projectId, "shot", shot.id);
   const turnsQuery = useQuery({
     queryKey: turnsKey,
     queryFn: () => listDirectorTurns(projectId, "shot", shot.id),
     retry: false,
-    refetchInterval: (query) =>
-      (query.state.data ?? []).some((turn) => ACTIVE_TURN_STATUSES.has(turn.status)) ? 4000 : false,
+    refetchInterval: ({ state }) => {
+      if (proposalTurnId && state.status === "error") return false;
+      const rows = state.data ?? EMPTY_TURNS;
+      const awaitingProposalTurn =
+        proposalTurnId && !stale && !applied && !rows.some((turn) => turn.id === proposalTurnId);
+      return awaitingProposalTurn || rows.some((turn) => ACTIVE_TURN_STATUSES.has(turn.status))
+        ? 4000
+        : false;
+    },
   });
   const turns = turnsQuery.data ?? EMPTY_TURNS;
 
@@ -203,16 +212,17 @@ export function ShotDirectorSuggestionPanel({
     },
   });
 
-  const proposalTurn = turns.find((turn) => turn.id === proposal?.director_evidence?.turn_id);
+  const proposalTurn = turns.find((turn) => turn.id === proposalTurnId);
   const proposalTurnInactive = Boolean(proposalTurn && proposalTurn.status !== "awaiting_user");
-  const stale = proposal !== null && proposal.base_shot_version !== shot.version;
-  const canApply =
-    proposal !== null &&
-    !dirty &&
+  const canDecide =
+    proposalTurn?.status === "awaiting_user" &&
+    Boolean(proposalTurn.runtime_execution_id) &&
+    proposalTurn.runtime_revision != null &&
+    !turnsQuery.isError &&
     !stale &&
-    !proposalTurnInactive &&
     !applied &&
     !request.isPending;
+  const canApply = canDecide && !dirty;
   async function persistDetachedDecision(
     turnId: string,
     decision: "accept" | "reject",
@@ -279,11 +289,12 @@ export function ShotDirectorSuggestionPanel({
   });
 
   function applyProposal() {
-    if (!proposal || !canApply) return;
+    if (!canApply || proposalDecision.isPending) return;
     proposalDecision.mutate({ decision: "accept" });
   }
 
   function discardProposal() {
+    if (!canDecide || proposalDecision.isPending) return;
     proposalDecision.mutate({ decision: "reject" });
   }
 
@@ -435,6 +446,26 @@ export function ShotDirectorSuggestionPanel({
               当前镜头有未保存修改；请先保存或撤销后再应用建议。
             </p>
           )}
+          {!stale && !applied && !proposalTurnInactive && !request.isPending && !canDecide && (
+            <div className="qc-shot-director-suggestion-hint">
+              <span role="status">
+                {!proposalTurnId
+                  ? "这条建议缺少可继续的导演记录。"
+                  : turnsQuery.isError
+                    ? "暂时无法读取建议状态，请重新读取。"
+                    : "正在准备这条建议，完成后可采纳或丢弃。"}
+              </span>
+              {proposalTurnId && (turnsQuery.isError || !proposalTurn) && (
+                <Button
+                  tone="ghost"
+                  disabled={turnsQuery.isFetching}
+                  onClick={() => void turnsQuery.refetch()}
+                >
+                  重新读取建议状态
+                </Button>
+              )}
+            </div>
+          )}
           <div className="qc-shot-director-suggestion-actions">
             <Button
               type="button"
@@ -448,7 +479,7 @@ export function ShotDirectorSuggestionPanel({
               type="button"
               data-testid="discard-shot-director-suggestion"
               onClick={discardProposal}
-              disabled={proposalDecision.isPending || stale || proposalTurnInactive || applied}
+              disabled={!canDecide || proposalDecision.isPending}
             >
               丢弃建议
             </Button>
