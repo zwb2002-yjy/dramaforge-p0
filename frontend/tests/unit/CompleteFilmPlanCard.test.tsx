@@ -9,6 +9,7 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
     title: "灯会两集",
     max_provider_calls: 2,
     new_provider_calls: 0,
+    input_stale_reasons: [],
     story_step: { key: "apply_story", flow_key: "story", status: "succeeded", retryable: false },
     episodes: [1, 2].map((number) => ({
       episode_number: number,

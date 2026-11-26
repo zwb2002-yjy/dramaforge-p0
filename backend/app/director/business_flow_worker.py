@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.config import Settings
 from app.contracts.director_model_tools import ModelToolsPort
+from app.contracts.production_facts import ProductionRunPort
+from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_tools import ToolContext, ToolExecutor, ToolRegistry
 from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.business_flows import (
@@ -29,21 +31,24 @@ from app.director.business_flows import (
     DomainFlowObservation,
     FlowActionError,
 )
+from app.director.complete_film_inputs import (
+    require_complete_film_episode_input,
+    require_complete_film_inputs,
+)
 from app.director.complete_film_plan import (
     COMPLETE_FILM_DEFINITIONS,
     STORY_FLOW_KEY,
     CompleteFilmReviewTarget,
     FilmReceipts,
     film_media_key,
+    require_film_production,
 )
 from app.director.complete_film_plan import SCHEMA_VERSION as COMPLETE_FILM_SCHEMA
-from app.director.creative_goal_flows import ASSET_KEY, STORY_KEY, CreativeFlowObserver
 from app.director.fixed_file_flows import lock_file_run
 from app.director.goal_limits import require_production_capacity
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
-from app.director.work_delivery_flows import WORK_DELIVERY_KEYS
-from app.production.planned_selection import PlannedTechnicalSelection, require_planned_selection
+from app.director.plan_retirement import RETIRED_FILM_DEFINITIONS
 from app.shared.db import resolve_business_flow_rls_scope, set_rls_context
 from app.shared.errors import AppError
 
@@ -127,6 +132,7 @@ class ToolFlowActionExecutor:
 async def _advance_complete_film(
     session: AsyncSession, *, actor: User, project: Project, service: BusinessFlowService,
     instance: DirectorBusinessFlowInstance, execute_step: CompleteFilmStep,
+    film_production: ProductionFilmPort | None = None,
 ) -> DirectorBusinessFlowInstance:
     await session.scalar(
         select(Project).where(Project.id == project.id)
@@ -193,14 +199,21 @@ async def _advance_complete_film(
         or "queue_export" in carried and step.step_key in {"save_edit", "queue_export"}
     )
     retained = carried.get(step.step_key) if can_retain else None
+    receipt: dict[str, object] | None
     try:
         async with session.begin_nested():
             if retained is not None:
+                await require_complete_film_inputs(
+                    session, project_id=project.id, project_version=project.version,
+                    expected=plan.plan_data["input_versions"],
+                )
+                if episode_number is not None:
+                    await require_complete_film_episode_input(
+                        session, plan=plan, story=receipts["apply_story"],
+                    )
                 if step.step_key == "adopt_media":
-                    await require_planned_selection(
-                        session, PlannedTechnicalSelection.model_validate(
-                            retained["technical_selection"],
-                        ),
+                    await require_film_production(film_production).require_selection(
+                        cast(dict[str, object], retained["technical_selection"]),
                     )
                 receipt = {**retained, "retained": True}
             else:
@@ -223,7 +236,7 @@ async def _advance_complete_film(
         )
         review_target = None
         raw_review = exc.details.get("review_target")
-        if step.step_key == "adopt_media" and isinstance(raw_review, dict):
+        if step.step_key in {"adopt_media", "generate_media"} and isinstance(raw_review, dict):
             with suppress(ValidationError):
                 review_target = CompleteFilmReviewTarget.model_validate(raw_review).model_dump(
                     mode="json",
@@ -268,6 +281,8 @@ async def execute_business_flow(
     registry: BusinessFlowDefinitionRegistry | None = None,
     model_tools: ModelToolsPort | None = None,
     complete_film_step: CompleteFilmStep | None = None,
+    run_production: Callable[[AsyncSession], ProductionRunPort] | None = None,
+    film_production_factory: Callable[[AsyncSession], ProductionFilmPort] | None = None,
 ) -> dict[str, object]:
     """Advance one flow instance as the single worker owner of its steps."""
     async with factory() as session:
@@ -286,15 +301,15 @@ async def execute_business_flow(
         if actor is None or project is None:
             return {"status": "missing", "instance_id": str(instance_id)}
         service = BusinessFlowService(
-            session, actor=actor, project=project, registry=registry
+            session, actor=actor, project=project, registry=registry,
+            run_production=run_production(session) if run_production else None,
         )
         instance = await service.get(instance_id)
         if instance.status in {"succeeded", "failed", "cancelled"}:
             return {"status": instance.status, "instance_id": str(instance_id)}
-        if instance.definition_key in WORK_DELIVERY_KEYS.values():
+        if instance.definition_key in RETIRED_FILM_DEFINITIONS:
             return {
-                "status": instance.status, "instance_id": str(instance_id),
-                "wait_reason": instance.wait_reason,
+                "status": "retired", "instance_id": str(instance_id),
             }
         executor = ToolFlowActionExecutor(
             factory,
@@ -306,23 +321,12 @@ async def execute_business_flow(
         if instance.definition_key in COMPLETE_FILM_DEFINITIONS:
             if complete_film_step is None:
                 return {"status": "executor_unavailable", "instance_id": str(instance.id)}
+            film_production = film_production_factory(session) if film_production_factory else None
             advanced = await _advance_complete_film(
                 session, actor=actor, project=project, service=service, instance=instance,
                 execute_step=complete_film_step,
+                film_production=film_production,
             )
-        elif instance.definition_key in (STORY_KEY, ASSET_KEY):
-            await session.scalar(
-                select(Project.id).where(Project.id == project.id).with_for_update()
-            )
-            run = await lock_file_run(session, instance)
-            await session.refresh(instance)
-            if run.current_plan_id != instance.plan_id:
-                return {"status": "inactive_plan", "instance_id": str(instance.id)}
-            advanced = await service.advance(
-                instance, executor=executor,
-                domain=(run, CreativeFlowObserver(session, project, actor, service)),
-            )
-            await service.settle_domain_goal(run, advanced)
         else:
             advanced = await service.advance(instance, executor=executor)
         await session.commit()

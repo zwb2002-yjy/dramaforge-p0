@@ -1,27 +1,26 @@
 """Read confirmed goals and record the owner's explicit, revision-bound controls."""
 
-from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.contracts.delivery_verification import (
     AppliedEpisodeReceipt,
     DeliveryPackage,
-    ProjectDeliveryGoal,
 )
-from app.director.business_flows import series_flow
 from app.director.complete_film_plan import CompleteFilmPlanInput, CompleteFilmPreview, FilmStepKey
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
-from app.director.master_runs import MasterRunService, valid_delivery_limits
+from app.director.master_runs import MasterRunService
+from app.director.plan_retirement import is_retired_film_plan
 from app.director.promo_review import PromoCultureReviewRead
 from app.director.proposal_models import DirectorProposalItem
-from app.director.work_delivery_flows import matches_work_delivery_flow
+from app.production.application.run_facts import ProductionRunFacts
+from app.production.film_port import FilmProduction
 
 router = APIRouter(
     prefix="/projects/{project_id}/director/master-runs",
@@ -90,7 +89,6 @@ class PlanRead(BaseModel):
     plan_data: dict[str, object]
     proposal_id: UUID
     decision_status: str
-    delivery_check: ProjectDeliveryGoal | None = None
     complete_film: CompleteFilmPreview | None = None
 
 
@@ -99,46 +97,15 @@ async def _plan_read(
 ) -> PlanRead:
     item = await session.get(DirectorProposalItem, plan.decision_ref)
     assert item is not None
-    data = plan.plan_data
-    rules = data.get("completion")
-    check = None
-    if (
-        isinstance(rules, list)
-        and len(rules) == 1
-        and isinstance(rules[0], dict)
-        and rules[0].get("rule_id") == "project_delivery_ready_v1"
-        and valid_delivery_limits(data.get("limits"))
-    ):
-        with suppress(ValidationError):
-            candidate = ProjectDeliveryGoal.model_validate(rules[0])
-            expected_flows = (
-                [
-                    series_flow(
-                        plan.project_id, candidate.planned_episode_count, candidate.output_slot
-                    )
-                ]
-                if candidate.output_slot and candidate.planned_episode_count
-                else []
-            )
-            flows = data.get("flows")
-            if flows == expected_flows or (
-                isinstance(flows, list) and len(flows) == len(expected_flows) + 1
-                and flows[:-1] == expected_flows
-                and matches_work_delivery_flow(
-                    flows[-1], project_id=plan.project_id, goal=candidate,
-                )
-            ):
-                check = candidate
     return PlanRead.model_validate(
         {
             **{
                 key: getattr(plan, key)
                 for key in PlanRead.model_fields
-                if key not in {"proposal_id", "decision_status", "delivery_check", "complete_film"}
+                if key not in {"proposal_id", "decision_status", "complete_film"}
             },
             "proposal_id": item.proposal_id,
             "decision_status": item.status,
-            "delivery_check": check,
             "complete_film": await service.complete_film_preview(plan),
         }
     )
@@ -148,15 +115,6 @@ class ControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(strict=True, ge=1)
     reason: str = Field(default="", max_length=1000)
-
-
-class DeliveryReplacementRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    expected_revision: int = Field(strict=True, ge=1)
-    current_plan_id: UUID
-    goal: str = Field(min_length=1, max_length=16000)
-    change_reason: str = Field(default="", max_length=1000)
-    scope: Literal["keep", "current_delivery"]
 
 
 class CompleteFilmPlanRequest(BaseModel):
@@ -185,7 +143,10 @@ class ControlReceipt(BaseModel):
 
 async def _service(project_id: UUID, user: CurrentUser, session: SessionDep) -> MasterRunService:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    return MasterRunService(session, actor=user, project=project)
+    return MasterRunService(
+        session, actor=user, project=project, run_production=ProductionRunFacts(session),
+        film_production=FilmProduction(session),
+    )
 
 
 Service = Annotated[MasterRunService, Depends(_service)]
@@ -202,7 +163,9 @@ async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRea
         "running": ["pause", "cancel"],
         "paused": ["resume", "cancel"],
     }.get(run.status, [])
-    if run.status == "paused" and service.replaceable_delivery_scope(plan) is not None:
+    if is_retired_film_plan(plan) and "resume" in actions:
+        actions.remove("resume")
+    if run.status == "paused" and film is not None:
         actions.append("replan")
     retryable_steps = []
     if film and run.desired_state == "run" and run.status in {"waiting", "running"}:
@@ -233,7 +196,7 @@ async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRea
                     "archived_at",
                 )
             },
-            **await service.summary(run, plan=plan),
+            **await service.summary(run, plan=plan, film_preview=film),
             "current_plan_revision": plan.revision if plan else None,
             "available_actions": actions,
             "last_verification": await service.last_verification(run),
@@ -294,24 +257,6 @@ async def list_plans(
 @router.get("/{run_id}/plans/{plan_id}", response_model=PlanRead)
 async def read_plan(run_id: UUID, plan_id: UUID, service: Service, session: SessionDep) -> PlanRead:
     return await _plan_read(await service.get_plan(run_id, plan_id), session, service)
-
-
-@router.post("/{run_id}/plans", response_model=PlanRead, status_code=201)
-async def propose_replacement_plan(
-    run_id: UUID, body: DeliveryReplacementRequest, service: Service, session: SessionDep,
-    _: CsrfDep,
-) -> PlanRead:
-    plan = await service.propose_delivery_replacement(
-        run_id=run_id,
-        expected_revision=body.expected_revision,
-        current_plan_id=body.current_plan_id,
-        goal=body.goal,
-        change_reason=body.change_reason,
-        scope=body.scope,
-    )
-    result = await _plan_read(plan, session, service)
-    await session.commit()
-    return result
 
 
 @router.post("/{run_id}/plans/complete-film", response_model=PlanRead, status_code=201)

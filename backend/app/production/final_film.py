@@ -26,12 +26,12 @@ from app.access.models import Project, ProjectCreativeProfile
 from app.assets.models import Shot
 from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
-from app.contracts.delivery_verification import BoundDeliveryOutput, DeliveryPlanRef
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
 from app.editing.timeline_rules import clip_audio_volume, clip_transition, timeline_number
+from app.editing.timeline_schema import timeline_hash as saved_timeline_hash
 from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.branches import branch_priority
 from app.execution.experiment_nodes import queue_branch_nodes
@@ -41,13 +41,16 @@ from app.production.command_models import ProductionCommandAuthorization
 from app.production.delivery_graph import FINAL_FILM_FORMAT, FINAL_FILM_NODE, delivery_graph
 from app.production.media_egress import media_egress_preview
 from app.production.models import GraphVersion, ProductionGraph
-from app.production.planned_selection import PlannedTechnicalSelection, require_planned_selection
+from app.production.planned_selection import (
+    PlannedTechnicalSelection,
+    matches_planned_first_frame,
+    require_planned_selection,
+)
 from app.production.private_edit_provenance import complete_private_render_grants
 from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
 )
-from app.production.session_exports import timeline_hash as saved_timeline_hash
 from app.providers.voice_config import freeze_project_voice
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.errors import (
@@ -1336,11 +1339,9 @@ async def _assert_delivery_reviews(
     """Check exact review evidence for each Formal source in the frozen timeline."""
     from app.production.review_gate import evaluate_artifact_admission
 
-    planned_targets = set()
-    for selection in technical_selections:
-        await _assert_planned_formal_selection(session, project_id, document, selection)
-        stage = "formal_video" if selection.stage == "video" else "formal_keyframe"
-        planned_targets.add((selection.shot_id, selection.artifact_id, stage))
+    planned_targets = await _assert_planned_formal_selections(
+        session, project_id, document, technical_selections,
+    )
     targets = [(ref.shot_id, ref.artifact_id, "formal_video") for ref in refs]
     targets.extend((shot, artifact, "formal_keyframe") for shot, artifact in _keyframes(document))
     for shot_id, artifact_id, stage in targets:
@@ -1379,35 +1380,79 @@ def _keyframes(document: dict[str, Any]) -> list[tuple[UUID, UUID]]:
     ]
 
 
-async def _assert_planned_formal_selection(
+def _stale_planned_selection() -> ValidationAppError:
+    return ValidationAppError(
+        "计划正式选用的镜头或媒体已变更",
+        details={"code": "PLANNED_FORMAL_SELECTION_STALE"},
+    )
+
+
+async def _assert_planned_frame_pair(
+    session: AsyncSession, project_id: UUID, *,
+    frame: PlannedTechnicalSelection, video: PlannedTechnicalSelection,
+) -> None:
+    if video.input_shot_version <= frame.input_shot_version:
+        raise _stale_planned_selection()
+    mime_type = await session.scalar(select(Artifact.mime_type).where(
+        Artifact.id == frame.artifact_id, Artifact.project_id == project_id,
+    ).with_for_update(read=True))
+    workbench = await session.scalar(select(NodeRun.input_snapshot["workbench_plan"]).where(
+        NodeRun.id == video.candidate_node_run_id, NodeRun.project_id == project_id,
+    ).with_for_update(read=True))
+    if mime_type is None or not matches_planned_first_frame(
+        workbench, artifact_id=frame.artifact_id,
+        artifact_hash=frame.artifact_hash, mime_type=mime_type,
+    ):
+        raise _stale_planned_selection()
+
+
+async def _assert_planned_formal_selections(
     session: AsyncSession,
     project_id: UUID,
     document: dict[str, Any],
-    selection: PlannedTechnicalSelection,
-) -> None:
-    shot = await session.scalar(select(Shot).where(
-        Shot.id == selection.shot_id, Shot.project_id == project_id,
-    ).with_for_update(read=True).execution_options(populate_existing=True))
-    keyframe = selection.stage == "image_keyframe"
-    kind = "shot_formal_keyframe" if keyframe else "shot_formal"
-    if (
-        selection.execution.project_id != project_id or shot is None
-        or (shot.formal_keyframe_artifact_id if keyframe else shot.formal_video_artifact_id)
-        != selection.artifact_id
-        or shot.version != selection.input_shot_version + 1
-        or not any(
-            source.get("kind") == kind
-            and source.get("shot_id") == str(selection.shot_id)
-            and source.get("artifact_id") == str(selection.artifact_id)
-            for clip in document.get("clips", [])
-            if isinstance(clip, dict) and isinstance(source := clip.get("source"), dict)
-        )
-    ):
-        raise ValidationAppError(
-            "计划正式选用的镜头或媒体已变更",
-            details={"code": "PLANNED_FORMAL_SELECTION_STALE"},
-        )
-    await require_planned_selection(session, selection)
+    selections: tuple[PlannedTechnicalSelection, ...],
+) -> set[tuple[UUID, UUID, str]]:
+    if not selections:
+        return set()
+    sources = {
+        (source.get("kind"), source.get("shot_id"), source.get("artifact_id"))
+        for clip in document.get("clips", [])
+        if isinstance(clip, dict) and isinstance(source := clip.get("source"), dict)
+    }
+    groups: dict[UUID, dict[str, PlannedTechnicalSelection]] = {}
+    for selection in selections:
+        group = groups.setdefault(selection.shot_id, {})
+        if selection.execution.project_id != project_id or selection.stage in group:
+            raise _stale_planned_selection()
+        group[selection.stage] = selection
+    shots = {shot.id: shot for shot in await session.scalars(select(Shot).where(
+        Shot.id.in_(groups), Shot.project_id == project_id,
+    ).order_by(Shot.id).with_for_update(read=True).execution_options(populate_existing=True))}
+    targets: set[tuple[UUID, UUID, str]] = set()
+    for shot_id, group in groups.items():
+        shot = shots.get(shot_id)
+        expected_version = max(proof.input_shot_version for proof in group.values()) + 1
+        if shot is None or shot.version != expected_version:
+            raise _stale_planned_selection()
+        frame, video = group.get("image_keyframe"), group.get("video")
+        if frame is not None and video is not None:
+            await _assert_planned_frame_pair(session, project_id, frame=frame, video=video)
+        for selection in group.values():
+            keyframe = selection.stage == "image_keyframe"
+            kind = "shot_formal_keyframe" if keyframe else "shot_formal"
+            pointer = (
+                shot.formal_keyframe_artifact_id if keyframe else shot.formal_video_artifact_id
+            )
+            direct_input = (kind, str(shot_id), str(selection.artifact_id)) in sources
+            if pointer != selection.artifact_id or not (
+                direct_input or keyframe and video is not None
+            ):
+                raise _stale_planned_selection()
+            await require_planned_selection(session, selection)
+            if direct_input:
+                stage = "formal_keyframe" if keyframe else "formal_video"
+                targets.add((shot_id, selection.artifact_id, stage))
+    return targets
 
 
 class PublicPlaybackRef(BaseModel):
@@ -1659,7 +1704,7 @@ def _playback_plan(
     )
 
 
-async def existing_bound_film(
+async def existing_film_command(
     session: AsyncSession,
     *,
     project_id: UUID,
@@ -1667,7 +1712,6 @@ async def existing_bound_film(
     version: int,
     name: str,
     key: str,
-    requested: DeliveryPlanRef | None,
     planned_execution: PlannedExecution | None = None,
 ) -> FinalFilmJobRead | None:
     """Re-read the exact frozen submission even after a plan stops accepting new exports."""
@@ -1685,17 +1729,8 @@ async def existing_bound_film(
     if run is None:
         return None
     snapshot = run.input_snapshot or {}
-    scope = snapshot.get("delivery_output")
-    same_scope = (
-        scope is None
-        if requested is None
-        else isinstance(scope, dict)
-        and scope.get("plan_id") == str(requested.plan_id)
-        and scope.get("master_run_id") == str(requested.master_run_id)
-        and scope.get("control_epoch") == requested.control_epoch
-    )
     if (
-        not same_scope
+        snapshot.get("delivery_output") is not None
         or snapshot.get("planned_execution") != (
             planned_execution.model_dump(mode="json") if planned_execution else None
         )
@@ -1703,8 +1738,6 @@ async def existing_bound_film(
         or snapshot.get("timeline_version") != version
         or snapshot.get("name") != name
     ):
-        if requested is not None:
-            raise ConflictError("此导出请求已绑定其他版本或计划")
         raise ValidationAppError(
             "导出请求键已用于另一项决定", details={"code": "IDEMPOTENCY_KEY_REUSED"}
         )
@@ -1723,14 +1756,12 @@ async def queue_final_film_render(
     actor_id: UUID,
     idempotency_key: str | None,
     name: str,
-    delivery_output: BoundDeliveryOutput | None = None,
     planned_execution: PlannedExecution | None = None,
     technical_selections: tuple[PlannedTechnicalSelection, ...] = (),
 ) -> FinalFilmJobRead:
     await _project_or_404(session, project_id)
     if planned_execution is not None and (
-        delivery_output is not None
-        or planned_execution.project_id != project_id
+        planned_execution.project_id != project_id
         or planned_execution.actor_id != actor_id
         or planned_execution.command_key != idempotency_key
     ):
@@ -1742,14 +1773,13 @@ async def queue_final_film_render(
         raise ValidationAppError("正式选用证据与批准的导出范围不一致")
     original = None
     if idempotency_key:
-        original = await existing_bound_film(
+        original = await existing_film_command(
             session,
             project_id=project_id,
             edit_session_id=edit_session_id,
             version=expected_timeline_version,
             name=name,
             key=idempotency_key.strip(),
-            requested=delivery_output,
             planned_execution=planned_execution,
         )
         if original is not None:
@@ -1815,10 +1845,6 @@ async def queue_final_film_render(
         "timeline": timeline,
         "name": name,
     }
-    if delivery_output is not None:
-        if delivery_output.project_id != project_id or edit_session.episode_id is None:
-            raise ValidationAppError("只有当前项目的分集剪辑可用于分集交付槽")
-        request_payload["delivery_output"] = delivery_output.model_dump(mode="json")
     if planned_execution is not None:
         request_payload["planned_execution"] = planned_execution.model_dump(mode="json")
     if technical_selections:
@@ -2471,6 +2497,10 @@ async def execute_final_film_node_run(
     snapshot = dict(run.input_snapshot or {})
     edit_session_id = snapshot.get("edit_session_id")
     refs = _snapshot_refs(snapshot)
+    if snapshot.get("delivery_output") is not None:
+        raise ValidationAppError(
+            "此旧影视计划的导出仅保留原回执。", details={"code": "FILM_PLAN_RETIRED"},
+        )
 
     async def lock_current_render() -> None:
         if snapshot.get("planned_execution") is not None:
@@ -2493,10 +2523,11 @@ async def execute_final_film_node_run(
                     "成片任务对应的已保存剪辑发生变化",
                     details={"code": "PLANNED_TIMELINE_STALE"},
                 )
-            for raw_selection in cast(list[object], snapshot.get("technical_selections", [])):
-                await _assert_planned_formal_selection(
+            if raw_selections := snapshot.get("technical_selections"):
+                await _assert_planned_formal_selections(
                     session, run.project_id, cast(dict[str, Any], snapshot.get("timeline")),
-                    PlannedTechnicalSelection.model_validate(raw_selection),
+                    tuple(PlannedTechnicalSelection.model_validate(item)
+                          for item in cast(list[object], raw_selections)),
                 )
         await lock_active_render(session, run)
 

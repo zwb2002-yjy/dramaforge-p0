@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 import pytest
 from app.access.models import Project, User
 from app.assets.models import Episode, Shot
-from app.contracts.delivery_verification import BoundDeliveryOutput, EpisodeExportSlot
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
 from app.events.models import EventLog
@@ -583,7 +582,7 @@ async def test_worker_renders_frozen_timeline_and_persists_lineage(
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", _fake_enqueue)
     project, user, edit, shots, _videos = await _seed_renderable_final_film(session, shot_count=2)
     from app.assets.models import Scene
-    from app.production.session_exports import timeline_hash
+    from app.editing.timeline_schema import timeline_hash
 
     scene = await session.get(Scene, shots[0].scene_id)
     assert scene is not None
@@ -875,7 +874,7 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
     edit.timeline = {"clips": clips, "metadata": {}}
     await session.commit()
 
-    async def render(key: str, binding: BoundDeliveryOutput | None = None):
+    async def render(key: str):
         queued = await queue_final_film_render(
             session,
             project_id=project.id,
@@ -884,7 +883,6 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
             actor_id=user.id,
             idempotency_key=key,
             name="Re-export",
-            delivery_output=binding,
         )
         run = await session.get(NodeRun, queued.node_run_id)
         run.status = "running"
@@ -898,16 +896,7 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
     assert first.result.subtitle_cue_count > 0
     assert await _delivery_notice_count(session, project.id) == 1
 
-    # Same timeline and bytes, with a new receipt bound to the approved plan slot.
-    plan = BoundDeliveryOutput(
-        master_run_id=uuid4(), plan_id=uuid4(), control_epoch=1, project_id=project.id,
-        flow_instance_id=uuid4(), step_id=uuid4(), plan_revision=1,
-        plan_hash="a" * 64, definition_hash="b" * 64,
-        slot=EpisodeExportSlot(
-            flow_key="episode_delivery", step_key="collect_exports", field="episode_exports",
-        ),
-    )
-    second = await render("reexport:second", plan)
+    second = await render("reexport:second")
     assert second.result is not None, "a re-export must stay readable"
     assert second.result.artifact_id == first.result.artifact_id
     assert second.result.subtitle_artifact_id == first.result.subtitle_artifact_id
@@ -916,7 +905,6 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
         select(Export).where(Export.render_node_run_id == second.node_run_id)
     )
     assert receipt is not None
-    assert receipt.manifest["delivery_output"] == plan.model_dump(mode="json")
     assert await _delivery_notice_count(session, project.id) == 2
 
     replay = await queue_final_film_render(
@@ -927,7 +915,6 @@ async def test_reexporting_an_unchanged_timeline_keeps_its_result(session, monke
         actor_id=user.id,
         idempotency_key="reexport:second",
         name="Re-export",
-        delivery_output=plan,
     )
     assert replay.node_run_id == second.node_run_id
     assert await _delivery_notice_count(session, project.id) == 2

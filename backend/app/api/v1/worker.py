@@ -15,6 +15,7 @@ from app.api.deps import SessionDep
 from app.config import get_settings
 from app.runtime.scheduler import WorkerRuntime
 from app.shared.errors import ForbiddenError
+from app.workers.planned_dispatch import require_node_run_dispatch
 
 router = APIRouter(tags=["worker"])
 
@@ -38,5 +39,7 @@ async def worker_tick(
         raise ForbiddenError("worker tick is disabled because WORKER_TOKEN is not configured")
     if not secrets.compare_digest(x_worker_token or "", expected):
         raise ForbiddenError("worker token required")
-    n = await WorkerRuntime(session).process_queued(limit=20)
+    n = await WorkerRuntime(
+        session, before_planned_dispatch=require_node_run_dispatch,
+    ).process_queued(limit=20)
     return WorkerTickResponse(processed=n)

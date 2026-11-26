@@ -49,59 +49,12 @@ class AgentProposalRead(BaseModel):
     observed_versions: dict[str, int]
 
 
-class StoryGoalInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-
-    brief: str = Field(min_length=1, max_length=4000)
-    draft_text: str = Field(min_length=1, max_length=32000)
-
-
-class AssetGoalInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    asset_id: UUID | None = None
-    asset_version_id: UUID | None = None
-    public_link_id: UUID | None = None
-    needs_new_media: bool = False
-
-    @model_validator(mode="after")
-    def one_source(self) -> Self:
-        if (self.asset_id is None) == (self.public_link_id is None):
-            raise ValueError("Select one project asset or one public project link.")
-        if self.asset_version_id is not None and self.asset_id is None:
-            raise ValueError("A project asset version must have a project asset.")
-        if self.public_link_id is not None and self.needs_new_media:
-            raise ValueError("New media must use a saved project asset setting.")
-        return self
-
-
 class DeliveryPlanProposalInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    scope_source: Literal[
-        "delivery", "story_apply", "story_development", "asset_preparation", "complete_film",
-    ] = "delivery"
-    story: StoryGoalInput | None = None
-    asset: AssetGoalInput | None = None
-    complete_film: CompleteFilmPlanInput | None = None
-    max_model_calls: int = Field(default=0, strict=True, ge=0, le=6)
-    max_tool_calls: int = Field(default=0, strict=True, ge=0, le=12)
+    complete_film: CompleteFilmPlanInput
+    max_model_calls: int = Field(default=0, strict=True, ge=0, le=0)
+    max_tool_calls: int = Field(default=0, strict=True, ge=0, le=0)
     max_provider_calls: int = Field(default=0, strict=True, ge=0, le=1000)
-
-    @model_validator(mode="after")
-    def matching_inputs(self) -> Self:
-        if (
-            (self.story is not None) != (self.scope_source == "story_development")
-            or (self.asset is not None) != (self.scope_source == "asset_preparation")
-            or (self.complete_film is not None) != (self.scope_source == "complete_film")
-        ):
-            raise ValueError("Provide the typed inputs of the selected goal scope.")
-        if self.story is not None and self.max_provider_calls:
-            raise ValueError("Story drafting does not authorize media production.")
-        if self.asset is not None and (
-            self.asset.needs_new_media != (self.max_provider_calls > 0)
-        ):
-            raise ValueError("New asset media needs an explicit maximum provider call count.")
-        return self
 
 
 class DeliveryPlanProposalRead(BaseModel):

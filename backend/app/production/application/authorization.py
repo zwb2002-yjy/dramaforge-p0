@@ -1,6 +1,6 @@
 """Persisted single-action grants; all entry points require trusted user identity."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -11,7 +11,6 @@ from app.access.projects import ProjectService
 from app.assets.models import Asset, Shot
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody, ExecutionReceipt
-from app.contracts.production_facts import FlowProductionGrant
 from app.execution.models import NodeRun
 from app.production.application.commands import ProductionCommands, execution_receipt
 from app.production.command_models import ProductionCommandAuthorization
@@ -144,58 +143,6 @@ class ProductionAuthorizations:
         if grant is None:
             raise NotFoundError("Authorization not found")
         return grant
-
-    async def flow_grant(
-        self, *, actor: User, project_id: UUID, authorization_id: UUID,
-    ) -> FlowProductionGrant:
-        grant = await self._get(
-            actor=actor, project_id=project_id, authorization_id=authorization_id,
-        )
-        if grant.shot_id is not None:
-            grant.require_director_authorization()
-        if workbench_request_hash(grant.body) != grant.request_hash:
-            raise ConflictError("Authorized command payload changed")
-        return FlowProductionGrant(
-            id=grant.id, project_id=grant.project_id, actor_id=grant.actor_id,
-            shot_id=grant.shot_id, asset_id=grant.asset_id, command_key=grant.command_key,
-            request_hash=grant.request_hash, body=dict(grant.body), status=grant.status,
-            node_run_id=grant.node_run_id,
-        )
-
-    async def approve_asset_user_action(
-        self, *, actor: User, project_id: UUID, asset_id: UUID,
-        body: dict[str, object], command_key: str,
-    ) -> FlowProductionGrant:
-        """Record a bounded asset command for the authenticated direct submit transaction."""
-        profile = await self._lock(actor=actor, project_id=project_id)
-        asset = await self._session.get(Asset, asset_id)
-        if asset is None or asset.project_id != project_id:
-            raise NotFoundError("Asset not found")
-        grant = ProductionCommandAuthorization(
-            project_id=project_id, actor_id=actor.id, asset_id=asset_id,
-            command_key=command_key, request_hash=workbench_request_hash(body), body=body,
-            profile_version=profile.version, expires_at=datetime.now(UTC) + timedelta(minutes=15),
-            status="approved", explicit_director_delegation=False,
-        )
-        self._session.add(grant)
-        await self._session.flush()
-        return await self.flow_grant(actor=actor, project_id=project_id, authorization_id=grant.id)
-
-    async def record_asset_user_receipt(
-        self, *, actor: User, project_id: UUID, authorization_id: UUID, receipt: ExecutionReceipt,
-    ) -> FlowProductionGrant:
-        grant = await self._get(
-            actor=actor, project_id=project_id, authorization_id=authorization_id,
-        )
-        if grant.asset_id is None or grant.body.get("plan_fingerprint") != receipt.plan_fingerprint:
-            raise ConflictError("Asset receipt does not match its authorization")
-        if grant.status == "approved":
-            grant.status = "accepted"
-            grant.node_run_id = receipt.node_run_id
-            await self._session.flush()
-        elif grant.status != "accepted" or grant.node_run_id != receipt.node_run_id:
-            raise ConflictError("Asset receipt does not match its authorization")
-        return await self.flow_grant(actor=actor, project_id=project_id, authorization_id=grant.id)
 
     async def revoke(self, *, actor: User, project_id: UUID, authorization_id: UUID) -> None:
         await self._lock(actor=actor, project_id=project_id)

@@ -589,7 +589,7 @@ async def test_waiting_film_retry_returns_the_cancelled_attempt(
     factory = async_sessionmaker(pg_session.bind, expire_on_commit=False)
     seen = asyncio.Event()
     resume = asyncio.Event()
-    read_original = final_film.existing_bound_film
+    read_original = final_film.existing_film_command
     enqueued = []
 
     async def observe(session, **kwargs):
@@ -604,7 +604,7 @@ async def test_waiting_film_retry_returns_the_cancelled_attempt(
         enqueued.append(node_run_id)
         return str(node_run_id)
 
-    monkeypatch.setattr(final_film, "existing_bound_film", observe)
+    monkeypatch.setattr(final_film, "existing_film_command", observe)
     monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", enqueue)
 
     async def retry(*, wait=False):

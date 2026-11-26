@@ -11,6 +11,8 @@ about production truth.  Schema 2 makes that claim explicit and typed:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -43,6 +45,11 @@ SUPPORTED_SCHEMA_VERSIONS = frozenset({TIMELINE_SCHEMA_V1, TIMELINE_SCHEMA_V2})
 
 ClipSourceKind = Literal["shot_formal", "shot_formal_keyframe", "asset_version", "public_material"]
 FORMAL_SHOT_SOURCES = frozenset({"shot_formal", "shot_formal_keyframe"})
+
+
+def timeline_hash(timeline: dict[str, Any]) -> str:
+    encoded = json.dumps(timeline, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 class ClipSource(BaseModel):

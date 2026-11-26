@@ -69,12 +69,14 @@ def test_direction_starts_empty_and_saves_with_cas(client: TestClient) -> None:
     assert stale.status_code == 409, stale.text
     assert stale.json()["details"]["code"] == "CREATIVE_PROFILE_VERSION_CONFLICT"
 
-    blank = client.post(
+    cleared = client.post(
         f"/api/v1/projects/{project_id}/creative-direction",
         json={"expected_profile_version": 2, "direction": ""},
         headers={CSRF_HEADER: _csrf(client)},
     )
-    assert blank.status_code == 422
+    assert cleared.status_code == 200
+    assert cleared.json() == {"profile_version": 3, "direction": "", "comparison": None}
+    assert client.get(f"/api/v1/projects/{project_id}/creative-direction").json() == cleared.json()
 
 
 def test_only_explicitly_saved_comparison_round_trips_without_changing_script(client):

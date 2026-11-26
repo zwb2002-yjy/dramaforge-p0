@@ -22,7 +22,7 @@ from app.assets.episodes import lock_episode_project, require_new_episode_capaci
 from app.assets.models import Asset, Episode, Scene, ScriptDocument, Shot
 from app.assets.schemas import save_shot_director_state
 from app.assets.version_service import AssetVersionService
-from app.director.promo_review import PROMO_CULTURE_COMMAND
+from app.contracts.production_film import ProductionFilmPort
 from app.editing.models import EditSession
 from app.editing.proposal_plan import (
     EditingRepairProposalCommand,
@@ -53,8 +53,7 @@ COMMAND_WHITELIST = frozenset(
         "edit_session.apply_timeline_plan",
         "editing.repair_proposal",
         "director.master_run_plan_apply",
-        PROMO_CULTURE_COMMAND,
-    }
+        }
 )
 
 # Commands that mutate a shot and therefore carry expected_target_version.
@@ -836,6 +835,7 @@ async def _apply_master_run_plan(
     payload: dict[str, Any],
     actor_id: UUID,
     selected_item_id: UUID | None,
+    film_production: ProductionFilmPort | None,
 ) -> None:
     """Confirm one accepted plan under the frozen MasterRun CAS basis."""
     from app.director.master_runs import MasterRunService, PlanConfirmation
@@ -857,7 +857,9 @@ async def _apply_master_run_plan(
         raise ProposalCommandError(
             "项目或执行人不存在", details={"code": "MASTER_RUN_PLAN_APPLY_SCOPE"},
         )
-    service = MasterRunService(session, actor=actor, project=project)
+    service = MasterRunService(
+        session, actor=actor, project=project, film_production=film_production,
+    )
     try:
         await service.apply_plan(
             run_id=confirmation.master_run_id, plan_id=confirmation.plan_id,
@@ -877,9 +879,13 @@ async def _apply_master_run_plan(
 class ProposalCommandRegistry:
     """Typed command registry (03 §65). Only whitelisted commands apply."""
 
-    def __init__(self, session: AsyncSession, *, actor_id: UUID) -> None:
+    def __init__(
+        self, session: AsyncSession, *, actor_id: UUID,
+        film_production: ProductionFilmPort | None = None,
+    ) -> None:
         self._session = session
         self._actor_id = actor_id
+        self._film_production = film_production
 
     def is_known(self, command: str) -> bool:
         return command in COMMAND_WHITELIST
@@ -960,19 +966,6 @@ class ProposalCommandRegistry:
                 self._session, project_id=project_id, payload=payload,
                 expected_target_version=expected_target_version,
             )
-        elif command == PROMO_CULTURE_COMMAND:
-            from app.director.promo_review import promo_decision_is_current
-            from app.director.wakeup import promo_delivery_readers
-
-            reader, references = promo_delivery_readers(self._session)
-            if not await promo_decision_is_current(
-                self._session, project_id=project_id, actor_id=self._actor_id,
-                item_id=selected_item_id, read_delivery=reader, read_references=references,
-            ):
-                raise ProposalCommandError(
-                    "成片或当前计划已变更，请重新核对",
-                    details={"code": "PROPOSAL_STALE"},
-                )
         elif command in ("shot_reference.add", "shot_reference.remove"):
             await _apply_reference(
                 self._session,
@@ -1009,6 +1002,7 @@ class ProposalCommandRegistry:
                 payload=payload,
                 actor_id=self._actor_id,
                 selected_item_id=selected_item_id,
+                film_production=self._film_production,
             )
         else:  # pragma: no cover - registry covers all whitelisted commands
             raise ProposalCommandError(f"command not implemented: {command}")

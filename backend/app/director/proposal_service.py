@@ -6,7 +6,6 @@ records per-item status. Rejected items are never executed.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -15,15 +14,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
-from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.domain_events import DeliveryFactsChanged, ProposalDecided
-from app.director.business_flows import BusinessFlowService
-from app.director.master_runs import MasterRunService
+from app.contracts.production_film import ProductionFilmPort
+from app.director.plan_retirement import is_retired_film_story_proposal, retired_film_plan
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.director.story_arrangement import check_story_destination, check_story_replay
 from app.production.application.events import append_production_notice
-from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.errors import ValidationAppError
 
 
 class ProposalDecision(BaseModel):
@@ -46,9 +43,13 @@ class PartialApplyResult(BaseModel):
 
 
 class ProposalService:
-    def __init__(self, session: AsyncSession, *, actor: User) -> None:
+    def __init__(
+        self, session: AsyncSession, *, actor: User,
+        film_production: ProductionFilmPort | None = None,
+    ) -> None:
         self._session = session
         self._actor = actor
+        self._film_production = film_production
 
     async def partial_apply(
         self,
@@ -56,7 +57,6 @@ class ProposalService:
         project: Project,
         proposal_id: UUID,
         apply_input: PartialApplyInput,
-        arrangement_plan: DeliveryPlanRef | None = None,
     ) -> PartialApplyResult:
         # Accepted commands may create project-keyed facts after editing a
         # target. Keep the common lock order Project -> proposal -> target.
@@ -89,30 +89,15 @@ class ProposalService:
                 "Each proposal item must have one decision",
                 details={"code": "PROPOSAL_DUPLICATE_DECISION"},
             )
-        registry = ProposalCommandRegistry(self._session, actor_id=self._actor.id)
+        registry = ProposalCommandRegistry(
+            self._session, actor_id=self._actor.id, film_production=self._film_production,
+        )
         result = PartialApplyResult()
-        binding = None
-        if arrangement_plan is not None:
-            if any(not i.command.startswith("story.") for i in items):
-                raise ValidationAppError("只有剧本提案可以用于分集安排")
-            await check_story_destination(self._session, project.id, proposal.id, arrangement_plan)
-            for decision in apply_input.decisions:
-                prior = by_id.get(decision.item_id)
-                if (
-                    prior is not None
-                    and prior.status == decision.decision == "accepted"
-                    and prior.command == "story.upsert_episode"
-                ):
-                    await check_story_replay(self._session, prior, arrangement_plan)
-            if any(
-                (selected := by_id.get(d.item_id)) is not None and selected.status == "pending"
-                for d in apply_input.decisions
-            ):
-                binding = await MasterRunService(
-                    self._session,
-                    actor=self._actor,
-                    project=project,
-                ).bind_plan_step(arrangement_plan, story=True)
+        historical_story = any(item.command.startswith("story.") for item in items) and (
+            await is_retired_film_story_proposal(
+                self._session, project_id=project.id, proposal_id=proposal.id,
+            )
+        )
         changed = False
         delivery_changed = False
         for decision in apply_input.decisions:
@@ -128,6 +113,12 @@ class ProposalService:
                     message = "item is stale" if item.status == "stale" else "item already decided"
                     result.failed.append({"item_id": str(item.id), "error": message})
                 continue
+            if historical_story:
+                error = retired_film_plan()
+                result.failed.append({
+                    "item_id": str(item.id), "error": str(error), "code": error.details["code"],
+                })
+                continue
             changed = True
             if decision.decision == "rejected":
                 item.status = "rejected"
@@ -136,28 +127,14 @@ class ProposalService:
                 continue
             # accepted: execute via the typed command registry only
             try:
-                bound_episode = binding is not None and item.command == "story.upsert_episode"
-                async with self._session.begin_nested() if bound_episode else nullcontext():
-                    episode = await registry.apply(
-                        project_id=project.id,
-                        command=item.command,
-                        payload=item.payload,
-                        expected_target_version=item.expected_target_version,
-                        selected_item_id=item.id,
-                    )
-                    if bound_episode:
-                        assert binding is not None
-                        assert episode is not None
-                        await BusinessFlowService(
-                            self._session, actor=self._actor, project=project
-                        ).record_episode_apply(
-                            binding,
-                            item,
-                            episode,
-                        )
-            except (ProposalCommandError, ConflictError) as exc:
-                if isinstance(exc, ConflictError) and not bound_episode:
-                    raise
+                await registry.apply(
+                    project_id=project.id,
+                    command=item.command,
+                    payload=item.payload,
+                    expected_target_version=item.expected_target_version,
+                    selected_item_id=item.id,
+                )
+            except ProposalCommandError as exc:
                 if exc.details.get("code") == "PROPOSAL_STALE":
                     item.status = "stale"
                     item.decided_at = datetime.now(UTC)
@@ -184,12 +161,6 @@ class ProposalService:
                 )
             else:
                 await self._session.flush()
-            if any(item.command.startswith("story.") for item in items):
-                from app.director.creative_goal_flows import reconcile_story_decisions
-
-                await reconcile_story_decisions(
-                    self._session, project=project, actor=self._actor, proposal_id=proposal.id,
-                )
         if delivery_changed:
             await append_production_notice(
                 self._session, project_id=project.id, actor_id=self._actor.id,

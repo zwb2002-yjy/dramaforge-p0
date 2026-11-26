@@ -18,6 +18,30 @@ SelectionStage = Literal["image_keyframe", "video"]
 SelectionOrigin = Literal["technical", "human_approved"]
 
 
+def matches_planned_first_frame(
+    workbench_plan: object,
+    *,
+    artifact_id: UUID,
+    artifact_hash: str,
+    mime_type: str,
+) -> bool:
+    """Check that the compiled plan sends exactly the adopted first frame."""
+    if not isinstance(workbench_plan, dict) or (
+        (workbench_plan.get("ui_mode_id") or workbench_plan.get("mode_id")) != "first_frame"
+    ):
+        return False
+    refs = workbench_plan.get("planned_references")
+    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(ref := refs[0], dict):
+        return False
+    return (
+        ref.get("artifact_id") == str(artifact_id)
+        and ref.get("fingerprint") == artifact_hash
+        and ref.get("mime_type") == mime_type
+        and ref.get("role") == ref.get("purpose") == "first_frame"
+        and ref.get("delivery") == "exact"
+    )
+
+
 class PlannedTechnicalSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

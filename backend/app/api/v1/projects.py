@@ -19,7 +19,10 @@ from app.contracts.domain_events import ProjectChanged
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun
-from app.production.application.events import append_production_notice
+from app.production.application.events import (
+    append_delivery_facts_changed,
+    append_production_notice,
+)
 from app.shared.db import set_rls_context
 from app.shared.enums import ProjectStage
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -306,6 +309,7 @@ async def set_creative_direction(
         direction=body.direction,
         comparison=body.comparison,
     )
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return CreativeDirectionRead(
         profile_version=version, direction=direction, comparison=body.comparison

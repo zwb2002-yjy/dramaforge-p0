@@ -10,11 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.assets.models import Asset, Shot
 from app.contracts.delivery_verification import DeliveryPackage, WorkEditFacts, WorkProductionFacts
 from app.editing.models import EditSession
+from app.editing.timeline_schema import timeline_hash
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.formal_selection import list_candidate_facts
 from app.production.models import ShotReferenceBinding
 from app.production.review_gate import evaluate_artifact_admissions
-from app.production.session_exports import timeline_hash
 from app.production.shot_overview import load_shot_overview
 from app.production.typed_film import freeze_typed_film
 from app.shared.errors import AppError

@@ -1273,15 +1273,15 @@ async def prepare_media_submission(
     # strict-policy job without a frozen preview needs a new explicit decision.
     from app.production.media_egress import require_media_egress
 
-    if snap.get("planned_execution") is not None:
-        if before_planned_dispatch is None:
-            raise ValidationAppError(
-                "媒体任务没有可用的方案授权检查",
-                details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
-            )
+    if before_planned_dispatch is not None:
         # Follow Project → Run → destination/source locks without a lock upgrade.
         # The operation marker is the last durable action before the external POST.
         await before_planned_dispatch(session, run)
+    elif snap.get("planned_execution") is not None:
+        raise ValidationAppError(
+            "媒体任务没有可用的方案授权检查",
+            details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
+        )
     admission = await require_media_egress(
         session,
         project=project,

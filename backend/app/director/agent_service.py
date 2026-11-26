@@ -42,6 +42,7 @@ from app.config import Settings, get_settings
 from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.director_runtime import RuntimeScope
+from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_audit import AgentToolAudit, public_summary
 from app.director.agent_context import AgentContext, fit_agent_context
 from app.director.agent_creative_context import load_agent_creative_context
@@ -407,12 +408,14 @@ class DirectorAgentService:
         workspace_id: UUID,
         project_id: UUID,
         model_tools: ModelToolsPort | None = None,
+        film_production_factory: Callable[[AsyncSession], ProductionFilmPort] | None = None,
     ) -> None:
         self.factory = factory
         self.actor_id = actor_id
         self.workspace_id = workspace_id
         self.project_id = project_id
         self.model_tools = model_tools
+        self.film_production_factory = film_production_factory
         self.registry = ToolRegistry(include_model_tools=model_tools is not None)
 
     def _reader(self, session: AsyncSession) -> AgentReadService:
@@ -2244,9 +2247,10 @@ class DirectorAgentService:
                     proposal: AgentProposalRead | DeliveryPlanProposalRead
                     if call.name == "project_delivery_plan_propose":
                         plan_input = DeliveryPlanProposalInput.model_validate(call.arguments)
-                        if turn.intent_snapshot.get("research") and plan_input.story is None:
+                        if turn.intent_snapshot.get("research") and plan_input.max_provider_calls:
                             raise ValidationAppError(
-                                "所选研究仅用于当前故事发展目标",
+                                "所选研究只授权当前文字协作。计划可使用已许可素材制作，"
+                                "新增供应商生成须另按对应媒体用途核对来源许可。",
                                 details={"code": "ToolPermissionDenied"},
                             )
                         project = await self._reader(session).project()
@@ -2254,23 +2258,15 @@ class DirectorAgentService:
                         if owner is None:
                             raise NotFoundError("Director goal owner not found")
                         async with session.begin_nested():
-                            planner = MasterRunService(session, actor=owner, project=project)
-                            if plan_input.complete_film is not None:
-                                plan, proposal_id = await planner.propose_complete_film(
-                                    turn,
-                                    film=plan_input.complete_film,
-                                )
-                            elif turn.intent_snapshot.get("intent") == "revise_goal":
-                                raise ValidationAppError("请选择完整成片替换计划")
-                            else:
-                                plan, proposal_id = await planner.propose_delivery_check(
-                                    turn,
-                                    story_arrangement=plan_input.scope_source == "story_apply",
-                                    creative=plan_input.story or plan_input.asset,
-                                    max_model_calls=plan_input.max_model_calls,
-                                    max_tool_calls=plan_input.max_tool_calls,
-                                    max_provider_calls=plan_input.max_provider_calls,
-                                )
+                            planner = MasterRunService(
+                                session, actor=owner, project=project,
+                                film_production=(self.film_production_factory(session)
+                                                 if self.film_production_factory else None),
+                            )
+                            plan, proposal_id = await planner.propose_complete_film(
+                                turn, film=plan_input.complete_film,
+                                max_provider_calls=plan_input.max_provider_calls,
+                            )
                         proposal = DeliveryPlanProposalRead(
                             proposal_ids=[proposal_id],
                             proposal_item_ids=[plan.decision_ref],

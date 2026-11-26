@@ -60,6 +60,8 @@ def _worker_failure_code(exc: Exception) -> str:
     if isinstance(exc, AppError):
         detail = exc.details.get("code")
         if isinstance(detail, str) and detail in {
+            "COMPLETE_FILM_INPUT_CHANGED",
+            "FILM_PLAN_RETIRED",
             "PLANNED_EXECUTION_STALE",
             "PLANNED_EXECUTION_MISSING",
             "PLANNED_EXECUTION_UNAVAILABLE",
@@ -338,13 +340,13 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
                 await session.commit()
                 await set_node_run_rls_context(session, node_run_id=run_uuid)
             claimed_started_at = run.started_at
-            from app.director.planned_dispatch import require_planned_node_run
+            from app.workers.planned_dispatch import require_node_run_dispatch
 
             result = await execute_media_node_run(
                 session,
                 node_run_id=run_uuid,
                 already_claimed=True,
-                before_planned_dispatch=require_planned_node_run,
+                before_planned_dispatch=require_node_run_dispatch,
             )
             terminal_status = run.status
             await session.commit()

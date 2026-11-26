@@ -25,7 +25,6 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   agentActivity: "/api/v1/projects/{project_id}/director/turns/{turn_id}/tools",
   agentProposal: "/api/v1/projects/{project_id}/director/proposals/{proposal_id}",
   agentApply: "/api/v1/projects/{project_id}/director/proposals/{proposal_id}/apply",
-  masterRunPlans: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/plans",
   masterRunPause: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/pause",
   masterRunResume: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/resume",
   masterRunCancel: "/api/v1/projects/{project_id}/director/master-runs/{run_id}/cancel",
@@ -63,15 +62,6 @@ export async function controlMasterRun(
     input,
     csrf,
   );
-}
-
-export async function proposeReplacementPlan(
-  projectId: string,
-  runId: string,
-  input: components["schemas"]["DeliveryReplacementRequest"],
-): Promise<components["schemas"]["PlanRead"]> {
-  const csrf = await fetchCsrf();
-  return apiSend("POST", directorPath(projectId, "masterRunPlans", { run_id: runId }), input, csrf);
 }
 
 export async function retryMasterRunStep(
@@ -378,22 +368,6 @@ export async function retryDirectorAgentTurn(
 }
 export type BusinessFlowRead = components["schemas"]["BusinessFlowRead"];
 export type BusinessStepRead = components["schemas"]["BusinessStepRead"];
-export type ProductionPlanRef = components["schemas"]["DeliveryPlanRef"];
-export type ProductionGoal = components["schemas"]["ProductionGoalRead"];
-
-export function productionGoalKey(plan: ProductionPlanRef) {
-  return `${plan.plan_id}:${plan.control_epoch}`;
-}
-
-export function productionGoalUnavailable(
-  selected: ProductionPlanRef | undefined,
-  goals: ProductionGoal[] | undefined,
-) {
-  return Boolean(
-    selected && !goals?.some(({ plan }) => productionGoalKey(plan) === productionGoalKey(selected)),
-  );
-}
-
 export function readBusinessFlow(projectId: string, flowId: string, signal?: AbortSignal) {
   return apiGet<BusinessFlowRead>(
     directorPath(projectId, "businessFlow", { flow_id: flowId }),

@@ -18,9 +18,9 @@ from app.contracts.delivery_verification import DeliveryPackage
 from app.delivery.models import Export
 from app.editing.adapter import EditingAdapter
 from app.editing.models import EditSession
+from app.editing.timeline_schema import timeline_hash
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.edit_session_render import execute_edit_session_render
-from app.production.session_exports import timeline_hash
 from app.production.work_delivery import observe_saved_edit
 from app.shared.db import set_node_run_rls_context, set_rls_context
 from app.shared.errors import ValidationAppError

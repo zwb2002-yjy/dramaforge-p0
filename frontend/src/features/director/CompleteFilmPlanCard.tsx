@@ -16,6 +16,11 @@ const states: Record<string, string> = {
   failed: "失败",
   cancelled: "已取消",
 };
+const staleReasons: Record<string, string> = {
+  project_changed: "项目要求已变化",
+  creative_profile_changed: "创作方向或创作设置已变化",
+  story_changed: "故事、镜头或提示词已变化",
+};
 
 function FilmStep({
   projectId,
@@ -102,6 +107,9 @@ export function CompleteFilmPlanCard({
   return (
     <section className="complete-film-plan" aria-label="完整制作方案">
       <h3>{plan.title}</h3>
+      {Boolean(plan.input_stale_reasons?.length) && (
+        <p role="alert">{plan.input_stale_reasons.map((reason) => staleReasons[reason]).join("；")}。请先调整方案，后续制作会等待核对。</p>
+      )}
       <p>
         共 {plan.episodes.length} 集。本次预计新增 {plan.new_provider_calls}{" "}
         次供应商操作，目标累计上限 {plan.max_provider_calls} 次。
@@ -165,6 +173,9 @@ export function CompleteFilmPlanCard({
                   第 {index + 1} 项生成的配置依据缺失，请重新读取方案。
                 </p>
               );
+            const referencePosition = (episode.generations ?? []).findIndex(
+              (item) => item.key === facts.reference_scope?.generation_key,
+            );
             return (
               <Disclosure
                 key={generation.key}
@@ -175,6 +186,18 @@ export function CompleteFilmPlanCard({
                   {facts.output_aspect_ratio ?? "由有效模型规格决定"}，规格{" "}
                   {facts.output_size ?? facts.output_resolution ?? "由有效模型规格决定"}。
                 </p>
+                {facts.duration_seconds != null && (
+                  <p>本次向供应商申请 {facts.duration_seconds} 秒视频。</p>
+                )}
+                {facts.reference_scope && (
+                  <p>
+                    {referencePosition >= 0
+                      ? `使用本集第 ${referencePosition + 1} 项生成并选用的关键帧作为首帧`
+                      : "需要重新核对已批准的首帧来源"}
+                    ，最多 {facts.reference_scope.max_count} 张。
+                    图片产生后会核对实际版本、内容与许可，再提交本项视频生成。
+                  </p>
+                )}
                 <p className="pre-wrap">{facts.effective_prompt}</p>
                 <p>按批准的技术检查和来源许可规则选用候选。人工审阅结论单独记录。</p>
                 <EgressSummary egress={facts.egress} />

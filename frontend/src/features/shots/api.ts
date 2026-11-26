@@ -1,7 +1,6 @@
 import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
 
 import type { components } from "../../shared/api/generated";
-import type { ProductionGoal, ProductionPlanRef } from "../director/api";
 
 export type ShotLite = components["schemas"]["ShotLiteRead"];
 export type VoiceOptionsRead = components["schemas"]["VoiceOptionsRead"];
@@ -15,14 +14,6 @@ export type FormalKeyframeRead = components["schemas"]["FormalKeyframeRead"];
 export type FormalVideoRead = components["schemas"]["FormalVideoRead"];
 export type DirectorDelegationRead = components["schemas"]["DirectorTurnRead"];
 export type ShotModelCapabilitiesRead = components["schemas"]["ModelQueryRead"];
-
-export function listShotProductionGoals(projectId: string, shotId: string, signal?: AbortSignal) {
-  return apiGetList<ProductionGoal>(
-    `/api/v1/projects/${projectId}/director/shot-production-goals/${shotId}`,
-    undefined,
-    signal,
-  );
-}
 
 /** Workspace-scoped, read-only model/parameter inspection; never creates media. */
 export function fetchShotModelCapabilities(
@@ -280,7 +271,6 @@ export async function delegateShotExecutionToDirector(
   prepared: Pick<PreparedShotExecution, "input" | "preview"> & {
     decisionId: string;
     authorizationExpiresAt: string;
-    deliveryPlan?: ProductionPlanRef;
   },
 ): Promise<DirectorDelegationRead> {
   const compilerPreview = prepared.preview.compiler_contract_preview;
@@ -306,7 +296,6 @@ export async function delegateShotExecutionToDirector(
       decision_id: prepared.decisionId,
       authorization_expires_at: prepared.authorizationExpiresAt,
       max_steps: 6,
-      ...(prepared.deliveryPlan && { delivery_plan: prepared.deliveryPlan }),
       execution: {
         ...frozenInput,
         plan_fingerprint: prepared.preview.plan_fingerprint,

@@ -1,4 +1,5 @@
 import { expect, test, type Request } from "@playwright/test";
+import type { components } from "../../src/shared/api/generated";
 import { installProfessionalMock, PROJECT_ID } from "./professional-mocks";
 
 const assetId = "4a2b44da-8800-4367-9024-04377b8a3301";
@@ -30,19 +31,75 @@ test("a generated result is adopted into the existing asset and registered in on
   const state = await installProfessionalMock(page);
   state.assets.push({ ...privateAsset });
   const submissions: ReturnType<typeof applyRequest>[] = [];
+  const productionSubmissions: unknown[] = [];
+  const productionInput: components["schemas"]["AssetImagePlanInput"] = {
+    stage: "asset_image",
+    request: {
+      expected_asset_version: privateAsset.version,
+      requirements: { schema_version: 1, summary: "雨后灯光映在街道上" },
+      mode_id: "text_to_image",
+      operation: "image_generate",
+      output_count: 1,
+    },
+  };
+  const productionPlan: components["schemas"]["AssetExecutionPlanRead"] = {
+    stage: "asset_image",
+    target: { kind: "asset", asset_id: assetId, asset_version: privateAsset.version },
+    plan_fingerprint: "b".repeat(64),
+    binding_id: "local-test-image-binding",
+    model_id: "synthetic-image-model",
+    provider_type: "fixture",
+    capability: "image.generate",
+    prompt: "雨后灯光映在街道上",
+    parameters: {},
+    output_count: 1,
+    references: [],
+    max_provider_operations: 1,
+    egress: {
+      mode: "local_only",
+      policy_revision: 1,
+      policy_revision_id: null,
+      actual_processing_location: "local",
+      destination_revision_id: null,
+      destination_host: null,
+      purpose: "image_generation",
+      required_purposes: ["image_generation"],
+      payload_summary: { text_count: 1, reference_count: 0, file_count: 0, fragment_count: 0 },
+      source_eligibility: {
+        allowed: true,
+        status: "no_source_inputs",
+        eligibility_fingerprint: "c".repeat(64),
+      },
+      blockers: [],
+    },
+  };
+  await page.route(`**/assets/${assetId}/execution-plan`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual(productionInput);
+    return route.fulfill({ json: productionPlan });
+  });
   await page.route(`**/assets/${assetId}/executions`, (route) => {
+    if (route.request().method() === "POST") {
+      productionSubmissions.push(route.request().postDataJSON());
+      return route.fulfill({
+        status: 202,
+        json: { node_run_id: "local-synthetic-image-run", status: "queued" },
+      });
+    }
     expect(route.request().method()).toBe("GET");
     return route.fulfill({
-      json: [
-        {
-          node_run_id: "local-synthetic-image-run",
-          attempt_no: 1,
-          status: "succeeded",
-          stage: "asset_image",
-          media_kind: "image",
-          result_artifact_id: artifactId,
-        },
-      ],
+      json: productionSubmissions.length
+        ? [
+            {
+              node_run_id: "local-synthetic-image-run",
+              attempt_no: 1,
+              status: "succeeded",
+              stage: "asset_image",
+              media_kind: "image",
+              result_artifact_id: artifactId,
+            },
+          ]
+        : [],
     });
   });
   await page.route("**/assets/adoption-eligibility?*", (route) => {
@@ -72,7 +129,19 @@ test("a generated result is adopted into the existing asset and registered in on
   await page.goto(assetPath);
   const asset = page.getByTestId("asset-card").filter({ hasText: privateAsset.name });
   await asset.getByRole("button", { name: "制作图片" }).click();
+  await asset.getByRole("textbox", { name: "图片制作要求" }).fill("雨后灯光映在街道上");
+  await asset.getByRole("button", { name: "预览图片制作" }).click();
+  const confirmProduction = asset.getByRole("button", { name: "确认按此预览生成图片" });
+  await expect(confirmProduction).toBeEnabled();
+  expect(productionSubmissions).toHaveLength(0);
+  await confirmProduction.click();
   await asset.getByRole("button", { name: "采纳为素材" }).click();
+  expect(productionSubmissions).toEqual([
+    {
+      stage: productionInput.stage,
+      request: { ...productionInput.request, plan_fingerprint: productionPlan.plan_fingerprint },
+    },
+  ]);
   const dialog = page.getByRole("dialog", { name: "将生成结果加入资产" });
   await expect(dialog.getByRole("radio", { name: "保存为当前素材的新版本" })).toBeChecked();
   await expect(dialog.getByTestId("asset-adoption-target")).toContainText(privateAsset.name);

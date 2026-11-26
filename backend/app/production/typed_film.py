@@ -18,6 +18,7 @@ from app.editing.timeline_schema import (
     public_render_inputs,
     public_visual_media_kinds,
     resolve_public_render_inputs,
+    timeline_hash,
 )
 from app.execution.models import Artifact
 from app.production.edit_render_plan import build_render_plan
@@ -27,7 +28,6 @@ from app.production.private_edit_provenance import (
     freeze_private_render_grants,
     private_grants,
 )
-from app.production.session_exports import timeline_hash
 from app.production.timeline_renderer import (
     TimelineRenderClip,
     TimelineRenderResult,

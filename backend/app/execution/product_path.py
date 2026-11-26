@@ -305,6 +305,7 @@ async def execute_media_node_run(
             snapshot=snap,
             store=obj_store,
             prompt=prompt,
+            before_planned_dispatch=before_planned_dispatch,
         )
     # Keyframe and video are always executed by the unified compiler/runtime.
     if _unified_op is not None or node_type in {"keyframe", "video"}:

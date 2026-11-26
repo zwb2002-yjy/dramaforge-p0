@@ -436,89 +436,18 @@ async def test_asset_command_queues_one_run_and_replays_the_receipt(session, wor
     assert replay.graph_id == receipt.graph_id
 
 
-async def test_bound_asset_confirmation_keeps_the_original_command_receipt(session, world):
-    from app.api.v1.assets import AssetImageExecutionInput, submit_asset_execution_route
-    from app.contracts.delivery_verification import DeliveryPlanRef
-    from app.director.agent_proposals import AssetGoalInput
-    from app.director.assistant_models import DirectorThread
-    from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
-    from app.director.business_flows import BusinessFlowService
-    from app.director.creative_goal_flows import CreativeFlowObserver
-    from app.director.master_runs import MasterRunService
-    from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
-    from app.director.turn_models import DirectorTurn
-    from app.execution.models import NodeRun
-    from app.production.command_models import ProductionCommandAuthorization
+def test_asset_execution_input_rejects_historical_plan_binding():
+    from app.api.v1.assets import AssetImageExecutionInput
+    from pydantic import ValidationError
 
-    project, asset, user = world["project"], world["asset"], world["user"]
-    thread = DirectorThread(
-        project_id=project.id, scope_type="project", scope_entity_id=project.id,
-        title="Asset project", created_by=user.id,
-    )
-    session.add(thread)
-    await session.flush()
-    turn = DirectorTurn(
-        project_id=project.id, workspace_id=project.workspace_id, actor_id=user.id,
-        thread_id=thread.id, turn_kind="agent", scope_type="project", scope_entity_id=project.id,
-        request_key="asset-flow", status="completed", context_hash="a" * 64,
-    )
-    session.add(turn)
-    await session.flush()
-    goals = MasterRunService(session, actor=user, project=project)
-    goal = await goals.create_for_origin_turn(turn_id=turn.id, goal="Prepare a new image")
-    plan, proposal_id = await goals.propose_delivery_check(
-        turn, creative=AssetGoalInput(asset_id=asset.id, needs_new_media=True),
-        max_provider_calls=1,
-    )
-    applied = await ProposalService(session, actor=user).partial_apply(
-        project=project, proposal_id=proposal_id,
-        apply_input=PartialApplyInput(decisions=[
-            ProposalDecision(item_id=plan.decision_ref, decision="accepted"),
-        ]),
-    )
-    assert applied.accepted == [plan.decision_ref]
-    flows = BusinessFlowService(session, actor=user, project=project)
-    instance, = await flows.list_for_run(goal.id)
-    steps = {item.step_key: item for item in await flows.steps(instance.id)}
-    observer = CreativeFlowObserver(session, project, user, flows)
-    for key in ("asset_setting", "asset_ready"):
-        await flows.record_domain_observation(
-            run=goal, instance=instance, step=steps[key],
-            observation=await observer.observe(goal, instance, steps[key], key),
-        )
-    assert steps["asset_ready"].wait_reason == "production_admission_pending"
-    assert await session.scalar(select(func.count()).select_from(NodeRun)) == 0
-    assert await session.scalar(
-        select(func.count()).select_from(ProductionCommandAuthorization),
-    ) == 0
-    inputs = _plan_body()
-    preview = await build_asset_image_plan(session, project=project, asset_id=asset.id, body=inputs)
-    body = AssetImageExecutionInput(
-        stage="asset_image", delivery_plan=DeliveryPlanRef(
-            master_run_id=goal.id, plan_id=plan.id, control_epoch=goal.control_epoch,
-        ),
-        request=AssetExecutionBody(
-            **inputs.model_dump(), plan_fingerprint=preview.plan_fingerprint,
-        ),
-    )
-
-    async def confirm():
-        return await submit_asset_execution_route(
-            project_id=project.id, asset_id=asset.id, body=body, user=user,
-            session=session, _csrf="authenticated-test", idempotency_key="exact-asset-decision",
-        )
-
-    original = await confirm()
-    assert await confirm() == original
-    attempt = await session.scalar(select(DirectorBusinessFlowStepAttempt).where(
-        DirectorBusinessFlowStepAttempt.action_kind == "production",
-    ))
-    assert attempt is not None and attempt.node_run_id == original.node_run_id
-    assert attempt.receipt_ref["plan_fingerprint"] == preview.plan_fingerprint
-    assert attempt.input_snapshot["max_provider_calls"] == 1
-    grant = await session.get(ProductionCommandAuthorization, attempt.authorization_ref)
-    assert grant is not None and grant.status == "accepted" and grant.asset_id == asset.id
-    assert await session.scalar(select(func.count()).select_from(NodeRun)) == 1
+    with pytest.raises(ValidationError) as rejected:
+        AssetImageExecutionInput.model_validate({
+            "stage": "asset_image",
+            "request": {**_plan_body().model_dump(mode="json"), "plan_fingerprint": "f" * 64},
+            "delivery_plan": {"master_run_id": str(uuid4()), "plan_id": str(uuid4()),
+                              "control_epoch": 1},
+        })
+    assert any(error["loc"] == ("delivery_plan",) for error in rejected.value.errors())
 
 
 async def test_asset_command_rejects_stale_version_and_key_reuse(session, world):

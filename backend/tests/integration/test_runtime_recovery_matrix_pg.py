@@ -23,6 +23,7 @@ from app.providers.runtime import CancelResult, PollResult, ProviderResumeToken,
 from app.runtime.scheduler import NodeRunScheduler, WorkerRuntime
 from app.shared.db import set_rls_context
 from app.workers import jobs
+from app.workers.planned_dispatch import require_node_run_dispatch
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_phase5_restart_recovery_pg import (
@@ -180,7 +181,8 @@ async def test_cancel_restart_never_recreates_remote_task(
             node_keys=["prompt", "keyframe"],
         )
         await session.commit()
-        assert await WorkerRuntime(session).process_one(run_ids[0])
+        runtime = WorkerRuntime(session, before_planned_dispatch=require_node_run_dispatch)
+        assert await runtime.process_one(run_ids[0])
         await session.commit()
         if outcome == "queued_cancel":
             run = await session.get(NodeRun, run_ids[1])

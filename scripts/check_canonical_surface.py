@@ -39,6 +39,15 @@ FORBIDDEN_TEXT = (
     "/projects/{project_id}/" + "creative-profile",
     "/projects/{project_id}/director/shots/{shot_id}/" + "recommendation",
     "/api/v1/projects/{project_id}/director/master-runs/{run_id}/" + "verify",
+    "Delivery" + "ReplacementRequest",
+    "propose_delivery_" + "replacement",
+    "propose_replacement_plan_api_v1_projects__project_id__director_" +
+    "master_runs__run_id__plans_post",
+    "/projects/{project_id}/director/" + "shot-production-goals/{shot_id}",
+    "/projects/{project_id}/director/" + "asset-production-goals/{asset_id}",
+    "bind_shot_" + "flow_authorization",
+    "bind_asset_" + "flow_authorization",
+    "bind_plan_" + "step",
     "/projects/{project_id}/edit-sessions/{session_id}/director-" + "proactive-suggestion",
     "/projects/{project_id}/provider-bindings/" + "{purpose}",
     "/projects/{project_id}/" + "experiments",
@@ -128,7 +137,15 @@ FORBIDDEN_FILES = (
 FORBIDDEN_PATH_TEXT = {
     ROOT / "backend" / "app" / "api" / "v1" / "master_runs.py": (
         '"/{run_id}/' + 'verify"',
+        "def propose_" + "replacement_plan(",
     ),
+    ROOT / "backend" / "app" / "director" / "agent_proposals.py": (
+        "scope_" + "source",
+    ),
+    ROOT / "backend" / "app" / "api" / "v1" / "assets.py": ("delivery_" + "plan",),
+    ROOT / "backend" / "app" / "api" / "v1" / "director.py": ("delivery_" + "plan",),
+    ROOT / "backend" / "app" / "api" / "v1" / "final_film.py": ("delivery_" + "plan",),
+    ROOT / "backend" / "app" / "api" / "v1" / "story.py": ("arrangement_" + "plan",),
     ROOT / "backend" / "app" / "production" / "models.py": (
         "Graph = Production" + "Graph",
     ),

@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.models import Episode, ScriptDocument
 from app.assets.script_import import parse_script_markdown
-from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.domain_events import MasterRunPlanApplied, MasterRunPlanProposed
 from app.contracts.planned_execution import PlannedExecution
+from app.contracts.production_film import CompleteFilmDraftGeneration
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
@@ -24,7 +23,6 @@ from app.director.business_flow_worker import _advance_complete_film
 from app.director.business_flows import DomainFlowObservation
 from app.director.complete_film_plan import (
     STORY_FLOW_KEY,
-    CompleteFilmDraftGeneration,
     CompleteFilmPlanInput,
     complete_film_workflows,
     film_episode_key,
@@ -43,6 +41,7 @@ from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.product_path import claim_media_node_run
+from app.production.application.run_facts import ProductionRunFacts
 from app.production.service import GraphService
 from app.shared.errors import (
     ConflictError,
@@ -50,7 +49,9 @@ from app.shared.errors import (
     NotFoundError,
     ValidationAppError,
 )
+from app.workbench.shot_service import ShotDesignService
 from app.workers.complete_film import execute_complete_film_step
+from app.workers.planned_dispatch import require_planned_node_run
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -161,6 +162,25 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     assert refused.failed and run.current_plan_id is None
     assert await service._flows().list_for_run(run.id) == []
 
+    direction_plan, direction_proposal = await service.propose_complete_film(turn, film=film)
+    project_version = project.version
+    assert not (await service.complete_film_preview(direction_plan)).input_stale_reasons
+    await ProjectService(session).set_creative_direction(
+        project_id=project.id, actor=user, expected_profile_version=1,
+        direction="克制，避免奇观化", comparison=None,
+    )
+    assert project.version == project_version
+    stale_preview = await service.complete_film_preview(direction_plan)
+    assert stale_preview.input_stale_reasons == ["creative_profile_changed"]
+    assert stale_preview.story_step.wait_reason == "input_stale"
+    refused = await proposals.partial_apply(
+        project=project, proposal_id=direction_proposal,
+        apply_input=PartialApplyInput(decisions=[ProposalDecision(
+            item_id=direction_plan.decision_ref, decision="accepted",
+        )]),
+    )
+    assert refused.failed and run.current_plan_id is None
+
     new_plan, new_proposal = await service.propose_complete_film(turn, film=film)
     accepted = PartialApplyInput(decisions=[ProposalDecision(
         item_id=new_plan.decision_ref, decision="accepted",
@@ -173,6 +193,21 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     assert {row.flow_key for row in await service._flows().list_for_run(run.id)} == {
         STORY_FLOW_KEY, film_episode_key(1),
     }
+    approved = PlannedExecution(
+        project_id=project.id, workspace_id=project.workspace_id, actor_id=user.id,
+        master_run_id=run.id, plan_id=new_plan.id, plan_revision=new_plan.revision,
+        plan_hash=new_plan.plan_hash, control_epoch=run.control_epoch,
+        project_version=project_version, command_key=f"flow:{uuid4()}:1",
+    )
+    await require_planned_execution(session, approved)
+    await ProjectService(session).set_creative_direction(
+        project_id=project.id, actor=user, expected_profile_version=2,
+        direction="更换叙述视角", comparison=None,
+    )
+    with pytest.raises(ConflictError) as stale:
+        await require_planned_execution(session, approved)
+    assert stale.value.details["code"] == "COMPLETE_FILM_INPUT_CHANGED"
+    assert run.current_plan_id == new_plan.id
     await service.control(
         run_id=run.id, operation="pause", expected_revision=run.revision, reason="调整字幕",
     )
@@ -249,12 +284,92 @@ def test_complete_film_accepts_existing_timeline_scope_without_subtitles():
     assert len(film.episodes[0].clips) == 13
 
 
+async def test_agent_film_plan_cannot_exceed_declared_new_provider_limit(session: AsyncSession):
+    from app.director.agent_proposals import DeliveryPlanProposalInput
+
+    project, user, thread = await _seed(session, work_type="single_comic")
+    turn = await _turn(session, project, user, thread)
+    service = MasterRunService(session, actor=user, project=project)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="画桥")
+    outline = {"title": "桥", "episodes": [{
+        "episode_number": 1, "title": "桥",
+        "story_markdown": "# 第1集：桥\n## 场景1：古桥\n### 镜头1：远景\n画面：古桥",
+        "clips": [{"source": {"kind": "generated_media", "generation_key": "still"},
+                   "duration_seconds": 2}],
+        "generations": [{
+            "key": "still", "draft_shot": {"scene_number": 1, "shot_number": 1},
+            "execution": {"stage": "image_keyframe", "mode_id": "text_to_image",
+                          "prompt": "古桥", "requested_binding_id": str(uuid4()),
+                          "output": {"aspect_ratio": "9:16"}},
+            "selection_rule": "approved_plan_technical_selection_v1",
+        }],
+    }]}
+    proposed = DeliveryPlanProposalInput.model_validate({"complete_film": outline})
+    with pytest.raises(ValidationAppError) as over_limit:
+        await service.propose_complete_film(
+            turn, film=proposed.complete_film, max_provider_calls=proposed.max_provider_calls,
+        )
+    assert over_limit.value.details["code"] == "FLOW_PRODUCTION_LIMIT"
+    assert await service.list_plans(run.id) == [] and run.current_plan_id is None
+    assert await service._flows().list_for_run(run.id) == []
+
+
+def test_complete_film_first_frame_follows_same_shot_and_replans_changed_source():
+    shot = {"scene_number": 1, "shot_number": 1}
+    binding = str(uuid4())
+    frame = {
+        "key": "keyframe", "draft_shot": shot,
+        "execution": {"stage": "image_keyframe", "mode_id": "text_to_image",
+                      "prompt": "灯笼", "requested_binding_id": binding,
+                      "output": {"aspect_ratio": "9:16"}},
+        "selection_rule": "approved_plan_technical_selection_v1",
+    }
+    video = {
+        "key": "video", "draft_shot": shot, "first_frame": {"generation_key": "keyframe"},
+        "execution": {"stage": "video", "mode_id": "first_frame", "prompt": "灯笼",
+                      "requested_binding_id": binding,
+                      "output": {"aspect_ratio": "9:16", "duration_seconds": 5}},
+        "selection_rule": "approved_plan_technical_selection_v1",
+    }
+    episode = {
+        "episode_number": 1, "title": "灯会", "story_markdown": "灯笼",
+        "clips": [{"source": {"kind": "generated_media", "generation_key": "video"},
+                   "duration_seconds": 5}],
+        "generations": [video, frame],
+    }
+    film = CompleteFilmPlanInput.model_validate({"title": "灯会", "episodes": [episode]})
+    frame_key, video_key = film_media_key(1, "keyframe"), film_media_key(1, "video")
+    _, edges = complete_film_workflows(uuid4(), film)
+    assert {"before": frame_key, "after": video_key} in edges
+    assert {"before": video_key, "after": film_episode_key(1)} in edges
+    with pytest.raises(ValueError, match="同一镜头"):
+        CompleteFilmPlanInput.model_validate({"title": "灯会", "episodes": [{
+            **episode, "generations": [video, {**frame, "draft_shot": {**shot, "shot_number": 2}}],
+        }]})
+    prior = {
+        key: {"generate_media": {"node_run_id": str(uuid4())}}
+        for key in (frame_key, video_key)
+    }
+    changed_frame = {
+        **frame, "execution": {**frame["execution"], "requested_binding_id": str(uuid4())},
+    }
+    replacement = CompleteFilmPlanInput.model_validate({"title": "灯会", "episodes": [{
+        **episode, "generations": [video, changed_frame],
+    }]})
+    carried, _ = MasterRunService._carry_film_receipts(
+        replacement, film, prior, {frame_key: {}, video_key: {}},
+    )
+    assert frame_key not in carried and video_key not in carried
+
+
 async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
     project, user, thread = await _seed(session)
     turn = await _turn(session, project, user, thread)
-    scope = MasterRunService(session, actor=user, project=project)
+    scope = MasterRunService(
+        session, actor=user, project=project, run_production=ProductionRunFacts(session),
+    )
     run = await scope.create_for_origin_turn(turn_id=turn.id, goal="交付两集灯会短片")
     clip = {
         "source": {"kind": "public_material", "publication_id": str(uuid4()),
@@ -341,9 +456,12 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
     session.add(node)
     first_steps["save_edit"].status = "succeeded"
     await session.flush()
+    first_story = (await flows.complete_film_receipts(story.id))["apply_story"]["episodes"]["1"]
     await flows.record_domain_observation(
         run=run, instance=first, step=queued_step,
-        observation=DomainFlowObservation("succeeded", evidence={"node_run_id": str(node.id)}),
+        observation=DomainFlowObservation(
+            "succeeded", evidence={"node_run_id": str(node.id), "story": first_story},
+        ),
     )
     assert await scope.activity(run) == ("waiting", "authorization_required")
     revision = run.revision
@@ -360,6 +478,23 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
         EventLog.event_type == "execution_started",
     ))
     assert [event.aggregate_id for event in starts] == [node.id]
+    await require_planned_node_run(session, node)
+    shot_id = first_story["shot_slots"]["1:1"]
+    await ShotDesignService(session).update_shot_design(
+        project_id=project.id, shot_id=UUID(shot_id), actor=user,
+        expected_version=first_story["shot_versions"][shot_id], image_prompt="灯笼改用侧光",
+    )
+    with pytest.raises(ConflictError) as stale_render:
+        await require_planned_node_run(session, node)
+    assert stale_render.value.details["code"] == "COMPLETE_FILM_INPUT_CHANGED"
+    preview = await scope.complete_film_preview(plan)
+    assert preview.input_stale_reasons == ["story_changed"]
+    first_preview = {step.key: step for step in preview.episodes[0].steps}
+    second_preview = {step.key: step for step in preview.episodes[1].steps}
+    assert first_preview["queue_export"].receipt["node_run_id"] == str(node.id)
+    assert first_preview["deliver"].wait_reason == "input_stale"
+    assert second_preview["save_edit"].wait_reason == "WORK_MEDIA_AUTHORIZATION_REQUIRED"
+    assert second_preview["queue_export"].wait_reason is None
 
     node.status = "failed"
     session.add(ProviderOperation(
@@ -371,6 +506,18 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
     assert await scope.activity(run) == ("waiting", "unknown_submission")
     await scope.control(run_id=run.id, operation="pause", expected_revision=revision)
     assert await scope.activity(run) == ("paused", "user_decision")
+    replacement = await scope.propose_complete_film_for_run(
+        run_id=run.id, expected_run_revision=run.revision, film=film,
+    )
+    replacement_story = replacement.plan_data["carried_receipts"][STORY_FLOW_KEY]["apply_story"]
+    assert replacement_story["episodes"]["1"]["shot_versions"][shot_id] == (
+        first_story["shot_versions"][shot_id] + 1
+    )
+    assert replacement_story["episodes"]["2"] == (
+        await flows.complete_film_receipts(story.id)
+    )["apply_story"]["episodes"]["2"]
+    assert not (await scope.complete_film_preview(replacement)).input_stale_reasons
+    assert (await flows.complete_film_receipts(first.id))["queue_export"]["story"] == first_story
 
 
 def _plan(run: DirectorMasterRun, **overrides) -> dict[str, object]:
@@ -668,7 +815,9 @@ async def test_planned_dispatch_fences_pending_pause_resume_and_changed_project(
 
 async def test_cancel_requests_only_original_accepted_production(session: AsyncSession) -> None:
     project, actor, thread = await _seed(session)
-    service = MasterRunService(session, actor=actor, project=project)
+    service = MasterRunService(
+        session, actor=actor, project=project, run_production=ProductionRunFacts(session),
+    )
     turn = await _turn(session, project, actor, thread)
     goal = await service.create_for_origin_turn(turn_id=turn.id, goal="制作办公室宣传片")
     proposal = await _plan_proposal(session, project, actor, thread)
@@ -839,15 +988,7 @@ async def test_non_delivery_plan_and_historical_verification_do_not_start_a_chec
         expected_control_epoch=run.control_epoch,
     )
     await session.refresh(run)
-    readers = AsyncMock()
     revision = run.revision
-    assert await service.verify_delivery(
-        scope=DeliveryPlanRef(
-            master_run_id=run.id, plan_id=plan.id, control_epoch=run.control_epoch,
-        ),
-        delivery_verifier=readers, slot_verifier=readers,
-    ) is None
-    readers.assert_not_awaited()
     assert await service.last_verification(run) is None
     # A historic control receipt remains readable, while the worker's current
     # projection never treats it as proof that this epoch was checked.

@@ -716,19 +716,19 @@ describe("ShotProductionActions", () => {
     expect(delegated?.url).toBe(
       `/api/v1/projects/${SHOT.project_id}/director/runtime/shots/${SHOT.id}/executions`,
     );
-    expect(delegated?.body).toMatchObject({
+    expect(delegated?.body).toEqual({
       decision_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      authorization_expires_at: expect.any(String),
       max_steps: 6,
-      execution: {
+      execution: expect.objectContaining({
         stage: "image_keyframe",
         prompt: SHOT.image_prompt,
         expected_shot_version: SHOT.version,
         plan_fingerprint: "a".repeat(64),
         compiler_wire_fingerprint: "e".repeat(64),
         accepted_approximations: [],
-      },
+      }),
     });
-    expect(delegated?.body.authorization_expires_at).toEqual(expect.any(String));
     expect(screen.getByTestId("shot-production-status")).toHaveTextContent("已交给导演执行");
     expect(
       calls.some(

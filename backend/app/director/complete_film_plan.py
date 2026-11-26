@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
-from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
+from typing import TYPE_CHECKING, Literal, Self, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -14,9 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.assets.models import (
-    Asset,
-    AssetVersion,
-    AssetVersionReference,
     Episode,
     Scene,
     ScriptDocument,
@@ -27,11 +23,20 @@ from app.assets.public_asset_models import ProjectPublicAssetLink
 from app.assets.public_assets import PublicAssetService
 from app.assets.public_edit_media import read_public_edit_media
 from app.assets.script_import import parse_script_markdown, script_text_size_error
-from app.contracts.egress_preview import EgressPreview
-from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
+from app.contracts.planned_execution import PlannedExecution
+from app.contracts.production_commands import ExecutionBody
+from app.contracts.production_film import (
+    CompleteFilmDraftExecution,
+    CompleteFilmDraftGeneration,
+    CompleteFilmGeneration,
+    CompleteFilmGenerationFacts,
+    CompleteFilmGenerationInput,
+    FilmGenerationKey,
+    FilmShotTarget,
+    ProductionFilmPort,
+)
+from app.director.complete_film_inputs import CompleteFilmInputChange
 from app.editing.timeline_schema import ClipSource, normalize_timeline_for_save
-from app.execution.models import Artifact
-from app.providers.intents import VideoOutputIntent
 from app.shared.errors import ConflictError, ValidationAppError
 
 if TYPE_CHECKING:
@@ -44,7 +49,6 @@ MEDIA_DEFINITION = "complete_film_media_v1"
 EPISODE_DEFINITION = "complete_film_episode_v1"
 COMPLETE_FILM_DEFINITIONS = frozenset({STORY_DEFINITION, MEDIA_DEFINITION, EPISODE_DEFINITION})
 STORY_FLOW_KEY = "complete_film.story"
-FilmGenerationKey = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,48}$")]
 FilmStepKey = Literal[
     "apply_story", "generate_media", "adopt_media", "save_edit", "queue_export", "deliver"
 ]
@@ -58,71 +62,10 @@ class GeneratedFilmSource(BaseModel):
     generation_key: FilmGenerationKey
 
 
-class CompleteFilmGenerationScope(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    key: FilmGenerationKey
-    after: list[FilmGenerationKey] = Field(default_factory=list)
-    selection_rule: Literal["approved_plan_technical_selection_v1"]
-
-
-class CompleteFilmGeneration(CompleteFilmGenerationScope):
-    shot_id: UUID
-    execution: ExecutionBody
-
-    @model_validator(mode="after")
-    def use_saved_workbench_options(self) -> Self:
-        if self.execution.planned_output_options is not None:
-            raise ValueError("An existing shot requires its exact saved Workbench preview.")
-        return self
-
-
-class CompleteFilmDraftShot(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    scene_number: int = Field(strict=True, ge=1)
-    shot_number: int = Field(strict=True, ge=1)
-
-    @property
-    def slot(self) -> str:
-        return f"{self.scene_number}:{self.shot_number}"
-
-
-class CompleteFilmDraftOutput(VideoOutputIntent):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    aspect_ratio: Literal["9:16", "16:9", "1:1"]
-    duration_seconds: int = Field(strict=True, ge=1, le=120)
-
-
-class CompleteFilmDraftExecution(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-    stage: Literal["video"]
-    mode_id: Literal["text_to_video"]
-    prompt: str = Field(min_length=1, max_length=20000)
-    requested_binding_id: UUID
-    output: CompleteFilmDraftOutput
-
-
-class CompleteFilmDraftImageOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    aspect_ratio: Literal["9:16", "16:9", "1:1"]
-    size: str | None = Field(default=None, max_length=40)
-    seed: int | None = Field(default=None, strict=True, ge=0)
-
-
-class CompleteFilmDraftImageExecution(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-    stage: Literal["image_keyframe"]
-    mode_id: Literal["text_to_image"]
-    prompt: str = Field(min_length=1, max_length=20000)
-    requested_binding_id: UUID
-    output: CompleteFilmDraftImageOutput
-
-
-class CompleteFilmDraftGeneration(CompleteFilmGenerationScope):
-    draft_shot: CompleteFilmDraftShot
-    execution: CompleteFilmDraftExecution | CompleteFilmDraftImageExecution
-
-
-CompleteFilmGenerationInput = CompleteFilmGeneration | CompleteFilmDraftGeneration
+def film_generation_dependencies(generation: CompleteFilmGenerationInput) -> tuple[str, ...]:
+    if isinstance(generation, CompleteFilmDraftGeneration) and generation.first_frame:
+        return tuple(dict.fromkeys((*generation.after, generation.first_frame.generation_key)))
+    return tuple(generation.after)
 
 
 class CompleteFilmClip(BaseModel):
@@ -166,11 +109,15 @@ class CompleteFilmEpisodeInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_generation_graph(self) -> Self:
-        keys = {generation.key for generation in self.generations}
+        commands = {generation.key: generation for generation in self.generations}
+        keys = set(commands)
         targets = {
-            str(generation.shot_id)
-            if isinstance(generation, CompleteFilmGeneration)
-            else generation.draft_shot.slot
+            (
+                str(generation.shot_id)
+                if isinstance(generation, CompleteFilmGeneration)
+                else generation.draft_shot.slot,
+                generation.execution.stage,
+            )
             for generation in self.generations
         }
         used = {
@@ -178,11 +125,32 @@ class CompleteFilmEpisodeInput(BaseModel):
             for clip in self.clips
             if isinstance(clip.source, GeneratedFilmSource)
         }
+        for command in self.generations:
+            if not isinstance(command, CompleteFilmDraftGeneration) or command.first_frame is None:
+                continue
+            source = commands.get(command.first_frame.generation_key)
+            if (
+                not isinstance(source, CompleteFilmDraftGeneration)
+                or source.execution.stage != "image_keyframe"
+                or source.draft_shot != command.draft_shot
+            ):
+                raise ValueError("首帧必须来自本集同一镜头的关键帧生成槽。")
+            used.add(source.key)
         if keys != used or len(keys) != len(self.generations) or len(targets) != len(keys):
-            raise ValueError("每个生成槽须有唯一镜头，并被本集成片使用。")
-        prerequisites = {command.key: set(command.after) for command in self.generations}
+            raise ValueError("生成槽必须绑定同集的唯一镜头阶段，并供成片或其首帧使用。")
+        if any(
+            isinstance(command, CompleteFilmDraftGeneration)
+            and command.execution.stage == "video"
+            and command.first_frame is None
+            and (command.draft_shot.slot, "image_keyframe") in targets
+            for command in self.generations
+        ):
+            raise ValueError("同镜头的关键帧和视频必须通过显式的首帧来源关联。")
+        prerequisites = {
+            command.key: set(film_generation_dependencies(command)) for command in self.generations
+        }
         if any(predecessors - keys for predecessors in prerequisites.values()) or any(
-            len(command.after) != len(prerequisites[command.key]) for command in self.generations
+            len(command.after) != len(set(command.after)) for command in self.generations
         ):
             raise ValueError("前驱必须指向本集已声明的生成槽。")
         try:
@@ -255,23 +223,6 @@ class CompleteFilmChanges(BaseModel):
     prior_edit: dict[str, object] | None = None
 
 
-class CompleteFilmGenerationFacts(BaseModel):
-    model_id: str
-    model_revision: str | None
-    binding_id: UUID
-    connection_revision_id: UUID | None
-    credential_revision_id: UUID | None
-    manifest_hash: str
-    wire_fingerprint: str
-    effective_prompt: str
-    output_aspect_ratio: str | None = None
-    output_size: str | None = None
-    output_resolution: str | None = None
-    duration_seconds: float | None = None
-    previous_formal_artifact_id: UUID | None = None
-    egress: EgressPreview
-
-
 class CompleteFilmRenderFrame(BaseModel):
     width: int
     height: int
@@ -293,6 +244,7 @@ class CompleteFilmPreview(BaseModel):
     story_step: CompleteFilmStepPreview
     max_provider_calls: int
     new_provider_calls: int
+    input_stale_reasons: list[CompleteFilmInputChange]
 
 
 def complete_film_definitions() -> tuple[BusinessFlowDefinition, ...]:
@@ -403,7 +355,7 @@ def complete_film_workflows(
             dependencies.append({"before": STORY_FLOW_KEY, "after": key})
             dependencies.extend(
                 {"before": film_media_key(number, previous), "after": key}
-                for previous in generation.after
+                for previous in film_generation_dependencies(generation)
             )
             dependencies.append({"before": key, "after": delivery_key})
         flows.append(
@@ -437,6 +389,7 @@ async def freeze_timeline(
     project_id: UUID,
     actor: User,
     film: CompleteFilmEpisodeInput,
+    production: ProductionFilmPort | None = None,
 ) -> dict[str, object]:
     """Use the canonical timeline verifier and freeze exact export-eligible sources."""
     fixed = [
@@ -516,31 +469,14 @@ async def freeze_timeline(
                 saved_hash=str(observed["artifact_hash"]),
             )
             media = member.artifact
-            display = (
-                await session.execute(
-                    select(Asset.name, AssetVersionReference.label, Artifact.width, Artifact.height)
-                    .select_from(Asset)
-                    .join(AssetVersion, AssetVersion.asset_id == Asset.id)
-                    .join(
-                        AssetVersionReference,
-                        AssetVersionReference.asset_version_id == AssetVersion.id,
-                    )
-                    .join(Artifact, Artifact.id == AssetVersionReference.artifact_id)
-                    .where(
-                        Asset.id == source.asset_id,
-                        Asset.project_id == project_id,
-                        AssetVersion.id == source.asset_version_id,
-                        Artifact.id == media.id,
-                        AssetVersionReference.id == source.asset_version_reference_id,
-                        AssetVersionReference.project_id == project_id,
-                        Artifact.project_id == project_id,
-                    )
-                )
-            ).one()
+            assert source.asset_id is not None and source.asset_version_id is not None
+            display = await require_film_production(production).describe_private_source(
+                project_id=project_id, asset_id=source.asset_id,
+                asset_version_id=source.asset_version_id,
+                reference_id=source.asset_version_reference_id, artifact_id=media.id,
+            )
             observed.update(
-                display_name=display.label.strip() or display.name,
-                width=display.width,
-                height=display.height,
+                display_name=display.display_name, width=display.width, height=display.height,
             )
             observed["source_revisions"] = {
                 str(subject): str(revision) for subject, revision in member.revisions.items()
@@ -581,48 +517,47 @@ async def read_story_receipt(
     project_id: UUID,
     episode_id: UUID,
     script_id: UUID,
+    lock: bool = True,
 ) -> dict[str, object]:
-    document = await session.scalar(
+    document_query = (
         select(ScriptDocument)
         .where(
             ScriptDocument.id == script_id,
             ScriptDocument.project_id == project_id,
         )
-        .with_for_update(read=True)
         .execution_options(populate_existing=True)
     )
-    episode = await session.scalar(
+    episode_query = (
         select(Episode)
         .where(
             Episode.id == episode_id,
             Episode.project_id == project_id,
         )
-        .with_for_update(read=True)
         .execution_options(populate_existing=True)
+    )
+    document = await session.scalar(
+        document_query.with_for_update(read=True) if lock else document_query,
+    )
+    episode = await session.scalar(
+        episode_query.with_for_update(read=True) if lock else episode_query,
     )
     if document is None or episode is None:
         raise ConflictError(
             "方案中的剧本或分集已变更。", details={"code": "COMPLETE_FILM_PLAN_STALE"}
         )
-    scenes = (
-        await session.execute(
-            select(Scene.id, Scene.version)
-            .where(
-                Scene.episode_id == episode.id,
-            )
-            .order_by(Scene.scene_number)
-            .with_for_update(read=True)
-        )
-    ).all()
-    shots = (
-        await session.execute(
-            select(Shot.id, Shot.version, Scene.scene_number, Shot.shot_number)
-            .join(Scene, Scene.id == Shot.scene_id)
-            .where(Shot.project_id == project_id, Scene.episode_id == episode.id)
-            .order_by(Scene.scene_number, Shot.shot_number)
-            .with_for_update(read=True, of=Shot)
-        )
-    ).all()
+    scene_query = (select(Scene.id, Scene.version).where(Scene.episode_id == episode.id)
+                   .order_by(Scene.scene_number))
+    shot_query = (
+        select(Shot.id, Shot.version, Scene.scene_number, Shot.shot_number)
+        .join(Scene, Scene.id == Shot.scene_id)
+        .where(Shot.project_id == project_id, Scene.episode_id == episode.id)
+        .order_by(Scene.scene_number, Shot.shot_number)
+    )
+    if lock:
+        scene_query = scene_query.with_for_update(read=True)
+        shot_query = shot_query.with_for_update(read=True, of=Shot)
+    scenes = (await session.execute(scene_query)).all()
+    shots = (await session.execute(shot_query)).all()
     return {
         "script_document_id": str(document.id),
         "script_version": document.version,
@@ -636,6 +571,19 @@ async def read_story_receipt(
         "shot_versions": {str(row.id): row.version for row in shots},
         "shot_slots": {f"{row.scene_number}:{row.shot_number}": str(row.id) for row in shots},
     }
+
+
+async def complete_film_story_matches(
+    session: AsyncSession, *, project_id: UUID, expected: dict[str, object], lock: bool,
+) -> bool:
+    try:
+        actual = await read_story_receipt(
+            session, project_id=project_id, episode_id=UUID(str(expected["episode_id"])),
+            script_id=UUID(str(expected["script_document_id"])), lock=lock,
+        )
+    except (ConflictError, KeyError, ValueError):
+        return False
+    return all(expected.get(key) == value for key, value in actual.items())
 
 
 async def existing_story_receipt(
@@ -658,8 +606,9 @@ async def existing_story_receipt(
     ):
         return None
     numbers = {episode.episode_number for episode in film.episodes}
-    episodes = dict(
-        (
+    episodes = {
+        number: identity
+        for number, identity in (
             await session.execute(
                 select(Episode.episode_number, Episode.id).where(
                     Episode.project_id == project_id,
@@ -667,7 +616,7 @@ async def existing_story_receipt(
                 )
             )
         ).all()
-    )
+    }
     if episodes.keys() != numbers:
         return None
     return {
@@ -684,24 +633,6 @@ async def existing_story_receipt(
             for episode in film.episodes
         }
     }
-
-
-async def _previous_formal(
-    session: AsyncSession,
-    *,
-    project_id: UUID,
-    shot_id: UUID,
-    stage: str,
-) -> UUID | None:
-    field = Shot.formal_video_artifact_id if stage == "video" else Shot.formal_keyframe_artifact_id
-    return await session.scalar(
-        select(field)
-        .where(
-            Shot.id == shot_id,
-            Shot.project_id == project_id,
-        )
-        .with_for_update(read=True)
-    )
 
 
 def _check_generated_clips(
@@ -725,12 +656,13 @@ def _check_generated_clips(
             raise ValidationAppError("生成片段超出已锁定视频的时长。")
 
 
-def _output_labels(options: Mapping[str, object]) -> dict[str, str]:
-    return {
-        f"output_{key}": value
-        for key in ("aspect_ratio", "size", "resolution")
-        if isinstance(value := options.get(key), str) and value
-    }
+def require_film_production(production: ProductionFilmPort | None) -> ProductionFilmPort:
+    if production is None:
+        raise ValidationAppError(
+            "自动制作暂不可用。",
+            details={"code": "COMPLETE_FILM_PRODUCTION_UNAVAILABLE"},
+        )
+    return production
 
 
 async def freeze_generation(
@@ -741,277 +673,100 @@ async def freeze_generation(
     film: CompleteFilmEpisodeInput,
     generation: CompleteFilmGenerationInput,
     story_receipt: dict[str, object],
+    production: ProductionFilmPort | None = None,
 ) -> CompleteFilmGenerationFacts:
-    from app.production.application.commands import execution_input
-    from app.production.workbench_execution import WorkbenchExecutionService
-
+    """Bind the stage to its declared storyboard before asking production to preview."""
+    known_shot_id = None
     if isinstance(generation, CompleteFilmDraftGeneration):
-        return await _freeze_draft_generation(
-            session, project=project, film=film, generation=generation
+        script = parse_script_markdown(film.story_markdown)
+        slot = generation.draft_shot
+        drafts = [
+            shot
+            for scene in script.scenes
+            if scene.scene_number == slot.scene_number
+            for shot in scene.shots
+            if shot.shot_number == slot.shot_number
+        ]
+        body = generation.execution
+        video = isinstance(body, CompleteFilmDraftExecution)
+        slots = story_receipt.get("shot_slots")
+        saved_shot_id = slots.get(slot.slot) if isinstance(slots, dict) else None
+        saved_shot = None
+        if isinstance(saved_shot_id, str):
+            saved_shot = await session.scalar(
+                select(Shot)
+                .where(Shot.id == UUID(saved_shot_id), Shot.project_id == project.id)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+        source_prompt = drafts[0].visual.strip() if len(drafts) == 1 else None
+        source_duration = drafts[0].duration_seconds if len(drafts) == 1 else None
+        if saved_shot is not None:
+            known_shot_id = saved_shot.id
+            configured = saved_shot.video_prompt if video else saved_shot.image_prompt
+            source_prompt = (configured or "").strip() or saved_shot.visual_description.strip()
+            source_duration = saved_shot.duration_seconds
+        duration = (
+            body.output.duration_seconds if isinstance(body, CompleteFilmDraftExecution) else None
         )
-    body = generation.execution
-    shot_versions = story_receipt.get("shot_versions")
-    if (
-        body.requested_binding_id is None
-        or body.compiler_wire_fingerprint is None
-        or not isinstance(shot_versions, dict)
-        or shot_versions.get(str(generation.shot_id)) != body.expected_shot_version
-    ):
-        raise ValidationAppError("生成必须使用本作品已锁定的镜头、模型和编译预览。")
-    service = WorkbenchExecutionService(session, user_id=actor.id)
-    checked = await service.build_plan(
-        project=project,
-        execution_input=execution_input(project.id, generation.shot_id, body),
-    )
-    wire = await service.preview_compiler_contract(project=project, plan=checked)
-    model = checked.resolved_model
-    formal = await _previous_formal(
-        session,
+        if (
+            len(drafts) != 1
+            or bool(story_receipt)
+            and saved_shot is None
+            or source_prompt != body.prompt
+            or duration is not None
+            and source_duration != duration
+            or body.output.aspect_ratio != project.aspect_ratio
+        ):
+            raise ValidationAppError("生成的提示词和时长须匹配当前镜头，比例须匹配作品。")
+    else:
+        versions = story_receipt.get("shot_versions")
+        if (
+            not isinstance(versions, dict)
+            or versions.get(str(generation.shot_id)) != generation.execution.expected_shot_version
+        ):
+            raise ValidationAppError("生成必须使用本作品已锁定的镜头、模型和编译预览。")
+    facts = await require_film_production(production).preview_generation(
         project_id=project.id,
-        shot_id=generation.shot_id,
-        stage=body.stage,
+        actor_id=actor.id,
+        generation=generation,
+        known_shot_id=known_shot_id,
     )
-    if (
-        checked.plan_fingerprint != body.plan_fingerprint
-        or sorted(checked.accepted_approximations) != sorted(body.accepted_approximations)
-        or wire is None
-        or wire.readiness != "contract_validated"
-        or wire.wire_fingerprint != body.compiler_wire_fingerprint
-        or checked.egress is None
-        or checked.egress.blockers
-        or not model.resolved_model_id
-        or not model.manifest_hash
-        or model.provider_model_binding_id != body.requested_binding_id
-    ):
-        raise ConflictError(
-            "生成输入、模型或外发许可已变更，需重新确认。",
-            details={"code": "COMPLETE_FILM_PLAN_STALE"},
-        )
-    duration = checked.duration_seconds if body.stage == "video" else None
-    if body.stage == "video" and duration is None:
-        raise ValidationAppError("方案缺少已锁定的视频时长。")
-    _check_generated_clips(film, generation.key, video_duration=duration)
-    return CompleteFilmGenerationFacts(
-        model_id=model.resolved_model_id,
-        model_revision=model.model_revision,
-        binding_id=body.requested_binding_id,
-        connection_revision_id=model.provider_connection_revision_id,
-        credential_revision_id=model.credential_revision_id,
-        manifest_hash=model.manifest_hash,
-        wire_fingerprint=body.compiler_wire_fingerprint,
-        effective_prompt=checked.prompt,
-        duration_seconds=duration,
-        previous_formal_artifact_id=formal,
-        egress=checked.egress,
-        **_output_labels({**checked.effective_options, **wire.effective_options}),
-    )
-
-
-async def _freeze_draft_generation(
-    session: AsyncSession,
-    *,
-    project: Project,
-    film: CompleteFilmEpisodeInput,
-    generation: CompleteFilmDraftGeneration,
-) -> CompleteFilmGenerationFacts:
-    from app.production.media_egress import media_egress_preview
-    from app.production.workbench_execution import preview_draft_prompt
-    from app.providers.capabilities import Capability
-    from app.providers.catalog_models import ModelCatalogEntry
-    from app.providers.compile_preview import preview_compile
-    from app.providers.intents import (
-        ImageGenerationIntent,
-        ModelSelectionIntent,
-        VideoGenerationIntentV1,
-    )
-    from app.providers.manifest import ModelCapabilityManifest
-    from app.providers.model_resolution import ExecutionModelResolver
-    from app.providers.workbench_contract import implemented_workbench_options
-
-    script = parse_script_markdown(film.story_markdown)
-    slot = generation.draft_shot
-    shots = [
-        shot
-        for scene in script.scenes
-        if scene.scene_number == slot.scene_number
-        for shot in scene.shots
-        if shot.shot_number == slot.shot_number
-    ]
-    body = generation.execution
-    video = isinstance(body, CompleteFilmDraftExecution)
-    duration = (
-        body.output.duration_seconds if isinstance(body, CompleteFilmDraftExecution) else None
-    )
-    if (
-        len(shots) != 1
-        or shots[0].visual.strip() != body.prompt
-        or duration is not None
-        and shots[0].duration_seconds != duration
-        or body.output.aspect_ratio != project.aspect_ratio
-    ):
-        raise ValidationAppError("生成的镜头、提示词、时长和比例须匹配已列明的草稿与作品。")
-    model = await ExecutionModelResolver(session).resolve(
-        project=project,
-        capability=Capability.VIDEO_TEXT_TO_VIDEO if video else Capability.IMAGE_GENERATE,
-        purpose="video" if video else "keyframe",
-        mode_id=body.mode_id,
-        requested_binding_id=body.requested_binding_id,
-    )
-    entry = (
-        await session.get(ModelCatalogEntry, model.catalog_entry_id)
-        if model.catalog_entry_id
-        else None
-    )
-    egress = await media_egress_preview(
-        session,
-        project=project,
-        binding_id=body.requested_binding_id,
-        purpose="video_generation" if video else "image_generation",
-        lock=True,
-        legacy_current=True,
-    )
-    if (
-        entry is None
-        or model.status != "RESOLVED"
-        or not model.resolved_model_id
-        or not model.manifest_hash
-        or not model.invoke_model_value
-        or entry.contract_manifest_hash != model.manifest_hash
-        or model.provider_model_binding_id != body.requested_binding_id
-        or egress.blockers
-    ):
-        raise ValidationAppError(
-            "草稿镜头的模型或外发许可不可用。",
-            details={
-                "code": egress.blockers[0]
-                if egress.blockers
-                else "COMPLETE_FILM_DRAFT_MODEL_UNAVAILABLE"
-            },
-        )
-    manifest = ModelCapabilityManifest.model_validate(entry.capability_manifest_json)
-    options = body.output.model_dump(mode="json", exclude_none=True)
-    unsupported = set(options) - implemented_workbench_options(manifest)
-    unsupported -= {"aspect_ratio", "duration_seconds"}
-    if unsupported:
-        raise ValidationAppError(
-            "所选模型不支持计划中的输出选项。",
-            details={"code": "MODEL_OPTION_NOT_IMPLEMENTED", "options": sorted(unsupported)},
-        )
-    prompt = await preview_draft_prompt(session, project_id=project.id, base_prompt=body.prompt)
-    selection = ModelSelectionIntent(
-        mode="explicit_binding", model_binding_id=body.requested_binding_id
-    )
-    intent = (
-        VideoGenerationIntentV1(
-            prompt=prompt, mode_id=body.mode_id, output=body.output, selection=selection
-        )
-        if isinstance(body, CompleteFilmDraftExecution)
-        else ImageGenerationIntent(
-            prompt=prompt,
-            mode_id=body.mode_id,
-            selection=selection,
-            **body.output.model_dump(),
-        )
-    )
-    result = await preview_compile(
-        manifest=manifest,
-        invoke_model_value=model.invoke_model_value,
-        intent=intent,
-        references=[],
-    )
-    if result.readiness != "contract_validated" or result.wire_fingerprint is None:
-        raise ValidationAppError(
-            "草稿的生成规格尚未通过编译器检查。",
-            details={"code": "COMPLETE_FILM_DRAFT_COMPILER_BLOCKED", "errors": result.errors},
-        )
-    _check_generated_clips(film, generation.key, video_duration=duration)
-    return CompleteFilmGenerationFacts(
-        model_id=model.resolved_model_id,
-        model_revision=model.model_revision,
-        binding_id=body.requested_binding_id,
-        connection_revision_id=model.provider_connection_revision_id,
-        credential_revision_id=model.credential_revision_id,
-        manifest_hash=model.manifest_hash,
-        wire_fingerprint=result.wire_fingerprint,
-        effective_prompt=prompt,
-        duration_seconds=duration,
-        egress=egress,
-        **_output_labels({**options, **result.effective_options}),
-    )
+    _check_generated_clips(film, generation.key, video_duration=facts.duration_seconds)
+    return facts
 
 
 async def materialize_film_generation(
-    session: AsyncSession,
+    production: ProductionFilmPort,
     *,
     actor: User,
     project: Project,
     generation: CompleteFilmGenerationInput,
     story_receipt: dict[str, object],
     facts: object,
+    scope: PlannedExecution | None = None,
+    first_frame_receipt: dict[str, object] | None = None,
 ) -> tuple[UUID, ExecutionBody]:
-    """Bind the approved logical shot solely to the committed Story step receipt."""
-    from app.production.application.commands import execution_input
-    from app.production.workbench_execution import WorkbenchExecutionService
-
+    """The logical target can resolve only through the plan's committed Story receipt."""
     if isinstance(generation, CompleteFilmGeneration):
         return generation.shot_id, generation.execution
-    expected = CompleteFilmGenerationFacts.model_validate(facts)
     slots = story_receipt.get("shot_slots")
     versions = story_receipt.get("shot_versions")
     raw_id = slots.get(generation.draft_shot.slot) if isinstance(slots, dict) else None
     version = versions.get(raw_id) if isinstance(versions, dict) else None
     if not isinstance(raw_id, str) or type(version) is not int:
         raise ConflictError(
-            "已采用剧本没有方案指定的镜头回执。", details={"code": "COMPLETE_FILM_PLAN_STALE"}
-        )
-    body = generation.execution
-    shot_id = UUID(raw_id)
-    command = ExecutionPlanBody(
-        stage=body.stage,
-        mode_id=body.mode_id,
-        prompt=body.prompt,
-        requested_binding_id=body.requested_binding_id,
-        expected_shot_version=version,
-    )
-    service = WorkbenchExecutionService(session, user_id=actor.id)
-    options = body.output.model_dump(mode="json", exclude_none=True)
-    actual = await service.build_plan(
-        project=project,
-        execution_input=execution_input(project.id, shot_id, command),
-        approved_output_options=options,
-    )
-    wire = await service.preview_compiler_contract(project=project, plan=actual)
-    model = actual.resolved_model
-    current_formal = await _previous_formal(
-        session, project_id=project.id, shot_id=shot_id, stage=body.stage
-    )
-    if (
-        actual.plan_fingerprint is None
-        or wire is None
-        or wire.readiness != "contract_validated"
-        or wire.wire_fingerprint != expected.wire_fingerprint
-        or actual.prompt != expected.effective_prompt
-        or actual.planned_references
-        or actual.accepted_approximations
-        or actual.egress != expected.egress
-        or body.stage == "video"
-        and actual.duration_seconds != expected.duration_seconds
-        or actual.effective_options.get("aspect_ratio") != body.output.aspect_ratio
-        or model.provider_model_binding_id != expected.binding_id
-        or model.resolved_model_id != expected.model_id
-        or model.model_revision != expected.model_revision
-        or model.provider_connection_revision_id != expected.connection_revision_id
-        or model.credential_revision_id != expected.credential_revision_id
-        or model.manifest_hash != expected.manifest_hash
-        or current_formal != expected.previous_formal_artifact_id
-    ):
-        raise ConflictError(
-            "实际镜头的编译结果、模型或外发范围与所确认规格不同，等待重新规划。",
+            "已采用剧本没有方案指定的镜头回执。",
             details={"code": "COMPLETE_FILM_PLAN_STALE"},
         )
-    return shot_id, ExecutionBody(
-        **command.model_dump(),
-        plan_fingerprint=actual.plan_fingerprint,
-        compiler_wire_fingerprint=expected.wire_fingerprint,
-        planned_output_options=options,
+    target = FilmShotTarget(UUID(raw_id), version)
+    body = await production.materialize_generation(
+        project_id=project.id,
+        actor_id=actor.id,
+        generation=generation,
+        target=target,
+        facts=CompleteFilmGenerationFacts.model_validate(facts),
+        scope=scope,
+        first_frame_receipt=first_frame_receipt,
     )
+    return target.shot_id, body

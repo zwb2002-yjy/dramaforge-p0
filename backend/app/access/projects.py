@@ -232,6 +232,12 @@ class ProjectService:
     ) -> tuple[int, str]:
         """CAS one explicit direction note; never rewrites other strategy facts."""
         await self.get_project_for_owner(project_id=project_id, actor=actor)
+        project = await self._session.scalar(
+            select(Project.id).where(Project.id == project_id, Project.deleted_at.is_(None))
+            .with_for_update()
+        )
+        if project is None:
+            raise NotFoundError("project not found")
         profile = await self._session.scalar(
             select(ProjectCreativeProfile)
             .where(ProjectCreativeProfile.project_id == project_id)

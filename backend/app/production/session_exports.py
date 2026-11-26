@@ -10,8 +10,6 @@ The render worker binds its completed media to the version receipt.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Any
 from uuid import UUID
 
@@ -27,17 +25,13 @@ from app.editing.timeline_schema import (
     resolve_private_render_input,
     resolve_public_render_inputs,
 )
+from app.editing.timeline_schema import timeline_hash as _timeline_hash
 from app.execution.models import Artifact
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 # Only snapshot formats that need no new media generation are allowed here.
 SNAPSHOT_FORMATS: frozenset[str] = frozenset({"timeline_json"})
 RENDER_FORMATS: frozenset[str] = frozenset({"mp4", "srt"})
-
-
-def timeline_hash(timeline: dict[str, Any]) -> str:
-    encoded = json.dumps(timeline, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _clip_source_artifact(clip: dict[str, Any]) -> UUID | None:
@@ -147,13 +141,13 @@ class SessionExports:
                 "schema_version": document.get("schema_version", 1),
                 "edit_session_id": str(edit_session.id),
                 "timeline_version": edit_session.version,
-                "timeline_hash": timeline_hash(document),
+                "timeline_hash": _timeline_hash(document),
                 "episode_id": str(edit_session.episode_id) if edit_session.episode_id else None,
                 "clip_count": len(items),
             },
             edit_session_id=edit_session.id,
             timeline_version=edit_session.version,
-            timeline_hash=timeline_hash(document),
+            timeline_hash=_timeline_hash(document),
             idempotency_key=idempotency_key,
         )
         self._session.add(export)
@@ -232,5 +226,4 @@ __all__ = [
     "RENDER_FORMATS",
     "SNAPSHOT_FORMATS",
     "SessionExports",
-    "timeline_hash",
 ]

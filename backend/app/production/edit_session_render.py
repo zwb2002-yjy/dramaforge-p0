@@ -32,6 +32,7 @@ from app.editing.timeline_schema import (
     public_render_inputs,
     public_visual_media_kinds,
     resolve_public_render_inputs,
+    timeline_hash,
 )
 from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
@@ -50,7 +51,6 @@ from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
 )
-from app.production.session_exports import timeline_hash
 from app.shared.db import set_node_run_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.storage.minio_store import ObjectStore

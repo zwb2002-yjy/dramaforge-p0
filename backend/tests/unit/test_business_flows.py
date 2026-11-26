@@ -5,9 +5,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Mapping
+from copy import deepcopy
 from uuid import UUID, uuid4
 
 import pytest
+from app.assets.models import Episode, Scene, Shot
+from app.contracts.delivery_verification import (
+    DeliveryTarget,
+    ProjectDeliveryGoal,
+)
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
     DirectorBusinessFlowStep,
@@ -21,7 +27,14 @@ from app.director.business_flows import (
     FlowStepSpec,
 )
 from app.director.master_runs import MasterRunService
+from app.director.work_delivery_flows import (
+    read_story_scope,
+    story_scope_changes,
+    story_scope_hash,
+    work_delivery_flow,
+)
 from app.shared.errors import ConflictError, ValidationAppError
+from app.workbench.shot_service import ShotDesignService
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -178,6 +191,56 @@ async def _run_with_plan(
     )
     await session.refresh(run)
     return service, project, user, thread, run, plan
+
+
+@pytest.mark.parametrize("field", ["image_prompt", "video_prompt"])
+async def test_historical_story_scope_keeps_frozen_prompt_evidence(
+    session: AsyncSession, field: str,
+) -> None:
+    project, user, thread = await _seed(session)
+    episodes = [Episode(project_id=project.id, episode_number=number) for number in (1, 2)]
+    session.add_all(episodes)
+    await session.flush()
+    scenes = [Scene(episode_id=episode.id, scene_number=1, location_name="水巷", time_of_day="夜")
+              for episode in episodes]
+    session.add_all(scenes)
+    await session.flush()
+    shots = [Shot(
+        project_id=project.id, scene_id=scene.id, shot_number=1, sort_order=1,
+        visual_description="纸灯亮起", image_prompt="纸灯静止", video_prompt="镜头慢推",
+    ) for scene in scenes]
+    session.add_all(shots)
+    await session.flush()
+    goal = ProjectDeliveryGoal(
+        rule_id="project_delivery_ready_v1", work_type="serial_comic",
+        targets=[DeliveryTarget(episode_id=episode.id, episode_number=episode.episode_number)
+                 for episode in episodes],
+    )
+    frozen = await read_story_scope(session, project_id=project.id, goal=goal)
+    assert frozen is not None
+    document = work_delivery_flow(project.id, goal, frozen)
+    frozen_input = deepcopy(document["input"]["story_scope"])
+
+    shot = shots[1]
+
+    async def save_prompt(value: str) -> None:
+        await ShotDesignService(session).update_shot_design(
+            project_id=project.id, shot_id=shot.id, actor=user, expected_version=shot.version,
+            **{field: value},
+        )
+
+    version = shot.version
+    await save_prompt(getattr(shot, field))
+    assert shot.version == version + 1
+    assert await read_story_scope(session, project_id=project.id, goal=goal) == frozen
+    await save_prompt("从河面仰拍雨中的灯笼")
+    current = await read_story_scope(session, project_id=project.id, goal=goal)
+    assert current is not None and current[0] == frozen[0]
+    assert current[1].shot_ids == frozen[1].shot_ids
+    assert story_scope_hash(current) != story_scope_hash(frozen)
+
+    assert story_scope_changes(frozen_input, current) == (2,)
+    assert document["input"]["story_scope"] == frozen_input
 
 
 def test_registry_freezes_contracts_and_rejects_unknown_versions() -> None:

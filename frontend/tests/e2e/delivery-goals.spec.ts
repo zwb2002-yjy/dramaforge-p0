@@ -1,543 +1,689 @@
-import { expect, test } from "@playwright/test";
-import { EDIT_SESSION_ID, installProfessionalMock, PROJECT_ID } from "./professional-mocks";
+import { expect, test, type Page } from "@playwright/test";
+import type { components } from "../../src/shared/api/generated";
+import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID } from "./professional-mocks";
 
-test("续聊绑定同一持续目标，退出后回到普通项目对话", async ({ page }) => {
-  await installProfessionalMock(page);
-  const prefix = `/api/v1/projects/${PROJECT_ID}/director`;
-  const thread = { id: "same-thread", scope_type: "project", scope_entity_id: PROJECT_ID };
-  const receipts: Record<string, unknown>[] = [];
-  const normal = {
-    id: "active",
-    goal: "核对项目资料",
-    status: "waiting",
-    desired_state: "run",
-    current_plan_id: null,
-    source_thread_id: thread.id,
-  };
-  const paused = {
-    ...normal,
-    id: "paused",
-    goal: "暂停中的剪辑",
-    status: "paused",
-    desired_state: "pause",
-  };
-  await page.route(
-    (url) => url.pathname.startsWith(prefix + "/master-runs"),
-    (route) =>
-      route.fulfill({
-        json: new URL(route.request().url()).pathname.endsWith("/plans")
-          ? []
-          : new URL(route.request().url()).pathname.endsWith("/active")
-            ? normal
-            : { items: [normal, paused], next_offset: null },
-      }),
-  );
-  await page.route(
-    (url) => url.pathname.startsWith(prefix + "/threads"),
-    (route) => {
-      const req = route.request();
-      const path = new URL(req.url()).pathname;
-      if (req.method() === "POST" && path.endsWith("/messages")) {
-        expect(path).toBe(prefix + "/threads/" + thread.id + "/messages");
-        receipts.push(req.postDataJSON());
-        return route.fulfill({ status: 202, json: { thread_id: thread.id, turn_id: "turn" } });
-      }
-      if (path.endsWith("/requests")) {
-        return route.fulfill({ json: { turn: { status: "completed" } } });
-      }
-      return route.fulfill({ json: { ...thread, messages: [] } });
-    },
-  );
-  await page.goto(`/projects/${PROJECT_ID}`, { waitUntil: "domcontentloaded" });
-  const rail = page.getByRole("complementary", { name: "项目导演对话" });
-  const draft = rail.getByRole("textbox", { name: "给导演的想法" });
-  await rail.getByRole("button", { name: "创意助手工具" }).click();
-  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
-  await rail.getByRole("button", { name: "暂停中的剪辑", exact: true }).click();
-  await expect(rail.getByRole("button", { name: "继续讨论这个目标" })).toHaveCount(0);
-  await rail.getByRole("button", { name: "核对项目资料", exact: true }).click();
-  await draft.fill("先核对资料来源");
-  await rail.getByRole("button", { name: "继续讨论这个目标" }).click();
-  await expect(draft).toHaveValue("先核对资料来源");
-  expect(receipts).toHaveLength(0);
-  await rail.getByTestId("director-agent-send").click();
-  await expect.poll(() => receipts.length).toBe(1);
-  expect(receipts[0]).toMatchObject({
-    intent: "continue_goal",
-    master_run_id: normal.id,
-    content: "先核对资料来源",
-  });
-  await expect(draft).toHaveValue("");
-  await rail.getByRole("button", { name: "退出目标讨论" }).click();
-  await draft.fill("另说一句");
-  await rail.getByTestId("director-agent-send").click();
-  await expect.poll(() => receipts.length).toBe(2);
-  expect(receipts[1]).toMatchObject({ intent: "conversation", content: "另说一句" });
-  expect(receipts[1]).not.toHaveProperty("master_run_id");
-});
+type Schema = components["schemas"];
+type WorkType = NonNullable<Schema["ProjectRead"]["work_type"]>;
+type Episode = Schema["CompleteFilmEpisodePreview"];
+type Film = Schema["CompleteFilmPreview"];
+type Plan = Schema["PlanRead"];
+type Run = Schema["RunRead"];
+type AgentRequest = Schema["AgentRequest"];
 
-test("从目标进入剧本后只将点选的分集采纳绑定到该计划", async ({ page }) => {
-  await installProfessionalMock(page);
-  const base = `/api/v1/projects/${PROJECT_ID}`;
-  const root = base + "/director/master-runs";
-  const goal = {
-    id: "goal",
-    goal: "按剧本确定两集",
-    progress: { completed_steps: 0, required_steps: 1 },
-    status: "waiting",
-    desired_state: "run",
-    current_plan_id: "plan",
-    control_epoch: 3,
-    available_actions: ["pause", "cancel"],
-    revision: 5,
-  };
-  await page.route(
-    (u) => u.pathname.startsWith(root),
-    (r) => {
-      const path = new URL(r.request().url()).pathname;
-      if (path.endsWith("/plans"))
-        return r.fulfill({
-          json: [
-            {
-              id: "plan",
-              revision: 1,
-              decision_status: "accepted",
-              delivery_check: {
-                rule_id: "project_delivery_ready_v1",
-                work_type: "serial_comic",
-                targets: [],
-                planned_episode_count: 2,
-                output_slot: {
-                  flow_key: "episode_arrangement",
-                  step_key: "apply_episodes",
-                  field: "episode_ids",
-                },
-              },
+const projectPath = `/api/v1/projects/${PROJECT_ID}`;
+const directorPath = `${projectPath}/director`;
+const goalsPath = `${directorPath}/master-runs`;
+const goalPath = `${goalsPath}/film-run`;
+const thread: Schema["DirectorAgentThreadRef"] = {
+  id: "film-thread",
+  scope_type: "project",
+  scope_entity_id: PROJECT_ID,
+};
+const threadPath = `${directorPath}/threads/${thread.id}`;
+const date = "2026-11-27T00:00:00Z";
+const digest = "a".repeat(64);
+const videoPrompt = "镜头缓慢掠过亮起的灯廊";
+
+function step(
+  key: Schema["CompleteFilmStepPreview"]["key"],
+  number?: number,
+  generationKey?: string,
+) {
+  return {
+    key,
+    flow_key:
+      number === undefined
+        ? "complete_film.story"
+        : generationKey
+          ? `complete_film.media.${number}.${generationKey}`
+          : `complete_film.episode.${number}`,
+    episode_number: number,
+    generation_key: generationKey,
+    status: "proposed",
+    retryable: false,
+  } satisfies Schema["CompleteFilmStepPreview"];
+}
+
+function filmEpisode(number: number, title: string, subtitle: string, generated: boolean): Episode {
+  return {
+    episode_number: number,
+    title,
+    story_markdown: `# 第${number}集：${title}\n## 场景1：水巷\n### 镜头1：全景\n画面：${generated ? videoPrompt : "水面映着灯火"}\n时长：5`,
+    clips: [
+      {
+        source: generated
+          ? { kind: "generated_media", generation_key: "lantern-show" }
+          : {
+              kind: "asset_version",
+              asset_id: `asset-${number}`,
+              asset_version_id: `asset-version-${number}`,
+              asset_version_reference_id: `asset-reference-${number}`,
             },
-          ],
-        });
-      return r.fulfill({ json: path === root ? { items: [goal], next_offset: null } : goal });
-    },
-  );
-  let applies = 0;
-  await page.route(
-    (u) => u.pathname === base + "/story/proposals",
-    (r) =>
-      r.fulfill({
-        json:
-          r.request().method() === "GET"
-            ? []
-            : {
-                id: "story",
-                project_id: PROJECT_ID,
-                status: "pending",
-                summary: "两集",
-                created_at: new Date().toISOString(),
-                operations: [1, 2].map((n) => ({
-                  id: "e" + n,
-                  command: "story.upsert_episode",
-                  action: "create",
-                  key: "episode:" + n,
-                  payload: { episode_number: n, title: "灯会" + n, action: "create" },
-                  impact: "episode:" + n,
-                  rationale: "创建分集",
-                })),
-              },
-      }),
-  );
-  await page.route(
-    (u) => u.pathname === base + "/story/proposals/story/apply",
-    (r) => {
-      expect(r.request().postDataJSON()).toEqual({
-        decisions: [{ item_id: "e1", decision: "accepted" }],
-        arrangement_plan: { master_run_id: "goal", plan_id: "plan", control_epoch: 3 },
-      });
-      applies++;
-      return r.fulfill({ json: { accepted: ["e1"], rejected: [], failed: [] } });
-    },
-  );
-  await page.goto(`/projects/${PROJECT_ID}`);
-  await page.getByRole("button", { name: "创意助手工具" }).click();
-  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
-  await page.getByRole("link", { name: "按此计划采纳分集" }).click();
-  await expect(page.getByText(/此次采纳的分集将作为交付核验依据/)).toBeVisible();
-  await page.getByLabel("故事方向").fill("两集灯会");
-  await page.getByRole("button", { name: "手工编辑或导入" }).click();
-  await page.getByLabel("剧本文本").fill("# 第 1 集 — 灯会");
-  await page.getByTestId("story-proposal-create").click();
-  await expect(page.getByTestId("story-proposal-preview")).toBeVisible();
-  expect(applies).toBe(0);
-  await page.getByLabel("采用 分集 2", { exact: true }).uncheck();
-  await page.getByTestId("story-proposal-apply-selected").click();
-  await expect.poll(() => applies).toBe(1);
-});
-
-test("从已确认的未来分集计划进入剪辑，显式导出绑定同一计划", async ({ page }) => {
-  const state = await installProfessionalMock(page);
-  const base = `/api/v1/projects/${PROJECT_ID}`;
-  const master = base + "/director/master-runs";
-  const goal = {
-    id: "goal",
-    goal: "交付灯会两集",
-    status: "waiting",
-    desired_state: "run",
-    current_plan_id: "plan",
-    control_epoch: 1,
-    available_actions: ["pause", "cancel"],
-    revision: 2,
-  };
-  const plan = {
-    id: "plan",
-    decision_status: "accepted",
-    revision: 1,
-    delivery_check: {
-      rule_id: "project_delivery_ready_v1",
-      work_type: "serial_comic",
-      targets: [],
-      planned_episode_count: 2,
-      output_slot: {
-        flow_key: "episode_delivery",
-        step_key: "collect_exports",
-        field: "episode_exports",
+        duration_seconds: 5,
+        source_in_seconds: 0,
+        subtitle,
       },
-    },
-  };
-  await page.route(
-    (url) => url.pathname.startsWith(master),
-    (route) => {
-      const path = new URL(route.request().url()).pathname;
-      return route.fulfill({
-        json: path.endsWith("/plans")
-          ? [plan]
-          : path.endsWith("/goal")
-            ? goal
-            : { items: [goal], next_offset: null },
-      });
-    },
-  );
-  const cut = { ...state.editing.session, episode_id: "episode-2", name: "灯会第二集" };
-  await page.route(
-    (url) => url.pathname === base + "/edit-sessions",
-    (route) => route.fulfill({ json: [{ ...cut, clip_count: 1 }] }),
-  );
-  await page.route(
-    (url) => url.pathname === base + "/edit-sessions/" + EDIT_SESSION_ID,
-    (route) => route.fulfill({ json: cut }),
-  );
-  let rendered = 0;
-  await page.route(
-    (url) => url.pathname === base + "/final-film/render",
-    async (route) => {
-      expect(route.request().postDataJSON()).toEqual({
-        edit_session_id: EDIT_SESSION_ID,
-        expected_timeline_version: cut.version,
-        name: "V1 Final Film",
-        delivery_plan: { master_run_id: "goal", plan_id: "plan", control_epoch: 1 },
-      });
-      expect(await route.request().headerValue("Idempotency-Key")).toBe(
-        "plan-plan-1-" + "a".repeat(64),
-      );
-      rendered++;
-      return route.fulfill({
-        status: 202,
-        json: { status: "queued", node_run_id: "slot-run", attempt_no: 1 },
-      });
-    },
-  );
-  await page.goto(`/projects/${PROJECT_ID}`);
-  await page.getByRole("button", { name: "创意助手工具" }).click();
-  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
-  await expect(page.getByText(/依次交付第 1 至 2 集/)).toBeVisible();
-  await page.getByRole("link", { name: "按此计划导出分集" }).click();
-  await page.getByRole("button", { name: /灯会第二集/ }).click();
-  await expect(page.getByText(/本次分集导出将绑定已确认的计划/)).toBeVisible();
-  expect(rendered).toBe(0);
-  await page.getByTestId("export-final-film").click();
-  await expect.poll(() => rendered).toBe(1);
-});
-
-test("用户确认交付范围后查看系统核对结果和缺集原因", async ({ page }) => {
-  await installProfessionalMock(page);
-  const prefix = `/api/v1/projects/${PROJECT_ID}/director`;
-  let created = false,
-    confirmed = false;
-  const targets = [1, 2].map((n) => ({ episode_id: `e${n}`, episode_number: n }));
-  await page.route(
-    (url) => url.pathname.startsWith(prefix + "/master-runs"),
-    (route) => {
-      const path = new URL(route.request().url()).pathname;
-      expect(route.request().method()).toBe("GET");
-      if (path.endsWith("/plans"))
-        return route.fulfill({
-          json: [
-            {
-              id: "p",
-              revision: 1,
-              proposal_id: "proposal",
-              decision_ref: "item",
-              decision_status: confirmed ? "accepted" : "pending",
-              delivery_check: {
-                rule_id: "project_delivery_ready_v1",
-                work_type: "serial_comic",
-                targets,
-              },
+    ],
+    generations: generated
+      ? [
+          {
+            key: "lantern-show",
+            selection_rule: "approved_plan_technical_selection_v1",
+            draft_shot: { scene_number: 1, shot_number: 1 },
+            execution: {
+              stage: "video",
+              mode_id: "text_to_video",
+              prompt: videoPrompt,
+              requested_binding_id: "video-binding",
+              output: { aspect_ratio: "16:9", duration_seconds: 5, resolution: "720p" },
             },
-          ],
-        });
-      const goal = {
-        id: "run",
-        goal: "核对灯会两集交付",
-        status: confirmed ? "waiting" : "planning",
-        current_plan_id: confirmed ? "p" : null,
-        desired_state: "run",
-        revision: confirmed ? 3 : 1,
-        available_actions: ["pause", "cancel"],
-        last_verification: confirmed
-          ? {
-              source: "system",
-              satisfied: false,
-              checks: [
-                {
-                  rule_id: "project_delivery_ready_v1",
-                  satisfied: false,
-                  evidence_refs: [
-                    { episode_number: 2, blockers: ["DELIVERY_CURRENT_EXPORT_MISSING"] },
-                  ],
-                },
-              ],
-            }
-          : null,
-      };
-      return route.fulfill({ json: { items: created ? [goal] : [], next_offset: null } });
-    },
-  );
-  await page.route(
-    (url) => url.pathname === prefix + "/proposals/proposal/apply",
-    (route) => {
-      expect(route.request().postDataJSON()).toEqual({
-        decisions: [{ item_id: "item", decision: "accepted" }],
-      });
-      confirmed = true;
-      return route.fulfill({ json: { accepted: ["item"], rejected: [], failed: [] } });
-    },
-  );
-  await page.route(
-    (url) => url.pathname.startsWith(prefix + "/threads"),
-    (route) => {
-      const req = route.request();
-      const path = new URL(req.url()).pathname;
-      if (path.endsWith("/messages") && req.method() === "POST") {
-        expect(req.postDataJSON().intent).toBe("create_goal");
-        created = true;
-        return route.fulfill({
-          status: 202,
-          json: { thread_id: "thread", turn_id: "turn", status: "queued" },
-        });
-      }
-      if (path.endsWith("/requests"))
-        return route.fulfill({ json: { turn: { status: "completed" } } });
-      return route.fulfill({
-        json: { id: "thread", scope_type: "project", scope_entity_id: PROJECT_ID, messages: [] },
-      });
-    },
-  );
-  await page.goto(`/projects/${PROJECT_ID}`);
-  const panel = page.getByRole("complementary", { name: "项目导演对话" });
-  await panel.getByRole("button", { name: "创意助手工具" }).click();
-  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
-  await expect(panel.getByText("暂无持续目标")).toBeVisible();
-  await panel.getByRole("textbox", { name: "给导演的想法" }).fill("核对灯会两集交付");
-  await panel.getByRole("button", { name: "制定完整制作方案" }).click();
-  await expect(panel.getByText(/计划 v1.*第 1 集、第 2 集/)).toBeVisible();
-  expect(confirmed).toBe(false);
-  await panel.getByRole("button", { name: "确认交付范围" }).click();
-  await expect(panel.getByRole("button", { name: "核验已确认计划" })).toHaveCount(0);
-  await expect(panel.getByText("第 2 集 · 当前剪辑尚无对应成片")).toBeVisible();
-  await page.reload();
-  await panel.getByRole("button", { name: "创意助手工具" }).click();
-  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
-  await expect(panel.getByText("第 2 集 · 当前剪辑尚无对应成片")).toBeVisible();
-});
-
-test("在项目导演中控制同一目标并显式采用变更后的交付计划", async ({ page }) => {
-  await installProfessionalMock(page);
-  const prefix = `/api/v1/projects/${PROJECT_ID}/director`;
-  const writes: string[] = [];
-  const originalGoal = "核对原定两集";
-  const newGoal = "核对三集成片";
-  const currentCheck = {
-    rule_id: "project_delivery_ready_v1",
-    work_type: "serial_comic",
-    targets: [1, 2].map((n) => ({ episode_id: `e${n}`, episode_number: n })),
-  };
-  const original = {
-    id: "p1",
-    revision: 1,
-    decision_status: "accepted",
-    delivery_check: currentCheck,
-  };
-  const replacement = {
-    id: "p2",
-    revision: 2,
-    proposal_id: "replacement",
-    decision_ref: "item",
-    decision_status: "pending",
-    delivery_check: {
-      rule_id: "project_delivery_ready_v1",
-      work_type: "serial_comic",
-      planned_episode_count: 3,
-      output_slot: { field: "episode_exports" },
-    },
-    plan_data: {
-      goal: newGoal,
-      supersedes_plan_id: original.id,
-      change_reason: "节目增加一集",
-      flow_dispositions: {},
-      decision_basis: {
-        current_plan_id: original.id,
-        current_plan_revision: original.revision,
-        expected_run_revision: 5,
-        expected_control_epoch: 3,
-      },
-    },
-  };
-  let status = "waiting";
-  let epoch = 2;
-  let revision = 4;
-  let prepared = false;
-  let adopted = false;
-  await page.route(
-    (url) => url.pathname.startsWith(prefix + "/master-runs"),
-    (route) => {
-      const req = route.request();
-      const path = new URL(req.url()).pathname;
-      if (req.method() === "POST") {
-        const action = path.split("/").at(-1);
-        if (!action) throw new Error("目标操作路径缺失");
-        writes.push(action);
-        if (action === "plans") {
-          expect(req.postDataJSON()).toEqual({
-            expected_revision: 5,
-            current_plan_id: "p1",
-            goal: newGoal,
-            change_reason: "节目增加一集",
-            scope: "current_delivery",
-          });
-          prepared = true;
-          return route.fulfill({ status: 201, json: replacement });
+          },
+        ]
+      : [],
+    generation_facts: generated
+      ? {
+          "lantern-show": {
+            model_id: "fixture/video",
+            model_revision: "r1",
+            binding_id: "video-binding",
+            connection_revision_id: "connection-r1",
+            credential_revision_id: "credential-r1",
+            manifest_hash: digest,
+            wire_fingerprint: digest,
+            effective_prompt: videoPrompt,
+            output_aspect_ratio: "16:9",
+            output_resolution: "720p",
+            duration_seconds: 5,
+            egress: {
+              mode: "allowlisted",
+              policy_revision: 2,
+              policy_revision_id: "policy-r2",
+              actual_processing_location: "external",
+              destination_revision_id: "destination-r1",
+              destination_host: "media.example.test",
+              purpose: "video_generation",
+              required_purposes: ["video_generation"],
+              payload_summary: {
+                text_count: 1,
+                reference_count: 0,
+                file_count: 0,
+                fragment_count: 0,
+              },
+              source_eligibility: {
+                allowed: true,
+                status: "no_source_inputs",
+                eligibility_fingerprint: digest,
+              },
+              blockers: [],
+            },
+          },
         }
-        expect(req.postDataJSON()).toEqual({ expected_revision: revision, reason: "" });
-        const expected = revision++;
-        epoch++;
-        status = action === "pause" ? "paused" : action === "resume" ? "waiting" : "cancelled";
-        return route.fulfill({
-          json: {
-            master_run_id: "run",
-            operation: action,
-            expected_revision: expected,
-            result_revision: revision,
-            control_epoch: epoch,
-            status,
+      : {},
+    source_facts: generated
+      ? []
+      : [
+          {
+            clip_id: "film-clip-1",
+            artifact_id: `source-${number}`,
+            artifact_hash: digest,
+            media_kind: "image",
+            display_name: `第 ${number} 集的馆藏灯影`,
+          },
+        ],
+    outputs: subtitle ? ["mp4", "srt"] : ["mp4"],
+    changes: { story: "create", editing: "create" },
+    steps: [
+      ...(generated
+        ? [
+            step("generate_media", number, "lantern-show"),
+            step("adopt_media", number, "lantern-show"),
+          ]
+        : []),
+      step("save_edit", number),
+      step("queue_export", number),
+      step("deliver", number),
+    ],
+  };
+}
+
+function filmFor(workType: WorkType, title: string): Film {
+  const serial = workType === "serial_comic";
+  return {
+    title,
+    new_provider_calls: serial ? 1 : 0,
+    max_provider_calls: serial ? 1 : 0,
+    input_stale_reasons: [],
+    story_step: step("apply_story"),
+    episodes: [
+      filmEpisode(1, "水巷亮灯", workType === "animation_promo" ? "" : "灯火映水。", false),
+      ...(serial ? [filmEpisode(2, "桥头灯廊", "下一集来到桥头。", true)] : []),
+    ],
+  };
+}
+
+function initialRun(title: string): Run {
+  return {
+    id: "film-run",
+    project_id: PROJECT_ID,
+    source_thread_id: thread.id,
+    origin_turn_id: "turn-1",
+    goal: title,
+    status: "planning",
+    desired_state: "run",
+    revision: 1,
+    control_epoch: 0,
+    current_plan_id: null,
+    current_plan_revision: null,
+    wait_reason: null,
+    deadline_at: null,
+    finished_at: null,
+    archived_at: null,
+    progress: { completed_steps: 0, required_steps: 0 },
+    unresolved_external_count: 0,
+    available_actions: ["pause", "cancel"],
+  };
+}
+
+function planFor(run: Run, film: Film, previous?: Plan): Plan {
+  const revision = (previous?.revision ?? 0) + 1;
+  return {
+    id: `film-plan-${revision}`,
+    master_run_id: run.id,
+    revision,
+    schema_version: "complete_film_plan_v1",
+    plan_hash: digest,
+    decision_ref: `film-decision-${revision}`,
+    created_at: date,
+    proposal_id: `film-proposal-${revision}`,
+    decision_status: "pending",
+    plan_data: {
+      goal: film.title,
+      ...(previous && {
+        supersedes_plan_id: previous.id,
+        change_reason: "调整第二集的制作要求",
+        flow_dispositions: { "unfinished-episode": "supersede" },
+      }),
+      decision_basis: {
+        current_plan_id: run.current_plan_id,
+        current_plan_revision: run.current_plan_revision,
+        expected_run_revision: run.revision,
+        expected_control_epoch: run.control_epoch,
+      },
+    },
+    complete_film: film,
+  };
+}
+
+function applyPlan(run: Run, plan: Plan) {
+  plan.decision_status = "accepted";
+  run.goal = String(plan.plan_data.goal);
+  run.current_plan_id = plan.id;
+  run.current_plan_revision = plan.revision;
+  run.revision++;
+  run.control_epoch++;
+  if (run.desired_state === "run") {
+    run.status = "waiting";
+    run.wait_reason = "production_pending";
+  }
+  const film = plan.complete_film!;
+  if (film.story_step.status === "proposed") film.story_step.status = "pending";
+  for (const episode of film.episodes) {
+    for (const action of episode.steps) {
+      if (action.status === "proposed") action.status = "pending";
+    }
+  }
+}
+
+function finishEpisode(plan: Plan, number: number) {
+  expect(plan.decision_status).toBe("accepted");
+  plan.complete_film!.story_step.status = "succeeded";
+  const episode = plan.complete_film!.episodes.find((item) => item.episode_number === number)!;
+  for (const action of episode.steps) action.status = "succeeded";
+  episode.steps.find((action) => action.key === "deliver")!.receipt = {
+    export_id: `film-export-${number}`,
+    edit_session_id: `film-cut-${number}`,
+    artifact_id: `film-video-${number}`,
+    ...(episode.outputs[1] === "srt" && { subtitle_artifact_id: `film-subtitles-${number}` }),
+  };
+}
+
+async function installFilmConversation(
+  page: Page,
+  workType: WorkType,
+  title: string,
+  { accepted = false }: { accepted?: boolean } = {},
+) {
+  await installProfessionalMock(page);
+  const run = initialRun(title);
+  const initial = planFor(run, filmFor(workType, title));
+  if (accepted) applyPlan(run, initial);
+  const state = {
+    created: accepted,
+    rejectNextRevision: false,
+    run,
+    plan: initial,
+    planReads: 0,
+    messages: [] as AgentRequest[],
+    writes: [] as string[],
+    productionWrites: [] as string[],
+  };
+  const requests = new Map<string, Schema["AgentRequestState"]>();
+  const project: Schema["ProjectRead"] = {
+    id: PROJECT_ID,
+    workspace_id: WORKSPACE_ID,
+    name: title,
+    stage: "production",
+    aspect_ratio: "16:9",
+    target_platform: "web",
+    work_type: workType,
+    creative_goal: title,
+    audience: "本地文化展览观众",
+    planned_duration_seconds: null,
+    planned_episode_count: workType === "serial_comic" ? 2 : null,
+    provider_dispatch_frozen: false,
+    version: 1,
+    creative_profile: {
+      id: "film-profile",
+      project_id: PROJECT_ID,
+      selected_genre: null,
+      selected_style_ids: [],
+      selected_skill_ids: [],
+      selected_shot_language: null,
+      asset_slot_requirements: {},
+      strategy_snapshot: {},
+      version: 1,
+    },
+  };
+  await page.route(
+    (url) => url.pathname === projectPath,
+    (route) => route.fulfill({ json: project }),
+  );
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      path.startsWith(projectPath) &&
+      ["POST", "PATCH", "PUT", "DELETE"].includes(request.method()) &&
+      /\/(?:story|edit-sessions|final-film|production|shots)(?:\/|$)/.test(path)
+    ) {
+      state.productionWrites.push(path);
+    }
+  });
+
+  await page.route(
+    (url) => url.pathname.startsWith(directorPath + "/"),
+    (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const path = url.pathname;
+      const method = request.method();
+      const tracked =
+        path.startsWith(goalsPath) ||
+        path.startsWith(directorPath + "/threads") ||
+        path.startsWith(directorPath + "/proposals");
+      if (!tracked) return route.fallback();
+      expect(request.headers()["x-workspace-id"]).toBe(WORKSPACE_ID);
+
+      if (method === "POST" && path === `${threadPath}/messages`) {
+        const message: AgentRequest = request.postDataJSON();
+        state.messages.push(message);
+        state.writes.push(message.intent);
+        if (message.intent === "create_goal") state.created = true;
+        if (message.intent === "revise_goal") {
+          expect(message.master_run_id).toBe(run.id);
+          expect(message.expected_run_revision).toBe(run.revision);
+          expect(run.desired_state).toBe("pause");
+          if (state.rejectNextRevision) {
+            state.rejectNextRevision = false;
+            run.revision++;
+            return route.fulfill({
+              status: 409,
+              json: {
+                detail: "目标版本已变化",
+                details: { code: "MASTER_RUN_VERSION_CONFLICT", request_accepted: false },
+              },
+            });
+          }
+          const revised = filmFor(workType, message.content);
+          revised.story_step.status = "succeeded";
+          revised.episodes[0] = {
+            ...state.plan.complete_film!.episodes[0],
+            changes: { story: "retain", editing: "retain" },
+          };
+          revised.episodes[1].clips[0].subtitle = "桥头灯廊，延续旧街的灯俗。";
+          revised.episodes[1].changes.story = "retain";
+          state.plan = planFor(run, revised, initial);
+        }
+        const turnId = `turn-${state.messages.length}`;
+        const changesPlan = message.intent === "create_goal" || message.intent === "revise_goal";
+        const belongsToGoal = message.intent !== "conversation";
+        const acceptance: Schema["AgentAcceptance"] = {
+          thread_id: thread.id,
+          turn_id: turnId,
+          user_message_id: `user-${turnId}`,
+          master_run_id: belongsToGoal ? run.id : null,
+          status: "queued",
+          accepted_revision: 1,
+          read_url: `${directorPath}/turns/${turnId}`,
+          request_key: message.request_key,
+        };
+        requests.set(message.request_key, {
+          acceptance,
+          turn: {
+            thread_id: thread.id,
+            turn_id: turnId,
+            master_run_id: belongsToGoal ? run.id : null,
+            status: changesPlan ? "awaiting_user" : "completed",
+            transport_status: "completed",
+            plan_id: changesPlan ? state.plan.id : null,
+            proposal_ids: changesPlan ? [state.plan.proposal_id] : [],
+            proposal_item_ids: changesPlan ? [state.plan.decision_ref] : [],
+            retry_candidate: false,
+            model_calls: 1,
+            tool_calls: changesPlan ? 1 : 0,
+            version: 2,
           },
         });
+        return route.fulfill({ status: 202, json: acceptance });
       }
-      if (path.endsWith("/plans")) {
-        return route.fulfill({
-          json: [
-            prepared
-              ? {
-                  ...replacement,
-                  decision_status: adopted ? "accepted" : "pending",
-                }
-              : original,
-          ],
-        });
+      if (method === "GET" && path === `${threadPath}/requests`) {
+        const receipt = requests.get(url.searchParams.get("request_key") ?? "");
+        expect(receipt).toBeDefined();
+        return route.fulfill({ json: receipt });
       }
-      if (path.endsWith("/plans/p1")) return route.fulfill({ json: original });
-      return route.fulfill({
-        json: {
-          next_offset: null,
-          items: [
-            {
-              id: "run",
-              goal: adopted ? newGoal : originalGoal,
-              status,
-              revision,
-              control_epoch: epoch,
-              current_plan_id: adopted ? "p2" : "p1",
-              current_plan_revision: adopted ? 2 : 1,
-              desired_state:
-                status === "paused" ? "pause" : status === "cancelled" ? "cancel" : "run",
-              available_actions:
-                status === "paused"
-                  ? ["resume", "cancel", "replan"]
-                  : status === "cancelled"
-                    ? []
-                    : ["pause", "cancel"],
-            },
-          ],
-        },
-      });
+      if (method === "GET" && path === `${directorPath}/threads`) {
+        expect(url.searchParams.get("scope_entity_id")).toBe(PROJECT_ID);
+        expect(url.searchParams.get("scope_type")).toBe("project");
+        return route.fulfill({ json: thread });
+      }
+      if (method === "GET" && path === threadPath) {
+        const payload: Schema["DirectorAgentThreadRead"] = {
+          ...thread,
+          messages: [],
+          offset: 0,
+          limit: 20,
+          total: 0,
+          has_more: false,
+          has_previous: false,
+        };
+        return route.fulfill({ json: payload });
+      }
+      if (
+        method === "POST" &&
+        path === `${directorPath}/proposals/${state.plan.proposal_id}/apply`
+      ) {
+        const body: Schema["PartialApplyInput"] = request.postDataJSON();
+        const decision = body.decisions[0]?.decision;
+        if (decision !== "accepted" && decision !== "rejected") {
+          throw new Error("Complete-film proposal requires an explicit decision");
+        }
+        expect(body).toEqual({ decisions: [{ item_id: state.plan.decision_ref, decision }] });
+        expect(state.plan.decision_status).toBe("pending");
+        const result: Required<Schema["PartialApplyResult"]> = {
+          accepted: [],
+          rejected: [],
+          failed: [],
+        };
+        if (decision === "accepted") {
+          applyPlan(run, state.plan);
+          result.accepted.push(state.plan.decision_ref);
+        } else {
+          state.plan.decision_status = "rejected";
+          result.rejected.push(state.plan.decision_ref);
+        }
+        state.writes.push(decision);
+        return route.fulfill({ json: result });
+      }
+      if (
+        method === "POST" &&
+        [`${goalPath}/pause`, `${goalPath}/resume`, `${goalPath}/cancel`].includes(path)
+      ) {
+        const action = path.slice(goalPath.length + 1);
+        expect(request.postDataJSON()).toEqual({ expected_revision: run.revision, reason: "" });
+        const fromRevision = run.revision++;
+        run.control_epoch++;
+        run.status = action === "pause" ? "paused" : action === "resume" ? "waiting" : "cancelled";
+        run.desired_state = action === "pause" ? "pause" : action === "resume" ? "run" : "cancel";
+        run.available_actions =
+          action === "pause"
+            ? ["resume", "cancel"]
+            : action === "resume"
+              ? ["pause", "cancel"]
+              : [];
+        state.writes.push(action);
+        const receipt: Schema["ControlReceipt"] = {
+          master_run_id: run.id,
+          operation: action,
+          expected_revision: fromRevision,
+          result_revision: run.revision,
+          status: run.status,
+          desired_state: run.desired_state,
+          control_epoch: run.control_epoch,
+          unresolved_external_count: null,
+        };
+        return route.fulfill({ json: receipt });
+      }
+      if (method === "GET" && path === goalsPath) {
+        const result: Schema["RunPage"] = { items: state.created ? [run] : [], next_offset: null };
+        return route.fulfill({ json: result });
+      }
+      if (method === "GET" && path === goalPath) return route.fulfill({ json: run });
+      if (method === "GET" && path === `${goalPath}/plans`) {
+        state.planReads++;
+        return route.fulfill({ json: state.created ? [state.plan] : [] });
+      }
+      if (method === "GET" && path === `${goalPath}/plans/${initial.id}`) {
+        return route.fulfill({ json: initial });
+      }
+      expect(method, `Unexpected Director write: ${path}`).toBe("GET");
+      return route.fallback();
     },
   );
-  await page.route(prefix + "/proposals/replacement/apply", (route) => {
-    expect(route.request().postDataJSON()).toEqual({
-      decisions: [{ item_id: "item", decision: "accepted" }],
-    });
-    writes.push("apply");
-    adopted = true;
-    revision++;
-    epoch++;
-    return route.fulfill({ json: { accepted: ["item"], rejected: [], failed: [] } });
+  return state;
+}
+
+function composer(page: Page) {
+  return page.getByRole("complementary", { name: "项目导演对话" });
+}
+
+async function startFilm(page: Page, text: string) {
+  const panel = composer(page);
+  await panel.getByRole("textbox", { name: "给导演的想法" }).fill(text);
+  await panel.getByRole("button", { name: "制定完整制作方案" }).click();
+  const conversation = panel.getByRole("region", { name: "本次制作方案与进度" });
+  await expect(conversation.getByRole("button", { name: "确认方案并持续制作" })).toBeVisible();
+  return conversation;
+}
+
+async function openGoals(page: Page) {
+  const panel = composer(page);
+  await panel.getByRole("button", { name: "创意助手工具" }).click();
+  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
+  return panel.getByRole("region", { name: "项目持续目标" });
+}
+
+const cases: { workType: WorkType; title: string; episodeCount: number; output: string }[] = [
+  { workType: "animation_promo", title: "水巷宣传片", episodeCount: 1, output: "MP4" },
+  { workType: "single_comic", title: "灯影单集漫剧", episodeCount: 1, output: "MP4、SRT" },
+  { workType: "serial_comic", title: "两集水巷灯会", episodeCount: 2, output: "MP4、SRT" },
+];
+
+for (const { workType, title, episodeCount, output } of cases) {
+  test(`${title}在同一对话一次确认方案，只交付已完成的集`, async ({ page }) => {
+    const state = await installFilmConversation(page, workType, title);
+    await page.goto(`/projects/${PROJECT_ID}`);
+    const conversation = await startFilm(page, title);
+    let card = conversation.getByRole("region", { name: "完整制作方案" });
+    await expect(card.getByText(`共 ${episodeCount} 集。`, { exact: false })).toBeVisible();
+    await card.getByRole("button", { name: "第 1 集 · 水巷亮灯" }).click();
+    await expect(card.getByText(`交付${output}。`, { exact: false })).toBeVisible();
+    await card.getByRole("button", { name: "本集故事与片段安排" }).click();
+    await expect(card.getByText("第 1 集的馆藏灯影")).toBeVisible();
+    if (workType === "serial_comic") {
+      await card.getByRole("button", { name: "第 2 集 · 桥头灯廊" }).click();
+      await card.getByRole("button", { name: "第 1 项生成 · fixture/video" }).click();
+      await expect(card.getByText(videoPrompt, { exact: true })).toBeVisible();
+      await expect(card.getByText(/media\.example\.test/)).toBeVisible();
+      await expect(card.getByText(/本次预计新增 1 次供应商操作，目标累计上限 1 次/)).toBeVisible();
+    }
+    expect(state.writes).toEqual(["create_goal"]);
+    expect(state.messages[0]).toMatchObject({ intent: "create_goal", content: title });
+    await expect(card.getByRole("link", { name: "下载本集 MP4" })).toHaveCount(0);
+    await conversation.getByRole("button", { name: "确认方案并持续制作" }).click();
+    await expect(conversation.getByRole("button", { name: "确认方案并持续制作" })).toHaveCount(0);
+    await expect(conversation.getByText("待交付", { exact: true })).toBeVisible();
+    expect(state.writes).toEqual(["create_goal", "accepted"]);
+
+    finishEpisode(state.plan, 1);
+    if (episodeCount === 1) state.run.status = "succeeded";
+    await page.reload();
+    const goals = await openGoals(page);
+    card = goals.getByRole("region", { name: "完整制作方案" });
+    await card.getByRole("button", { name: "第 1 集 · 水巷亮灯" }).click();
+    const first = card.getByRole("region", { name: "第 1 集成片" });
+    const video = `${projectPath}/artifacts/film-video-1/content?workspace_id=${WORKSPACE_ID}`;
+    await expect(first.getByLabel("第 1 集成片播放器")).toHaveAttribute("src", video);
+    await expect(first.getByRole("link", { name: "下载本集 MP4" })).toHaveAttribute("href", video);
+    await expect(first.getByRole("link", { name: "查看本集成片与剪辑" })).toHaveAttribute(
+      "href",
+      new RegExp(`/projects/${PROJECT_ID}/edit\\?sessionId=film-cut-1`),
+    );
+    if (workType === "animation_promo") {
+      await expect(first.getByRole("link", { name: "下载本集字幕" })).toHaveCount(0);
+    } else {
+      await expect(first.getByRole("link", { name: "下载本集字幕" })).toHaveAttribute(
+        "href",
+        `${projectPath}/artifacts/film-subtitles-1/content?workspace_id=${WORKSPACE_ID}`,
+      );
+    }
+    if (workType === "serial_comic") {
+      await card.getByRole("button", { name: "第 2 集 · 桥头灯廊" }).click();
+      await expect(card.getByText("核验并交付文件 · 待开始")).toBeVisible();
+      await expect(card.getByRole("region", { name: "第 2 集成片" })).toHaveCount(0);
+      await expect(card.getByRole("link", { name: "下载本集 MP4" })).toHaveCount(1);
+      await expect(goals.getByText("待交付", { exact: true })).toBeVisible();
+    }
+    expect(state.productionWrites).toEqual([]);
+    expect(state.writes).toEqual(["create_goal", "accepted"]);
+  });
+}
+
+test("拒绝待确认方案后不创建执行，也不显示成片", async ({ page }) => {
+  const state = await installFilmConversation(page, "single_comic", "水巷灯影");
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const conversation = await startFilm(page, "水巷灯影");
+  await conversation.getByRole("button", { name: "拒绝计划" }).click();
+  await expect(conversation.getByText("此计划已拒绝")).toBeVisible();
+  await expect(conversation.getByRole("button", { name: "确认方案并持续制作" })).toHaveCount(0);
+  await expect(conversation.getByRole("link", { name: "下载本集 MP4" })).toHaveCount(0);
+  expect(state.run.current_plan_id).toBeNull();
+  expect(state.writes).toEqual(["create_goal", "rejected"]);
+  expect(state.productionWrites).toEqual([]);
+});
+
+test("收到其他项目的目标回执时不读取其方案", async ({ page }) => {
+  const state = await installFilmConversation(page, "single_comic", "水巷灯影");
+  state.run.project_id = "other-project";
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const panel = composer(page);
+  const draft = panel.getByRole("textbox", { name: "给导演的想法" });
+  await draft.fill("制定水巷灯影的制作方案");
+  await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === goalPath),
+    panel.getByRole("button", { name: "制定完整制作方案" }).click(),
+  ]);
+  await expect(draft).toHaveValue("");
+  await expect(panel.getByRole("region", { name: "完整制作方案" })).toHaveCount(0);
+  expect(state.planReads).toBe(0);
+  expect(state.productionWrites).toEqual([]);
+});
+
+test("暂停仍可讨论，修改冲突保留草稿，刷新后在原对话确认替换", async ({ page }) => {
+  const state = await installFilmConversation(page, "serial_comic", "两集水巷灯会", {
+    accepted: true,
+  });
+  finishEpisode(state.plan, 1);
+  await page.goto(`/projects/${PROJECT_ID}`);
+  let goals = await openGoals(page);
+  const panel = composer(page);
+  const draft = panel.getByRole("textbox", { name: "给导演的想法" });
+  await goals.getByRole("button", { name: "暂停目标" }).click();
+  await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
+  await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
+  await draft.fill("核对第二集字幕的文化用语");
+  await panel.getByTestId("director-agent-send").click();
+  await expect(draft).toHaveValue("");
+  expect(state.messages[0]).toMatchObject({
+    content: "核对第二集字幕的文化用语",
+    intent: "continue_goal",
+    master_run_id: state.run.id,
+    purpose: "discussion",
+  });
+  await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
+
+  const instruction = "保留第一集的成片，调整第二集的字幕";
+  const oldRevision = state.run.revision;
+  state.rejectNextRevision = true;
+  await draft.fill(instruction);
+  await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
+  await expect(panel.getByText("目标版本已变化", { exact: true })).toBeVisible();
+  await expect(draft).toHaveValue(instruction);
+  expect(state.plan.id).toBe("film-plan-1");
+  expect(state.messages[1]).toMatchObject({
+    intent: "revise_goal",
+    master_run_id: state.run.id,
+    expected_run_revision: oldRevision,
+    content: instruction,
   });
 
-  await page.goto(`/projects/${PROJECT_ID}`);
-  const director = page.getByRole("complementary", { name: "项目导演对话" });
-  await director.getByRole("button", { name: "创意助手工具" }).click();
-  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
-  const goal = director.getByRole("article");
-  await expect(goal.getByText(/计划 v1.*第 1 集、第 2 集/)).toBeVisible();
-  expect(writes).toEqual([]);
-  await goal.getByRole("button", { name: "暂停目标" }).click();
-  await expect(goal.getByText("已暂停")).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  expect(writes).toEqual(["pause"]);
+  await page.reload();
+  goals = await openGoals(page);
+  await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
+  await expect(draft).toHaveValue(instruction);
+  await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
+  await expect(goals.getByText("当前计划 v1，待确认 v2。")).toBeVisible();
+  expect(state.messages[2]).toMatchObject({
+    intent: "revise_goal",
+    master_run_id: state.run.id,
+    expected_run_revision: oldRevision + 1,
+    content: instruction,
+  });
+  expect(state.run.current_plan_id).toBe("film-plan-1");
+  const card = goals.getByRole("region", { name: "完整制作方案" });
+  await card.getByRole("button", { name: "第 1 集 · 水巷亮灯" }).click();
+  await expect(card.getByText("保留已有剪辑。")).toBeVisible();
+  await card.getByRole("button", { name: "第 2 集 · 桥头灯廊" }).click();
+  await card.getByRole("button", { name: "本集故事与片段安排" }).last().click();
+  await expect(card.getByText("5 秒 · 桥头灯廊，延续旧街的灯俗。")).toBeVisible();
+  expect(state.writes).toEqual(["pause", "continue_goal", "revise_goal", "revise_goal"]);
 
-  await goal.getByRole("button", { name: "调整目标或范围" }).click();
-  const editor = page.getByRole("dialog", { name: "拟定新计划" });
-  await expect(editor.getByRole("textbox", { name: "新目标" })).toHaveValue(originalGoal);
-  await editor.getByRole("textbox", { name: "新目标" }).fill(newGoal);
-  await editor.getByRole("combobox", { name: "新计划的交付范围" }).click();
-  await page.getByText("按当前作品安排更新范围", { exact: true }).last().click();
-  await editor.getByRole("textbox", { name: "调整说明" }).fill("节目增加一集");
-  expect(writes).toEqual(["pause"]);
-  await editor.getByRole("button", { name: "拟定交付计划" }).click();
-  await expect(editor).toBeHidden();
-  await expect(goal.getByText(originalGoal, { exact: true })).toBeVisible();
-  await expect(goal.getByText(/当前计划 v1.*第 1 集、第 2 集/)).toBeVisible();
-  await expect(goal.getByText(/计划 v2.*第 1 至 3 集/)).toBeVisible();
-  expect(writes).toEqual(["pause", "plans"]);
-
-  await goal.getByRole("button", { name: "确认更换计划" }).click();
-  await expect(goal.getByText(newGoal, { exact: true })).toBeVisible();
-  await expect(goal.getByText("已暂停")).toBeVisible();
-  await expect(goal.getByRole("link", { name: "按此计划导出分集" })).toHaveCount(0);
-  await goal.getByRole("button", { name: "恢复目标" }).click();
-  await expect(goal.getByRole("link", { name: "按此计划导出分集" })).toHaveAttribute(
-    "href",
-    /planId=p2/,
-  );
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  expect(writes).toEqual(["pause", "plans", "apply", "resume"]);
-
-  await goal.getByRole("button", { name: "取消目标" }).click();
+  await goals.getByRole("button", { name: "确认更换计划" }).click();
+  await expect(goals.getByRole("article", { name: instruction })).toBeVisible();
+  await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
+  await expect(card.getByRole("region", { name: "第 1 集成片" })).toBeVisible();
+  expect(state.run.current_plan_id).toBe("film-plan-2");
+  await goals.getByRole("button", { name: "恢复目标" }).click();
+  await expect(goals.getByText("待交付", { exact: true })).toBeVisible();
+  await goals.getByRole("button", { name: "取消目标" }).click();
   const cancel = page.getByRole("dialog", { name: "取消目标" });
   await expect(cancel.getByText(/已完成的成果和回执会保留/)).toBeVisible();
   await cancel.getByRole("button", { name: "返回" }).click();
   await expect(cancel).toBeHidden();
-  expect(writes).toEqual(["pause", "plans", "apply", "resume"]);
-  await goal.getByRole("button", { name: "取消目标" }).click();
+  expect(state.writes).toEqual([
+    "pause",
+    "continue_goal",
+    "revise_goal",
+    "revise_goal",
+    "accepted",
+    "resume",
+  ]);
+  await goals.getByRole("button", { name: "取消目标" }).click();
   await cancel.getByRole("button", { name: "确认取消目标" }).click();
-  await expect(goal.getByText("已取消")).toBeVisible();
-  expect(writes).toEqual(["pause", "plans", "apply", "resume", "cancel"]);
+  await expect(goals.getByText("已取消", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "退出目标讨论" }).click();
+  await draft.fill("另讨论展览导语");
+  await panel.getByTestId("director-agent-send").click();
+  await expect.poll(() => state.messages.length).toBe(4);
+  expect(state.messages[3]).toMatchObject({ intent: "conversation", content: "另讨论展览导语" });
+  expect(state.messages[3]).not.toHaveProperty("master_run_id");
+  expect(state.productionWrites).toEqual([]);
 });

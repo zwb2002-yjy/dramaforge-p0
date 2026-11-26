@@ -1,7 +1,5 @@
 import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindingSelect";
 import { EgressSummary } from "../../components/EgressSummary";
-import { ActionLink } from "../../components/ui";
-import { apiGet } from "../../lib/api";
 import {
   PageHeader,
   Disclosure,
@@ -76,7 +74,6 @@ import {
 } from "./api";
 
 type EditingWorkspaceProps = {
-  deliveryPlan?: Pick<components["schemas"]["DeliveryPlanRef"], "master_run_id" | "plan_id">;
   projectId: string;
   workType?: string | null;
   projectScopeUnavailable?: boolean;
@@ -174,7 +171,6 @@ const EDIT_SESSION_STATUS_LABEL: Record<string, string> = {
  * after that, all editing state comes from the exact persisted session query.
  */
 export function EditingWorkspace({
-  deliveryPlan,
   projectId,
   workType,
   projectScopeUnavailable = false,
@@ -239,37 +235,6 @@ export function EditingWorkspace({
     }
     return () => showSubject(null);
   }, [showSubject, episodeId, episodeLabel, selectedSession, hasSession, scopeReady]);
-  const boundGoal = useQuery({
-    queryKey: [...queryKeys.director.goals(projectId), deliveryPlan?.master_run_id],
-    queryFn: ({ signal }) =>
-      apiGet<components["schemas"]["RunRead"]>(
-        `/api/v1/projects/${projectId}/director/master-runs/${deliveryPlan!.master_run_id}`,
-        undefined,
-        signal,
-      ),
-    enabled: Boolean(deliveryPlan),
-    retry: false,
-  });
-  const boundReady =
-    !deliveryPlan ||
-    (boundGoal.data?.current_plan_id === deliveryPlan.plan_id &&
-      boundGoal.data?.desired_state === "run" &&
-      ["waiting", "running"].includes(boundGoal.data.status) &&
-      Boolean(persistedSession.data?.episode_id));
-  const boundNotice = deliveryPlan && (
-    <p role="status">
-      关联交付目标 · {boundGoal.data?.goal ?? (boundGoal.isError ? "无法读取目标" : "读取中")}。
-      {boundReady ? "本次分集导出将绑定已确认的计划。" : "请选择当前计划下已保存的分集剪辑。"}{" "}
-      <ActionLink
-        to="/projects/$projectId/edit"
-        params={{ projectId }}
-        search={{ sessionId }}
-        tone="ghost"
-      >
-        取消关联
-      </ActionLink>
-    </p>
-  );
   const currentSessionVersion = persistedSession.data?.version;
   const [publicPickerOpen, setPublicPickerOpen] = useState(false);
   const [publicDraftKinds, setPublicDraftKinds] = useState<PublicVisualKinds>(() => new Map());
@@ -350,10 +315,6 @@ export function EditingWorkspace({
     pending: finalFilmPending,
     error: finalFilmError,
   } = useFinalFilmExport({
-    deliveryPlan:
-      deliveryPlan && boundReady && boundGoal.data
-        ? { ...deliveryPlan, control_epoch: boundGoal.data.control_epoch }
-        : undefined,
     projectId,
     sessionId,
     version: currentSessionVersion,
@@ -501,7 +462,6 @@ export function EditingWorkspace({
         data-testid="editing-workspace"
         data-session-id={sessionId}
       >
-        {boundNotice}
         <PageHeader
           title="剪辑成片"
           actions={
@@ -529,11 +489,7 @@ export function EditingWorkspace({
                   data-testid="export-final-film"
                   onClick={() => void runFinalFilmExport()}
                   disabled={
-                    !boundReady ||
-                    dirty ||
-                    !draft.clips.length ||
-                    finalFilmPending !== null ||
-                    save.isPending
+                    dirty || !draft.clips.length || finalFilmPending !== null || save.isPending
                   }
                 >
                   {finalFilmPending === "prepare"
@@ -595,7 +551,6 @@ export function EditingWorkspace({
             <Button
               type="button"
               disabled={
-                !boundReady ||
                 Boolean(finalFilmPending) ||
                 preparationPreview.blockers.length > 0 ||
                 selectedKeys.length !== preparationPreview.operations.length
@@ -1372,7 +1327,6 @@ export function EditingWorkspace({
       >
         <span data-testid="editing-read-only">{copy.readOnlySource}</span>
       </PageHeader>
-      {boundNotice}
       <EditingSessionPicker projectId={projectId} onSelect={onSessionSelected} />
       <Card className="editing-create-session">
         <SectionHeader title="新建剪辑" />

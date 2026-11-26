@@ -12,15 +12,12 @@ import {
   assetDecisionKey,
   createAssetDraft,
   listAssetProduction,
-  listAssetProductionGoals,
   previewAssetProduction,
   submitAssetProduction,
   type AssetRead,
   type AssetPlanInput,
   type AssetPlan,
 } from "./api";
-import { productionGoalUnavailable, type ProductionPlanRef } from "../director/api";
-import { ProductionGoalSelect } from "../director/ProductionGoalSelect";
 
 export function NewAssetSetting({
   projectId,
@@ -154,14 +151,6 @@ export function AssetProductionPanel({
           },
         };
   const show = preview && JSON.stringify(input) === JSON.stringify(preview.input) ? preview : null;
-  const [deliveryPlan, setDeliveryPlan] = useState<ProductionPlanRef>();
-  const productionGoals = useQuery({
-    queryKey: ["asset-production-goals", projectId, asset.id],
-    queryFn: ({ signal }) => listAssetProductionGoals(projectId, asset.id, signal),
-    enabled: Boolean(show),
-    retry: false,
-  });
-  const unavailableGoal = productionGoalUnavailable(deliveryPlan, productionGoals.data);
   const planQuery = useMutation({
     mutationFn: async (decision: AssetPlanInput) => ({
       input: decision,
@@ -172,9 +161,8 @@ export function AssetProductionPanel({
   });
   const send = useMutation({
     mutationFn: () => {
-      if (!show || show.plan.egress.blockers.length || unavailableGoal)
-        throw Error("请先重新预览并核对许可");
-      return submitAssetProduction(projectId, asset.id, show.input, show.plan, deliveryPlan);
+      if (!show || show.plan.egress.blockers.length) throw Error("请先重新预览并核对许可");
+      return submitAssetProduction(projectId, asset.id, show.input, show.plan);
     },
     retry: false,
     onSettled: () => {
@@ -184,7 +172,6 @@ export function AssetProductionPanel({
       setPreview(null);
       setBindingId("");
       setVoiceId("");
-      setDeliveryPlan(undefined);
     },
   });
   return (
@@ -234,12 +221,6 @@ export function AssetProductionPanel({
       {planQuery.error && <p role="alert">{planQuery.error.message}</p>}
       {show && (
         <section aria-label="素材制作预览">
-          <ProductionGoalSelect
-            goals={productionGoals.data ?? []}
-            value={deliveryPlan}
-            onChange={setDeliveryPlan}
-            standaloneLabel="只制作此素材"
-          />
           <p>
             {show.plan.model_id} · 最多 {show.plan.max_provider_operations}{" "}
             次模型请求。费用按该模型的账号规则结算。
@@ -253,12 +234,7 @@ export function AssetProductionPanel({
           )}
           <EgressSummary egress={show.plan.egress} />
           <Button
-            disabled={
-              !!show.plan.egress.blockers.length ||
-              send.isPending ||
-              productionGoals.isPending ||
-              unavailableGoal
-            }
+            disabled={!!show.plan.egress.blockers.length || send.isPending}
             onClick={() => send.mutate()}
           >
             确认按此预览生成{media}

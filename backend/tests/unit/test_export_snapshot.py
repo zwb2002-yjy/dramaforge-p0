@@ -6,8 +6,9 @@ from uuid import uuid4
 
 import pytest
 from app.editing.adapter import EditingAdapter
+from app.editing.timeline_schema import timeline_hash
 from app.execution.models import Artifact
-from app.production.session_exports import SessionExports, timeline_hash
+from app.production.session_exports import SessionExports
 from app.shared.errors import ValidationAppError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request

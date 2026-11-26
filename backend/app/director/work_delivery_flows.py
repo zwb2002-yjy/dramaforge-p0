@@ -1,4 +1,4 @@
-"""The confirmed production path for each institutional work type."""
+"""Definitions and evidence readers for historical work delivery flows."""
 
 from __future__ import annotations
 
@@ -14,20 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, ProjectCreativeProfile
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.delivery_verification import (
-    DeliveryPackage,
     DeliveryTarget,
     EpisodeArrangementSlot,
     ProjectDeliveryGoal,
-    WorkEditFacts,
-    WorkEditVerifier,
-    WorkProductionVerifier,
     WorkReferenceReader,
 )
 
 if TYPE_CHECKING:
-    from app.director.business_flows import BusinessFlowDefinition, BusinessFlowService
-    from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
-    from app.director.promo_review import PromoCultureReviewRead
+    from app.director.business_flows import BusinessFlowDefinition
 
 WORK_DELIVERY_KEYS = {
     "animation_promo": "animation_promo_v1",
@@ -211,6 +205,8 @@ async def read_story_scope(
                             "shot_type": shot.shot_type, "dialogue": shot.dialogue,
                             "duration": str(shot.duration_seconds),
                             "roles": (shot.director_state or {}).get("production_participations"),
+                            **({"image_prompt": shot.image_prompt} if shot.image_prompt else {}),
+                            **({"video_prompt": shot.video_prompt} if shot.video_prompt else {}),
                         } for shot in shots],
                     ]),
                 )
@@ -226,177 +222,6 @@ def story_delivery_targets(scope: StoryScope) -> list[DeliveryTarget]:
         DeliveryTarget(episode_id=item.episode_id, episode_number=item.episode_number)
         for item in scope
     ]
-
-
-async def reconcile_work_delivery(
-    *,
-    flows: BusinessFlowService,
-    run: DirectorMasterRun,
-    plan: DirectorMasterRunPlan,
-    goal: ProjectDeliveryGoal,
-    story: StoryScope | None,
-    packages: list[DeliveryPackage],
-    read_production: WorkProductionVerifier,
-    read_edit: WorkEditVerifier,
-    read_references: WorkReferenceReader,
-) -> WorkDeliveryWait | None:
-    """Observe business facts within the existing approved delivery transaction."""
-    from app.director.business_flows import DomainFlowObservation, content_hash
-
-    flow_key = WORK_DELIVERY_KEYS[goal.work_type]
-    instance = await flows.effective_flow(run=run, plan=plan, flow_key=flow_key)
-    if instance is None:
-        return WorkDeliveryWait("WORK_DELIVERY_FLOW_UNAVAILABLE")
-    steps = {step.step_key: step for step in await flows.steps(instance.id) if step.required}
-    if set(steps) != set(work_delivery_steps(goal.work_type)):
-        return WorkDeliveryWait("WORK_DELIVERY_FLOW_UNAVAILABLE")
-
-    async def record(key: str, observation: DomainFlowObservation) -> None:
-        await flows.record_domain_observation(
-            run=run, instance=instance, step=steps[key], observation=observation,
-        )
-
-    recorded = steps["adopt_story"].result_refs
-    frozen = instance.input_data.get("story_scope")
-    if recorded:
-        if len(recorded) != 1 or not isinstance(recorded[0], dict):
-            return WorkDeliveryWait("WORK_STORY_SCOPE_UNAVAILABLE")
-        frozen = recorded[0].get("story_scope")
-    if story is None:
-        await record("adopt_story", DomainFlowObservation(
-            "waiting_user", "WORK_STORY_APPLY_REQUIRED",
-        ))
-        affected = story_scope_changes(frozen, None)
-        return WorkDeliveryWait(
-            "WORK_STORY_SCOPE_CHANGED" if frozen else "WORK_STORY_APPLY_REQUIRED", affected,
-        )
-    snapshot = _STORY_SCOPE.dump_python(story, mode="json")
-    if frozen is not None and frozen != snapshot:
-        return WorkDeliveryWait("WORK_STORY_SCOPE_CHANGED", story_scope_changes(frozen, story))
-    shot_ids = tuple(shot_id for episode in story for shot_id in episode.shot_ids)
-    story_receipt = {"story_scope": snapshot, "scope_hash": content_hash(snapshot)}
-    await record("adopt_story", DomainFlowObservation("succeeded", references=[story_receipt]))
-
-    scoped_shots: dict[UUID | None, tuple[UUID, ...]] = {
-        episode.episode_id: episode.shot_ids for episode in story
-    }
-    if goal.work_type == "animation_promo":
-        scoped_shots = {None: shot_ids}
-    edits: list[WorkEditFacts] = []
-    missing_edits: list[int] = []
-    if {package.episode_id for package in packages} == set(scoped_shots):
-        for package in packages:
-            edit = await read_edit(
-                project_id=run.project_id, package=package,
-                shot_ids=scoped_shots[package.episode_id],
-            )
-            if edit is not None:
-                edits.append(edit)
-            elif package.episode_number is not None:
-                missing_edits.append(package.episode_number)
-    if len(edits) != len(scoped_shots):
-        progress = await read_production(
-            project_id=run.project_id, selected=None, shot_ids=shot_ids,
-        )
-        states = set(progress.progress.values())
-        projected = {str(shot_id): state for shot_id, state in progress.progress.items()}
-        unknown = "unknown_submission" in states
-        reason = "WORK_MEDIA_SELECTION_REQUIRED"
-        if unknown:
-            reason = "WORK_PRODUCTION_UNRESOLVED"
-        elif "producing" in states:
-            reason = "WORK_SHOT_PRODUCTION_PENDING"
-        elif "review_required" in states:
-            reason = "WORK_REVIEW_REQUIRED"
-        elif "authorization_required" in states:
-            reason = "WORK_MEDIA_AUTHORIZATION_REQUIRED"
-        await record("produce_shots", DomainFlowObservation(
-            "waiting_execution" if unknown or "producing" in states else "waiting_user",
-            "unknown_submission" if unknown else reason,
-            unresolved_external=unknown,
-            evidence={"shot_progress": projected},
-        ))
-        return WorkDeliveryWait(reason, tuple(missing_edits))
-
-    selected = tuple(sorted({source for edit in edits for source in edit.shot_media}))
-    reused = [source for edit in edits for source in edit.reused_media]
-    production = await read_production(project_id=run.project_id, selected=selected)
-    if production.unresolved_operation_ids:
-        unresolved = [str(value) for value in production.unresolved_operation_ids]
-        await record("produce_shots", DomainFlowObservation(
-            "waiting_execution", "unknown_submission", unresolved_external=True,
-            evidence={"operation_ids": unresolved},
-        ))
-        return WorkDeliveryWait("WORK_PRODUCTION_UNRESOLVED")
-    if set(production.candidates) != set(selected):
-        await record("produce_shots", DomainFlowObservation(
-            "waiting_user", "WORK_SHOT_PRODUCTION_REQUIRED",
-        ))
-        return WorkDeliveryWait("WORK_SHOT_PRODUCTION_REQUIRED")
-    reference_scope = await story_reference_basis(story, run.project_id, read_references)
-    if steps["produce_shots"].status == "succeeded":
-        attempts = await flows.attempts(steps["produce_shots"].id)
-        receipt = attempts[0].receipt_ref if len(attempts) == 1 else None
-        previous = receipt.get("reference_scope") if receipt is not None else None
-        if not isinstance(previous, dict):
-            return WorkDeliveryWait("WORK_STORY_SCOPE_UNAVAILABLE")
-        changed = tuple(
-            episode.episode_number for episode in story
-            if previous.get(str(episode.episode_number))
-            != reference_scope[str(episode.episode_number)]
-        )
-        if changed:
-            return WorkDeliveryWait("WORK_STORY_SCOPE_CHANGED", changed)
-    await record("produce_shots", DomainFlowObservation(
-        "succeeded", evidence={"reference_scope": reference_scope},
-        references=[*(production.candidates[item] for item in selected), *reused],
-    ))
-    if set(production.adopted) != set(selected):
-        await record("review_shots", DomainFlowObservation("waiting_user", "WORK_REVIEW_REQUIRED"))
-        return WorkDeliveryWait("WORK_REVIEW_REQUIRED")
-    await record("review_shots", DomainFlowObservation(
-        "succeeded", references=[*(production.adopted[item] for item in selected), *reused],
-    ))
-    await record("save_edit", DomainFlowObservation(
-        "succeeded", references=[edit.receipt for edit in edits],
-    ))
-    if any(package.blockers for package in packages):
-        await record("export_film", DomainFlowObservation("waiting_user", "WORK_EXPORT_REQUIRED"))
-        return WorkDeliveryWait("WORK_EXPORT_REQUIRED")
-    await record("export_film", DomainFlowObservation(
-        "succeeded", references=[package.model_dump(mode="json") for package in packages],
-    ))
-    return None
-
-
-async def reconcile_promo_culture(
-    *, flows: BusinessFlowService, run: DirectorMasterRun, plan: DirectorMasterRunPlan,
-    review: PromoCultureReviewRead,
-) -> None:
-    from app.director.business_flows import DomainFlowObservation
-
-    instance = await flows.effective_flow(
-        run=run, plan=plan, flow_key=WORK_DELIVERY_KEYS["animation_promo"],
-    )
-    if instance is None:
-        return
-    step = next((
-        item for item in await flows.steps(instance.id) if item.step_key == PROMO_REVIEW_STEP
-    ), None)
-    if step is None:
-        return
-    accepted = review.status == "accepted"
-    reason = (
-        "WORK_CULTURE_REVIEW_REJECTED" if review.status == "rejected"
-        else "WORK_CULTURE_REVIEW_PENDING"
-    )
-    await flows.record_domain_observation(
-        run=run, instance=instance, step=step,
-        observation=DomainFlowObservation(
-            "succeeded" if accepted else "waiting_user", None if accepted else reason,
-            references=[review.model_dump(mode="json")],
-        ),
-    )
 
 
 def story_scope_changes(frozen: object, observed: StoryScope | None) -> tuple[int, ...]:

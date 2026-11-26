@@ -22,7 +22,6 @@ from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.config import get_settings
-from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.production_commands import ExecutionBody
 from app.director.agent_service import (
@@ -59,6 +58,7 @@ from app.director.suggestion import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
+from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import SourceMediaInput
@@ -217,7 +217,6 @@ class DirectorRuntimeDelegationBody(BaseModel):
     execution: ExecutionBody
     authorization_expires_at: datetime
     max_steps: int = Field(default=6, ge=3, le=8)
-    delivery_plan: DeliveryPlanRef | None = None
 
 
 class DirectorAgentThreadRef(BaseModel):
@@ -383,7 +382,8 @@ async def apply_director_agent_proposal(
 ) -> PartialApplyResult:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     proposal = await _director_proposal(session, project_id=project_id, proposal_id=proposal_id)
-    result = await ProposalService(session, actor=user).partial_apply(
+    service = ProposalService(session, actor=user, film_production=FilmProduction(session))
+    result = await service.partial_apply(
         project=project, proposal_id=proposal.id, apply_input=body,
     )
     await session.commit()
@@ -399,6 +399,7 @@ async def _agent_service(
         factory,
         actor_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
         model_tools=DirectorModelTools(factory),
+        film_production_factory=FilmProduction,
     )
     # The Agent uses short, scoped transactions from its own factory. Release
     # the inbound auth/project read transaction before any model network call.
@@ -690,8 +691,6 @@ async def delegate_shot_execution_to_director(
     _csrf: CsrfDep,
 ) -> DirectorTurnRead:
     """Authorize one frozen plan; the Director stops again at the next gate."""
-    from app.production.application.facts import ProductionFacts
-
     project = await ProjectService(session).get_project_for_owner(
         project_id=project_id, actor=user,
     )
@@ -705,8 +704,6 @@ async def delegate_shot_execution_to_director(
         execution=body.execution,
         authorization_expires_at=body.authorization_expires_at,
         max_steps=body.max_steps,
-        delivery_plan=body.delivery_plan,
-        read_references=ProductionFacts(session).work_delivery_verifiers()[2],
     )
     await session.refresh(turn)
     result = DirectorTurnRead.from_model(turn)

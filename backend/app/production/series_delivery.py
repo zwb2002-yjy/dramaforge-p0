@@ -17,9 +17,9 @@ from app.contracts.delivery_verification import (
 )
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
+from app.editing.timeline_schema import timeline_hash
 from app.execution.models import Artifact, NodeRun
 from app.production.delivery_graph import EDIT_RENDER_NODE, FINAL_FILM_FORMAT, FINAL_FILM_NODE
-from app.production.session_exports import timeline_hash
 
 
 class EpisodePackage(DeliveryPackage):

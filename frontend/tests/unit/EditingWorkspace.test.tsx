@@ -1129,11 +1129,21 @@ describe("EditingWorkspace", () => {
   });
 
   it("exports Final Film from the persisted EditSession timeline with idempotency", async () => {
-    const calls: Array<{ method: string; url: string; headers?: Record<string, string> }> = [];
+    const calls: Array<{
+      method: string;
+      url: string;
+      headers: Record<string, string>;
+      body?: unknown;
+    }> = [];
     mockEditingFetch((input, init) => {
       const url = String(input);
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      calls.push({ method: init?.method ?? "GET", url, headers });
+      calls.push({
+        method: init?.method ?? "GET",
+        url,
+        headers,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
       if (url.endsWith(`/edit-sessions/${SESSION_ID}`) && (init?.method ?? "GET") === "GET") {
         return json(persistedSession());
       }
@@ -1204,6 +1214,11 @@ describe("EditingWorkspace", () => {
     expect(result).toHaveTextContent("15.233");
     const renderCall = calls.find((call) => call.url.endsWith("/final-film/render"));
     expect(renderCall?.method).toBe("POST");
+    expect(renderCall?.body).toEqual({
+      edit_session_id: SESSION_ID,
+      expected_timeline_version: 1,
+      name: "V1 Final Film",
+    });
     expect(renderCall?.headers?.["Idempotency-Key"]).toBe(
       `final-${SESSION_ID}-1-${"a".repeat(64)}`,
     );

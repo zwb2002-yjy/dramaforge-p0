@@ -14,7 +14,6 @@ import {
   renderFinalFilm,
   type FinalFilmRead,
   type FinalFilmJobRead,
-  type DeliveryPlanRef,
 } from "./api";
 
 function wait(signal: AbortSignal): Promise<void> {
@@ -75,13 +74,11 @@ export function useFinalFilmExport({
   sessionId,
   version,
   dirty,
-  deliveryPlan,
 }: {
   projectId: string;
   sessionId?: string;
   version?: number;
   dirty: boolean;
-  deliveryPlan?: DeliveryPlanRef;
 }) {
   const client = useQueryClient();
   const [result, setResult] = useState<FinalFilmRead | null>(null);
@@ -219,16 +216,8 @@ export function useFinalFilmExport({
       }
       setPending("render");
       // The preparation fingerprint already binds the saved session and version.
-      const renderKey = deliveryPlan
-        ? `plan-${deliveryPlan.plan_id}-${deliveryPlan.control_epoch}-${prepared.preparation_fingerprint}`
-        : `final-${sessionId}-${exactVersion}-${prepared.preparation_fingerprint}`;
-      const queued = await renderFinalFilm(
-        projectId,
-        sessionId,
-        exactVersion,
-        renderKey,
-        ...(deliveryPlan ? ([deliveryPlan] as const) : []),
-      );
+      const renderKey = `final-${sessionId}-${exactVersion}-${prepared.preparation_fingerprint}`;
+      const queued = await renderFinalFilm(projectId, sessionId, exactVersion, renderKey);
       void client.invalidateQueries({ queryKey: historyKey });
       if (!current()) return;
       const film = await waitForFilm(projectId, queued, signal);

@@ -1,5 +1,4 @@
 import {
-  ActionLink,
   Button,
   Checkbox,
   Disclosure,
@@ -14,8 +13,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
-import { apiGet } from "../../lib/api";
-import type { components } from "../../shared/api/generated";
 import { queryKeys } from "../../lib/queryKeys";
 import { timeOfDayLabel } from "../../lib/sceneLabels";
 import {
@@ -24,7 +21,6 @@ import {
   fetchScriptWorkspace,
   generateStoryProposal,
   listStoryProposals,
-  type ArrangementPlanRef,
   type ScriptWorkspaceRead,
   type StoryProposalOperation,
   type StoryProposalRead,
@@ -37,7 +33,6 @@ import { WORK_TYPE_LABELS } from "../project/projectIntent";
 import "./script-workspace.css";
 
 type ScriptWorkspaceProps = {
-  arrangementPlan?: ArrangementPlanRef;
   projectId: string;
   project?: Pick<ProjectRead, "workspace_id" | "work_type" | "creative_goal" | "audience">;
   /** Leave the Script workspace for one imported Scene. */
@@ -318,31 +313,8 @@ function ProposalOperationDetails({ operation }: { operation: StoryProposalOpera
   return null;
 }
 
-export function ScriptWorkspace({
-  projectId,
-  project,
-  arrangementPlan,
-  onOpenScene,
-}: ScriptWorkspaceProps) {
+export function ScriptWorkspace({ projectId, project, onOpenScene }: ScriptWorkspaceProps) {
   const queryClient = useQueryClient();
-  const destination = useQuery({
-    queryKey: [...queryKeys.director.goals(projectId), arrangementPlan?.master_run_id],
-    queryFn: ({ signal }) =>
-      apiGet<components["schemas"]["RunRead"]>(
-        `/api/v1/projects/${projectId}/director/master-runs/${arrangementPlan!.master_run_id}`,
-        undefined,
-        signal,
-      ),
-    enabled: Boolean(arrangementPlan),
-    retry: false,
-  });
-  const bindingReady =
-    !arrangementPlan ||
-    (destination.data?.current_plan_id === arrangementPlan.plan_id &&
-      destination.data.control_epoch === arrangementPlan.control_epoch &&
-      destination.data.desired_state === "run" &&
-      ["waiting", "running"].includes(destination.data.status));
-
   const draftKey = project ? `df.story-draft.${project.workspace_id}.${projectId}` : null;
   const restoredDraft = useMemo(() => readManualStoryDraft(draftKey), [draftKey]);
   const [editedDraft, setEditedDraft] = useState<ManualStoryDraft | null>(null);
@@ -473,23 +445,11 @@ export function ScriptWorkspace({
     }: {
       proposalId: string;
       decisions: Array<{ item_id: string; decision: "accepted" | "rejected" }>;
-    }) =>
-      applyStoryProposal(
-        projectId,
-        proposalId,
-        decisions,
-        ...(arrangementPlan ? ([arrangementPlan] as const) : []),
-      ),
+    }) => applyStoryProposal(projectId, proposalId, decisions),
     onSuccess: (result) => {
-      if (arrangementPlan)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
       const accepted = result.accepted?.length ?? 0;
       const rejected = result.rejected?.length ?? 0;
       const failed = result.failed?.length ?? 0;
-      if (failed && arrangementPlan)
-        setApplyError(
-          result.failed?.map((f) => String(f.error ?? f.code ?? "分集采纳失败")).join("；") ?? null,
-        );
       setApplyMessage(
         `故事更新完成：采用 ${accepted}，拒绝 ${rejected}${failed ? `，失败 ${failed}` : ""}`,
       );
@@ -532,7 +492,7 @@ export function ScriptWorkspace({
     .map((operation) => operation.id);
 
   function submitApply(ids: string[], decision: "accepted" | "rejected" = "accepted") {
-    if (!activeProposal || !bindingReady || ids.length === 0) return;
+    if (!activeProposal || ids.length === 0) return;
     setApplyError(null);
     setApplyMessage(null);
     applyMut.mutate({
@@ -631,20 +591,6 @@ export function ScriptWorkspace({
           </Button>
         }
       />
-      {arrangementPlan && (
-        <p role="status">
-          关联持续目标 · {destination.data?.goal ?? (destination.isError ? "读取失败" : "读取中")}。
-          {bindingReady ? "此次采纳的分集将作为交付核验依据。" : "请从当前有效计划重新进入。"}{" "}
-          <ActionLink
-            to="/projects/$projectId/script"
-            params={{ projectId }}
-            search={{}}
-            tone="ghost"
-          >
-            取消关联
-          </ActionLink>
-        </p>
-      )}
       {workspace.isError && (
         <Alert
           role="alert"
@@ -885,9 +831,7 @@ export function ScriptWorkspace({
                     {(workType === "serial_comic" || tree.episodes.length > 1) && (
                       <Button
                         disabled={
-                          !bindingReady ||
-                          !selectedByEpisode[ep.episodeNumber]?.length ||
-                          applyMut.isPending
+                          !selectedByEpisode[ep.episodeNumber]?.length || applyMut.isPending
                         }
                         onClick={() => submitApply(selectedByEpisode[ep.episodeNumber] ?? [])}
                       >
@@ -1057,7 +1001,7 @@ export function ScriptWorkspace({
                           type="button"
                           tone="primary"
                           data-testid="story-proposal-apply-current-scene"
-                          disabled={!bindingReady || !canApplyCurrentScene || applyMut.isPending}
+                          disabled={!canApplyCurrentScene || applyMut.isPending}
                           onClick={handleApplyCurrentScene}
                         >
                           {applyMut.isPending ? "采纳中…" : "采用当前场"}
@@ -1184,7 +1128,7 @@ export function ScriptWorkspace({
               type="button"
               tone="primary"
               data-testid="story-proposal-apply-selected"
-              disabled={!bindingReady || selectedIds.length === 0 || applyMut.isPending}
+              disabled={selectedIds.length === 0 || applyMut.isPending}
               onClick={() => submitApply(selectedIds, "accepted")}
             >
               {applyMut.isPending ? "采用中…" : "采用已选"}
@@ -1192,7 +1136,7 @@ export function ScriptWorkspace({
             <Button
               type="button"
               data-testid="story-proposal-apply-all"
-              disabled={!bindingReady || proposalOperations.length === 0 || applyMut.isPending}
+              disabled={proposalOperations.length === 0 || applyMut.isPending}
               onClick={() =>
                 submitApply(
                   proposalOperations.map((op) => op.id),
@@ -1205,7 +1149,7 @@ export function ScriptWorkspace({
             <Button
               type="button"
               data-testid="story-proposal-reject-all"
-              disabled={!bindingReady || proposalOperations.length === 0 || applyMut.isPending}
+              disabled={proposalOperations.length === 0 || applyMut.isPending}
               onClick={() =>
                 submitApply(
                   proposalOperations.map((op) => op.id),

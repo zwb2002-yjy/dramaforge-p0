@@ -336,7 +336,7 @@ describe("CreativeDirectionPanel", () => {
     });
     const send = screen.getByRole("button", { name: "发送给导演" });
     fireEvent.click(send);
-    const retry = await screen.findByRole("button", { name: "按原请求键发送当前内容" });
+    const retry = await screen.findByRole("button", { name: "按原请求键重发原要求与附件" });
     expect(keys).toHaveLength(1);
     expect(send).toBeDisabled();
     fireEvent.click(retry);

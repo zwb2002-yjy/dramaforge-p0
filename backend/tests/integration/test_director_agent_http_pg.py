@@ -368,11 +368,14 @@ async def _accept(
 
 async def _execute(agent: HttpAgent, turn_id: str) -> dict[str, object]:
     """Run the product worker adoption path for one accepted Turn."""
+    from app.production.film_port import FilmProduction
+
     return await execute_accepted_agent_turn(
         agent.factory,
         turn_id=UUID(turn_id),
         settings=get_settings(),
         model_tools=DirectorModelTools(agent.factory),
+        film_production_factory=FilmProduction,
     )
 
 

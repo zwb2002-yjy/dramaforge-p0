@@ -451,6 +451,7 @@ export function CreativeDirectionPanel({
       setComparison(null);
       setCompareOpen(false);
       queryClient.setQueryData(["creative-direction", projectId], saved);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
     },
     onError: (cause) => {
       setMessage(null);
@@ -592,6 +593,22 @@ export function CreativeDirectionPanel({
     continuing = false,
     action?: "supplement" | "revise_goal",
   ) {
+    if (reuseKey) {
+      if (submitLock.current || !composerReady || scopePending || shotDirty) return;
+      try {
+        const frozen = JSON.parse(sessionStorage.getItem(pendingKey + ":body") ?? "null") as ConversationInput | null;
+        if (!frozen || typeof frozen.content !== "string" || frozen.content !== question.trim()) {
+          setError("内容已变化，请先核对原请求回执。新要求需要单独发送。");
+          return;
+        }
+        submitLock.current = true;
+        setError(null);
+        send.mutate({ input: frozen, reuseKey });
+      } catch {
+        setError("无法读取原请求内容，请继续核对服务器回执。");
+      }
+      return;
+    }
     if (
       submitLock.current ||
       !composerReady ||
@@ -599,20 +616,15 @@ export function CreativeDirectionPanel({
       shotDirty ||
       !question.trim() ||
       (previewUrl && loadedPreview !== previewUrl) ||
-      (awaitingReply && !action && (!reuseKey || reuseKey !== pendingRequest))
+      (awaitingReply && !action)
     )
       return;
-    const previousIntent = reuseKey ? sessionStorage.getItem(pendingKey + ":intent") : null;
-    const intent = reuseKey
-      ? previousIntent === "create_goal" || previousIntent === "continue_goal"
-        ? previousIntent
-        : "conversation"
-      : (action ??
+    const intent = action ??
         (currentGoal
           ? "continue_goal"
           : continuing && !knowledge
             ? "create_goal"
-            : "conversation"));
+            : "conversation");
     if (intent === "supplement" && !canSupplement) return;
     if (intent === "revise_goal" && !canReviseGoal) return;
     if (intent === "continue_goal" && (!currentGoal || !currentGoalReady)) {
@@ -662,15 +674,11 @@ export function CreativeDirectionPanel({
       }),
       ...(subject?.expectedVersions && { expected_versions: subject.expectedVersions }),
     };
-    if (reuseKey && sessionStorage.getItem(pendingKey + ":body") !== JSON.stringify(input)) {
-      setError("讨论范围或内容已变化，请核对原请求的回执。");
-      return;
-    }
     submitLock.current = true;
     followLatest.current = true;
     setModelSetup(false);
     setError(null);
-    send.mutate({ input, reuseKey });
+    send.mutate({ input });
   }
 
   function fillPrompt(prompt: string) {
@@ -1186,7 +1194,7 @@ export function CreativeDirectionPanel({
               disabled={!question.trim() || (!!previewUrl && loadedPreview !== previewUrl)}
               onClick={() => submitMessage(pendingRequest)}
             >
-              按原请求键发送当前内容
+              按原请求键重发原要求与附件
             </Button>
           )}
           {error && (

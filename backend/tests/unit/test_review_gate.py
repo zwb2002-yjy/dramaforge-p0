@@ -13,11 +13,11 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
 from app.contracts.planned_execution import PlannedExecution
+from app.contracts.production_film import CompleteFilmGenerationFacts
 from app.delivery.models import HumanReviewDecision
 from app.director.assistant_models import DirectorThread
 from app.director.complete_film_plan import (
     STORY_FLOW_KEY,
-    CompleteFilmGenerationFacts,
     CompleteFilmPlanInput,
 )
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
@@ -25,7 +25,9 @@ from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.turn_models import DirectorTurn
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
-from app.production.formal_selection import set_formal_keyframe
+from app.production.film_port import FilmProduction, require_film_first_frame
+from app.production.final_film import _assert_planned_formal_selections
+from app.production.formal_selection import set_formal_keyframe, set_formal_video
 from app.production.models import ProductionGraph
 from app.production.planned_selection import PlannedTechnicalSelection, observe_planned_selection
 from app.production.review_gate import (
@@ -37,6 +39,7 @@ from app.production.service import GraphService
 from app.shared.enums import ProjectStage
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.security import hash_password
+from app.workbench.shot_service import ShotDesignService
 from app.workers.complete_film import execute_complete_film_step
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -390,7 +393,9 @@ async def test_planned_selection_keeps_exact_candidate_and_machine_evidence(
     assert await _generation_records(session) == before
 
 
-@pytest.mark.parametrize("condition", ["not_confirmed", "old_epoch", "human_rejected"])
+@pytest.mark.parametrize(
+    "condition", ["not_confirmed", "old_epoch", "human_rejected", "shot_changed"],
+)
 async def test_planned_selection_refuses_fenced_or_rejected_candidate(
     session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture, condition: str,
 ) -> None:
@@ -409,11 +414,18 @@ async def test_planned_selection_refuses_fenced_or_rejected_candidate(
     elif condition == "human_rejected":
         decision = await fixture.decide(session, "rejected")
         assert decision.artifact_id == fixture.artifact.id
+    elif condition == "shot_changed":
+        await ShotDesignService(session).update_shot_design(
+            project_id=fixture.project.id, shot_id=fixture.shot.id, actor=fixture.actor,
+            expected_version=fixture.shot.version, image_prompt="A moves toward the door",
+        )
     before = await _generation_records(session)
     version = fixture.shot.version
     with pytest.raises(ConflictError) as refused:
         await fixture.adopt(session)
-    if condition == "human_rejected":
+    if condition == "shot_changed":
+        assert refused.value.details["code"] == "COMPLETE_FILM_INPUT_CHANGED"
+    elif condition == "human_rejected":
         assert refused.value.details["reason"] == "REVIEW_DECISION_REJECTED"
         assert refused.value.details["review_target"]["artifact_id"] == str(fixture.artifact.id)
     else:
@@ -494,6 +506,101 @@ async def test_planned_selection_human_approval_continues_same_waiting_candidate
     assert fixture.shot.formal_keyframe_artifact_id == fixture.artifact.id
     assert fixture.shot.version == version + 1
     assert await _count(session, HumanReviewDecision) == 1
+    assert await _generation_records(session) == before
+
+
+@pytest.mark.parametrize("include_still,retained_frame", [(False, False), (True, True)])
+async def test_planned_first_frame_and_video_validate_the_two_formal_versions(
+    session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture,
+    include_still: bool, retained_frame: bool,
+) -> None:
+    fixture = planned_selection_fixture
+    await fixture.approve(session)
+    frame = await fixture.observe(session)
+    await fixture.adopt(session)
+    assert fixture.shot.version == frame.input_shot_version + 1
+    if retained_frame:
+        # Simulate a later approved Story baseline that retained this same keyframe.
+        fixture.shot.version += 1
+        await session.flush()
+    video_input_version = fixture.shot.version
+
+    video = await _artifact(session, project_id=fixture.project.id, artifact_type="video",
+                             hash_seed="d")
+    video.width, video.height, video.duration_seconds = 1280, 720, Decimal("3")
+    candidate = await _review_run(
+        session, project_id=fixture.project.id, shot_id=fixture.shot.id,
+        created_by=fixture.actor.id, node_key="video", review_artifact_id=video.id,
+    )
+    video.produced_by_run_id = candidate.id
+    origin = fixture.origin.model_copy(update={"command_key": f"flow:{uuid4()}:1"})
+    reference = {
+        "artifact_id": str(frame.artifact_id), "fingerprint": frame.artifact_hash,
+        "mime_type": fixture.artifact.mime_type, "role": "first_frame",
+        "purpose": "first_frame", "delivery": "exact",
+    }
+    workbench = {
+        "expected_shot_version": video_input_version, "ui_mode_id": "first_frame",
+        "mode_id": "provider-i2v-contract", "planned_references": [reference],
+    }
+    candidate.input_snapshot = {
+        **candidate.input_snapshot, "stage": "video", "workbench_plan": workbench,
+        "planned_execution": origin.model_dump(mode="json"),
+    }
+    session.add(ProviderOperation(
+        node_run_id=candidate.id, operation_kind="video.generate", purpose="primary",
+        actual_provider="fixture", actual_model="video", provider_operation_id="fixture-i2v",
+        request_fingerprint="f" * 64, status="succeeded",
+    ))
+    video_review_evidence = await _artifact(
+        session, project_id=fixture.project.id, artifact_type="document", hash_seed="e",
+    )
+    video_review_evidence.mime_type = "application/json"
+    review = await _review_run(
+        session, project_id=fixture.project.id, shot_id=fixture.shot.id,
+        created_by=fixture.actor.id, node_key="video_drift_review", status="passed",
+        upstream_artifact_id=video.id, review_artifact_id=video_review_evidence.id,
+    )
+    review.input_snapshot = {**review.input_snapshot, "upstream_node_run_id": str(candidate.id)}
+    video_review_evidence.produced_by_run_id = review.id
+    await session.flush()
+    proof = await observe_planned_selection(
+        session, scope=origin.model_copy(update={"command_key": f"flow:{uuid4()}:1"}),
+        origin=origin,
+        shot_id=fixture.shot.id, input_shot_version=video_input_version,
+        candidate_node_run_id=candidate.id, stage="video",
+    )
+    assert proof is not None
+    await set_formal_video(
+        session, project_id=fixture.project.id, shot_id=fixture.shot.id,
+        artifact_id=video.id, expected_shot_version=video_input_version, technical_selection=proof,
+    )
+    await session.flush()
+    before = await _generation_records(session)
+    clips = [{"source": {"kind": "shot_formal", "shot_id": str(fixture.shot.id),
+                          "artifact_id": str(video.id)}}]
+    expected = {(fixture.shot.id, video.id, "formal_video")}
+    if include_still:
+        clips.append({"source": {"kind": "shot_formal_keyframe", "shot_id": str(fixture.shot.id),
+                                 "artifact_id": str(frame.artifact_id)}})
+        expected.add((fixture.shot.id, frame.artifact_id, "formal_keyframe"))
+    timeline = {"schema_version": 2, "clips": clips}
+    assert await _assert_planned_formal_selections(
+        session, fixture.project.id, timeline, (proof, frame),
+    ) == expected
+
+    candidate.input_snapshot = {**candidate.input_snapshot, "workbench_plan": {
+        **workbench, "planned_references": [{**reference, "fingerprint": "0" * 64}],
+    }}
+    await session.flush()
+    with pytest.raises(ValidationAppError) as rejected:
+        await _assert_planned_formal_selections(
+            session, fixture.project.id, timeline, (frame, proof),
+        )
+    assert rejected.value.details["code"] == "PLANNED_FORMAL_SELECTION_STALE"
+    assert fixture.shot.formal_keyframe_artifact_id == frame.artifact_id
+    assert fixture.shot.formal_video_artifact_id == video.id
+    assert fixture.shot.version == video_input_version + 1
     assert await _generation_records(session) == before
 
 
@@ -1097,3 +1204,372 @@ def test_current_review_contract_refuses_the_retired_demo_write():
     with pytest.raises(ValidationError):
         ReviewDecisionBody(artifact_id=uuid4(), review_node_run_id=uuid4(), review_kind="identity",
                            decision="demo_confirmed", reason="历史演练")
+
+
+async def test_planned_first_frame_requires_exact_current_adoption(
+    session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture,
+) -> None:
+    fixture = planned_selection_fixture
+    await fixture.approve(session)
+    scope = fixture.origin.model_copy(update={"command_key": f"flow:{uuid4()}:1"})
+    with pytest.raises(ConflictError) as waiting:
+        await require_film_first_frame(session, scope=scope, shot_id=fixture.shot.id, receipt=None)
+    assert waiting.value.details["code"] == "COMPLETE_FILM_FIRST_FRAME_NOT_READY"
+    receipt = await fixture.adopt(session)
+    assert receipt is not None
+    before = await _generation_records(session)
+    reference, version = await require_film_first_frame(
+        session, scope=scope, shot_id=fixture.shot.id, receipt=receipt,
+    )
+    assert reference.artifact_id == fixture.artifact.id
+    assert reference.purpose == "first_frame" and reference.mime_type == fixture.artifact.mime_type
+    assert reference.fingerprint == fixture.artifact.content_hash
+    assert version == fixture.shot.version
+    with pytest.raises(ConflictError) as substituted:
+        await require_film_first_frame(
+            session, scope=scope, shot_id=fixture.shot.id,
+            receipt={**receipt, "artifact_id": str(uuid4())},
+        )
+    assert substituted.value.details["code"] == "COMPLETE_FILM_FIRST_FRAME_NOT_READY"
+    await fixture.decide(session, "rejected")
+    with pytest.raises(ConflictError) as rejected:
+        await require_film_first_frame(
+            session, scope=scope, shot_id=fixture.shot.id, receipt=receipt,
+        )
+    assert rejected.value.details["reason"] == "REVIEW_DECISION_REJECTED"
+    assert await _generation_records(session) == before
+
+
+async def test_planned_first_frame_materializes_original_reference_and_real_wire(
+    session: AsyncSession,
+    planned_selection_fixture: _PlannedSelectionFixture,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.director.complete_film_plan import (
+        CompleteFilmEpisodeInput,
+        freeze_generation,
+        materialize_film_generation,
+    )
+    from app.providers.destinations import DestinationService, destination_configuration_hash
+    from app.providers.models import (
+        ProviderConnection,
+        ProviderConnectionRevision,
+        ProviderModelBinding,
+    )
+    from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
+    from tests.unit.model_infra_fixture import seed_model_infra
+
+    fixture = planned_selection_fixture
+    await fixture.approve(session)
+    fixture.project.aspect_ratio = "9:16"
+    fixture.shot.duration_seconds = Decimal("5")
+    fixture.shot.video_prompt = "Camera follows A toward the door"
+    await seed_model_infra(session, project=fixture.project, user=fixture.actor)
+    bindings = {
+        item.media_type: item
+        for item in await session.scalars(
+            select(ProviderModelBinding).where(
+                ProviderModelBinding.workspace_id == fixture.project.workspace_id
+            ),
+        )
+    }
+    video, image = bindings["video"], bindings["image"]
+    connection = await session.get(ProviderConnection, video.connection_id)
+    workspace = await session.get(Workspace, fixture.project.workspace_id)
+    assert connection is not None and workspace is not None
+    revision = await session.scalar(
+        select(ProviderConnectionRevision).where(
+            ProviderConnectionRevision.connection_id == connection.id,
+        )
+    )
+    assert revision is not None
+    target = await DestinationService(session, actor=fixture.actor, workspace=workspace).declare(
+        binding_ref=str(video.id),
+        expected_revision=0,
+        expected_configuration_hash=destination_configuration_hash(video, connection),
+        processing_location="external",
+        purposes=["video_generation", "reference_delivery"],
+    )
+    operation = await session.scalar(
+        select(ProviderOperation).where(
+            ProviderOperation.node_run_id == fixture.candidate.id,
+        )
+    )
+    assert operation is not None
+    produced = {
+        "provider_model_binding_id": str(image.id),
+        "connection_id": str(connection.id),
+        "connection_revision_id": str(revision.id),
+        "credential_revision_id": str(revision.credential_revision_id),
+        "catalog_entry_id": str(image.catalog_entry_id),
+        "manifest_hash": image.capability_manifest_hash,
+        "invoke_model_value": image.invoke_model_value,
+        "request_fingerprint": operation.request_fingerprint,
+        "resolved_references": [],
+    }
+    fixture.candidate.input_snapshot = {
+        **fixture.candidate.input_snapshot,
+        "execution_identity": produced,
+        PRODUCTION_SOURCE_GRANTS: [],
+    }
+    fixture.candidate.output_summary = {
+        **fixture.candidate.output_summary,
+        "artifact_id": str(fixture.artifact.id),
+        "content_hash": fixture.artifact.content_hash,
+    }
+    operation.actual_model = image.invoke_model_value
+    operation.protocol_profile = connection.protocol_profile
+    operation.model_binding_id, operation.connection_id = image.id, connection.id
+    operation.provider_connection_revision_id = revision.id
+    operation.credential_revision_id = revision.credential_revision_id
+    operation.catalog_entry_id = image.catalog_entry_id
+    operation.capability_manifest_hash = image.capability_manifest_hash
+    operation.completed_at = datetime.now(UTC)
+    operation.selection_plan = {"execution_identity": produced}
+    operation.request_summary = {"execution_identity": produced, PRODUCTION_SOURCE_GRANTS: []}
+    await session.flush()
+    draft = {"scene_number": 1, "shot_number": 1}
+    episode = CompleteFilmEpisodeInput.model_validate(
+        {
+            "episode_number": 1,
+            "title": "Room",
+            "story_markdown": "# Episode 1 — Room\n## Scene 1 — Room\n### Shot 1 — wide\n"
+            "Visual: A waits\nDuration: 5",
+            "clips": [
+                {
+                    "source": {"kind": "generated_media", "generation_key": "motion"},
+                    "duration_seconds": 5,
+                }
+            ],
+            "generations": [
+                {
+                    "key": "still",
+                    "draft_shot": draft,
+                    "execution": {
+                        "stage": "image_keyframe",
+                        "mode_id": "text_to_image",
+                        "prompt": "A waits",
+                        "requested_binding_id": str(image.id),
+                        "output": {"aspect_ratio": "9:16"},
+                    },
+                    "selection_rule": "approved_plan_technical_selection_v1",
+                },
+                {
+                    "key": "motion",
+                    "draft_shot": draft,
+                    "first_frame": {"generation_key": "still"},
+                    "execution": {
+                        "stage": "video",
+                        "mode_id": "first_frame",
+                        "prompt": "Camera follows A toward the door",
+                        "requested_binding_id": str(video.id),
+                        "output": {"aspect_ratio": "9:16", "duration_seconds": 5},
+                    },
+                    "selection_rule": "approved_plan_technical_selection_v1",
+                },
+            ],
+        }
+    )
+    motion = episode.generations[1]
+    story = fixture.receipts["apply_story"]
+    before = await _generation_records(session)
+    production = FilmProduction(session)
+    still_facts = await freeze_generation(
+        session, actor=fixture.actor, project=fixture.project, film=episode,
+        generation=episode.generations[0], story_receipt=story, production=production,
+    )
+    assert still_facts.wire_fingerprint is not None
+    facts = await freeze_generation(
+        session,
+        actor=fixture.actor,
+        project=fixture.project,
+        film=episode,
+        generation=motion,
+        story_receipt=story,
+        production=production,
+    )
+    assert facts.wire_fingerprint is None and facts.reference_scope is not None
+    assert facts.reference_scope.max_count == 1 and facts.reference_scope.role == "first_frame"
+    assert facts.egress.destination_revision_id == target.id
+    assert facts.egress.payload_summary.reference_count == 1
+    assert fixture.shot.formal_keyframe_artifact_id is None
+    assert await _generation_records(session) == before
+    receipt = await fixture.adopt(session)
+    assert receipt is not None
+    shot_id, command = await materialize_film_generation(
+        production,
+        actor=fixture.actor,
+        project=fixture.project,
+        generation=motion,
+        story_receipt=story,
+        facts=facts.model_dump(mode="json"),
+        scope=fixture.origin,
+        first_frame_receipt=receipt,
+    )
+    assert shot_id == fixture.shot.id and command.expected_shot_version == fixture.shot.version
+    assert command.compiler_wire_fingerprint is not None and len(command.references) == 1
+    assert command.references[0].artifact_id == fixture.artifact.id
+    assert command.references[0].fingerprint == fixture.artifact.content_hash
+    await DestinationService(session, actor=fixture.actor, workspace=workspace).declare(
+        binding_ref=str(video.id), expected_revision=target.revision,
+        expected_configuration_hash=destination_configuration_hash(video, connection),
+        processing_location="external", purposes=["video_generation"],
+    )
+    with pytest.raises(ConflictError) as changed_destination:
+        await materialize_film_generation(
+            production, actor=fixture.actor, project=fixture.project, generation=motion,
+            story_receipt=story, facts=facts.model_dump(mode="json"), scope=fixture.origin,
+            first_frame_receipt=receipt,
+        )
+    assert changed_destination.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
+    assert await _generation_records(session) == before
+
+
+@pytest.mark.parametrize("entrypoint", ["guard", "worker_tick", "process_one", "unconfigured"])
+async def test_first_send_fences_queued_legacy_binding_and_accepts_current_film(
+    session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture,
+    monkeypatch: pytest.MonkeyPatch, entrypoint: str,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.api.v1 import worker
+    from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+    from app.director.business_flows import BusinessFlowService, DomainFlowObservation, project_flow
+    from app.director.complete_film_plan import film_media_key
+    from app.director.creative_goal_flows import creative_goal_definitions
+    from app.director.turn_models import DirectorTurn
+    from app.runtime.scheduler import WorkerRuntime
+    from app.workers.planned_dispatch import require_node_run_dispatch
+    from tests.fixtures.persisted_delivery_plans import seed_persisted_plan
+
+    fixture = planned_selection_fixture
+    await fixture.approve(session)
+    flows = BusinessFlowService(session, project=fixture.project, actor=fixture.actor)
+    media = next(item for item in await flows.list_for_run(fixture.run.id)
+                 if item.flow_key == film_media_key(1, "opening"))
+    generate = next(
+        step for step in await flows.steps(media.id) if step.step_key == "generate_media"
+    )
+    current_scope = fixture.origin.model_copy(update={"command_key": f"flow:{generate.id}:1"})
+    fixture.candidate.input_snapshot = {
+        **fixture.candidate.input_snapshot,
+        "planned_execution": current_scope.model_dump(mode="json"),
+    }
+    fixture.candidate.status = "queued"
+    operation = await session.scalar(select(ProviderOperation).where(
+        ProviderOperation.node_run_id == fixture.candidate.id,
+    ))
+    assert operation is not None
+    await session.delete(operation)
+    await flows.record_domain_observation(
+        run=fixture.run, instance=media, step=generate,
+        observation=DomainFlowObservation("succeeded", evidence={
+            "node_run_id": str(fixture.candidate.id), "story": fixture.receipts["apply_story"],
+        }),
+    )
+
+    origin = DirectorTurn(
+        project_id=fixture.project.id, workspace_id=fixture.project.workspace_id,
+        actor_id=fixture.actor.id, thread_id=fixture.run.source_thread_id, turn_kind="agent",
+        scope_type="project", scope_entity_id=fixture.project.id, status="completed",
+        request_key=f"old-{uuid4()}", context_hash="f" * 64,
+    )
+    session.add(origin)
+    await session.flush()
+    master = MasterRunService(session, project=fixture.project, actor=fixture.actor)
+    historical = await master.create_for_origin_turn(turn_id=origin.id, goal="历史素材计划")
+    _, asset = creative_goal_definitions()
+    old_plan, _ = await seed_persisted_plan(
+        session, master, historical, origin, completion={"rule_id": "business_flow_completed_v1"},
+        flows=[project_flow(asset, fixture.project.id, {})],
+    )
+    [old_instance] = await flows.create_from_plan(run=historical, plan=old_plan)
+    old_step = next(step for step in await flows.steps(old_instance.id)
+                    if step.step_key == "asset_ready")
+    queued = NodeRun(
+        project_id=fixture.project.id, graph_version_id=fixture.candidate.graph_version_id,
+        graph_node_id=fixture.candidate.graph_node_id, attempt_no=2,
+        input_snapshot={}, status="queued", created_by=fixture.actor.id,
+        idempotency_key=f"history-{uuid4()}", input_hash="f" * 64,
+    )
+    session.add(queued)
+    await session.flush()
+    session.add(DirectorBusinessFlowStepAttempt(
+        project_id=fixture.project.id, instance_id=old_instance.id, step_id=old_step.id,
+        supervisor_run_id=historical.id, plan_id=old_plan.id, plan_revision=old_plan.revision,
+        scope_type="project", scope_entity_id=fixture.project.id, attempt_no=1,
+        control_epoch=historical.control_epoch, input_hash="a" * 64, payload_hash="b" * 64,
+        input_snapshot={}, action_kind="production", action_key="asset_image",
+        command_key=f"flow:{old_step.id}:1", node_run_id=queued.id, status="waiting_execution",
+    ))
+    await session.flush()
+    current_run_id, historical_run_id = fixture.candidate.id, queued.id
+    if entrypoint == "guard":
+        await require_node_run_dispatch(session, fixture.candidate)
+        with pytest.raises(ConflictError) as retired:
+            await require_node_run_dispatch(session, queued)
+        assert retired.value.details["code"] == "FILM_PLAN_RETIRED"
+        assert queued.status == "queued"
+    else:
+        allowed: list[UUID] = []
+        refused: dict[UUID, object] = {}
+
+        async def isolated_first_send(
+            db, *, node_run_id, already_claimed, before_planned_dispatch,
+        ):
+            run = await db.get(NodeRun, node_run_id)
+            assert already_claimed and run is not None and run.status == "running"
+            assert before_planned_dispatch is not None
+            try:
+                await before_planned_dispatch(db, run)
+            except (ConflictError, ValidationAppError) as error:
+                refused[run.id] = error.details.get("code")
+                raise
+            allowed.append(run.id)
+            run.status = "completed"
+
+        monkeypatch.setattr(
+            "app.execution.product_path.execute_media_node_run", isolated_first_send,
+        )
+        if entrypoint == "worker_tick":
+            from app.shared.db import get_session
+            from fastapi import FastAPI
+            from httpx import ASGITransport, AsyncClient
+
+            monkeypatch.setattr(worker, "get_settings", lambda: SimpleNamespace(
+                app_env="development", worker_token="retirement-unit",
+            ))
+            app = FastAPI()
+            app.include_router(worker.router, prefix="/api/v1")
+
+            async def test_session():
+                yield session
+
+            app.dependency_overrides[get_session] = test_session
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test",
+            ) as client:
+                tick = await client.post(
+                    "/api/v1/worker/tick", headers={"X-Worker-Token": "retirement-unit"},
+                )
+            assert tick.status_code == 200 and tick.json()["processed"] >= 1
+        elif entrypoint == "process_one":
+            runtime = WorkerRuntime(session, before_planned_dispatch=require_node_run_dispatch)
+            assert await runtime.process_one(current_run_id)
+            with pytest.raises(ConflictError):
+                await runtime.process_one(historical_run_id)
+        else:
+            runtime = WorkerRuntime(session)
+            for run_id in (current_run_id, historical_run_id):
+                with pytest.raises(ValidationAppError):
+                    await runtime.process_one(run_id)
+        if entrypoint == "unconfigured":
+            assert allowed == []
+            assert refused == dict.fromkeys(
+                (current_run_id, historical_run_id), "PLANNED_EXECUTION_UNAVAILABLE",
+            )
+        else:
+            assert allowed == [current_run_id]
+            assert refused == {historical_run_id: "FILM_PLAN_RETIRED"}
+    assert await _count(session, ProviderOperation) == 0

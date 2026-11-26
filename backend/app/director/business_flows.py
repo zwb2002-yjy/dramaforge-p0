@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -25,12 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.delivery_verification import (
-    BoundDeliveryOutput,
-    DeliverySlotRead,
     EpisodeArrangementSlot,
     SeriesSlot,
 )
 from app.contracts.domain_events import BusinessFlowChanged, BusinessStepChanged, MasterRunChanged
+from app.contracts.production_facts import ProductionRunPort
 from app.director.agent_tools import ToolRegistry
 from app.director.business_flow_models import (
     FLOW_TERMINAL_STATUSES,
@@ -40,9 +39,7 @@ from app.director.business_flow_models import (
 )
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_run_notices import append_master_run_notice
-from app.director.proposal_models import DirectorProposalItem
 from app.director.turn_models import DirectorTurn
-from app.execution.models import NodeRun, ProviderOperation
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 STEP_ACTION_KINDS = frozenset({"read", "proposal", "apply", "production", "repair", "review"})
@@ -671,11 +668,13 @@ class BusinessFlowService:
         actor: User,
         project: Project,
         registry: BusinessFlowDefinitionRegistry | None = None,
+        run_production: ProductionRunPort | None = None,
     ) -> None:
         self._session = session
         self._actor = actor
         self._project = project
         self._registry = registry or definition_registry()
+        self._run_production = run_production
 
     # ----- reads -----------------------------------------------------------
     async def list_for_run(self, run_id: UUID) -> list[DirectorBusinessFlowInstance]:
@@ -1018,7 +1017,10 @@ class BusinessFlowService:
             DirectorBusinessFlowStepAttempt.step_id == step.id,
             DirectorBusinessFlowStepAttempt.project_id == self._project.id,
         ).order_by(DirectorBusinessFlowStepAttempt.attempt_no.desc()).limit(1)
-        return await self._session.scalar(query.with_for_update() if lock else query)
+        attempt: DirectorBusinessFlowStepAttempt | None = await self._session.scalar(
+            query.with_for_update() if lock else query,
+        )
+        return attempt
 
     async def complete_film_steps(
         self, plan: DirectorMasterRunPlan, *, instance_id: UUID | None = None,
@@ -1043,7 +1045,7 @@ class BusinessFlowService:
     ) -> dict[str, dict[str, dict[str, object]]] | None:
         """Cross-instance edges are frozen in this exact Plan and require durable success."""
         prerequisites = {
-            str(edge["before"]) for edge in plan.plan_data["dependencies"]
+            edge["before"] for edge in cast(list[dict[str, str]], plan.plan_data["dependencies"])
             if edge["after"] == instance.flow_key
         }
         if not prerequisites:
@@ -1061,16 +1063,11 @@ class BusinessFlowService:
 
     async def generation_did_not_start(self, node_run_id: UUID) -> bool:
         """A stale first-send fence and absence of an operation prove no Create."""
-        node = await self._session.scalar(select(NodeRun).where(
-            NodeRun.id == node_run_id, NodeRun.project_id == self._project.id,
-            NodeRun.status == "failed", NodeRun.error_code == "PLANNED_EXECUTION_STALE",
-        ).with_for_update(read=True))
-        if node is None:
+        if self._run_production is None:
             return False
-        operation = await self._session.scalar(select(ProviderOperation.id).where(
-            ProviderOperation.node_run_id == node.id,
-        ).limit(1))
-        return operation is None
+        return await self._run_production.first_send_never_started(
+            self._project.id, node_run_id,
+        )
 
     async def retry_complete_film(
         self, *, run: DirectorMasterRun, instance_id: UUID, step_key: str,
@@ -1595,7 +1592,7 @@ class BusinessFlowService:
 
     async def run_activity(
         self, *, run: DirectorMasterRun, plan: DirectorMasterRunPlan,
-        unresolved_external_count: int,
+        unresolved_external_count: int, stale_flow_keys: set[str] | None = None,
     ) -> tuple[str, str | None]:
         """Read the active plan's runnable steps and the original execution receipts."""
         from app.director.complete_film_plan import COMPLETE_FILM_DEFINITIONS
@@ -1603,6 +1600,11 @@ class BusinessFlowService:
         instances = await self._effective_instances(run=run, plan=plan)
         live = [instance for instance in instances if instance.status not in INSTANCE_TERMINAL]
         waiting = {"unknown_submission"} if unresolved_external_count else set()
+        stale_instances = {
+            instance.id for instance in live if instance.flow_key in (stale_flow_keys or ())
+        }
+        if stale_instances:
+            waiting.add("input_stale")
         if any(instance.status == "failed" for instance in instances):
             waiting.add("resource_unavailable")
         if len(instances) != len(validate_plan_flows(plan.plan_data["flows"], allow_empty=True)):
@@ -1614,15 +1616,18 @@ class BusinessFlowService:
         ))) if live else []
         nodes = await self._active_plan_node_ids(steps)
         blocked_instances: set[UUID] = set()
-        active = any(step.status in {"ready", "running"} for step in steps)
+        active = any(
+            step.instance_id not in stale_instances and step.status in {"ready", "running"}
+            for step in steps
+        )
         if nodes:
-            rows = await self._session.execute(
-                select(NodeRun.id, NodeRun.status, NodeRun.error_code, ProviderOperation.status)
-                .outerjoin(ProviderOperation, (ProviderOperation.node_run_id == NodeRun.id)
-                           & (ProviderOperation.purpose == "primary"))
-                .where(NodeRun.project_id == self._project.id, NodeRun.id.in_(nodes))
-            )
-            for node_id, status, error, operation in rows:
+            if self._run_production is None:
+                raise ConflictError(
+                    "当前生产回执无法读取", details={"code": "PRODUCTION_FACTS_UNAVAILABLE"},
+                )
+            for fact in await self._run_production.activity(self._project.id, tuple(nodes)):
+                node_id, status = fact.node_run_id, fact.status
+                error, operation = fact.error_code, fact.operation_status
                 if operation == "unknown_submission" or error == "PROVIDER_SUBMISSION_UNKNOWN":
                     waiting.add("unknown_submission")
                     blocked_instances.update(nodes[node_id])
@@ -1641,12 +1646,14 @@ class BusinessFlowService:
             elif step.status == "waiting_execution":
                 waiting.add(self._goal_wait_reason(step.wait_reason, fallback="production_pending"))
         succeeded = {instance.flow_key for instance in instances if instance.status == "succeeded"}
+        dependencies = cast(list[dict[str, str]], plan.plan_data["dependencies"])
         for instance in live:
             if (
                 not active and instance.definition_key in COMPLETE_FILM_DEFINITIONS
                 and instance.status != "paused"
                 and instance.id not in blocked_instances
-                and all(edge["before"] in succeeded for edge in plan.plan_data["dependencies"]
+                and instance.id not in stale_instances
+                and all(edge["before"] in succeeded for edge in dependencies
                         if edge["after"] == instance.flow_key)
                 and await self.ready_steps(instance)
             ):
@@ -1693,7 +1700,9 @@ class BusinessFlowService:
         if "AUTHORIZATION" in code or code == "FLOW_PRODUCTION_LIMIT":
             return "authorization_required"
         if code in {
-            "PLANNED_EXECUTION_STALE", "COMPLETE_FILM_INPUT_CHANGED", "SHOT_VERSION_MISMATCH",
+            "COMPLETE_FILM_INPUT_CHANGED", "COMPLETE_FILM_PLAN_STALE",
+            "PLANNED_EXECUTION_STALE", "PLANNED_FORMAL_SELECTION_STALE",
+            "PLANNED_TIMELINE_STALE", "SHOT_VERSION_MISMATCH",
         }:
             return "input_stale"
         return fallback
@@ -1733,125 +1742,6 @@ class BusinessFlowService:
                 desired_state=run.desired_state, control_epoch=run.control_epoch,
             ),
         )
-
-    async def delivery_output(
-        self,
-        run: DirectorMasterRun,
-        plan: DirectorMasterRunPlan,
-        slot: SeriesSlot,
-        count: int,
-    ) -> BoundDeliveryOutput | None:
-        definition = slot_definition(slot)
-        instance = await self._session.scalar(
-            select(DirectorBusinessFlowInstance)
-            .where(
-                DirectorBusinessFlowInstance.project_id == self._project.id,
-                DirectorBusinessFlowInstance.supervisor_run_id == run.id,
-                DirectorBusinessFlowInstance.plan_id == plan.id,
-                DirectorBusinessFlowInstance.plan_revision == plan.revision,
-                DirectorBusinessFlowInstance.flow_key == slot.flow_key,
-                DirectorBusinessFlowInstance.status.in_(("waiting", "running", "succeeded")),
-                DirectorBusinessFlowInstance.definition_key == definition.definition_key,
-                DirectorBusinessFlowInstance.definition_version
-                == definition.definition_version,
-                DirectorBusinessFlowInstance.contract_hash == definition.contract_hash,
-                DirectorBusinessFlowInstance.scope_entity_id == self._project.id,
-            )
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        if instance is None or instance.input_hash != content_hash(
-            {"planned_episode_count": count}
-        ):
-            return None
-        step = await self._session.scalar(
-            select(DirectorBusinessFlowStep)
-            .where(
-                DirectorBusinessFlowStep.instance_id == instance.id,
-                DirectorBusinessFlowStep.plan_id == plan.id,
-                DirectorBusinessFlowStep.step_key == slot.step_key,
-                DirectorBusinessFlowStep.scope_type == "project",
-                DirectorBusinessFlowStep.scope_entity_id == self._project.id,
-                DirectorBusinessFlowStep.status.in_(("waiting_user", "succeeded")),
-            )
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        if step is None or step.input_refs != {"planned_episode_count": count}:
-            return None
-        return BoundDeliveryOutput(
-            master_run_id=run.id, control_epoch=run.control_epoch,
-            plan_id=plan.id,
-            project_id=self._project.id,
-            flow_instance_id=instance.id,
-            step_id=step.id,
-            plan_revision=plan.revision,
-            plan_hash=plan.plan_hash,
-            definition_hash=instance.contract_hash,
-            slot=slot,
-        )
-
-    async def record_episode_apply(
-        self, binding: BoundDeliveryOutput, item: DirectorProposalItem, episode: Episode,
-    ) -> None:
-        from app.director.story_arrangement import record_episode
-
-        step, complete = await record_episode(self._session, binding, item, episode)
-        await self._notify_step(step)
-        if complete:
-            instance = await self.get(binding.flow_instance_id)
-            await self._settle_instance(instance)
-
-    async def observe_episode_exports(
-        self,
-        run: DirectorMasterRun,
-        binding: BoundDeliveryOutput,
-        result: DeliverySlotRead,
-    ) -> None:
-        step = await self._session.get(DirectorBusinessFlowStep, binding.step_id)
-        instance = await self._session.get(DirectorBusinessFlowInstance, binding.flow_instance_id)
-        assert step is not None and instance is not None
-        if step.status == "succeeded":
-            return
-        refs: list[object] = [
-            {
-                "kind": "export",
-                "id": str(p.export_id),
-                "episode_id": str(p.episode_id),
-                "node_run_id": str(p.render_node_run_id),
-            }
-            for p in result.packages
-        ]
-        self._session.add(
-            DirectorBusinessFlowStepAttempt(
-                project_id=self._project.id,
-                step_id=step.id,
-                instance_id=instance.id,
-                supervisor_run_id=run.id,
-                plan_id=binding.plan_id,
-                plan_revision=binding.plan_revision,
-                scope_type="project",
-                scope_entity_id=self._project.id,
-                attempt_no=1,
-                control_epoch=run.control_epoch,
-                input_hash=instance.input_hash,
-                payload_hash=content_hash(refs),
-                input_snapshot=binding.model_dump(mode="json"),
-                action_kind="review",
-                action_key=SERIES_EXPORTS.steps[0].tool_name,
-                command_key=f"flow:{step.id}:1",
-                status="succeeded",
-                revision=1,
-                receipt_ref={"field": binding.slot.field, "exports": refs},
-                result_refs=refs,
-            )
-        )
-        step.status, step.wait_reason = "succeeded", None
-        step.result_refs = refs
-        step.revision += 1
-        await self._session.flush()
-        await self._notify_step(step)
-        await self._settle_instance(instance)
 
     async def progress(self, run_id: UUID) -> dict[str, int]:
         steps = list(

@@ -535,6 +535,7 @@ async def confirm_shot_change_proposal(
     proposal.status = "applied"
     proposal.confirmed_revision_id = revision.id
     proposal.confirmed_at = datetime.now(UTC)
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return _proposal_read(proposal)
 
@@ -594,6 +595,7 @@ async def update_shot_canvas(
         shot.duration_seconds = body.duration_seconds
     shot.version += 1
     session.add(revision)
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return ShotCanvasUpdateResponse(
         shot=_shot_read(shot), revision_id=revision.id, revision_number=revision.revision_number

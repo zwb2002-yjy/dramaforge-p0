@@ -12,6 +12,11 @@ from app.config import Settings
 from app.contracts.director_runtime import RuntimeInput, RuntimeScope
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.plan_retirement import (
+    is_retired_film_attempt,
+    is_retired_film_story_proposal,
+    retired_film_plan,
+)
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.capabilities import require_director_runtime_available
 from app.director.runtime.control import DirectorRuntimeControlService
@@ -66,7 +71,12 @@ class DirectorRuntimeStartService:
             ).all()
         )
         grant: ProductionCommandAuthorization | None = None
-        production_attempt: DirectorBusinessFlowStepAttempt | None = None
+        if any(item.command.startswith("story.") for item in items) and (
+            await is_retired_film_story_proposal(
+                self._session, project_id=project.id, proposal_id=proposal_id,
+            )
+        ):
+            raise retired_film_plan()
         if authorization_ref is not None:
             grant = await self._session.scalar(
                 select(ProductionCommandAuthorization).where(
@@ -93,19 +103,16 @@ class DirectorRuntimeStartService:
                     "Production authorization is outside the Proposal scope",
                     details={"code": "DIRECTOR_AUTHORIZATION_SCOPE_MISMATCH"},
                 )
-            production_attempt = await self._session.scalar(
-                select(DirectorBusinessFlowStepAttempt).where(
+            old_binding = await self._session.scalar(
+                select(DirectorBusinessFlowStepAttempt.id).where(
                     DirectorBusinessFlowStepAttempt.project_id == project.id,
                     DirectorBusinessFlowStepAttempt.authorization_ref == grant.id,
-                    DirectorBusinessFlowStepAttempt.command_key == grant.command_key,
-                ),
+                ).limit(1)
             )
-            if production_attempt is not None and (
-                production_attempt.scope_type != "shot"
-                or production_attempt.scope_entity_id != grant.shot_id
-                or production_attempt.payload_hash != grant.request_hash
+            if old_binding is not None and await is_retired_film_attempt(
+                self._session, project_id=project.id, attempt_id=old_binding,
             ):
-                raise ConflictError("委托与已确认的制作范围不一致")
+                raise retired_film_plan()
         context_snapshot: dict[str, object] = {
             "proposal_id": str(proposal.id),
             "proposal_status": proposal.status,
@@ -127,9 +134,6 @@ class DirectorRuntimeStartService:
             "proposal_version": 1,
             "authorization_ref": str(grant.id) if grant is not None else None,
         }
-        if production_attempt is not None:
-            context_snapshot["flow_attempt"] = str(production_attempt.id)
-            intent_snapshot["master_run_epoch"] = production_attempt.control_epoch
         turn, created = await DirectorTurnService(self._session).create_or_get(
             project=project,
             actor=actor,
@@ -143,10 +147,6 @@ class DirectorRuntimeStartService:
         if created:
             turn.proposal_id = proposal.id
             turn.thread_id = thread.id
-            if production_attempt is not None:
-                turn.master_run_id = production_attempt.supervisor_run_id
-                turn.plan_revision = production_attempt.plan_revision
-                turn.business_flow_step_attempt_id = production_attempt.id
             turn.origin_agent_turn_id = await self._session.scalar(select(DirectorTurn.id).where(
                 DirectorTurn.project_id == project.id,
                 DirectorTurn.turn_kind == "agent",
@@ -154,9 +154,7 @@ class DirectorRuntimeStartService:
                 DirectorTurn.status == "completed",
             ))
             await self._session.flush()
-        elif turn.proposal_id != proposal.id or turn.business_flow_step_attempt_id != (
-            production_attempt.id if production_attempt is not None else None
-        ):
+        elif turn.proposal_id != proposal.id or turn.business_flow_step_attempt_id is not None:
             raise ConflictError(
                 "Director request key belongs to another Proposal",
                 details={"code": "DIRECTOR_RUNTIME_REQUEST_CONFLICT"},

@@ -24,7 +24,10 @@ from app.production.application.commands import (
 from app.production.application.commands import (
     execution_input as _execution_input,
 )
-from app.production.application.events import append_production_notice
+from app.production.application.events import (
+    append_delivery_facts_changed,
+    append_production_notice,
+)
 from app.production.execution_plan import WorkbenchExecutionPlan
 from app.production.formal_selection import set_formal_keyframe, set_formal_video
 from app.production.repair_service import (
@@ -135,6 +138,7 @@ async def update_shot_design(
         image_prompt=body.image_prompt,
         video_prompt=body.video_prompt,
     )
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return ShotDesignRead(
         id=shot.id,

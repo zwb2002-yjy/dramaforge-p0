@@ -44,7 +44,7 @@ Director Runtime 负责提案和编排；Production Runtime 负责真实生产�
 用户通过显式 Apply / Save / Formal / Export 门决定哪些内容进入正式生产事实。
 Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动作的具体范围，并由同一持续目标受控执行。普通对话与历史计划不因此获得额外权限；当前实现状态见 EXECUTION_STATUS。
 
-机构版按主合同 12 和次合同 11 推进；本版实际沿用的宪法规定、产品合同和退役边界见[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)。产品与旅程合同分别回填
+机构版按当前 [PRODUCT](PRODUCT.md)、Owner 已批准的 N13/N14 决定和[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)推进。原设计输入与已替代方案通过 Git 历史追溯。产品与旅程合同分别回填
 [PRODUCT](PRODUCT.md) 和 [CREATION_FLOW](CREATION_FLOW.md)，不另建机构版架构宪法。
 当前阶段、未完成工作及实际证据的唯一执行入口为
 [implementation/EXECUTION_STATUS.md](implementation/EXECUTION_STATUS.md)。该目录是本次长期任务
@@ -102,7 +102,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 
 ## 机构版实施依据
 
-先按[机构版宪法适用表](CANONICAL_ARCHITECTURE.md#institution-scope)确定业务归属，再查上表的领域权威。阶段依赖、冻结身份及当前证据在[执行状态](implementation/EXECUTION_STATUS.md)。历史专业版交付计划、旧界面快照和旧接口测试只能解释来历，不能规定机构版应建什么。
+先按[机构版宪法适用表](CANONICAL_ARCHITECTURE.md#institution-scope)确定业务归属，再查上表的领域权威。当前能力计划和证据在[执行状态](implementation/EXECUTION_STATUS.md)。已被替代的计划、冻结清单和接口定义退出当前入口，实际调用方直接使用当前实现。
 
 ## 历史 Phase / 「本轮」标记
 

@@ -1194,9 +1194,10 @@ unresolved_external_count:int,available_actions:(pause|resume|cancel)[],last_ver
 |---|---|---|
 | GET /master-runs | status?、include_archived=false、limit/cursor | Page<MasterRunRead> |
 | GET /master-runs/{r} | 无 | MasterRunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
-| GET /master-runs/{r}/plans | limit/cursor | PlanSummary[]分页，保留所有历史计划 |
-| GET /master-runs/{r}/plans/{plan} | 无 | MasterRunPlanRead，客户端不能提交任意Graph/函数/完成表达式 |
-| POST /master-runs/{r}/plans | {expected_revision:int>=1,current_plan_id:uuid,goal:string,change_reason?:string,scope:"keep"\|"current_delivery"} | 201 PlanRead。项目所有者在暂停的技术交付目标中拟定待确认替换计划 |
+| GET /master-runs/{r}/plans | limit/offset | PlanRead列表，读取实际计划身份 |
+| GET /master-runs/{r}/plans/{plan} | 无 | PlanRead，含当前完整制作预览及输入失效原因 |
+| POST /master-runs/{r}/plans/complete-film | 当前版本、完整制作范围及允许的新操作上限，精确字段以OpenAPI为准 | PlanRead，等待明确确认 |
+| POST /master-runs/{r}/retry-step | expected_revision、instance_id、step_key | RunRead，只重试符合当前状态的指定步骤 |
 | POST /master-runs/{r}/pause | {expected_revision:int>=1,reason?:string<=1000} | ControlReceipt，停止新推进并封锁旧epoch，已发远端任务仍需核对 |
 | POST /master-runs/{r}/resume | 同上 | 重新核对当前计划/授权，未知任务不重新Create |
 | POST /master-runs/{r}/cancel | 同上 | 持久取消意图，cancelled不表示远端已取消或成功产物被删除 |
@@ -1224,28 +1225,11 @@ PartialApplyResult继续accepted/rejected/failed，但failed目标收敛为`{ite
 不让任意dict/异常正文流出。失败项不写目标事实，成功项的实际回执可单独重读；整体HTTP成功不等于每项采用成功。
 查看/展开/选择候选、Director聊天中的“看起来不错”不触发此正式Apply。
 
-**已接入的交付核验**。项目对话显式选择 `create_goal` 后，导演可用 `project_delivery_plan_propose`
-为初始技术交付目标生成待确认计划。服务从项目读取作品类型及分集身份，每个候选独立走既有 Proposal Apply。
-直接目标规则使用 `episode_export_ready_v1` 的 `target` 或 `project_delivery_ready_v1` 的
-`work_type,targets`。每项冻结 episode_id（项目级宣传片为 null），可指定 episode_number、
-edit_session_id、timeline_version 和 export_id。仅同范围内有效的已保存剪辑及完整的 MP4/SRT 交付可满足。
-Director Worker 消费持久事件，在同一事务内核对确认项、计划哈希、控制代次、已声明的输入版本、当前有效 Flow、未解决操作及交付依据。
-结果包含计划、剪辑版本及哈希、导出、渲染、视频和字幕 ID 与文件哈希。缺项保持等待。
-目标详情以 `last_verification.source` 区分当前系统核对 `system` 和旧手动记录 `historical`。项目目标列表使用 limit/offset
-并返回 items、next_offset；计划列表使用 limit/offset，详情按 plan_id 定位。未实现的谓词不会作为成功依据。
-连续剧已确定计划集数、分集尚未建齐时，技术交付计划冻结 `planned_episode_count` 与
-`output_slot={flow_key:"episode_delivery",step_key:"collect_exports",field:"episode_exports"}`。
-确认该计划只建立等待交付的步骤。用户从计划进入剪辑后，现有 final-film/render 可随显式导出提交
-`delivery_plan={master_run_id,plan_id,control_epoch}`。服务在项目锁内复核已接受的确认项、计划与分集范围，
-把步骤、定义哈希、当前控制代次和计划身份绑定到渲染指纹、NodeRun 快照及最终 Export。
-系统从匹配的正式导出取得分集 ID 和 Export ID，再复核当前剪辑版本与 MP4/SRT。
-普通导出和其他计划的交付保留原用途。暂停会封锁新提交，恢复后同一计划已有的有效交付仍可核对。
-历史任务重放沿原绑定读取。显式创作目标的计划工具选择 `scope_source: story_apply` 时，确认清单来自已注册的
-`episode_arrangement/apply_episodes/episode_ids` 步骤。工作台 Story Apply 可携带
-`arrangement_plan={master_run_id,plan_id,control_epoch}`。每项明确采纳的 `story.upsert_episode`
-在同一事务记录实际分集 ID、版本、集号、提案项和确认内容哈希。未关联的旧采纳不能追加归入新计划。
-核验从当前计划的这些正式回执解析分集范围，检查原决定和版本，再按各集当前可用的 MP4/SRT 核对。
-项目目标详情的 `story_receipts` 记录核验依据。人工质量结论另验。
+**完整制作方案**。项目对话明确建立或修改目标后，计划工具只接受必填的 complete_film。方案按集列出故事、素材、每项生成与前驱、剪辑内容、选用规则及输出。供应商新增次数不得超过方案声明的上限，跟进讨论使用显式单轮权限。
+
+用户确认实际计划提案项后，单个受控 BusinessFlow 体系按真实领域回执推进剧本采用、每项生成和选用、每集保存与导出。跨步对象身份只来自同计划已提交的前驱回执，执行时重新核对当前输入、许可、计划和控制代次。没有预先存在的镜头时，方案绑定草稿中的位置，实际采用后才解析真实 ID。
+
+同镜图生视频明确引用该计划已采用的关键帧。预览展示角色、接收模型和最多一张图片，实际编译指纹在素材存在后形成；引用变化会阻止后续提交。用户修改通过当前对话提出差异方案，由同一确认入口采用。旧的仅核验制作模式、旧方案替换 POST、普通制作或导出请求挂接旧计划的字段已经退役。
 
 ### Flow、步骤与尝试的读投影
 

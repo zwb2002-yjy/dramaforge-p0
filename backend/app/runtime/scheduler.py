@@ -372,8 +372,19 @@ class NodeRunScheduler:
 class WorkerRuntime:
     """Worker-side poller: executes queued NodeRuns via product_path (Adapter OK here)."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self, session: AsyncSession, *,
+        before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
+    ) -> None:
         self._session = session
+        self._before_planned_dispatch = before_planned_dispatch or self._unconfigured_dispatch
+
+    @staticmethod
+    async def _unconfigured_dispatch(_session: AsyncSession, _run: NodeRun) -> None:
+        raise ValidationAppError(
+            "新制作请求缺少可用的授权检查。",
+            details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
+        )
 
     async def _rollback_if_active(self) -> None:
         """Clear only an active transaction; do not expire committed ORM state."""
@@ -459,6 +470,7 @@ class WorkerRuntime:
                         self._session,
                         node_run_id=run_id,
                         already_claimed=True,
+                        before_planned_dispatch=self._before_planned_dispatch,
                     )
                     await self._session.commit()
                     progressed = True
@@ -541,6 +553,7 @@ class WorkerRuntime:
                 self._session,
                 node_run_id=node_run_id,
                 already_claimed=True,
+                before_planned_dispatch=self._before_planned_dispatch,
             )
         except ProviderTaskPendingError:
             await self._rollback_if_active()

@@ -17,6 +17,8 @@ from app.config import get_settings
 from app.contracts.agent import MAX_AGENT_DEADLINE_SECONDS
 from app.director.event_consumer import DirectorEventConsumer
 from app.director.wakeup import process_director_wakeup
+from app.production.application.run_facts import ProductionRunFacts
+from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
 from app.runtime.resources import shutdown_runtime_resources
 from app.shared.db import get_session_factory
@@ -63,6 +65,7 @@ async def execute_agent_turn(ctx: dict[str, Any], turn_id: str) -> dict[str, obj
         turn_id=UUID(turn_id),
         settings=get_settings(),
         model_tools=DirectorModelTools(factory),
+        film_production_factory=FilmProduction,
     )
 
 
@@ -86,6 +89,8 @@ async def execute_business_flow(ctx: dict[str, Any], instance_id: str) -> dict[s
         settings=get_settings(),
         model_tools=DirectorModelTools(factory),
         complete_film_step=execute_complete_film_step,
+        run_production=ProductionRunFacts,
+        film_production_factory=FilmProduction,
     )
 
 

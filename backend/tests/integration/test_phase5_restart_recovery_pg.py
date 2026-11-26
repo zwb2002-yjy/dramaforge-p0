@@ -61,6 +61,7 @@ from app.shared.db import set_rls_context
 from app.shared.enums import OutboxStatus
 from app.shared.security import hash_password
 from app.storage.minio_store import reset_object_store_for_tests
+from app.workers.planned_dispatch import require_node_run_dispatch
 from pg_support import available, database_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -729,7 +730,8 @@ async def test_old_task_never_reads_new_binding_pg(
     assert prompt_run is not None and run is not None
     assert (run.input_snapshot or {})["model_binding_id"] == str(b1.id)
     # The prompt node is a zero-cost upstream that must complete before keyframe.
-    assert await WorkerRuntime(pg_session).process_one(prompt_run.id)
+    runtime = WorkerRuntime(pg_session, before_planned_dispatch=require_node_run_dispatch)
+    assert await runtime.process_one(prompt_run.id)
     await pg_session.commit()
 
     # Later, the operator re-points the project at a DIFFERENT binding B2.
@@ -762,7 +764,8 @@ async def test_old_task_never_reads_new_binding_pg(
             database_url=database_url(),
         ),
     )
-    ok = await WorkerRuntime(pg_session).process_one(run.id)
+    runtime = WorkerRuntime(pg_session, before_planned_dispatch=require_node_run_dispatch)
+    ok = await runtime.process_one(run.id)
     assert ok
     await pg_session.refresh(run)
     assert run.status == "completed", (

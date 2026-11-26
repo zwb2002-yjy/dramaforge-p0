@@ -351,15 +351,14 @@ _DEFINITIONS = (
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
     "Propose a plan for this explicit project goal. Use complete_film for one confirmed story, "
-    "exact media sources, edited clips, and MP4 plus subtitles. "
+    "exact media sources, edited clips, and MP4 with subtitles when present. "
     "For complete_film, declare an episode list. Each generation has a stable key and after list. "
     "A generated clip must refer to its episode's generation_key. "
     "Greenfield shots use a numbered draft shot and exact output options. "
-    "Use delivery to verify existing work, "
-    "story_apply for episode arrangement, story_development for a typed Markdown story draft, "
-    "or asset_preparation for a saved version or project public link. Set max_provider_calls "
-    "only when the user asked for new media and specified an operation limit. "
-    "For follow-up discussion, propose bounded max_model_calls and max_tool_calls. "
+    "For first-frame video, use the same numbered draft shot as its keyframe generation "
+    "and cite that generation's key in first_frame. The keyframe may be an intermediate source. "
+    "Set max_provider_calls to the allowed number of new media requests; use zero if none. "
+    "The approved production flow has no additional model or tool calls. "
     "A proposal waits for explicit user confirmation and does not execute. "
     "Never guess a saved clip, binding, contract, authorization, or upload identity.",
     DeliveryPlanProposalInput,

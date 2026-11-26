@@ -10,10 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.config import Settings
-from app.contracts.delivery_verification import DeliveryPlanRef, WorkReferenceReader
 from app.contracts.production_commands import ExecutionBody
 from app.director.assistant_models import DirectorThread
-from app.director.flow_production import bind_shot_flow_authorization
+from app.director.plan_retirement import is_retired_film_attempt, retired_film_plan
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.runtime.start import DirectorRuntimeStartService
@@ -41,8 +40,6 @@ class DirectorRuntimeDelegationService:
         execution: ExecutionBody,
         authorization_expires_at: datetime,
         max_steps: int,
-        delivery_plan: DeliveryPlanRef | None = None,
-        read_references: WorkReferenceReader | None = None,
     ) -> tuple[DirectorTurn, DirectorRuntimeWakeup]:
         if authorization_expires_at.tzinfo is None:
             raise ValidationAppError("Director authorization expiry must include a timezone")
@@ -63,8 +60,6 @@ class DirectorRuntimeDelegationService:
             body=execution,
             expires_at=normalized_expiry,
         )
-        if delivery_plan is not None and read_references is None:
-            raise ConflictError("加载制作目标的依据失败")
         request_key = f"director-delegation:{decision_id}"
         existing = await self._session.scalar(
             select(DirectorTurn).where(
@@ -78,21 +73,12 @@ class DirectorRuntimeDelegationService:
                     "Director delegation has an invalid persisted proposal",
                     details={"code": "DIRECTOR_RUNTIME_REQUEST_CONFLICT"},
                 )
-            if (existing.business_flow_step_attempt_id is None) != (delivery_plan is None):
-                raise ConflictError("委托回执已绑定其他目标范围")
-            if delivery_plan is not None:
-                assert read_references is not None
-                linked = await bind_shot_flow_authorization(
-                    self._session,
-                    project=project, actor=actor, delivery_plan=delivery_plan, shot_id=shot_id,
-                    stage=execution.stage,
-                    grant=await authorizations.flow_grant(
-                        actor=actor, project_id=project.id, authorization_id=authorization_id,
-                    ),
-                    read_references=read_references,
-                )
-                if linked.id != existing.business_flow_step_attempt_id:
-                    raise ConflictError("委托回执已绑定其他目标范围")
+            if (existing.business_flow_step_attempt_id is not None
+                    and await is_retired_film_attempt(
+                        self._session, project_id=project.id,
+                        attempt_id=existing.business_flow_step_attempt_id,
+                    )):
+                raise retired_film_plan()
             return await DirectorRuntimeStartService(
                 self._session,
                 settings=self._settings,
@@ -136,17 +122,6 @@ class DirectorRuntimeDelegationService:
             raise ValidationAppError(
                 "Director delegation has no matching acknowledged Compiler proof",
                 details={"code": "COMPILER_WIRE_CONFIRMATION_REQUIRED"},
-            )
-        if delivery_plan is not None:
-            assert read_references is not None
-            await bind_shot_flow_authorization(
-                self._session,
-                project=project, actor=actor, delivery_plan=delivery_plan, shot_id=shot_id,
-                stage=execution.stage,
-                grant=await authorizations.flow_grant(
-                    actor=actor, project_id=project.id, authorization_id=authorization_id,
-                ),
-                read_references=read_references,
             )
         thread = await self._session.scalar(
             select(DirectorThread).where(

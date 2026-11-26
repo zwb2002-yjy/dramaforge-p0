@@ -9,15 +9,11 @@ import psycopg
 import pytest
 from app.access.models import ProjectCreativeProfile
 from app.config import Settings
-from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.domain_events import ExecutionChanged, FormalSelected
 from app.contracts.production_commands import ExecutionBody
 from app.director.assistant_models import DirectorThread
-from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
-from app.director.flow_production import current_shot_production_goals
 from app.director.inbox import receive_production_event
-from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.runtime.control import DirectorRuntimeControlService
@@ -30,9 +26,7 @@ from app.director.wakeup import apply_director_wakeup
 from app.events.models import EventLog
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.application.events import append_production_notice
-from app.production.application.facts import ProductionFacts
 from app.production.command_models import ProductionCommandAuthorization
-from app.production.models import ShotReferenceBinding
 from app.production.workbench_execution import WorkbenchExecutionService
 from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
@@ -525,10 +519,8 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("goal_mode", ["independent", "goal", "reference_drift"])
 async def test_runtime_submits_only_the_persisted_production_authorization(
     monkeypatch: pytest.MonkeyPatch,
-    goal_mode: str,
 ):
     dbname = f"dramaforge_d5_command_{uuid4().hex[:8]}"
     await _create_database(dbname)
@@ -559,8 +551,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                     start_type="FREE",
                 )
             )
-            if goal_mode != "independent":
-                project.work_type = "animation_promo"
             await session.commit()
         settings = Settings(
             director_runtime_engine="langgraph",
@@ -573,51 +563,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
-            goal_ref = None
-            if goal_mode != "independent":
-                thread = DirectorThread(
-                    project_id=project.id, scope_type="project", scope_entity_id=project.id,
-                    title="Explicit production goal", created_by=actor.id,
-                )
-                session.add(thread)
-                await session.flush()
-                origin = DirectorTurn(
-                    project_id=project.id, workspace_id=project.workspace_id, actor_id=actor.id,
-                    thread_id=thread.id, turn_kind="agent", scope_type="project",
-                    scope_entity_id=project.id, request_key=f"explicit-goal:{uuid4()}",
-                    context_hash="a" * 64, status="completed",
-                )
-                session.add(origin)
-                await session.flush()
-                goals = MasterRunService(session, actor=actor, project=project)
-                goal = await goals.create_for_origin_turn(
-                    turn_id=origin.id, goal="One confirmed production call",
-                )
-                frozen, proposal_id = await goals.propose_delivery_check(
-                    origin, max_provider_calls=1,
-                )
-                applied = await ProposalService(session, actor=actor).partial_apply(
-                    project=project, proposal_id=proposal_id,
-                    apply_input=PartialApplyInput(decisions=[
-                        ProposalDecision(item_id=frozen.decision_ref, decision="accepted"),
-                    ]),
-                )
-                assert applied.accepted == [frozen.decision_ref]
-                goal_ref = DeliveryPlanRef(
-                    master_run_id=goal.id, plan_id=frozen.id, control_epoch=goal.control_epoch,
-                )
-                facts = ProductionFacts(session)
-                verifier, slots = facts.delivery_verifiers()
-                produce, edit, references = facts.work_delivery_verifiers()
-                await goals.verify_delivery(
-                    scope=goal_ref, delivery_verifier=verifier, slot_verifier=slots,
-                    work_production=produce, work_edit=edit, work_references=references,
-                )
-                listed, = await current_shot_production_goals(
-                    session, project=project, actor=actor, shot_id=shot.id,
-                    read_references=references,
-                )
-                assert listed.plan == goal_ref
             execution_input = _input(
                 project_id=project.id,
                 shot_id=shot.id,
@@ -648,7 +593,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 execution=body,
                 authorization_expires_at=expiry,
                 max_steps=6,
-                delivery_plan=goal_ref,
             )
             invalid_decision = uuid4()
             with pytest.raises(ValidationAppError) as bad_wire:
@@ -663,7 +607,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                             ),
                             authorization_expires_at=expiry,
                             max_steps=6,
-                            delivery_plan=goal_ref,
                         ),
                         user=actor,
                         session=session,
@@ -730,15 +673,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 )
             )
             assert authorization_id is not None
-            if goal_ref is not None:
-                assert turn.master_run_id == goal_ref.master_run_id
-                assert turn.business_flow_step_attempt_id is not None
-            if goal_mode == "reference_drift":
-                session.add(ShotReferenceBinding(
-                    project_id=project.id, shot_id=shot.id, purpose="style", stage="image",
-                    resolution_mode="direct_artifact", artifact_id=_keyframe.id,
-                    created_by=actor.id,
-                ))
             await session.commit()
 
         from app.workers import director
@@ -746,7 +680,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         monkeypatch.setattr(director, "get_session_factory", lambda: factory)
         monkeypatch.setattr(director, "get_settings", lambda: settings)
         started = await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
-        assert started is (goal_mode != "reference_drift")
+        assert started
         async with factory() as session:
             await set_rls_context(
                 session,
@@ -760,14 +694,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             grant = await session.get(ProductionCommandAuthorization, authorization_id)
             runs = list((await session.scalars(select(NodeRun))).all())
-            if goal_mode == "reference_drift":
-                assert grant is not None
-                assert grant.status == "approved" and grant.node_run_id is None
-                assert not submitted.node_run_ids
-                assert not any(
-                    run.idempotency_key == f"approved:{decision_id}" for run in runs
-                )
-                return
             assert submitted.status == "awaiting_execution"
             assert submitted.dispatched_command_key == f"approved:{decision_id}"
             assert len(submitted.node_run_ids) == 1
@@ -784,18 +710,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             assert len(runs) == sum(by_key.values())
             assert grant is not None and grant.status == "accepted"
             assert str(grant.node_run_id) == str(submitted.node_run_ids[0])
-            if goal_mode == "goal":
-                attempt = await session.get(
-                    DirectorBusinessFlowStepAttempt, submitted.business_flow_step_attempt_id,
-                )
-                assert attempt is not None and attempt.node_run_id == grant.node_run_id
-                assert attempt.authorization_ref == grant.id
-                assert attempt.receipt_ref["plan_fingerprint"] == body.plan_fingerprint
-                assert not await current_shot_production_goals(
-                    session, project=project, actor=actor, shot_id=shot.id,
-                    read_references=ProductionFacts(session).work_delivery_verifiers()[2],
-                )
-
+            assert submitted.business_flow_step_attempt_id is None
             submitted_run_id = UUID(str(submitted.node_run_ids[0]))
             submitted_run = await session.get(NodeRun, submitted_run_id)
             assert submitted_run is not None

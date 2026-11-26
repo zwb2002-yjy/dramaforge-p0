@@ -29,19 +29,18 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 <a id="institution-scope"></a>
 ## 机构版适用范围与合同裁决
 
-合同 12 §1、§2、§11 确定机构版的交付范围、O1–O7 和验收门，合同 11 用于续接 D0–D8。
-D8-20261117-r1 是冻结当日的设计证据。2026-11-24 Owner 明确退役项目级导演三档。现行机构版按下表判断旧能力是否仍有业务职责。
+当前机构版交付范围由 PRODUCT、CREATION_FLOW 与 Owner 确认的 N13 连续制作、N14 旧方案退役决定共同确定。单一 Director 与 Production Runtime、真实用户授权、权限隔离及唯一生产事实链继续适用。历史设计冻结与已替代的执行计划通过 Git 历史追溯。现行能力按下表落实业务职责。
 
 | 业务问题 | 现行规则 | 约束与领域权威 |
 |---|---|---|
-| 谁使用、交付什么 | 地方文化研究机构；动画宣传片、单集漫剧、多集连续漫剧分别验收 | 主合同 12 §1、§11；[产品](PRODUCT.md#institution-product) |
-| 从哪里开始创作 | 可从资料或想法开始，也可独立研究、维护知识。用户在三栏工作台操作当前作品，导演跟随当前项目和对象 | D1、D4、D6、N02/N08/N10；[用户旅程](CREATION_FLOW.md)、[工作台](FRONTEND_WORKBENCH.md) |
+| 谁使用、交付什么 | 地方文化研究机构；动画宣传片、单集漫剧、多集连续漫剧分别验收 | 当前产品范围；[产品](PRODUCT.md#institution-product) |
+| 从哪里开始创作 | 可从资料或想法开始，也可独立研究、维护知识。用户在三栏工作台操作当前作品，导演跟随当前项目和对象 | N02/N08/N10/N13；[用户旅程](CREATION_FLOW.md)、[工作台](FRONTEND_WORKBENCH.md) |
 | 导演在什么时候行动 | 普通对话使用有界 Turn。用户明确建立持续目标后由 MasterRun 关联已确认的计划，BusinessFlow 按步骤推进。暂停、取消、恢复分别作用于相应任务 | O1、O2、O3、O5、O6；[导演](DIRECTOR_RUNTIME.md) |
-| 谁能改变正式内容 | Director 提出有类型的 Proposal。用户明确 Apply、Save、Formal、Export；局部采纳只改变所选对象 | 主合同 12 §2；[创作主链](CREATION_FLOW.md)、[产品](PRODUCT.md) |
+| 谁能改变正式内容 | Director 提出有类型的制作方案。用户确认具体范围后由受控流程执行 Apply、Save、规则选用和 Export；直接用户编辑沿原领域入口执行，决定与回执各自真实记录 | N13；[创作主链](CREATION_FLOW.md)、[产品](PRODUCT.md) |
 | 谁能产生媒体副作用 | Production Runtime 按实际目标、预览、模型身份、许可及具体授权接受命令。ProductionGraph、NodeRun、ProviderOperation、Artifact 各自记录唯一事实，未知提交只核对原身份 | 本宪法 §2、§4–§6；[生产](PRODUCTION_RUNTIME.md)、[执行图](PRODUCTION_GRAPH.md) |
-| 如何使用研究资料和资产 | 私有资料、固定来源、已发布知识、已采用公共资产各有边界；新写入、外发及实际取材分别复核用途。不得借共享读取私有原件 | O4、O5、O7、D4–D5；[数据](DATA_MODEL.md)、[接口](API.md) |
-| 如何选模型 | 平台配置受支持连接与 Binding，项目选定默认值，本次任务可明确覆盖；实际执行身份冻结，模型缺失或来源不合格时明确提示 | N06/N08、D5/E04；[模型](MODEL_PROVIDER.md) |
-| 如何上线 | 同一候选通过 Full、Windows/WSL2、三类作品及恢复验收；真实费用、真实资料外发、现用实例变更和发布遵守 Owner 硬门 | 主合同 12 §8、§11；[验收](DEVELOPMENT.md)、[部署](DEPLOYMENT.md)、[发布](RELEASE.md) |
+| 如何使用研究资料和资产 | 私有资料、固定来源、已发布知识、已采用公共资产各有边界；新写入、外发及实际取材分别复核用途。不得借共享读取私有原件 | 项目资料与共享授权；[数据](DATA_MODEL.md)、[接口](API.md) |
+| 如何选模型 | 平台配置受支持连接与 Binding，项目选定默认值，本次任务可明确覆盖；实际执行身份冻结，模型缺失或来源不合格时明确提示 | N06/N08；[模型](MODEL_PROVIDER.md) |
+| 如何上线 | 同一候选通过 Full、Windows/WSL2、三类作品及恢复验收；真实费用、真实资料外发、现用实例变更和发布遵守 Owner 硬门 | 当前操作授权与交付条件；[验收](DEVELOPMENT.md)、[部署](DEPLOYMENT.md)、[发布](RELEASE.md) |
 
 退役范围包括专业版的项目级导演参与档、对应切换接口、模板自动／自由手动双路径的发布指标，以及与机构版媒体配置重复的旧写入入口。独立实验室和 2D／粗 3D 导演板退出机构版 HTTP 与默认工作台，原分支关系、运行身份、导演板数据及已发生的回执保留。旧 Workflow 的生产读投影按 O2 使用 production-workflow 命名；固定运行流程、BusinessFlow 与生产图各有独立语义。分镜精修、候选比较与回执查询仍按其业务职责使用。历史决定、历史运行快照及冻结哈希按原版本追溯，不成为新请求的默认授权。
 

@@ -1,7 +1,7 @@
 # V1_STATUS — 当前 V1 / 发布状态
 
 Status: current
-机构版范围按主合同 12 和当前宪法适用表；运行实例、源码与验收候选分别记录。
+机构版范围按当前 PRODUCT、N13/N14 和宪法适用表；运行实例、源码与验收候选分别记录。
 迁移头及合并后的迁移历史统一见 [DATA_MODEL.md](DATA_MODEL.md)，以候选本身的
 `alembic heads` 为准。
 

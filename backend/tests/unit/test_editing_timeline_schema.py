@@ -8,10 +8,10 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.editing.adapter import EditingAdapter
+from app.editing.timeline_schema import timeline_hash
 from app.execution.models import Artifact
 from app.production.edit_render_plan import build_render_plan
 from app.production.models import ShotReferenceBinding  # noqa: F401 - document intent
-from app.production.session_exports import timeline_hash
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

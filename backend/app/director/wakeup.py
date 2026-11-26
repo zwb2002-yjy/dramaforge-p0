@@ -6,28 +6,17 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.access.models import Project, User, Workspace
-from app.contracts.delivery_verification import (
-    DeliveryPlanRef,
-    DeliveryVerifier,
-    WorkReferenceReader,
-)
+from app.access.models import Project, Workspace
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.contracts.domain_events import (
-    DeliveryFactsChanged,
-    ExecutionAccepted,
     ExecutionChanged,
     FormalSelected,
     MasterRunChanged,
-    MasterRunPlanApplied,
     ProductionEvent,
-    ProjectChanged,
     ProposalDecided,
     ResearchAnalysisSettled,
 )
 from app.director.inbox_models import DirectorInbox, DirectorWakeup
-from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
-from app.director.master_runs import MasterRunService
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
@@ -120,106 +109,35 @@ async def _update_checkpoint(session: AsyncSession, *, wakeup: DirectorWakeup) -
             session, project_id=event.project_id, actor_id=event.actor_id, notice=event.payload,
         )
     else:
-        await _observe_delivery(session, event=event)
+        await _observe_production(session, event=event)
         await _enqueue_runtime_event(session, event=event)
     wakeup.completed_at = datetime.now(UTC)
     await session.flush()
 
 
-async def _delivery_scopes(session: AsyncSession, event: ProductionEvent) -> list[DeliveryPlanRef]:
-    notice = event.payload
-    runs = select(DirectorMasterRun).where(
-        DirectorMasterRun.project_id == event.project_id,
-        DirectorMasterRun.current_plan_id.is_not(None),
-        DirectorMasterRun.status.in_(("waiting", "running")),
-        DirectorMasterRun.desired_state == "run",
-    )
-    if isinstance(notice, MasterRunPlanApplied):
-        runs = runs.where(
-            DirectorMasterRun.id == notice.run_id,
-            DirectorMasterRun.current_plan_id == notice.plan_id,
-            DirectorMasterRun.control_epoch == notice.control_epoch,
-        )
-    elif isinstance(notice, MasterRunChanged):
-        if notice.status != "waiting" or notice.desired_state != "run":
-            return []
-        # Delivery progress emits this notice too. Only an explicit resume
-        # receipt may wake a fresh check at the newly authorized epoch.
-        resumed = await session.scalar(select(DirectorMasterRunControlReceipt.id).where(
-            DirectorMasterRunControlReceipt.master_run_id == notice.run_id,
-            DirectorMasterRunControlReceipt.project_id == event.project_id,
-            DirectorMasterRunControlReceipt.result_revision == notice.revision,
-            DirectorMasterRunControlReceipt.operation == "resume",
-        ))
-        if resumed is None:
-            return []
-        runs = runs.where(
-            DirectorMasterRun.id == notice.run_id,
-            DirectorMasterRun.control_epoch == notice.control_epoch,
-        )
-    elif not (
-        isinstance(notice, (ExecutionAccepted, ExecutionChanged, FormalSelected, ProposalDecided))
-        or isinstance(notice, (DeliveryFactsChanged, ProjectChanged))
-        and notice.project_id == event.project_id
-    ):
-        return []
-    return [
-        DeliveryPlanRef(
-            master_run_id=run.id, plan_id=run.current_plan_id, control_epoch=run.control_epoch,
-        )
-        for run in await session.scalars(runs.order_by(DirectorMasterRun.id))
-        if run.current_plan_id is not None
-    ]
+async def _observe_production(session: AsyncSession, *, event: ProductionEvent) -> None:
+    from app.director.flow_production import observe_production_flow, observe_resumed_production
 
-
-async def _observe_delivery(session: AsyncSession, *, event: ProductionEvent) -> None:
-    scopes = await _delivery_scopes(session, event)
     payload = event.payload
     resumed = isinstance(payload, MasterRunChanged) and payload.desired_state == "run"
-    if not scopes and not isinstance(payload, ExecutionChanged) and not resumed:
+    if not isinstance(payload, ExecutionChanged) and not resumed:
         return
-    owner = (await session.execute(
-        select(Project, User)
-        .join(Workspace, Workspace.id == Project.workspace_id)
-        .join(User, User.id == Workspace.owner_user_id)
-        .where(Project.id == event.project_id, Project.deleted_at.is_(None))
-    )).one_or_none()
-    if owner is None:
+    actor_id = await session.scalar(select(Workspace.owner_user_id).join(
+        Project, Project.workspace_id == Workspace.id,
+    ).where(Project.id == event.project_id, Project.deleted_at.is_(None)))
+    if actor_id is None:
         return
-    project, actor = owner
+    read_execution = ProductionFacts(session).flow_observation
     if isinstance(payload, ExecutionChanged):
-        from app.director.flow_production import observe_production_flow
-
         await observe_production_flow(
-            session, project_id=project.id, node_run_id=payload.node_run_id,
-            actor_id=actor.id, read_execution=ProductionFacts(session).flow_observation,
+            session, project_id=event.project_id, node_run_id=payload.node_run_id,
+            actor_id=actor_id, read_execution=read_execution,
         )
     elif isinstance(payload, MasterRunChanged) and resumed:
-        from app.director.flow_production import observe_resumed_production
-
         await observe_resumed_production(
-            session, project_id=project.id, actor_id=actor.id, run_id=payload.run_id,
-            read_execution=ProductionFacts(session).flow_observation,
+            session, project_id=event.project_id, actor_id=actor_id, run_id=payload.run_id,
+            read_execution=read_execution,
         )
-    if not scopes:
-        return
-    service = MasterRunService(session, actor=actor, project=project)
-    production = ProductionFacts(session)
-    delivery_verifier, slot_verifier = production.delivery_verifiers()
-    work_production, work_edit, work_references = production.work_delivery_verifiers()
-    for scope in scopes:
-        await service.verify_delivery(
-            scope=scope, delivery_verifier=delivery_verifier, slot_verifier=slot_verifier,
-            work_production=work_production, work_edit=work_edit,
-            work_references=work_references,
-        )
-
-
-def promo_delivery_readers(session: AsyncSession) -> tuple[DeliveryVerifier, WorkReferenceReader]:
-    facts = ProductionFacts(session)
-    reader, _ = facts.delivery_verifiers()
-    _, _, references = facts.work_delivery_verifiers()
-    return reader, references
 
 
 async def _enqueue_runtime_event(

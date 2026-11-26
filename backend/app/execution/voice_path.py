@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import wave
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -39,6 +40,7 @@ async def execute_voice_node_run(
     snapshot: dict[str, object],
     store: ObjectStore,
     prompt: str,
+    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
 ) -> ExecuteNodeResult:
     """Execute the speech identity frozen by the explicit Export/production gate."""
 
@@ -95,6 +97,8 @@ async def execute_voice_node_run(
         )
     if operation is not None and spec.engine == "voice_model":
         raise ValidationAppError("VOICE_OPERATION_ALREADY_SUBMITTED")
+    if before_planned_dispatch is not None:
+        await before_planned_dispatch(session, run)
     if operation is None:
         from app.shared.runtime_admission import require_new_work
 

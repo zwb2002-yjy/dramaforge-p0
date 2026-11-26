@@ -63,7 +63,7 @@ from app.providers.manifest import (
     ParameterSpec,
     to_v3_model_manifest,
 )
-from app.providers.model_resolution import ExecutionModelResolver
+from app.providers.model_resolution import ExecutionModelResolution, ExecutionModelResolver
 from app.providers.models import ProviderConnection, ProviderConnectionRevision
 from app.providers.validator import validate_parameter
 from app.providers.workbench_contract import (
@@ -511,6 +511,26 @@ async def preview_draft_prompt(
         shot_language=_mapping(snapshot.get("shot_director_intent_patch")),
         continuity_context={},
     )
+
+
+async def freeze_workbench_model_revision(
+    session: AsyncSession, *, project: Project, model: ExecutionModelResolution,
+) -> ExecutionModelResolution:
+    """Use the same concrete connection revision for preview and actual execution."""
+    if model.provider_connection_id is None:
+        raise WorkbenchExecutionError("resolved provider connection revision is unavailable")
+    connection = await session.get(ProviderConnection, model.provider_connection_id)
+    if connection is None or connection.workspace_id != project.workspace_id:
+        raise WorkbenchExecutionError("resolved provider connection is unavailable")
+    revision = await session.scalar(select(ProviderConnectionRevision).where(
+        ProviderConnectionRevision.connection_id == connection.id,
+    ).order_by(ProviderConnectionRevision.revision_no.desc()).limit(1))
+    if revision is None:
+        raise WorkbenchExecutionError("resolved provider connection revision is unavailable")
+    return model.model_copy(update={
+        "provider_connection_revision_id": revision.id,
+        "credential_revision_id": revision.credential_revision_id,
+    })
 
 
 class WorkbenchExecutionService:
@@ -1311,37 +1331,11 @@ class WorkbenchExecutionService:
                 },
             )
 
-        # Connection / credential revision identity for the plan (07 §16).
-        connection_revision_id: UUID | None = None
-        credential_revision_id: UUID | None = None
-        if resolution.provider_connection_id is not None:
-            connection = await self._session.get(
-                ProviderConnection, resolution.provider_connection_id
-            )
-            if connection is None or connection.workspace_id != project.workspace_id:
-                raise WorkbenchExecutionError("resolved provider connection is unavailable")
-            current_revision = await self._session.scalar(
-                select(ProviderConnectionRevision)
-                .where(
-                    ProviderConnectionRevision.connection_id == resolution.provider_connection_id
-                )
-                .order_by(ProviderConnectionRevision.revision_no.desc())
-                .limit(1)
-            )
-            if current_revision is not None:
-                connection_revision_id = current_revision.id
-                credential_revision_id = current_revision.credential_revision_id
-        if connection_revision_id is None:
-            raise WorkbenchExecutionError("resolved provider connection revision is unavailable")
-        # Carry the immutable revision identity with the typed model
-        # resolution.  The worker must be able to reconstruct the exact
-        # Provider runtime without resolving the mutable connection again.
-        resolution = resolution.model_copy(
-            update={
-                "provider_connection_revision_id": connection_revision_id,
-                "credential_revision_id": credential_revision_id,
-            }
+        resolution = await freeze_workbench_model_revision(
+            self._session, project=project, model=resolution,
         )
+        connection_revision_id = resolution.provider_connection_revision_id
+        credential_revision_id = resolution.credential_revision_id
 
         entry = await self._session.get(ModelCatalogEntry, resolution.catalog_entry_id)
         if entry is None:
