@@ -341,11 +341,11 @@ async def _seed_film(agent, store, *, image_binding=None):
             request_key="film-still-adopt",
             request=AssetFromArtifactRequest(kind="image", name="静图", artifact_id=artifact.id),
         )
-        reference = await db.scalars(
+        reference = (await db.scalars(
             select(AssetVersionReference).where(
                 AssetVersionReference.asset_version_id == receipt.asset_version_id,
             )
-        ).one()
+        )).one()
         await db.commit()
     episode["clips"] = [
         {
@@ -523,12 +523,12 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
         if id_ == turn_id and step == 2:
             async with agent.factory() as db:
                 await _agent_scope(agent, db)
-                receipt = await db.scalars(
+                receipt = (await db.scalars(
                     select(DirectorToolCall).where(
                         DirectorToolCall.turn_id == turn_id,
                         DirectorToolCall.tool_name == "project_film_plan_section_get",
                     )
-                ).one()
+                )).one()
                 assert receipt.result["ok"] is True
                 assert "桥亭保护提案词" in str(receipt.result["data"])
             await _set_file_use(agent, file.id, state="revoked")
@@ -541,9 +541,9 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
     assert len(calls) == before_read + 1
     async with agent.factory() as db:
         actor, project = await _agent_scope(agent, db)
-        sent = await db.scalars(
+        sent = (await db.scalars(
             select(DirectorInvocation).where(DirectorInvocation.turn_id == turn_id)
-        ).one()
+        )).one()
         assert sent.invocation_key == "agent:model:1" and sent.status == "completed"
         with pytest.raises(AppError) as withdrawn:
             await require_plan_sources(
@@ -607,11 +607,11 @@ async def test_research_revocation_orders_with_actual_submission_marker(
         assert "岩桥原创派生答复" in str(body["messages"])
         async with agent.factory() as db:
             await _agent_scope(agent, db)
-            invocation = await db.scalars(
+            invocation = (await db.scalars(
                 select(DirectorInvocation).where(
                     DirectorInvocation.turn_id == turn_id,
                 )
-            ).one()
+            )).one()
             assert invocation.status == "submission_started"
         return _chat_text(request, "沿原请求完成答复")
 

@@ -381,12 +381,12 @@ async def agent_destinations(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(GatewayManagementClient, "__init__", inject)
     async with agent.factory() as session:
         actor, _ = await _agent_scope(agent, session)
-        current = await session.scalars(
+        current = (await session.scalars(
             select(ProviderConnection).where(
                 ProviderConnection.workspace_id == agent.workspace_id,
                 ProviderConnection.provider_type == "litellm",
             )
-        ).one()
+        )).one()
         current_ref = GatewayReference.model_validate(current.gateway_ref)
         alternate = await GatewayModelService(session).register(
             workspace_id=agent.workspace_id,

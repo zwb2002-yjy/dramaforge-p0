@@ -119,18 +119,18 @@ async def _context_media_binding(agent, monkeypatch):
 
                 patch.setattr(model_infra_fixture, "EncryptedProviderCredential", encrypted_fixture)
                 await seed_model_infra(db, project=seed, user=owner)
-            binding = await db.scalars(
+            binding = (await db.scalars(
                 select(ProviderModelBinding).where(
                     ProviderModelBinding.workspace_id == workspace,
                     ProviderModelBinding.media_type == "image",
                 )
-            ).one()
+            )).one()
             assert binding is not None
-            profile = await db.scalars(
+            profile = (await db.scalars(
                 select(ProductionModelProfile).where(
                     ProductionModelProfile.project_id == agent.project_id,
                 )
-            ).one()
+            )).one()
             profile.image_model_binding_id = binding.id
             binding_id, connection_id = binding.id, binding.connection_id
             await db.commit()
@@ -160,12 +160,12 @@ async def _context_media_binding(agent, monkeypatch):
                 capability="auth_models",
             )
             assert result.status == "passed"
-            visible = await db.scalars(
+            visible = (await db.scalars(
                 select(ProviderModelAvailability).where(
                     ProviderModelAvailability.connection_id == connection_id,
                     ProviderModelAvailability.remote_model_id == "unit-agnes-image",
                 )
-            ).one()
+            )).one()
             assert (
                 visible.effective_status == "visible" and visible.positive_evidence_id is not None
             )
@@ -355,12 +355,12 @@ async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_pa
             await director.execute_business_flow({}, flow)
         async with agent.factory() as db:
             await _agent_scope(agent, db)
-            export = await db.scalars(
+            export = (await db.scalars(
                 select(Export).where(
                     Export.project_id == agent.project_id,
                     Export.status == "completed",
                 )
-            ).one_or_none()
+            )).one_or_none()
             latest = list(
                 await db.scalars(
                     select(NodeRun.id)
@@ -393,11 +393,11 @@ async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_pa
     async with agent.factory() as db:
         await _agent_scope(agent, db)
         render = await db.get(NodeRun, export.render_node_run_id)
-        operation = await db.scalars(
+        operation = (await db.scalars(
             select(ProviderOperation).where(
                 ProviderOperation.node_run_id == export.render_node_run_id,
             )
-        ).one()
+        )).one()
         assert render is not None and render.status == "completed"
         assert operation.status == "succeeded" and operation.actual_provider == "local_ffmpeg"
         assert render.input_snapshot[snapshot_key] == operation.request_summary[snapshot_key]
