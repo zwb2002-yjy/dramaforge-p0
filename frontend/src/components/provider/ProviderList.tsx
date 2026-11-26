@@ -138,9 +138,9 @@ export function ProviderList({
         </p>
       ) : entries.length ? (
         <div className="df-provider-workspace" data-testid="provider-workspace">
-          <nav className="df-provider-sidebar" aria-label="已连接的供应商">
+          <nav className="df-provider-sidebar" aria-label="供应商目录">
             <header>
-              <span>可用连接</span>
+              <span>供应商目录</span>
               <span className="muted df-num">{entries.length}</span>
             </header>
             <Input

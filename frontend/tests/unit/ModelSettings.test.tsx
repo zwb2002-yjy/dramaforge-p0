@@ -778,7 +778,7 @@ describe("ProviderList", () => {
       return <ProviderList workspaceId={WS} adding={adding} onAddingChange={setAdding} />;
     }
     wrap(<Settings />);
-    const list = await screen.findByRole("navigation", { name: "已连接的供应商" });
+    const list = await screen.findByRole("navigation", { name: "供应商目录" });
     expect(within(list).getByRole("button", { name: "管理 Agnes" })).toBeVisible();
     expect(within(list).getByRole("button", { name: "管理 本地部署" })).toBeVisible();
     expect(within(list).getByRole("button", { name: "选择 Seedance" })).toBeVisible();
@@ -812,7 +812,7 @@ describe("ProviderList", () => {
       return undefined;
     });
     wrap(<ProviderList workspaceId={WS} adding={false} onAddingChange={() => undefined} />);
-    const list = await screen.findByRole("navigation", { name: "已连接的供应商" });
+    const list = await screen.findByRole("navigation", { name: "供应商目录" });
     expect(within(list).getAllByRole("button", { name: /管理/ })).toHaveLength(2);
     expect(within(list).getByText(/已连接/)).toBeVisible();
     expect(within(list).getByText(/认证失败/)).toBeVisible();

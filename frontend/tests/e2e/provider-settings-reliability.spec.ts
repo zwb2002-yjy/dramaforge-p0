@@ -365,7 +365,7 @@ test("supplier settings stay read-only while browsing, show failed evidence, and
   await card.click();
   const dialog = page.getByTestId("provider-detail");
   await expect(dialog).toBeVisible();
-  const sidebarBox = await page.getByRole("navigation", { name: "已连接的供应商" }).boundingBox();
+  const sidebarBox = await page.getByRole("navigation", { name: "供应商目录" }).boundingBox();
   const detailBox = await dialog.boundingBox();
   expect(sidebarBox).not.toBeNull();
   expect(detailBox).not.toBeNull();

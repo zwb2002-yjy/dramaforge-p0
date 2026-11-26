@@ -466,6 +466,6 @@
   border: 0;
 }
 
-.df-navigation-drawer:not(.ant-drawer-open) :is(.ant-drawer-mask, .ant-drawer-content-wrapper) {
+.df-navigation-drawer:not(.ant-drawer-open) :is(.ant-drawer-mask, .ant-drawer-section) {
   pointer-events: none;
 }
