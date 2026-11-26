@@ -15,7 +15,7 @@ Director Runtime 是**独立于生产执行的编排 runtime**：它驱动导演
 | DirectorMessage | Thread 内的用户/系统消息。 |
 | DirectorTurn | 一次**有界**导演任务/轮次；保留当前业务身份。 |
 | DirectorInvocation | 单次文本模型调用身份：稳定 invocation_key、冻结模型身份、submission 状态、用量、成本与经验证响应。 |
-| Proposal | 类型化 diff 提案（story / shot / editing 等），只能通过 typed command registry 应用；Assistant 永远 proposal-only。 |
+| Proposal | 类型化 diff 提案（story / shot / editing 等），模型输出经 typed command registry 校验。N13 的完整制作计划被用户确认后，其明确覆盖的业务动作由受控流程执行，写入保留真实授权来源与领域回执。 |
 | NextAction | 导演给出的下一步建议；不是自动执行。 |
 | 用户决策 | 用户对 Proposal 的接受 / 部分接受 / 拒绝，持久化记录。 |
 | Runtime signals | 用户决定与生产事实作为持久事件/Runtime wakeup 恢复；不再维护第二套 BusinessCheckpoints 协调器。 |
@@ -431,7 +431,7 @@ agent_harness使用同LangGraph model/tools循环，其原有调用回执必须�
 
 ### 必须保留的用户门与恢复语义
 
-计划Apply、内容Apply、直接编辑Save、新生产授权、Formal、Export各自有效；一次批准不能扩散到其余动作。
+计划Apply、内容Apply、直接编辑Save、新生产授权、Formal、Export分别执行领域校验。普通提案或旧计划的批准仅覆盖原有动作。N13 的新完整制作计划可以在一张可审阅确认卡中明确列出这些动作的授权范围，由持久流程按批准版本执行；未列出的动作不获授权。助手按规则选用的候选记录规则、观察与来源，人工审阅只记录真实人工决定。
 新生产attempt一个命令、一个NodeRun，ExecutionReceipt继续只有node_run_id/graph_id/graph_version_id/
 status/plan_fingerprint。响应丢失先按原command_key/hash查回执，unknown_submission没有自动重发分支。
 多集/多镜头拆业务步骤；Flow部分成功保持成功分支，不能用重启整个图代替局部恢复。

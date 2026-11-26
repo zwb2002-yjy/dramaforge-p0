@@ -42,6 +42,7 @@ DramaForge 已启动机构版转型，目标用户是地方文化研究机构工
 
 Director Runtime 负责提案和编排；Production Runtime 负责真实生产执行。
 用户通过显式 Apply / Save / Formal / Export 门决定哪些内容进入正式生产事实。
+Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动作的具体范围，并由同一持续目标受控执行。普通对话与历史计划不因此获得额外权限；当前实现状态见 EXECUTION_STATUS。
 
 机构版按主合同 12 和次合同 11 推进；本版实际沿用的宪法规定、产品合同和退役边界见[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)。产品与旅程合同分别回填
 [PRODUCT](PRODUCT.md) 和 [CREATION_FLOW](CREATION_FLOW.md)，不另建机构版架构宪法。
