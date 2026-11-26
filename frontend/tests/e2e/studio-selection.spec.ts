@@ -9,6 +9,7 @@ for (const mode of ["reference", "image", "video"] as const) {
   const candidateLabel = video ? "预览第 2 个视频" : "预览第 2 个关键帧";
   test(`project chat keeps the selected candidate across reload (${mode})`, async ({ page }) => {
     await installProfessionalMock(page);
+    if (video) await page.setViewportSize({ width: 1440, height: 900 });
     const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
       second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
       third = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
@@ -22,7 +23,8 @@ for (const mode of ["reference", "image", "video"] as const) {
     };
     let requestKey = "",
       submissions = 0,
-      complete = false;
+      complete = false,
+      replyArrived = false;
     await page.route("**/opencut-manifest", (route) => route.fulfill({ json: { tracks: [] } }));
     await page.route(`**/shots/${SHOT_ID}/workbench`, (route) =>
       route.fulfill({
@@ -99,7 +101,14 @@ for (const mode of ["reference", "image", "video"] as const) {
                 },
               ]
             : video
-              ? [{ id: "previous-reply", role: "assistant", content: "可以先调整明暗。", context }]
+              ? [
+                  { id: "hello", role: "assistant", content: "先看看两个画面。" },
+                  { id: "previous-question", role: "user", content: "想保留当时的氛围。" },
+                  { id: "previous-reply", role: "assistant", content: "可以先调整明暗。", context },
+                  ...(replyArrived
+                    ? [{ id: "later-reply", role: "assistant", content: "也可以让暗部保留细节。" }]
+                    : []),
+                ]
               : [],
         },
       });
@@ -130,6 +139,28 @@ for (const mode of ["reference", "image", "video"] as const) {
       await expect(thumbnails.nth(1).locator(".studio-media-duration")).toHaveText(/00:\d\d/);
       const assistantMedia = page.getByRole("link", { name: "查看本条讨论的画面" });
       await expect(assistantMedia.locator("video")).toHaveAttribute("src", new RegExp(second));
+      const contextCard = page.getByRole("article", { name: "当前讨论的画面" });
+      await expect(contextCard).toHaveClass(/studio-context-compact/);
+      await expect(contextCard.locator("video[controls]")).toHaveCount(0);
+      await expect(contextCard.getByRole("button", { name: "附上当前视频帧" })).toBeInViewport();
+      await expect(page.getByText("先看看两个画面。", { exact: true })).toBeInViewport();
+      await expect(page.getByText("想保留当时的氛围。", { exact: true })).toBeInViewport();
+
+      const transcript = page.getByLabel("项目对话记录", { exact: true });
+      await page.setViewportSize({ width: 1440, height: 580 });
+      await expect
+        .poll(() => transcript.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(100);
+      await transcript.hover();
+      await page.mouse.wheel(0, -1000);
+      await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
+      replyArrived = true;
+      await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(page.getByText("也可以让暗部保留细节。", { exact: true })).toBeAttached();
+      await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
+      await expect(page.getByText("先看看两个画面。", { exact: true })).toBeInViewport();
+      await page.setViewportSize({ width: 1440, height: 900 });
 
       const input = page.getByRole("textbox", { name: "给导演的想法" });
       await input.fill("先保留这个动作");
@@ -158,6 +189,13 @@ for (const mode of ["reference", "image", "video"] as const) {
       ).toBeCloseTo(0.6, 3);
     if (attach)
       await page.getByRole("button", { name: video ? "附上当前视频帧" : "附上这张图片" }).click();
+    if (video) {
+      const contextCard = page.getByRole("article", { name: "当前讨论的画面" });
+      await expect(contextCard.getByRole("img", { name: "将随消息发送的画面" })).toBeVisible();
+      await contextCard.getByRole("button", { name: "移除附件" }).click();
+      await expect(contextCard.getByRole("img", { name: "将随消息发送的画面" })).toHaveCount(0);
+      await contextCard.getByRole("button", { name: "附上当前视频帧" }).click();
+    }
     await page.getByRole("textbox", { name: "给导演的想法" }).fill("让第二个画面更明亮");
     await page.getByRole("button", { name: "发送给导演" }).click();
     await expect.poll(() => submissions).toBe(1);

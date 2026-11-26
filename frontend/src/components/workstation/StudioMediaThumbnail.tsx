@@ -3,7 +3,15 @@ import { useState } from "react";
 import { formatMediaDuration } from "../../lib/formatMedia";
 import "./studio-media-thumbnail.css";
 
-export function StudioMediaThumbnail({ url, video }: { url: string; video: boolean }) {
+export function StudioMediaThumbnail({
+  url,
+  video,
+  showPlaybackDetails = true,
+}: {
+  url: string;
+  video: boolean;
+  showPlaybackDetails?: boolean;
+}) {
   const [duration, setDuration] = useState<number>();
   const [unavailable, setUnavailable] = useState(false);
 
@@ -18,14 +26,24 @@ export function StudioMediaThumbnail({ url, video }: { url: string; video: boole
             playsInline
             preload="metadata"
             src={`${url}#t=0.01`}
-            onLoadedMetadata={({ currentTarget }) => setDuration(currentTarget.duration)}
+            onLoadedMetadata={
+              showPlaybackDetails
+                ? ({ currentTarget }) => setDuration(currentTarget.duration)
+                : undefined
+            }
             onError={() => setUnavailable(true)}
           />
-          <span className="studio-media-play">
-            <Play size={12} fill="currentColor" />
-          </span>
-          {duration !== undefined && Number.isFinite(duration) && (
-            <span className="studio-media-duration df-num">{formatMediaDuration(duration)}</span>
+          {showPlaybackDetails && (
+            <>
+              <span className="studio-media-play">
+                <Play size={12} fill="currentColor" />
+              </span>
+              {duration !== undefined && Number.isFinite(duration) && (
+                <span className="studio-media-duration df-num">
+                  {formatMediaDuration(duration)}
+                </span>
+              )}
+            </>
           )}
         </>
       ) : (

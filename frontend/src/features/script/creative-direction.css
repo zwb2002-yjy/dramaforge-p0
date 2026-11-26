@@ -23,6 +23,10 @@
   margin: 0;
 }
 
+.studio-chat-header > .ant-btn {
+  min-height: var(--df-space-8);
+}
+
 .studio-chat-header h2 {
   font-size: var(--df-text-lg);
 }
@@ -68,6 +72,11 @@
   scrollbar-width: thin;
   scroll-padding: var(--df-space-1);
   padding-inline: var(--df-space-1);
+}
+
+.institution-conversation:focus-visible {
+  outline: 2px solid var(--df-focus-ring);
+  outline-offset: -2px;
 }
 
 .institution-conversation > :first-child {
@@ -166,6 +175,34 @@
   justify-self: start;
 }
 
+.studio-context-compact {
+  grid-template-columns: var(--df-space-12) minmax(0, 1fr);
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--df-space-1) var(--df-space-2);
+}
+
+.studio-context-compact > :is(.studio-media-thumbnail, img) {
+  height: auto;
+  aspect-ratio: 16 / 10;
+  border-radius: var(--df-radius-control);
+}
+
+.studio-context-compact .studio-context-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--df-space-1);
+  min-width: 0;
+}
+
+.studio-context-compact .studio-context-controls > .ant-btn {
+  min-height: var(--df-space-8);
+}
+
 .studio-chat-bubble > .studio-thread-media {
   display: grid;
   gap: var(--df-space-1);
@@ -208,6 +245,7 @@
   align-items: center;
   gap: var(--df-space-1);
   height: auto;
+  min-height: var(--df-space-8);
   padding: var(--df-space-1) var(--df-space-2);
   border-radius: var(--df-radius-chip);
   background: var(--df-institution-raised, var(--df-surface-2));

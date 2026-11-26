@@ -371,7 +371,7 @@ export function CreativeDirectionPanel({
       void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
     }
   }, [observed, projectId, queryClient]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const list = transcript.current;
     if (list && followLatest.current) list.scrollTop = list.scrollHeight;
   }, [lastMessageId, awaitingReply, preview?.id, previewUrl, selection]);
@@ -584,6 +584,70 @@ export function CreativeDirectionPanel({
     });
   }
 
+  const compactMediaContext = Boolean(inlineMediaMessage);
+  const currentMediaCard = preview && (
+    <article
+      className={`studio-context-card${compactMediaContext ? " studio-context-compact" : ""}`}
+      aria-label="当前讨论的画面"
+    >
+      {!compactMediaContext && <strong>当前讨论的画面</strong>}
+      {attached ? (
+        <img
+          key={previewUrl}
+          src={previewUrl}
+          alt="将随消息发送的画面"
+          onLoad={() => setLoadedPreview(previewUrl)}
+          onError={() => setError("无法准备这张画面，请重新选择。")}
+        />
+      ) : compactMediaContext ? (
+        <StudioMediaThumbnail
+          key={preview.id}
+          url={preview.url}
+          video={preview.video}
+          showPlaybackDetails={false}
+        />
+      ) : preview.video ? (
+        <video
+          key={preview.id}
+          controls
+          playsInline
+          preload="metadata"
+          src={preview.url}
+          onPlay={(event) => {
+            preview.player.current = event.currentTarget;
+          }}
+          onSeeking={(event) => {
+            preview.player.current = event.currentTarget;
+          }}
+        />
+      ) : (
+        <img src={preview.url} alt="当前选中的画面" />
+      )}
+      <div className="studio-context-controls">
+        {compactMediaContext && <strong>{attached ? "本条消息的附件" : "当前讨论的画面"}</strong>}
+        {attached ? (
+          <Button
+            size={compactMediaContext ? "small" : undefined}
+            tone="ghost"
+            onClick={() => setAttachment(null)}
+          >
+            移除附件
+          </Button>
+        ) : (
+          preview.contentHash && (
+            <Button
+              size={compactMediaContext ? "small" : undefined}
+              tone="ghost"
+              onClick={attachSelected}
+            >
+              {preview.video ? "附上当前视频帧" : "附上这张图片"}
+            </Button>
+          )
+        )}
+      </div>
+    </article>
+  );
+
   return (
     <aside
       id="project-chat-rail"
@@ -735,7 +799,19 @@ export function CreativeDirectionPanel({
       <div
         className="institution-conversation"
         aria-label="项目对话记录"
+        tabIndex={0}
         ref={transcript}
+        onWheel={(event) => {
+          if (event.deltaY < 0) followLatest.current = false;
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.target === event.currentTarget &&
+            ["ArrowUp", "PageUp", "Home"].includes(event.key)
+          ) {
+            followLatest.current = false;
+          }
+        }}
         onScroll={(event) => {
           const el = event.currentTarget;
           followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
@@ -911,49 +987,7 @@ export function CreativeDirectionPanel({
             </Button>
           </article>
         )}
-        {preview && (
-          <article className="studio-context-card" aria-label="当前讨论的画面">
-            <strong>当前讨论的画面</strong>
-            {!attached &&
-              (preview.video ? (
-                <video
-                  key={preview.id}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  src={preview.url}
-                  onPlay={(event) => {
-                    preview.player.current = event.currentTarget;
-                  }}
-                  onSeeking={(event) => {
-                    preview.player.current = event.currentTarget;
-                  }}
-                />
-              ) : (
-                <img src={preview.url} alt="当前选中的画面" />
-              ))}
-            {attached ? (
-              <>
-                <img
-                  key={previewUrl}
-                  src={previewUrl}
-                  alt="将随消息发送的画面"
-                  onLoad={() => setLoadedPreview(previewUrl)}
-                  onError={() => setError("无法准备这张画面，请重新选择。")}
-                />
-                <Button tone="ghost" onClick={() => setAttachment(null)}>
-                  移除附件
-                </Button>
-              </>
-            ) : (
-              preview.contentHash && (
-                <Button tone="ghost" onClick={attachSelected}>
-                  {preview.video ? "附上当前视频帧" : "附上这张图片"}
-                </Button>
-              )
-            )}
-          </article>
-        )}
+        {!compactMediaContext && currentMediaCard}
         {!pendingRequest && !error && observed?.status === "failed" && (
           <p role="alert">
             {observed.transport_status === "unknown_submission"
@@ -994,6 +1028,7 @@ export function CreativeDirectionPanel({
           ))}
       </div>
       <div className="studio-chat-composer">
+        {compactMediaContext && currentMediaCard}
         <div className="studio-chat-feedback">
           {pendingRequest && !submitting && (receipt.isError || receipt.data === null) && (
             <Button tone="ghost" onClick={() => void receipt.refetch()}>
