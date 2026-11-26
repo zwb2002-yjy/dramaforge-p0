@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import Shot
@@ -447,9 +448,11 @@ async def create_review_decision(
 ) -> ReviewDecisionRead:
     """Store one human decision. A retry with the same key returns the original."""
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     shot = (
         await session.execute(
             select(Shot).where(Shot.id == shot_id, Shot.project_id == project_id)
+            .with_for_update(read=True).execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if shot is None:

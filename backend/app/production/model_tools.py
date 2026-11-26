@@ -1,4 +1,4 @@
-"""Compose authorized media diagnostics for Agent tools without execution ports."""
+"""Read-only production modeling port shared by HTTP and Worker composition."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _stale() -> ConflictError:
     )
 
 
-class ApiDirectorModelTools:
+class DirectorModelTools:
     """Own one read session; expose neither its session nor a production writer."""
 
     def __init__(self, factory: Callable[[], AsyncSession]) -> None:

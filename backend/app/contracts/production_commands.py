@@ -30,6 +30,9 @@ class ExecutionBody(ExecutionPlanBody):
     plan_fingerprint: str = Field(min_length=64, max_length=64)
     compiler_wire_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     accepted_approximations: list[str] = Field(default_factory=list)
+    planned_output_options: dict[str, JsonValue] | None = Field(
+        default=None, max_length=5, exclude_if=lambda value: value is None,
+    )
 
 
 class ExecutionReceipt(BaseModel):

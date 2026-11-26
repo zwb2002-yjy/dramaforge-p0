@@ -18,9 +18,12 @@ import {
   applyDirectorAgentProposal,
   controlMasterRun,
   proposeReplacementPlan,
+  retryMasterRunStep,
   type MasterRunControl,
 } from "./api";
 import { BusinessFlowPanel } from "./BusinessFlowPanel";
+import { CompleteFilmPlanCard } from "./CompleteFilmPlanCard";
+import { filmStepNames } from "./completeFilmLabels";
 
 type Goal = components["schemas"]["RunRead"];
 export type GoalDiscussion = Pick<Goal, "id" | "goal" | "source_thread_id">;
@@ -60,6 +63,12 @@ const statuses: Record<string, string> = {
   stopping: "正在停止",
 };
 const reasons: Record<string, string> = {
+  review_required: "等待审核决定",
+  authorization_required: "等待制作方案授权",
+  unknown_submission: "已发送请求的结果仍在核对",
+  input_stale: "创作依据已变化，需要核对方案",
+  policy_denied: "当前素材许可或外发条件不满足",
+  production_pending: "等待已受理的制作任务",
   STORY_EPISODE_CHANGED: "已采纳分集的版本有变化",
   STORY_RECEIPT_INVALID: "分集采纳回执无效",
   STORY_EPISODE_APPLY_MISSING: "还有分集未按计划采纳",
@@ -352,7 +361,8 @@ function GoalDetail({
   const canDecidePlan =
     plan?.decision_status === "pending" &&
     !["cancelled", "succeeded", "failed", "stopping"].includes(goal.status) &&
-    (replacement !== null || ((check || proposedCreative) && !goal.current_plan_id));
+    (replacement !== null ||
+      ((check || proposedCreative || plan.complete_film) && !goal.current_plan_id));
   const activePlan =
     currentPlan?.decision_status === "accepted" &&
     currentPlanId === currentPlan.id &&
@@ -386,7 +396,24 @@ function GoalDetail({
     retry: false,
     onSettled: () => client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
   });
-  const busy = unread || decide.isPending || control.isPending;
+  const retryStep = useMutation({
+    retry: false,
+    mutationFn: (target: components["schemas"]["CompleteFilmRetryTarget"]) => {
+      if (
+        !(goal.retryable_steps ?? []).some(
+          (step) => step.instance_id === target.instance_id && step.step_key === target.step_key,
+        )
+      )
+        throw new Error("此步骤当前不能重试，请重新读取目标状态。");
+      return retryMasterRunStep(projectId, goal.id, {
+        expected_revision: goal.revision,
+        instance_id: target.instance_id,
+        step_key: target.step_key,
+      });
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
+  });
+  const busy = unread || decide.isPending || control.isPending || retryStep.isPending;
   const requestIsCurrent =
     requested &&
     actions.includes(requested.operation) &&
@@ -407,7 +434,17 @@ function GoalDetail({
   return (
     <article aria-label={goal.goal}>
       <strong>{goal.goal}</strong> <Badge>{statuses[goal.status] ?? goal.status}</Badge>
-      {goal.desired_state === "run" && ["planning", "waiting", "running"].includes(goal.status) && (
+      {(goal.retryable_steps ?? []).map((target) => (
+        <Button
+          key={`${target.instance_id}:${target.step_key}`}
+          disabled={busy}
+          onClick={() => retryStep.mutate(target)}
+        >
+          重试 · {filmStepNames[target.step_key]}
+        </Button>
+      ))}
+      {retryStep.isError && <p role="alert">{retryStep.error.message}</p>}
+      {["planning", "waiting", "running", "paused"].includes(goal.status) && (
         <Button disabled={busy} onClick={() => onDiscuss(goal)}>
           继续讨论这个目标
         </Button>
@@ -442,6 +479,15 @@ function GoalDetail({
         </div>
       )}
       {control.isPending && <p role="status">正在更新目标状态…</p>}
+      {goal.production_stop && (
+        <p role="status">
+          已请求停止 {goal.production_stop.cancellation_requested_count ?? 0} 个任务。 仍有{" "}
+          {goal.production_stop.in_flight_count ?? 0} 个任务在途，
+          {goal.production_stop.unresolved_external_count ?? 0} 个外部结果待核对。
+          {Boolean(goal.production_stop.completed_after_cancel_count) &&
+            `${goal.production_stop.completed_after_cancel_count} 个任务在停止后返回了完成结果。`}
+        </p>
+      )}
       {control.isError && <p role="alert">未能确认控制结果，请核对最新目标状态后再决定。</p>}
       {replacementBasis && (
         <ReplacementPlanEditor
@@ -522,6 +568,9 @@ function GoalDetail({
           本目标累计最多 {modelLimit} 次文本模型调用和 {toolLimit} 次工具调用。
         </p>
       )}
+      {plan?.complete_film && (
+        <CompleteFilmPlanCard projectId={projectId} plan={plan.complete_film} />
+      )}
       {plan && canDecidePlan && (
         <div aria-label={replacement ? "计划变更" : check ? "交付计划决定" : "创作计划决定"}>
           {replacement && (
@@ -545,7 +594,13 @@ function GoalDetail({
             disabled={busy || replacement?.applicable === false}
             onClick={() => decide.mutate("accepted")}
           >
-            {replacement ? "确认更换计划" : check ? "确认交付范围" : "确认创作计划"}
+            {replacement
+              ? "确认更换计划"
+              : plan.complete_film
+                ? "确认方案并持续制作"
+                : check
+                  ? "确认交付范围"
+                  : "确认创作计划"}
           </Button>
           <Button disabled={busy} onClick={() => decide.mutate("rejected")}>
             拒绝计划
@@ -663,6 +718,39 @@ function GoalDetail({
         <BusinessFlowPanel key={goal.control_epoch} projectId={projectId} runId={goal.id} />
       </Disclosure>
     </article>
+  );
+}
+
+export function ConversationGoalCard({
+  projectId,
+  threadId,
+  goalId,
+  onDiscuss,
+}: {
+  projectId: string;
+  threadId: string;
+  goalId: string;
+  onDiscuss: (goal: GoalDiscussion) => void;
+}) {
+  const goal = useQuery({
+    queryKey: [...queryKeys.director.goals(projectId), "discussion", goalId],
+    queryFn: ({ signal }) => apiGet<Goal>(`${base(projectId)}/${goalId}`, undefined, signal),
+    retry: false,
+  });
+  if (goal.isPending) return <p role="status">正在读取制作方案与进度…</p>;
+  if (goal.isError)
+    return (
+      <Alert
+        type="error"
+        description="暂时无法读取制作目标。"
+        action={<Button onClick={() => void goal.refetch()}>重新读取</Button>}
+      />
+    );
+  if (goal.data.source_thread_id !== threadId || goal.data.project_id !== projectId) return null;
+  return (
+    <section aria-label="本次制作方案与进度">
+      <GoalDetail projectId={projectId} goal={goal.data} unread={false} onDiscuss={onDiscuss} />
+    </section>
   );
 }
 

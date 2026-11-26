@@ -15,6 +15,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
+from app.contracts.director_model_tools import ModelToolsPort
 from app.director.agent_service import DirectorAgentService
 from app.director.runtime.checkpoint import scoped_checkpointer
 from app.shared.db import resolve_agent_turn_rls_scope
@@ -27,6 +28,7 @@ async def execute_accepted_agent_turn(
     *,
     turn_id: UUID,
     settings: Settings | None = None,
+    model_tools: ModelToolsPort | None = None,
 ) -> dict[str, object]:
     """Execute one accepted Turn, or report why it is not this worker's to run."""
 
@@ -39,6 +41,7 @@ async def execute_accepted_agent_turn(
         actor_id=scope.user_id,
         workspace_id=scope.workspace_id,
         project_id=scope.project_id,
+        model_tools=model_tools,
     )
     current = await service.read_turn(turn_id)
     if current.status not in ACCEPTED_STATUSES:

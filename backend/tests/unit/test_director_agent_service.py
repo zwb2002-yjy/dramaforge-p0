@@ -638,3 +638,118 @@ def test_agent_request_intent_contract_rejects_inconsistent_bindings() -> None:
             content="x", request_key="k", intent="conversation", master_run_id=uuid4(),
         )
     assert AgentRequest(content="x", request_key="k").intent == "conversation"
+
+
+async def test_paused_goal_accepts_discussion_but_does_not_restore_execution(agent_world) -> None:
+    from app.director.master_run_models import DirectorMasterRun
+    from app.director.master_runs import MasterRunService
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    original = await submit(
+        world,
+        thread.id,
+        AgentRequest(
+            content="保留灯会片的留白",
+            request_key="pause-topic",
+            intent="create_goal",
+        ),
+        model=ScriptedModel(AgentModelResponse(text="已记录构思。")),
+    )
+    run_id = original.master_run_id
+    assert run_id is not None
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, run_id)
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert run and project and actor
+        stopped = await MasterRunService(session, actor=actor, project=project).control(
+            run_id=run.id,
+            operation="pause",
+            expected_revision=run.revision,
+        )
+        await session.commit()
+    model = ScriptedModel(
+        AgentModelResponse(
+            tool_calls=[
+                AgentToolCall(
+                    call_id="read-paused",
+                    name="goal_state_get",
+                    arguments={"master_run_id": str(run_id)},
+                )
+            ]
+        ),
+        AgentModelResponse(text="目标仍暂停，可以继续讨论构思。"),
+    )
+    result = await submit(
+        world,
+        thread.id,
+        AgentRequest(
+            content="这个目标现在在等什么？",
+            request_key="discussion-only",
+            intent="continue_goal",
+            master_run_id=run_id,
+            purpose="discussion",
+            expected_run_revision=stopped["result_revision"],
+        ),
+        model=model,
+    )
+    assert result.status == "completed" and result.master_run_id == run_id
+    tools = model.calls[0]["tools"]
+    assert isinstance(tools, list)
+    names = {tool["function"]["name"] for tool in tools}
+    assert "goal_state_get" in names and "director_ledger_get" in names
+    assert "project_delivery_plan_propose" not in names and "shot_prompt_propose" not in names
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, run_id)
+        assert (
+            run and run.desired_state == "pause" and run.control_epoch == stopped["control_epoch"]
+        )
+
+
+async def test_composed_work_methods_persist_output_without_selected_styles(agent_world) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    draft = (
+        "# Episode 1 — 灯会\n## Scene 1 — 水乡 / night\n### Shot 1 — wide\nVisual: 灯光映着水面。"
+    )
+    model = ScriptedModel(
+        AgentModelResponse(
+            tool_calls=[
+                AgentToolCall(
+                    call_id="compose-film-methods",
+                    name="creative_skill_run",
+                    arguments={
+                        "methods": [
+                            {
+                                "skill_id": "build-film-story-v1",
+                                "draft_outputs": {"story_markdown": draft},
+                            },
+                            {
+                                "skill_id": "plan-cut-delivery-v1",
+                                "draft_outputs": {
+                                    "cut_outline": "  水乡灯会静帧。  ",
+                                    "subtitle_plan": "灯初上，水巷醒了。",
+                                },
+                            },
+                        ]
+                    },
+                )
+            ]
+        ),
+        AgentModelResponse(text="已编排故事与剪辑方法的草稿。"),
+    )
+    finished = await submit(
+        world, thread.id, AgentRequest(content="整理灯会草稿", request_key="methods"), model=model
+    )
+    assert finished.status == "completed"
+    saved = await world.service.read_skill_product(finished.turn_id, "compose-film-methods")
+    assert saved.product.skill_ids == ["build-film-story-v1", "plan-cut-delivery-v1"]
+    fields = {item.field: item.value for item in saved.product.outputs}
+    assert fields == {
+        "story_markdown": draft,
+        "cut_outline": "水乡灯会静帧。",
+        "subtitle_plan": "灯初上，水巷醒了。",
+    }
+    assert saved.product.observed_versions[f"project:{world.service.project_id}"] == 1
+    assert len(saved.result_hash) == 64 and len(saved.product.output_hash) == 64

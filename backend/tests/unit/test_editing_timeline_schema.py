@@ -9,7 +9,9 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.editing.adapter import EditingAdapter
 from app.execution.models import Artifact
+from app.production.edit_render_plan import build_render_plan
 from app.production.models import ShotReferenceBinding  # noqa: F401 - document intent
+from app.production.session_exports import timeline_hash
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,6 +92,42 @@ def _clip(shot: Shot, artifact: Artifact, *, order: int = 1, kind: str = "shot_f
             "artifact_id": str(artifact.id),
         },
     }
+
+
+async def test_formal_keyframe_is_an_exact_still_with_subtitle_timing(
+    session: AsyncSession,
+) -> None:
+    project, user, shot, _ = await _shot(session, formal=False)
+    image = Artifact(
+        project_id=project.id, artifact_type="image", mime_type="image/png",
+        storage_state="available", content_hash="b" * 64, byte_size=1024,
+        object_key=f"obj/{uuid4().hex}", width=720, height=1280,
+    )
+    session.add(image)
+    await session.flush()
+    shot.formal_keyframe_artifact_id = image.id
+    await session.flush()
+    adapter = EditingAdapter(session)
+    edit = await adapter.create_session(project_id=project.id, user_id=user.id, name="静态剪辑")
+    clip = {**_clip(shot, image, kind="shot_formal_keyframe"), "subtitle": "正式关键帧"}
+    with pytest.raises(ValidationAppError, match="静态图片"):
+        await adapter.save_timeline(
+            project_id=project.id, session_id=edit.id, expected_session_version=edit.version,
+            timeline={"schema_version": 2, "clips": [{**clip, "source_in_seconds": 1}]},
+        )
+    saved = await adapter.save_timeline(
+        project_id=project.id, session_id=edit.id, expected_session_version=edit.version,
+        timeline={"schema_version": 2, "clips": [clip]},
+    )
+    assert saved.timeline["clips"][0]["selection_snapshot"]["artifact_hash"] == image.content_hash
+    render = build_render_plan(
+        edit_session_id=saved.id, timeline_version=saved.version, episode_id=saved.episode_id,
+        timeline_hash=timeline_hash(saved.timeline), document=saved.timeline,
+    )
+    assert render.instructions[0].visual_media_kind == "image"
+    assert render.instructions[0].video_artifact_id == str(image.id)
+    assert render.duration_ms == 5000
+    assert "正式关键帧".encode() in render.srt_bytes
 
 
 @pytest.mark.asyncio

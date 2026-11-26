@@ -9,24 +9,55 @@ from uuid import uuid4
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
+from app.assets.models import Episode, ScriptDocument
+from app.assets.script_import import parse_script_markdown
 from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.domain_events import MasterRunPlanApplied, MasterRunPlanProposed
+from app.contracts.planned_execution import PlannedExecution
 from app.director.assistant_models import DirectorThread
+from app.director.business_flow_models import (
+    DirectorBusinessFlowInstance,
+    DirectorBusinessFlowStep,
+    DirectorBusinessFlowStepAttempt,
+)
+from app.director.business_flow_worker import _advance_complete_film
+from app.director.business_flows import DomainFlowObservation
+from app.director.complete_film_plan import (
+    STORY_FLOW_KEY,
+    CompleteFilmDraftGeneration,
+    CompleteFilmPlanInput,
+    complete_film_workflows,
+    film_episode_key,
+    film_media_key,
+)
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
     DirectorMasterRunPlan,
 )
 from app.director.master_runs import MasterRunService, plan_hash
+from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
-from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.execution.models import Artifact, NodeRun, ProviderOperation
+from app.execution.product_path import claim_media_node_run
+from app.production.service import GraphService
+from app.shared.errors import (
+    ConflictError,
+    NodeRunAlreadyClaimedError,
+    NotFoundError,
+    ValidationAppError,
+)
+from app.workers.complete_film import execute_complete_film_step
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-async def _seed(session: AsyncSession) -> tuple[Project, User, DirectorThread]:
+async def _seed(
+    session: AsyncSession, *, work_type="serial_comic",
+) -> tuple[Project, User, DirectorThread]:
     user = User(
         email=f"master-run-{uuid4().hex}@example.com", display_name="Owner", password_hash="x",
     )
@@ -36,7 +67,7 @@ async def _seed(session: AsyncSession) -> tuple[Project, User, DirectorThread]:
     session.add(workspace)
     await session.flush()
     project = await ProjectService(session).create_project(
-        work_type="serial_comic",
+        work_type=work_type,
         workspace_id=workspace.id,
         name=f"P-{uuid4().hex[:8]}",
         aspect_ratio="9:16",
@@ -83,6 +114,263 @@ async def _plan_proposal(
     session.add(proposal)
     await session.flush()
     return proposal
+
+
+async def test_complete_film_requires_exact_source_confirmation_and_preserves_pause(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    project, user, thread = await _seed(session, work_type="single_comic")
+    turn = await _turn(session, project, user, thread)
+    service = MasterRunService(session, actor=user, project=project)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="拍灯会短片")
+    film = CompleteFilmPlanInput.model_validate({
+        "title": "灯会",
+        "episodes": [{
+            "episode_number": 1, "title": "灯会",
+            "story_markdown": "# 第1集：灯会\n## 场景1：水巷 / 夜\n### 镜头1：全景\n画面：灯亮。",
+            "clips": [{
+                "source": {"kind": "public_material", "publication_id": str(uuid4()),
+                           "publication_item_id": str(uuid4()),
+                           "public_asset_link_id": str(uuid4())},
+                "duration_seconds": 2, "subtitle": "灯亮了。",
+            }],
+        }],
+    })
+    # Isolate the confirmation fence from the independently tested media-rights reader.
+    version = 1
+
+    async def resolved_timeline(*args, **kwargs):
+        return {
+            "schema_version": 2,
+            "clips": [{"id": "film-clip-1", "source_link_version": version}],
+        }
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
+    plan, proposal_id = await service.propose_complete_film(turn, film=film)
+    assert run.current_plan_id is None
+    assert await service._flows().list_for_run(run.id) == []
+    assert (await service.complete_film_preview(plan)).max_provider_calls == 0
+    version = 2
+    decisions = PartialApplyInput(decisions=[ProposalDecision(
+        item_id=plan.decision_ref, decision="accepted",
+    )])
+    proposals = ProposalService(session, actor=user)
+    refused = await proposals.partial_apply(
+        project=project, proposal_id=proposal_id, apply_input=decisions,
+    )
+    assert refused.failed and run.current_plan_id is None
+    assert await service._flows().list_for_run(run.id) == []
+
+    new_plan, new_proposal = await service.propose_complete_film(turn, film=film)
+    accepted = PartialApplyInput(decisions=[ProposalDecision(
+        item_id=new_plan.decision_ref, decision="accepted",
+    )])
+    for _ in range(2):
+        result = await proposals.partial_apply(
+            project=project, proposal_id=new_proposal, apply_input=accepted,
+        )
+        assert result.accepted == [new_plan.decision_ref]
+    assert {row.flow_key for row in await service._flows().list_for_run(run.id)} == {
+        STORY_FLOW_KEY, film_episode_key(1),
+    }
+    await service.control(
+        run_id=run.id, operation="pause", expected_revision=run.revision, reason="调整字幕",
+    )
+    revised = film.model_copy(update={"title": "水巷亮灯"})
+    candidate = await service.propose_complete_film_for_run(
+        run_id=run.id, expected_run_revision=run.revision, film=revised,
+    )
+    assert candidate.plan_data["supersedes_plan_id"] == str(new_plan.id)
+    assert run.current_plan_id == new_plan.id and run.desired_state == "pause"
+
+
+def test_complete_film_draft_generation_addresses_story_slot_with_explicit_duration():
+    story = (
+        "# 第1集：灯会\n## 场景1：水巷 / 夜\n### 镜头1：特写\n"
+        "画面：水巷亮灯。\n时长：5"
+    )
+    film = CompleteFilmPlanInput.model_validate({
+        "title": "灯会", "episodes": [{
+            "episode_number": 1, "title": "灯会", "story_markdown": story,
+            "clips": [{"source": {"kind": "generated_media", "generation_key": "first"},
+                       "duration_seconds": 5, "subtitle": "灯亮了。"}],
+            "generations": [{
+                "key": "first", "draft_shot": {"scene_number": 1, "shot_number": 1},
+                "execution": {"stage": "video", "mode_id": "text_to_video",
+                              "prompt": "水巷亮灯。", "requested_binding_id": str(uuid4()),
+                              "output": {"aspect_ratio": "9:16", "duration_seconds": 5}},
+                "selection_rule": "approved_plan_technical_selection_v1",
+            }],
+        }],
+    })
+    episode = film.episodes[0]
+    parsed = parse_script_markdown(episode.story_markdown)
+    generation = episode.generations[0]
+    assert parsed.scenes[0].shots[0].duration_seconds == 5
+    assert isinstance(generation, CompleteFilmDraftGeneration)
+    assert generation.draft_shot.slot == "1:1"
+    assert generation.execution.prompt == parsed.scenes[0].shots[0].visual
+    existing = episode.model_dump(mode="json")
+    scope = CompleteFilmPlanInput.model_validate({"title": film.title, "episodes": [
+        {
+            **existing,
+            "story_markdown": f"{story}\n### 镜头2：远景\n画面：水巷亮灯。\n时长：5",
+            "generations": [*existing["generations"], {
+                **existing["generations"][0], "key": "second", "after": ["first"],
+                "draft_shot": {"scene_number": 1, "shot_number": 2},
+            }],
+            "clips": [*existing["clips"], {
+                **existing["clips"][0],
+                "source": {"kind": "generated_media", "generation_key": "second"},
+            }],
+        },
+        {**existing, "episode_number": 2, "story_markdown": story.replace("第1集", "第2集")},
+    ]})
+    flows, edges = complete_film_workflows(uuid4(), scope)
+    assert len(flows) == 6
+    assert {"before": film_media_key(1, "first"), "after": film_media_key(1, "second")} in edges
+    assert {"before": film_media_key(1, "second"), "after": film_episode_key(1)} in edges
+    assert {"before": film_media_key(2, "first"), "after": film_episode_key(1)} not in edges
+
+
+def test_complete_film_accepts_existing_timeline_scope_without_subtitles():
+    clip = {
+        "source": {"kind": "public_material", "publication_id": str(uuid4()),
+                   "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4())},
+        "duration_seconds": 2,
+    }
+    film = CompleteFilmPlanInput.model_validate({
+        "title": "无字幕样片", "episodes": [{
+            "episode_number": 1, "title": "样片", "story_markdown": "样片草稿",
+            "clips": [clip] * 13,
+        }],
+    })
+    assert not film.episodes[0].expects_subtitles
+    assert len(film.episodes[0].clips) == 13
+
+
+async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    project, user, thread = await _seed(session)
+    turn = await _turn(session, project, user, thread)
+    scope = MasterRunService(session, actor=user, project=project)
+    run = await scope.create_for_origin_turn(turn_id=turn.id, goal="交付两集灯会短片")
+    clip = {
+        "source": {"kind": "public_material", "publication_id": str(uuid4()),
+                   "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4())},
+        "duration_seconds": 2,
+    }
+    film = CompleteFilmPlanInput.model_validate({"title": "灯会", "episodes": [
+        {"episode_number": number, "title": f"第{number}集", "clips": [clip],
+         "story_markdown": f"# 第{number}集：灯会\n## 场景1：水巷\n### 镜头1：远景\n画面：灯亮。"}
+        for number in (1, 2)
+    ]})
+
+    async def resolved_timeline(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
+    plan, proposal_id = await scope.propose_complete_film(turn, film=film)
+    result = await ProposalService(session, actor=user).partial_apply(
+        project=project, proposal_id=proposal_id,
+        apply_input=PartialApplyInput(decisions=[ProposalDecision(
+            item_id=plan.decision_ref, decision="accepted",
+        )]),
+    )
+    assert not result.failed
+    flows = scope._flows()
+    assert run.status == "waiting" and await scope.activity(run) == ("running", None)
+    assert [row.id for row in await scope.list_runs(status="running")] == [run.id]
+    assert not await scope.list_runs(status="waiting")
+    instances = {row.flow_key: row for row in await flows.list_for_run(run.id)}
+    for number in (1, 2):
+        instance = instances[film_episode_key(number)]
+        assert await flows.complete_film_predecessors(plan, instance) is None
+    story = instances[STORY_FLOW_KEY]
+    for _ in range(2):
+        await _advance_complete_film(
+            session, actor=user, project=project, service=flows, instance=story,
+            execute_step=execute_complete_film_step,
+        )
+    assert story.status == "succeeded"
+    assert await session.scalar(select(func.count(ScriptDocument.id))) == 1
+    numbers = await session.scalars(select(Episode.episode_number).order_by(Episode.episode_number))
+    assert list(numbers) == [1, 2]
+    for number in (1, 2):
+        instance = instances[film_episode_key(number)]
+        predecessors = await flows.complete_film_predecessors(plan, instance)
+        assert predecessors is not None
+        assert set(predecessors) == {STORY_FLOW_KEY}
+        receipt = predecessors[STORY_FLOW_KEY]["apply_story"]["episodes"][str(number)]
+        assert receipt["episode_number"] == number and set(receipt["shot_slots"]) == {"1:1"}
+
+    first = instances[film_episode_key(1)]
+    second = instances[film_episode_key(2)]
+    first_steps = {step.step_key: step for step in await flows.steps(first.id)}
+    second_steps = {step.step_key: step for step in await flows.steps(second.id)}
+    first_steps["save_edit"].status = "waiting_user"
+    first_steps["save_edit"].wait_reason = "WORK_REVIEW_REQUIRED"
+    second_steps["save_edit"].status = "waiting_user"
+    second_steps["save_edit"].wait_reason = "WORK_MEDIA_AUTHORIZATION_REQUIRED"
+    await session.flush()
+    assert await scope.activity(run) == ("waiting", "review_required")
+
+    graphs = GraphService(session)
+    graph = await graphs.create_graph(
+        project_id=project.id, scope_type="project", scope_entity_id=project.id,
+        template_key="activity-fixture", created_by=user.id,
+        definition={"nodes": [{"key": "video", "type": "video"}], "edges": []},
+    )
+    version = graph.current_version_id
+    assert version is not None
+    nodes = await graphs.materialize_definition(version_id=version)
+    queued_step = first_steps["queue_export"]
+    approved = PlannedExecution(
+        project_id=project.id, workspace_id=project.workspace_id, actor_id=user.id,
+        master_run_id=run.id, plan_id=plan.id, plan_revision=plan.revision,
+        plan_hash=plan.plan_hash, control_epoch=run.control_epoch, project_version=project.version,
+        command_key=f"flow:{queued_step.id}:1",
+    )
+    node = NodeRun(
+        project_id=project.id, graph_version_id=version, graph_node_id=nodes.nodes["video"].id,
+        idempotency_key=f"activity:{uuid4()}", input_hash="a" * 64,
+        input_snapshot={"planned_execution": approved.model_dump(mode="json")},
+        status="queued", created_by=user.id,
+    )
+    session.add(node)
+    first_steps["save_edit"].status = "succeeded"
+    await session.flush()
+    await flows.record_domain_observation(
+        run=run, instance=first, step=queued_step,
+        observation=DomainFlowObservation("succeeded", evidence={"node_run_id": str(node.id)}),
+    )
+    assert await scope.activity(run) == ("waiting", "authorization_required")
+    revision = run.revision
+    await claim_media_node_run(session, node_run_id=node.id)
+    with pytest.raises(NodeRunAlreadyClaimedError):
+        await claim_media_node_run(session, node_run_id=node.id)
+    node.status = "queued"
+    node.started_at = None
+    await session.flush()
+    await claim_media_node_run(session, node_run_id=node.id)
+    assert await scope.activity(run) == ("running", None)
+    assert run.status == "waiting" and run.revision == revision
+    starts = await session.scalars(select(EventLog).where(
+        EventLog.event_type == "execution_started",
+    ))
+    assert [event.aggregate_id for event in starts] == [node.id]
+
+    node.status = "failed"
+    session.add(ProviderOperation(
+        node_run_id=node.id, operation_kind="video.generate", purpose="primary",
+        actual_provider="fixture", actual_model="fixture", request_fingerprint="a" * 64,
+        status="unknown_submission",
+    ))
+    await session.flush()
+    assert await scope.activity(run) == ("waiting", "unknown_submission")
+    await scope.control(run_id=run.id, operation="pause", expected_revision=revision)
+    assert await scope.activity(run) == ("paused", "user_decision")
 
 
 def _plan(run: DirectorMasterRun, **overrides) -> dict[str, object]:
@@ -322,6 +610,152 @@ async def test_confirmation_rechecks_content_when_both_hash_fields_agree(session
         )
     assert refused.value.details["code"] == "MASTER_RUN_PLAN_DECISION"
     assert (run.current_plan_id, run.revision, run.control_epoch) == (None, 1, 0)
+
+
+async def test_planned_dispatch_fences_pending_pause_resume_and_changed_project(
+    session: AsyncSession,
+) -> None:
+    project, actor, thread = await _seed(session)
+    service = MasterRunService(session, actor=actor, project=project)
+    turn = await _turn(session, project, actor, thread)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="完成一条批准的制作任务")
+    proposal = await _plan_proposal(session, project, actor, thread)
+    plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
+    scope = PlannedExecution(
+        project_id=project.id,
+        workspace_id=project.workspace_id,
+        actor_id=actor.id,
+        master_run_id=run.id,
+        plan_id=plan.id,
+        plan_revision=plan.revision,
+        plan_hash=plan.plan_hash,
+        control_epoch=1,
+        project_version=project.version,
+        command_key=f"flow:{uuid4()}:1",
+    )
+    with pytest.raises(ConflictError) as pending:
+        await require_planned_execution(session, scope)
+    assert pending.value.details["code"] == "PLANNED_EXECUTION_STALE"
+    applied = await ProposalService(session, actor=actor).partial_apply(
+        project=project, proposal_id=proposal.id,
+        apply_input=PartialApplyInput(decisions=[ProposalDecision(
+            item_id=plan.decision_ref, decision="accepted",
+        )]),
+    )
+    assert applied.accepted == [plan.decision_ref]
+    await require_planned_execution(session, scope)
+
+    paused = await service.control(run_id=run.id, operation="pause", expected_revision=run.revision)
+    with pytest.raises(ConflictError) as paused_scope:
+        await require_planned_execution(session, scope)
+    assert paused_scope.value.details["code"] == "PLANNED_EXECUTION_STALE"
+
+    resumed = await service.control(
+        run_id=run.id, operation="resume", expected_revision=paused["result_revision"],
+    )
+    with pytest.raises(ConflictError) as old_epoch:
+        await require_planned_execution(session, scope)
+    assert old_epoch.value.details["code"] == "PLANNED_EXECUTION_STALE"
+    currently_approved = scope.model_copy(update={"control_epoch": resumed["control_epoch"]})
+    await require_planned_execution(session, currently_approved)
+
+    project.version += 1
+    await session.flush()
+    with pytest.raises(ConflictError) as changed_input:
+        await require_planned_execution(session, currently_approved)
+    assert changed_input.value.details["code"] == "PLANNED_EXECUTION_STALE"
+
+
+async def test_cancel_requests_only_original_accepted_production(session: AsyncSession) -> None:
+    project, actor, thread = await _seed(session)
+    service = MasterRunService(session, actor=actor, project=project)
+    turn = await _turn(session, project, actor, thread)
+    goal = await service.create_for_origin_turn(turn_id=turn.id, goal="制作办公室宣传片")
+    proposal = await _plan_proposal(session, project, actor, thread)
+    plan = await service.append_plan(run_id=goal.id, proposal_id=proposal.id, plan_data=_plan(goal))
+    await service.apply_plan(
+        run_id=goal.id, plan_id=plan.id, decision_ref=plan.decision_ref,
+        expected_plan_hash=plan.plan_hash, expected_revision=1, expected_control_epoch=0,
+    )
+    graphs = GraphService(session)
+    graph = await graphs.create_graph(
+        project_id=project.id, scope_type="project", scope_entity_id=project.id,
+        template_key="cancel-fixture", created_by=actor.id,
+        definition={"nodes": [{"key": "video", "type": "video"}], "edges": []},
+    )
+    assert graph.current_version_id is not None
+    nodes = await graphs.materialize_definition(version_id=graph.current_version_id)
+    node = nodes.nodes["video"]
+    media = Artifact(
+        project_id=project.id, artifact_type="video", storage_state="available",
+        mime_type="video/mp4", object_key=f"fixture/{uuid4()}",
+        content_hash="b" * 64, byte_size=100,
+    )
+    session.add(media)
+    await session.flush()
+    executions = [NodeRun(
+        project_id=project.id, graph_version_id=graph.current_version_id, graph_node_id=node.id,
+        attempt_no=index, idempotency_key=f"fixture:{index}", input_hash="a" * 64,
+        input_snapshot={}, status=status, created_by=actor.id,
+        result_artifact_id=media.id if status == "completed" else None,
+        error_code="ORIGINAL_FAILURE" if status == "failed" else None,
+    ) for index, status in enumerate(("running", "queued", "failed", "completed", "running"), 1)]
+    session.add_all(executions)
+    await session.flush()
+    remote, unsent, unknown, completed, outside = executions
+    operations = [ProviderOperation(
+        node_run_id=original.id, operation_kind="video.generate", purpose="primary",
+        actual_provider="fixture", actual_model="fixture", request_fingerprint="a" * 64,
+        provider_operation_id=handle, status=state,
+    ) for original, handle, state in (
+        (remote, "remote-original", "submitted"),
+        (unknown, None, "unknown_submission"),
+        (outside, "remote-unrelated", "submitted"),
+    )]
+    session.add_all(operations)
+    instance = DirectorBusinessFlowInstance(
+        project_id=project.id, supervisor_run_id=goal.id, plan_id=plan.id,
+        plan_revision=plan.revision, flow_key="cancel-fixture", definition_key="cancel-fixture",
+        definition_version="1", input_hash="a" * 64, contract_hash="a" * 64,
+        input_data={}, scope_type="project", scope_entity_id=project.id,
+    )
+    session.add(instance)
+    await session.flush()
+    for index, execution in enumerate(executions[:-1], start=1):
+        step = DirectorBusinessFlowStep(
+            project_id=project.id, supervisor_run_id=goal.id, plan_id=plan.id,
+            plan_revision=plan.revision, instance_id=instance.id, step_key=f"execute-{index}",
+            scope_type="project", scope_entity_id=project.id,
+        )
+        session.add(step)
+        await session.flush()
+        session.add(DirectorBusinessFlowStepAttempt(
+            project_id=project.id, supervisor_run_id=goal.id, plan_id=plan.id,
+            plan_revision=plan.revision, instance_id=instance.id, step_id=step.id,
+            scope_type="project", scope_entity_id=project.id, attempt_no=1,
+            control_epoch=goal.control_epoch, input_hash="a" * 64, payload_hash="a" * 64,
+            input_snapshot={}, action_kind="production", action_key="video",
+            command_key=f"flow:{step.id}:1", node_run_id=execution.id,
+            status="waiting_execution", unresolved_external=execution is unknown,
+        ))
+    await session.flush()
+
+    paused = await service.control(run_id=goal.id, operation="pause", expected_revision=2)
+    assert paused["production_stop"] is None and remote.status == "running"
+    stopped = await service.control(run_id=goal.id, operation="cancel", expected_revision=3)
+    assert stopped["production_stop"] == {
+        "in_flight_count": 1, "cancellation_requested_count": 1,
+        "completed_count": 1, "completed_after_cancel_count": 0, "cancelled_count": 1,
+        "cancelled_before_submission_count": 1, "unresolved_external_count": 1,
+    }
+    assert remote.status == "cancel_requested" and unsent.status == "cancelled"
+    assert unknown.status == "failed" and unknown.error_code == "ORIGINAL_FAILURE"
+    assert completed.status == "completed" and outside.status == "running"
+    assert [operation.status for operation in operations] == [
+        "submitted", "unknown_submission", "submitted",
+    ]
+    assert len(list(await session.scalars(select(ProviderOperation)))) == 3
+    assert await service.control(run_id=goal.id, operation="cancel", expected_revision=3) == stopped
 
 
 async def test_control_receipts_are_idempotent_and_state_machine_stays_closed(

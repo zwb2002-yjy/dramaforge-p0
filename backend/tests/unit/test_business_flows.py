@@ -729,6 +729,9 @@ def test_default_registry_carries_the_domain_flows() -> None:
         "animation_promo_v1",
         "single_comic_v1",
         "serial_comic_v1",
+        "complete_film_story_v1",
+        "complete_film_media_v1",
+        "complete_film_episode_v1",
     }
     for definition in (
         SHOT_PROMPT_REVIEW_V1,

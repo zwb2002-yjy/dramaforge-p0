@@ -2,15 +2,32 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from decimal import Decimal
+from hashlib import sha256
+from typing import Literal, cast
 from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
-from app.assets.models import Episode, Scene, Shot
+from app.assets.models import Episode, Scene, ScriptDocument, Shot
+from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
+from app.contracts.planned_execution import PlannedExecution
 from app.delivery.models import HumanReviewDecision
-from app.execution.models import Artifact, GraphNode, NodeRun
+from app.director.assistant_models import DirectorThread
+from app.director.complete_film_plan import (
+    STORY_FLOW_KEY,
+    CompleteFilmGenerationFacts,
+    CompleteFilmPlanInput,
+)
+from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+from app.director.master_runs import MasterRunService
+from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+from app.director.turn_models import DirectorTurn
+from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.production.formal_selection import set_formal_keyframe
 from app.production.models import ProductionGraph
+from app.production.planned_selection import PlannedTechnicalSelection, observe_planned_selection
 from app.production.review_gate import (
     evaluate_artifact_admission,
     record_human_decision,
@@ -20,6 +37,7 @@ from app.production.service import GraphService
 from app.shared.enums import ProjectStage
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.security import hash_password
+from app.workers.complete_film import execute_complete_film_step
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -169,6 +187,314 @@ async def _review_run(
 
 async def _count(session: AsyncSession, model: type) -> int:
     return int((await session.execute(select(func.count()).select_from(model))).scalar_one())
+
+
+@dataclass(frozen=True)
+class _PlannedSelectionFixture:
+    actor: User
+    project: Project
+    shot: Shot
+    run: DirectorMasterRun
+    plan: DirectorMasterRunPlan
+    proposal_id: UUID
+    candidate: NodeRun
+    artifact: Artifact
+    review: NodeRun
+    evidence: Artifact
+    origin: PlannedExecution
+    adoption_key: str
+    receipts: dict[str, dict[str, object]]
+
+    async def approve(self, session: AsyncSession) -> None:
+        result = await ProposalService(session, actor=self.actor).partial_apply(
+            project=self.project, proposal_id=self.proposal_id,
+            apply_input=PartialApplyInput(decisions=[ProposalDecision(
+                item_id=self.plan.decision_ref, decision="accepted",
+            )]),
+        )
+        assert not result.failed and result.accepted == [self.plan.decision_ref]
+        assert self.run.control_epoch == self.origin.control_epoch
+
+    async def observe(self, session: AsyncSession) -> PlannedTechnicalSelection:
+        evidence = await observe_planned_selection(
+            session, scope=self.origin.model_copy(update={"command_key": self.adoption_key}),
+            origin=self.origin, shot_id=self.shot.id, input_shot_version=self.shot.version,
+            candidate_node_run_id=self.candidate.id, stage="image_keyframe",
+        )
+        assert evidence is not None
+        return evidence
+
+    async def adopt(self, session: AsyncSession) -> dict[str, object] | None:
+        return await execute_complete_film_step(
+            session, actor=self.actor, project=self.project, plan=self.plan,
+            control_epoch=self.origin.control_epoch, step_key="adopt_media", episode_number=1,
+            generation_key="opening", receipts=self.receipts, command_key=self.adoption_key,
+        )
+
+    async def decide(
+        self, session: AsyncSession, decision: Literal["approved", "rejected"],
+    ) -> HumanReviewDecision:
+        return await record_human_decision(
+            session, project_id=self.project.id, shot_id=self.shot.id,
+            artifact_id=self.artifact.id, review_node_run_id=self.review.id,
+            review_kind="identity", decision=decision, reason="核对原候选及审片证据。",
+            actor_id=self.actor.id, shot_version=self.shot.version, request_key=f"review-{uuid4()}",
+        )
+
+
+@pytest.fixture
+async def planned_selection_fixture(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> _PlannedSelectionFixture:
+    actor, project, shot = await _env(session)
+    project.work_type = "single_comic"
+    project.planned_episode_count = 1
+    markdown = "# Episode 1 — Room\n## Scene 1 — Room / day\n### Shot 1 — medium\nVisual: A waits"
+    session.add(ScriptDocument(
+        project_id=project.id, imported_by=actor.id, filename="room.md", raw_text=markdown,
+        content_hash=sha256(markdown.encode()).hexdigest(),
+    ))
+    thread = DirectorThread(
+        project_id=project.id, scope_type="project", scope_entity_id=project.id,
+        title="成片证据测试", created_by=actor.id,
+    )
+    session.add(thread)
+    await session.flush()
+    turn = DirectorTurn(
+        project_id=project.id, workspace_id=project.workspace_id, actor_id=actor.id,
+        thread_id=thread.id, scope_type="project", scope_entity_id=project.id,
+        turn_kind="agent", status="thinking", request_key=f"fixture-{uuid4()}",
+        context_hash="c" * 64,
+    )
+    session.add(turn)
+    await session.flush()
+    service = MasterRunService(session, actor=actor, project=project)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="交付一段静态画面")
+    binding = uuid4()
+
+    async def frozen_compiler_result(*args, **kwargs) -> CompleteFilmGenerationFacts:
+        # Synthetic upstream compiler result. Plan Apply and all adoption gates below are real.
+        return CompleteFilmGenerationFacts(
+            model_id="fixture/image", model_revision="1", binding_id=binding,
+            connection_revision_id=None, credential_revision_id=None, manifest_hash="d" * 64,
+            wire_fingerprint="e" * 64, effective_prompt="A waits", output_aspect_ratio="16:9",
+            output_size="1280x720", egress=EgressPreview(
+                mode="fixture", policy_revision=1, policy_revision_id=None,
+                actual_processing_location="local", destination_revision_id=None,
+                destination_host=None, purpose="image_generation", required_purposes=[],
+                payload_summary=PayloadSummary(), blockers=[], source_eligibility=SourceEligibility(
+                    allowed=True, status="no_source_inputs", eligibility_fingerprint="5" * 64,
+                ),
+            ),
+        )
+
+    monkeypatch.setattr("app.director.master_runs.freeze_generation", frozen_compiler_result)
+    plan, proposal_id = await service.propose_complete_film(
+        turn, film=CompleteFilmPlanInput.model_validate({
+            "title": "Room", "episodes": [{
+                "episode_number": 1, "title": "Room", "story_markdown": markdown,
+                "clips": [{"source": {"kind": "generated_media", "generation_key": "opening"},
+                           "duration_seconds": 3}],
+                "generations": [{
+                    "key": "opening", "shot_id": str(shot.id),
+                    "selection_rule": "approved_plan_technical_selection_v1",
+                    "execution": {"stage": "image_keyframe", "prompt": "A waits",
+                                  "mode_id": "text_to_image", "requested_binding_id": str(binding),
+                                  "expected_shot_version": shot.version,
+                                  "plan_fingerprint": "f" * 64,
+                                  "compiler_wire_fingerprint": "e" * 64},
+                }],
+            }],
+        }),
+    )
+    # A committed provider receipt is the fixture input to adoption. No generation runs here.
+    origin = PlannedExecution(
+        project_id=project.id, workspace_id=project.workspace_id, actor_id=actor.id,
+        master_run_id=run.id, plan_id=plan.id, plan_revision=plan.revision,
+        plan_hash=plan.plan_hash,
+        control_epoch=run.control_epoch + 1, project_version=project.version,
+        command_key=f"flow:{uuid4()}:1",
+    )
+    artifact = await _artifact(session, project_id=project.id)
+    artifact.width, artifact.height = 1280, 720
+    candidate = await _review_run(
+        session, project_id=project.id, shot_id=shot.id, created_by=actor.id,
+        node_key="keyframe", status="passed", review_artifact_id=artifact.id,
+    )
+    candidate.input_snapshot = {
+        **candidate.input_snapshot, "stage": "image_keyframe",
+        "planned_execution": origin.model_dump(mode="json"),
+        "workbench_plan": {"expected_shot_version": shot.version},
+    }
+    artifact.produced_by_run_id = candidate.id
+    session.add(ProviderOperation(
+        node_run_id=candidate.id, operation_kind="keyframe.generate", purpose="primary",
+        actual_provider="fixture", actual_model="image", provider_operation_id="fixture-original",
+        request_fingerprint="f" * 64, status="succeeded",
+    ))
+    evidence = await _artifact(session, project_id=project.id,
+                               artifact_type="document", hash_seed="b")
+    evidence.mime_type = "application/json"
+    review = await _review_run(
+        session, project_id=project.id, shot_id=shot.id, created_by=actor.id, status="passed",
+        upstream_artifact_id=artifact.id, review_artifact_id=evidence.id,
+    )
+    review.input_snapshot = {**review.input_snapshot, "upstream_node_run_id": str(candidate.id)}
+    evidence.produced_by_run_id = review.id
+    await session.flush()
+    carried = cast(dict[str, dict[str, dict[str, object]]], plan.plan_data["carried_receipts"])
+    story = cast(dict[str, dict[str, object]], carried[STORY_FLOW_KEY]["apply_story"]["episodes"])
+    return _PlannedSelectionFixture(
+        actor, project, shot, run, plan, proposal_id, candidate, artifact, review, evidence, origin,
+        f"flow:{uuid4()}:1", {"apply_story": story["1"], "generate_media": {
+            "node_run_id": str(candidate.id), "stage": "image_keyframe", "shot_id": str(shot.id),
+            "input_shot_version": shot.version, "plan_fingerprint": "f" * 64,
+            "execution": origin.model_dump(mode="json"),
+        }},
+    )
+
+
+async def _generation_records(session: AsyncSession) -> tuple[list[UUID], list[tuple[object, ...]]]:
+    runs = list(await session.scalars(select(NodeRun.id).order_by(NodeRun.id)))
+    operations = await session.execute(select(
+        ProviderOperation.id, ProviderOperation.node_run_id, ProviderOperation.status,
+        ProviderOperation.provider_operation_id, ProviderOperation.request_fingerprint,
+    ).order_by(ProviderOperation.id))
+    return runs, [tuple(row) for row in operations]
+
+
+async def test_planned_selection_keeps_exact_candidate_and_machine_evidence(
+    session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture,
+) -> None:
+    fixture = planned_selection_fixture
+    await fixture.approve(session)
+    before = await _generation_records(session)
+    version = fixture.shot.version
+    proof = await fixture.observe(session)
+    assert proof.selection_origin == "technical" and proof.quality_review == "unverified"
+    assert proof.execution.plan_hash == fixture.plan.plan_hash
+    assert proof.candidate_node_run_id == fixture.candidate.id
+    assert (proof.artifact_id, proof.artifact_hash) == (
+        fixture.artifact.id, fixture.artifact.content_hash,
+    )
+    assert (proof.review_node_run_id, proof.review_evidence_hash) == (
+        fixture.review.id, fixture.evidence.content_hash,
+    )
+    assert fixture.shot.formal_keyframe_artifact_id is None
+    result = await fixture.adopt(session)
+    assert result is not None and result["technical_selection"] == proof.model_dump(mode="json")
+    await session.refresh(fixture.shot)
+    assert fixture.shot.formal_keyframe_artifact_id == fixture.artifact.id
+    assert fixture.shot.version == version + 1
+    assert await _count(session, HumanReviewDecision) == 0
+    assert await _generation_records(session) == before
+
+
+@pytest.mark.parametrize("condition", ["not_confirmed", "old_epoch", "human_rejected"])
+async def test_planned_selection_refuses_fenced_or_rejected_candidate(
+    session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture, condition: str,
+) -> None:
+    fixture = planned_selection_fixture
+    if condition != "not_confirmed":
+        await fixture.approve(session)
+    if condition == "old_epoch":
+        service = MasterRunService(session, actor=fixture.actor, project=fixture.project)
+        await service.control(
+            run_id=fixture.run.id, operation="pause", expected_revision=fixture.run.revision,
+        )
+        await service.control(
+            run_id=fixture.run.id, operation="resume", expected_revision=fixture.run.revision,
+        )
+        assert fixture.run.control_epoch > fixture.origin.control_epoch
+    elif condition == "human_rejected":
+        decision = await fixture.decide(session, "rejected")
+        assert decision.artifact_id == fixture.artifact.id
+    before = await _generation_records(session)
+    version = fixture.shot.version
+    with pytest.raises(ConflictError) as refused:
+        await fixture.adopt(session)
+    if condition == "human_rejected":
+        assert refused.value.details["reason"] == "REVIEW_DECISION_REJECTED"
+        assert refused.value.details["review_target"]["artifact_id"] == str(fixture.artifact.id)
+    else:
+        assert refused.value.details["code"] == "PLANNED_EXECUTION_STALE"
+    await session.refresh(fixture.shot)
+    assert fixture.shot.formal_keyframe_artifact_id is None
+    assert fixture.shot.version == version
+    assert await _generation_records(session) == before
+
+
+@pytest.mark.parametrize("condition", ["different_artifact", "replaced_evidence"])
+async def test_planned_selection_revalidates_proof_before_formal_write(
+    session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture, condition: str,
+) -> None:
+    fixture = planned_selection_fixture
+    await fixture.approve(session)
+    proof = await fixture.observe(session)
+    candidate_id = fixture.artifact.id
+    if condition == "different_artifact":
+        other = await _artifact(session, project_id=fixture.project.id, hash_seed="1")
+        producer = await _review_run(
+            session, project_id=fixture.project.id, shot_id=fixture.shot.id,
+            created_by=fixture.actor.id, node_key="keyframe", review_artifact_id=other.id,
+        )
+        other.produced_by_run_id = producer.id
+        candidate_id = other.id
+    else:
+        replacement = await _artifact(
+            session, project_id=fixture.project.id, artifact_type="document", hash_seed="2",
+        )
+        replacement.mime_type = "application/json"
+        replacement.produced_by_run_id = fixture.review.id
+        fixture.review.result_artifact_id = replacement.id
+    await session.flush()
+    before = await _generation_records(session)
+    version = fixture.shot.version
+    with pytest.raises((ValidationAppError, ConflictError)) as refused:
+        await set_formal_keyframe(
+            session, project_id=fixture.project.id, shot_id=fixture.shot.id,
+            artifact_id=candidate_id, expected_shot_version=version, technical_selection=proof,
+        )
+    if condition == "different_artifact":
+        assert isinstance(refused.value, ValidationAppError)
+        assert "计划选用证据" in str(refused.value)
+    else:
+        assert refused.value.details["reason"] == "TECHNICAL_SELECTION_EVIDENCE_CHANGED"
+    await session.refresh(fixture.shot)
+    assert fixture.shot.formal_keyframe_artifact_id is None
+    assert fixture.shot.version == version
+    assert await _generation_records(session) == before
+
+
+async def test_planned_selection_human_approval_continues_same_waiting_candidate(
+    session: AsyncSession, planned_selection_fixture: _PlannedSelectionFixture,
+) -> None:
+    fixture = planned_selection_fixture
+    await fixture.approve(session)
+    fixture.review.output_summary = {"status": "needs_human", "human_review_required": True}
+    await session.flush()
+    before = await _generation_records(session)
+    version = fixture.shot.version
+    with pytest.raises(ConflictError) as waiting:
+        await fixture.adopt(session)
+    assert waiting.value.details["review_target"] == {
+        "shot_id": str(fixture.shot.id), "artifact_id": str(fixture.artifact.id),
+        "stage": "image_keyframe", "review_node_run_id": str(fixture.review.id),
+        "reason": "MACHINE_EVIDENCE_REQUIRES_HUMAN",
+    }
+    assert fixture.shot.formal_keyframe_artifact_id is None and fixture.shot.version == version
+    decision = await fixture.decide(session, "approved")
+    result = await fixture.adopt(session)
+    assert result is not None
+    assert result["selection_origin"] == "human_approved"
+    assert result["human_review_decision_id"] == str(decision.id)
+    assert result["node_run_id"] == str(fixture.candidate.id)
+    assert result["artifact_id"] == str(fixture.artifact.id)
+    await session.refresh(fixture.shot)
+    assert fixture.shot.formal_keyframe_artifact_id == fixture.artifact.id
+    assert fixture.shot.version == version + 1
+    assert await _count(session, HumanReviewDecision) == 1
+    assert await _generation_records(session) == before
 
 
 @pytest.mark.parametrize("invalid", ["media_node", "running", "deleted_evidence"])

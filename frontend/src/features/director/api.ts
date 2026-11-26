@@ -74,6 +74,20 @@ export async function proposeReplacementPlan(
   return apiSend("POST", directorPath(projectId, "masterRunPlans", { run_id: runId }), input, csrf);
 }
 
+export async function retryMasterRunStep(
+  projectId: string,
+  runId: string,
+  input: components["schemas"]["CompleteFilmRetryRequest"],
+): Promise<components["schemas"]["RunRead"]> {
+  const csrf = await fetchCsrf();
+  return apiSend(
+    "POST",
+    `/api/v1/projects/${projectId}/director/master-runs/${runId}/retry-step`,
+    input,
+    csrf,
+  );
+}
+
 /** Fill every `{placeholder}` with the identifier supplied for it. */
 function withIdentifiers(template: string, identifiers: Record<string, string | number>): string {
   return template.replace(/\{([a-z_]+)\}/g, (_match, name: string) => {
@@ -344,6 +358,20 @@ export async function stopDirectorAgentTurn(
   return apiSend(
     "POST",
     directorPath(projectId, "agentTurnStop", { turn_id: turnId }),
+    input,
+    csrf,
+  );
+}
+
+export async function retryDirectorAgentTurn(
+  projectId: string,
+  turnId: string,
+  input: components["schemas"]["DirectorAgentStopBody"],
+): Promise<components["schemas"]["AgentAcceptance"]> {
+  const csrf = await fetchCsrf();
+  return apiSend(
+    "POST",
+    `/api/v1/projects/${projectId}/director/agent/turns/${turnId}/retry`,
     input,
     csrf,
   );

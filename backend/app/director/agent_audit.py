@@ -32,6 +32,16 @@ _TOOL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,159}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _ERRORS: dict[str, tuple[str, bool, str]] = {
     "ToolNotFound": ("Tool is not available in this scope.", True, "correct_input"),
+    "SkillContextMissing": (
+        "Prepare the selected methods and resolve missing context.",
+        True,
+        "correct_input",
+    ),
+    "SkillOutputInvalid": (
+        "The composed draft does not match its method contracts.",
+        True,
+        "correct_input",
+    ),
     "ToolInputInvalid": ("Arguments do not match the tool schema.", True, "correct_input"),
     "ToolPermissionDenied": ("Resource is unavailable in this scope.", False, "none"),
     "ToolExecutionFailed": ("The tool could not be completed.", True, "transient"),
@@ -169,13 +179,21 @@ def _normalize(
     error_code = raw_error.get("code") if isinstance(raw_error, dict) else "ToolExecutionFailed"
     if invalid:
         error_code = "ToolResultInvalid"
+    provenance = _provenance(row)
+    raw_provenance = raw.get("provenance")
+    if (
+        provenance["risk"] == "READ"
+        and isinstance(raw_provenance, dict)
+        and raw_provenance.get("read_attempts") == "2"
+    ):
+        provenance["read_attempts"] = "2"
     result: dict[str, object] = {
         "call_id": row.call_id,
         "ok": ok,
         "data": data if ok else None,
         "error": None if ok else _error(error_code),
         "observed_versions": observed,
-        "provenance": _provenance(row),
+        "provenance": provenance,
         "truncated": raw.get("truncated") is True,
         "latency_ms": max(0, min(latency_ms, 86_400_000)),
     }
@@ -223,6 +241,16 @@ def public_summary(row: DirectorToolCall) -> dict[str, object]:
         "latency_ms": latency if type(latency) is int and 0 <= latency <= 86_400_000 else None,
         "created_at": row.created_at,
     }
+    data = result.get("data")
+    if (
+        row.tool_name == "creative_skill_run"
+        and result.get("ok") is True
+        and isinstance(data, dict)
+    ):
+        digest = data.get("output_hash")
+        outputs = data.get("outputs")
+        if isinstance(digest, str) and _HASH.fullmatch(digest) and isinstance(outputs, list):
+            summary["skill_product"] = {"output_hash": digest, "output_count": len(outputs)}
     late = result.get("late_outcome")
     if isinstance(late, dict):
         late_hash = late.get("result_hash")

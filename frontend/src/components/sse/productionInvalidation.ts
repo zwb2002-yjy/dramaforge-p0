@@ -31,6 +31,18 @@ const SHOT_FACTS = new Set([
   "director-turns",
 ]);
 const FORMAL_FACTS = new Set(["opencut-manifest", "shot-references", "shot-reference-resolution"]);
+const GOAL_FACTS = new Set([
+  "master_run_changed",
+  "master_run_plan_applied",
+  "master_run_plan_proposed",
+  "business_flow_changed",
+  "business_step_changed",
+  "execution_accepted",
+  "execution_started",
+  "execution_changed",
+  "delivery_facts_changed",
+  "unknown",
+]);
 const record = (value: unknown): RecordValue | null =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as RecordValue)
@@ -74,13 +86,7 @@ export function productionQueryAffected(query: Query, changes: ProductionChange[
       );
     }
     if (change.projectId !== projectId) return false;
-    if (
-      root === "director-goals" &&
-      ["master_run_changed", "master_run_plan_applied", "master_run_plan_proposed"].includes(
-        change.kind,
-      )
-    )
-      return true;
+    if (root === "director-goals" && GOAL_FACTS.has(change.kind)) return true;
     if (PROJECT_FACTS.has(root)) return true;
     if (root === "scene-workspace") {
       const shots = record(query.state.data)?.shots;

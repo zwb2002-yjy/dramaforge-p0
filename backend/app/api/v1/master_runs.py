@@ -16,6 +16,7 @@ from app.contracts.delivery_verification import (
     ProjectDeliveryGoal,
 )
 from app.director.business_flows import series_flow
+from app.director.complete_film_plan import CompleteFilmPlanInput, CompleteFilmPreview, FilmStepKey
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService, valid_delivery_limits
 from app.director.promo_review import PromoCultureReviewRead
@@ -48,6 +49,11 @@ class VerificationRead(BaseModel):
     culture_review: PromoCultureReviewRead | None = None
 
 
+class CompleteFilmRetryTarget(BaseModel):
+    instance_id: UUID
+    step_key: FilmStepKey
+
+
 class RunRead(BaseModel):
     id: UUID
     project_id: UUID
@@ -66,8 +72,10 @@ class RunRead(BaseModel):
     archived_at: datetime | None
     progress: dict[str, int]
     unresolved_external_count: int
+    production_stop: dict[str, int] | None = None
     available_actions: list[str]
     last_verification: VerificationRead | None = None
+    retryable_steps: list[CompleteFilmRetryTarget] = Field(default_factory=list)
 
 
 class PlanRead(BaseModel):
@@ -83,9 +91,12 @@ class PlanRead(BaseModel):
     proposal_id: UUID
     decision_status: str
     delivery_check: ProjectDeliveryGoal | None = None
+    complete_film: CompleteFilmPreview | None = None
 
 
-async def _plan_read(plan: DirectorMasterRunPlan, session: SessionDep) -> PlanRead:
+async def _plan_read(
+    plan: DirectorMasterRunPlan, session: SessionDep, service: MasterRunService,
+) -> PlanRead:
     item = await session.get(DirectorProposalItem, plan.decision_ref)
     assert item is not None
     data = plan.plan_data
@@ -123,11 +134,12 @@ async def _plan_read(plan: DirectorMasterRunPlan, session: SessionDep) -> PlanRe
             **{
                 key: getattr(plan, key)
                 for key in PlanRead.model_fields
-                if key not in {"proposal_id", "decision_status", "delivery_check"}
+                if key not in {"proposal_id", "decision_status", "delivery_check", "complete_film"}
             },
             "proposal_id": item.proposal_id,
             "decision_status": item.status,
             "delivery_check": check,
+            "complete_film": await service.complete_film_preview(plan),
         }
     )
 
@@ -147,6 +159,17 @@ class DeliveryReplacementRequest(BaseModel):
     scope: Literal["keep", "current_delivery"]
 
 
+class CompleteFilmPlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_run_revision: int = Field(strict=True, ge=1)
+    film: CompleteFilmPlanInput
+
+
+class CompleteFilmRetryRequest(CompleteFilmRetryTarget):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(strict=True, ge=1)
+
+
 class ControlReceipt(BaseModel):
     master_run_id: UUID
     operation: str
@@ -156,6 +179,7 @@ class ControlReceipt(BaseModel):
     desired_state: str
     control_epoch: int
     unresolved_external_count: int | None
+    production_stop: dict[str, int] | None = None
     reason: str | None = None
 
 
@@ -171,6 +195,7 @@ Offset = Annotated[int, Query(ge=0)]
 
 async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRead:
     plan = await service.current_plan(run)
+    film = await service.complete_film_preview(plan) if plan else None
     actions = {
         "planning": ["pause", "cancel"],
         "waiting": ["pause", "cancel"],
@@ -179,6 +204,16 @@ async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRea
     }.get(run.status, [])
     if run.status == "paused" and service.replaceable_delivery_scope(plan) is not None:
         actions.append("replan")
+    retryable_steps = []
+    if film and run.desired_state == "run" and run.status in {"waiting", "running"}:
+        steps = [film.story_step, *(item for episode in film.episodes for item in episode.steps)]
+        retryable_steps = [
+            CompleteFilmRetryTarget(instance_id=step.instance_id, step_key=step.key)
+            for step in steps
+            if step.retryable and step.instance_id is not None
+        ]
+        if retryable_steps:
+            actions.append("retry")
     return RunRead.model_validate(
         {
             **{
@@ -189,21 +224,20 @@ async def _run_read(service: MasterRunService, run: DirectorMasterRun) -> RunRea
                     "source_thread_id",
                     "origin_turn_id",
                     "goal",
-                    "status",
                     "desired_state",
                     "revision",
                     "control_epoch",
                     "current_plan_id",
-                    "wait_reason",
                     "deadline_at",
                     "finished_at",
                     "archived_at",
                 )
             },
-            **await service.summary(run),
+            **await service.summary(run, plan=plan),
             "current_plan_revision": plan.revision if plan else None,
             "available_actions": actions,
             "last_verification": await service.last_verification(run),
+            "retryable_steps": retryable_steps,
         }
     )
 
@@ -248,7 +282,7 @@ async def list_plans(
     run_id: UUID, service: Service, session: SessionDep, limit: Limit = 50, offset: Offset = 0
 ) -> list[PlanRead]:
     return [
-        await _plan_read(p, session)
+        await _plan_read(p, session, service)
         for p in await service.list_plans(
             run_id,
             limit=limit,
@@ -259,7 +293,7 @@ async def list_plans(
 
 @router.get("/{run_id}/plans/{plan_id}", response_model=PlanRead)
 async def read_plan(run_id: UUID, plan_id: UUID, service: Service, session: SessionDep) -> PlanRead:
-    return await _plan_read(await service.get_plan(run_id, plan_id), session)
+    return await _plan_read(await service.get_plan(run_id, plan_id), session, service)
 
 
 @router.post("/{run_id}/plans", response_model=PlanRead, status_code=201)
@@ -275,7 +309,32 @@ async def propose_replacement_plan(
         change_reason=body.change_reason,
         scope=body.scope,
     )
-    result = await _plan_read(plan, session)
+    result = await _plan_read(plan, session, service)
+    await session.commit()
+    return result
+
+
+@router.post("/{run_id}/plans/complete-film", response_model=PlanRead, status_code=201)
+async def propose_complete_film_plan(
+    run_id: UUID, body: CompleteFilmPlanRequest, service: Service, session: SessionDep, _: CsrfDep,
+) -> PlanRead:
+    plan = await service.propose_complete_film_for_run(
+        run_id=run_id, expected_run_revision=body.expected_run_revision, film=body.film,
+    )
+    result = await _plan_read(plan, session, service)
+    await session.commit()
+    return result
+
+
+@router.post("/{run_id}/retry-step", response_model=RunRead)
+async def retry_complete_film_step(
+    run_id: UUID, body: CompleteFilmRetryRequest, service: Service, session: SessionDep, _: CsrfDep,
+) -> RunRead:
+    run = await service.retry_complete_film_step(
+        run_id=run_id, expected_revision=body.expected_revision,
+        instance_id=body.instance_id, step_key=body.step_key,
+    )
+    result = await _run_read(service, run)
     await session.commit()
     return result
 

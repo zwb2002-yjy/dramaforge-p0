@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -245,6 +246,7 @@ async def _execute_unified_media_node_run(
     lead_identity_required: bool,
     has_canonical_binding: bool,
     canonical_artifact: Artifact | None = None,
+    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
 ) -> ExecuteNodeResult:
     """Stage B4: binding-driven unified execution path.
 
@@ -364,6 +366,15 @@ async def _execute_unified_media_node_run(
     ):
         raise ValidationAppError("SYNCHRONOUS_RESULT_INVALID: rejected operation has a result")
     resubmit = bool(op is not None and op.status == "rejected" and not op.provider_operation_id)
+    planned = snap.get("planned_execution") is not None
+    if planned and resubmit:
+        await _commit_terminal_failure(
+            session,
+            run=run,
+            error_code="PLANNED_SUBMISSION_LIMIT_REACHED",
+            error_summary="This approved command already submitted once",
+        )
+        raise ValidationAppError("PLANNED_SUBMISSION_LIMIT_REACHED")
     if op is not None and not resubmit:
         if op.status == "unknown_submission":
             raise ValidationAppError(
@@ -447,6 +458,7 @@ async def _execute_unified_media_node_run(
             workbench_plan=workbench_plan,
             op=op,
             now=now,
+            before_planned_dispatch=before_planned_dispatch,
         )
         op = prepared.operation
         compiled = prepared.compiled
@@ -504,6 +516,14 @@ async def _execute_unified_media_node_run(
                 op.error_code = "PROVIDER_RATE_LIMITED"
                 op.error_summary = error_text
                 op.completed_at = datetime.now(UTC)
+                if planned:
+                    await _commit_terminal_failure(
+                        session,
+                        run=run,
+                        error_code="PROVIDER_RATE_LIMITED",
+                        error_summary=error_text,
+                    )
+                    raise ValidationAppError("PROVIDER_RATE_LIMITED")
                 await session.commit()
                 raise ProviderRateLimitedError(retry_after_seconds=retry_after)
             op.status = "failed"

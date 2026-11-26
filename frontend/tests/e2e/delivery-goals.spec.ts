@@ -347,7 +347,7 @@ test("用户确认交付范围后查看系统核对结果和缺集原因", async
   await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
   await expect(panel.getByText("暂无持续目标")).toBeVisible();
   await panel.getByRole("textbox", { name: "给导演的想法" }).fill("核对灯会两集交付");
-  await panel.getByRole("button", { name: "按这次要求持续推进" }).click();
+  await panel.getByRole("button", { name: "制定完整制作方案" }).click();
   await expect(panel.getByText(/计划 v1.*第 1 集、第 2 集/)).toBeVisible();
   expect(confirmed).toBe(false);
   await panel.getByRole("button", { name: "确认交付范围" }).click();

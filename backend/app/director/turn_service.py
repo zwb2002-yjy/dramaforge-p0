@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
+from app.director.agent_queue import READY_DEFERRED, WAITING_PREDECESSOR, release_agent_successor
 from app.director.proposal_models import DirectorProposalItem
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -495,6 +496,8 @@ class DirectorTurnService:
                 DirectorTurn.scope_type == scope_type,
                 DirectorTurn.scope_entity_id == scope_entity_id,
                 DirectorTurn.status.in_(tuple(ACTIVE_TURN_STATUSES)),
+                or_(DirectorTurn.wait_reason.is_(None),
+                    DirectorTurn.wait_reason.notin_((WAITING_PREDECESSOR, READY_DEFERRED))),
             )
             .values(
                 status="stale",
@@ -502,9 +505,13 @@ class DirectorTurnService:
                 last_error=_bounded(reason),
                 revision=DirectorTurn.revision + 1,
             )
-            .returning(DirectorTurn.id)
+            .returning(DirectorTurn)
         )
-        return len(list(result.scalars().all()))
+        stale = list(result.scalars().all())
+        for turn in stale:
+            if turn.turn_kind == "agent":
+                await release_agent_successor(self._session, turn)
+        return len(stale)
 
     async def recover_interrupted(
         self,

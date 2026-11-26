@@ -149,6 +149,31 @@ async def test_query_window_omissions_are_separate_from_byte_budget_omissions(
     )
 
 
+async def test_older_ranges_keep_versions_and_exclude_private_source_turns(agent_world) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    old = await _turn(world, thread.id, 1, content="早先明确要求：保留暖色，不能用冷蓝灯。")
+    protected = await _turn(world, thread.id, 2, content="仅本轮许可的内容")
+    await _turn(world, thread.id, 3)
+    async with world.factory() as session:
+        row = await session.get(DirectorTurn, protected)
+        assert row is not None
+        row.intent_snapshot = {"vision": {"parts": [{"private": True}]}}
+        await session.commit()
+        wider = await load_agent_history(
+            session,
+            project_id=world.service.project_id,
+            thread_id=thread.id,
+            max_turn_groups=1,
+            offset_groups=1,
+        )
+    assert wider.selected_turn_ids == (old,)
+    assert wider.audit["excluded_protected_turns"] == 1
+    assert wider.window_omitted_groups == 1
+    assert len(wider.source_range_hash) == 64
+    assert "保留暖色" in wider.messages[0].content
+
+
 async def test_legacy_messages_are_explicit_advisory_not_invented_completed_turns(
     agent_world: AgentWorld,
 ) -> None:

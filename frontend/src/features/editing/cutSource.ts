@@ -121,7 +121,8 @@ export function assetCutMedia(
   projectSources?: ProjectAssetSources,
 ): { kind: "image" | "video" | "audio"; url: string } | undefined {
   const source = clip?.[field];
-  if (!isObject(source) || source.kind !== "asset_version") return undefined;
+  if (!isObject(source) || !["asset_version", "shot_formal_keyframe"].includes(String(source.kind)))
+    return undefined;
   const audio = field === "audio_source";
   const observed = audio ? clip?.audio_selection_snapshot : clip?.selection_snapshot;
   if (
@@ -139,10 +140,15 @@ export function assetCutMedia(
     });
     const path = `/api/v1/projects/${projectId}/artifacts/${observed.artifact_id}/content?${params}`;
     return {
-      kind: audio ? "audio" : observed.media_kind === "image" ? "image" : "video",
+      kind: audio
+        ? "audio"
+        : source.kind === "shot_formal_keyframe" || observed.media_kind === "image"
+          ? "image"
+          : "video",
       url: workspaceScopedUrl(path),
     };
   }
+  if (source.kind === "shot_formal_keyframe") return undefined;
   const id = source.asset_version_reference_id;
   const selected = typeof id === "string" ? projectSources?.get(id) : undefined;
   if (

@@ -62,7 +62,7 @@ def agent_http(monkeypatch):
     class Service:
         def __init__(self, factory, *, actor_id, workspace_id, project_id, model_tools=None):
             assert factory.kw["expire_on_commit"] is False
-            assert isinstance(model_tools, director.ApiDirectorModelTools)
+            assert isinstance(model_tools, director.DirectorModelTools)
             self.project_id = project_id
             calls.append(("service", actor_id, workspace_id, project_id))
 

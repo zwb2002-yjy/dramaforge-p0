@@ -41,7 +41,8 @@ TIMELINE_SCHEMA_V1 = 1
 TIMELINE_SCHEMA_V2 = 2
 SUPPORTED_SCHEMA_VERSIONS = frozenset({TIMELINE_SCHEMA_V1, TIMELINE_SCHEMA_V2})
 
-ClipSourceKind = Literal["shot_formal", "asset_version", "public_material"]
+ClipSourceKind = Literal["shot_formal", "shot_formal_keyframe", "asset_version", "public_material"]
+FORMAL_SHOT_SOURCES = frozenset({"shot_formal", "shot_formal_keyframe"})
 
 
 class ClipSource(BaseModel):
@@ -119,7 +120,7 @@ def _source_of(clip: dict[str, object], index: int) -> ClipSource:
 
 
 def _require_kind_fields(source: ClipSource, *, index: int) -> None:
-    if source.kind == "shot_formal":
+    if source.kind in FORMAL_SHOT_SOURCES:
         if source.shot_id is None or source.artifact_id is None:
             raise _invalid("shot_formal source needs shot_id and artifact_id", clip_index=index)
         if any(
@@ -494,9 +495,11 @@ async def _verify_source(
     previous: object = None,
 ) -> MediaSource | None:
     """Verify one clip source and return the media artifact it resolves to."""
-    if source.kind == "shot_formal":
+    if source.kind in FORMAL_SHOT_SOURCES:
         if media_kind != "video":
-            raise _invalid("a formal shot video cannot be used as an audio asset", clip_index=index)
+            raise _invalid(
+                "a formal shot source cannot be used as an audio asset", clip_index=index,
+            )
         await _verify_shot_formal(
             session,
             project_id=project_id,
@@ -546,10 +549,11 @@ async def _verify_shot_formal(
                 details={"code": "EDIT_CLIP_OUT_OF_EPISODE", "clip_index": index},
             )
     artifact = await read_media_source(session, artifact_id=source.artifact_id)
+    is_keyframe = source.kind == "shot_formal_keyframe"
     if (
         artifact is None
         or artifact.project_id != project_id
-        or artifact.artifact_type != "video"
+        or artifact.artifact_type != ("image" if is_keyframe else "video")
         or artifact.storage_state != "available"
     ):
         raise ValidationAppError(
@@ -563,9 +567,10 @@ async def _verify_shot_formal(
         and previous.get("artifact_id") == str(artifact.id)
         and previous.get("artifact_hash") == artifact.content_hash
     )
-    if shot.formal_video_artifact_id != source.artifact_id and not already_selected:
+    current = shot.formal_keyframe_artifact_id if is_keyframe else shot.formal_video_artifact_id
+    if current != source.artifact_id and not already_selected:
         raise ValidationAppError(
-            "clip source is not the shot's current formal video",
+            "clip source does not match the shot's current formal selection",
             details={"code": "EDIT_SOURCE_NOT_FORMAL", "clip_index": index},
         )
 
@@ -594,7 +599,8 @@ async def _observe_source(
         "artifact_id": str(media_artifact.id) if media_artifact else None,
         "confirmed_at": datetime.now(UTC).isoformat(),
         **({"media_kind": media_artifact.artifact_type}
-           if source.kind in ("asset_version", "public_material") and media_artifact else {}),
+           if source.kind in ("asset_version", "public_material", "shot_formal_keyframe")
+           and media_artifact else {}),
     }
 
 

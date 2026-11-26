@@ -74,8 +74,14 @@ it("refreshes delivery goal reads only for the project that published the result
     client.setQueryData(key, {});
     const query = client.getQueryCache().find({ queryKey: key });
     if (!query) throw new Error("Missing test query");
-    expect(productionQueryAffected(query, [{ projectId: "p1", kind: "master_run_changed" }])).toBe(
-      affected,
-    );
+    for (const kind of [
+      "master_run_changed",
+      "business_step_changed",
+      "execution_started",
+      "execution_changed",
+      "delivery_facts_changed",
+    ]) {
+      expect(productionQueryAffected(query, [{ projectId: "p1", kind }])).toBe(affected);
+    }
   }
 });

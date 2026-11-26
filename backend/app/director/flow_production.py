@@ -599,6 +599,16 @@ async def observe_production_flow(
             ],
             "artifact_id": str(node.artifact_id) if node.artifact_id is not None else None,
         }
+        if attempt.action_key == "complete_film.generate_media":
+            # Acceptance and technical adoption are separate steps. Record the
+            # original execution even for a paused/superseded plan without
+            # reopening the already accepted command or overwriting its receipt.
+            if attempt.receipt_ref != evidence or attempt.unresolved_external != unknown:
+                attempt.receipt_ref = evidence
+                attempt.unresolved_external = unknown
+                attempt.revision += 1
+                attempt.updated_at = datetime.now(UTC)
+            continue
         if (
             attempt.status != status or attempt.receipt_ref != evidence
             or attempt.result_refs != refs or attempt.unresolved_external != unknown

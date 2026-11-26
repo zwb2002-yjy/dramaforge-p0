@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -27,6 +28,7 @@ from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
 from app.contracts.delivery_verification import BoundDeliveryOutput, DeliveryPlanRef
 from app.contracts.egress_preview import EgressPreview
+from app.contracts.planned_execution import PlannedExecution
 from app.delivery.models import Export, ExportItem
 from app.editing.models import EditSession
 from app.editing.timeline_rules import clip_audio_volume, clip_transition, timeline_number
@@ -39,6 +41,7 @@ from app.production.command_models import ProductionCommandAuthorization
 from app.production.delivery_graph import FINAL_FILM_FORMAT, FINAL_FILM_NODE, delivery_graph
 from app.production.media_egress import media_egress_preview
 from app.production.models import GraphVersion, ProductionGraph
+from app.production.planned_selection import PlannedTechnicalSelection, require_planned_selection
 from app.production.private_edit_provenance import complete_private_render_grants
 from app.production.public_render_provenance import (
     complete_public_render_grants,
@@ -255,6 +258,7 @@ def _shot_clips(document: dict[str, Any]) -> Any:
         source = clip.get("source") if isinstance(clip, dict) else None
         if not isinstance(source, dict) or source.get("kind") not in {
             "shot_formal",
+            "shot_formal_keyframe",
             "public_material",
             "asset_version",
         }:
@@ -1267,7 +1271,10 @@ async def _final_film_read(
         format=export.format,
         status=export.status,
         duration_seconds=artifact.duration_seconds or Decimal("0"),
-        shot_count=len({ref.shot_id for ref in refs}),
+        shot_count=len(
+            {ref.shot_id for ref in refs}
+            | {shot for shot, _ in _keyframes(manifest.get("timeline") or {})}
+        ),
         timeline_clip_count=len((manifest.get("timeline") or {}).get("clips", refs)),
         composite_artifact_ids=[
             str(item.source_artifact_id) for item in items if item.role == "shot_composite"
@@ -1323,23 +1330,28 @@ async def _assert_delivery_reviews(
     *,
     project_id: UUID,
     refs: list[_TimelineRef],
+    document: dict[str, Any],
+    technical_selections: tuple[PlannedTechnicalSelection, ...] = (),
 ) -> None:
-    """Delivery admission: every clip's exact Artifact needs a human approval.
-
-    A machine review that asked for a person, or a missing decision, blocks the
-    render here instead of producing a film the user never approved. The check
-    is about the frozen Timeline material, not about "current formal", so a
-    later Shot edit cannot silently change what was approved.
-    """
+    """Check exact review evidence for each Formal source in the frozen timeline."""
     from app.production.review_gate import evaluate_artifact_admission
 
-    for ref in refs:
+    planned_targets = set()
+    for selection in technical_selections:
+        await _assert_planned_formal_selection(session, project_id, document, selection)
+        stage = "formal_video" if selection.stage == "video" else "formal_keyframe"
+        planned_targets.add((selection.shot_id, selection.artifact_id, stage))
+    targets = [(ref.shot_id, ref.artifact_id, "formal_video") for ref in refs]
+    targets.extend((shot, artifact, "formal_keyframe") for shot, artifact in _keyframes(document))
+    for shot_id, artifact_id, stage in targets:
+        if (shot_id, artifact_id, stage) in planned_targets:
+            continue
         admission = await evaluate_artifact_admission(
             session,
             project_id=project_id,
-            shot_id=ref.shot_id,
-            artifact_id=ref.artifact_id,
-            stage="formal_video",
+            shot_id=shot_id,
+            artifact_id=artifact_id,
+            stage=stage,
         )
         if admission.allowed:
             continue
@@ -1348,11 +1360,54 @@ async def _assert_delivery_reviews(
             details={
                 "code": "DELIVERY_REVIEW_REQUIRED",
                 "reason": admission.blocker or "REVIEW_DECISION_MISSING",
-                "shot_id": str(ref.shot_id),
-                "artifact_id": str(ref.artifact_id),
+                "shot_id": str(shot_id),
+                "artifact_id": str(artifact_id),
                 "review_kind": admission.review_kind,
             },
         )
+
+
+def _keyframes(document: dict[str, Any]) -> list[tuple[UUID, UUID]]:
+    if document.get("schema_version") != 2:
+        return []
+    return [
+        (UUID(str(source["shot_id"])), UUID(str(source["artifact_id"])))
+        for clip in document.get("clips", [])
+        if isinstance(clip, dict)
+        and isinstance(source := clip.get("source"), dict)
+        and source.get("kind") == "shot_formal_keyframe"
+    ]
+
+
+async def _assert_planned_formal_selection(
+    session: AsyncSession,
+    project_id: UUID,
+    document: dict[str, Any],
+    selection: PlannedTechnicalSelection,
+) -> None:
+    shot = await session.scalar(select(Shot).where(
+        Shot.id == selection.shot_id, Shot.project_id == project_id,
+    ).with_for_update(read=True).execution_options(populate_existing=True))
+    keyframe = selection.stage == "image_keyframe"
+    kind = "shot_formal_keyframe" if keyframe else "shot_formal"
+    if (
+        selection.execution.project_id != project_id or shot is None
+        or (shot.formal_keyframe_artifact_id if keyframe else shot.formal_video_artifact_id)
+        != selection.artifact_id
+        or shot.version != selection.input_shot_version + 1
+        or not any(
+            source.get("kind") == kind
+            and source.get("shot_id") == str(selection.shot_id)
+            and source.get("artifact_id") == str(selection.artifact_id)
+            for clip in document.get("clips", [])
+            if isinstance(clip, dict) and isinstance(source := clip.get("source"), dict)
+        )
+    ):
+        raise ValidationAppError(
+            "计划正式选用的镜头或媒体已变更",
+            details={"code": "PLANNED_FORMAL_SELECTION_STALE"},
+        )
+    await require_planned_selection(session, selection)
 
 
 class PublicPlaybackRef(BaseModel):
@@ -1613,6 +1668,7 @@ async def existing_bound_film(
     name: str,
     key: str,
     requested: DeliveryPlanRef | None,
+    planned_execution: PlannedExecution | None = None,
 ) -> FinalFilmJobRead | None:
     """Re-read the exact frozen submission even after a plan stops accepting new exports."""
     run = await session.scalar(
@@ -1640,6 +1696,9 @@ async def existing_bound_film(
     )
     if (
         not same_scope
+        or snapshot.get("planned_execution") != (
+            planned_execution.model_dump(mode="json") if planned_execution else None
+        )
         or snapshot.get("edit_session_id") != str(edit_session_id)
         or snapshot.get("timeline_version") != version
         or snapshot.get("name") != name
@@ -1665,8 +1724,22 @@ async def queue_final_film_render(
     idempotency_key: str | None,
     name: str,
     delivery_output: BoundDeliveryOutput | None = None,
+    planned_execution: PlannedExecution | None = None,
+    technical_selections: tuple[PlannedTechnicalSelection, ...] = (),
 ) -> FinalFilmJobRead:
     await _project_or_404(session, project_id)
+    if planned_execution is not None and (
+        delivery_output is not None
+        or planned_execution.project_id != project_id
+        or planned_execution.actor_id != actor_id
+        or planned_execution.command_key != idempotency_key
+    ):
+        raise ValidationAppError("成片导出与批准的执行范围不一致")
+    if any(
+        planned_execution is None or not selection.execution.same_run(planned_execution)
+        for selection in technical_selections
+    ):
+        raise ValidationAppError("正式选用证据与批准的导出范围不一致")
     original = None
     if idempotency_key:
         original = await existing_bound_film(
@@ -1677,6 +1750,7 @@ async def queue_final_film_render(
             name=name,
             key=idempotency_key.strip(),
             requested=delivery_output,
+            planned_execution=planned_execution,
         )
         if original is not None:
             current_version = await session.scalar(
@@ -1684,7 +1758,11 @@ async def queue_final_film_render(
                     EditSession.project_id == project_id, EditSession.id == edit_session_id
                 )
             )
-            if original.status != "failed" or current_version != expected_timeline_version:
+            if (
+                planned_execution is not None
+                or original.status != "failed"
+                or current_version != expected_timeline_version
+            ):
                 return original
     await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     await session.scalar(
@@ -1707,7 +1785,10 @@ async def queue_final_film_render(
             session, project_id=project_id, refs=refs, saved_typed=typed
         )
     }
-    await _assert_delivery_reviews(session, project_id=project_id, refs=refs)
+    await _assert_delivery_reviews(
+        session, project_id=project_id, refs=refs, document=edit_session.timeline,
+        technical_selections=technical_selections,
+    )
     metadata = (edit_session.timeline or {}).get("metadata")
     timeline: dict[str, Any] = {
         "version": edit_session.version,
@@ -1738,6 +1819,12 @@ async def queue_final_film_render(
         if delivery_output.project_id != project_id or edit_session.episode_id is None:
             raise ValidationAppError("只有当前项目的分集剪辑可用于分集交付槽")
         request_payload["delivery_output"] = delivery_output.model_dump(mode="json")
+    if planned_execution is not None:
+        request_payload["planned_execution"] = planned_execution.model_dump(mode="json")
+    if technical_selections:
+        request_payload["technical_selections"] = [
+            selection.model_dump(mode="json") for selection in technical_selections
+        ]
     request_fingerprint = hashlib.sha256(
         json.dumps(request_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -1900,7 +1987,12 @@ async def queue_final_film_render(
     await session.flush()
     run_id = run.id
     attempt_no = run.attempt_no
-    job = await NodeRunScheduler(session).enqueue_node_run_only(run_id)
+    scheduler = NodeRunScheduler(session)
+    if planned_execution is not None:
+        await scheduler.stage_node_run_enqueue(run)
+        job = None
+    else:
+        job = await scheduler.enqueue_node_run_only(run_id)
     return FinalFilmJobRead(
         project_id=project_id,
         edit_session_id=edit_session.id,
@@ -2311,6 +2403,14 @@ async def _stage_final_film_delivery(
                 {"delivery_output": snapshot["delivery_output"]}
                 if "delivery_output" in snapshot else {}
             ),
+            **(
+                {"planned_execution": snapshot["planned_execution"]}
+                if "planned_execution" in snapshot else {}
+            ),
+            **(
+                {"technical_selections": snapshot["technical_selections"]}
+                if "technical_selections" in snapshot else {}
+            ),
             **subtitle_delivery,
         },
         result_artifact_id=artifact.id,
@@ -2361,16 +2461,46 @@ async def execute_final_film_node_run(
     run: NodeRun,
     node: GraphNode,
     obj_store: ObjectStore,
+    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
 ) -> ExecuteNodeResult:
     """Worker-only Final Film execution after NodeRun claim."""
     from app.execution.product_path import ExecuteNodeResult
     from app.production.final_film_uploads import lock_active_render
     from app.shared.db import set_node_run_rls_context
 
-    await lock_active_render(session, run)
     snapshot = dict(run.input_snapshot or {})
-    refs = _snapshot_refs(snapshot)
     edit_session_id = snapshot.get("edit_session_id")
+    refs = _snapshot_refs(snapshot)
+
+    async def lock_current_render() -> None:
+        if snapshot.get("planned_execution") is not None:
+            if before_planned_dispatch is None:
+                raise ValidationAppError(
+                    "成片任务没有可用的方案授权检查",
+                    details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
+                )
+            await before_planned_dispatch(session, run)
+            saved = await session.scalar(select(EditSession).where(
+                EditSession.id == UUID(str(edit_session_id)),
+                EditSession.project_id == run.project_id,
+            ).with_for_update(read=True).execution_options(populate_existing=True))
+            if (
+                saved is None
+                or saved.version != snapshot.get("timeline_version")
+                or saved_timeline_hash(saved.timeline) != snapshot.get("timeline_hash")
+            ):
+                raise ValidationAppError(
+                    "成片任务对应的已保存剪辑发生变化",
+                    details={"code": "PLANNED_TIMELINE_STALE"},
+                )
+            for raw_selection in cast(list[object], snapshot.get("technical_selections", [])):
+                await _assert_planned_formal_selection(
+                    session, run.project_id, cast(dict[str, Any], snapshot.get("timeline")),
+                    PlannedTechnicalSelection.model_validate(raw_selection),
+                )
+        await lock_active_render(session, run)
+
+    await lock_current_render()
     edit_session = (
         await session.get(EditSession, UUID(str(edit_session_id))) if edit_session_id else None
     )
@@ -2508,7 +2638,7 @@ async def execute_final_film_node_run(
         object_key = f"{upload_prefix}.mp4"
         subtitle_key = f"{upload_prefix}.srt"
         await set_node_run_rls_context(session, node_run_id=run_id)
-        await lock_active_render(session, run)
+        await lock_current_render()
         operation.request_summary = {
             **(operation.request_summary or {}),
             "upload_objects": [object_key] + ([subtitle_key] if rendered.subtitle_data else []),
@@ -2528,7 +2658,7 @@ async def execute_final_film_node_run(
             )
         uploads_finished = True
         await set_node_run_rls_context(session, node_run_id=run_id)
-        await lock_active_render(session, run)
+        await lock_current_render()
         await session.refresh(operation, with_for_update=True)
         if operation.status != "submission_started":
             raise ValidationAppError(
@@ -2582,7 +2712,7 @@ async def execute_final_film_node_run(
         operation.status = "failed"
         operation.error_code = (
             exc.details.get("code")
-            if isinstance(exc, ValidationAppError)
+            if isinstance(exc, (ConflictError, ValidationAppError))
             else "FINAL_FILM_RENDER_FAILED"
         )
         operation.error_summary = str(exc)[:500]

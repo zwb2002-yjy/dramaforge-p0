@@ -1,5 +1,7 @@
-"""Deterministic request projection without summarizing or trimming current facts.
+"""Fit bounded fact summaries and complete authorized conversation groups.
 
+The server projects confirmed facts separately. This layer preserves that prefix
+and omits whole dialogue groups without inferring authority from older wording.
 Keep the original transcript for audit and call this projection before each
 model request. Its budget covers the canonical JSON envelope of messages AND
 tool definitions, not transport headers or an estimate of model tokens.

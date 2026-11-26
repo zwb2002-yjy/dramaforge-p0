@@ -1,0 +1,15 @@
+.complete-film-plan {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.complete-film-plan video {
+  display: block;
+  width: 100%;
+  max-height: 24rem;
+  object-fit: contain;
+}
+
+.complete-film-plan .pre-wrap {
+  white-space: pre-wrap;
+}

@@ -9,27 +9,58 @@ Provider operation on its own, and it never replays a lost attempt.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from typing import Protocol, cast
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.config import Settings
+from app.contracts.director_model_tools import ModelToolsPort
 from app.director.agent_tools import ToolContext, ToolExecutor, ToolRegistry
+from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.business_flows import (
     BusinessFlowDefinitionRegistry,
     BusinessFlowService,
+    DomainFlowObservation,
     FlowActionError,
 )
+from app.director.complete_film_plan import (
+    COMPLETE_FILM_DEFINITIONS,
+    STORY_FLOW_KEY,
+    CompleteFilmReviewTarget,
+    FilmReceipts,
+    film_media_key,
+)
+from app.director.complete_film_plan import SCHEMA_VERSION as COMPLETE_FILM_SCHEMA
 from app.director.creative_goal_flows import ASSET_KEY, STORY_KEY, CreativeFlowObserver
 from app.director.fixed_file_flows import lock_file_run
+from app.director.goal_limits import require_production_capacity
+from app.director.master_run_models import DirectorMasterRunPlan
+from app.director.master_runs import MasterRunService
 from app.director.work_delivery_flows import WORK_DELIVERY_KEYS
+from app.production.planned_selection import PlannedTechnicalSelection, require_planned_selection
 from app.shared.db import resolve_business_flow_rls_scope, set_rls_context
 from app.shared.errors import AppError
 
 ACTION_DEADLINE_SECONDS = 60
+_STALE_SCOPE_CODES = frozenset({
+    "PLANNED_EXECUTION_STALE", "COMPLETE_FILM_PLAN_STALE", "COMPLETE_FILM_INPUT_CHANGED",
+    "FLOW_PRODUCTION_LIMIT", "PLAN_FINGERPRINT_MISMATCH", "COMPILER_WIRE_CONFIRMATION_REQUIRED",
+})
+
+
+class CompleteFilmStep(Protocol):
+    async def __call__(
+        self, session: AsyncSession, *, actor: User, project: Project,
+        plan: DirectorMasterRunPlan, control_epoch: int, step_key: str,
+        receipts: dict[str, dict[str, object]], command_key: str,
+        episode_number: int | None, generation_key: str | None,
+    ) -> dict[str, object] | None: ...
 
 
 class ToolFlowActionExecutor:
@@ -42,11 +73,15 @@ class ToolFlowActionExecutor:
         actor_id: UUID,
         workspace_id: UUID,
         project_id: UUID,
+        model_tools: ModelToolsPort | None = None,
     ) -> None:
         # Flows may declare read-only model contract tools (capabilities/compile
         # preview); they never submit a Provider operation, so the registry
         # exposes them and the frozen definition still decides which are used.
-        self._executor = ToolExecutor(factory, ToolRegistry(include_model_tools=True))
+        self._executor = ToolExecutor(
+            factory, ToolRegistry(include_model_tools=model_tools is not None),
+            model_tools=model_tools,
+        )
         self._actor_id = actor_id
         self._workspace_id = workspace_id
         self._project_id = project_id
@@ -89,12 +124,150 @@ class ToolFlowActionExecutor:
         return result.model_dump(mode="json")
 
 
+async def _advance_complete_film(
+    session: AsyncSession, *, actor: User, project: Project, service: BusinessFlowService,
+    instance: DirectorBusinessFlowInstance, execute_step: CompleteFilmStep,
+) -> DirectorBusinessFlowInstance:
+    await session.scalar(
+        select(Project).where(Project.id == project.id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    run = await lock_file_run(session, instance)
+    await session.refresh(instance)
+    supervisor = MasterRunService(session, actor=actor, project=project)
+    if (
+        run.actor_id != actor.id or run.current_plan_id != instance.plan_id
+        or run.status not in {"waiting", "running"} or run.desired_state != "run"
+        or instance.status in {"succeeded", "failed", "cancelled"}
+    ):
+        return instance
+    plan = await supervisor.confirmed_complete_film(run)
+    if plan is None or plan.schema_version != COMPLETE_FILM_SCHEMA:
+        return instance
+    predecessors = await service.complete_film_predecessors(plan, instance)
+    if predecessors is None:
+        return instance
+    # One transaction per step. The commit makes any accepted domain operation
+    # and its precise receipt durable together and releases the pause fence.
+    ready = await service.ready_steps(instance)
+    step = ready[0] if ready else next((
+        row for _, row, attempt in await service.complete_film_steps(plan, instance_id=instance.id)
+        if row.step_key == "adopt_media" and (
+            row.status == "waiting_execution"
+            or row.status == "waiting_user" and attempt is not None
+            and (attempt.receipt_ref or {}).get("review_target") is not None
+        )
+    ), None)
+    if step is None:
+        return instance
+    latest = await service.latest_domain_attempt(step)
+    advanced_epoch = latest is not None and latest.control_epoch != run.control_epoch
+    if latest is not None and advanced_epoch and latest.status in {
+        "waiting_user", "waiting_execution",
+    }:
+        latest.status = "cancelled"
+        latest.revision += 1
+        latest.updated_at = datetime.now(UTC)
+        await session.flush()
+    attempt_no = (
+        1 if latest is None else latest.attempt_no + int(step.status == "pending" or advanced_epoch)
+    )
+    receipts = await service.complete_film_receipts(instance.id)
+    episode_number = cast(int | None, instance.input_data.get("episode_number"))
+    generation_key = cast(str | None, instance.input_data.get("generation_key"))
+    if episode_number is not None:
+        story = predecessors[STORY_FLOW_KEY]["apply_story"]
+        receipts["apply_story"] = cast(dict[str, dict[str, object]], story["episodes"])[
+            str(episode_number)
+        ]
+        prefix = film_media_key(episode_number, "")
+        for key, prior in predecessors.items():
+            if key.startswith(prefix) and "adopt_media" in prior:
+                receipts[f"adopt_media:{key.removeprefix(prefix)}"] = prior["adopt_media"]
+    carried = cast(FilmReceipts, plan.plan_data["carried_receipts"]).get(instance.flow_key, {})
+    for key, target in (("apply_story", "prior_story"), ("save_edit", "prior_edit")):
+        if key in carried:
+            receipts[target] = carried[key]
+    can_retain = attempt_no == 1 and (
+        step.step_key in {"generate_media", "adopt_media"}
+        or "queue_export" in carried and step.step_key in {"save_edit", "queue_export"}
+    )
+    retained = carried.get(step.step_key) if can_retain else None
+    try:
+        async with session.begin_nested():
+            if retained is not None:
+                if step.step_key == "adopt_media":
+                    await require_planned_selection(
+                        session, PlannedTechnicalSelection.model_validate(
+                            retained["technical_selection"],
+                        ),
+                    )
+                receipt = {**retained, "retained": True}
+            else:
+                if step.step_key == "generate_media":
+                    await require_production_capacity(session, run=run, plan=plan, additional=1)
+                receipt = await execute_step(
+                    session, actor=actor, project=project, plan=plan,
+                    control_epoch=run.control_epoch,
+                    step_key=step.step_key, receipts=receipts,
+                    command_key=f"flow:{step.id}:{attempt_no}",
+                    episode_number=episode_number, generation_key=generation_key,
+                )
+    except AppError as exc:
+        code = str(exc.details.get("code") or exc.code or "COMPLETE_FILM_STEP_FAILED")
+        generated = receipts.get("generate_media", {})
+        retry_unsent = (
+            step.step_key == "adopt_media" and code == "PLANNED_EXECUTION_STALE"
+            and generated.get("node_run_id") is not None
+            and await service.generation_did_not_start(UUID(str(generated["node_run_id"])))
+        )
+        review_target = None
+        raw_review = exc.details.get("review_target")
+        if step.step_key == "adopt_media" and isinstance(raw_review, dict):
+            with suppress(ValidationError):
+                review_target = CompleteFilmReviewTarget.model_validate(raw_review).model_dump(
+                    mode="json",
+                )
+        # The local-command savepoint rolled back completely. A terminal export
+        # has already been accepted and is recovered through its original receipt.
+        observation = (
+            DomainFlowObservation("waiting_execution", detail="unknown_submission",
+                                 evidence={"code": code, "retryable": False})
+            if step.step_key == "adopt_media" and code == "PROVIDER_SUBMISSION_UNKNOWN"
+            else DomainFlowObservation(
+                "waiting_user", detail=code,
+                evidence={"review_target": review_target, "code": code, "retryable": (
+                    retry_unsent
+                    or step.step_key == "deliver" and code == "PLANNED_EXECUTION_STALE"
+                    and exc.details.get("status") == "failed"
+                    or step.step_key in {
+                        "apply_story", "generate_media", "save_edit", "queue_export",
+                    }
+                    and code not in _STALE_SCOPE_CODES
+                )},
+                references=[{"kind": "review_target", **review_target}] if review_target else [],
+            )
+        )
+    else:
+        if receipt is None:
+            return instance
+        observation = DomainFlowObservation("succeeded", evidence=receipt)
+    advanced = await service.record_domain_observation(
+        run=run, instance=instance, step=step, observation=observation,
+        observed_control_epoch=run.control_epoch, attempt_no=attempt_no,
+    )
+    await service.settle_domain_goal(run, advanced)
+    return advanced
+
+
 async def execute_business_flow(
     factory: Callable[[], AsyncSession],
     *,
     instance_id: UUID,
     settings: Settings | None = None,
     registry: BusinessFlowDefinitionRegistry | None = None,
+    model_tools: ModelToolsPort | None = None,
+    complete_film_step: CompleteFilmStep | None = None,
 ) -> dict[str, object]:
     """Advance one flow instance as the single worker owner of its steps."""
     async with factory() as session:
@@ -128,8 +301,16 @@ async def execute_business_flow(
             actor_id=scope.user_id,
             workspace_id=scope.workspace_id,
             project_id=scope.project_id,
+            model_tools=model_tools,
         )
-        if instance.definition_key in (STORY_KEY, ASSET_KEY):
+        if instance.definition_key in COMPLETE_FILM_DEFINITIONS:
+            if complete_film_step is None:
+                return {"status": "executor_unavailable", "instance_id": str(instance.id)}
+            advanced = await _advance_complete_film(
+                session, actor=actor, project=project, service=service, instance=instance,
+                execute_step=complete_film_step,
+            )
+        elif instance.definition_key in (STORY_KEY, ASSET_KEY):
             await session.scalar(
                 select(Project.id).where(Project.id == project.id).with_for_update()
             )

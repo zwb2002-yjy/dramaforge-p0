@@ -19,7 +19,7 @@ from app.director.runtime.models import DirectorRuntimeControl
 from app.director.runtime.versions import AGENT_V1, AGENT_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog, OutboxEvent
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, ValidationAppError
 from sqlalchemy import func, select
 from test_director_agent_service import (
     AgentWorld,
@@ -126,6 +126,67 @@ async def test_acceptance_replay_returns_the_original_fact_without_new_rows(
             model=ScriptedModel(),
         )
     assert conflict.value.details["code"] == "AGENT_REQUEST_KEY_REUSED"
+
+
+async def test_supplement_waits_for_prior_turn_and_reads_fresh_project_intent(
+    agent_world: AgentWorld,
+) -> None:
+    from app.access.models import Project
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    first = await accept_turn(
+        world,
+        thread.id,
+        AgentRequest(content="先读项目", request_key="prior", intent="create_goal"),
+        model=ScriptedModel(),
+    )
+    request = AgentRequest(
+        content="补充：请核对最新目标",
+        request_key="supplement-once",
+        intent="supplement",
+        predecessor_turn_id=first.turn_id,
+    )
+    accepted, created = await world.service.accept(thread.id, request, model=ScriptedModel())
+    assert created and accepted.predecessor_turn_id == first.turn_id
+    assert accepted.master_run_id is not None and accepted.master_run_id == first.master_run_id
+    assert accepted.queued_reason == "waiting_predecessor"
+    assert (await world.service.accept(thread.id, request, model=ScriptedModel())) == (
+        accepted,
+        False,
+    )
+    model = ScriptedModel(AgentModelResponse(text="补充已完成"))
+    early = await execute(world, accepted, model=model)
+    assert early.status == "queued" and early.queued_reason == "waiting_predecessor"
+    assert not model.calls
+    async with world.factory() as session:
+        assert await session.scalar(select(func.count(OutboxEvent.id)).where(
+            OutboxEvent.topic == ACCEPTED_EVENT_TOPIC,
+        )) == 1
+
+    original = ScriptedModel(AgentModelResponse(text="原轮只运行一次"))
+    assert (await execute(world, first, model=original)).status == "completed"
+    assert len(original.calls) == 1
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        assert project is not None
+        project.creative_goal = "新的已保存目标"
+        project.version += 1
+        await session.commit()
+    finished = await execute(world, accepted, model=model)
+    assert finished.status == "completed" and finished.predecessor_turn_id == first.turn_id
+    assert await execute(world, accepted, model=model) == finished
+    assert len(model.calls) == 1
+    assert "project_delivery_plan_propose" not in {
+        tool["function"]["name"] for tool in model.calls[0]["tools"]
+    }
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, accepted.turn_id)
+        assert turn is not None
+        assert turn.intent_snapshot["project_intent"]["intent"]["creative_goal"] == "新的已保存目标"
+        assert await session.scalar(select(func.count(OutboxEvent.id)).where(
+            OutboxEvent.topic == ACCEPTED_EVENT_TOPIC,
+        )) == 2
 
 
 @pytest.mark.parametrize("state_schema", [AGENT_V1, AGENT_V2])
@@ -250,6 +311,65 @@ async def test_unknown_submission_is_never_resent_by_any_later_worker(
     assert len(model.calls) == 1
     turn = await _turn(world, acceptance.turn_id)
     assert turn.transport_status == "unknown_submission"
+    with pytest.raises(ConflictError) as refused:
+        await world.service.retry_failed(
+            acceptance.turn_id,
+            expected_revision=first.version,
+            request_key="must-not-retry-unknown",
+            model=ScriptedModel(),
+        )
+    assert refused.value.details["code"] == "DIRECTOR_AGENT_RETRY_UNAVAILABLE"
+
+
+async def test_known_failed_goal_retry_keeps_original_intent_and_run(
+    agent_world: AgentWorld,
+) -> None:
+    from app.director.master_run_models import DirectorMasterRun
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    original = await accept_turn(
+        world,
+        thread.id,
+        AgentRequest(
+            content="请为灯会拟一个完整方案",
+            request_key="failed-goal",
+            intent="create_goal",
+        ),
+        model=ScriptedModel(),
+    )
+    failed = await execute(
+        world,
+        original,
+        model=ScriptedModel(
+            ValidationAppError(
+                "Definitively rejected by the model",
+                details={"code": "DIRECTOR_AGENT_MODEL_FAILED"},
+            )
+        ),
+    )
+    assert failed.status == "failed" and failed.retry_candidate
+    args = {"expected_revision": failed.version, "request_key": "failed-goal-retry"}
+    retry, created = await world.service.retry_failed(
+        original.turn_id, **args, model=ScriptedModel()
+    )
+    assert created and retry.turn_id != original.turn_id
+    assert (
+        retry.retry_of_turn_id == original.turn_id and retry.master_run_id == original.master_run_id
+    )
+    assert await world.service.retry_failed(original.turn_id, **args, model=ScriptedModel()) == (
+        retry,
+        False,
+    )
+    model = ScriptedModel(AgentModelResponse(text="重试已收到灯会目标。"))
+    current = await execute(world, retry, model=model)
+    assert current.status == "completed" and current.retry_of_turn_id == original.turn_id
+    assert current.context_usage and current.context_usage.request_bytes
+    assert len(model.calls) == 1
+    async with world.factory() as session:
+        assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 1
+        row = await session.get(DirectorMessage, retry.user_message_id)
+        assert row and row.content == "请为灯会拟一个完整方案"
 
 
 async def test_expired_queue_wait_fails_without_execution(agent_world: AgentWorld) -> None:

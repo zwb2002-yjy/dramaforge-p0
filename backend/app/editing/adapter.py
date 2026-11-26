@@ -19,6 +19,7 @@ from app.assets.models import Scene, Shot
 from app.editing.models import EditSession
 from app.editing.timeline_rules import clip_audio_volume
 from app.editing.timeline_schema import (
+    FORMAL_SHOT_SOURCES,
     declared_schema_version,
     normalize_timeline_for_save,
     private_render_inputs,
@@ -237,7 +238,7 @@ class EditingAdapter:
                 if declared_schema_version(timeline) == 1:
                     offending.append(clip_id)
                     continue
-                if source.get("kind") != "shot_formal":
+                if source.get("kind") not in FORMAL_SHOT_SOURCES:
                     # Adopted asset versions and public material are not
                     # episode-bound; they stay usable in any episode.
                     continue

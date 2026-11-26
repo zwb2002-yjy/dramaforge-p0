@@ -4,7 +4,6 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from app.api.director_model_tools import ApiDirectorModelTools
 from app.assets.models import Scene, Shot
 from app.contracts.director_model_tools import (
     ModelCapabilitiesInput,
@@ -13,6 +12,7 @@ from app.contracts.director_model_tools import (
     ModelToolScope,
 )
 from app.director.agent_tools import ToolContext, ToolExecutor
+from app.production.model_tools import DirectorModelTools
 from app.providers.models import ProviderConnectionRevision
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from pydantic import ValidationError
@@ -39,7 +39,7 @@ async def _fixture(session):
         scope_type="project",
         scope_entity_id=project.id,
     )
-    port = ApiDirectorModelTools(async_sessionmaker(bind=session.bind, expire_on_commit=False))
+    port = DirectorModelTools(async_sessionmaker(bind=session.bind, expire_on_commit=False))
     return port, scope, shot, binding, project, actor
 
 
@@ -118,7 +118,7 @@ async def test_executor_wires_capability_hashes_into_read_only_compile_preview(
 ):
     _, scope, shot, binding, project, _ = await _fixture(session)
     factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
-    executor = ToolExecutor(factory, model_tools=ApiDirectorModelTools(factory))
+    executor = ToolExecutor(factory, model_tools=DirectorModelTools(factory))
     context = ToolContext(
         **scope.model_dump(exclude={"expected_versions"}),
         turn_id=uuid4(),
@@ -268,7 +268,7 @@ async def test_tools_enforce_narrow_scope_and_observed_versions(session):
             await port.preview(scope=narrow_scope, request=_preview(shot, report))
         assert denied.value.details["code"] == "ToolPermissionDenied"
         factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
-        executor = ToolExecutor(factory, model_tools=ApiDirectorModelTools(factory))
+        executor = ToolExecutor(factory, model_tools=DirectorModelTools(factory))
         result = await executor.execute(
             name="model_compile_preview",
             arguments=_preview(shot, report).model_dump(mode="json"),

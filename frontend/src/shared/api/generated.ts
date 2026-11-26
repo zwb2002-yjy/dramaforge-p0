@@ -624,6 +624,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/director/master-runs/{run_id}/plans/complete-film": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Propose Complete Film Plan */
+        post: operations["propose_complete_film_plan_api_v1_projects__project_id__director_master_runs__run_id__plans_complete_film_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/director/master-runs/{run_id}/retry-step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Complete Film Step */
+        post: operations["retry_complete_film_step_api_v1_projects__project_id__director_master_runs__run_id__retry_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/director/master-runs/{run_id}/pause": {
         parameters: {
             query?: never;
@@ -1390,6 +1424,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Director Agent Turn
+         * @description Accept one new turn using the persisted intent of a definitively failed turn.
+         */
+        post: operations["retry_director_agent_turn_api_v1_projects__project_id__director_agent_turns__turn_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/director/turns/{turn_id}/tools": {
         parameters: {
             query?: never;
@@ -1399,6 +1453,23 @@ export interface paths {
         };
         /** Read Director Agent Tools */
         get: operations["read_director_agent_tools_api_v1_projects__project_id__director_turns__turn_id__tools_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/director/turns/{turn_id}/skill-product": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Director Skill Product */
+        get: operations["read_director_skill_product_api_v1_projects__project_id__director_turns__turn_id__skill_product_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4112,10 +4183,34 @@ export interface components {
             status: "queued";
             /** Accepted Revision */
             accepted_revision: number;
+            /** Predecessor Turn Id */
+            predecessor_turn_id?: string | null;
+            /** Queued Reason */
+            queued_reason?: string | null;
+            /** Retry Of Turn Id */
+            retry_of_turn_id?: string | null;
             /** Read Url */
             read_url: string;
             /** Request Key */
             request_key: string;
+        };
+        /** AgentContextUsage */
+        AgentContextUsage: {
+            /** Request Bytes */
+            request_bytes?: number | null;
+            /** Compacted History Groups */
+            compacted_history_groups?: number | null;
+            /** Retained History Groups */
+            retained_history_groups?: number | null;
+            /** Window Omitted Groups */
+            window_omitted_groups: number;
+            /** Excluded Incomplete Turns */
+            excluded_incomplete_turns: number;
+            /**
+             * Excluded Protected Turns
+             * @default 0
+             */
+            excluded_protected_turns: number;
         };
         /** AgentLimits */
         AgentLimits: {
@@ -4151,9 +4246,15 @@ export interface components {
              * @default conversation
              * @enum {string}
              */
-            intent: "conversation" | "create_goal" | "continue_goal";
+            intent: "conversation" | "create_goal" | "continue_goal" | "supplement" | "revise_goal";
             /** Master Run Id */
             master_run_id?: string | null;
+            /** Predecessor Turn Id */
+            predecessor_turn_id?: string | null;
+            /** Expected Run Revision */
+            expected_run_revision?: number | null;
+            /** Purpose */
+            purpose?: "discussion" | null;
             ui_context?: components["schemas"]["AgentUIContext"] | null;
             research_ref?: components["schemas"]["ResearchDiscussionRef"] | null;
             knowledge_ref?: components["schemas"]["KnowledgeDiscussionRef"] | null;
@@ -4174,6 +4275,19 @@ export interface components {
         AgentRequestState: {
             acceptance: components["schemas"]["AgentAcceptance"];
             turn: components["schemas"]["AgentTurnResult"];
+        };
+        /** AgentSkillProductReceipt */
+        AgentSkillProductReceipt: {
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+            /** Call Id */
+            call_id: string;
+            /** Result Hash */
+            result_hash: string;
+            product: components["schemas"]["SkillProduct"];
         };
         /** AgentThreadCreate */
         AgentThreadCreate: {
@@ -4208,6 +4322,21 @@ export interface components {
             assistant_message_id?: string | null;
             /** Proposal Ids */
             proposal_ids?: string[];
+            /** Proposal Item Ids */
+            proposal_item_ids?: string[];
+            /** Plan Id */
+            plan_id?: string | null;
+            /** Predecessor Turn Id */
+            predecessor_turn_id?: string | null;
+            /** Queued Reason */
+            queued_reason?: string | null;
+            /** Retry Of Turn Id */
+            retry_of_turn_id?: string | null;
+            /**
+             * Retry Candidate
+             * @default false
+             */
+            retry_candidate: boolean;
             /** Stop Reason */
             stop_reason?: string | null;
             /** Usage */
@@ -4224,6 +4353,11 @@ export interface components {
              * @default 0
              */
             tool_calls: number;
+            /** Model Call Limit */
+            model_call_limit?: number | null;
+            /** Tool Call Limit */
+            tool_call_limit?: number | null;
+            context_usage?: components["schemas"]["AgentContextUsage"] | null;
             /** Version */
             version: number;
         };
@@ -6097,6 +6231,33 @@ export interface components {
              */
             quoted_text: string;
         };
+        /**
+         * ClipSource
+         * @description Typed provenance for one clip; only the fields of its own kind may be set.
+         */
+        ClipSource: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "shot_formal" | "shot_formal_keyframe" | "asset_version" | "public_material";
+            /** Shot Id */
+            shot_id?: string | null;
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /** Asset Id */
+            asset_id?: string | null;
+            /** Asset Version Id */
+            asset_version_id?: string | null;
+            /** Asset Version Reference Id */
+            asset_version_reference_id?: string | null;
+            /** Publication Id */
+            publication_id?: string | null;
+            /** Publication Item Id */
+            publication_item_id?: string | null;
+            /** Public Asset Link Id */
+            public_asset_link_id?: string | null;
+        };
         /** CompilePreview */
         CompilePreview: {
             /**
@@ -6150,6 +6311,377 @@ export interface components {
             errors?: string[];
             /** Warnings */
             warnings?: string[];
+        };
+        /** CompleteFilmChanges */
+        CompleteFilmChanges: {
+            /**
+             * Story
+             * @enum {string}
+             */
+            story: "create" | "retain";
+            /**
+             * Editing
+             * @enum {string}
+             */
+            editing: "create" | "replace" | "retain";
+            /** Prior Story */
+            prior_story?: {
+                [key: string]: unknown;
+            } | null;
+            /** Prior Edit */
+            prior_edit?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** CompleteFilmClip */
+        CompleteFilmClip: {
+            /** Source */
+            source: components["schemas"]["ClipSource"] | components["schemas"]["GeneratedFilmSource"];
+            /** Duration Seconds */
+            duration_seconds: number;
+            /**
+             * Source In Seconds
+             * @default 0
+             */
+            source_in_seconds: number;
+            /** Source Out Seconds */
+            source_out_seconds?: number | null;
+            /**
+             * Subtitle
+             * @default
+             */
+            subtitle: string;
+        };
+        /** CompleteFilmDraftExecution */
+        CompleteFilmDraftExecution: {
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "video";
+            /**
+             * Mode Id
+             * @constant
+             */
+            mode_id: "text_to_video";
+            /** Prompt */
+            prompt: string;
+            /**
+             * Requested Binding Id
+             * Format: uuid
+             */
+            requested_binding_id: string;
+            output: components["schemas"]["CompleteFilmDraftOutput"];
+        };
+        /** CompleteFilmDraftGeneration */
+        CompleteFilmDraftGeneration: {
+            /** Key */
+            key: string;
+            /** After */
+            after?: string[];
+            /**
+             * Selection Rule
+             * @constant
+             */
+            selection_rule: "approved_plan_technical_selection_v1";
+            draft_shot: components["schemas"]["CompleteFilmDraftShot"];
+            /** Execution */
+            execution: components["schemas"]["CompleteFilmDraftExecution"] | components["schemas"]["CompleteFilmDraftImageExecution"];
+        };
+        /** CompleteFilmDraftImageExecution */
+        CompleteFilmDraftImageExecution: {
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "image_keyframe";
+            /**
+             * Mode Id
+             * @constant
+             */
+            mode_id: "text_to_image";
+            /** Prompt */
+            prompt: string;
+            /**
+             * Requested Binding Id
+             * Format: uuid
+             */
+            requested_binding_id: string;
+            output: components["schemas"]["CompleteFilmDraftImageOutput"];
+        };
+        /** CompleteFilmDraftImageOutput */
+        CompleteFilmDraftImageOutput: {
+            /**
+             * Aspect Ratio
+             * @enum {string}
+             */
+            aspect_ratio: "9:16" | "16:9" | "1:1";
+            /** Size */
+            size?: string | null;
+            /** Seed */
+            seed?: number | null;
+        };
+        /** CompleteFilmDraftOutput */
+        CompleteFilmDraftOutput: {
+            /**
+             * Aspect Ratio
+             * @enum {string}
+             */
+            aspect_ratio: "9:16" | "16:9" | "1:1";
+            /** Duration Seconds */
+            duration_seconds: number;
+            /** Resolution */
+            resolution?: string | null;
+            /** Generate Audio */
+            generate_audio?: boolean | null;
+            /** Seed */
+            seed?: number | null;
+        };
+        /** CompleteFilmDraftShot */
+        CompleteFilmDraftShot: {
+            /** Scene Number */
+            scene_number: number;
+            /** Shot Number */
+            shot_number: number;
+        };
+        /** CompleteFilmEpisodeInput */
+        CompleteFilmEpisodeInput: {
+            /** Episode Number */
+            episode_number: number;
+            /** Title */
+            title: string;
+            /** Story Markdown */
+            story_markdown: string;
+            /** Clips */
+            clips: components["schemas"]["CompleteFilmClip"][];
+            /** Generations */
+            generations?: (components["schemas"]["CompleteFilmGeneration"] | components["schemas"]["CompleteFilmDraftGeneration"])[];
+        };
+        /** CompleteFilmEpisodePreview */
+        CompleteFilmEpisodePreview: {
+            /** Episode Number */
+            episode_number: number;
+            /** Title */
+            title: string;
+            /** Story Markdown */
+            story_markdown: string;
+            /** Clips */
+            clips: components["schemas"]["CompleteFilmClip"][];
+            /** Generations */
+            generations?: (components["schemas"]["CompleteFilmGeneration"] | components["schemas"]["CompleteFilmDraftGeneration"])[];
+            /** Outputs */
+            outputs: [
+                "mp4"
+            ] | [
+                "mp4",
+                "srt"
+            ];
+            /** Source Facts */
+            source_facts: components["schemas"]["CompleteFilmSourceFact"][];
+            /** Generation Facts */
+            generation_facts: {
+                [key: string]: components["schemas"]["CompleteFilmGenerationFacts"];
+            };
+            render_frame?: components["schemas"]["CompleteFilmRenderFrame"] | null;
+            changes: components["schemas"]["CompleteFilmChanges"];
+            /** Steps */
+            steps: components["schemas"]["CompleteFilmStepPreview"][];
+        };
+        /** CompleteFilmGeneration */
+        CompleteFilmGeneration: {
+            /** Key */
+            key: string;
+            /** After */
+            after?: string[];
+            /**
+             * Selection Rule
+             * @constant
+             */
+            selection_rule: "approved_plan_technical_selection_v1";
+            /**
+             * Shot Id
+             * Format: uuid
+             */
+            shot_id: string;
+            execution: components["schemas"]["ExecutionBody"];
+        };
+        /** CompleteFilmGenerationFacts */
+        CompleteFilmGenerationFacts: {
+            /** Model Id */
+            model_id: string;
+            /** Model Revision */
+            model_revision: string | null;
+            /**
+             * Binding Id
+             * Format: uuid
+             */
+            binding_id: string;
+            /** Connection Revision Id */
+            connection_revision_id: string | null;
+            /** Credential Revision Id */
+            credential_revision_id: string | null;
+            /** Manifest Hash */
+            manifest_hash: string;
+            /** Wire Fingerprint */
+            wire_fingerprint: string;
+            /** Effective Prompt */
+            effective_prompt: string;
+            /** Output Aspect Ratio */
+            output_aspect_ratio?: string | null;
+            /** Output Size */
+            output_size?: string | null;
+            /** Output Resolution */
+            output_resolution?: string | null;
+            /** Duration Seconds */
+            duration_seconds?: number | null;
+            /** Previous Formal Artifact Id */
+            previous_formal_artifact_id?: string | null;
+            egress: components["schemas"]["EgressPreview"];
+        };
+        /** CompleteFilmPlanInput */
+        CompleteFilmPlanInput: {
+            /** Title */
+            title: string;
+            /** Episodes */
+            episodes: components["schemas"]["CompleteFilmEpisodeInput"][];
+        };
+        /** CompleteFilmPlanRequest */
+        CompleteFilmPlanRequest: {
+            /** Expected Run Revision */
+            expected_run_revision: number;
+            film: components["schemas"]["CompleteFilmPlanInput"];
+        };
+        /** CompleteFilmPreview */
+        CompleteFilmPreview: {
+            /** Title */
+            title: string;
+            /** Episodes */
+            episodes: components["schemas"]["CompleteFilmEpisodePreview"][];
+            story_step: components["schemas"]["CompleteFilmStepPreview"];
+            /** Max Provider Calls */
+            max_provider_calls: number;
+            /** New Provider Calls */
+            new_provider_calls: number;
+        };
+        /** CompleteFilmRenderFrame */
+        CompleteFilmRenderFrame: {
+            /** Width */
+            width: number;
+            /** Height */
+            height: number;
+            /** Aspect Ratio */
+            aspect_ratio: string;
+        };
+        /** CompleteFilmRetryRequest */
+        CompleteFilmRetryRequest: {
+            /**
+             * Instance Id
+             * Format: uuid
+             */
+            instance_id: string;
+            /**
+             * Step Key
+             * @enum {string}
+             */
+            step_key: "apply_story" | "generate_media" | "adopt_media" | "save_edit" | "queue_export" | "deliver";
+            /** Expected Revision */
+            expected_revision: number;
+        };
+        /** CompleteFilmRetryTarget */
+        CompleteFilmRetryTarget: {
+            /**
+             * Instance Id
+             * Format: uuid
+             */
+            instance_id: string;
+            /**
+             * Step Key
+             * @enum {string}
+             */
+            step_key: "apply_story" | "generate_media" | "adopt_media" | "save_edit" | "queue_export" | "deliver";
+        };
+        /** CompleteFilmReviewTarget */
+        CompleteFilmReviewTarget: {
+            /**
+             * Shot Id
+             * Format: uuid
+             */
+            shot_id: string;
+            /**
+             * Artifact Id
+             * Format: uuid
+             */
+            artifact_id: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "image_keyframe" | "video";
+            /** Review Node Run Id */
+            review_node_run_id?: string | null;
+            /** Reason */
+            reason: string;
+        };
+        /** CompleteFilmSourceFact */
+        CompleteFilmSourceFact: {
+            /** Clip Id */
+            clip_id: string;
+            /**
+             * Artifact Id
+             * Format: uuid
+             */
+            artifact_id: string;
+            /** Artifact Hash */
+            artifact_hash: string;
+            /**
+             * Media Kind
+             * @enum {string}
+             */
+            media_kind: "image" | "video";
+            /** Display Name */
+            display_name: string;
+            /** Width */
+            width?: number | null;
+            /** Height */
+            height?: number | null;
+            /** Source Revisions */
+            source_revisions?: {
+                [key: string]: string;
+            };
+            /** Source Link Version */
+            source_link_version?: number | null;
+            /** Publication Revision */
+            publication_revision?: number | null;
+        };
+        /** CompleteFilmStepPreview */
+        CompleteFilmStepPreview: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "apply_story" | "generate_media" | "adopt_media" | "save_edit" | "queue_export" | "deliver";
+            /** Instance Id */
+            instance_id?: string | null;
+            /** Flow Key */
+            flow_key: string;
+            /** Episode Number */
+            episode_number?: number | null;
+            /** Generation Key */
+            generation_key?: string | null;
+            /** Status */
+            status: string;
+            /** Wait Reason */
+            wait_reason?: string | null;
+            /**
+             * Retryable
+             * @default false
+             */
+            retryable: boolean;
+            /** Receipt */
+            receipt?: {
+                [key: string]: unknown;
+            } | null;
+            review_target?: components["schemas"]["CompleteFilmReviewTarget"] | null;
         };
         /** CompletionCheck */
         CompletionCheck: {
@@ -6335,6 +6867,10 @@ export interface components {
             control_epoch: number;
             /** Unresolved External Count */
             unresolved_external_count: number | null;
+            /** Production Stop */
+            production_stop?: {
+                [key: string]: number;
+            } | null;
             /** Reason */
             reason?: string | null;
         };
@@ -7548,6 +8084,10 @@ export interface components {
             compiler_wire_fingerprint?: string | null;
             /** Accepted Approximations */
             accepted_approximations?: string[];
+            /** Planned Output Options */
+            planned_output_options?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
         };
         /** ExecutionModelPreflightRead */
         ExecutionModelPreflightRead: {
@@ -8397,6 +8937,16 @@ export interface components {
             reference_role: string | null;
             /** Available */
             available: boolean;
+        };
+        /** GeneratedFilmSource */
+        GeneratedFilmSource: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "generated_media";
+            /** Generation Key */
+            generation_key: string;
         };
         /** GeneratedStoryProposalRead */
         GeneratedStoryProposalRead: {
@@ -9605,6 +10155,7 @@ export interface components {
             /** Decision Status */
             decision_status: string;
             delivery_check?: components["schemas"]["ProjectDeliveryGoal"] | null;
+            complete_film?: components["schemas"]["CompleteFilmPreview"] | null;
         };
         /**
          * PlannedReference
@@ -11790,9 +12341,15 @@ export interface components {
             };
             /** Unresolved External Count */
             unresolved_external_count: number;
+            /** Production Stop */
+            production_stop?: {
+                [key: string]: number;
+            } | null;
             /** Available Actions */
             available_actions: string[];
             last_verification?: components["schemas"]["VerificationRead"] | null;
+            /** Retryable Steps */
+            retryable_steps?: components["schemas"]["CompleteFilmRetryTarget"][];
         };
         /** RuntimeResumeRead */
         RuntimeResumeRead: {
@@ -12775,6 +13332,40 @@ export interface components {
             old_version_warnings: {
                 [key: string]: unknown;
             }[];
+        };
+        /** SkillProduct */
+        SkillProduct: {
+            /** Skill Ids */
+            skill_ids: string[];
+            /** Method Contract Hashes */
+            method_contract_hashes: {
+                [key: string]: string;
+            };
+            /** Source Context Hash */
+            source_context_hash: string;
+            /** Input Hash */
+            input_hash: string;
+            /** Output Hash */
+            output_hash: string;
+            /** Outputs */
+            outputs: components["schemas"]["SkillProductField"][];
+            /** Observed Versions */
+            observed_versions: {
+                [key: string]: number;
+            };
+            /** Tools */
+            tools: string[];
+        };
+        /** SkillProductField */
+        SkillProductField: {
+            /** Field */
+            field: string;
+            /** Kind */
+            kind: string;
+            /** Value */
+            value: string;
+            /** Skills */
+            skills: string[];
         };
         /** SourceCapabilitiesRead */
         SourceCapabilitiesRead: {
@@ -15764,6 +16355,94 @@ export interface operations {
             };
         };
     };
+    propose_complete_film_plan_api_v1_projects__project_id__director_master_runs__run_id__plans_complete_film_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteFilmPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_complete_film_step_api_v1_projects__project_id__director_master_runs__run_id__retry_step_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteFilmRetryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     pause_api_v1_projects__project_id__director_master_runs__run_id__pause_post: {
         parameters: {
             query?: {
@@ -17817,6 +18496,50 @@ export interface operations {
             };
         };
     };
+    retry_director_agent_turn_api_v1_projects__project_id__director_agent_turns__turn_id__retry_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+                turn_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectorAgentStopBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAcceptance"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     read_director_agent_tools_api_v1_projects__project_id__director_turns__turn_id__tools_get: {
         parameters: {
             query?: {
@@ -17846,6 +18569,45 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_director_skill_product_api_v1_projects__project_id__director_turns__turn_id__skill_product_get: {
+        parameters: {
+            query: {
+                call_id: string;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+                turn_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSkillProductReceipt"];
                 };
             };
             /** @description Validation Error */

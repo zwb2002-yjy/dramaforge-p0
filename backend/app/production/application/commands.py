@@ -12,6 +12,7 @@ from app.access.models import User
 from app.access.projects import ProjectService
 from app.assets.models import Shot
 from app.contracts.domain_events import ExecutionAccepted
+from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody, ExecutionReceipt
 from app.execution.models import NodeRun
 from app.production.application.events import append_production_notice
@@ -21,7 +22,7 @@ from app.production.workbench_execution import (
     WorkbenchExecutionService,
     workbench_request_hash,
 )
-from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 
 def execution_input(
@@ -74,6 +75,7 @@ class ProductionCommands:
         shot_id: UUID,
         body: ExecutionBody,
         command_key: str | None,
+        planned_execution: PlannedExecution | None = None,
     ) -> ExecutionReceipt:
         """Accept an explicit user command; actor comes from trusted auth context.
 
@@ -84,6 +86,8 @@ class ProductionCommands:
             project_id=project_id,
             actor=actor,
         )
+        if body.planned_output_options is not None and planned_execution is None:
+            raise ValidationAppError("制作方案输出选项必须来自已确认的执行范围")
         service = WorkbenchExecutionService(self._session, user_id=actor.id)
         identity = workbench_request_hash(body.model_dump(mode="json"))
         await service.lock_command_scope(project_id=project_id)
@@ -96,6 +100,9 @@ class ProductionCommands:
             expected_request_hash=identity,
         )
         if existing is not None:
+            expected = planned_execution.model_dump(mode="json") if planned_execution else None
+            if existing.input_snapshot.get("planned_execution") != expected:
+                raise ConflictError("Execution receipt belongs to a different plan")
             return await execution_receipt(self._session, existing)
         shot = await self._session.get(
             Shot,
@@ -111,7 +118,11 @@ class ProductionCommands:
                 details={"code": "SHOT_VERSION_MISMATCH"},
             )
         command_input = execution_input(project_id, shot_id, body)
-        plan = await service.build_plan(project=project, execution_input=command_input)
+        approved = body.planned_output_options
+        plan = await service.build_plan(
+            project=project, execution_input=command_input,
+            **({"approved_output_options": approved} if approved is not None else {}),
+        )
         if plan.egress is None or plan.egress.blockers:
             raise ValidationAppError(
                 "项目外发策略或参考素材许可不允许本次生成",
@@ -149,6 +160,7 @@ class ProductionCommands:
             prepared_plan=plan,
             request_hash=identity,
             confirmed_compiler_wire_fingerprint=preview.wire_fingerprint,
+            planned_execution=planned_execution,
         )
         await append_production_notice(
             self._session,

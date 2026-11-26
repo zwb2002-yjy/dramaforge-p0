@@ -32,6 +32,7 @@ from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episod
 from app.assets.schemas import editable_shot_director_state
 from app.config import get_settings
 from app.consistency.identity_policy import identity_evidence_policy_snapshot
+from app.contracts.planned_execution import PlannedExecution
 from app.contracts.shot_reference import ShotReferenceIntent
 from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun
 from app.execution.shot_pipeline import (
@@ -491,6 +492,25 @@ def _compose_effective_prompt(
             details={"code": "EFFECTIVE_CREATIVE_INTENT_TOO_LARGE"},
         )
     return f"{base_prompt}\n\n[FROZEN_EFFECTIVE_CREATIVE_INTENT]\n{encoded}"
+
+
+async def preview_draft_prompt(
+    session: AsyncSession, *, project_id: UUID, base_prompt: str,
+) -> str:
+    """Compose the exact project guidance available before a draft shot exists."""
+    profile = await session.scalar(select(ProjectCreativeProfile).where(
+        ProjectCreativeProfile.project_id == project_id,
+    ).with_for_update(read=True))
+    snapshot = _mapping(
+        _mapping(profile.strategy_snapshot if profile else {}).get("creative_capabilities")
+    )
+    return _compose_effective_prompt(
+        base_prompt=base_prompt,
+        effective_intent=editable_shot_director_state(_mapping(snapshot.get("effective_intent"))),
+        skill_guidance=_skill_guidance(snapshot),
+        shot_language=_mapping(snapshot.get("shot_director_intent_patch")),
+        continuity_context={},
+    )
 
 
 class WorkbenchExecutionService:
@@ -1212,6 +1232,7 @@ class WorkbenchExecutionService:
         project: Project,
         execution_input: WorkbenchExecutionInput,
         allow_unaccepted_approximations: bool = False,
+        approved_output_options: Mapping[str, JsonValue] | None = None,
     ) -> WorkbenchExecutionPlan:
         """Resolve model, compile references and freeze a WorkbenchExecutionPlan.
 
@@ -1503,6 +1524,20 @@ class WorkbenchExecutionService:
 
         user_common_options = _mapping(stage_settings.get("common_options"))
         user_native_options = _mapping(stage_settings.get("native_options"))
+        if approved_output_options is not None:
+            user_common_options = dict(approved_output_options)
+            user_native_options = {}
+            # These legacy models advertise a fixed output outside the options map.
+            if ("aspect_ratio" not in declared_all_options
+                    and user_common_options.get("aspect_ratio") == project.aspect_ratio):
+                user_common_options.pop("aspect_ratio")
+            duration_declared = {"duration_seconds", "duration"} & declared_all_options.keys()
+            if not duration_declared and (
+                "duration_seconds" in user_common_options
+                and user_common_options["duration_seconds"]
+                == workbench_fixed_duration(capability_manifest)
+            ):
+                user_common_options.pop("duration_seconds")
 
         try:
             merged_options = resolve_generation_options(
@@ -1543,7 +1578,10 @@ class WorkbenchExecutionService:
         if execution_input.stage == "video":
             # Shot.duration_seconds owns editing; the saved stage-specific setting
             # is the explicit generation request, not a timeline fallback.
-            requested_duration = stage_settings.get("request_duration_seconds")
+            requested_duration = (
+                stage_settings.get("request_duration_seconds")
+                if approved_output_options is None else None
+            )
             duration_options = [
                 value
                 for value in (
@@ -1933,6 +1971,7 @@ class WorkbenchExecutionService:
         prepared_plan: WorkbenchExecutionPlan | None = None,
         request_hash: str | None = None,
         confirmed_compiler_wire_fingerprint: str | None = None,
+        planned_execution: PlannedExecution | None = None,
     ) -> NodeRun:
         """Resolve the shot graph, create a queued NodeRun and persist the
         frozen plan snapshot for the worker.
@@ -1940,6 +1979,14 @@ class WorkbenchExecutionService:
         The NodeRun ``status="queued"`` is the dispatch: the worker claims and
         executes it. No direct Provider HTTP, no legacy budget / agent gate.
         """
+        if planned_execution is not None and (
+            planned_execution.project_id != project.id
+            or planned_execution.workspace_id != project.workspace_id
+            or planned_execution.actor_id != self._user_id
+            or idempotency_key_override is None
+        ):
+            raise WorkbenchExecutionError("production execution does not match its approved scope")
+        planned_snapshot = planned_execution.model_dump(mode="json") if planned_execution else None
         identity = request_hash or workbench_request_hash(execution_input.model_dump(mode="json"))
         await self.lock_command_scope(project_id=project.id)
         existing = await self.find_command_receipt(
@@ -1951,6 +1998,8 @@ class WorkbenchExecutionService:
             expected_request_hash=identity,
         )
         if existing is not None:
+            if existing.input_snapshot.get("planned_execution") != planned_snapshot:
+                raise WorkbenchExecutionError("execution receipt belongs to a different plan")
             return existing
         plan = prepared_plan or await self.build_plan(
             project=project,
@@ -1965,6 +2014,8 @@ class WorkbenchExecutionService:
             expected_request_hash=identity,
         )
         if existing is not None:
+            if existing.input_snapshot.get("planned_execution") != planned_snapshot:
+                raise WorkbenchExecutionError("execution receipt belongs to a different plan")
             return existing
         if (
             plan.plan_fingerprint is None
@@ -2111,6 +2162,8 @@ class WorkbenchExecutionService:
                 snapshot["duration_seconds"] = plan.effective_options["duration_seconds"]
         if plan.prompt_override:
             snapshot["prompt_override"] = plan.prompt_override
+        if planned_snapshot is not None:
+            snapshot["planned_execution"] = planned_snapshot
         input_hash = _node_run_input_hash(snapshot)
         node_run = NodeRun(
             project_id=project.id,

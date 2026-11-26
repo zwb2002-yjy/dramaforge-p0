@@ -64,7 +64,7 @@ prompt guess, or dual-read compatibility path.
 
 ## Assistant boundary
 
-Director Assistant is proposal-only. Shot suggestions are non-persistent
+Director model output is proposal-only. Under Owner decision N13, an explicitly confirmed complete production plan delegates its listed domain actions to the existing BusinessFlow executor. Shot suggestions are non-persistent
 responses; editing suggestions persist DirectorProposal/DirectorProposalItem and
 are applied only through the typed command registry. Assistant rows never create
 media or own execution state, and no route fabricates success when a trusted
@@ -167,7 +167,7 @@ MasterRun成功必须符合该目标全部要求，不能用某一步、某一�
 - 知识发布：指定内容和用途、校验限制；不开放私有来源。
 - 正式导演建议：typed Proposal→用户决定→Apply；计划批准不代替内容Apply。
 - 直接编辑：沿领域Save合同；Story提案Apply已写正式结构，不额外发明第二Save。
-- 新模型生产：当前预览/输入/模型身份/最多操作范围的独立授权；批准故事不批准付费生成。
+- 新模型生产：当前预览/输入/模型身份/最多操作范围须有明确授权。N13 完整方案可以明确包含这些授权，单独批准故事仍不批准未列出的生成。
 - Review/Formal：判断针对具体Artifact；可由一个明确UI动作记录，但语义与权限仍可区分。
 - 剪辑Save/Export：保存不等于导出授权；导出不改生产事实。
 

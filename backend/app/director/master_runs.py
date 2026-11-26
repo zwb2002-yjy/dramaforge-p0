@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
+from hashlib import sha256
+from math import gcd
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -19,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.assets.models import Episode
+from app.assets.script_import import parse_script_markdown, parse_serial_draft
 from app.contracts.delivery_verification import (
     COMPLETION_RULES,
     BoundDeliveryOutput,
@@ -53,6 +56,39 @@ from app.director.business_flows import (
     slot_definition,
     validate_plan_flows,
 )
+from app.director.cancel_execution import request_stop_production, stop_production_read
+from app.director.complete_film_plan import (
+    COMPLETION as COMPLETE_FILM_COMPLETION,
+)
+from app.director.complete_film_plan import (
+    SCHEMA_VERSION as COMPLETE_FILM_SCHEMA,
+)
+from app.director.complete_film_plan import (
+    STORY_FLOW_KEY,
+    CompleteFilmChanges,
+    CompleteFilmDraftGeneration,
+    CompleteFilmEpisodePreview,
+    CompleteFilmGenerationFacts,
+    CompleteFilmPlanInput,
+    CompleteFilmPreview,
+    CompleteFilmRenderFrame,
+    CompleteFilmReviewTarget,
+    CompleteFilmSourceFact,
+    CompleteFilmStepPreview,
+    FilmReceipts,
+    FilmStepKey,
+    complete_film_definitions,
+    complete_film_workflows,
+    existing_story_receipt,
+    film_episode_key,
+    film_media_key,
+    freeze_generation,
+    freeze_timeline,
+    read_story_receipt,
+    require_empty_story,
+)
+from app.director.goal_limits import reserved_production_calls
+from app.director.invocation_models import DirectorInvocation
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
@@ -72,6 +108,9 @@ from app.director.work_delivery_flows import (
     story_scope_hash,
     work_delivery_flow,
 )
+from app.editing.models import EditSession
+from app.production.planned_selection import PlannedTechnicalSelection, require_planned_selection
+from app.production.session_exports import timeline_hash
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 PLAN_COMMAND = "director.master_run_plan_apply"
@@ -211,15 +250,34 @@ class MasterRunService:
         query = select(DirectorMasterRun).where(
             DirectorMasterRun.project_id == self._project.id
         )
-        if status is not None:
+        if status in {"waiting", "running"}:
+            query = query.where(DirectorMasterRun.status.in_(("waiting", "running")))
+        elif status is not None:
             query = query.where(DirectorMasterRun.status == status)
         if not include_archived:
             query = query.where(DirectorMasterRun.archived_at.is_(None))
+        query = query.order_by(DirectorMasterRun.updated_at.desc(), DirectorMasterRun.id)
+        if status in {"waiting", "running"}:
+            result = []
+            scan_offset = 0
+            while len(result) < limit:
+                batch = list(await self._session.scalars(query.limit(50).offset(scan_offset)))
+                for run in batch:
+                    if (await self.activity(run))[0] != status:
+                        continue
+                    if offset:
+                        offset -= 1
+                        continue
+                    result.append(run)
+                    if len(result) == limit:
+                        return result
+                if len(batch) < 50:
+                    break
+                scan_offset += len(batch)
+            return result
         return list(
             await self._session.scalars(
-                query.order_by(DirectorMasterRun.updated_at.desc(), DirectorMasterRun.id)
-                .limit(limit)
-                .offset(offset)
+                query.limit(limit).offset(offset)
             )
         )
 
@@ -377,6 +435,51 @@ class MasterRunService:
             return None
         return scope if scope.work_type == self._project.work_type else None
 
+    async def _initial_plan_turn(self, run: DirectorMasterRun, turn: DirectorTurn) -> bool:
+        if (
+            run.current_plan_id is not None or run.status != "planning"
+            or run.desired_state != "run"
+            or turn.master_run_id != run.id or turn.project_id != run.project_id
+            or turn.actor_id != run.actor_id or run.actor_id != self._actor.id
+            or turn.thread_id != run.source_thread_id or turn.scope_type != "project"
+        ):
+            return False
+        if run.origin_turn_id == turn.id:
+            return True
+        snapshot = turn.intent_snapshot
+        if (
+            snapshot.get("intent") != "create_goal"
+            or snapshot.get("retry_origin_turn_id") != str(run.origin_turn_id)
+        ):
+            return False
+        try:
+            prior_id = UUID(str(snapshot.get("retry_of_turn_id")))
+        except ValueError:
+            return False
+        prior = await self._session.scalar(select(DirectorTurn).where(
+            DirectorTurn.id == prior_id, DirectorTurn.project_id == run.project_id,
+            DirectorTurn.master_run_id == run.id, DirectorTurn.thread_id == run.source_thread_id,
+            DirectorTurn.actor_id == run.actor_id, DirectorTurn.status == "failed",
+        ).execution_options(populate_existing=True))
+        indeterminate = {"submission_started", "unknown_submission"}
+        if (
+            prior is None or prior.transport_status in indeterminate
+            or prior.wait_reason in indeterminate
+            or prior.proposal_id is not None or prior.output_snapshot.get("proposal_ids")
+        ):
+            return False
+        earlier_plan = await self._session.scalar(select(DirectorMasterRunPlan.id).where(
+            DirectorMasterRunPlan.master_run_id == run.id,
+            DirectorMasterRunPlan.project_id == run.project_id,
+            DirectorMasterRunPlan.created_by_turn_id.in_((prior_id, run.origin_turn_id)),
+        ).limit(1))
+        uncertain = await self._session.scalar(select(DirectorInvocation.id).where(
+            DirectorInvocation.project_id == run.project_id,
+            DirectorInvocation.turn_id == prior.id,
+            DirectorInvocation.status.in_(indeterminate),
+        ).limit(1))
+        return earlier_plan is None and uncertain is None
+
     async def propose_delivery_check(
         self,
         turn: DirectorTurn,
@@ -391,14 +494,7 @@ class MasterRunService:
         if turn.master_run_id is None or turn.thread_id is None or turn.scope_type != "project":
             raise ValidationAppError("当前对话未绑定项目级持续目标")
         run = await self._locked(turn.master_run_id)
-        if (
-            run.actor_id != self._actor.id
-            or run.source_thread_id != turn.thread_id
-            or run.origin_turn_id != turn.id
-            or run.current_plan_id is not None
-            or run.status != "planning"
-            or run.desired_state != "run"
-        ):
+        if not await self._initial_plan_turn(run, turn):
             raise ConflictError("只有当前目标的首次规划轮次可以提出初始交付计划")
         if creative is None:
             completion, flows = await self._delivery_scope(story_arrangement=story_arrangement)
@@ -606,8 +702,271 @@ class MasterRunService:
             flows.append(work_delivery_flow(self._project.id, goal, story))
         return completion, flows
 
+    async def propose_complete_film(
+        self, turn: DirectorTurn, *, film: CompleteFilmPlanInput,
+    ) -> tuple[DirectorMasterRunPlan, UUID]:
+        if turn.master_run_id is None or turn.scope_type != "project":
+            raise ValidationAppError("成片计划必须来自当前作品的持续目标")
+        run = await self._locked(turn.master_run_id)
+        current = await self.current_plan(run)
+        initial = await self._initial_plan_turn(run, turn)
+        revision = current.revision if current else None
+        revision_turn = (
+            turn.intent_snapshot.get("intent") == "revise_goal"
+            and run.desired_state == "pause"
+            and turn.plan_revision == revision
+        )
+        if (
+            turn.project_id != run.project_id or turn.actor_id != run.actor_id
+            or turn.thread_id != run.source_thread_id
+            or not (initial or revision_turn)
+        ):
+            raise ConflictError("当前对话轮次无法更改该成片计划")
+        return await self._complete_film_candidate(run, film, turn_id=turn.id)
+
+    async def propose_complete_film_for_run(
+        self, *, run_id: UUID, expected_run_revision: int, film: CompleteFilmPlanInput,
+    ) -> DirectorMasterRunPlan:
+        run = await self._locked(run_id)
+        if expected_run_revision != run.revision:
+            raise _state_conflict("MASTER_RUN_PLAN_STALE", "目标已变化，请重新预览")
+        plan, _ = await self._complete_film_candidate(run, film)
+        return plan
+
+    async def _complete_film_candidate(
+        self, run: DirectorMasterRun, film: CompleteFilmPlanInput, *,
+        turn_id: UUID | None = None,
+    ) -> tuple[DirectorMasterRunPlan, UUID]:
+        if run.actor_id != self._actor.id:
+            raise ConflictError("仅当前目标的所有者可以提交制作计划")
+        current = await self.current_plan(run)
+        carried: FilmReceipts = {}
+        dispositions: dict[str, str] = {}
+        generation_facts: dict[str, object] = {}
+        if current is None:
+            if run.status not in {"planning", "paused"}:
+                raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "目标已离开规划状态")
+        else:
+            if (
+                run.status != "paused" or current.schema_version != COMPLETE_FILM_SCHEMA
+                or not await self._plan_confirmed(current)
+            ):
+                raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "请从当前已暂停的成片计划修改")
+            previous = CompleteFilmPlanInput.model_validate(current.plan_data["complete_film"])
+            retained = cast(FilmReceipts, current.plan_data["carried_receipts"])
+            committed = {key: dict(receipts) for key, receipts in retained.items()}
+            for instance in await self._flows().list_for_run(run.id):
+                if instance.plan_id == current.id:
+                    committed.setdefault(instance.flow_key, {}).update(
+                        await self._flows().complete_film_receipts(instance.id),
+                    )
+                if instance.status not in FLOW_TERMINAL_STATUSES:
+                    dispositions[str(instance.id)] = "supersede"
+            carried, generation_facts = self._carry_film_receipts(
+                film, previous, committed,
+                cast(dict[str, object], current.plan_data["generation_facts"]),
+            )
+
+        if STORY_FLOW_KEY not in carried and (
+            story := await existing_story_receipt(
+                self._session, project_id=run.project_id, film=film,
+            )
+        ):
+            if any(isinstance(generation, CompleteFilmDraftGeneration)
+                   for episode in film.episodes for generation in episode.generations):
+                raise ValidationAppError("已有镜头须使用确切镜头预览。")
+            carried[STORY_FLOW_KEY] = {"apply_story": story}
+        if STORY_FLOW_KEY not in carried:
+            await require_empty_story(self._session, self._project.id)
+
+        timelines, generation_facts = await self._freeze_film_scope(film, carried, generation_facts)
+        reserved = await reserved_production_calls(
+            self._session, project_id=run.project_id, run_id=run.id,
+        )
+        new_calls = sum("generate_media" not in carried.get(key, {}) for key in generation_facts)
+        flows, dependencies = complete_film_workflows(self._project.id, film)
+        data: dict[str, object] = {
+            "goal": film.title,
+            "flows": flows,
+            "dependencies": dependencies,
+            "completion": COMPLETE_FILM_COMPLETION,
+            "input_versions": {"project": self._project.version},
+            "limits": {**DELIVERY_LIMITS, "max_provider_calls": reserved + new_calls},
+            "provider_reservations": reserved,
+            "new_provider_calls": new_calls,
+            "decision_basis": {
+                "expected_run_revision": run.revision,
+                "expected_control_epoch": run.control_epoch,
+                "current_plan_id": str(current.id) if current else None,
+                "current_plan_revision": current.revision if current else None,
+            },
+            "complete_film": film.model_dump(mode="json"),
+            "timelines": timelines,
+            "carried_receipts": carried,
+            "generation_facts": generation_facts,
+        }
+        if current is not None:
+            data.update(
+                supersedes_plan_id=str(current.id), change_reason=film.title,
+                flow_dispositions=dispositions,
+            )
+        return await self._propose_delivery_plan(
+            run, data, turn_id=turn_id, schema_version=COMPLETE_FILM_SCHEMA,
+        )
+
+    @staticmethod
+    def _carry_film_receipts(
+        film: CompleteFilmPlanInput, previous: CompleteFilmPlanInput, committed: FilmReceipts,
+        original_facts: dict[str, object],
+    ) -> tuple[FilmReceipts, dict[str, object]]:
+        carried: FilmReceipts = {}
+        facts: dict[str, object] = {}
+        story = committed.get(STORY_FLOW_KEY, {}).get("apply_story")
+        prior_story = cast(dict[str, dict[str, object]], story["episodes"]) if story else {}
+        prior_episodes = {episode.episode_number: episode for episode in previous.episodes}
+        selected_story: dict[str, dict[str, object]] = {}
+        for episode in film.episodes:
+            number = episode.episode_number
+            prior = prior_episodes.get(number)
+            if story is not None:
+                source = prior_story.get(str(number))
+                if source is None or source["episode_draft_hash"] != sha256(
+                    episode.story_markdown.encode(),
+                ).hexdigest():
+                    raise ValidationAppError("已采用的分集剧本必须保留原内容，才能调整后续制作。")
+                versions = dict(cast(dict[str, object], source["shot_versions"]))
+                if prior is not None:
+                    for old_generation in prior.generations:
+                        adopted = committed.get(film_media_key(number, old_generation.key), {}).get(
+                            "adopt_media",
+                        )
+                        if adopted:
+                            versions[str(adopted["shot_id"])] = adopted["shot_version"]
+                selected_story[str(number)] = {**source, "shot_versions": versions}
+
+            episode_key = film_episode_key(number)
+            old_edit = committed.get(episode_key, {})
+            if saved := old_edit.get("save_edit"):
+                carried[episode_key] = {"save_edit": saved}
+                if (prior and prior.clips == episode.clips
+                        and prior.generations == episode.generations):
+                    carried[episode_key].update({
+                        key: old_edit[key] for key in ("queue_export", "deliver") if key in old_edit
+                    })
+            old_commands = {command.key: command for command in prior.generations} if prior else {}
+            for command in episode.generations:
+                key = film_media_key(number, command.key)
+                old = old_commands.get(command.key)
+                prior_receipts = committed.get(key, {})
+                if (
+                    old and "generate_media" in prior_receipts
+                    and old.model_dump(exclude={"after"}) == command.model_dump(exclude={"after"})
+                ):
+                    carried[key] = prior_receipts
+                    facts[key] = original_facts[key]
+        if story is not None:
+            carried[STORY_FLOW_KEY] = {"apply_story": {**story, "episodes": selected_story}}
+        return carried, facts
+
+    async def _freeze_film_scope(
+        self, film: CompleteFilmPlanInput, carried: FilmReceipts, retained_facts: dict[str, object],
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        numbers = {episode.episode_number for episode in film.episodes}
+        if self._project.work_type == "serial_comic":
+            declared_count = self._project.planned_episode_count
+            if declared_count is not None and max(numbers) > declared_count:
+                raise ValidationAppError("成片计划中的集号超出作品范围。")
+            combined = parse_serial_draft(film.combined_story)
+            if [script.episode_number for script in combined] != [
+                episode.episode_number for episode in film.episodes
+            ]:
+                raise ValidationAppError("连续剧方案须在每集草稿中明确标注集号。")
+        elif self._project.work_type not in {"animation_promo", "single_comic"}:
+            raise ValidationAppError("请确认作品类型后提交成片计划。")
+        elif numbers != {1}:
+            raise ValidationAppError("该作品类型只包含第一集。")
+        story = carried.get(STORY_FLOW_KEY, {}).get("apply_story")
+        story_episodes = cast(dict[str, dict[str, object]], story["episodes"]) if story else {}
+        timelines = {}
+        gen_facts = {}
+        for episode in film.episodes:
+            number = episode.episode_number
+            script = parse_script_markdown(episode.story_markdown)
+            if script.episode_number != number or not script.scenes or any(
+                not scene.shots for scene in script.scenes
+            ):
+                raise ValidationAppError("每集草稿须注明对应集号，并包含场景和镜头。")
+            if len({scene.scene_number for scene in script.scenes}) != len(script.scenes) or any(
+                len({shot.shot_number for shot in scene.shots}) != len(scene.shots)
+                for scene in script.scenes
+            ):
+                raise ValidationAppError("计划中的场景号或镜头号重复。")
+            observed = story_episodes.get(str(number), {})
+            if story is not None and not observed:
+                raise _state_conflict("COMPLETE_FILM_PLAN_STALE", "计划中有未绑定的正式分集。")
+            await self._check_film_episode(
+                observed, carried.get(film_episode_key(number), {}).get("save_edit"),
+            )
+            timelines[str(number)] = await freeze_timeline(
+                self._session, project_id=self._project.id, actor=self._actor, film=episode,
+            )
+            slots = cast(dict[str, str], observed.get("shot_slots", {}))
+            identities = set()
+            for generation in episode.generations:
+                identity = (
+                    slots.get(generation.draft_shot.slot, generation.draft_shot.slot)
+                    if isinstance(generation, CompleteFilmDraftGeneration)
+                    else str(generation.shot_id)
+                )
+                if identity in identities:
+                    raise ValidationAppError("本集同一镜头不能重复指定生成任务。")
+                identities.add(identity)
+                key = film_media_key(number, generation.key)
+                prior = carried.get(key, {})
+                if "generate_media" in prior:
+                    if adopted := prior.get("adopt_media"):
+                        await require_planned_selection(
+                            self._session, PlannedTechnicalSelection.model_validate(
+                                adopted["technical_selection"],
+                            ),
+                        )
+                    gen_facts[key] = retained_facts[key]
+                else:
+                    generation_basis = await freeze_generation(
+                        self._session, actor=self._actor, project=self._project, film=episode,
+                        generation=generation, story_receipt=observed,
+                    )
+                    gen_facts[key] = generation_basis.model_dump(mode="json")
+        return timelines, gen_facts
+
+    async def _check_film_episode(
+        self, story: dict[str, object], edit: dict[str, object] | None,
+    ) -> None:
+        if not story:
+            return
+        actual = await read_story_receipt(
+            self._session, project_id=self._project.id,
+            episode_id=UUID(str(story["episode_id"])),
+            script_id=UUID(str(story["script_document_id"])),
+        )
+        if any(story.get(key) != value for key, value in actual.items()):
+            raise _state_conflict("COMPLETE_FILM_PLAN_STALE", "方案所依据的剧本已变化，请重新预览")
+        rows = list(await self._session.scalars(select(EditSession).where(
+            EditSession.project_id == self._project.id,
+            EditSession.episode_id == UUID(str(story["episode_id"])),
+        ).with_for_update(read=True)))
+        matches = edit is not None and any(
+            str(row.id) == edit["edit_session_id"] and row.version == edit["timeline_version"]
+            and timeline_hash(row.timeline) == edit["timeline_hash"] for row in rows
+        )
+        if (edit is not None and not matches) or (edit is None and rows):
+            raise _state_conflict(
+                "COMPLETE_FILM_PLAN_STALE", "作品剪辑已变更，请保留已有版本",
+            )
+
     async def _propose_delivery_plan(
         self, run: DirectorMasterRun, data: dict[str, object], *, turn_id: UUID | None = None,
+        schema_version: str = PLAN_SCHEMA_VERSION,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
         proposal = DirectorProposal(
             project_id=run.project_id,
@@ -623,6 +982,7 @@ class MasterRunService:
             proposal_id=proposal.id,
             plan_data=data,
             created_by_turn_id=turn_id,
+            schema_version=schema_version,
         )
         item = await self._session.get(DirectorProposalItem, plan.decision_ref)
         assert item is not None
@@ -631,9 +991,17 @@ class MasterRunService:
         return plan, item.proposal_id
 
     @staticmethod
-    def validate_plan_data(plan_data: dict[str, object]) -> None:
+    def validate_plan_data(
+        plan_data: dict[str, object], schema_version: str = PLAN_SCHEMA_VERSION,
+    ) -> None:
         keys = set(plan_data)
-        if PLAN_TOP_LEVEL_KEYS - keys or keys - PLAN_TOP_LEVEL_KEYS - PLAN_OPTIONAL_KEYS:
+        required = PLAN_TOP_LEVEL_KEYS
+        if schema_version == COMPLETE_FILM_SCHEMA:
+            required |= {
+                "complete_film", "timelines", "carried_receipts", "generation_facts",
+                "provider_reservations", "new_provider_calls",
+            }
+        if required - keys or keys - required - PLAN_OPTIONAL_KEYS:
             raise ValidationAppError(
                 "计划字段不完整或包含未知字段",
                 details={"code": "MASTER_RUN_PLAN_SHAPE"},
@@ -669,6 +1037,36 @@ class MasterRunService:
             ) from exc
         # Validate the flow list early so a bad plan never reaches Apply.
         specs = validate_plan_flows(plan_data.get("flows"), allow_empty=True)
+        if schema_version == COMPLETE_FILM_SCHEMA:
+            try:
+                film = CompleteFilmPlanInput.model_validate(plan_data["complete_film"])
+                generation_facts = cast(dict[str, object], plan_data["generation_facts"])
+                keys = {film_media_key(episode.episode_number, command.key)
+                        for episode in film.episodes for command in episode.generations}
+                if generation_facts.keys() != keys:
+                    raise ValidationAppError("成片计划缺少冻结的生成槽范围。")
+                for generation in generation_facts.values():
+                    CompleteFilmGenerationFacts.model_validate(generation)
+            except ValidationError as exc:
+                raise ValidationAppError("成片计划的生成与剪辑范围不完整") from exc
+            if not specs:
+                raise ValidationAppError("成片计划必须包含登记的工作流。")
+            expected_flows, expected_edges = complete_film_workflows(specs[0].scope_entity_id, film)
+            reserved = plan_data["provider_reservations"]
+            new_calls = plan_data["new_provider_calls"]
+            carried = cast(FilmReceipts, plan_data["carried_receipts"])
+            if (
+                plan_data["flows"] != expected_flows
+                or plan_data["dependencies"] != expected_edges
+                or plan_data["completion"] != COMPLETE_FILM_COMPLETION
+                or type(reserved) is not int or reserved < 0
+                or type(new_calls) is not int
+                or new_calls != sum("generate_media" not in carried.get(key, {}) for key in keys)
+                or plan_data["limits"] != {
+                    **DELIVERY_LIMITS, "max_provider_calls": reserved + new_calls,
+                }
+            ):
+                raise ValidationAppError("成片计划须绑定登记的步骤、完成规则和制作次数")
         for declaration in declarations:
             if not isinstance(declaration, ProjectDeliveryGoal):
                 continue
@@ -718,7 +1116,7 @@ class MasterRunService:
         schema_version: str = PLAN_SCHEMA_VERSION,
     ) -> DirectorMasterRunPlan:
         """Append an immutable plan candidate; the run's business revision is untouched."""
-        self.validate_plan_data(plan_data)
+        self.validate_plan_data(plan_data, schema_version)
         run = await self._locked(run_id)
         if run.status in TERMINAL_STATUSES:
             raise _state_conflict("MASTER_RUN_TERMINAL", "持续目标已结束，不能再提交计划")
@@ -850,6 +1248,23 @@ class MasterRunService:
         basis = plan.plan_data.get("decision_basis")
         if not isinstance(basis, dict) or not await self._basis_matches(run, basis):
             raise _state_conflict("MASTER_RUN_PLAN_STALE", "计划的原始确认依据已变化，请重新预览")
+        if plan.schema_version == COMPLETE_FILM_SCHEMA:
+            film = CompleteFilmPlanInput.model_validate(plan.plan_data["complete_film"])
+            reserved = await reserved_production_calls(
+                self._session, project_id=run.project_id, run_id=run.id,
+            )
+            if (plan.plan_data["input_versions"] != {"project": self._project.version}
+                    or reserved != plan.plan_data["provider_reservations"]):
+                raise _state_conflict("MASTER_RUN_PLAN_STALE", "作品或生产占用已变化，请重新预览")
+            carried = cast(FilmReceipts, plan.plan_data["carried_receipts"])
+            if STORY_FLOW_KEY not in carried:
+                await require_empty_story(self._session, self._project.id)
+            frozen_facts = cast(dict[str, object], plan.plan_data["generation_facts"])
+            timelines, facts = await self._freeze_film_scope(film, carried, frozen_facts)
+            if timelines != plan.plan_data["timelines"] or facts != frozen_facts:
+                raise _state_conflict(
+                    "COMPLETE_FILM_PLAN_STALE", "素材、模型或外发许可已变化，请重新预览",
+                )
         if (
             plan.plan_data.get("supersedes_plan_id") is not None
             and self._delivery_plan_scope(plan) is not None
@@ -991,6 +1406,7 @@ class MasterRunService:
         operation: str,
         reason: str,
     ) -> dict[str, object]:
+        production_stop = None
         if operation == "pause":
             self._require_edge(run, "paused")
             run.status = "paused"
@@ -1011,6 +1427,9 @@ class MasterRunService:
             run.control_epoch += 1
             # Unfinished flows and steps are cancelled; successes stay readable.
             await self._flows().cancel_run(run, reason="cancelled")
+            production_stop = await request_stop_production(
+                self._session, project=self._project, run=run,
+            )
             run.status = "cancelled"
             run.finished_at = datetime.now(UTC)
             run.wait_reason = None
@@ -1022,7 +1441,10 @@ class MasterRunService:
             "status": run.status,
             "desired_state": run.desired_state,
             "control_epoch": run.control_epoch,
-            "unresolved_external_count": None,
+            "unresolved_external_count": (
+                production_stop["unresolved_external_count"] if production_stop else None
+            ),
+            "production_stop": production_stop,
             "reason": reason or None,
         }
 
@@ -1104,6 +1526,130 @@ class MasterRunService:
             and plan_hash(plan.schema_version, plan.plan_data) == plan.plan_hash
         )
 
+    async def confirmed_complete_film(self, run: DirectorMasterRun) -> DirectorMasterRunPlan | None:
+        plan = await self.current_plan(run)
+        if (
+            plan is not None and plan.schema_version == COMPLETE_FILM_SCHEMA
+            and await self._plan_confirmed(plan)
+        ):
+            return plan
+        return None
+
+    async def complete_film_preview(
+        self, plan: DirectorMasterRunPlan,
+    ) -> CompleteFilmPreview | None:
+        if plan.schema_version != COMPLETE_FILM_SCHEMA:
+            return None
+        film = CompleteFilmPlanInput.model_validate(plan.plan_data["complete_film"])
+        rows = await self._flows().complete_film_steps(plan)
+        recorded = {(instance.flow_key, step.step_key): (instance, step, attempt)
+                    for instance, step, attempt in rows}
+        definitions = {item.definition_key: item for item in complete_film_definitions()}
+        specs = validate_plan_flows(plan.plan_data["flows"])
+        steps: dict[str, list[CompleteFilmStepPreview]] = {}
+        for spec in specs:
+            steps[spec.flow_key] = []
+            for action in definitions[spec.definition_key].steps:
+                row = recorded.get((spec.flow_key, action.step_key))
+                instance, step, attempt = row if row else (None, None, None)
+                receipt = attempt.receipt_ref if attempt else None
+                waiting_review = receipt.get("review_target") if receipt else None
+                steps[spec.flow_key].append(CompleteFilmStepPreview(
+                    key=cast(FilmStepKey, action.step_key), flow_key=spec.flow_key,
+                    instance_id=instance.id if instance else None,
+                    episode_number=cast(int | None, spec.input.get("episode_number")),
+                    generation_key=cast(str | None, spec.input.get("generation_key")),
+                    status=step.status if step else "proposed",
+                    wait_reason=step.wait_reason if step else None,
+                    retryable=bool(step and step.status == "waiting_user" and receipt
+                                   and receipt.get("retryable") is True),
+                    receipt=receipt,
+                    review_target=(
+                        CompleteFilmReviewTarget.model_validate(waiting_review)
+                        if step and step.status == "waiting_user"
+                        and isinstance(waiting_review, dict) else None
+                    ),
+                ))
+
+        timelines = cast(dict[str, dict[str, object]], plan.plan_data["timelines"])
+        carried = cast(FilmReceipts, plan.plan_data["carried_receipts"])
+        story = carried.get(STORY_FLOW_KEY, {}).get("apply_story")
+        story_episodes = cast(dict[str, dict[str, object]], story["episodes"]) if story else {}
+        limits = cast(dict[str, int], plan.plan_data["limits"])
+        generation_facts = cast(dict[str, object], plan.plan_data["generation_facts"])
+        episodes = []
+        for episode in film.episodes:
+            number = episode.episode_number
+            episode_key = film_episode_key(number)
+            timeline = timelines[str(number)]
+            source_facts = [
+                CompleteFilmSourceFact.model_validate({"clip_id": clip["id"], **snapshot})
+                for clip in cast(list[dict[str, object]], timeline["clips"])
+                if isinstance(snapshot := clip.get("selection_snapshot"), dict)
+            ]
+            frame = None
+            first = next(
+                (source for source in source_facts if source.clip_id == "film-clip-1"), None,
+            )
+            if first is not None and first.width and first.height:
+                width = max(2, first.width // 2 * 2)
+                height = max(2, first.height // 2 * 2)
+                divisor = gcd(width, height)
+                frame = CompleteFilmRenderFrame(
+                    width=width, height=height,
+                    aspect_ratio=f"{width // divisor}:{height // divisor}",
+                )
+            edit = carried.get(episode_key, {})
+            episodes.append(CompleteFilmEpisodePreview(
+                **episode.model_dump(),
+                outputs=("mp4", "srt") if episode.expects_subtitles else ("mp4",),
+                render_frame=frame, source_facts=source_facts,
+                generation_facts={
+                    command.key: CompleteFilmGenerationFacts.model_validate(
+                        generation_facts[film_media_key(number, command.key)],
+                    ) for command in episode.generations
+                },
+                steps=[
+                    *(step for command in episode.generations
+                      for step in steps[film_media_key(number, command.key)]),
+                    *steps[episode_key],
+                ],
+                changes=CompleteFilmChanges(
+                    story="retain" if str(number) in story_episodes else "create",
+                    editing=("retain" if "queue_export" in edit else
+                             "replace" if "save_edit" in edit else "create"),
+                    prior_story=story_episodes.get(str(number)), prior_edit=edit.get("save_edit"),
+                ),
+            ))
+        return CompleteFilmPreview(
+            title=film.title, episodes=episodes, story_step=steps[STORY_FLOW_KEY][0],
+            max_provider_calls=limits["max_provider_calls"],
+            new_provider_calls=cast(int, plan.plan_data["new_provider_calls"]),
+        )
+
+    async def retry_complete_film_step(
+        self, *, run_id: UUID, expected_revision: int, instance_id: UUID, step_key: str,
+    ) -> DirectorMasterRun:
+        run = await self._locked(run_id)
+        if (
+            run.actor_id != self._actor.id or run.revision != expected_revision
+            or run.desired_state != "run" or run.status not in {"waiting", "running"}
+            or await self.confirmed_complete_film(run) is None
+        ):
+            raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "目标状态已变化，请刷新后重试")
+        await self._flows().retry_complete_film(run=run, instance_id=instance_id, step_key=step_key)
+        run.revision += 1
+        run.wait_reason = "production_pending"
+        run.updated_at = datetime.now(UTC)
+        await append_master_run_notice(
+            self._session, project_id=run.project_id, actor_id=run.actor_id,
+            notice=MasterRunChanged(
+                run_id=run.id, revision=run.revision, status=run.status,
+                desired_state=run.desired_state, control_epoch=run.control_epoch,
+            ),
+        )
+        return run
+
     async def bind_plan_step(
         self, requested: DeliveryPlanRef, episode_number: int | None = None, *, story: bool = False
     ) -> BoundDeliveryOutput:
@@ -1175,7 +1721,7 @@ class MasterRunService:
             }
         )
         observed = plan.plan_data.get("input_versions")
-        if observed != {}:
+        if observed != {} and plan.schema_version != COMPLETE_FILM_SCHEMA:
             current_inputs = await self._delivery_inputs_match(observed)
             checks.append(
                 {
@@ -1444,10 +1990,38 @@ class MasterRunService:
             return {**result, "source": "historical"}
         return None
 
-    async def summary(self, run: DirectorMasterRun) -> dict[str, Any]:
+    async def activity(
+        self, run: DirectorMasterRun, *, plan: DirectorMasterRunPlan | None = None,
+        unresolved_external_count: int | None = None,
+    ) -> tuple[str, str | None]:
+        if (run.desired_state != "run" or run.status not in {"waiting", "running"}
+                or run.current_plan_id is None):
+            return run.status, run.wait_reason
+        plan = plan or await self.current_plan(run)
+        if plan is None:
+            return run.status, run.wait_reason
+        flows = self._flows()
+        if unresolved_external_count is None:
+            unresolved_external_count = (await flows.progress(run.id))["unresolved_external_count"]
+        return await flows.run_activity(
+            run=run, plan=plan, unresolved_external_count=unresolved_external_count,
+        )
+
+    async def summary(
+        self, run: DirectorMasterRun, *, plan: DirectorMasterRunPlan | None = None,
+    ) -> dict[str, Any]:
         """Counters come from original Flow/Step/Attempt facts, never a cache."""
         progress = await self._flows().progress(run.id)
+        status, wait_reason = await self.activity(
+            run, plan=plan, unresolved_external_count=progress["unresolved_external_count"],
+        )
+        production_stop = (
+            await stop_production_read(self._session, run)
+            if run.desired_state == "cancel" else None
+        )
         return {
+            "status": status,
+            "wait_reason": wait_reason,
             "progress": {
                 "required_steps": progress["required_steps"],
                 "completed_steps": progress["completed_steps"],
@@ -1455,7 +2029,11 @@ class MasterRunService:
                 "waiting_execution": progress["waiting_execution"],
                 "blocked_steps": progress["blocked_steps"],
             },
-            "unresolved_external_count": progress["unresolved_external_count"],
+            "unresolved_external_count": (
+                production_stop["unresolved_external_count"]
+                if production_stop is not None else progress["unresolved_external_count"]
+            ),
+            "production_stop": production_stop,
             "read_blockers": [],
         }
 

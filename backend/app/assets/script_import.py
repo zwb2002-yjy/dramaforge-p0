@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
@@ -120,6 +120,12 @@ def parse_script_markdown(text: str) -> ParsedScript:
         nonlocal cur_shot, cur_scene
         if cur_shot is None or cur_scene is None:
             return
+        try:
+            duration = Decimal(str(cur_shot.get("duration") or "3"))
+        except InvalidOperation as exc:
+            raise ValidationAppError("镜头时长必须填写秒数") from exc
+        if not duration.is_finite() or not Decimal("0.001") <= duration <= 120:
+            raise ValidationAppError("镜头时长须在 0.001 到 120 秒之间")
         cur_scene["shots"].append(
             ParsedShot(
                 shot_number=int(cur_shot["shot_number"]),
@@ -127,6 +133,7 @@ def parse_script_markdown(text: str) -> ParsedScript:
                 visual=str(cur_shot.get("visual") or "").strip() or "visual pending",
                 dialogue=str(cur_shot.get("dialogue") or "").strip(),
                 camera_move=str(cur_shot.get("camera_move") or "static"),
+                duration_seconds=duration,
             )
         )
         cur_shot = None
@@ -191,7 +198,8 @@ def parse_script_markdown(text: str) -> ParsedScript:
         low = line.strip()
         if cur_shot is not None:
             field = re.match(
-                r"^(visual|画面|dialogue|对白|camera|运镜)\s*[:：]\s*(.*)$", low, re.IGNORECASE
+                r"^(visual|画面|dialogue|对白|camera|运镜|duration|时长)\s*[:：]\s*(.*)$",
+                low, re.IGNORECASE,
             )
             if field:
                 key = {
@@ -201,6 +209,8 @@ def parse_script_markdown(text: str) -> ParsedScript:
                     "对白": "dialogue",
                     "camera": "camera_move",
                     "运镜": "camera_move",
+                    "duration": "duration",
+                    "时长": "duration",
                 }[field.group(1).lower()]
                 cur_shot[key] = field.group(2).strip()
             elif not cur_shot["visual"]:

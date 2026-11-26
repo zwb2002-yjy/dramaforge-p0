@@ -217,37 +217,14 @@ class NodeRunScheduler:
         await self._dispatcher.pending_count()
         return count
 
-    async def enqueue_node_run_only(
-        self,
-        node_run_id: UUID,
-        *,
-        before_commit: Callable[[], Awaitable[None]] | None = None,
-    ) -> str:
-        """Write Outbox, COMMIT, then enqueue Arq. Never executes Adapter.
-
-        Order is intentional: Worker must never observe a Redis job before the
-        NodeRun/Outbox rows are durable. ``before_commit`` lets a caller add facts
-        (for example a replay audit) that must persist in the same transaction as
-        the queue transition. On enqueue failure, NodeRun is marked failed with
-        QUEUE_UNAVAILABLE (no silent 200+queued).
-        """
+    async def stage_node_run_enqueue(self, run: NodeRun) -> None:
+        """Stage durable dispatch in the caller's transaction and current RLS scope."""
         from uuid import uuid4
 
         from app.events.models import OutboxEvent
-        from app.shared.db import set_node_run_rls_context
         from app.shared.enums import OutboxStatus
 
-        if (
-            await set_node_run_rls_context(
-                self._session,
-                node_run_id=node_run_id,
-            )
-            is None
-        ):
-            raise NotFoundError("node_run not found")
-        run = await self._session.get(NodeRun, node_run_id)
-        if run is None:
-            raise NotFoundError("node_run not found")
+        node_run_id = run.id
         # Durable Outbox fact before Arq (NodeRun → Outbox → commit → Arq).
         # The lookup is pushed into SQL and served by the partial expression
         # index, so enqueue cost stays flat as a project's history grows.
@@ -284,6 +261,27 @@ class NodeRunScheduler:
                 )
             )
         await self._session.flush()
+
+    async def enqueue_node_run_only(
+        self,
+        node_run_id: UUID,
+        *,
+        before_commit: Callable[[], Awaitable[None]] | None = None,
+    ) -> str:
+        """Write Outbox, COMMIT, then enqueue Arq. Never executes Adapter.
+
+        Order is intentional: Worker must never observe a Redis job before the
+        NodeRun/Outbox rows are durable. ``before_commit`` lets a caller add facts
+        (for example a replay audit) that must persist in the same transaction as
+        the queue transition. On enqueue failure, NodeRun is marked failed with
+        QUEUE_UNAVAILABLE (no silent 200+queued).
+        """
+        if await set_node_run_rls_context(self._session, node_run_id=node_run_id) is None:
+            raise NotFoundError("node_run not found")
+        run = await self._session.get(NodeRun, node_run_id)
+        if run is None:
+            raise NotFoundError("node_run not found")
+        await self.stage_node_run_enqueue(run)
         if before_commit is not None:
             await before_commit()
             await self._session.flush()

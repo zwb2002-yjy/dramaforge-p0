@@ -55,6 +55,8 @@ def _check_receipt[Package: DeliveryPackage](
     run: NodeRun,
     items: list[ExportItem],
     media: dict[str, Artifact],
+    *,
+    require_subtitles: bool = True,
 ) -> Package:
     snapshot = run.input_snapshot or {}
     manifest = export.manifest or {}
@@ -119,19 +121,22 @@ def _check_receipt[Package: DeliveryPackage](
     ):
         blockers.append("DELIVERY_ITEMS_INCOMPLETE")
     video = media.get(str(run.result_artifact_id))
-    subtitle = media.get(str(manifest.get("subtitle_artifact_id")))
+    declared_subtitle = manifest.get("subtitle_artifact_id")
+    subtitle = media.get(str(declared_subtitle))
+    subtitle_items = [i for i in items if i.role == "final_subtitle"]
     if not _available(video, edit.project_id, "video", "video/mp4") or (
         str(run.result_artifact_id)
         != str(manifest.get("artifact_id" if final else "rendered_artifact_id"))
     ):
         blockers.append("DELIVERY_MP4_MISSING")
         video = None
-    if not _available(subtitle, edit.project_id, "subtitle", "application/x-subrip"):
+    if (require_subtitles or export.format == "srt" or declared_subtitle is not None) and (
+        not _available(subtitle, edit.project_id, "subtitle", "application/x-subrip")
+    ):
         blockers.append("DELIVERY_SRT_MISSING")
         subtitle = None
     elif subtitle is not None:
         if final:
-            subtitle_items = [i for i in items if i.role == "final_subtitle"]
             valid = (
                 len(subtitle_items) == 1
                 and subtitle_items[0].source_artifact_id == subtitle.id
@@ -142,6 +147,8 @@ def _check_receipt[Package: DeliveryPackage](
         if not valid:
             blockers.append("DELIVERY_SRT_MISMATCH")
             subtitle = None
+    elif subtitle_items:
+        blockers.append("DELIVERY_SRT_MISMATCH")
     primary = subtitle if export.format == "srt" else video
     if primary is not None and export.result_artifact_id != primary.id:
         blockers.append("DELIVERY_RESULT_MISMATCH")
@@ -244,6 +251,7 @@ async def verify_delivery_target(
     edit_session_id: UUID | None,
     timeline_version: int | None,
     export_id: UUID | None,
+    require_subtitles: bool = True,
 ) -> DeliveryPackage:
     """The caller holds the project lock until it persists the verification receipt."""
     package = DeliveryPackage(episode_id=episode_id, blockers=[])
@@ -292,7 +300,10 @@ async def verify_delivery_target(
     for export, run in receipts[edit.id]:
         if export.timeline_hash != package.timeline_hash:
             continue
-        checked = _check_receipt(package, edit, export, run, items[export.id], media)
+        checked = _check_receipt(
+            package, edit, export, run, items[export.id], media,
+            require_subtitles=require_subtitles,
+        )
         if not checked.blockers:
             return checked
         if package.export_id is None:

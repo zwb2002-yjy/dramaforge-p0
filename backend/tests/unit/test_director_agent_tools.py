@@ -13,13 +13,20 @@ from app.access.models import Project, User, Workspace
 from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Episode, Scene, Shot
 from app.director.agent_proposals import ShotPromptProposalInput, create_agent_shot_proposal
-from app.director.agent_tools import ToolContext, ToolExecutor, ToolRegistry
+from app.director.agent_tools import (
+    ToolContext,
+    ToolExecutor,
+    ToolRegistry,
+    openai_tools_from_specs,
+)
 from app.director.assistant_models import DirectorThread
+from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationAppError
 from pydantic import ValidationError
 from sqlalchemy import event, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
@@ -301,6 +308,83 @@ async def test_registry_specs_are_detached_and_deny_execution(world: World) -> N
     assert registry.fingerprint(world.context) == fingerprint
     assert registry.resolve("video_generate", world.context) is None
     assert all(tool["type"] == "function" for tool in registry.openai_tools())
+
+
+async def test_frozen_scope_does_not_expand_when_registry_has_extra_tools(world: World) -> None:
+    registry = ToolRegistry(include_model_tools=True)
+    base = next(spec for spec in registry.specs(world.context) if spec.name == "project_get")
+    snapshot = [base.model_dump(mode="json")]
+    assert registry.frozen_specs(world.context, snapshot) == (base,)
+    assert len(openai_tools_from_specs(registry.frozen_specs(world.context, snapshot))) == 1
+    snapshot[0]["version"] = "replaced"
+    with pytest.raises(ValueError, match="no longer matches"):
+        registry.frozen_specs(world.context, snapshot)
+
+
+async def test_selected_skill_requires_context_and_cannot_grant_tools(world: World) -> None:
+    skill_id = "short-drama-hook-v1"
+    snapshot = build_agent_skill_context(
+        selected_skill_ids=[skill_id],
+        available_context=["target_audience"],
+    )
+    executor = ToolExecutor(
+        world.factory, skill_snapshot=snapshot, allowed_tools=frozenset({"shot_get"})
+    )
+    result = await executor.execute(
+        name="creative_skill_prepare",
+        arguments={"skill_id": skill_id},
+        call_id="prepare",
+        context=world.context,
+    )
+    assert result.ok and result.data is not None
+    assert result.data["readiness"] == "missing_context"
+    assert "core_conflict" in result.data["missing_context"]
+    assert result.data["contract"] == {}
+    assert result.data["allowed_tools"] == ["shot_get"]
+    denied = await executor.execute(
+        name="creative_skill_prepare",
+        arguments={"skill_id": "suspense-reversal-v1"},
+        call_id="denied-skill",
+        context=world.context,
+    )
+    assert denied.error and denied.error.code == "ToolPermissionDenied"
+
+
+async def test_transient_read_retries_once_only_after_scope_recheck(world: World) -> None:
+    class OneFailedRead(ToolExecutor):
+        reads = 0
+
+        async def _read(self, *args, **kwargs):
+            self.reads += 1
+            if self.reads == 1:
+                raise DBAPIError(None, None, ConnectionError(), connection_invalidated=True)
+            return await super()._read(*args, **kwargs)
+
+    denied = OneFailedRead(world.factory)
+
+    async def denied_scope() -> None:
+        raise RuntimeError("scope changed")
+
+    with pytest.raises(RuntimeError, match="scope changed"):
+        await denied.execute(
+            name="project_get", arguments={}, call_id="denied", context=world.context,
+            recheck=denied_scope,
+        )
+    assert denied.reads == 1
+
+    allowed = OneFailedRead(world.factory)
+    fences = 0
+
+    async def allowed_scope() -> None:
+        nonlocal fences
+        fences += 1
+
+    result = await allowed.execute(
+        name="project_get", arguments={}, call_id="retry", context=world.context,
+        recheck=allowed_scope,
+    )
+    assert result.ok and result.provenance["read_attempts"] == "2"
+    assert allowed.reads == 2 and fences == 1
 
 
 async def _thread(world: World, session: AsyncSession) -> None:

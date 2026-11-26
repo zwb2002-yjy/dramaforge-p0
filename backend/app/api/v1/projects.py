@@ -22,7 +22,7 @@ from app.execution.models import NodeRun
 from app.production.application.events import append_production_notice
 from app.shared.db import set_rls_context
 from app.shared.enums import ProjectStage
-from app.shared.errors import ConflictError, NotFoundError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 router = APIRouter(tags=["projects"], dependencies=[Depends(require_selected_workspace)])
 
@@ -247,7 +247,7 @@ class CreativeDirectionBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     expected_profile_version: int = Field(ge=1)
-    direction: str = Field(min_length=1, max_length=4000)
+    direction: str = Field(max_length=4000)
     comparison: StoryDirectionComparison | None = None
 
 
@@ -281,6 +281,8 @@ async def set_creative_direction(
 ) -> CreativeDirectionRead:
     """One explicit direction note with profile-version CAS; no implicit rewrite."""
     service = ProjectService(session)
+    if not body.direction and body.comparison is not None:
+        raise ValidationAppError("清除创作方向时不能保留旧方向比较")
     if body.comparison and body.comparison.source_message_id:
         await service.get_project_for_owner(project_id=project_id, actor=user)
         origin = await session.scalar(

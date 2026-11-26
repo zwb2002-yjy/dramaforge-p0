@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.agent_read_service import AgentReadService
 from app.director.assistant_models import DirectorThread
+from app.director.complete_film_plan import CompleteFilmPlanInput
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -41,6 +42,7 @@ class AgentProposalRead(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     proposal_ids: list[UUID]
+    proposal_item_ids: list[UUID] = Field(default_factory=list)
     target_shot_id: UUID
     status: Literal["pending"] = "pending"
     requires_apply: Literal[True] = True
@@ -76,10 +78,11 @@ class AssetGoalInput(BaseModel):
 class DeliveryPlanProposalInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope_source: Literal[
-        "delivery", "story_apply", "story_development", "asset_preparation",
+        "delivery", "story_apply", "story_development", "asset_preparation", "complete_film",
     ] = "delivery"
     story: StoryGoalInput | None = None
     asset: AssetGoalInput | None = None
+    complete_film: CompleteFilmPlanInput | None = None
     max_model_calls: int = Field(default=0, strict=True, ge=0, le=6)
     max_tool_calls: int = Field(default=0, strict=True, ge=0, le=12)
     max_provider_calls: int = Field(default=0, strict=True, ge=0, le=1000)
@@ -89,6 +92,7 @@ class DeliveryPlanProposalInput(BaseModel):
         if (
             (self.story is not None) != (self.scope_source == "story_development")
             or (self.asset is not None) != (self.scope_source == "asset_preparation")
+            or (self.complete_film is not None) != (self.scope_source == "complete_film")
         ):
             raise ValueError("Provide the typed inputs of the selected goal scope.")
         if self.story is not None and self.max_provider_calls:
@@ -102,6 +106,7 @@ class DeliveryPlanProposalInput(BaseModel):
 
 class DeliveryPlanProposalRead(BaseModel):
     proposal_ids: list[UUID]
+    proposal_item_ids: list[UUID] = Field(default_factory=list)
     master_run_id: UUID
     plan_id: UUID
     status: Literal["pending"] = "pending"
@@ -168,7 +173,7 @@ async def create_agent_shot_proposal(
         )
     field = "image_prompt" if inputs.image_prompt is not None else "video_prompt"
     prompt = inputs.image_prompt if inputs.image_prompt is not None else inputs.video_prompt
-    proposal, _ = await create_proposal(
+    proposal, items = await create_proposal(
         session,
         thread=thread,
         scope_type="shot",
@@ -184,5 +189,6 @@ async def create_agent_shot_proposal(
         ],
     )
     return AgentProposalRead(
-        proposal_ids=[proposal.id], target_shot_id=shot.id, observed_versions=observed
+        proposal_ids=[proposal.id], proposal_item_ids=[item.id for item in items],
+        target_shot_id=shot.id, observed_versions=observed,
     )

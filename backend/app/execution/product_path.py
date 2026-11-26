@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -11,6 +12,8 @@ from app.access.models import Project
 from app.consistency.identity_policy import (
     validate_identity_evidence_policy,
 )
+from app.contracts.domain_events import ExecutionStarted
+from app.events.models import EventLog
 from app.execution.artifact_inputs import (
     _bind_review_input_artifacts,
     _read_bound_artifact,
@@ -24,6 +27,7 @@ from app.execution.run_state import UNIFIED_PATH_VERSION as UNIFIED_PATH_VERSION
 from app.execution.run_state import ExecuteNodeResult as ExecuteNodeResult
 from app.execution.run_state import _commit_terminal_failure, _completed_result
 from app.execution.scheduling import due_node_runs, node_run_is_due
+from app.production.application.events import append_production_notice
 from app.shared.db import set_node_run_rls_context
 from app.shared.errors import (
     NodeRunAlreadyClaimedError,
@@ -71,6 +75,9 @@ async def claim_media_node_run(
     if not node_run_is_due(run, now=datetime.now(UTC)):
         raise NodeRunAlreadyClaimedError()
 
+    starts_planned_execution = (
+        run.status == "queued" and (run.input_snapshot or {}).get("planned_execution") is not None
+    )
     claimed = await session.execute(
         update(NodeRun)
         .where(NodeRun.id == node_run_id, due_node_runs(datetime.now(UTC)))
@@ -108,6 +115,16 @@ async def claim_media_node_run(
             raise NodeRunAlreadyClaimedError()
         raise ValidationAppError(f"node_run cannot execute from status={run.status}")
 
+    if starts_planned_execution and not await session.scalar(select(EventLog.id).where(
+        EventLog.project_id == run.project_id,
+        EventLog.aggregate_type == "node_run",
+        EventLog.aggregate_id == run.id,
+        EventLog.event_type == "execution_started",
+    ).limit(1)):
+        await append_production_notice(
+            session, project_id=run.project_id, actor_id=run.created_by,
+            notice=ExecutionStarted(node_run_id=run.id),
+        )
     await session.commit()
     await set_node_run_rls_context(session, node_run_id=run.id)
     await session.refresh(run)
@@ -122,6 +139,7 @@ async def execute_media_node_run(
     require_canonical: bool = False,
     canonical_image_bytes: bytes | None = None,
     already_claimed: bool = False,
+    before_planned_dispatch: Callable[[AsyncSession, NodeRun], Awaitable[None]] | None = None,
 ) -> ExecuteNodeResult:
     """Worker entry for shot-p0-v1 media nodes. Never called from user Route."""
 
@@ -165,6 +183,7 @@ async def execute_media_node_run(
             run=run,
             node=node,
             obj_store=obj_store,
+            before_planned_dispatch=before_planned_dispatch,
         )
     if node_type == "voice_concat":
         from app.execution.voice_concat import execute_voice_concat_node_run
@@ -301,5 +320,6 @@ async def execute_media_node_run(
             lead_identity_required=lead_identity_required,
             has_canonical_binding=has_canonical_binding,
             canonical_artifact=canonical_artifact,
+            before_planned_dispatch=before_planned_dispatch,
         )
     raise ValidationAppError(f"unsupported executable node type: {node_type}")

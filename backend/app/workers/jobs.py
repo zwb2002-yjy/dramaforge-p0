@@ -10,8 +10,10 @@ from uuid import UUID
 
 from arq import Retry
 from arq.connections import ArqRedis
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 
+from app.access.models import Project
 from app.config import get_settings
 from app.runtime.provider_recovery import provider_attempt_is_active
 from app.runtime.provider_recovery import (
@@ -55,8 +57,20 @@ def _worker_failure_code(exc: Exception) -> str:
         "UPSTREAM_TERMINAL_FAILURE",
     }:
         return prefix
-    if isinstance(exc, AppError) and exc.code != "VALIDATION_ERROR":
-        return exc.code
+    if isinstance(exc, AppError):
+        detail = exc.details.get("code")
+        if isinstance(detail, str) and detail in {
+            "PLANNED_EXECUTION_STALE",
+            "PLANNED_EXECUTION_MISSING",
+            "PLANNED_EXECUTION_UNAVAILABLE",
+            "PLANNED_FORMAL_SELECTION_STALE",
+            "PLANNED_SUBMISSION_LIMIT_REACHED",
+            "PLANNED_TIMELINE_STALE",
+            "COMPLETE_FILM_AWAITING_TECHNICAL_REVIEW",
+        }:
+            return detail
+        if exc.code != "VALIDATION_ERROR":
+            return exc.code
     return "WORKER_ERROR"
 
 
@@ -107,6 +121,10 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
                 service = DirectorTurnService(session)
                 before = await service.get(project_id=scope.project_id, turn_id=turn_id)
                 if before.turn_kind == "agent":
+                    await session.scalar(select(Project.id).where(
+                        Project.id == scope.project_id,
+                    ).with_for_update())
+                    await session.refresh(before, with_for_update=True)
                     # An Agent Turn never resumes: a lost owner becomes terminal
                     # so a possibly billed text submission is never replayed.
                     changed = await recover_expired(
@@ -320,10 +338,13 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
                 await session.commit()
                 await set_node_run_rls_context(session, node_run_id=run_uuid)
             claimed_started_at = run.started_at
+            from app.director.planned_dispatch import require_planned_node_run
+
             result = await execute_media_node_run(
                 session,
                 node_run_id=run_uuid,
                 already_claimed=True,
+                before_planned_dispatch=require_planned_node_run,
             )
             terminal_status = run.status
             await session.commit()

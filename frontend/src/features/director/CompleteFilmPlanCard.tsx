@@ -1,0 +1,194 @@
+import { EgressSummary } from "../../components/EgressSummary";
+import { ActionLink, Disclosure, ExternalLink } from "../../components/ui";
+import { artifactContentUrl } from "../../lib/api";
+import type { components } from "../../shared/api/generated";
+import { filmStepNames } from "./completeFilmLabels";
+import "./complete-film-plan.css";
+
+const states: Record<string, string> = {
+  pending: "待开始",
+  ready: "可推进",
+  running: "进行中",
+  waiting: "等待中",
+  waiting_user: "等待你的决定",
+  waiting_execution: "等待任务结果",
+  succeeded: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+function FilmStep({
+  projectId,
+  step,
+}: {
+  projectId: string;
+  step: components["schemas"]["CompleteFilmStepPreview"];
+}) {
+  return (
+    <li>
+      {filmStepNames[step.key]} · {states[step.status] ?? "等待核对状态"}
+      {step.review_target ? (
+        <ActionLink
+          to="/projects/$projectId/review"
+          params={{ projectId }}
+          search={{
+            shotId: step.review_target.shot_id,
+            artifactId: step.review_target.artifact_id,
+            stage:
+              step.review_target.stage === "image_keyframe" ? "formal_keyframe" : "formal_video",
+            reviewKind: step.review_target.stage === "image_keyframe" ? "identity" : "video_drift",
+            from: "overview",
+          }}
+        >
+          查看这次候选并作出审片决定
+        </ActionLink>
+      ) : (
+        step.wait_reason && <p>这一步有待处理事项，请查看目标中的等待原因。</p>
+      )}
+    </li>
+  );
+}
+
+function FilmDelivery({
+  projectId,
+  episode,
+}: {
+  projectId: string;
+  episode: components["schemas"]["CompleteFilmEpisodePreview"];
+}) {
+  const completed = episode.steps.find(
+    (step) => step.key === "deliver" && step.status === "succeeded",
+  );
+  const receipt = completed?.receipt;
+  if (!receipt || typeof receipt.artifact_id !== "string" || typeof receipt.export_id !== "string")
+    return null;
+  return (
+    <section aria-label={`第 ${episode.episode_number} 集成片`}>
+      <video
+        controls
+        playsInline
+        preload="metadata"
+        aria-label={`第 ${episode.episode_number} 集成片播放器`}
+        src={artifactContentUrl(projectId, receipt.artifact_id)}
+      />
+      <ExternalLink href={artifactContentUrl(projectId, receipt.artifact_id)}>
+        下载本集 MP4
+      </ExternalLink>
+      {typeof receipt.subtitle_artifact_id === "string" && (
+        <ExternalLink href={artifactContentUrl(projectId, receipt.subtitle_artifact_id)}>
+          下载本集字幕
+        </ExternalLink>
+      )}
+      {typeof receipt.edit_session_id === "string" && (
+        <ActionLink
+          to="/projects/$projectId/edit"
+          params={{ projectId }}
+          search={{ sessionId: receipt.edit_session_id }}
+        >
+          查看本集成片与剪辑
+        </ActionLink>
+      )}
+    </section>
+  );
+}
+
+export function CompleteFilmPlanCard({
+  projectId,
+  plan,
+}: {
+  projectId: string;
+  plan: components["schemas"]["CompleteFilmPreview"];
+}) {
+  return (
+    <section className="complete-film-plan" aria-label="完整制作方案">
+      <h3>{plan.title}</h3>
+      <p>
+        共 {plan.episodes.length} 集。本次预计新增 {plan.new_provider_calls}{" "}
+        次供应商操作，目标累计上限 {plan.max_provider_calls} 次。
+      </p>
+      <ol aria-label="故事准备">
+        <FilmStep projectId={projectId} step={plan.story_step} />
+      </ol>
+      {plan.episodes.map((episode) => (
+        <Disclosure
+          key={episode.episode_number}
+          title={"第 " + episode.episode_number + " 集 · " + episode.title}
+        >
+          <p>
+            {episode.clips.length} 个片段，共{" "}
+            {episode.clips.reduce((sum, clip) => sum + clip.duration_seconds, 0)} 秒，交付{" "}
+            {episode.outputs.join("、").toUpperCase()}。
+          </p>
+          {episode.render_frame && (
+            <p>
+              成片画面 {episode.render_frame.width} × {episode.render_frame.height}。
+            </p>
+          )}
+          <p>
+            {episode.changes.editing === "replace"
+              ? "按本次确认范围更新剪辑。"
+              : episode.changes.editing === "retain"
+                ? "保留已有剪辑。"
+                : "创建本集剪辑。"}
+          </p>
+          <Disclosure title="本集故事与片段安排">
+            <p className="pre-wrap">{episode.story_markdown}</p>
+            <ol>
+              {episode.clips.map((clip, index) => (
+                <li key={index}>
+                  <p>
+                    {clip.duration_seconds} 秒 · {clip.subtitle || "无字幕"}
+                  </p>
+                  <p>
+                    {clip.source.kind === "generated_media"
+                      ? "使用本方案生成的候选"
+                      : clip.source.kind === "public_material"
+                        ? "使用固定版本的公共素材"
+                        : "使用固定版本的项目素材"}
+                  </p>
+                  <p>
+                    {
+                      episode.source_facts.find(
+                        (fact) => fact.clip_id === "film-clip-" + (index + 1),
+                      )?.display_name
+                    }
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </Disclosure>
+          {(episode.generations ?? []).map((generation, index) => {
+            const facts = episode.generation_facts[generation.key];
+            if (!facts)
+              return (
+                <p role="alert" key={generation.key}>
+                  第 {index + 1} 项生成的配置依据缺失，请重新读取方案。
+                </p>
+              );
+            return (
+              <Disclosure
+                key={generation.key}
+                title={"第 " + (index + 1) + " 项生成 · " + facts.model_id}
+              >
+                <p>
+                  模型修订 {facts.model_revision}，画幅{" "}
+                  {facts.output_aspect_ratio ?? "由有效模型规格决定"}，规格{" "}
+                  {facts.output_size ?? facts.output_resolution ?? "由有效模型规格决定"}。
+                </p>
+                <p className="pre-wrap">{facts.effective_prompt}</p>
+                <p>按批准的技术检查和来源许可规则选用候选。人工审阅结论单独记录。</p>
+                <EgressSummary egress={facts.egress} />
+              </Disclosure>
+            );
+          })}
+          <ol aria-label={"第 " + episode.episode_number + " 集制作步骤"}>
+            {episode.steps.map((step) => (
+              <FilmStep key={step.flow_key + ":" + step.key} projectId={projectId} step={step} />
+            ))}
+          </ol>
+          <FilmDelivery projectId={projectId} episode={episode} />
+        </Disclosure>
+      ))}
+    </section>
+  );
+}

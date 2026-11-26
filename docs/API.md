@@ -8,6 +8,12 @@ Migration authority: [DATA_MODEL.md](DATA_MODEL.md)
 
 ## Contract rules
 
+N13 expands the existing project Director surfaces. `AgentRequest.intent` supports durable `supplement` linked to a predecessor and explicit `revise_goal` bound to the current goal revision. `continue_goal` with `purpose=discussion` permits scoped discussion while paused without resuming execution. Acceptance and result reads retain predecessor, goal, retry origin, proposal-item identifiers and bounded context/usage evidence.
+
+`POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` requires `expected_revision` and a new `request_key`; the original submitted intent is read server-side and uncertain or already-effectful calls are not replayed. `GET /projects/{project_id}/director/turns/{turn_id}/skill-product` reads an owned successful method result by `call_id`.
+
+`PlanRead.complete_film` projects the typed per-episode production scope, frozen sources and generation facts, changes, outputs and instance-scoped step receipts. Confirming its existing proposal item authorizes only that plan. `POST /projects/{project_id}/director/master-runs/{run_id}/retry-step` requires current revision, instance and step identity. `RunRead.retryable_steps` identifies eligible targets, and `production_stop` reports original operations after cancellation. Exact schema and optional fields are defined by the current generated OpenAPI.
+
 The shipped gateway bounds login/register requests by TCP peer address. Excess
 requests return 429 Problem Details (`AUTH_RATE_LIMITED`) with `Retry-After: 12`
 and `Cache-Control: no-store`; no user identity or password is included. The API

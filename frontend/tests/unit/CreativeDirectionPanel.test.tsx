@@ -39,6 +39,67 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("queues an explicit supplement behind the accepted round with a new request key", async () => {
+    const messages: Array<Record<string, unknown>> = [];
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (url.includes("/threads?")) return json(thread);
+        if (url.endsWith("/threads/thread/messages")) {
+          const body = JSON.parse(String(init?.body));
+          messages.push(body);
+          return json(
+            {
+              thread_id: "thread",
+              turn_id: `turn-${messages.length}`,
+              request_key: body.request_key,
+              accepted_revision: 1,
+              status: "queued",
+            },
+            202,
+          );
+        }
+        if (url.includes("/requests?")) {
+          const body = messages.at(-1)!;
+          return json({
+            acceptance: {
+              thread_id: "thread",
+              turn_id: `turn-${messages.length}`,
+              request_key: body.request_key,
+            },
+            turn: {
+              turn_id: `turn-${messages.length}`,
+              thread_id: "thread",
+              status: "queued",
+              version: 1,
+              queued_reason: messages.length > 1 ? "waiting_predecessor" : null,
+            },
+          });
+        }
+        return json({ ...thread, messages: [] });
+      }),
+    );
+    renderPanel();
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "先制定灯会故事" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+    const supplement = await screen.findByRole("button", { name: "补充要求，当前轮结束后处理" });
+    fireEvent.change(composer, { target: { value: "补充一下，只用一个人物" } });
+    fireEvent.click(supplement);
+    await waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages[0]).toMatchObject({ content: "先制定灯会故事", intent: "conversation" });
+    expect(messages[1]).toMatchObject({
+      content: "补充一下，只用一个人物",
+      intent: "supplement",
+      predecessor_turn_id: "turn-1",
+    });
+    expect(messages[1].request_key).not.toBe(messages[0].request_key);
+  });
+
   it("compares the director's alternatives and saves only after the owner chooses and confirms", async () => {
     const options = [
       { direction: "观察扎灯工序", reason: "由动作串起时间", cultural_basis: "合成访谈记录" },

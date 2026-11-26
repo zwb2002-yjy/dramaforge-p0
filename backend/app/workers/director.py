@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.contracts.agent import MAX_AGENT_DEADLINE_SECONDS
 from app.director.event_consumer import DirectorEventConsumer
 from app.director.wakeup import process_director_wakeup
+from app.production.model_tools import DirectorModelTools
 from app.runtime.resources import shutdown_runtime_resources
 from app.shared.db import get_session_factory
 from app.shared.model_registry import load_all_models
@@ -56,10 +57,12 @@ async def execute_agent_turn(ctx: dict[str, Any], turn_id: str) -> dict[str, obj
     from app.director.agent_worker import execute_accepted_agent_turn
 
     _ = ctx
+    factory = get_session_factory()
     return await execute_accepted_agent_turn(
-        get_session_factory(),
+        factory,
         turn_id=UUID(turn_id),
         settings=get_settings(),
+        model_tools=DirectorModelTools(factory),
     )
 
 
@@ -73,12 +76,16 @@ async def execute_research_analysis(ctx: dict[str, Any], turn_id: str) -> dict[s
 async def execute_business_flow(ctx: dict[str, Any], instance_id: str) -> dict[str, object]:
     """Advance one non-terminal BusinessFlow instance through controlled tools."""
     from app.director.business_flow_worker import execute_business_flow as advance
+    from app.workers.complete_film import execute_complete_film_step
 
     _ = ctx
+    factory = get_session_factory()
     return await advance(
-        get_session_factory(),
+        factory,
         instance_id=UUID(instance_id),
         settings=get_settings(),
+        model_tools=DirectorModelTools(factory),
+        complete_film_step=execute_complete_film_step,
     )
 
 

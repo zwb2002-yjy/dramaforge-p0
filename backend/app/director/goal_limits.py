@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.director.assistant_models import DirectorToolCall
@@ -32,6 +32,12 @@ async def reserved_production_calls(
             DirectorBusinessFlowStepAttempt.project_id == project_id,
             DirectorBusinessFlowStepAttempt.supervisor_run_id == run_id,
             DirectorBusinessFlowStepAttempt.action_kind.in_(("production", "repair")),
+            not_(and_(
+                DirectorBusinessFlowStepAttempt.action_key == "complete_film.generate_media",
+                DirectorBusinessFlowStepAttempt.status == "failed",
+                DirectorBusinessFlowStepAttempt.receipt_ref["first_send_never_started"]
+                .as_boolean().is_(True),
+            )),
             or_(
                 DirectorBusinessFlowStepAttempt.node_run_id.is_not(None),
                 DirectorBusinessFlowStepAttempt.unresolved_external.is_(True),
@@ -83,6 +89,8 @@ async def require_agent_goal_capacity(
             counter.project_id == turn.project_id,
             DirectorTurn.project_id == turn.project_id,
             DirectorTurn.master_run_id == run.id,
+            func.coalesce(DirectorTurn.intent_snapshot["purpose"].as_string(), "") != "discussion",
+            func.coalesce(DirectorTurn.intent_snapshot["intent"].as_string(), "") != "revise_goal",
         )
     ) or 0)
     if used >= configured_limit(plan, f"max_{category}_calls"):

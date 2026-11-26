@@ -75,6 +75,7 @@ async def load_agent_history(
     thread_id: UUID,
     max_turn_groups: int = 4,
     legacy_message_limit: int = 0,
+    offset_groups: int = 0,
 ) -> AgentHistory:
     """Choose newest complete turns, then render each in authoritative ordinal order.
 
@@ -89,6 +90,8 @@ async def load_agent_history(
         for value in (max_turn_groups, legacy_message_limit)
     ):
         raise AgentHistoryInvalid("History window limits must be integers from 0 to 20")
+    if type(offset_groups) is not int or not 0 <= offset_groups <= 100_000:
+        raise AgentHistoryInvalid("History range offset is out of bounds")
     thread = await session.scalar(
         select(DirectorThread.id).where(
             DirectorThread.id == thread_id,
@@ -102,9 +105,13 @@ async def load_agent_history(
         DirectorTurn.thread_id == thread_id,
         DirectorTurn.turn_kind == "agent",
         DirectorTurn.status == "completed",
+    )
+    eligible_source = (
+        *completed,
         # Research-derived replies are readable in the private thread. Sending a
         # later question never implicitly authorizes re-exporting their contents.
         DirectorTurn.intent_snapshot["research"]["ref"]["revision_id"].as_string().is_(None),
+        DirectorTurn.intent_snapshot["vision"].as_string().is_(None),
     )
     linked = (
         DirectorMessage.project_id == project_id,
@@ -129,13 +136,15 @@ async def load_agent_history(
         )
         .exists()
     )
-    eligible = select(DirectorTurn).where(*completed, has_user, has_assistant)
+    eligible = select(DirectorTurn).where(*eligible_source, has_user, has_assistant)
+    all_completed = int(await session.scalar(select(func.count())
+        .select_from(DirectorTurn).where(*completed)) or 0)
     total_turns = int(
         await session.scalar(
             select(func.count())
             .select_from(DirectorTurn)
             .where(
-                *completed,
+                *eligible_source,
             )
         )
         or 0
@@ -148,7 +157,7 @@ async def load_agent_history(
             eligible.order_by(
                 DirectorTurn.created_at.desc(),
                 DirectorTurn.id.desc(),
-            ).limit(max_turn_groups)
+            ).offset(offset_groups).limit(max_turn_groups)
         )
     )
     selected = list(reversed(newest_first))
@@ -249,9 +258,11 @@ async def load_agent_history(
         "project_id": str(project_id),
         "thread_id": str(thread_id),
         "max_turn_groups": max_turn_groups,
+        "offset_groups": offset_groups,
         "total_completed_groups": total_groups,
         "window_omitted_groups": omitted,
         "excluded_incomplete_turns": total_turns - total_groups,
+        "excluded_protected_turns": all_completed - total_turns,
         "boundaries": boundaries,
         "selected_turns": selected_evidence,
         "legacy_total_messages": legacy_total,
@@ -263,7 +274,7 @@ async def load_agent_history(
     source_hash = _hash(audit)
     audit["source_range_hash"] = source_hash
     notice = None
-    if omitted or total_turns != total_groups or legacy_total:
+    if omitted or total_turns != total_groups or all_completed != total_turns or legacy_total:
         notice = AgentMessage(
             role="system",
             content=_json(
@@ -271,6 +282,7 @@ async def load_agent_history(
                     "history_window": {
                         "omitted_completed_groups": omitted,
                         "excluded_incomplete_turns": total_turns - total_groups,
+                        "excluded_protected_turns": all_completed - total_turns,
                         "legacy_selected_messages": len(legacy_rows),
                         "legacy_omitted_messages": legacy_omitted,
                         "source_range_hash": source_hash,

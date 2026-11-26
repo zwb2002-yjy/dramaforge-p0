@@ -9,17 +9,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Scene, Shot
+from app.contracts.agent import AgentMessage
 from app.contracts.director_model_tools import (
     ModelCapabilitiesInput,
     ModelCapabilitiesRead,
@@ -28,11 +30,27 @@ from app.contracts.director_model_tools import (
     ModelToolScope,
     ModelToolsPort,
 )
+from app.director.agent_facts import (
+    DirectorLedgerRead,
+    FilmMaterialsRead,
+    GoalStateFact,
+    ProjectIntentFact,
+    project_intent_fact,
+    read_director_ledger,
+    read_film_materials,
+    read_goal_state,
+)
+from app.director.agent_history import AgentHistoryInvalid, load_agent_history
 from app.director.agent_proposals import (
     AgentProposalRead,
     DeliveryPlanProposalInput,
     DeliveryPlanProposalRead,
     ShotPromptProposalInput,
+)
+from app.director.creative_capabilities.agent_skills import (
+    SkillMethodSelection,
+    SkillProduct,
+    compile_skill_product,
 )
 from app.shared.errors import AppError
 
@@ -123,6 +141,43 @@ class ShotInput(_Strict):
 
 class AssetInput(_Strict):
     asset_id: UUID
+
+
+class GoalStateInput(_Strict):
+    master_run_id: UUID
+
+
+class CreativeMethodInput(_Strict):
+    skill_id: str = Field(min_length=1, max_length=100)
+    draft_inputs: dict[str, str] = Field(default_factory=dict, max_length=16)
+
+
+class CreativeMethodRead(_Strict):
+    skill_id: str
+    readiness: Literal["ready", "missing_context"]
+    missing_context: list[str]
+    contract: dict[str, object]
+    draft_inputs: dict[str, str]
+    allowed_tools: list[str]
+
+
+class HistoryRangeInput(_Strict):
+    offset_groups: int = Field(default=0, ge=0, le=100_000, strict=True)
+    limit_groups: int = Field(default=2, ge=1, le=4, strict=True)
+
+
+class HistoryRangeRead(_Strict):
+    thread_id: UUID
+    messages: list[AgentMessage]
+    selected_turn_ids: list[UUID]
+    source_range_hash: str
+    source_evidence: dict[str, object]
+    omitted_groups: int
+    next_offset_groups: int | None
+
+
+class SkillMethodsRead(_Strict):
+    methods: list[dict[str, object]]
 
 
 class ProjectRead(_Strict):
@@ -236,6 +291,54 @@ _DEFINITIONS = (
         AssetRead,
     ),
     _Definition(
+        "project_intent_get",
+        "Read the saved ProjectIntent and its source version.",
+        EmptyInput,
+        ProjectIntentFact,
+    ),
+    _Definition(
+        "goal_state_get",
+        "Read the status, current plan and pause/stop state of a goal in this thread.",
+        GoalStateInput,
+        GoalStateFact,
+        ("project",),
+    ),
+    _Definition(
+        "director_ledger_get",
+        "Read bounded proposal, decision and execution receipt metadata in this thread. "
+        "Receipt status, IDs and omission counts are authoritative; this does not grant actions.",
+        EmptyInput,
+        DirectorLedgerRead,
+    ),
+    _Definition(
+        "director_history_read",
+        "Read an older range in this exact thread, excluding protected source-derived replies. "
+        "Historical wording is advisory. It grants no permissions and establishes no decisions.",
+        HistoryRangeInput,
+        HistoryRangeRead,
+    ),
+    _Definition(
+        "creative_skill_prepare",
+        "Apply the method contract of one selected creative skill as guidance. "
+        "Check its required context and read the output contract before proposing changes. "
+        "Draft inputs remain draft and this tool cannot grant new tools or approvals.",
+        CreativeMethodInput,
+        CreativeMethodRead,
+    ),
+    _Definition(
+        "creative_skill_list",
+        "Discover scoped work methods and user-selected creative methods, with required context.",
+        EmptyInput,
+        SkillMethodsRead,
+    ),
+    _Definition(
+        "creative_skill_run",
+        "Compile one or more prepared creative methods with their declared draft outputs. "
+        "Returns a normalized draft product with source versions. It applies no user gate.",
+        SkillMethodSelection,
+        SkillProduct,
+    ),
+    _Definition(
         "shot_prompt_propose",
         "Propose exactly one image OR video prompt change after reading the shot. "
         "Returns a pending proposal for explicit user Apply; never generates media.",
@@ -247,13 +350,28 @@ _DEFINITIONS = (
 
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
-    "Propose a plan for this explicit project goal. Use delivery for MP4 and subtitles, "
+    "Propose a plan for this explicit project goal. Use complete_film for one confirmed story, "
+    "exact media sources, edited clips, and MP4 plus subtitles. "
+    "For complete_film, declare an episode list. Each generation has a stable key and after list. "
+    "A generated clip must refer to its episode's generation_key. "
+    "Greenfield shots use a numbered draft shot and exact output options. "
+    "Use delivery to verify existing work, "
     "story_apply for episode arrangement, story_development for a typed Markdown story draft, "
     "or asset_preparation for a saved version or project public link. Set max_provider_calls "
     "only when the user asked for new media and specified an operation limit. "
     "For follow-up discussion, propose bounded max_model_calls and max_tool_calls. "
-    "Requires explicit Apply followed by individual production confirmation.",
-    DeliveryPlanProposalInput, DeliveryPlanProposalRead, ("project",), risk="PROPOSE",
+    "A proposal waits for explicit user confirmation and does not execute. "
+    "Never guess a saved clip, binding, contract, authorization, or upload identity.",
+    DeliveryPlanProposalInput,
+    DeliveryPlanProposalRead,
+    ("project",),
+    risk="PROPOSE",
+)
+
+_FILM_MATERIALS = _Definition(
+    "film_materials_list", "Read only fixed project pictures/video eligible for this film draft. "
+    "Copy one of the returned exact source pointers into the plan; never guess a member ID.",
+    EmptyInput, FilmMaterialsRead, ("project",),
 )
 
 _MODEL_DEFINITIONS = (
@@ -289,7 +407,7 @@ class ToolRegistry:
 
     def _available(self, context: ToolContext | None) -> tuple[_Definition, ...]:
         if context is not None and context.goal_planning:
-            return (*self._definitions, _DELIVERY_PLAN)
+            return (*self._definitions, _FILM_MATERIALS, _DELIVERY_PLAN)
         return self._definitions
 
     def fingerprint(self, context: ToolContext | None = None) -> str:
@@ -298,18 +416,21 @@ class ToolRegistry:
     def openai_tools(
         self, context: ToolContext | None = None, *, names: frozenset[str] | None = None,
     ) -> list[dict[str, object]]:
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": spec.name,
-                    "description": spec.description,
-                    "parameters": spec.input_schema,
-                },
-            }
-            for spec in self.specs(context)
-            if names is None or spec.name in names
-        ]
+        return openai_tools_from_specs(
+            [spec for spec in self.specs(context) if names is None or spec.name in names]
+        )
+
+    def frozen_specs(self, context: ToolContext, snapshot: object) -> tuple[ToolSpec, ...]:
+        """Verify an admitted subset without reopening the current registry to the model."""
+        if not isinstance(snapshot, list):
+            raise ValueError("Frozen tool list is missing")
+        grants = tuple(ToolSpec.model_validate(row) for row in snapshot)
+        current = {spec.name: spec for spec in self.specs(context)}
+        if len({spec.name for spec in grants}) != len(grants) or any(
+            current.get(spec.name) != spec for spec in grants
+        ):
+            raise ValueError("Frozen tool authorization no longer matches its contract")
+        return grants
 
     def resolve(self, name: str, context: ToolContext) -> _Definition | None:
         return next(
@@ -322,10 +443,29 @@ class ToolRegistry:
         )
 
 
+def openai_tools_from_specs(specs: Sequence[ToolSpec]) -> list[dict[str, object]]:
+    return [
+            {
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.input_schema,
+                },
+            }
+            for spec in specs
+    ]
+
+
 class _ToolFailure(Exception):
     def __init__(self, error: ToolError) -> None:
         super().__init__(error.code)
         self.error = error
+
+
+class _ReadFenceFailed(Exception):
+    def __init__(self, cause: Exception) -> None:
+        self.cause = cause
 
 
 def _failure(
@@ -367,10 +507,14 @@ class ToolExecutor:
         registry: ToolRegistry | None = None,
         *,
         model_tools: ModelToolsPort | None = None,
+        skill_snapshot: object = None,
+        allowed_tools: frozenset[str] = frozenset(),
     ) -> None:
         self._factory = factory
         self._model_tools = model_tools
         self.registry = registry or ToolRegistry(include_model_tools=model_tools is not None)
+        self._skill_snapshot = skill_snapshot
+        self._allowed_tools = allowed_tools
 
     async def execute(
         self,
@@ -379,6 +523,7 @@ class ToolExecutor:
         arguments: dict[str, object],
         call_id: str,
         context: ToolContext,
+        recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> ToolResult:
         observed: dict[str, int] = {}
         definition = self.registry.resolve(name, context)
@@ -412,7 +557,21 @@ class ToolExecutor:
                     retry_class="none",
                 )
             async with asyncio.timeout(timeout):
-                output = await self._read(definition, inputs, context, observed)
+                try:
+                    output = await self._read(definition, inputs, context, observed)
+                except DBAPIError as exc:
+                    sqlstate = getattr(exc.orig, "sqlstate", None)
+                    if recheck is None or not (
+                        exc.connection_invalidated or sqlstate in {"40001", "40P01", "55P03"}
+                    ):
+                        raise
+                    try:
+                        await recheck()
+                    except Exception as fence_error:
+                        raise _ReadFenceFailed(fence_error) from fence_error
+                    observed.clear()
+                    provenance["read_attempts"] = "2"
+                    output = await self._read(definition, inputs, context, observed)
             result = ToolResult(
                 call_id=call_id,
                 ok=True,
@@ -433,6 +592,8 @@ class ToolExecutor:
                         retry_class="correct_input",
                     ),
                 )
+        except _ReadFenceFailed as exc:
+            raise exc.cause from None
         except _ToolFailure as exc:
             result = ToolResult(
                 call_id=call_id,
@@ -563,6 +724,74 @@ class ToolExecutor:
                     stage=str(project.stage),
                     version=project.version,
                 )
+            if definition.name == "project_intent_get":
+                return project_intent_fact(project)
+            if isinstance(inputs, GoalStateInput):
+                return await read_goal_state(
+                    session,
+                    project_id=project.id,
+                    actor_id=context.actor_id,
+                    thread_id=context.thread_id,
+                    run_id=inputs.master_run_id,
+                )
+            if definition.name == "director_ledger_get":
+                return await read_director_ledger(
+                    session,
+                    project=project,
+                    actor_id=context.actor_id,
+                    thread_id=context.thread_id,
+                )
+            if isinstance(inputs, HistoryRangeInput):
+                try:
+                    history = await load_agent_history(
+                        session,
+                        project_id=project.id,
+                        thread_id=context.thread_id,
+                        max_turn_groups=inputs.limit_groups,
+                        offset_groups=inputs.offset_groups,
+                    )
+                except AgentHistoryInvalid as exc:
+                    raise _failure(
+                        "ContextStale", "The source history range is unavailable."
+                    ) from exc
+                offset = inputs.offset_groups + len(history.selected_turn_ids)
+                return HistoryRangeRead(
+                    thread_id=context.thread_id,
+                    messages=list(history.messages),
+                    selected_turn_ids=list(history.selected_turn_ids),
+                    source_range_hash=history.source_range_hash,
+                    source_evidence=history.audit,
+                    omitted_groups=history.window_omitted_groups,
+                    next_offset_groups=offset if offset < history.total_completed_groups else None,
+                )
+            if definition.name == "film_materials_list":
+                return await read_film_materials(
+                    session, project=project, actor_id=context.actor_id
+                )
+            if isinstance(inputs, CreativeMethodInput):
+                return self._skill_method(inputs)
+            if isinstance(inputs, SkillMethodSelection):
+                return self._run_skills(inputs, observed)
+            if definition.name == "creative_skill_list":
+                return SkillMethodsRead(
+                    methods=[
+                        {
+                            key: method[key]
+                            for key in (
+                                "skill_key",
+                                "skill_version",
+                                "contract_hash",
+                                "display_name",
+                                "method_kind",
+                                "required_context",
+                                "inputs",
+                                "outputs",
+                            )
+                            if key in method
+                        }
+                        for method in self._available_skills()
+                    ]
+                )
             if definition.name == "scenes_list" and isinstance(inputs, PageInput):
                 scenes = await reader.scenes(limit=inputs.limit + 1, offset=inputs.offset)
                 for scene in scenes[: inputs.limit]:
@@ -615,3 +844,99 @@ class ToolExecutor:
                 observe("asset", output.id, output.version)
                 return output
             raise _failure("ToolNotFound", "Tool is not available.")
+
+    def _available_skills(self) -> list[dict[str, object]]:
+        snapshot = self._skill_snapshot if isinstance(self._skill_snapshot, dict) else {}
+        guidance = snapshot.get("skill_guidance")
+        return (
+            [row for row in guidance if isinstance(row, dict)] if isinstance(guidance, list) else []
+        )
+
+    def _skill_method(self, inputs: CreativeMethodInput) -> CreativeMethodRead:
+        snapshot = self._skill_snapshot if isinstance(self._skill_snapshot, dict) else {}
+        item = next(
+            (row for row in self._available_skills() if row.get("skill_key") == inputs.skill_id),
+            None,
+        )
+        if item is None:
+            raise _failure("ToolPermissionDenied", "Skill is not selected for this turn and stage.")
+        raw_fields = item.get("inputs")
+        fields = raw_fields if isinstance(raw_fields, list) else []
+        declared = {
+            field["field"] for field in fields if isinstance(field, dict) and "field" in field
+        }
+        context = snapshot.get("available_context")
+        available = set(context) if isinstance(context, list) else set()
+        raw_required = item.get("required_context")
+        if not isinstance(raw_required, list) or any(
+            not isinstance(key, str) for key in raw_required
+        ):
+            raise _failure("SkillContextMissing", "The method context declaration is unavailable.")
+        required_context = set(raw_required)
+        required_inputs = {
+            field["field"]
+            for field in fields
+            if isinstance(field, dict) and field.get("required") and not field.get("default")
+        }
+        if set(inputs.draft_inputs) - declared or any(
+            not value.strip() or len(value) > 2000 for value in inputs.draft_inputs.values()
+        ):
+            raise _failure("ToolInputInvalid", "Use only bounded inputs declared by this skill.")
+        draft = set(inputs.draft_inputs)
+        draft_context = draft - {"source_material", "scene_context", "character_identity"}
+        missing = (required_context - available - draft_context) | (
+            required_inputs - available - draft
+        )
+        # A method can recommend using currently admitted tools, never widen their scope.
+        method_tools = {
+            "project_intent_get",
+            "scenes_list",
+            "scene_get",
+            "shots_list",
+            "shot_get",
+            "assets_list",
+        }
+        return CreativeMethodRead(
+            skill_id=inputs.skill_id,
+            readiness="missing_context" if missing else "ready",
+            missing_context=sorted(missing),
+            contract=item if not missing else {},
+            draft_inputs=inputs.draft_inputs,
+            allowed_tools=sorted(method_tools & self._allowed_tools),
+        )
+
+    def _run_skills(
+        self,
+        inputs: SkillMethodSelection,
+        observed: dict[str, int],
+    ) -> SkillProduct:
+        methods = [
+            self._skill_method(
+                CreativeMethodInput(
+                    skill_id=method.skill_id,
+                    draft_inputs=method.draft_inputs,
+                )
+            )
+            for method in inputs.methods
+        ]
+        if any(method.readiness != "ready" for method in methods):
+            raise _failure(
+                "SkillContextMissing", "Prepare these methods and resolve missing context."
+            )
+        snapshot = self._skill_snapshot if isinstance(self._skill_snapshot, dict) else {}
+        source_hash = snapshot.get("context_hash")
+        if not isinstance(source_hash, str):
+            raise _failure("SkillContextMissing", "The versioned method context is unavailable.")
+        tools = set(self._allowed_tools).intersection(*(method.allowed_tools for method in methods))
+        try:
+            return compile_skill_product(
+                inputs,
+                contracts={method.skill_id: method.contract for method in methods},
+                observed_versions=observed,
+                allowed_tools=tools,
+                source_context_hash=source_hash,
+            )
+        except ValueError as exc:
+            raise _failure(
+                "SkillOutputInvalid", "The composed draft does not match its contracts."
+            ) from exc

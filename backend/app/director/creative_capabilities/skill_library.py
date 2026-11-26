@@ -318,3 +318,84 @@ BASELINE_SKILLS: list[CreativeSkillSpec] = [
     CHARACTER_CONSISTENCY,
     CONTINUITY_GUARDIAN,
 ]
+
+# Work methods are discoverable capabilities. They do not alter the user's saved style stack.
+WORK_METHODS: tuple[CreativeSkillSpec, ...] = (
+    CreativeSkillSpec(
+        skill_key="research-source-basis-v1",
+        skill_version="1",
+        display_name="研究依据核对",
+        category=SkillCategory.SCREENWRITING,
+        description="从本轮获准的来源提取可用事实与不确定处。",
+        applicable_stages=[ContentStage.PREMISE, ContentStage.SCRIPT],
+        required_context=["source_material"],
+        output_contract=[
+            CreativeOutputField(field="usable_source_facts", description="可复核事实与来源位置"),
+            CreativeOutputField(field="source_uncertainties", description="有争议或需补证之处"),
+        ],
+        strategy="限定在本轮授权来源内，逐项区分文字证据、推断与未知，不申请扩大外发。",
+    ),
+    CreativeSkillSpec(
+        skill_key="build-film-story-v1",
+        skill_version="1",
+        display_name="建场镜故事",
+        category=SkillCategory.STORY,
+        description="把已确认项目意图组织成分场与镜头草稿。",
+        applicable_stages=[ContentStage.PREMISE, ContentStage.SCRIPT, ContentStage.STORYBOARD],
+        required_context=["project_intent"],
+        output_contract=[
+            CreativeOutputField(
+                field="story_markdown", description="项目剧本格式的一场或多场镜头草稿"
+            ),
+        ],
+        strategy="保持目标和禁忌，明确场景与镜头顺序，给出实际画面、对白及必要时长。",
+    ),
+    CreativeSkillSpec(
+        skill_key="plan-visual-continuity-v1",
+        skill_version="1",
+        display_name="视觉一致性规划",
+        category=SkillCategory.CONTINUITY,
+        description="为计划镜头整理可核对的跨镜视觉锚点。",
+        applicable_stages=[ContentStage.STORYBOARD, ContentStage.SHOT],
+        required_context=["project_intent"],
+        output_contract=[
+            CreativeOutputField(
+                field="visual_anchors", description="必须保持的角色、空间或色彩事实"
+            ),
+            CreativeOutputField(
+                field="reference_requirements", description="待核对素材身份和用途范围"
+            ),
+        ],
+        strategy="先想清连续性锚点，再拆分选定事实与建议表达，不声称未知素材已经相符。",
+    ),
+    CreativeSkillSpec(
+        skill_key="review-film-evidence-v1",
+        skill_version="1",
+        display_name="审片证据核对",
+        category=SkillCategory.REVIEW,
+        description="整理真实结果证据与仍需人工判断的部分。",
+        applicable_stages=[ContentStage.SHOT, ContentStage.POST],
+        required_context=["execution_receipt"],
+        output_contract=[
+            CreativeOutputField(field="review_observations", description="按实际回执可支持的判断"),
+            CreativeOutputField(
+                field="review_uncertainties", description="机器证据无法覆盖的判断项"
+            ),
+        ],
+        strategy="结论注明工件或检查证据，无法验证的审美和文化判断保留待确认。",
+    ),
+    CreativeSkillSpec(
+        skill_key="plan-cut-delivery-v1",
+        skill_version="1",
+        display_name="剪辑交付规划",
+        category=SkillCategory.PRODUCTION,
+        description="形成选用、时长、字幕与出片的明确草稿。",
+        applicable_stages=[ContentStage.STORYBOARD, ContentStage.POST],
+        required_context=["project_intent"],
+        output_contract=[
+            CreativeOutputField(field="cut_outline", description="片段顺序、来源与持续时间"),
+            CreativeOutputField(field="subtitle_plan", description="配合片段的文本和字幕边界"),
+        ],
+        strategy="按目标总时长编排，用实际可选来源或说明待生成范围，交付物和费用单列。",
+    ),
+)

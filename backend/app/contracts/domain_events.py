@@ -29,6 +29,15 @@ class ExecutionChanged(BaseModel):
     node_run_id: UUID
 
 
+class ExecutionStarted(BaseModel):
+    """Invalidate scoped execution reads when the original NodeRun is claimed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["execution_started"] = "execution_started"
+    node_run_id: UUID
+
+
 class FormalSelected(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -143,7 +152,8 @@ class ResearchAnalysisSettled(BaseModel):
 
 
 ProductionNotice = Annotated[
-    ExecutionAccepted | ExecutionChanged | FormalSelected | ProposalDecided | ProjectChanged
+    ExecutionAccepted | ExecutionChanged | ExecutionStarted | FormalSelected | ProposalDecided
+    | ProjectChanged
     | DeliveryFactsChanged | MasterRunChanged | MasterRunPlanProposed | MasterRunPlanApplied
     | BusinessFlowChanged | BusinessStepChanged
     | ProjectEgressPolicyChanged | ResearchAnalysisSettled,
@@ -152,6 +162,8 @@ ProductionNotice = Annotated[
 
 
 def notice_scope(notice: ProductionNotice) -> tuple[str, UUID]:
+    if isinstance(notice, ExecutionStarted):
+        return "node_run", notice.node_run_id
     if isinstance(notice, (ProjectChanged, DeliveryFactsChanged)):
         return "project", notice.project_id
     if isinstance(notice, ProjectEgressPolicyChanged):

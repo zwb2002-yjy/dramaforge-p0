@@ -34,6 +34,7 @@ from app.director.turn_models import DirectorTurn
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
 from app.main import create_app
+from app.production.model_tools import DirectorModelTools
 from app.providers.litellm_gateway.client import LiteLLMGatewayClient
 from app.providers.litellm_gateway.management import GatewayManagementClient, GatewayReference
 from app.providers.litellm_gateway.management_service import GatewayModelService
@@ -371,6 +372,7 @@ async def _execute(agent: HttpAgent, turn_id: str) -> dict[str, object]:
         agent.factory,
         turn_id=UUID(turn_id),
         settings=get_settings(),
+        model_tools=DirectorModelTools(agent.factory),
     )
 
 

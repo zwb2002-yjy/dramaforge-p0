@@ -14,13 +14,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
-from sqlalchemy import or_, select
+from sqlalchemy import String, func, or_, select
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
-from app.api.director_model_tools import ApiDirectorModelTools
 from app.config import get_settings
 from app.contracts.delivery_verification import DeliveryPlanRef
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
@@ -29,11 +29,13 @@ from app.director.agent_service import (
     AgentAcceptance,
     AgentRequest,
     AgentRequestState,
+    AgentSkillProductReceipt,
     AgentThreadCreate,
     AgentTurnResult,
     AgentUIContext,
     DirectorAgentService,
 )
+from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import PLAN_COMMAND
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
@@ -57,6 +59,7 @@ from app.director.suggestion import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
+from app.production.model_tools import DirectorModelTools
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import SourceMediaInput
 
@@ -283,14 +286,21 @@ class DirectorAgentProposalRead(BaseModel):
 
 
 async def _director_proposal(
-    session: SessionDep, *, project_id: UUID, proposal_id: UUID,
+    session: SessionDep,
+    *,
+    project_id: UUID,
+    proposal_id: UUID,
 ) -> DirectorProposal:
-    from_agent = select(DirectorTurn.id).where(
-        DirectorTurn.proposal_id == DirectorProposal.id,
-        DirectorTurn.project_id == project_id,
-        DirectorTurn.thread_id == DirectorProposal.thread_id,
-        DirectorTurn.turn_kind == "agent",
-    ).exists()
+    from_agent = (
+        select(DirectorTurn.id)
+        .where(
+            DirectorTurn.proposal_id == DirectorProposal.id,
+            DirectorTurn.project_id == project_id,
+            DirectorTurn.thread_id == DirectorProposal.thread_id,
+            DirectorTurn.turn_kind == "agent",
+        )
+        .exists()
+    )
     from_plan = (
         select(DirectorMasterRunPlan.id)
         .join(DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref)
@@ -305,13 +315,38 @@ async def _director_proposal(
             DirectorProposalItem.project_id == project_id,
             DirectorProposalItem.proposal_id == DirectorProposal.id,
             DirectorProposalItem.command == PLAN_COMMAND,
-        ).exists()
+        )
+        .exists()
     )
-    proposal = await session.scalar(select(DirectorProposal).where(
-        DirectorProposal.id == proposal_id,
-        DirectorProposal.project_id == project_id,
-        or_(from_agent, from_plan),
-    ))
+    from_story_flow = (
+        select(DirectorBusinessFlowStepAttempt.id)
+        .join(
+            DirectorMasterRun,
+            DirectorMasterRun.id == DirectorBusinessFlowStepAttempt.supervisor_run_id,
+        )
+        .where(
+            DirectorBusinessFlowStepAttempt.project_id == project_id,
+            DirectorBusinessFlowStepAttempt.action_key == "create_story_proposal",
+            DirectorBusinessFlowStepAttempt.status == "succeeded",
+            func.replace(
+                DirectorBusinessFlowStepAttempt.receipt_ref["proposal_id"].as_string(),
+                "-",
+                "",
+            )
+            == func.replace(sql_cast(DirectorProposal.id, String), "-", ""),
+            DirectorMasterRun.project_id == project_id,
+            DirectorMasterRun.source_thread_id == DirectorProposal.thread_id,
+            DirectorMasterRun.actor_id == DirectorProposal.created_by,
+        )
+        .exists()
+    )
+    proposal = await session.scalar(
+        select(DirectorProposal).where(
+            DirectorProposal.id == proposal_id,
+            DirectorProposal.project_id == project_id,
+            or_(from_agent, from_plan, from_story_flow),
+        )
+    )
     if proposal is None:
         raise NotFoundError("Director proposal not found")
     return proposal
@@ -363,7 +398,7 @@ async def _agent_service(
     service = DirectorAgentService(
         factory,
         actor_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
-        model_tools=ApiDirectorModelTools(factory),
+        model_tools=DirectorModelTools(factory),
     )
     # The Agent uses short, scoped transactions from its own factory. Release
     # the inbound auth/project read transaction before any model network call.
@@ -488,6 +523,31 @@ async def stop_director_agent_turn(
     )
 
 
+@router.post(
+    "/projects/{project_id}/director/agent/turns/{turn_id}/retry",
+    response_model=AgentAcceptance,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_director_agent_turn(
+    project_id: UUID,
+    turn_id: UUID,
+    body: DirectorAgentStopBody,
+    user: CurrentUser,
+    session: SessionDep,
+    response: Response,
+    _csrf: CsrfDep,
+) -> AgentAcceptance:
+    """Accept one new turn using the persisted intent of a definitively failed turn."""
+    require_director_runtime_available(get_settings())
+    service = await _agent_service(project_id, user, session)
+    acceptance, created = await service.retry_failed(
+        turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return acceptance
+
+
 @router.get(
     "/projects/{project_id}/director/turns/{turn_id}/tools",
     response_model=dict[str, object],
@@ -502,6 +562,21 @@ async def read_director_agent_tools(
 ) -> dict[str, object]:
     service = await _agent_service(project_id, user, session)
     return await service.read_tools(turn_id, limit=limit, offset=offset)
+
+
+@router.get(
+    "/projects/{project_id}/director/turns/{turn_id}/skill-product",
+    response_model=AgentSkillProductReceipt,
+)
+async def read_director_skill_product(
+    project_id: UUID,
+    turn_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    call_id: str = Query(min_length=1, max_length=160),
+) -> AgentSkillProductReceipt:
+    service = await _agent_service(project_id, user, session)
+    return await service.read_skill_product(turn_id, call_id)
 
 
 @router.post(

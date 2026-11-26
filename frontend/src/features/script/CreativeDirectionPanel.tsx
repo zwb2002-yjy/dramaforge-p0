@@ -37,8 +37,13 @@ import {
   Textarea,
 } from "../../components/ui";
 import { ContentFields } from "../research/ResearchContent";
-import { DeliveryGoals, type GoalDiscussion } from "../director/DeliveryGoals";
+import {
+  ConversationGoalCard,
+  DeliveryGoals,
+  type GoalDiscussion,
+} from "../director/DeliveryGoals";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
+import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
 import { queryKeys } from "../../lib/queryKeys";
 import {
   findProjectDirectorThread,
@@ -47,6 +52,8 @@ import {
   openProjectDirectorThread,
   readDirectorAgentThread,
   sendDirectorAgentMessage,
+  stopDirectorAgentTurn,
+  retryDirectorAgentTurn,
 } from "../director/api";
 import { fetchCurrentUser } from "../access/api";
 import {
@@ -240,9 +247,9 @@ export function CreativeDirectionPanel({
     retry: false,
   });
   const currentGoalReady =
-    currentGoalRead.data?.desired_state === "run" &&
+    currentGoalRead.data &&
     currentGoalRead.data.id === currentGoal?.id &&
-    ["planning", "waiting", "running"].includes(currentGoalRead.data.status) &&
+    ["planning", "waiting", "running", "paused"].includes(currentGoalRead.data.status) &&
     currentGoalRead.data.source_thread_id === threadId;
   const [attachment, setAttachment] = useState<{
     id: string;
@@ -358,7 +365,17 @@ export function CreativeDirectionPanel({
         : false,
   });
   const observed = previous.data?.thread_id === threadId ? previous.data : null;
+  const observedReceipt = useQuery({
+    queryKey: ["project-director-receipt", projectId, threadId, observed?.request_key],
+    queryFn: ({ signal }) =>
+      getDirectorAgentRequest(projectId, threadId!, observed!.request_key, signal),
+    enabled: Boolean(!pendingRequest && threadId && observed?.request_key),
+    retry: false,
+  });
   const rawProposalIds = observed?.output_snapshot?.proposal_ids;
+  const rawGoalId =
+    observedReceipt.data?.turn?.master_run_id ?? observed?.output_snapshot?.master_run_id;
+  const visibleGoalId = typeof rawGoalId === "string" ? rawGoalId : currentGoal?.id;
   const shotProposalIds = Array.isArray(rawProposalIds)
     ? rawProposalIds.filter((id): id is string => typeof id === "string")
     : [];
@@ -473,7 +490,18 @@ export function CreativeDirectionPanel({
       submitLock.current = false;
       setSubmitting(false);
     },
-    onSuccess: () => {
+    onSuccess: (accepted, { input }) => {
+      if (!mounted.current) return;
+      if (accepted.master_run_id) {
+        const goalId = accepted.master_run_id;
+        setGoalDiscussion((current) => ({
+          projectId,
+          target:
+            current?.projectId === projectId && current.target.id === goalId
+              ? current.target
+              : { id: goalId, source_thread_id: accepted.thread_id, goal: input.content },
+        }));
+      }
       studio?.showAttachment(null);
       setAttachment(null);
       setError(null);
@@ -501,7 +529,69 @@ export function CreativeDirectionPanel({
     },
   });
 
-  function submitMessage(reuseKey?: string, continuing = false) {
+  const acceptedPending =
+    receipt.data?.acceptance?.request_key === pendingRequest
+      ? receipt.data.acceptance
+      : send.data?.request_key === pendingRequest
+        ? send.data
+        : null;
+  const predecessorTurnId = acceptedPending?.turn_id ?? (awaitingReply ? observed?.id : null);
+  const canSupplement = Boolean(awaitingReply && predecessorTurnId && !submitting);
+  const canReviseGoal = Boolean(
+    currentGoalRead.data &&
+    currentGoalRead.data.source_thread_id === threadId &&
+    ["running", "waiting", "paused"].includes(currentGoalRead.data.status),
+  );
+  const activeTurn = receipt.data?.turn ?? observedReceipt.data?.turn ?? observed;
+  const turnSummary = receipt.data?.turn ?? observedReceipt.data?.turn;
+  const activityTurnId =
+    activeTurn && ("turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id);
+  const stopTurn = useMutation({
+    retry: false,
+    mutationFn: () => {
+      if (!activeTurn || !["queued", "thinking", "awaiting_execution"].includes(activeTurn.status))
+        throw new Error("当前对话已经结束，请重新读取状态。");
+      const turnId = "turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id;
+      const revision = "turn_id" in activeTurn ? activeTurn.version : activeTurn.revision;
+      return stopDirectorAgentTurn(projectId, turnId, {
+        expected_revision: revision,
+        request_key: `stop:${turnId}:${revision}`,
+      });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["project-conversation-last-turn", projectId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["project-director-receipt", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
+    },
+  });
+  const retryTurn = useMutation({
+    retry: false,
+    mutationFn: async () => {
+      if (!observed || awaitingReply) throw new Error("请先核对当前轮次是否可以重试。");
+      const key = `retry:${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+      return retryDirectorAgentTurn(projectId, observed.id, {
+        expected_revision: observed.revision,
+        request_key: key,
+      });
+    },
+    onSuccess: (accepted) => {
+      if (!mounted.current || accepted.thread_id !== threadId) return;
+      sessionStorage.setItem(pendingKey, accepted.request_key);
+      sessionStorage.removeItem(pendingKey + ":body");
+      sessionStorage.removeItem(pendingKey + ":intent");
+      setPendingRequest(accepted.request_key);
+      setError(null);
+      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
+    },
+  });
+
+  function submitMessage(
+    reuseKey?: string,
+    continuing = false,
+    action?: "supplement" | "revise_goal",
+  ) {
     if (
       submitLock.current ||
       !composerReady ||
@@ -509,7 +599,7 @@ export function CreativeDirectionPanel({
       shotDirty ||
       !question.trim() ||
       (previewUrl && loadedPreview !== previewUrl) ||
-      (awaitingReply && (!reuseKey || reuseKey !== pendingRequest))
+      (awaitingReply && !action && (!reuseKey || reuseKey !== pendingRequest))
     )
       return;
     const previousIntent = reuseKey ? sessionStorage.getItem(pendingKey + ":intent") : null;
@@ -517,11 +607,14 @@ export function CreativeDirectionPanel({
       ? previousIntent === "create_goal" || previousIntent === "continue_goal"
         ? previousIntent
         : "conversation"
-      : currentGoal
-        ? "continue_goal"
-        : continuing && !knowledge
-          ? "create_goal"
-          : "conversation";
+      : (action ??
+        (currentGoal
+          ? "continue_goal"
+          : continuing && !knowledge
+            ? "create_goal"
+            : "conversation"));
+    if (intent === "supplement" && !canSupplement) return;
+    if (intent === "revise_goal" && !canReviseGoal) return;
     if (intent === "continue_goal" && (!currentGoal || !currentGoalReady)) {
       setError("此目标目前无法继续讨论，请查看目标状态。");
       return;
@@ -534,7 +627,16 @@ export function CreativeDirectionPanel({
     const input: ConversationInput = {
       content: question.trim(),
       intent,
-      ...(intent === "continue_goal" && currentGoal && { master_run_id: currentGoal.id }),
+      ...(intent === "continue_goal" &&
+        currentGoal && { master_run_id: currentGoal.id, purpose: "discussion" as const }),
+      ...(intent === "supplement" &&
+        predecessorTurnId && { predecessor_turn_id: predecessorTurnId }),
+      ...(intent === "revise_goal" &&
+        currentGoalRead.data && {
+          master_run_id: currentGoalRead.data.id,
+          expected_run_revision: currentGoalRead.data.revision,
+          ...(predecessorTurnId && { predecessor_turn_id: predecessorTurnId }),
+        }),
       ...(research && { research_ref: research.research_ref }),
       ...(knowledge && { knowledge_ref: knowledge.knowledge_ref }),
       ...(selectedPart && { media_parts: [selectedPart] }),
@@ -787,10 +889,14 @@ export function CreativeDirectionPanel({
             </Field>
             {direction.isError && <p role="alert">无法读取方向说明。</p>}
             <Button
-              disabled={!edit || save.isPending || !draft.trim()}
+              disabled={
+                !edit || save.isPending || (!draft.trim() && !direction.data?.direction.trim())
+              }
               onClick={() => save.mutate()}
             >
-              保存创作方向
+              {edit && !draft.trim() && direction.data?.direction.trim()
+                ? "清除创作方向"
+                : "保存创作方向"}
             </Button>
           </div>
         )}
@@ -953,6 +1059,15 @@ export function CreativeDirectionPanel({
             </div>
           </article>
         ))}
+        {visibleGoalId && threadId && !goalsOpen && (
+          <ConversationGoalCard
+            key={`${projectId}:${threadId}:${visibleGoalId}`}
+            projectId={projectId}
+            threadId={threadId}
+            goalId={visibleGoalId}
+            onDiscuss={(target) => setGoalDiscussion({ projectId, target })}
+          />
+        )}
         {discussion && (
           <article
             className="studio-context-card"
@@ -995,13 +1110,43 @@ export function CreativeDirectionPanel({
               : `上次对话未完成：${observed.last_error || "请检查项目文本模型"}。`}
           </p>
         )}
+        {!awaitingReply && observedReceipt.data?.turn?.retry_candidate && (
+          <Button disabled={retryTurn.isPending} onClick={() => retryTurn.mutate()}>
+            按原要求重试这一轮
+          </Button>
+        )}
+        {retryTurn.isError && <p role="alert">{retryTurn.error.message}</p>}
+        {turnSummary && (
+          <Disclosure title="本轮上下文与用量">
+            <p>
+              模型调用 {turnSummary.model_calls} / {turnSummary.model_call_limit ?? "—"}，工具调用{" "}
+              {turnSummary.tool_calls} / {turnSummary.tool_call_limit ?? "—"}。
+            </p>
+            {turnSummary.context_usage && (
+              <p>
+                已使用 {turnSummary.context_usage.retained_history_groups} 轮完整历史。
+                {turnSummary.context_usage.window_omitted_groups} 轮较早记录可按需回读。
+              </p>
+            )}
+          </Disclosure>
+        )}
+        {typeof activityTurnId === "string" && activityTurnId && (
+          <ProjectAgentActivity
+            key={activityTurnId}
+            projectId={projectId}
+            turnId={activityTurnId}
+            active={awaitingReply}
+          />
+        )}
         {awaitingReply && (
           <p role="status">
             {receipt.data === null
               ? "服务器暂未找到这条消息。可重新核对，也可使用原请求键再次发送。"
               : receipt.isError
                 ? "暂未确认本次消息的处理状态。"
-                : "正在等待导演回复…"}
+                : receipt.data?.turn.queued_reason === "waiting_predecessor"
+                  ? "补充要求已接收，将在前一轮结束后按最新项目内容处理。"
+                  : "正在等待导演回复…"}
           </p>
         )}
         {shotScope &&
@@ -1079,6 +1224,9 @@ export function CreativeDirectionPanel({
                 </Button>
               )}
               {currentGoalRead.data && !currentGoalReady && <span>此目标当前无法续聊。</span>}
+              {currentGoalRead.data?.status === "paused" && (
+                <span>制作已暂停，继续讨论不会恢复执行。</span>
+              )}
               <Button onClick={() => setGoalDiscussion(null)}>退出目标讨论</Button>
             </div>
           )}
@@ -1090,7 +1238,7 @@ export function CreativeDirectionPanel({
           {composer?.setActionHost && (
             <div ref={composer.setActionHost} className="df-section-actions" />
           )}
-          {goalsOpen && !knowledge && !currentGoal && (
+          {!knowledge && !currentGoal && (
             <Button
               disabled={
                 !composerReady ||
@@ -1103,7 +1251,32 @@ export function CreativeDirectionPanel({
               }
               onClick={() => submitMessage(undefined, true)}
             >
-              {research ? "根据这份研究持续推进故事" : "按这次要求持续推进"}
+              {research ? "根据这份研究制定制作方案" : "制定完整制作方案"}
+            </Button>
+          )}
+          {canSupplement && (
+            <Button
+              disabled={!question.trim() || send.isPending || shotDirty || scopePending}
+              onClick={() => submitMessage(undefined, false, "supplement")}
+            >
+              补充要求，当前轮结束后处理
+            </Button>
+          )}
+          {activeTurn &&
+            ["queued", "thinking", "awaiting_execution"].includes(activeTurn.status) && (
+              <Button disabled={stopTurn.isPending} onClick={() => stopTurn.mutate()}>
+                {turnSummary?.queued_reason === "waiting_predecessor"
+                  ? "取消这条排队补充"
+                  : "停止当前回复"}
+              </Button>
+            )}
+          {stopTurn.isError && <p role="alert">{stopTurn.error.message}</p>}
+          {canReviseGoal && (
+            <Button
+              disabled={!question.trim() || send.isPending || shotDirty || scopePending}
+              onClick={() => submitMessage(undefined, false, "revise_goal")}
+            >
+              按这条要求调整制作方案
             </Button>
           )}
         </div>

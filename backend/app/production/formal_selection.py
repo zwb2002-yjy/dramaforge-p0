@@ -10,6 +10,7 @@ fails closed instead.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import select
@@ -21,6 +22,9 @@ from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.models import GraphVersion, ProductionGraph
 from app.shared.errors import ValidationAppError
 from app.shared.execution_branch import is_experiment_run
+
+if TYPE_CHECKING:
+    from app.production.planned_selection import PlannedTechnicalSelection
 
 _NO_FORMAL_KEYFRAME = (
     "shot has no formal keyframe; video execution requires a formal keyframe "
@@ -324,6 +328,34 @@ async def require_stage_admission(
     )
 
 
+async def _admit_formal_selection(
+    session: AsyncSession,
+    *,
+    shot: Shot,
+    artifact_id: UUID,
+    stage: str,
+    technical_selection: PlannedTechnicalSelection | None,
+) -> None:
+    if technical_selection is None:
+        await require_stage_admission(
+            session, project_id=shot.project_id, shot_id=shot.id,
+            artifact_id=artifact_id, stage=stage,
+        )
+        return
+    from app.production.planned_selection import require_planned_selection
+
+    expected_stage = "image_keyframe" if stage == "formal_keyframe" else "video"
+    if (
+        technical_selection.execution.project_id != shot.project_id
+        or technical_selection.shot_id != shot.id
+        or technical_selection.artifact_id != artifact_id
+        or technical_selection.input_shot_version != shot.version
+        or technical_selection.stage != expected_stage
+    ):
+        raise ValidationAppError("计划选用证据与当前候选或镜头版本不一致")
+    await require_planned_selection(session, technical_selection)
+
+
 async def set_formal_keyframe(
     session: AsyncSession,
     *,
@@ -331,6 +363,7 @@ async def set_formal_keyframe(
     shot_id: UUID,
     artifact_id: UUID,
     expected_shot_version: int | None = None,
+    technical_selection: PlannedTechnicalSelection | None = None,
 ) -> Shot:
     """Validate and set ``Shot.formal_keyframe_artifact_id`` (03 §38)."""
     shot = await session.scalar(
@@ -357,12 +390,12 @@ async def set_formal_keyframe(
             "artifact is not a keyframe result of this shot",
             details={"code": "NOT_KEYFRAME_CANDIDATE"},
         )
-    await require_stage_admission(
+    await _admit_formal_selection(
         session,
-        project_id=project_id,
-        shot_id=shot_id,
+        shot=shot,
         artifact_id=artifact_id,
         stage="formal_keyframe",
+        technical_selection=technical_selection,
     )
     shot.formal_keyframe_artifact_id = artifact_id
     shot.version = (shot.version or 1) + 1
@@ -407,6 +440,7 @@ async def set_formal_video(
     shot_id: UUID,
     artifact_id: UUID,
     expected_shot_version: int | None = None,
+    technical_selection: PlannedTechnicalSelection | None = None,
 ) -> Shot:
     """Validate and set ``Shot.formal_video_artifact_id`` (03 §39)."""
     shot = await session.scalar(
@@ -436,12 +470,12 @@ async def set_formal_video(
             "artifact is not a video result of this shot",
             details={"code": "NOT_VIDEO_CANDIDATE"},
         )
-    await require_stage_admission(
+    await _admit_formal_selection(
         session,
-        project_id=project_id,
-        shot_id=shot_id,
+        shot=shot,
         artifact_id=artifact_id,
         stage="formal_video",
+        technical_selection=technical_selection,
     )
     shot.formal_video_artifact_id = artifact_id
     shot.version = (shot.version or 1) + 1

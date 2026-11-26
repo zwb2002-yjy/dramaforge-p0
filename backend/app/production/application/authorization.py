@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import ProjectCreativeProfile, User
 from app.access.projects import ProjectService
 from app.assets.models import Asset, Shot
+from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody, ExecutionReceipt
 from app.contracts.production_facts import FlowProductionGrant
 from app.execution.models import NodeRun
@@ -214,6 +215,7 @@ class ProductionAuthorizations:
         actor: User,
         project_id: UUID,
         authorization_id: UUID,
+        planned_execution: PlannedExecution | None = None,
     ) -> ExecutionReceipt:
         profile = await self._lock(actor=actor, project_id=project_id)
         grant = await self._get(
@@ -224,6 +226,9 @@ class ProductionAuthorizations:
             run = await self._session.get(NodeRun, grant.node_run_id)
             if run is None or run.project_id != project_id:
                 raise ConflictError("Accepted command receipt is missing")
+            expected = planned_execution.model_dump(mode="json") if planned_execution else None
+            if run.input_snapshot.get("planned_execution") != expected:
+                raise ConflictError("Accepted command belongs to a different plan")
             return await execution_receipt(self._session, run)
         if profile.version != grant.profile_version:
             raise ConflictError(
@@ -246,6 +251,7 @@ class ProductionAuthorizations:
             shot_id=grant.shot_id,
             body=body,
             command_key=grant.command_key,
+            planned_execution=planned_execution,
         )
         grant.status = "accepted"
         grant.node_run_id = receipt.node_run_id
