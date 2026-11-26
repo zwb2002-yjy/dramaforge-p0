@@ -209,7 +209,7 @@ CREATE FUNCTION app.context_source_edge_matches(
       AND p_role=p_selection->>'input_role' AND p_role ~ '^context:[0-9]{1,3}$'
       AND p_selection->'source_revisions'->>p_subject::text=p_revision::text
       AND p_selection->'access'->'source_projects'->>p_subject::text=p_source_project::text
-      AND p_access=p_selection->'access'-'source_projects' AND p_access->>'kind'=p_kind
+      AND p_access=((p_selection->'access')-'source_projects'::text) AND p_access->>'kind'=p_kind
       AND CASE p_kind
         WHEN 'public_asset' THEN EXISTS (
           SELECT 1 FROM public.artifacts media

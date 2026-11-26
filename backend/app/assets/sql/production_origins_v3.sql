@@ -33,13 +33,25 @@ WITH RECURSIVE arcs(id,parent) AS NOT MATERIALIZED (
       AND source.project_id=a.project_id AND source.content_hash=private_grant.value->'selection'->>'artifact_hash'
     WHERE graph.node_key IN ('edit_session_render','final_film_assembly')
       AND n.status IN ('completed','completed_after_cancel')
+    UNION ALL
+    SELECT a.id,source.id FROM {schema}artifacts a
+    JOIN {schema}node_runs n ON n.id=a.produced_by_run_id AND n.project_id=a.project_id
+    JOIN {schema}graph_nodes graph ON graph.id=n.graph_node_id AND graph.graph_version_id=n.graph_version_id
+    CROSS JOIN {array_each}(CASE WHEN {json_type}(CAST(n.input_snapshot->'render_context_source_evidence'->'grants' AS {document}))='array'
+      THEN CAST(n.input_snapshot->'render_context_source_evidence'->'grants' AS {document}) ELSE '[]' END) render_context
+    JOIN {schema}artifacts source
+      ON replace(CAST(source.id AS text),'-','')=replace(render_context.value->>'artifact_id','-','')
+      AND source.project_id=a.project_id AND source.content_hash=render_context.value->>'content_hash'
+    WHERE graph.node_key IN ('edit_session_render','final_film_assembly')
+      AND n.status IN ('completed','completed_after_cancel')
+      AND render_context.value->>'native_producer_run_id' IS NOT NULL
 ), lineage(id,depth) AS (
     SELECT {root},0 UNION
     SELECT arc.parent,b.depth+1 FROM lineage b JOIN arcs arc ON arc.id=b.id WHERE b.depth<33
 ), bounded AS (SELECT id,depth FROM lineage LIMIT 1025),
 origin_rows AS (
     SELECT a.id, a.project_id, a.content_hash, a.artifact_type, n.id AS run_id, n.attempt_no,
-           n.project_id AS run_project, n.graph_version_id, n.graph_node_id, n.result_artifact_id,
+           n.project_id AS run_project, n.created_by, n.graph_version_id, n.graph_node_id, n.result_artifact_id,
            n.status, CAST(n.input_snapshot AS {document}) AS input_snapshot,
            CAST(n.output_summary AS {document}) AS output_summary, node.node_type,
            node.graph_version_id AS node_version,
@@ -110,7 +122,9 @@ SELECT (SELECT count(*) FROM bounded)<=1024
            OR (p.grants IS NOT NULL AND p.grant_count<>p.ref_count)
            OR (p.context IS NOT NULL AND (
                 {json_type}(p.context) IS DISTINCT FROM 'object'
-                OR p.context_count NOT BETWEEN 1 AND 128
+                OR p.context_count NOT BETWEEN 0 AND 128
+                OR (p.context_count=0) IS DISTINCT FROM (p.context->>'source_basis_hash'=
+                   'e0c6f245713f314ef06a5c1f26d39fafccaf1ecf94cd03d6b373c256c4d2364b')
                 OR CAST(p.context->>'version' AS text) IS DISTINCT FROM '1'
                 OR replace(p.context->>'node_run_id','-','')
                    IS DISTINCT FROM replace(CAST(p.run_id AS text),'-','')
@@ -166,7 +180,41 @@ SELECT (SELECT count(*) FROM bounded)<=1024
        OR {json_type}(p.selection->'source_revisions') IS DISTINCT FROM 'object'
        OR (p.selection->'access' IS NOT NULL AND {json_type}(p.selection->'access')<>'null'
           AND (p.access_kind IS NULL OR p.access_kind NOT IN ('public_asset','published_knowledge')))
-       OR CASE WHEN p.access_kind='published_knowledge' AND p.selection->'access'->>'source_kind'='knowledge_only'
+       OR CASE WHEN p.selection->>'native_producer_run_id' IS NOT NULL THEN
+           p.selection->>'file_revision_id' IS NOT NULL OR p.selection->>'access' IS NOT NULL
+           OR CAST(p.selection->'source_revisions' AS {document}) IS DISTINCT FROM '{{}}'
+           OR NOT EXISTS (
+               SELECT 1 FROM producers native
+               WHERE native.id=source.id AND native.project_id=p.project_id
+                 AND native.node_type IN ('keyframe','video')
+                 AND replace(CAST(native.run_id AS text),'-','')
+                     =replace(p.selection->>'native_producer_run_id','-','')
+                 AND native.grants IS NOT NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM {array_each}(CASE WHEN {json_type}(native.grants)='array'
+                       THEN native.grants ELSE '[]' END) original_reference
+                     WHERE CAST(original_reference.value->'source_revisions' AS {document})
+                         IS DISTINCT FROM '{{}}'
+                 )
+                 AND EXISTS (SELECT 1 FROM {schema}projects project
+                    JOIN {schema}workspaces workspace ON workspace.id=project.workspace_id
+                    WHERE project.id=native.project_id AND workspace.owner_user_id=native.created_by)
+                 AND (
+                    (native.input_snapshot->>'planned_execution' IS NOT NULL AND native.context IS NOT NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM {array_each}(CASE
+                           WHEN {json_type}(native.context->'sources')='array'
+                           THEN native.context->'sources' ELSE '[]' END) original_context
+                         WHERE original_context.value->>'native_producer_run_id' IS NULL
+                     ))
+                    OR (native.input_snapshot->>'planned_execution' IS NULL
+                        AND native.input_snapshot->>'plan_control' IS NULL
+                        AND CAST(native.input_snapshot->'professional_unified' AS {document})='true'
+                        AND length(native.input_snapshot->>'workbench_request_hash')=64
+                        AND length(native.input_snapshot->>'plan_fingerprint')=64)
+                 )
+           )
+         WHEN p.access_kind='published_knowledge' AND p.selection->'access'->>'source_kind'='knowledge_only'
          THEN NOT ({cross_logical_match})
          ELSE (p.selection->>'artifact_id' IS NULL)=(p.selection->>'file_revision_id' IS NULL)
            OR NOT EXISTS (SELECT 1 FROM required_revisions q

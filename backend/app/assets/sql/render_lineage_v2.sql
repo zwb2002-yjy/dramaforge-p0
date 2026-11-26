@@ -17,6 +17,16 @@ WITH RECURSIVE arcs(id,parent) AS NOT MATERIALIZED (
       AND source.project_id=a.project_id AND source.content_hash=private_grant.value->'selection'->>'artifact_hash'
     WHERE g.node_key IN ('edit_session_render','final_film_assembly')
       AND n.status IN ('completed','completed_after_cancel')
+    UNION ALL
+    SELECT a.id, source.id FROM {schema}artifacts a
+    JOIN {schema}node_runs n ON n.id=a.produced_by_run_id AND n.project_id=a.project_id
+    CROSS JOIN {array_each}(CASE
+        WHEN {json_type}(n.input_snapshot->'render_context_source_evidence'->'grants')='array'
+        THEN n.input_snapshot->'render_context_source_evidence'->'grants' ELSE '[]' END) context_grant
+    JOIN {schema}artifacts source
+      ON replace(CAST(source.id AS text),'-','')=replace(context_grant.value->>'artifact_id','-','')
+      AND source.project_id=a.project_id AND source.content_hash=context_grant.value->>'content_hash'
+    WHERE context_grant.value->>'native_producer_run_id' IS NOT NULL
 ), lineage(id,depth) AS (
     SELECT {root},0 UNION
     SELECT arc.parent,c.depth+1 FROM lineage c JOIN arcs arc ON arc.id=c.id WHERE c.depth<33
@@ -142,7 +152,91 @@ AND NOT EXISTS (
                 OR s.value->>'origin_turn_id' IS NULL
                 OR length(s.value->>'origin_snapshot_hash') IS DISTINCT FROM 64
                 OR {json_type}(s.value->'source_revisions') IS DISTINCT FROM 'object'
-                OR CASE WHEN s.value->'access'->>'kind'='published_knowledge'
+                OR CASE WHEN s.value->>'native_producer_run_id' IS NOT NULL THEN
+                       s.value->>'artifact_id' IS NULL OR s.value->>'file_revision_id' IS NOT NULL
+                       OR s.value->>'access' IS NOT NULL
+                       OR CAST(s.value->'source_revisions' AS {document}) IS DISTINCT FROM '{{}}'
+                       OR NOT EXISTS (
+                           SELECT 1 FROM {schema}node_runs native
+                           JOIN {schema}graph_nodes ng ON ng.id=native.graph_node_id
+                             AND ng.graph_version_id=native.graph_version_id
+                           JOIN {schema}projects project ON project.id=native.project_id
+                           JOIN {schema}workspaces workspace ON workspace.id=project.workspace_id
+                             AND workspace.owner_user_id=native.created_by
+                           JOIN {schema}provider_operations op ON op.node_run_id=native.id
+                             AND op.attempt_no=native.attempt_no AND op.purpose='primary'
+                           WHERE native.id=a.produced_by_run_id AND native.project_id=s.project_id
+                             AND replace(CAST(native.id AS text),'-','')
+                               =replace(s.value->>'native_producer_run_id','-','')
+                             AND native.status IN ('completed','completed_after_cancel')
+                             AND native.result_artifact_id=a.id
+                             AND (
+                                 (ng.node_type='keyframe' AND a.artifact_type='image'
+                                  AND op.operation_kind='keyframe.generate')
+                                 OR (ng.node_type='video' AND a.artifact_type='video'
+                                  AND op.operation_kind='video.generate')
+                             )
+                             AND op.status='succeeded' AND op.completed_at IS NOT NULL
+                             AND op.request_fingerprint=native.input_snapshot->'execution_identity'->>'request_fingerprint'
+                             AND replace(native.output_summary->>'artifact_id','-','')=replace(CAST(a.id AS text),'-','')
+                             AND native.output_summary->>'content_hash'=a.content_hash
+                             AND {json_type}(native.input_snapshot->'execution_identity')='object'
+                             AND CAST(op.request_summary->'execution_identity' AS {document})
+                               =CAST(native.input_snapshot->'execution_identity' AS {document})
+                             AND CAST(op.selection_plan->'execution_identity' AS {document})
+                               =CAST(native.input_snapshot->'execution_identity' AS {document})
+                             AND {json_type}(native.input_snapshot->'production_source_evidence')='array'
+                             AND CAST(op.request_summary->'production_source_evidence' AS {document})
+                               =CAST(native.input_snapshot->'production_source_evidence' AS {document})
+                             AND {json_type}(native.input_snapshot->'execution_identity'->'resolved_references')='array'
+                             AND {length}(native.input_snapshot->'production_source_evidence')
+                               ={length}(native.input_snapshot->'execution_identity'->'resolved_references')
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM {array_each}(CASE
+                                    WHEN {json_type}(native.input_snapshot->'production_source_evidence')='array'
+                                    THEN native.input_snapshot->'production_source_evidence' ELSE '[]' END) original_reference
+                                 WHERE CAST(original_reference.value->'source_revisions' AS {document})
+                                     IS DISTINCT FROM '{{}}'
+                             )
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM {schema}artifact_source_uses native_edge
+                                 WHERE native_edge.artifact_id=a.id
+                             )
+                             AND CAST(op.request_summary->'production_context_source_evidence' AS {document})
+                               IS NOT DISTINCT FROM CAST(native.input_snapshot->'production_context_source_evidence' AS {document})
+                             AND (
+                                 (native.input_snapshot->>'planned_execution' IS NOT NULL
+                                  AND CAST(native.input_snapshot->'production_context_source_evidence'->>'version'
+                                      AS text)='1'
+                                  AND replace(native.input_snapshot->'production_context_source_evidence'->>'node_run_id','-','')
+                                     =replace(CAST(native.id AS text),'-','')
+                                  AND native.input_snapshot->'production_context_source_evidence'->>'plan_id'
+                                     =native.input_snapshot->'planned_execution'->>'plan_id'
+                                  AND native.input_snapshot->'production_context_source_evidence'->>'plan_revision'
+                                     =native.input_snapshot->'planned_execution'->>'plan_revision'
+                                  AND native.input_snapshot->'production_context_source_evidence'->>'plan_hash'
+                                     =native.input_snapshot->'planned_execution'->>'plan_hash'
+                                  AND length(native.input_snapshot->'production_context_source_evidence'->>'source_basis_hash')=64
+                                  AND length(native.input_snapshot->'production_context_source_evidence'->>'execution_identity_hash')=64
+                                  AND CAST(native.input_snapshot->'production_context_source_evidence'->'egress'
+                                      AS {document})=CAST(op.request_summary->'egress_admission' AS {document})
+                                  AND {json_type}(native.input_snapshot->'production_context_source_evidence'->'sources')='array'
+                                  AND {length}(native.input_snapshot->'production_context_source_evidence'->'sources') BETWEEN 1 AND 128
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM {array_each}(CASE
+                                          WHEN {json_type}(native.input_snapshot->'production_context_source_evidence'->'sources')='array'
+                                          THEN native.input_snapshot->'production_context_source_evidence'->'sources'
+                                          ELSE '[]' END) original_context
+                                      WHERE original_context.value->>'native_producer_run_id' IS NULL
+                                  ))
+                                 OR (native.input_snapshot->>'planned_execution' IS NULL
+                                    AND native.input_snapshot->>'plan_control' IS NULL
+                                    AND CAST(native.input_snapshot->'professional_unified' AS {document})='true'
+                                    AND length(native.input_snapshot->>'workbench_request_hash')=64
+                                    AND length(native.input_snapshot->>'plan_fingerprint')=64)
+                             )
+                       )
+                   WHEN s.value->'access'->>'kind'='published_knowledge'
                          AND s.value->'access'->>'source_kind'='knowledge_only'
                    THEN s.value->>'artifact_id' IS NOT NULL OR s.value->>'file_revision_id' IS NOT NULL
                         OR CAST(s.value->'source_revisions' AS {document}) IS DISTINCT FROM '{{}}'

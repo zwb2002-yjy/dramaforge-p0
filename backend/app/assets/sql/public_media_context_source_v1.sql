@@ -24,6 +24,17 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
       AND source.project_id=output.project_id AND source.content_hash=g.grant_info->'selection'->>'artifact_hash'
     WHERE node.node_key IN ('edit_session_render','final_film_assembly')
       AND run.status IN ('completed','completed_after_cancel')
+    UNION ALL
+    SELECT output.id, source.id FROM public.artifacts output
+    JOIN public.node_runs run ON run.id=output.produced_by_run_id AND run.project_id=output.project_id
+    CROSS JOIN LATERAL (VALUES (run.input_snapshot->'production_context_source_evidence'->'sources'),
+      (run.input_snapshot->'render_context_source_evidence'->'grants')) facts(body)
+    CROSS JOIN jsonb_array_elements(CASE WHEN jsonb_typeof(facts.body)='array'
+      THEN facts.body ELSE '[]'::jsonb END) context_info(grant_info)
+    JOIN public.artifacts source ON source.id::text=context_info.grant_info->>'artifact_id'
+      AND source.project_id=output.project_id AND source.content_hash=context_info.grant_info->>'content_hash'
+      AND source.produced_by_run_id::text=context_info.grant_info->>'native_producer_run_id'
+    WHERE run.status IN ('completed','completed_after_cancel')
   ), chain(id,depth) AS (
     SELECT p_root,0 WHERE p_root IS NOT NULL
     UNION
