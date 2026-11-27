@@ -589,6 +589,13 @@ async def _state(world: RevisionWorld) -> dict:
 async def revision_world(
     http_agent, agent_destinations, formal_checkpoint, request, monkeypatch, tmp_path
 ):
+    redis_url = os.environ.get("TEST_DIRECTOR_REDIS_URL")
+    # The official quality runner passes DB 0 as its test service address.
+    # This fixture always uses DB 14, separate from its other test suites.
+    if redis_url not in {"redis://redis-quality:6379/0", "redis://redis-quality:6379/14"}:
+        pytest.fail("in-progress revision requires the isolated quality Redis", pytrace=False)
+    monkeypatch.setenv("REDIS_URL", "redis://redis-quality:6379/14")
+    clear_settings_cache()
     original = http_agent
     created = await original.client.post(
         "/api/v1/projects",
