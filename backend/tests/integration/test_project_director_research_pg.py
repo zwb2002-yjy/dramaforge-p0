@@ -36,6 +36,7 @@ from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.research_discussion import require_discussion_source
+from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.turn_models import DirectorTurn
 from app.execution.models import Artifact
 from app.providers.model_profiles.orm import ProductionModelProfile
@@ -652,8 +653,22 @@ async def test_formal_story_pg_retains_origins_across_threads_and_edits(formal_s
             (world.plan, str(world.attempt))
         }
         forged = FormalStoryReadRef.model_validate({**refs[0], "attempt_id": str(uuid4())})
+        forged_basis = await formal_story_source_basis(
+            db,
+            project=project,
+            actor_id=actor.id,
+            refs=[forged],
+        )
+        assert forged_basis.origins and forged_basis.origins[0].formal_read == forged
         with pytest.raises(AppError) as denied:
-            await formal_story_source_basis(db, project=project, actor_id=actor.id, refs=[forged])
+            await require_source_basis(
+                db,
+                basis=forged_basis,
+                project=project,
+                actor_id=actor.id,
+                thread_id=UUID(scene_thread),
+                model_resolution=dict(saved.model_resolution),
+            )
         assert denied.value.details["code"] == "CONTEXT_SOURCE_UNPROVEN"
         invocation = (
             await db.scalars(
@@ -1041,8 +1056,40 @@ async def test_formal_text_bridge_scope_and_detached_save_pg(formal_story_world)
 
     evidence = results["shot"]["director_evidence"]
     turn_url = f"{path}/director/turns/{evidence['turn_id']}"
-    decision = (await agent.client.get(turn_url)).json()
+    before_start = await agent.client.get(turn_url)
+    assert before_start.status_code == 200, before_start.text
+    execution = UUID(before_start.json()["runtime_execution_id"])
+
+    async def drive_wakeup(kind):
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            pending = (
+                await db.scalars(
+                    select(DirectorRuntimeWakeup).where(
+                        DirectorRuntimeWakeup.runtime_execution_id == execution,
+                        DirectorRuntimeWakeup.kind == kind,
+                        DirectorRuntimeWakeup.completed_at.is_(None),
+                    )
+                )
+            ).one()
+        executed = await director.execute_director_runtime_wakeup({}, str(pending.id))
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            receipt = await db.get(DirectorRuntimeWakeup, pending.id)
+            assert (
+                executed and receipt.completed_at is not None and receipt.dead_letter_at is None
+            ), (
+                kind,
+                receipt.attempt_count,
+                receipt.last_error,
+            )
+
+    await drive_wakeup("start")
+    ready = await agent.client.get(turn_url)
+    assert ready.status_code == 200, ready.text
+    decision = ready.json()
     assert decision["status"] == "awaiting_user"
+    assert decision["runtime_revision"] > 0
     accepted = await agent.client.post(
         f"{path}/director/runtime/turns/{evidence['turn_id']}/decision",
         headers=agent.headers,
@@ -1055,6 +1102,7 @@ async def test_formal_text_bridge_scope_and_detached_save_pg(formal_story_world)
         },
     )
     assert accepted.status_code == 202, accepted.text
+    await drive_wakeup("resume")
     save_url = f"{path}/shots/{shot_id}/design"
     draft_ref = {"turn_id": evidence["turn_id"], "output_hash": decision["output_hash"]}
     save_payload = {
