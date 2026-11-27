@@ -27,6 +27,42 @@ if ($Scenario) {
         Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'sentinel') -Value 'keep'
     }
     $global:QualityLifecycleScenario = $Scenario
+    $global:QualityLifecycleMemoryReads = 0
+    $global:QualityLifecycleBrowserExits = @{}
+    function Read-FixtureAvailableMemory {
+        $global:QualityLifecycleMemoryReads++
+        switch ($global:QualityLifecycleScenario) {
+            'smoke-memory-low' { return 2047 }
+            'smoke-memory-depleted' {
+                if ($global:QualityLifecycleMemoryReads % 2 -eq 0) { return 2047 }
+                return 2048
+            }
+            'smoke-probe-failed' { return }
+            default { return 2048 }
+        }
+    }
+    function Get-CimInstance {
+        return @{ AvailableMBytes = Read-FixtureAvailableMemory }
+    }
+    function Get-Content {
+        [CmdletBinding()]
+        param([string[]]$LiteralPath, [switch]$Raw)
+        if ($LiteralPath -ceq '/proc/meminfo') {
+            $sample = Read-FixtureAvailableMemory
+            if ($null -ne $sample) { "MemAvailable: $($sample * 1024) kB" }
+            return
+        }
+        Microsoft.PowerShell.Management\Get-Content @PSBoundParameters
+    }
+    function Select-String {
+        [CmdletBinding()]
+        param([string[]]$LiteralPath, [string[]]$Pattern, [switch]$Quiet)
+        if ($Quiet -and $global:QualityLifecycleScenario -eq 'smoke-diagnostics-failed' -and
+            (Split-Path -Leaf $LiteralPath[0]) -eq 'browser.log') {
+            throw 'Injected diagnostics read failure.'
+        }
+        Microsoft.PowerShell.Utility\Select-String @PSBoundParameters
+    }
     $realGit = $Scenario.StartsWith('candidate-') -or $Scenario -in @('full-dirty', 'smoke-dirty')
     if ($realGit) {
         # Use real Git archives with caller content that differs from the tested commit.
@@ -87,6 +123,102 @@ if ($Scenario) {
         $command = $args -join ' '
         Add-Content -LiteralPath $global:QualityLifecycleCallsPath -Value $command
         $global:LASTEXITCODE = 0
+        if ($command -match '^container ls .* --filter name=\^/') { return }
+        if ($command -match '^container rm --force ') { return }
+        if ($command -match '^container inspect ' -and $args[-1] -match '^(.*)-(frontend|institution)-browser-([12])$') {
+            $browserExit = $global:QualityLifecycleBrowserExits[$args[-1]]
+            if ($null -eq $browserExit) { throw 'Browser state was inspected without an admission.' }
+            $oom = $global:QualityLifecycleScenario -eq 'smoke-oom-blocked' -or
+                ($global:QualityLifecycleScenario -eq 'candidate-frontend-oom' -and $Matches[2] -eq 'frontend' -and $Matches[3] -eq '1')
+            "$($Matches[1])|$(@{ OOMKilled = $oom; ExitCode = $browserExit; Status = 'exited' } | ConvertTo-Json -Compress)"
+            return
+        }
+        if ($command -match '^network inspect .* (df-quality-[a-z0-9-]+-institution-[12])_institution-quality$') {
+            $internal = if ($global:QualityLifecycleScenario -in @('smoke-noninternal', 'candidate-noninternal', 'institution-network-failed')) { 'false' } else { 'true' }
+            "$internal|$($Matches[1])"
+            return
+        }
+        if ($command -match ' run .*--name ([a-z0-9-]+)-(frontend|institution)-browser-([12]) (frontend-quality|institution-browser-quality)\b') {
+            $scope = $Matches[1]
+            $kind = $Matches[2]
+            $number = [int]$Matches[3]
+            $browser = "$scope-$kind-browser-$number"
+            $isSmoke = $global:QualityLifecycleScenario.StartsWith('smoke-')
+            if ($env:QUALITY_BACKEND_IMAGE -cne ('sha256:' + ('a' * 64)) -or
+                $env:QUALITY_FRONTEND_IMAGE -cne ('sha256:' + ('b' * 64))) { throw 'Browser attempt changed immutable images.' }
+            if ($isSmoke -and ($args[-3] -cne '/workspace/frontend/tests/institution/journey.spec.ts' -or
+                $args[-2] -cne ('d' * 40) -or $args[-1] -cne '^/workspace/frontend/tests/institution/journey\.spec\.ts$')) {
+                throw 'Smoke failed to anchor the spec selection and image blob.'
+            }
+            $testOutput = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results/institution/journey'
+            New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
+            foreach ($name in 'test-failed-1.png', 'episode-1.mp4', 'episode-1.srt', 'poster.png', 'error-context.md') {
+                Set-Content -LiteralPath (Join-Path $testOutput $name) -Value 'fixture'
+            }
+            $trace = Join-Path $testOutput 'trace.zip'
+            if ($global:QualityLifecycleScenario -in @('smoke-trace-recover', 'smoke-exit0-trace') -and $number -eq 1) {
+                [IO.File]::WriteAllBytes($trace, [byte[]](0x50, 0x4b, 3, 4, 1, 2))
+                if ($global:QualityLifecycleScenario -eq 'smoke-trace-recover') { $global:LASTEXITCODE = 1 }
+            } else {
+                $zip = [IO.Compression.ZipFile]::Open($trace, [IO.Compression.ZipArchiveMode]::Create)
+                try {
+                    $entry = $zip.CreateEntry('test.trace', [IO.Compression.CompressionLevel]::NoCompression)
+                    $stream = $entry.Open()
+                    try { $stream.Write([byte[]](1, 2, 3), 0, 3) } finally { $stream.Dispose() }
+                } finally { $zip.Dispose() }
+                if ($global:QualityLifecycleScenario -eq 'smoke-exit0-short-entry' -and $number -eq 1) {
+                    # Keep the ZIP directory readable but claim more bytes than the entry contains.
+                    $zipBytes = [IO.File]::ReadAllBytes($trace)
+                    $directory = [BitConverter]::ToInt32($zipBytes, $zipBytes.Length - 22 + 16)
+                    if ([BitConverter]::ToUInt32($zipBytes, $directory) -ne 0x02014b50) {
+                        throw 'Native fixture did not produce a ZIP directory entry.'
+                    }
+                    [Array]::Copy([BitConverter]::GetBytes([uint32]32), 0, $zipBytes, $directory + 24, 4)
+                    [IO.File]::WriteAllBytes($trace, $zipBytes)
+                }
+                if ($global:QualityLifecycleScenario -in @('smoke-oom-blocked', 'smoke-exit137')) { $global:LASTEXITCODE = 137 }
+                if ($global:QualityLifecycleScenario -in @('smoke-browser-failed', 'institution-browser-failed') -and $kind -eq 'institution') { $global:LASTEXITCODE = 29 }
+                if ($global:QualityLifecycleScenario -eq 'smoke-browser-failed') {
+                    'Error: expected trace.zip: file is truncated'
+                    '    Expected: "ENOMEM: not enough memory, read"'
+                    '    AssertionError: expected Error: ENOMEM: not enough memory, read'
+                }
+                if ($global:QualityLifecycleScenario -eq 'candidate-frontend-oom' -and $kind -eq 'frontend' -and $number -eq 1) { $global:LASTEXITCODE = 137 }
+                if ($global:QualityLifecycleScenario -in @('smoke-oom-recover', 'smoke-exit0-enomem') -and $number -eq 1) {
+                    if ($global:QualityLifecycleScenario -eq 'smoke-oom-recover') {
+                        $global:LASTEXITCODE = 1
+                        'institution-browser-quality-1 | Error: browserContext._wrapApiCall: ENOMEM: not enough memory, read'
+                    } else { 'npm error code ENOMEM' }
+                }
+                if ($global:QualityLifecycleScenario -eq 'smoke-exit0-trace-log' -and $number -eq 1) {
+                    'Error: trace.zip: End of central directory record signature not found'
+                }
+                if ($global:QualityLifecycleScenario -eq 'candidate-image-drift' -and $kind -eq 'institution') {
+                    $global:LASTEXITCODE = 1
+                    'Error: apiRequestContext._wrapApiCall: ENOMEM: not enough memory, read'
+                }
+                if ($global:QualityLifecycleScenario -eq 'candidate-oom-caller-drift' -and $kind -eq 'institution') {
+                    Set-Content -LiteralPath (Join-Path $ScenarioRoot 'operator-probe.txt') -Value 'appeared before retry'
+                    $global:LASTEXITCODE = 1
+                    'Error: apiRequestContext._wrapApiCall: ENOMEM: not enough memory, read'
+                }
+            }
+            if ($kind -eq 'institution' -and $global:QualityLifecycleScenario -eq 'candidate-drift-dirty') {
+                Set-Content -LiteralPath (Join-Path $ScenarioRoot 'operator-probe.txt') -Value 'appeared during the run'
+            }
+            if ($kind -eq 'institution' -and $global:QualityLifecycleScenario -eq 'candidate-drift-head') {
+                git -C $ScenarioRoot -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null commit --allow-empty --quiet -m drift
+                if ($LASTEXITCODE -ne 0) { throw 'Cannot move caller HEAD during the fixture.' }
+            }
+            $global:QualityLifecycleBrowserExits[$browser] = $global:LASTEXITCODE
+            if ($global:LASTEXITCODE -ne 0) { '  1 failed' }
+            elseif ($isSmoke) {
+                '  3 passed (41s)'
+                if ($global:QualityLifecycleScenario -eq 'smoke-success') { 'npm notice browser results saved' }
+            }
+            else { '  11 passed (100s)' }
+            return
+        }
         if ($global:QualityLifecycleScenario.StartsWith('candidate-')) {
             if ($command -match '^(container|network|volume) ls .*label=com\.docker\.compose\.project=df-quality-lifecycle-test') {
                 if (($global:QualityLifecycleScenario -eq 'candidate-existing-scope' -and $args[0] -eq 'volume') -or
@@ -117,12 +249,15 @@ if ($Scenario) {
                 "$internal|df-quality-lifecycle-test"
                 return
             }
-            if ($command -notmatch '^compose --env-file .*isolated\.env --project-directory .*candidate-source -p df-quality-lifecycle-test -f .*candidate-source[\\/]docker-compose\.quality\.yml ') {
+            if ($command -notmatch '^compose --env-file .*isolated\.env --project-directory .*candidate-source -p df-quality-lifecycle-test(?:-institution-[12])? -f .*candidate-source[\\/]docker-compose\.quality\.yml ') {
                 throw 'Candidate Compose read caller resources or .env.'
             }
             if ($env:QUALITY_BACKEND_IMAGE -cne ('sha256:' + ('a' * 64)) -or
                 $env:QUALITY_FRONTEND_IMAGE -cne ('sha256:' + ('b' * 64))) { throw 'Candidate used unpinned images.' }
             if ($command -match ' ps -q ') { 'synthetic-container'; return }
+            if ($command -match ' run --rm --no-deps backend-quality$') {
+                Set-Content -LiteralPath (Join-Path $env:QUALITY_CONTRACT_DIR 'openapi.json') -Value '{}'
+            }
             if ($command -match ' exec -T institution-api-quality ') {
                 if ($command -notmatch 'dramaforge_director_checkpoint' -or $command -notmatch 'rolbypassrls') {
                     throw 'Candidate omitted the application and checkpoint role checks.'
@@ -131,17 +266,14 @@ if ($Scenario) {
                 else { '{"role":"fixture"}' }
                 return
             }
-            if ($command -match ' run --rm --no-deps institution-browser-quality$') {
-                if ($global:QualityLifecycleScenario -eq 'candidate-drift-dirty') {
-                    Set-Content -LiteralPath (Join-Path $ScenarioRoot 'operator-probe.txt') -Value 'appeared during the run'
+            if ($command -match ' run .*institution-bootstrap-quality$' -and $global:QualityLifecycleScenario -eq 'candidate-bootstrap-cancel') { $global:LASTEXITCODE = 130 }
+            if ($command -match ' down --volumes --remove-orphans$') {
+                $global:QualityLifecycleDown = $true
+                if ($global:QualityLifecycleScenario -eq 'candidate-image-drift' -and
+                    $command -match ' -p df-quality-lifecycle-test-institution-1 ') {
+                    $env:QUALITY_FRONTEND_IMAGE = 'sha256:' + ('c' * 64)
                 }
-                if ($global:QualityLifecycleScenario -eq 'candidate-drift-head') {
-                    git -C $ScenarioRoot -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null commit --allow-empty --quiet -m drift
-                    if ($LASTEXITCODE -ne 0) { throw 'Cannot move caller HEAD during the fixture.' }
-                }
-                '  11 passed (100s)'
             }
-            if ($command -match ' down --volumes --remove-orphans$') { $global:QualityLifecycleDown = $true }
             return
         }
         if ($global:QualityLifecycleScenario.StartsWith('smoke-')) {
@@ -155,27 +287,11 @@ if ($Scenario) {
                 "$internal|$($Matches[1])"
                 return
             }
-            if ($command -notmatch '^compose --env-file .*isolated\.env .* -p df-quality-cccccccc-spec-[a-f0-9]{12} ') {
+            if ($command -notmatch '^compose --env-file .*isolated\.env .* -p df-quality-cccccccc-spec-[a-f0-9]{12}-institution-[12] ') {
                 throw 'Smoke attempted to use an inherited or external resource scope.'
             }
             if ($command -match ' up ' -and $command -notmatch 'up .*--no-build .*--pull never') {
                 throw 'Smoke attempted to build or pull images.'
-            }
-            if ($command -match ' run .*institution-browser-quality ') {
-                if ($args[-3] -cne '/workspace/frontend/tests/institution/journey.spec.ts' -or
-                    $args[-2] -cne ('d' * 40) -or
-                    $args[-1] -cne '^/workspace/frontend/tests/institution/journey\.spec\.ts$') {
-                    throw 'Smoke failed to anchor the spec selection and image blob.'
-                }
-                $testOutput = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results/institution/journey'
-                New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
-                foreach ($name in 'test-failed-1.png', 'trace.zip', 'episode-1.mp4', 'episode-1.srt', 'poster.png', 'error-context.md') {
-                    Set-Content -LiteralPath (Join-Path $testOutput $name) -Value 'fixture'
-                }
-                if ($global:QualityLifecycleScenario -eq 'smoke-browser-failed') {
-                    $global:LASTEXITCODE = 29
-                    '  1 failed'
-                } else { '  3 passed (41s)' }
             }
             return
         }
@@ -295,6 +411,11 @@ $scenarios += @('smoke-success', 'smoke-browser-failed', 'smoke-resources-owned'
 $scenarios += @('candidate-success', 'candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision',
     'candidate-noninternal', 'candidate-db-failed', 'candidate-cleanup-remnant')
 $scenarios += @('full-dirty', 'candidate-dirty', 'smoke-dirty', 'candidate-drift-head', 'candidate-drift-dirty')
+$scenarios += @('smoke-memory-low', 'smoke-memory-depleted', 'smoke-probe-failed', 'smoke-oom-recover',
+    'smoke-trace-recover', 'smoke-oom-blocked', 'smoke-exit137', 'candidate-frontend-oom',
+    'candidate-bootstrap-cancel', 'candidate-oom-caller-drift')
+$scenarios += @('smoke-exit0-trace', 'smoke-exit0-enomem', 'smoke-diagnostics-failed', 'candidate-image-drift')
+$scenarios += @('smoke-exit0-short-entry', 'smoke-exit0-trace-log')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
     $sourceRoot = Join-Path $testRoot 'offline-source'
@@ -474,6 +595,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/run_quality_in_docker.ps1') -Destination (Join-Path $caseRoot 'scripts')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/run_institution_checks.ps1') -Destination (Join-Path $caseRoot 'scripts')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/quality_output.ps1') -Destination (Join-Path $caseRoot 'scripts')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/quality_browser.ps1') -Destination (Join-Path $caseRoot 'scripts')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify_offline_install.ps1') -Destination (Join-Path $caseRoot 'scripts')
         $previousPreference = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
@@ -494,7 +616,13 @@ try {
             continue
         }
         if ($name.StartsWith('candidate-')) {
-            $expectedCode = switch ($name) { 'candidate-success' { 0 }; 'candidate-db-failed' { 37 }; default { 1 } }
+            $expectedCode = switch ($name) {
+                'candidate-success' { 0 }
+                'candidate-frontend-oom' { 0 }
+                'candidate-db-failed' { 37 }
+                'candidate-bootstrap-cancel' { 130 }
+                default { 1 }
+            }
             if ($resultCode -ne $expectedCode) { throw "${name}: expected exit $expectedCode, got $resultCode. $result" }
             $callsFile = Join-Path $caseRoot 'calls.txt'
             $calls = if (Test-Path -LiteralPath $callsFile) { Get-Content -LiteralPath $callsFile -Raw } else { '' }
@@ -503,7 +631,7 @@ try {
                 (-not $owns -and $calls -match 'compose .* (up|run) ')) { throw "${name}: improper resource ownership." }
             $githubOutput = Join-Path $caseRoot 'github-output.txt'
             if ((Test-Path -LiteralPath $githubOutput) -ne $owns -or
-                ($owns -and (Get-Content -LiteralPath $githubOutput).Trim() -cne 'cleanup_owned=true')) {
+                ($owns -and 'cleanup_owned=true' -notin (Get-Content -LiteralPath $githubOutput))) {
                 throw "${name}: incorrect CI cancellation ownership receipt."
             }
             if ($name -in @('candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision')) {
@@ -523,7 +651,7 @@ try {
                     throw "${name}: incorrect sealed source lifetime."
                 }
             }
-            if ($name -eq 'candidate-success') {
+            if ($name -in @('candidate-success', 'candidate-frontend-oom')) {
                 if ($summary.institution_last_line.Trim() -cne '11 passed (100s)' -or
                     $summary.end_head -cne $summary.head -or -not $summary.end_worktree_clean -or
                     $summary.stage_exits.backend_quality -ne 0 -or $summary.stage_exits.frontend_quality -ne 0 -or
@@ -534,7 +662,7 @@ try {
                 }
             }
             if ($name -in @('candidate-noninternal', 'candidate-db-failed') -and
-                $calls -match ' run --rm --no-deps institution-browser-quality') { throw "${name}: rejected institution reached the browser." }
+                $calls -match ' run .*--name .* institution-browser-quality') { throw "${name}: rejected institution reached the browser." }
             if ($name -eq 'candidate-cleanup-remnant' -and $summary.remaining_resources.container -ne 1) {
                 throw 'Candidate did not certify cleanup counts.'
             }
@@ -544,32 +672,119 @@ try {
                     $summary.end_worktree_clean -ne $headChanged -or $summary.stage_exits.institution_browser -ne 0 -or
                     $summary.stage_exits.cleanup -ne 0) { throw "${name}: caller drift was not enforced." }
             }
+            if ($name -eq 'candidate-frontend-oom') {
+                $attempts = $summary.browser_groups.frontend.attempts
+                if ($attempts.Count -ne 2 -or $attempts[0].outcome -ne 'environment_oom' -or
+                    'container_oom_killed' -notin $attempts[0].environment_reasons -or $attempts[1].outcome -ne 'passed' -or
+                    $attempts[0].image_ids.frontend -ne $attempts[1].image_ids.frontend -or
+                    [regex]::Matches($calls,' run --rm --no-deps backend-quality').Count -ne 1 -or
+                    $summary.browser_groups.institution.attempts.Count -ne 1 -or
+                    'browser_environment_retry=true' -notin (Get-Content -LiteralPath $githubOutput) -or
+                    -not (Test-Path -LiteralPath (Join-Path $output 'playwright-results/frontend-attempt-1/browser.log'))) {
+                    throw 'Full failed to preserve the first browser OOM or repeated a passed gate.'
+                }
+            }
+            if ($name -eq 'candidate-bootstrap-cancel') {
+                $attempt = $summary.browser_groups.institution.attempts[0]
+                if ($attempt.browser_started -or $attempt.cleanup_exit -ne 0 -or
+                    $summary.browser_groups.institution.attempts.Count -ne 1 -or
+                    'institution_project_1=df-quality-lifecycle-test-institution-1' -notin (Get-Content -LiteralPath $githubOutput) -or
+                    $calls -notmatch '-p df-quality-lifecycle-test-institution-1 .* down --volumes --remove-orphans') {
+                    throw 'The interrupted setup did not grant or perform its exact child cleanup.'
+                }
+            }
+            if ($name -eq 'candidate-oom-caller-drift') {
+                $group = $summary.browser_groups.institution
+                if ($group.outcome -ne 'caller_changed' -or $group.attempts.Count -ne 1 -or
+                    $group.attempts[0].outcome -ne 'environment_oom' -or $group.attempts[0].cleanup_exit -ne 0 -or
+                    $group.retry_caller.end_worktree_clean -ne $false -or $calls -match '-p df-quality-lifecycle-test-institution-2 ') {
+                    throw 'The environmental retry ran against changed caller inputs.'
+                }
+            }
+            if ($name -eq 'candidate-image-drift') {
+                $group = $summary.browser_groups.institution
+                if ($group.outcome -ne 'image_identity_changed' -or $group.attempts.Count -ne 1 -or
+                    $group.image_ids.frontend -cne $group.attempts[0].image_ids.frontend -or
+                    $group.attempts[0].cleanup_exit -ne 0 -or $calls -match '-p df-quality-lifecycle-test-institution-2 ') {
+                    throw 'The environmental retry ran with a changed frontend image.'
+                }
+            }
             Write-Output "PASS $name"
             continue
         }
         if ($name.StartsWith('smoke-')) {
-            $expected = switch ($name) { 'smoke-success' { 0 }; 'smoke-browser-failed' { 29 }; default { 1 } }
+            $expected = switch ($name) {
+                { $_ -in @('smoke-success','smoke-oom-recover','smoke-trace-recover') -or $_.StartsWith('smoke-exit0-') } { 0 }
+                { $_ -in @('smoke-memory-low','smoke-memory-depleted','smoke-probe-failed','smoke-oom-blocked') } { 75 }
+                'smoke-browser-failed' { 29 }
+                'smoke-exit137' { 137 }
+                default { 1 }
+            }
             if ($resultCode -ne $expected) { throw "${name}: expected exit $expected, got $resultCode. $result" }
             $callsPath = Join-Path $caseRoot 'calls.txt'
             $calls = if (Test-Path -LiteralPath $callsPath) { Get-Content -LiteralPath $callsPath -Raw } else { '' }
-            $owns = $name -in @('smoke-success', 'smoke-browser-failed', 'smoke-noninternal')
+            $owns = $name -notin @('smoke-resources-owned', 'smoke-spec-escape', 'smoke-parent-link', 'smoke-memory-low', 'smoke-probe-failed')
             if ([bool]($calls -match ' down --volumes --remove-orphans') -ne $owns) { throw "${name}: incorrect scope cleanup." }
             if (-not $owns -and $calls -match ' (up|run) ') { throw "${name}: rejected preflight started a stack." }
             if ((Get-Content -LiteralPath (Join-Path $caseRoot 'outside/sentinel') -Raw).Trim() -ne 'keep') {
                 throw "${name}: unrelated data changed."
             }
-            if ($owns) {
+            if ($owns -or $expected -eq 75) {
                 $output = Get-ChildItem -LiteralPath (Join-Path $caseRoot 'tmp/quality-contract') -Directory
                 $summary = Get-Content -LiteralPath (Join-Path $output.FullName 'summary.json') -Raw | ConvertFrom-Json
                 if ($summary.head -cne ('c' * 40) -or -not $summary.worktree_clean -or
                     $summary.end_head -cne $summary.head -or -not $summary.end_worktree_clean -or
-                    $summary.exit -ne $expected -or $summary.cleanup_exit -ne 0) { throw "${name}: incorrect summary." }
+                    $summary.exit -ne $expected -or ($owns -and $summary.cleanup_exit -ne 0)) { throw "${name}: incorrect summary." }
                 $files = @(Get-ChildItem -LiteralPath $output.FullName -Recurse -File -Force)
                 if ($files.Name -match '(?:test-failed-1\.png$|trace\.zip$|^isolated\.env$)') { throw "${name}: disposable output retained." }
                 $keptMedia = @($files | Where-Object Extension -in @('.mp4', '.srt')).Count
-                if ($name -eq 'smoke-success' -and ($summary.passed -ne 3 -or $keptMedia -ne 2 -or 'poster.png' -notin $files.Name)) { throw 'Smoke lost verified media.' }
+                if ($expected -eq 0 -and ($summary.passed -ne 3 -or $keptMedia -ne 2 -or 'poster.png' -notin $files.Name)) { throw 'Smoke lost verified media.' }
                 if ($name -eq 'smoke-browser-failed' -and ('error-context.md' -notin $files.Name -or $keptMedia -ne 0 -or 'poster.png' -in $files.Name)) { throw 'Smoke did not retain only failure diagnostics.' }
                 if ($name -eq 'smoke-noninternal' -and $calls -match ' run ') { throw 'Non-internal network admitted application services.' }
+                $attempts = $summary.attempts
+                if ($name -eq 'smoke-success' -and ($attempts[0].browser_last_line -cne 'npm notice browser results saved' -or
+                    $attempts[0].passed -ne 3)) { throw 'Browser log tail hid the passing test count.' }
+                if ($expected -eq 75 -and ($summary.outcome -ne 'environment_blocked' -or $attempts.Count -ne 2 -or $summary.passed -ne 0)) {
+                    throw "${name}: two environmental failures were not recorded as blocked."
+                }
+                if ($name -in @('smoke-memory-low', 'smoke-memory-depleted', 'smoke-probe-failed')) {
+                    $why = if ($name -eq 'smoke-probe-failed') { 'memory_probe_failed' } else { 'memory_below_minimum' }
+                    if ($calls -match ' run .*--name .* institution-browser-quality' -or $attempts[0].browser_started -or
+                        $attempts[1].browser_started -or $why -notin $attempts[0].environment_reasons -or
+                        $why -notin $attempts[1].environment_reasons) { throw "${name}: memory preflight admitted a browser." }
+                    if ($name -eq 'smoke-memory-depleted' -and ($attempts[0].memory_checks.Count -ne 2 -or
+                        $attempts[0].memory_checks[0].available_mib -ne 2048 -or $attempts[0].memory_checks[1].available_mib -ne 2047)) {
+                        throw 'Institution did not recheck memory after dependencies and role were ready.'
+                    }
+                }
+                if ($name -in @('smoke-oom-recover', 'smoke-trace-recover', 'smoke-oom-blocked') -or $name.StartsWith('smoke-exit0-')) {
+                    $why = switch ($name) {
+                        { $_ -in @('smoke-oom-recover','smoke-exit0-enomem') } { 'memory_error_log' }
+                        { $_ -in @('smoke-trace-recover','smoke-exit0-trace','smoke-exit0-short-entry') } { 'trace_zip_invalid' }
+                        'smoke-exit0-trace-log' { 'trace_truncated_log' }
+                        default { 'container_oom_killed' }
+                    }
+                    if ($attempts.Count -ne 2 -or $attempts[0].outcome -ne 'environment_oom' -or $why -notin $attempts[0].environment_reasons -or
+                        $attempts[0].project -eq $attempts[1].project -or $attempts[0].image_ids.frontend -ne $attempts[1].image_ids.frontend -or
+                        $attempts[0].cleanup_exit -ne 0 -or $attempts[1].cleanup_exit -ne 0 -or
+                        -not (Test-Path -LiteralPath (Join-Path $output.FullName 'playwright-results/institution-attempt-1/browser.log')) -or
+                        -not (Test-Path -LiteralPath (Join-Path $output.FullName 'playwright-results/institution-attempt-1/playwright-results/institution/journey/error-context.md'))) {
+                        throw "${name}: missing isolated retry or original diagnostics."
+                    }
+                    if ($name.StartsWith('smoke-exit0-') -and ($attempts[0].browser_exit -ne 0 -or $attempts[0].exit -eq 0)) {
+                        throw "${name}: reported browser success overrode actual environmental evidence."
+                    }
+                }
+                if ($name -in @('smoke-exit137', 'smoke-browser-failed') -and
+                    ($attempts.Count -ne 1 -or $summary.outcome -ne 'product_failed' -or $attempts[0].environment_reasons.Count)) {
+                    throw 'An ordinary failure, without runtime memory or trace evidence, was retried.'
+                }
+                if ($name -eq 'smoke-diagnostics-failed' -and ($attempts.Count -ne 1 -or
+                    $summary.outcome -ne 'diagnostics_failed' -or $summary.passed -ne 0 -or
+                    $attempts[0].browser_exit -ne 0 -or -not $attempts[0].diagnostics_error -or
+                    $attempts[0].environment_reasons.Count)) {
+                    throw 'Unreadable diagnostics counted as a pass or an environmental retry.'
+                }
             }
             Write-Output "PASS $name"
             continue

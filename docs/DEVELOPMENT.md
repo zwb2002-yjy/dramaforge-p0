@@ -109,7 +109,7 @@ Unit、PG Integration 与 E2E 即使操作相似，也可能保护不同风险�
 | 对象 | 保留边界与收尾 |
 |---|---|
 | 日常修改记录 | Git 保存代码变更，对话给出本批结果；不额外生成逐次修改台账、日期报告、源码快照或清理证明文件 |
-| 普通成功测试输出 | 消费完即清理本次日志副本、截图、trace、JSON/HTML 报告和中间合同文件；不只限于定向测试，普通本地 Full 同样适用 |
+| 普通成功测试输出 | 消费完清理本次临时日志、截图、trace、报告和中间合同文件。Full 摘要、环境重试证据和机构冒烟媒体按下文入口约定保留 |
 | 失败诊断 | 只保留当前仍需排查的最小复现材料；问题解决或该任务/旧环境已明确废弃后清理，不要求为已废弃环境重新复现成功才能删除 |
 | 正式候选证据 | 仅在该候选仍待评审、仍被有效发布引用或被明确要求归档时保留；废弃候选可整批清理，并停止引用其通过结论，不为每次开发构建建立正式证据包 |
 | 旧实例数据、备份、真实生成样本 | 属于已明确弃用且无恢复/交付需要的旧环境时，列入一次历史清理批次；不默认先复制到另一处或重新压缩归档。当前作品、活跃数据库和对象存储另行处理 |
@@ -227,7 +227,8 @@ CI/Release 用 run ID 和 attempt 绑定项目。显式设置 `COMPOSE_PROJECT_N
 通过 `QUALITY_BACKEND_IMAGE` / `QUALITY_FRONTEND_IMAGE` 使用本次 ID；共享标签被其他构建
 覆盖也不会切换执行源码。不同运行仍必须使用独立项目和输出目录；不要对活跃任务做全局 prune。
 Playwright 结果写入该目录的 `playwright-results/`。普通 Full 在全部检查及容器回收成功后，
-清理本次独占且位于仓库 `tmp/` 内的临时输出，保留 `summary.json` 和归属标记；两个固定质量镜像保留，供后续构建与
+清理本次独占且位于仓库 `tmp/` 内的临时输出，保留 `summary.json` 和归属标记。发生浏览器环境重试时，
+即使最终通过也保留该次浏览器结果及首次失败日志和错误上下文。两个固定质量镜像保留，供后续构建与
 发布步骤复用，不再逐次创建并删除项目镜像。固定标签不等于 Docker 层缓存自动清空，
 也不授权清除其他任务的旧镜像或全局 prune。
 失败、中断和容器回收失败保留输出与镜像。已有非空目录仍拒绝覆盖；外部路径不自动删除，
@@ -240,8 +241,8 @@ OCI revision、机构内网、低权数据库角色和本次资源回收。启�
 否则不调用 Docker、不创建输出目录。`summary.json` 记录调用工作树起止的 HEAD 和 clean 状态，单列归档候选，
 并记录实际镜像、各阶段退出及最终清理结果。本次运行中调用方 HEAD 或 clean 状态发生变化时判为失败。
 需保留测试产物时加 `-KeepArtifacts`。
-CI/Release 仅在失败时上传已有结果，普通失败证据在远端保留 7 天（workflow `retention-days: 7`）；
-正式发布制品按发布流程另行管理。
+CI/Release 在运行失败或发生浏览器环境重试时上传已有浏览器结果和摘要，证据在远端保留 7 天
+（workflow `retention-days: 7`）。正式发布制品按发布流程另行管理。
 本地失败原件及显式保留的候选输出按上述生命周期收尾，不自动回收其他任务目录。
 普通 docs-only 改动不因新增验收文字就运行完整门。
 
@@ -416,6 +417,8 @@ CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果
 通过现有 npm 脚本传入 `--config playwright.institution.config.ts`。配置只接受隔离 API 地址，业务测试保留真实受理与持久化验证，所有必需用例均运行。
 
 新增或修改机构 spec，在集成候选前必须先用干净工作树冒烟该 spec。将 `QUALITY_BACKEND_IMAGE` 与 `QUALITY_FRONTEND_IMAGE` 设为由当前 HEAD 构建的不可变镜像 ID（构建时加 `--label org.opencontainers.image.revision=<HEAD>`），再执行 `./scripts/run_institution_checks.ps1 -Spec frontend/tests/institution/complete-film.spec.ts`。此定向结果不替代 Full。
+冒烟成功后清理本次截图与 trace，保留已校验的媒体、日志和摘要。失败尝试仅保留现有的 `error-context.md`、
+诊断日志及必要的运行摘要和归属标记。
 
 原 `docker-compose.quality.yml` 和 Full 协调脚本使用候选对应的隔离 fixture 服务：
 institution-api-quality、institution-dispatcher-quality、institution-worker-default/director/heavy-quality、
@@ -426,7 +429,14 @@ institution-upstream-quality、institution-browser-quality。它们复用业务�
 新测试库/桶与其他quality测试隔离，Redis使用独立DB14；institution-bootstrap-quality只接受固定合成目标、拒绝已有同名库，
 执行迁移并核对app/checkpoint角色不绕过RLS。清理由Full现有资源所有权检查负责，不能用于现有实例。
 
-Full 在同一次运行中启动这组服务、核对就绪、执行机构浏览器套件并收集退出码。任一失败都使本次 Full 失败。
+Full 在同一次运行中启动这组服务、核对就绪、执行机构浏览器套件并收集退出码。任一必需阶段最终未通过，
+本次 Full 不通过。
+浏览器组启动前须有至少 2048 MiB 可用内存。Windows 读取宿主 `AvailableMBytes`，Linux 读取 `MemAvailable`。
+机构阶段在依赖健康及低权角色检查后再次读数。低于阈值或读数失败时不启动浏览器。
+确认的 `ENOMEM`、容器 `OOMKilled` 或截断的 Playwright trace 记录为 `environment_oom`，同一候选与镜像至多补跑一次该组。
+即使浏览器退出 0，也须核对这些证据。诊断读取失败时记录 `diagnostics_failed`，不据此推断 OOM。
+机构补跑使用新的 Compose 项目和夹具数据库。摘要逐次记录可用内存、容器状态、失败原因和清理结果，保留首次日志和错误上下文。
+两次均无法完成环境验证时记录 `environment_blocked` 并退出 75。没有环境证据的产品失败直接返回，已通过的前置 Full 阶段不重跑。
 机构套件覆盖注册、项目内容、合成文件处理与读回、浏览器刷新持久性、跨用户隔离、项目意图、知识和图文引用。
 作品旅程与受控生成通过各自的用例和运行证据验收。该套件使用合成资料和计数 Mock 上游。部署后 Nginx、正式镜像和目标机检查分别留证。
 隔离测试中的 Worker 就绪使用队列心跳。

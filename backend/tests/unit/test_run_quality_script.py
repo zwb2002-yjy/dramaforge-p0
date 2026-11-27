@@ -35,11 +35,26 @@ def test_ci_and_release_invoke_unfiltered_full_gate() -> None:
         assert gates[0]["run"] == expected
         assert "continue-on-error" not in gates[0]
         # CI cancellation can bypass script finally; retain a runner cleanup fallback.
-        assert any(
-            step.get("if") == "always() && steps.quality.outputs.cleanup_owned == 'true'"
-            and "down --volumes --remove-orphans" in step.get("run", "")
-            for step in steps
+        cleanup = next(
+            step for step in steps
+            if step.get("if") == "always() && steps.quality.outputs.cleanup_owned == 'true'"
         )
+        assert cleanup["env"] == {
+            "INSTITUTION_PROJECT_1": "${{ steps.quality.outputs.institution_project_1 }}",
+            "INSTITUTION_PROJECT_2": "${{ steps.quality.outputs.institution_project_2 }}",
+        }
+        assert (
+            '"$COMPOSE_PROJECT_NAME"-institution-1|"$COMPOSE_PROJECT_NAME"-institution-2)'
+            in cleanup["run"]
+        )
+        script = cleanup["run"]
+        down = "down --volumes --remove-orphans"
+        assert f'docker compose -p "$project" -f docker-compose.quality.yml {down}' in script
+        assert f"docker compose -f docker-compose.quality.yml {down}" in script
+        evidence = next(
+            step for step in steps if step.get("name") == "Preserve failed browser evidence"
+        )
+        assert "steps.quality.outputs.browser_environment_retry == 'true'" in evidence["if"]
 
 
 def test_institution_business_processes_use_only_the_isolated_proxy() -> None:

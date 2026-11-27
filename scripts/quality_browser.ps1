@@ -1,0 +1,264 @@
+# Browser groups may retry environmental failures once, without replaying other gates.
+function Get-QualityAvailableMemory {
+    if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+        $value = (Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop).AvailableMBytes
+        if ($null -eq $value -or [string]$value -notmatch '^[0-9]+$') { throw 'Windows AvailableMBytes could not be read.' }
+        return @{ available_mib = [long]$value; source = 'Windows AvailableMBytes' }
+    }
+    $line = Get-Content -LiteralPath '/proc/meminfo' -ErrorAction Stop | Where-Object { $_ -match '^MemAvailable:' } | Select-Object -First 1
+    if ($line -notmatch '^MemAvailable:\s+([0-9]+)\s+kB$') { throw 'Linux MemAvailable could not be read.' }
+    return @{ available_mib = [long][Math]::Floor([long]$Matches[1] / 1024); source = 'Linux MemAvailable' }
+}
+
+function Test-QualityBrowserMemory([Collections.IDictionary]$Attempt, [string]$Phase) {
+    try { $reading = Get-QualityAvailableMemory }
+    catch {
+        $Attempt.memory_checks += @{ phase = $Phase; error = $_.Exception.Message }
+        $Attempt.environment_reasons += 'memory_probe_failed'
+        return $false
+    }
+    $Attempt.memory_checks += @{ phase = $Phase; available_mib = $reading.available_mib; source = $reading.source; minimum_mib = 2048 }
+    Write-Host "Browser memory $Phase $($reading.available_mib) MiB ($($reading.source)); minimum 2048 MiB."
+    if ($reading.available_mib -ge 2048) { return $true }
+    $Attempt.environment_reasons += 'memory_below_minimum'
+    return $false
+}
+
+function Invoke-QualityBrowserCompose([string[]]$Compose, [string[]]$Arguments, [string]$Log) {
+    $ErrorActionPreference = 'Continue'
+    docker @Compose @Arguments 2>&1 | Tee-Object -FilePath $Log -Append | Out-Host
+    return $LASTEXITCODE
+}
+
+function Get-QualityBrowserFailureSignals([string]$Output) {
+    $prefix = '^\s*(?:[a-z0-9_.-]+\s*\|\s*)?'
+    $memoryMessages = @(
+        '(?:(?:Error|SystemError|OSError):\s*(?:(?:apiRequestContext|browserContext)\.[a-z0-9_]+:\s*)?)?ENOMEM:\s*(?:not enough memory|cannot allocate memory|out of memory)\b',
+        '(?:Error:\s*)?spawn(?:\s+\S+)?\s+ENOMEM\s*$',
+        'npm\s+(?:error|ERR!)\s+code\s+ENOMEM\s*$',
+        'FATAL ERROR:.*\bJavaScript heap out of memory\b'
+    )
+    $memoryError = $prefix + '(?:' + ($memoryMessages -join '|') + ')'
+    $traceError = $prefix + '(?:Error:\s*|Error (?:reading|loading)\s+|Playwright trace error:\s*)' +
+        '(?:Playwright trace|\S*\btrace\.zip)(?:\s+is truncated|\s*:\s*' +
+        '(?:end of central directory|unexpected end of (?:file|data|archive)|(?:file|archive) is truncated))\b'
+    $files = @(Get-QualityOutputEntries $Output | Where-Object { -not $_.PSIsContainer })
+    foreach ($file in $files) {
+        if ($file.Extension -eq '.log' -and $file.Name -in @('browser.log', 'startup.log', 'services.log')) {
+            if (Select-String -LiteralPath $file.FullName -ErrorAction Stop -Quiet -Pattern $memoryError) { 'memory_error_log' }
+            if (Select-String -LiteralPath $file.FullName -ErrorAction Stop -Quiet -Pattern $traceError) { 'trace_truncated_log' }
+        }
+        if ($file.Name -ceq 'trace.zip') {
+            if (-not ('IO.Compression.ZipFile' -as [type])) { Add-Type -AssemblyName System.IO.Compression.FileSystem }
+            try {
+                $zip = [IO.Compression.ZipFile]::OpenRead($file.FullName)
+                try {
+                    $buffer = [byte[]]::new(65536)
+                    foreach ($entry in $zip.Entries) {
+                        $length = 0L
+                        $stream = $entry.Open()
+                        try {
+                            while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) { $length += $read }
+                        } finally { $stream.Dispose() }
+                        if ($length -ne $entry.Length) { throw [IO.InvalidDataException]::new('Trace ZIP entry length differs.') }
+                    }
+                } finally { $zip.Dispose() }
+            } catch [IO.InvalidDataException], [IO.EndOfStreamException] { 'trace_zip_invalid' }
+        }
+    }
+}
+
+function Start-QualityInstitution([string[]]$Compose, [string]$Project, [string]$Log, [Collections.IDictionary]$Stages) {
+    $up = @('up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '120', '--no-deps')
+    $once = @('run', '--rm', '--no-deps', '--pull', 'never')
+    $commands = [ordered]@{
+        stateful = $up + @('postgres-quality', 'redis-quality', 'minio-quality')
+        bootstrap = $once + 'institution-bootstrap-quality'
+        upstream = $up + 'institution-upstream-quality'
+        proxy = $up + 'institution-litellm-quality'
+        gateway = $once + 'institution-gateway-bootstrap-quality'
+        institution_start = $up + @('institution-api-quality', 'institution-dispatcher-quality',
+            'institution-worker-default-quality', 'institution-worker-director-quality', 'institution-worker-heavy-quality')
+    }
+    foreach ($name in $commands.Keys) {
+        $Stages[$name] = Invoke-QualityBrowserCompose $Compose $commands[$name] $Log
+        if ($Stages[$name] -ne 0) { return $Stages[$name] }
+        if ($name -eq 'stateful') {
+            $Stages.institution_internal_network = 1
+            Assert-InternalInstitutionNetwork $Project
+            $Stages.institution_internal_network = 0
+        }
+    }
+    $probe = @'
+import json
+from os import environ
+import psycopg
+
+checks = {}
+for key, role in (("DATABASE_URL", "dramaforge_app"),
+                  ("DIRECTOR_CHECKPOINT_DATABASE_URL", "dramaforge_director_checkpoint")):
+    url = environ[key].replace("postgresql+asyncpg://", "postgresql://", 1)
+    with psycopg.connect(url) as db:
+        row = db.execute("""SELECT current_user, current_database(), rolsuper, rolbypassrls
+                            FROM pg_roles WHERE rolname = current_user""").fetchone()
+        if row != (role, "dramaforge_institution", False, False):
+            raise RuntimeError("Institution database role or RLS boundary differs")
+    checks[key] = {"role": row[0], "database": row[1], "superuser": row[2], "bypass_rls": row[3]}
+print(json.dumps(checks))
+'@
+    $Stages.institution_db_role = Invoke-QualityBrowserCompose $Compose @('exec', '-T', 'institution-api-quality',
+        '/workspace/backend/.venv/bin/python', '-c', $probe) $Log
+    return $Stages.institution_db_role
+}
+
+function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$SourceRoot,
+    [string]$OutputRoot, [int]$Number, [string[]]$Command) {
+    $institution = $Kind -eq 'institution'
+    $scope = if ($institution) { "$Project-institution-$Number" } else { $Project }
+    $name = "$scope-$Kind-browser-$Number"
+    $folder = "$Kind-attempt-$Number"
+    $output = Join-Path $OutputRoot "playwright-results/$folder"
+    if (Test-Path -LiteralPath $output) { throw 'Browser attempt output already exists.' }
+    New-Item -ItemType Directory -Path $output | Out-Null
+    $attempt = [ordered]@{ number = $Number; project = $scope; output = $folder; stages = [ordered]@{};
+        image_ids = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE };
+        browser_started = $false; browser_exit = $null; browser_last_line = $null; passed = 0; container = $null;
+        memory_checks = @(); environment_reasons = @(); cleanup_exit = $null; outcome = 'execution_failed'; exit = 1 }
+    $priorOutput = $env:QUALITY_CONTRACT_DIR
+    $owned = $false
+    $browserOwned = $false
+    $compose = @('compose', '--env-file', (Join-Path $output 'isolated.env'), '--project-directory', $SourceRoot,
+        '-p', $scope, '-f', (Join-Path $SourceRoot 'docker-compose.quality.yml'))
+    $startupLog = Join-Path $output 'startup.log'
+    $browserLog = Join-Path $output 'browser.log'
+    $started = Test-QualityBrowserMemory $attempt $(if ($institution) { 'before_institution' } else { 'before_browser' })
+    try {
+        if ($started) {
+            Set-Content -LiteralPath (Join-Path $output 'isolated.env') -Value '# Isolated browser attempt' -Encoding ascii
+            if ($institution) {
+                Assert-EmptyQualityProject $scope
+                $owned = $true
+                if ($env:GITHUB_OUTPUT) {
+                    Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "institution_project_$Number=$scope" -Encoding utf8
+                }
+            } else {
+                Copy-Item -LiteralPath (Join-Path $OutputRoot 'openapi.json') -Destination $output
+            }
+            $env:QUALITY_CONTRACT_DIR = $output
+            if ($institution) { $attempt.exit = Start-QualityInstitution $compose $scope $startupLog $attempt.stages }
+            if (-not $institution -or $attempt.exit -eq 0) {
+                # The healthy services consume memory. Re-sample the host at admission.
+                if (-not $institution -or (Test-QualityBrowserMemory $attempt 'before_browser')) {
+                    $existing = @(docker container ls --all --quiet --filter "name=^/${name}$")
+                    if ($LASTEXITCODE -ne 0 -or $existing.Count) { throw 'Browser container name is unavailable.' }
+                    $attempt.browser_started = $true
+                    $service = if ($institution) { 'institution-browser-quality' } else { 'frontend-quality' }
+                    $attempt.browser_exit = Invoke-QualityBrowserCompose $compose (@('run', '--no-deps', '--pull', 'never', '--name', $name, $service) + $Command) $browserLog
+                    $attempt.exit = $attempt.browser_exit
+                    Get-Content -LiteralPath $browserLog -ErrorAction Stop | ForEach-Object {
+                        if ($_.Trim()) { $attempt.browser_last_line = $_ }
+                        if ($_ -match '^\s*([1-9][0-9]*) passed(?:\s+\([^()]+\))?\s*$') {
+                            $attempt.passed = [int]$Matches[1]
+                        }
+                    }
+                    $state = [string](docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{json .State}}' $name 2>$null)
+                    if ($LASTEXITCODE -eq 0 -and $state.StartsWith("$scope|")) {
+                        $browserOwned = $true
+                        $details = $state.Substring($scope.Length + 1) | ConvertFrom-Json
+                        $attempt.container = @{ oom_killed = [bool]$details.OOMKilled; exit = $details.ExitCode; status = $details.Status }
+                        if ($details.OOMKilled -eq $true) { $attempt.environment_reasons += 'container_oom_killed' }
+                    } else {
+                        $unverified = @(docker container ls --all --quiet --filter "name=^/${name}$")
+                        if ($LASTEXITCODE -ne 0 -or $unverified.Count) {
+                            $attempt.cleanup_error = 'Cannot verify the browser container ownership.'
+                        }
+                        if ($attempt.exit -eq 0) { throw 'Cannot verify the browser container state.' }
+                    }
+                    if ($attempt.exit -eq 0) { $attempt.outcome = 'passed' }
+                    elseif ($attempt.container -and $attempt.container.status -eq 'exited') { $attempt.outcome = 'product_failed' }
+                } else { $attempt.exit = 1 }
+            }
+        }
+    } catch {
+        if ($attempt.exit -eq 0) { $attempt.exit = 1 }
+        $attempt.error = $_.Exception.Message
+    } finally {
+        try {
+            if ($owned -and $attempt.exit -ne 0) {
+                $serviceIds = @(docker container ls --all --quiet --filter "label=com.docker.compose.project=$scope")
+                if ($LASTEXITCODE -eq 0 -and $serviceIds.Count) {
+                    $states = @(docker inspect --format '{{.Name}}|{{.State.OOMKilled}}' @serviceIds)
+                    if ($LASTEXITCODE -eq 0) {
+                        $attempt.oom_services = @($states | Where-Object { $_ -match '\|true$' } | ForEach-Object { ($_ -split '\|', 2)[0] })
+                        if ($attempt.oom_services.Count) { $attempt.environment_reasons += 'service_oom_killed' }
+                    }
+                }
+                try { $null = Invoke-QualityBrowserCompose $compose @('logs', '--no-color', '--tail', '100') (Join-Path $output 'services.log') }
+                catch { Write-Warning 'Cannot collect institution service diagnostics.' }
+            }
+            $attempt.environment_reasons += @(Get-QualityBrowserFailureSignals $output)
+        } catch {
+            $attempt.diagnostics_error = $_.Exception.Message
+        } finally {
+            try {
+                if ($browserOwned) {
+                    docker container rm --force $name | Out-Host
+                    if ($LASTEXITCODE -ne 0) { throw 'Cannot remove the owned browser container.' }
+                    $remaining = @(docker container ls --all --quiet --filter "name=^/${name}$")
+                    if ($LASTEXITCODE -ne 0 -or $remaining.Count) { throw 'Browser container cleanup was not verified.' }
+                }
+            } catch { $attempt.cleanup_error = $_.Exception.Message }
+            try {
+                if ($owned) {
+                    $attempt.cleanup_exit = Invoke-QualityBrowserCompose $compose @('down', '--volumes', '--remove-orphans') (Join-Path $output 'cleanup.log')
+                    $attempt.remaining_resources = Get-QualityProjectResourceCounts $scope
+                    if ($attempt.cleanup_exit -ne 0 -or @($attempt.remaining_resources.Values | Where-Object { $_ -gt 0 }).Count) {
+                        throw 'Institution browser scope cleanup failed.'
+                    }
+                }
+            } catch { $attempt.cleanup_error = $_.Exception.Message }
+            finally { $env:QUALITY_CONTRACT_DIR = $priorOutput }
+        }
+    }
+    if ($attempt.diagnostics_error) {
+        $attempt.outcome = 'diagnostics_failed'
+        if ($attempt.exit -eq 0) { $attempt.exit = 1 }
+    } elseif ($attempt.environment_reasons.Count) {
+        $attempt.environment_reasons = @($attempt.environment_reasons | Select-Object -Unique)
+        $attempt.outcome = if (@($attempt.environment_reasons | Where-Object { $_ -notin @('memory_probe_failed','memory_below_minimum') }).Count) {
+            'environment_oom'
+        } else { 'environment_preflight_failed' }
+        if ($attempt.exit -eq 0) { $attempt.exit = 1 }
+    }
+    return $attempt
+}
+
+function Invoke-QualityBrowserGroup([string]$Kind, [string]$Project, [string]$SourceRoot,
+    [string]$OutputRoot, [string]$CallerRoot, [string]$CallerHead, [string[]]$Command = @()) {
+    $attempts = @()
+    $images = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE }
+    foreach ($number in 1, 2) {
+        if ($number -eq 2) {
+            $caller = @{ head = $CallerHead }
+            try { Assert-QualityCallerUnchanged $CallerRoot $caller }
+            catch {
+                return @{ outcome = 'caller_changed'; exit = 1; attempts = $attempts;
+                    caller_state_error = $_.Exception.Message; retry_caller = $caller }
+            }
+        }
+        if ($env:QUALITY_BACKEND_IMAGE -cne $images.backend -or $env:QUALITY_FRONTEND_IMAGE -cne $images.frontend) {
+            return @{ outcome = 'image_identity_changed'; exit = 1; attempts = $attempts;
+                image_state_error = 'Frozen browser image IDs changed before retry.'; image_ids = $images }
+        }
+        $last = Invoke-QualityBrowserAttempt $Kind $Project $SourceRoot $OutputRoot $number $Command
+        $attempts += $last
+        if ($last.cleanup_error) { return @{ outcome = 'cleanup_failed'; exit = 1; attempts = $attempts } }
+        if ($last.outcome -notin @('environment_oom', 'environment_preflight_failed')) {
+            return @{ outcome = $last.outcome; exit = $last.exit; attempts = $attempts }
+        }
+        if ($number -eq 1 -and $env:GITHUB_OUTPUT) {
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'browser_environment_retry=true' -Encoding utf8
+        }
+    }
+    return @{ outcome = 'environment_blocked'; exit = 75; attempts = $attempts }
+}

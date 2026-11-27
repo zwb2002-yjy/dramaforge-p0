@@ -24,6 +24,7 @@ if ($SealedCandidate -and ($Stage -ne 'Full' -or $Candidate -cnotmatch '^[a-f0-9
 }
 
 . (Join-Path $PSScriptRoot 'quality_output.ps1')
+. (Join-Path $PSScriptRoot 'quality_browser.ps1')
 
 # Targeted feedback builds current source with cached locked dependencies. It
 # never starts or tears down a shared Compose stack and cannot call providers.
@@ -77,7 +78,8 @@ $Clock = [Diagnostics.Stopwatch]::StartNew()
 $Stages = [ordered]@{}
 $inputKind = if ($SealedCandidate) { 'git_archive' } else { 'worktree' }
 $Summary = [ordered]@{project = $QualityProject; candidate = $null; input_kind = $inputKind; image_ids = [ordered]@{};
-    stage_exits = $Stages; institution_last_line = $null; end_head = $null; end_worktree_clean = $null}
+    stage_exits = $Stages; browser_groups = [ordered]@{}; institution_last_line = $null;
+    end_head = $null; end_worktree_clean = $null}
 $caller = Get-QualityCallerState $RepoRoot
 if (-not $caller.worktree_clean) { throw 'Full requires a clean worktree (git status --porcelain is not empty).' }
 $Summary.head = $caller.head
@@ -102,39 +104,20 @@ function Complete-FullStage([string]$Name, [int]$Code) {
     }
 }
 
-function Invoke-FullCompose([string]$Name, [string[]]$Arguments, [string]$Log) {
-    if ($Log) {
-        $ErrorActionPreference = 'Continue'
-        docker @Compose @Arguments 2>&1 | Tee-Object -FilePath $Log | Out-Host
-    } else { docker @Compose @Arguments }
-    $Code = $LASTEXITCODE
-    if ($Name -eq 'institution_browser' -and $Log -and (Test-Path -LiteralPath $Log -PathType Leaf)) {
-        $Summary.institution_last_line = Get-Content -LiteralPath $Log |
-            Where-Object { $_.Trim() } | Select-Object -Last 1
-    }
-    Complete-FullStage $Name $Code
+function Invoke-FullCompose([string]$Name, [string[]]$Arguments) {
+    docker @Compose @Arguments
+    Complete-FullStage $Name $LASTEXITCODE
 }
 
-function Test-InstitutionDatabaseRole {
-    $probe = @'
-import json
-from os import environ
-import psycopg
-
-checks = {}
-for key, role in (("DATABASE_URL", "dramaforge_app"),
-                  ("DIRECTOR_CHECKPOINT_DATABASE_URL", "dramaforge_director_checkpoint")):
-    url = environ[key].replace("postgresql+asyncpg://", "postgresql://", 1)
-    with psycopg.connect(url) as db:
-        row = db.execute("""SELECT current_user, current_database(), rolsuper, rolbypassrls
-                            FROM pg_roles WHERE rolname = current_user""").fetchone()
-        if row != (role, "dramaforge_institution", False, False):
-            raise RuntimeError("Institution database role or RLS boundary differs")
-    checks[key] = {"role": row[0], "database": row[1], "superuser": row[2], "bypass_rls": row[3]}
-print(json.dumps(checks))
-'@
-    Invoke-FullCompose 'institution_db_role' @('exec', '-T', 'institution-api-quality',
-        '/workspace/backend/.venv/bin/python', '-c', $probe) (Join-Path $QualityContractDir 'institution-db-role.log')
+function Close-FullResources {
+    docker @Compose down --volumes --remove-orphans
+    $Stages.cleanup = $LASTEXITCODE
+    $Summary.remaining_resources = Get-QualityProjectResourceCounts $QualityProject
+    if (@($Summary.remaining_resources.Values | Where-Object { $_ -gt 0 }).Count) {
+        throw 'Full left resources in its owned Compose project.'
+    }
+    if ($Stages.cleanup -ne 0) { throw "Quality resource cleanup failed (exit $($Stages.cleanup))." }
+    $script:OwnResources = $false
 }
 
 $OutputOwner = $null
@@ -218,7 +201,9 @@ try {
     Invoke-FullCompose 'backend_quality' @('run', '--rm', '--no-deps', 'backend-quality')
 
     # Frontend consumes the contract only after backend quality has completed.
-    Invoke-FullCompose 'frontend_quality' @('run', '--rm', '--no-deps', 'frontend-quality')
+    $front = Invoke-QualityBrowserGroup 'frontend' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
+    $Summary.browser_groups.frontend = $front
+    Complete-FullStage 'frontend_quality' $front.exit
 
     # Real TLS and MinIO SDK streams; isolated synthetic 256MiB fixtures.
     Invoke-FullCompose 'media_resource' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'media-resource-quality', 'media-resource-quality')
@@ -230,17 +215,16 @@ try {
     # provider; the integration fixture supplies deterministic mock models.
     Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
 
-    # Real application role/API/Workers, separate synthetic DB/Redis namespace,
-    # and an internal-only browser network. No existing business stack is used.
-    $Stages.institution_internal_network = 1
-    Assert-InternalInstitutionNetwork $QualityProject
-    $Stages.institution_internal_network = 0
-    Invoke-FullCompose 'institution_start' @('up', '-d', '--no-build', '--wait', '--wait-timeout', '120',
-        'institution-api-quality', 'institution-dispatcher-quality', 'institution-worker-default-quality',
-        'institution-worker-director-quality', 'institution-worker-heavy-quality', 'institution-upstream-quality')
-    Test-InstitutionDatabaseRole | Out-Host
-    $institutionLog = Join-Path $QualityContractDir 'institution-browser.log'
-    Invoke-FullCompose 'institution_browser' @('run', '--rm', '--no-deps', 'institution-browser-quality') $institutionLog
+    # The browser's real writes belong to a fresh institution project on every attempt.
+    Close-FullResources
+    $institution = Invoke-QualityBrowserGroup 'institution' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
+    $Summary.browser_groups.institution = $institution
+    $last = $institution.attempts[-1]
+    foreach ($name in $last.stages.Keys) {
+        if ($name.StartsWith('institution_')) { $Stages[$name] = $last.stages[$name] }
+    }
+    $Summary.institution_last_line = $last.browser_last_line
+    Complete-FullStage 'institution_browser' $institution.exit
     $FullExit = 0
 } catch {
     $Summary.error = $_.Exception.Message
@@ -249,13 +233,7 @@ try {
 finally {
     try {
         if ($OwnResources) {
-            docker @Compose down --volumes --remove-orphans
-            $Stages.cleanup = $LASTEXITCODE
-            $Summary.remaining_resources = Get-QualityProjectResourceCounts $QualityProject
-            if (@($Summary.remaining_resources.Values | Where-Object { $_ -gt 0 }).Count) {
-                throw 'Full left resources in its owned Compose project.'
-            }
-            if ($Stages.cleanup -ne 0) { throw "Quality resource cleanup failed (exit $($Stages.cleanup))." }
+            Close-FullResources
         }
     } catch {
         if ($FullExit -eq 0) { $FullExit = 1 }
@@ -280,7 +258,7 @@ finally {
                 if (-not (Test-QualityOutputBoundary $RepoRoot $QualityContractDir)) { throw 'Candidate output boundary changed.' }
                 Get-QualityOutputEntries $QualityContractDir | Out-Null
                 Assert-QualityOutputOwner $QualityContractDir $OutputOwner
-                if (-not $OwnResources -or ($Stages.cleanup -eq 0 -and -not $Summary.Contains('cleanup_error'))) {
+                if (-not $OwnResources -and $Summary.browser_groups.institution.outcome -ne 'cleanup_failed') {
                     foreach ($name in 'candidate-source', 'candidate-source.tar', 'isolated.env') {
                         $path = Join-Path $QualityContractDir $name
                         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
@@ -288,7 +266,11 @@ finally {
                 }
             }
             if ($FullExit -eq 0 -and -not $KeepArtifacts) {
-                Clear-QualityOutput $RepoRoot $QualityContractDir $OutputOwner @('summary.json')
+                $keep = @('summary.json')
+                if (@($Summary.browser_groups.Values.attempts | Where-Object { $_.outcome -like 'environment_*' }).Count) {
+                    $keep += 'playwright-results'
+                }
+                Clear-QualityOutput $RepoRoot $QualityContractDir $OutputOwner $keep
             }
         } catch {
             if ($FullExit -eq 0) { $FullExit = 1 }
@@ -305,7 +287,7 @@ finally {
             }
             $Summary.elapsed_seconds = [Math]::Round($Clock.Elapsed.TotalSeconds, 2)
             $Summary.exit = $FullExit
-            $Summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $summaryPath -Encoding utf8
+            $Summary | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $summaryPath -Encoding utf8
         } catch {
             if ($FullExit -eq 0) { $FullExit = 1 }
             Write-Error $_.Exception.Message -ErrorAction Continue

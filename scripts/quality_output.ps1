@@ -69,16 +69,16 @@ function Assert-QualityOutputOwner([string]$Path, [string]$Owner) {
     }
 }
 
-function Clear-QualityOutput([string]$RepoRoot, [string]$Path, [string]$Owner, [string[]]$KeepRootFiles = @()) {
+function Clear-QualityOutput([string]$RepoRoot, [string]$Path, [string]$Owner, [string[]]$KeepRootEntries = @()) {
     if (-not (Test-QualityOutputBoundary $RepoRoot $Path)) {
         Write-Warning "Outputs retained outside the safe repository tmp boundary: $Path"
         return
     }
     Get-QualityOutputEntries $Path | Out-Null
     Assert-QualityOutputOwner $Path $Owner
-    if ($KeepRootFiles.Count) {
+    if ($KeepRootEntries.Count) {
         foreach ($entry in Get-ChildItem -LiteralPath $Path -Force) {
-            if ($entry.PSIsContainer -or $entry.Name -cnotin ($KeepRootFiles + '.quality-owner')) {
+            if ($entry.Name -cnotin ($KeepRootEntries + '.quality-owner')) {
                 Remove-Item -LiteralPath $entry.FullName -Recurse -Force
             }
         }

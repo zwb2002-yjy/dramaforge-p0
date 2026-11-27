@@ -81,13 +81,27 @@ jobs:
           echo "migration_head=${heads[0]}" >> "$GITHUB_OUTPUT"
       - name: Remove verification resources
         if: always() && steps.quality.outputs.cleanup_owned == 'true'
-        run: docker compose -f docker-compose.quality.yml down --volumes --remove-orphans
+        env:
+          INSTITUTION_PROJECT_1: ${{ steps.quality.outputs.institution_project_1 }}
+          INSTITUTION_PROJECT_2: ${{ steps.quality.outputs.institution_project_2 }}
+        run: |
+          status=0
+          for project in "$INSTITUTION_PROJECT_1" "$INSTITUTION_PROJECT_2"; do
+            case "$project" in
+              "$COMPOSE_PROJECT_NAME"-institution-1|"$COMPOSE_PROJECT_NAME"-institution-2)
+                docker compose -p "$project" -f docker-compose.quality.yml down --volumes --remove-orphans || status=1 ;;
+            esac
+          done
+          docker compose -f docker-compose.quality.yml down --volumes --remove-orphans || status=1
+          exit "$status"
       - name: Preserve failed browser evidence
-        if: failure() && steps.quality.outputs.cleanup_owned == 'true'
+        if: (failure() || steps.quality.outputs.browser_environment_retry == 'true') && steps.quality.outputs.cleanup_owned == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: tmp/quality-contract/playwright-results
+          path: |
+            tmp/quality-contract/playwright-results
+            tmp/quality-contract/summary.json
           if-no-files-found: ignore
           # Ordinary failure evidence is disposable; formal release material is handled separately.
           retention-days: 7

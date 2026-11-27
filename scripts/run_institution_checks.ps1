@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repoRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 . (Join-Path $PSScriptRoot 'quality_output.ps1')
+. (Join-Path $PSScriptRoot 'quality_browser.ps1')
 $caller = Get-QualityCallerState $repoRoot
 if (-not $caller.worktree_clean) { throw 'Institution smoke requires a clean worktree (git status --porcelain is not empty).' }
 $head = $caller.head
@@ -54,52 +55,13 @@ if (-not (Test-QualityOutputBoundary $repoRoot $output)) {
 }
 Assert-EmptyQualityProject $project
 $owner = New-QualityOutput $output
-$previousOutput = $env:QUALITY_CONTRACT_DIR
-$explicitEnv = Join-Path $output 'isolated.env'
-$compose = @('compose', '--env-file', $explicitEnv, '--project-directory', $repoRoot,
-    '-p', $project, '-f', (Join-Path $repoRoot 'docker-compose.quality.yml'))
-$runLog = Join-Path $output 'institution.log'
-$browserLog = Join-Path $output 'browser.log'
 $elapsed = [Diagnostics.Stopwatch]::StartNew()
 $result = [ordered]@{head = $head; worktree_clean = $caller.worktree_clean;
     end_head = $null; end_worktree_clean = $null;
     spec = $relativeSpec; project = $project; images = $images;
-    passed = 0; browser_exit = $null; cleanup_exit = $null; exit = 1}
+    passed = 0; browser_exit = $null; cleanup_exit = $null; outcome = 'execution_failed'; attempts = @(); exit = 1}
 
-function Invoke-InstitutionCompose([string]$Log, [string[]]$Arguments) {
-    # Docker progress goes to stderr even for successful commands.
-    $ErrorActionPreference = 'Continue'
-    docker @compose @Arguments 2>&1 | Tee-Object -FilePath $Log -Append | Out-Host
-    return $LASTEXITCODE
-}
-
-$started = $false
 try {
-    Set-Content -LiteralPath $explicitEnv -Value '# Isolated institution fixture' -Encoding ascii
-    $env:QUALITY_CONTRACT_DIR = $output
-    $started = $true
-    $start = @('up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '120', '--no-deps')
-    $oneShot = @('run', '--rm', '--no-deps', '--pull', 'never')
-    $stages = @(
-        ($start + @('postgres-quality', 'redis-quality', 'minio-quality')),
-        ($oneShot + 'institution-bootstrap-quality'),
-        ($start + 'institution-upstream-quality'),
-        ($start + 'institution-litellm-quality'),
-        ($oneShot + 'institution-gateway-bootstrap-quality'),
-        ($start + @('institution-api-quality', 'institution-dispatcher-quality',
-            'institution-worker-default-quality', 'institution-worker-director-quality', 'institution-worker-heavy-quality'))
-    )
-    foreach ($stage in $stages) {
-        $code = Invoke-InstitutionCompose $runLog $stage
-        if ($code -ne 0) {
-            $result.exit = $code
-            throw "Institution startup failed (exit $code)."
-        }
-        if ($stage[-1] -eq 'minio-quality') {
-            Assert-InternalInstitutionNetwork $project
-        }
-    }
-
     # Playwright file arguments are regex filters. Match this one absolute container path.
     $filter = '^/workspace/' + [regex]::Escape($relativeSpec) + '$'
     $checkSpec = @'
@@ -111,12 +73,17 @@ if (blob !== process.argv[2]) throw new Error("Institution spec in the image doe
 ' "$1" "$2"
 exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
 '@
-    $result.browser_exit = Invoke-InstitutionCompose $browserLog ($oneShot + @(
-        'institution-browser-quality', 'sh', '-ec', $checkSpec, 'institution-smoke',
-        "/workspace/$relativeSpec", $blob, $filter))
-    $result.exit = $result.browser_exit
-    $match = Select-String -LiteralPath $browserLog -Pattern '^\s*([1-9][0-9]*) passed\b' | Select-Object -Last 1
-    if ($match) { $result.passed = [int]$match.Matches[0].Groups[1].Value }
+    $group = Invoke-QualityBrowserGroup 'institution' $project $repoRoot $output $repoRoot $head @(
+        'sh', '-ec', $checkSpec, 'institution-smoke', "/workspace/$relativeSpec", $blob, $filter)
+    $result.attempts = $group.attempts
+    $result.outcome = $group.outcome
+    $result.exit = $group.exit
+    if ($group.caller_state_error) { $result.retry_caller_state_error = $group.caller_state_error }
+    if ($group.image_state_error) { $result.retry_image_state_error = $group.image_state_error }
+    $last = $group.attempts[-1]
+    $result.browser_exit = $last.browser_exit
+    $result.cleanup_exit = $last.cleanup_exit
+    if ($group.outcome -eq 'passed') { $result.passed = $last.passed }
     if ($result.exit -eq 0 -and $result.passed -eq 0) {
         $result.exit = 1
         throw 'Institution smoke did not report a passing test.'
@@ -126,25 +93,6 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
     $result.error = $_.Exception.Message
     Write-Warning $result.error
 } finally {
-    try {
-        if ($started) {
-            if ($result.exit -ne 0) {
-                try {
-                    $null = Invoke-InstitutionCompose (Join-Path $output 'services.log') @('logs', '--no-color', '--tail', '100')
-                } catch { Write-Warning 'Could not capture institution service logs.' }
-            }
-            $result.cleanup_exit = Invoke-InstitutionCompose $runLog @('down', '--volumes', '--remove-orphans')
-            if ($result.cleanup_exit -ne 0 -and $result.exit -eq 0) { $result.exit = $result.cleanup_exit }
-            Assert-EmptyQualityProject $project
-        }
-    } catch {
-        if ($result.exit -eq 0) { $result.exit = 1 }
-        $result.cleanup_error = $_.Exception.Message
-        Write-Warning $result.cleanup_error
-    } finally {
-        $env:QUALITY_CONTRACT_DIR = $previousOutput
-    }
-
     try { Assert-QualityCallerUnchanged $repoRoot $result }
     catch {
         if ($result.exit -eq 0) { $result.exit = 1 }
@@ -159,21 +107,22 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
         Assert-QualityOutputOwner $output $owner
         foreach ($file in $entries | Where-Object { -not $_.PSIsContainer }) {
             $relative = $file.FullName.Substring($output.Length + 1).Replace('\', '/')
-            $discard = if ($result.exit -eq 0) {
+            $failedAttempt = $result.attempts | Where-Object { $_.outcome -ne 'passed' -and $relative.StartsWith("playwright-results/$($_.output)/") }
+            $discard = if ($result.exit -eq 0 -and -not $failedAttempt) {
                 $relative.StartsWith('playwright-results/') -and (
                     $relative -match '/(?:\.playwright-artifacts-[^/]+/|trace\.zip$|test-(?:failed|finished)(?:-[0-9]+)?\.(?:png|jpe?g|webp)$)'
                 )
             } else {
                 $file.Name -notin @('.quality-owner', 'error-context.md') -and $file.Extension -ne '.log'
             }
-            if ($discard -or $relative -ceq 'isolated.env') { Remove-Item -LiteralPath $file.FullName -Force }
+            if ($discard -or $file.Name -ceq 'isolated.env') { Remove-Item -LiteralPath $file.FullName -Force }
         }
         foreach ($folder in $entries | Where-Object PSIsContainer | Sort-Object { $_.FullName.Length } -Descending) {
             if (-not (Get-ChildItem -LiteralPath $folder.FullName -Force | Select-Object -First 1)) {
                 Remove-Item -LiteralPath $folder.FullName -Force
             }
         }
-        $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output 'summary.json') -Encoding utf8
+        $result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $output 'summary.json') -Encoding utf8
     } catch {
         if ($result.exit -eq 0) { $result.exit = 1 }
         Write-Warning $_.Exception.Message
