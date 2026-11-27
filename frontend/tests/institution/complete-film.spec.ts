@@ -255,7 +255,8 @@ for (const { projectName, workType, episodeCount, instruction } of filmCases) {
     }
     await openEpisode(card, 1, plan.complete_film!.episodes[0].title);
     await card.getByRole("button", { name: "本集故事与片段安排", exact: true }).click();
-    await expect(card.getByText(imageName, { exact: true })).toBeVisible();
+    const firstClip = card.getByRole("listitem").filter({ hasText: "第 1 集，灯影映水。" });
+    await expect(firstClip.getByText(imageName, { exact: true })).toBeVisible();
     await expect(card.getByRole("link", { name: "下载本集 MP4" })).toHaveCount(0);
     expect(await businessSnapshot(request, root, headers)).toEqual(before);
     expect(writes.filter((path) => path.endsWith("/apply"))).toEqual([]);
@@ -286,7 +287,7 @@ for (const { projectName, workType, episodeCount, instruction } of filmCases) {
     expect(actual.complete_film?.episodes).toHaveLength(episodeCount);
     await page.reload();
     await panel.getByRole("button", { name: "创意助手工具", exact: true }).click();
-    await panel.getByRole("menuitem", { name: "持续目标", exact: true }).click();
+    await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
     const saved = panel.getByRole("region", { name: "项目持续目标" }).getByRole("region", {
       name: "完整制作方案",
     });
