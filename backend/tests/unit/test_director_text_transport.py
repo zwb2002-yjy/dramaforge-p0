@@ -227,10 +227,20 @@ async def test_missing_checkpoint_rejects_before_text_call_or_turn_write(
 
 @pytest.mark.asyncio
 async def test_same_model_uses_distinct_shot_context_and_persists_exact_evidence(
-    session: AsyncSession,
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.director import story_text_sources
+
     user, project, scene, first_shot, second_shot = await _seed(session)
     calls: list[httpx.Request] = []
+    checked_members = []
+    original_reader = story_text_sources.read_formal_story_refs
+
+    async def observe_reads(*args, **kwargs):
+        checked_members.append({(member.kind, member.id) for member in kwargs["members"]})
+        return await original_reader(*args, **kwargs)
+
+    monkeypatch.setattr(story_text_sources, "read_formal_story_refs", observe_reads)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
@@ -263,6 +273,10 @@ async def test_same_model_uses_distinct_shot_context_and_persists_exact_evidence
     )
 
     assert len(calls) == 2
+    assert checked_members == [
+        {("scene", scene.id), ("shot", first_shot.id)},
+        {("scene", scene.id), ("shot", second_shot.id)},
+    ]
     assert first_shot.visual_description in first.suggested_video_prompt
     assert second_shot.visual_description in second.suggested_video_prompt
     assert first.director_evidence is not None
@@ -286,6 +300,9 @@ async def test_same_model_uses_distinct_shot_context_and_persists_exact_evidence
     invocations = list((await session.execute(select(DirectorInvocation))).scalars())
     assert len(invocations) == 2
     assert {invocation.status for invocation in invocations} == {"completed"}
+    assert all(
+        invocation.request_snapshot["source_basis"]["origins"] == [] for invocation in invocations
+    )
     assert await session.scalar(select(func.count()).select_from(NodeRun)) == 0
     assert await session.scalar(select(func.count()).select_from(Artifact)) == 0
     stored_shots = list((await session.execute(select(Shot).order_by(Shot.shot_number))).scalars())

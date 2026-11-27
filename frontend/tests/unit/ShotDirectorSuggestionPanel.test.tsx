@@ -318,10 +318,11 @@ describe("ShotDirectorSuggestionPanel", () => {
     await waitFor(() => expect(apply).toBeEnabled());
     fireEvent.click(apply);
     await waitFor(() =>
-      expect(onApplyDraft).toHaveBeenCalledWith({
+      expect(onApplyDraft).toHaveBeenCalledWith(SHOT, {
         image_prompt: "new image prompt",
         video_prompt: "new video prompt",
         director_state: { action: { description: "new action" } },
+        suggestion: { turn_id: turn.id, output_hash: turn.output_hash },
       }),
     );
     expect(calls.some((call) => call.url.endsWith("/design"))).toBe(false);

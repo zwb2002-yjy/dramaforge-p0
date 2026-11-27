@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+import asyncio
+from uuid import UUID, uuid4
 
+from app.events.models import EventLog, OutboxEvent
+from app.shared.db import get_session
 from app.shared.security import CSRF_HEADER
+from app.shared.story_provenance import (
+    STORY_CONTENT_AUTHORED_EVENT,
+    STORY_CONTENT_DERIVED_EVENT,
+    StoryAuthoredReceipt,
+    StoryDerivationReceipt,
+)
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 
 def _csrf(client: TestClient) -> str:
@@ -61,8 +71,77 @@ def _project_with_two_scenes(client: TestClient) -> tuple[str, str, str]:
     )
 
 
+def _story_derivations(client: TestClient, project_id: str) -> dict[str, StoryDerivationReceipt]:
+    owner = UUID(client.get("/api/v1/auth/me").json()["id"])
+
+    async def read() -> dict[str, StoryDerivationReceipt]:
+        async for session in client.app.dependency_overrides[get_session]():
+            rows = list(await session.scalars(select(EventLog).where(
+                EventLog.project_id == UUID(project_id),
+                EventLog.event_type == STORY_CONTENT_DERIVED_EVENT,
+            )))
+            receipts = {}
+            for row in rows:
+                receipt = StoryDerivationReceipt.model_validate(row.payload)
+                assert row.actor_id == owner and row.schema_version == 1
+                assert row.aggregate_id == receipt.target.id
+                assert row.aggregate_type == receipt.target.kind
+                assert str(receipt.target.id) not in receipts
+                receipts[str(receipt.target.id)] = receipt
+            assert not list(await session.scalars(select(OutboxEvent.id).where(
+                OutboxEvent.event_id.in_([row.event_id for row in rows]),
+            )))
+            return receipts
+        raise AssertionError("session unavailable")
+
+    return asyncio.run(read())
+
+
+def test_direct_import_proves_only_the_entities_it_created(client: TestClient) -> None:
+    project_id, scene_1, scene_2 = _project_with_two_scenes(client)
+    owner = UUID(client.get("/api/v1/auth/me").json()["id"])
+    root = f"/api/v1/projects/{project_id}"
+    document = client.get(f"{root}/script").json()["document"]
+    body = {"filename": document["filename"], "text": document["raw_text"]}
+    headers = {CSRF_HEADER: _csrf(client)}
+    replay = client.post(f"{root}/scripts/import", json=body, headers=headers)
+    assert replay.status_code == 200 and replay.json()["import_outcome"] == "reused"
+    changed = client.post(
+        f"{root}/scripts/import",
+        json={**body, "text": body["text"].replace("A turns", "A stands")},
+        headers=headers,
+    )
+    assert changed.status_code == 200 and changed.json()["import_outcome"] == "created"
+    assert changed.json()["script_document_id"] != document["script_document_id"]
+    assert changed.json()["shot_ids"] == replay.json()["shot_ids"]
+
+    async def check_receipts() -> None:
+        async for session in client.app.dependency_overrides[get_session]():
+            rows = list(await session.scalars(select(EventLog).where(
+                EventLog.project_id == UUID(project_id),
+                EventLog.event_type == STORY_CONTENT_AUTHORED_EVENT,
+            )))
+            expected = {replay.json()["episode_id"], scene_1, scene_2, *replay.json()["shot_ids"]}
+            assert len(rows) == len(expected)
+            assert {str(row.aggregate_id) for row in rows} == expected
+            for row in rows:
+                fact = StoryAuthoredReceipt.model_validate(row.payload)
+                assert row.actor_id == owner and row.aggregate_id == fact.target.id
+                assert row.aggregate_type == fact.target.kind
+                assert fact.operation == "script_import" and fact.target.version == 1
+                assert str(fact.script_document_id) == document["script_document_id"]
+                assert fact.script_version == document["version"]
+                assert fact.input_hash == document["content_hash"]
+            return
+        raise AssertionError("session unavailable")
+
+    asyncio.run(check_receipts())
+
+
 def test_scene_copy_duplicates_scene_and_shots(client: TestClient) -> None:
     project_id, scene_1, _ = _project_with_two_scenes(client)
+    base = f"/api/v1/projects/{project_id}/scenes"
+    original = client.get(f"{base}/{scene_1}/workspace").json()
     copied = client.post(
         f"/api/v1/projects/{project_id}/scenes/{scene_1}/copy",
         headers={CSRF_HEADER: _csrf(client)},
@@ -73,10 +152,30 @@ def test_scene_copy_duplicates_scene_and_shots(client: TestClient) -> None:
     copies = [item for item in summaries if "（副本）" in item["location_name"]]
     assert len(copies) == 1
     assert copies[0]["shot_count"] == 2
+    workspace = client.get(f"{base}/{copied.json()['id']}/workspace").json()
+    edges = _story_derivations(client, project_id)
+    assert set(edges) == {workspace["scene"]["id"], *(shot["id"] for shot in workspace["shots"])}
+    by_number = {shot["shot_number"]: shot for shot in original["shots"]}
+    targets = [
+        ("scene", original["scene"], workspace["scene"]),
+        *(("shot", by_number[shot["shot_number"]], shot) for shot in workspace["shots"]),
+    ]
+    for kind, source, target in targets:
+        edge = edges[target["id"]]
+        assert edge.operation == "scene_copy"
+        assert edge.source.model_dump(mode="json") == {
+            "kind": kind, "id": source["id"], "version": source["version"],
+        }
+        assert edge.target.model_dump(mode="json") == {
+            "kind": kind, "id": target["id"], "version": target["version"],
+        }
+        assert source["id"] != target["id"]
 
 
 def test_scene_split_preview_then_split(client: TestClient) -> None:
     project_id, scene_1, _ = _project_with_two_scenes(client)
+    base = f"/api/v1/projects/{project_id}/scenes"
+    original = client.get(f"{base}/{scene_1}/workspace").json()
     preview = client.post(
         f"/api/v1/projects/{project_id}/scenes/{scene_1}/split-preview",
         json={"at_shot_number": 2, "location_name": "Studio B", "time_of_day": "night"},
@@ -100,6 +199,18 @@ def test_scene_split_preview_then_split(client: TestClient) -> None:
     by_name = {item["location_name"]: item for item in summaries}
     assert by_name["Studio"]["shot_count"] == 1
     assert by_name["Studio B"]["shot_count"] == 1
+    workspace = client.get(f"{base}/{split.json()['id']}/workspace").json()
+    moved = next(shot for shot in original["shots"] if shot["shot_number"] == 2)
+    assert [shot["id"] for shot in workspace["shots"]] == [moved["id"]]
+    assert workspace["scene"]["synopsis"] == original["scene"]["synopsis"]
+    edges = _story_derivations(client, project_id)
+    assert set(edges) == {workspace["scene"]["id"]}
+    assert edges[workspace["scene"]["id"]].model_dump(mode="json") == {
+        "operation": "scene_split",
+        "source": {"kind": "scene", "id": scene_1, "version": original["scene"]["version"]},
+        "target": {"kind": "scene", "id": split.json()["id"],
+                   "version": workspace["scene"]["version"]},
+    }
 
 
 def test_scene_merge_preview_then_merge(client: TestClient) -> None:
@@ -251,6 +362,7 @@ def test_structure_changes_require_current_preview_and_leave_full_merge_history(
         ("reorder", {"new_scene_number": 5}, approved),
     ]:
         assert confirm(op, {**cmd, "preview_fingerprint": stamp}).status_code == 409
+    assert _story_derivations(client, project) == {}
     history = f"{root}/episodes/{episode}/scene-merge-history"
     assert client.get(history).json() == []
     token = preview("merge", params)

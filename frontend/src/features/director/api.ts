@@ -146,11 +146,33 @@ export function getDirectorTurn(projectId: string, turnId: string): Promise<Dire
   return apiGet(directorPath(projectId, "turn", { turn_id: turnId }));
 }
 
+export type ShotSuggestionDraftRef = components["schemas"]["ShotSuggestionDraftRef"];
+
+export async function discardAcceptedShotSuggestion(
+  projectId: string,
+  shotId: string,
+  suggestion: ShotSuggestionDraftRef,
+): Promise<void> {
+  const turn = await getDirectorTurn(projectId, suggestion.turn_id);
+  if (
+    turn.project_id !== projectId ||
+    turn.scope_type !== "shot" ||
+    turn.scope_entity_id !== shotId ||
+    turn.output_hash !== suggestion.output_hash
+  ) {
+    throw new Error("该导演建议已变化，草稿已保留。");
+  }
+  await decideDirectorRuntimeTurn(projectId, turn, {
+    decision: "discard_draft",
+    accepted_operation_indices: [],
+  });
+}
+
 export async function decideDirectorRuntimeTurn(
   projectId: string,
   turn: DirectorTurnRead,
   input: {
-    decision: "accept" | "reject";
+    decision: "accept" | "reject" | "discard_draft";
     accepted_operation_indices: number[];
   },
 ): Promise<DirectorTurnRead> {

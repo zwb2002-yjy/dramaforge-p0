@@ -14,6 +14,7 @@ import {
 import { Button, Disclosure, Field, Input, Select, Textarea } from "../../components/ui";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
+import { discardAcceptedShotSuggestion, type ShotSuggestionDraftRef } from "../director/api";
 import { updateShotCanvas } from "./api";
 import { shotTypeOptionsFor } from "../../lib/shotLabels";
 import { updateShotDesign } from "./api";
@@ -22,7 +23,7 @@ import type { ShotLite, ShotVoiceSettings as ShotVoiceSettingsValue } from "./ap
 import { ShotVoiceSettings } from "./ShotVoiceSettings";
 import { AssetMentionInput, containsAssetMention } from "../../components/assets/AssetMentionInput";
 import { ShotGenerationSettings } from "./ShotGenerationSettings";
-import { parseDirectorState } from "./shotDraftStorage";
+import { parseDirectorState, pendingShotSuggestion } from "./shotDraftStorage";
 import {
   configuredVideoMode,
   shotGenerationSettings,
@@ -76,6 +77,7 @@ export type ShotDesignDraft = {
   director_state: Record<string, unknown>;
   /** Preserve an in-progress JSON edit, including temporarily invalid text. */
   director_state_text?: string;
+  suggestion?: ShotSuggestionDraftRef;
 };
 
 type PromptReferenceState = { prompt: string; ready: boolean };
@@ -138,6 +140,7 @@ type SaveConflict = {
 
 function conflictOf(error: unknown, attemptedVersion: number): SaveConflict | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null;
+  if (error.code.startsWith("SHOT_SUGGESTION_DRAFT_")) return null;
   const details = error.details as { expected_version?: unknown; actual_version?: unknown } | null;
   const actual = details?.actual_version;
   return {
@@ -327,6 +330,7 @@ function ShotDesignPanelContent(
 
   const serverDirectorStateText = serializeDirectorState(baseline.director_state);
   const designDirty =
+    Boolean(draft.suggestion) ||
     draft.image_prompt !== baseline.image_prompt ||
     draft.video_prompt !== baseline.video_prompt ||
     directorStateText !== serverDirectorStateText;
@@ -387,6 +391,7 @@ function ShotDesignPanelContent(
       video_prompt: applyDraft.video_prompt,
       director_state: state,
       director_state_text: serializeDirectorState(state),
+      ...(applyDraft.suggestion ? { suggestion: applyDraft.suggestion } : {}),
     });
     setMessage("已应用导演建议，保存镜头后生效。");
   }, [applyDraft]); // eslint-disable-line react-hooks/exhaustive-deps -- apply is one-shot
@@ -408,6 +413,8 @@ function ShotDesignPanelContent(
   });
   const stillEditing = (action: EditorAction) =>
     activeVisit.current === action.visit && editRevision.current === action.editRevision;
+  const [recoverSuggestion, setRecoverSuggestion] = useState<ShotSuggestionDraftRef | null>(null);
+  const [closedSuggestion, setClosedSuggestion] = useState(false);
 
   const save = useMutation({
     retry: false,
@@ -432,6 +439,7 @@ function ShotDesignPanelContent(
           director_state: directorState,
           image_prompt: action.draft.image_prompt,
           video_prompt: action.draft.video_prompt,
+          ...(action.draft.suggestion ? { suggestion: action.draft.suggestion } : {}),
         });
       }
     },
@@ -447,6 +455,8 @@ function ShotDesignPanelContent(
       // SceneWorkspace refetch is the only path that can make this draft
       // clean and enable production again.
       setConflict(null);
+      setRecoverSuggestion(null);
+      setClosedSuggestion(false);
       syncAfterExplicitSave.current = true;
       await action.onSaved?.();
       if (stillEditing(action)) {
@@ -459,7 +469,17 @@ function ShotDesignPanelContent(
       // retry. ApiError.message is the backend's real detail.
       if (!stillEditing(action)) return;
       setConflict(conflictOf(error, action.expectedVersion));
-      setMessage(`保存失败：${errorMessage(error)}`);
+      const pending = pendingShotSuggestion(error);
+      const closed = error instanceof ApiError && error.code === "SHOT_SUGGESTION_DRAFT_CLOSED";
+      setRecoverSuggestion(pending);
+      setClosedSuggestion(closed);
+      setMessage(
+        pending
+          ? "草稿已保留，请重新关联该镜头待保存的导演建议。"
+          : closed
+            ? "该建议的草稿选择已结束。载入服务端版本前，当前草稿会保留。"
+            : `保存失败：${errorMessage(error)}`,
+      );
     },
   });
   const saving = save.isPending && save.variables?.visit === visit;
@@ -485,11 +505,14 @@ function ShotDesignPanelContent(
 
   /** Explicitly adopt the server's design after a version conflict. */
   const reloadServer = useMutation({
-    mutationFn: async (action: EditorAction) => {
+    mutationFn: async (action: EditorAction & { suggestion?: ShotSuggestionDraftRef }) => {
       const workbench = await fetchShotWorkbench(action.projectId, action.shotId);
       const freshShot = workbench.shot;
       if (freshShot?.id !== action.shotId || freshShot.project_id !== action.projectId) {
         throw new Error("服务器未返回该镜头的当前设计");
+      }
+      if (action.suggestion) {
+        await discardAcceptedShotSuggestion(action.projectId, action.shotId, action.suggestion);
       }
       return freshShot;
     },
@@ -500,6 +523,8 @@ function ShotDesignPanelContent(
       adoptCanvas(freshShot);
       updateDraft(serverDesign(freshShot), true);
       setConflict(null);
+      setRecoverSuggestion(null);
+      setClosedSuggestion(false);
       await action.onSaved?.();
       if (stillEditing(action)) setMessage("已载入最新版本。");
     },
@@ -621,6 +646,29 @@ function ShotDesignPanelContent(
           {message}
         </p>
       )}
+      {recoverSuggestion && (
+        <Button
+          type="button"
+          tone="ghost"
+          onClick={() => {
+            updateDraft({ ...draft, suggestion: recoverSuggestion });
+            setRecoverSuggestion(null);
+            setMessage("已关联待保存的导演建议，请重试保存。");
+          }}
+        >
+          关联待保存的导演建议
+        </Button>
+      )}
+      {closedSuggestion && (
+        <Button
+          type="button"
+          tone="ghost"
+          disabled={reloadServer.isPending}
+          onClick={() => reloadServer.mutate({ ...editorAction(), suggestion: draft.suggestion })}
+        >
+          放弃草稿并载入服务端版本
+        </Button>
+      )}
       {conflict && (
         <div className="df-shot-hint err" data-testid="shot-design-conflict" role="alert">
           <p>
@@ -631,7 +679,7 @@ function ShotDesignPanelContent(
             tone="ghost"
             data-testid="shot-design-reload-server"
             disabled={reloadServer.isPending && reloadServer.variables?.visit === visit}
-            onClick={() => reloadServer.mutate(editorAction())}
+            onClick={() => reloadServer.mutate({ ...editorAction(), suggestion: draft.suggestion })}
           >
             载入最新版本
           </Button>

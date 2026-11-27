@@ -7278,7 +7278,7 @@ export interface components {
              * Decision
              * @enum {string}
              */
-            decision: "accept" | "reject";
+            decision: "accept" | "reject" | "discard_draft";
             /** Accepted Operation Indices */
             accepted_operation_indices?: number[];
         };
@@ -12993,6 +12993,7 @@ export interface components {
             image_prompt?: string | null;
             /** Video Prompt */
             video_prompt?: string | null;
+            suggestion?: components["schemas"]["ShotSuggestionDraftRef"] | null;
         };
         /**
          * ShotDirectorState
@@ -13307,6 +13308,16 @@ export interface components {
             location_name: string;
             /** Time Of Day */
             time_of_day: string;
+        };
+        /** ShotSuggestionDraftRef */
+        ShotSuggestionDraftRef: {
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+            /** Output Hash */
+            output_hash: string;
         };
         /** ShotVoiceSettings */
         ShotVoiceSettings: {

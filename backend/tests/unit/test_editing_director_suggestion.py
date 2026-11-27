@@ -316,6 +316,60 @@ async def test_server_truth_context_and_one_pending_proposal(session: AsyncSessi
     assert operation.status == "succeeded"
 
 
+@pytest.mark.usefixtures("configured_director_runtime")
+async def test_editing_text_checks_the_actual_saved_subtitle_scope_before_submission(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.director.invocation_models import DirectorInvocation
+    from app.director.text_transport import DirectorTextRuntimeAdapter
+    from app.editing.timeline_schema import timeline_hash
+    from app.providers.model_profiles.orm import ProductionModelProfile
+    from app.providers.model_profiles.slots import ModelSlot
+    from tests.unit.test_director_text_transport import MODEL_ID, _registry
+
+    project, edit, user, *_ = await _seed(session)
+    session.add(ProductionModelProfile(
+        workspace_id=project.workspace_id, project_id=project.id, name="Editing text",
+        version=1, is_default=False, created_by=user.id, updated_by=user.id,
+        bindings={str(ModelSlot.PLANNING_STORYBOARD): {
+            "model_id": MODEL_ID, "native_options": {}, "enabled": True,
+        }},
+    ))
+    await session.commit()
+    expected_hash = timeline_hash(edit.timeline)
+    gates: list[tuple[UUID, int, str]] = []
+    provider_calls = 0
+
+    async def denied_save_context(_session, **kwargs):
+        gates.append((
+            kwargs["edit_session_id"], kwargs["timeline_version"], kwargs["timeline_hash"],
+        ))
+        raise ValidationAppError(
+            "Saved subtitle origin is denied", details={"code": "SOURCE_USE_BLOCKED"},
+        )
+
+    async def handler(_request):
+        nonlocal provider_calls
+        provider_calls += 1
+        pytest.fail("A denied saved subtitle must never be sent")
+
+    monkeypatch.setattr(
+        "app.director.story_text_sources.read_applied_edit_sources", denied_save_context,
+    )
+    service = EditingDirectorSuggestionService(
+        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+    )
+    with pytest.raises(ValidationAppError) as denied:
+        await service.suggest(
+            project_id=project.id, session_id=edit.id, actor=user, request=_request(edit.version),
+        )
+    assert denied.value.details["code"] == "SOURCE_USE_BLOCKED"
+    assert gates == [(edit.id, edit.version, expected_hash)]
+    assert provider_calls == 0
+    assert await session.scalar(select(func.count(DirectorInvocation.id))) == 0
+    assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
+
+
 def test_client_cannot_inject_server_timeline_or_execution_fields() -> None:
     for field in (
         "timeline",

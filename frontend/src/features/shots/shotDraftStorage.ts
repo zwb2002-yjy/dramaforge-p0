@@ -1,5 +1,7 @@
 import type { ShotLite } from "./api";
 import type { ShotDesignDraft } from "./ShotDesignPanel";
+import { ApiError } from "../../lib/api";
+import { discardAcceptedShotSuggestion, type ShotSuggestionDraftRef } from "../director/api";
 
 export interface StoredShotDraft {
   projectId: string;
@@ -80,6 +82,32 @@ export function clearShotDraft(projectId: string, shotId: string): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export async function discardStoredShotDraft(
+  projectId: string,
+  shotId: string,
+  suggestion = loadShotDraft(projectId, shotId)?.draft.suggestion,
+): Promise<void> {
+  if (suggestion) await discardAcceptedShotSuggestion(projectId, shotId, suggestion);
+  clearShotDraft(projectId, shotId);
+}
+
+export function pendingShotSuggestion(error: unknown): ShotSuggestionDraftRef | null {
+  if (
+    !(error instanceof ApiError) ||
+    !["SHOT_SUGGESTION_DRAFT_REQUIRED", "SHOT_SUGGESTION_DRAFT_STALE"].includes(error.code)
+  )
+    return null;
+  const ref = error.details.pending_suggestion;
+  if (
+    !record(ref) ||
+    typeof ref.turn_id !== "string" ||
+    typeof ref.output_hash !== "string" ||
+    !/^[a-f0-9]{64}$/.test(ref.output_hash)
+  )
+    return null;
+  return { turn_id: ref.turn_id, output_hash: ref.output_hash };
 }
 
 export function detectDraftConflicts(
@@ -351,6 +379,7 @@ export function restoreShotDraft(
     }
   }
   const restored = result as ShotDesignDraft;
+  if (stored.draft.suggestion) restored.suggestion = stored.draft.suggestion;
   restored.director_state_text = JSON.stringify(restored.director_state, null, 2);
   // An unfinished advanced edit remains recoverable, never parsed or sent implicitly.
   if (stored.draft.director_state_text) {

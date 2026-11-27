@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from hashlib import sha256
 from typing import Annotated, Final, Literal, Self
 from uuid import UUID
 
@@ -13,14 +15,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.assets.from_artifact_service import read_media_origin_snapshots
 from app.assets.knowledge_references import KnowledgeReferenceService
-from app.assets.models import ProjectFileRevision
+from app.assets.models import ProjectFileRevision, ScriptDocument
 from app.assets.research_models import ResearchResult, ResearchResultRevision
 from app.assets.research_source_access import research_source_permissions
 from app.assets.source_use import vision_source_revisions
 from app.assets.source_use_models import SourceUseRevision, SourceUseSubject
 from app.assets.vision_media import resolve_visual_source
 from app.assets.vision_public import public_media_context_source, public_visual_source
+from app.director.assistant_models import DirectorThread
+from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
@@ -28,12 +33,34 @@ from app.director.research_discussion import (
 )
 from app.director.text_transport import content_hash, director_egress_decision
 from app.director.turn_models import DirectorTurn
+from app.events.models import EventLog
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import (
     MAX_MEDIA_CONTEXT_SOURCES,
     PLAN_SOURCE_BASIS,
     KnowledgeContextAccess,
     MediaContextSourceGrant,
+)
+from app.shared.story_provenance import (
+    MAX_STORY_DERIVATION_DEPTH,
+    SHOT_SUGGESTION_DISCARDED_EVENT,
+    SHOT_SUGGESTION_SAVED_EVENT,
+    SHOT_SUGGESTION_SELECTED_EVENT,
+    STORY_CONTENT_AUTHORED_EVENT,
+    STORY_CONTENT_DERIVED_EVENT,
+    STORY_CONTENT_GENERATED_EVENT,
+    DetachedShotReadRef,
+    FormalEditReadRef,
+    FormalSourceReadRef,
+    FormalStoryReadRef,
+    GeneratedStoryReadRef,
+    ShotSuggestionDesignSaved,
+    ShotSuggestionDraftSelection,
+    StoryAuthoredReceipt,
+    StoryDerivationReceipt,
+    StoryEntityVersion,
+    StoryGeneratedReceipt,
+    StorySourceReadRef,
 )
 from app.shared.vision import MAX_VISION_PARTS, SourceMediaInput
 
@@ -54,6 +81,16 @@ class AgentSourceOrigin(BaseModel):
     turn_id: UUID
     kind: SourceKind
     snapshot_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    formal_read: FormalSourceReadRef | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+
+def _source_key(origin: AgentSourceOrigin) -> tuple[UUID, SourceKind, str]:
+    formal = origin.formal_read
+    return (
+        origin.turn_id, origin.kind, content_hash(formal.model_dump(mode="json")) if formal else "",
+    )
 
 
 class AgentSourceBasis(BaseModel):
@@ -64,9 +101,15 @@ class AgentSourceBasis(BaseModel):
 
     @model_validator(mode="after")
     def canonical_origins(self) -> Self:
-        identities = [(source.turn_id, source.kind) for source in self.origins]
+        identities = [_source_key(source) for source in self.origins]
         if identities != sorted(set(identities)):
             raise ValueError("Sources must be unique and in canonical order")
+        hashes: dict[tuple[UUID, SourceKind], str] = {}
+        for source in self.origins:
+            if hashes.setdefault((source.turn_id, source.kind), source.snapshot_hash) != (
+                source.snapshot_hash
+            ):
+                raise ValueError("A source origin must have one frozen content hash")
         return self
 
 
@@ -87,10 +130,10 @@ def read_source_basis(raw: object) -> AgentSourceBasis:
 
 
 def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
-    origins: dict[tuple[UUID, SourceKind], AgentSourceOrigin] = {}
+    origins: dict[tuple[UUID, SourceKind, str], AgentSourceOrigin] = {}
     for basis in bases:
         for source in basis.origins:
-            key = (source.turn_id, source.kind)
+            key = _source_key(source)
             if key in origins and origins[key] != source:
                 raise _unproven()
             origins[key] = source
@@ -107,6 +150,578 @@ def direct_source_basis(turn: DirectorTurn, kind: SourceKind) -> AgentSourceBasi
     return AgentSourceBasis(origins=(
         AgentSourceOrigin(turn_id=turn.id, kind=kind, snapshot_hash=content_hash(snapshot)),
     ))
+
+
+type StoryMember = tuple[Literal["episode", "scene", "shot"], UUID]
+type StoryPath = list[tuple[StoryEntityVersion, tuple[UUID, ...]]]
+_GENERATED_STORY_COMMANDS = {
+    "episode": frozenset({"story.upsert_episode"}),
+    "scene": frozenset({"story.upsert_scene"}),
+    "shot": frozenset({
+        "story.upsert_shot", "shot.update_image_prompt", "shot.update_video_prompt",
+    }),
+}
+
+
+async def _story_derivations(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    members: Sequence[StoryEntityVersion],
+) -> list[StoryPath]:
+    """Follow committed copy/split edges without consulting matching prose."""
+    paths: list[StoryPath] = [[(member, ())] for member in members]
+    pending = set(range(len(members)))
+    for _ in range(MAX_STORY_DERIVATION_DEPTH + 1):
+        if not pending:
+            return paths
+        events = list(await session.scalars(select(EventLog).where(
+            EventLog.project_id == project.id,
+            EventLog.event_type == STORY_CONTENT_DERIVED_EVENT,
+            EventLog.aggregate_id.in_({paths[index][-1][0].id for index in pending}),
+        ).limit(2 * len(pending) + 1)))
+        by_target = {row.aggregate_id: row for row in events}
+        if len(by_target) != len(events):
+            raise _unproven()
+        following = set()
+        for index in pending:
+            target, path = paths[index][-1]
+            row = by_target.get(target.id)
+            if row is None:
+                continue
+            try:
+                edge = StoryDerivationReceipt.model_validate(row.payload)
+            except ValidationError as exc:
+                raise _unproven() from exc
+            if (
+                row.schema_version != 1 or row.actor_id != actor_id
+                or row.aggregate_type != target.kind
+                or (edge.target.kind, edge.target.id) != (target.kind, target.id)
+                or edge.target.version > target.version or row.event_id in path
+                or len(path) >= MAX_STORY_DERIVATION_DEPTH
+            ):
+                raise _unproven()
+            paths[index].append((edge.source, (*path, row.event_id)))
+            following.add(index)
+        pending = following
+    raise _unproven()
+
+
+def _applied_members(
+    receipt: dict[str, object], expected: dict[StoryMember, StoryEntityVersion],
+) -> dict[StoryMember, StoryEntityVersion]:
+    episodes = receipt.get("episodes")
+    if not isinstance(episodes, dict) or not episodes:
+        raise _unproven()
+    found = {}
+    for episode in episodes.values():
+        if not isinstance(episode, dict):
+            raise _unproven()
+        for key, root in expected.items():
+            identity = str(root.id)
+            if root.kind == "episode":
+                if episode.get("episode_id") != identity:
+                    continue
+                version = episode.get("episode_version")
+            else:
+                ids = episode.get(f"{root.kind}_ids")
+                versions = episode.get(f"{root.kind}_versions")
+                if not isinstance(ids, list) or not isinstance(versions, dict):
+                    raise _unproven()
+                if identity not in ids and identity not in versions:
+                    continue
+                if ids.count(identity) != 1:
+                    raise _unproven()
+                version = versions.get(identity)
+            if type(version) is not int or not 1 <= version <= root.version or key in found:
+                raise _unproven()
+            found[key] = StoryEntityVersion(kind=root.kind, id=root.id, version=version)
+    return found
+
+
+async def _story_apply_plan(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    attempt: DirectorBusinessFlowStepAttempt, receipt: dict[str, object],
+) -> tuple[DirectorMasterRunPlan, UUID] | None:
+    from app.director.complete_film_plan import SCHEMA_VERSION, CompleteFilmPlanInput
+    from app.director.master_runs import PLAN_COMMAND, plan_hash
+
+    raw_ids = receipt.get("proposal_item_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise _unproven()
+    try:
+        proposal_id = UUID(str(receipt.get("proposal_id")))
+        item_ids = {UUID(str(item)) for item in raw_ids}
+    except ValueError as exc:
+        raise _unproven() from exc
+    proposal = await session.scalar(select(DirectorProposal).where(
+        DirectorProposal.id == proposal_id, DirectorProposal.project_id == project.id,
+        DirectorProposal.scope_type == "project", DirectorProposal.scope_entity_id == project.id,
+        DirectorProposal.created_by == actor_id,
+    ))
+    items = list(await session.scalars(select(DirectorProposalItem).where(
+        DirectorProposalItem.proposal_id == proposal_id,
+        DirectorProposalItem.project_id == project.id,
+    )))
+    if (
+        proposal is None or {item.id for item in items} != item_ids or len(item_ids) != len(raw_ids)
+        or any(
+            item.status != "accepted" or item.payload.get("action") != "create" for item in items
+        )
+    ):
+        raise _unproven()
+    keys = {str(item.payload.get("idempotency_key")) for item in items}
+    if len(keys) != 1:
+        raise _unproven()
+    if keys != {attempt.command_key}:
+        # A later plan reused these already accepted items and did not create the rows.
+        return None
+    if attempt.command_key != f"flow:{attempt.step_id}:{attempt.attempt_no}":
+        raise _unproven()
+    found = (await session.execute(select(
+        DirectorMasterRunPlan, DirectorMasterRun.source_thread_id, DirectorProposalItem,
+    ).join(
+        DirectorMasterRun, DirectorMasterRun.id == DirectorMasterRunPlan.master_run_id,
+    ).join(
+        DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref,
+    ).where(
+        DirectorMasterRunPlan.id == attempt.plan_id,
+        DirectorMasterRunPlan.revision == attempt.plan_revision,
+        DirectorMasterRunPlan.project_id == project.id,
+        DirectorMasterRunPlan.created_by_actor_id == actor_id,
+        DirectorMasterRunPlan.schema_version == SCHEMA_VERSION,
+        DirectorMasterRun.id == attempt.supervisor_run_id,
+        DirectorMasterRun.project_id == project.id,
+        DirectorMasterRun.workspace_id == project.workspace_id,
+        DirectorMasterRun.actor_id == actor_id,
+        DirectorProposalItem.project_id == project.id,
+        DirectorProposalItem.status == "accepted",
+        DirectorProposalItem.command == PLAN_COMMAND,
+    ))).one_or_none()
+    if found is None:
+        raise _unproven()
+    plan, origin_thread, decision = found
+    if (
+        plan_hash(plan.schema_version, plan.plan_data) != plan.plan_hash
+        or decision.payload.get("plan_id") != str(plan.id)
+        or decision.payload.get("plan_hash") != plan.plan_hash
+        or decision.payload.get("master_run_id") != str(plan.master_run_id)
+    ):
+        raise _unproven()
+    try:
+        story = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
+    except ValidationError as exc:
+        raise _unproven() from exc
+    text = story.combined_story
+    digest = sha256(text.encode()).hexdigest()
+    documents = [item for item in items if item.command == "story.set_script_document"]
+    if (
+        len(documents) != 1 or documents[0].payload.get("raw_text") != text
+        or documents[0].payload.get("content_hash") != digest
+        or any(item.command not in {
+            "story.set_script_document", "story.upsert_episode", "story.upsert_scene",
+            "story.upsert_shot",
+        } for item in items)
+    ):
+        raise _unproven()
+    episodes = receipt["episodes"]
+    if not isinstance(episodes, dict) or set(episodes) != {
+        str(episode.episode_number) for episode in story.episodes
+    } or any(
+        not isinstance(raw := episodes[str(episode.episode_number)], dict)
+        or raw.get("story_hash") != digest
+        or raw.get("episode_draft_hash") != sha256(episode.story_markdown.encode()).hexdigest()
+        for episode in story.episodes
+    ):
+        raise _unproven()
+    return plan, origin_thread
+
+
+async def _accepted_story_item(
+    session: AsyncSession, *, project: Project, actor_id: UUID, target: StoryEntityVersion,
+    proposal_id: UUID, item_id: UUID,
+) -> tuple[DirectorProposal, DirectorProposalItem]:
+    row = (await session.execute(select(DirectorProposal, DirectorProposalItem).join(
+        DirectorProposalItem, DirectorProposalItem.proposal_id == DirectorProposal.id,
+    ).where(
+        DirectorProposal.id == proposal_id, DirectorProposal.project_id == project.id,
+        DirectorProposal.created_by == actor_id, DirectorProposalItem.id == item_id,
+        DirectorProposalItem.project_id == project.id, DirectorProposalItem.status == "accepted",
+        DirectorProposalItem.command.in_(_GENERATED_STORY_COMMANDS[target.kind]),
+    ))).one_or_none()
+    if row is None:
+        raise _unproven()
+    proposal, item = row
+    if (
+        item.expected_target_version is not None and item.expected_target_version >= target.version
+        or (
+            item.command.startswith("shot.update_")
+            and item.payload.get("shot_id") != str(target.id)
+        )
+    ):
+        raise _unproven()
+    return proposal, item
+
+
+async def _require_story_author(
+    session: AsyncSession, *, project: Project, actor_id: UUID, receipt: StoryAuthoredReceipt,
+) -> None:
+    if receipt.operation == "script_import":
+        script = await session.scalar(select(ScriptDocument.id).where(
+            ScriptDocument.id == receipt.script_document_id,
+            ScriptDocument.project_id == project.id, ScriptDocument.imported_by == actor_id,
+            ScriptDocument.version == receipt.script_version,
+            ScriptDocument.content_hash == receipt.input_hash,
+        ))
+        if script is None:
+            raise _unproven()
+        return
+    assert receipt.proposal_id is not None and receipt.proposal_item_id is not None
+    _, accepted = await _accepted_story_item(
+        session, project=project, actor_id=actor_id, target=receipt.target,
+        proposal_id=receipt.proposal_id, item_id=receipt.proposal_item_id,
+    )
+    if (
+        accepted.payload.get("action") != "create"
+        or accepted.payload.get("_story_request_fingerprint") != receipt.input_hash
+    ):
+        raise _unproven()
+
+
+async def _generated_story_basis(
+    session: AsyncSession, *, project: Project, actor_id: UUID, target: StoryEntityVersion,
+    proposal_id: UUID, item_id: UUID, source_turn_id: UUID,
+) -> tuple[UUID, AgentSourceBasis]:
+    proposal, _ = await _accepted_story_item(
+        session, project=project, actor_id=actor_id, target=target,
+        proposal_id=proposal_id, item_id=item_id,
+    )
+    turns = list(await session.scalars(select(DirectorTurn).where(
+        DirectorTurn.proposal_id == proposal.id,
+        DirectorTurn.project_id == project.id, DirectorTurn.workspace_id == project.workspace_id,
+        DirectorTurn.actor_id == actor_id,
+    ).limit(2).execution_options(populate_existing=True)))
+    if len(turns) != 1 or turns[0].id != source_turn_id or turns[0].thread_id != proposal.thread_id:
+        raise _unproven()
+    turn = turns[0]
+    if turn.turn_kind != "agent" and (
+        turn.turn_kind != "workflow" or turn.scope_type != "story"
+        or turn.scope_entity_id != project.id
+        or turn.request_summary.get("task") != "story_draft_generation"
+        or await session.scalar(select(DirectorThread.id).where(
+            DirectorThread.id == proposal.thread_id, DirectorThread.project_id == project.id,
+            DirectorThread.created_by == actor_id, DirectorThread.scope_type == "project",
+            DirectorThread.scope_entity_id == project.id,
+        )) is None
+    ):
+        raise _unproven()
+    return proposal.thread_id, read_source_basis(turn.response_summary.get(PLAN_SOURCE_BASIS))
+
+
+async def _detached_shot_basis(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    saved: EventLog, receipt: ShotSuggestionDesignSaved,
+) -> tuple[UUID, AgentSourceBasis]:
+    selected = await session.scalar(select(EventLog).where(
+        EventLog.event_id == receipt.selection_event_id, EventLog.project_id == project.id,
+        EventLog.actor_id == actor_id, EventLog.aggregate_type == "shot",
+        EventLog.aggregate_id == receipt.target.id, EventLog.schema_version == 1,
+        EventLog.event_type == SHOT_SUGGESTION_SELECTED_EVENT,
+        EventLog.occurred_at <= saved.occurred_at,
+    ))
+    if selected is None:
+        raise _unproven()
+    try:
+        selection = ShotSuggestionDraftSelection.model_validate(selected.payload)
+    except ValidationError as exc:
+        raise _unproven() from exc
+    if selection.ref != receipt.ref or selection.base_shot_version >= receipt.target.version:
+        raise _unproven()
+    discarded = await session.scalar(select(EventLog.id).where(
+        EventLog.project_id == project.id, EventLog.actor_id == actor_id,
+        EventLog.aggregate_id == receipt.target.id, EventLog.aggregate_type == "shot",
+        EventLog.event_type == SHOT_SUGGESTION_DISCARDED_EVENT,
+        EventLog.payload["selection_event_id"].as_string() == str(selected.event_id),
+        EventLog.occurred_at <= saved.occurred_at,
+    ).limit(1))
+    turn = await session.scalar(select(DirectorTurn).join(
+        DirectorThread, DirectorThread.id == DirectorTurn.thread_id,
+    ).where(
+        DirectorTurn.project_id == project.id, DirectorTurn.workspace_id == project.workspace_id,
+        DirectorTurn.actor_id == actor_id, DirectorTurn.id == receipt.ref.turn_id,
+        DirectorTurn.turn_kind == "workflow", DirectorTurn.scope_type == "shot",
+        DirectorTurn.scope_entity_id == receipt.target.id, DirectorTurn.proposal_id.is_(None),
+        DirectorTurn.transport_status == "succeeded",
+        DirectorThread.project_id == project.id, DirectorThread.created_by == actor_id,
+        DirectorThread.scope_type == "project", DirectorThread.scope_entity_id == project.id,
+    ).execution_options(populate_existing=True))
+    if discarded is not None or turn is None or turn.thread_id is None:
+        raise _unproven()
+    output_hash = receipt.ref.output_hash
+    if (
+        turn.request_summary.get("task") != "shot_director_suggestion"
+        or turn.output_hash != output_hash or content_hash(turn.output_snapshot) != output_hash
+        or turn.response_summary.get("user_decision") != {
+            "decision": "accept", "accepted_operation_indices": [0],
+            "rejected_operation_indices": [], "output_hash": output_hash,
+        }
+    ):
+        raise _unproven()
+    return turn.thread_id, read_source_basis(turn.response_summary.get(PLAN_SOURCE_BASIS))
+
+
+async def _story_event_sources(
+    session: AsyncSession, *, project: Project, actor_id: UUID, paths: Sequence[StoryPath],
+) -> list[GeneratedStoryReadRef | DetachedShotReadRef]:
+    identities = {vertex.id for path in paths for vertex, _ in path}
+    events = list(await session.scalars(select(EventLog).where(
+        EventLog.project_id == project.id, EventLog.aggregate_id.in_(identities),
+        EventLog.event_type.in_({
+            STORY_CONTENT_AUTHORED_EVENT, STORY_CONTENT_GENERATED_EVENT,
+            SHOT_SUGGESTION_SAVED_EVENT,
+        }),
+    ).order_by(EventLog.event_id).limit(4097)))
+    if len(events) > 4096:
+        raise _unproven()
+    type StoryEvent = StoryAuthoredReceipt | StoryGeneratedReceipt | ShotSuggestionDesignSaved
+    grouped: dict[UUID, list[tuple[EventLog, StoryEvent]]] = {}
+    evidence: StoryEvent
+    for event in events:
+        try:
+            if event.event_type == STORY_CONTENT_AUTHORED_EVENT:
+                evidence = StoryAuthoredReceipt.model_validate(event.payload)
+            elif event.event_type == SHOT_SUGGESTION_SAVED_EVENT:
+                evidence = ShotSuggestionDesignSaved.model_validate(event.payload)
+            else:
+                evidence = StoryGeneratedReceipt.model_validate(event.payload)
+        except ValidationError as exc:
+            raise _unproven() from exc
+        if (
+            event.schema_version != 1 or event.actor_id != actor_id
+            or event.aggregate_type != evidence.target.kind
+            or event.aggregate_id != evidence.target.id
+        ):
+            raise _unproven()
+        grouped.setdefault(event.aggregate_id, []).append((event, evidence))
+
+    result: list[GeneratedStoryReadRef | DetachedShotReadRef] = []
+    checked: dict[UUID, AgentSourceBasis] = {}
+    for path in paths:
+        observed = path[0][0]
+        for vertex, edges in path:
+            for event, evidence in grouped.get(vertex.id, []):
+                if vertex.kind != evidence.target.kind:
+                    raise _unproven()
+                if evidence.target.version > vertex.version:
+                    continue
+                if isinstance(evidence, StoryAuthoredReceipt):
+                    await _require_story_author(
+                        session, project=project, actor_id=actor_id, receipt=evidence,
+                    )
+                    continue
+                if isinstance(evidence, ShotSuggestionDesignSaved):
+                    if not evidence.prompt_hashes:
+                        continue
+                    if event.event_id not in checked:
+                        _, checked[event.event_id] = await _detached_shot_basis(
+                            session, project=project, actor_id=actor_id, saved=event,
+                            receipt=evidence,
+                        )
+                    result.append(DetachedShotReadRef(
+                        observed=observed, changed=evidence.target, derivation_event_ids=edges,
+                        save_event_id=event.event_id,
+                        selection_event_id=evidence.selection_event_id,
+                        draft=evidence.ref, source_basis_hash=content_hash(
+                            checked[event.event_id].model_dump(mode="json"),
+                        ),
+                    ))
+                    continue
+                if evidence.source_turn_id is None:
+                    raise _unproven()
+                if event.event_id not in checked:
+                    _, checked[event.event_id] = await _generated_story_basis(
+                        session, project=project, actor_id=actor_id, target=evidence.target,
+                        proposal_id=evidence.proposal_id, item_id=evidence.proposal_item_id,
+                        source_turn_id=evidence.source_turn_id,
+                    )
+                result.append(GeneratedStoryReadRef(
+                    observed=observed, changed=evidence.target, derivation_event_ids=edges,
+                    event_id=event.event_id, proposal_id=evidence.proposal_id,
+                    proposal_item_id=evidence.proposal_item_id,
+                    source_turn_id=evidence.source_turn_id,
+                    source_basis_hash=content_hash(checked[event.event_id].model_dump(mode="json")),
+                ))
+    return result
+
+
+async def read_formal_story_refs(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    members: Sequence[StoryEntityVersion],
+) -> tuple[StorySourceReadRef, ...]:
+    """Bind actual returned records to original successful Apply receipts."""
+    if not members:
+        return ()
+    paths = await _story_derivations(session, project=project, actor_id=actor_id, members=members)
+    roots = [path[-1] for path in paths]
+    expected = {(root.kind, root.id): root for root, _ in roots}
+    attempts = list(await session.scalars(select(DirectorBusinessFlowStepAttempt).where(
+        DirectorBusinessFlowStepAttempt.project_id == project.id,
+        DirectorBusinessFlowStepAttempt.action_key == "complete_film.apply_story",
+        DirectorBusinessFlowStepAttempt.status == "succeeded",
+    ).limit(257)))
+    if len(attempts) > 256:
+        raise _unproven()
+    claimed: set[StoryMember] = set()
+    origins: dict[StoryMember, FormalStoryReadRef] = {}
+    for attempt in attempts:
+        receipt = attempt.receipt_ref
+        if not isinstance(receipt, dict):
+            raise _unproven()
+        if set(receipt) == {"episodes"}:
+            # existing_story_receipt recorded matching input, with no adopted proposal.
+            continue
+        matching = _applied_members(receipt, expected)
+        if not matching:
+            continue
+        claimed.update(matching)
+        origin = await _story_apply_plan(
+            session, project=project, actor_id=actor_id, attempt=attempt, receipt=receipt,
+        )
+        if origin is None:
+            continue
+        plan, _ = origin
+        read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
+        for applied_key, applied in matching.items():
+            if applied_key in origins:
+                raise _unproven()
+            origins[applied_key] = FormalStoryReadRef(
+                observed=applied, applied=applied, derivation_event_ids=(),
+                attempt_id=attempt.id, command_key=attempt.command_key,
+                receipt_hash=content_hash(receipt), plan_id=plan.id,
+                plan_revision=plan.revision, plan_hash=plan.plan_hash,
+            )
+    if origins.keys() != claimed:
+        raise _unproven()
+    applied_refs = tuple(
+        ref.model_copy(update={"observed": member, "derivation_event_ids": path})
+        for member, (root, path) in zip(members, roots, strict=True)
+        if (ref := origins.get((root.kind, root.id))) is not None
+    )
+    generated = await _story_event_sources(session, project=project, actor_id=actor_id, paths=paths)
+    return (*applied_refs, *generated)
+
+
+async def require_formal_story_refs(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    refs: Sequence[StorySourceReadRef],
+) -> None:
+    if refs:
+        actual = await read_formal_story_refs(
+            session, project=project, actor_id=actor_id,
+            members=list(dict.fromkeys(ref.observed for ref in refs)),
+        )
+        if not set(refs).issubset(actual):
+            raise _unproven()
+
+
+async def _formal_story_plan_scope(
+    session: AsyncSession, *, project: Project, actor_id: UUID, ref: FormalStoryReadRef,
+) -> tuple[DirectorMasterRunPlan, UUID]:
+    row = (await session.execute(select(
+        DirectorMasterRunPlan, DirectorMasterRun.source_thread_id,
+    ).join(
+        DirectorMasterRun, DirectorMasterRun.id == DirectorMasterRunPlan.master_run_id,
+    ).where(
+        DirectorMasterRunPlan.id == ref.plan_id, DirectorMasterRunPlan.project_id == project.id,
+        DirectorMasterRunPlan.revision == ref.plan_revision,
+        DirectorMasterRunPlan.plan_hash == ref.plan_hash,
+        DirectorMasterRun.project_id == project.id,
+        DirectorMasterRun.workspace_id == project.workspace_id,
+        DirectorMasterRun.actor_id == actor_id,
+    ))).one_or_none()
+    if row is None:
+        raise _unproven()
+    return row[0], row[1]
+
+
+def _story_basis_key(ref: FormalSourceReadRef) -> tuple[str, UUID]:
+    if isinstance(ref, (FormalStoryReadRef, FormalEditReadRef)):
+        return "plan", ref.plan_id
+    if isinstance(ref, DetachedShotReadRef):
+        return "turn", ref.draft.turn_id
+    return "turn", ref.source_turn_id
+
+
+async def _story_ref_origin(
+    session: AsyncSession, *, project: Project, actor_id: UUID, ref: FormalSourceReadRef,
+) -> tuple[UUID, AgentSourceBasis]:
+    if isinstance(ref, FormalEditReadRef):
+        from app.director.formal_edit_sources import read_applied_edit_sources
+
+        found = await read_applied_edit_sources(
+            session, project=project, actor_id=actor_id, edit_session_id=ref.edit_session_id,
+            timeline_version=ref.timeline_version, timeline_hash=ref.timeline_hash,
+        )
+        matches = [source for source in found if source.reference == ref]
+        if len(matches) != 1:
+            raise _unproven()
+        source = matches[0]
+        return source.thread_id, await _plan_origin_basis(
+            session, plan=source.plan, project=project,
+            actor_id=actor_id, thread_id=source.thread_id,
+        )
+    if isinstance(ref, FormalStoryReadRef):
+        plan, thread = await _formal_story_plan_scope(
+            session, project=project, actor_id=actor_id, ref=ref,
+        )
+        return thread, await _plan_origin_basis(
+            session, plan=plan, project=project, actor_id=actor_id, thread_id=thread,
+        )
+    if isinstance(ref, DetachedShotReadRef):
+        saved = await session.scalar(select(EventLog).where(
+            EventLog.project_id == project.id, EventLog.actor_id == actor_id,
+            EventLog.aggregate_id == ref.changed.id, EventLog.aggregate_type == "shot",
+            EventLog.event_id == ref.save_event_id, EventLog.schema_version == 1,
+            EventLog.event_type == SHOT_SUGGESTION_SAVED_EVENT,
+        ))
+        if saved is None:
+            raise _unproven()
+        try:
+            receipt = ShotSuggestionDesignSaved.model_validate(saved.payload)
+        except ValidationError as exc:
+            raise _unproven() from exc
+        if (
+            not receipt.prompt_hashes or receipt.target != ref.changed or receipt.ref != ref.draft
+            or receipt.selection_event_id != ref.selection_event_id
+        ):
+            raise _unproven()
+        thread, basis = await _detached_shot_basis(
+            session, project=project, actor_id=actor_id, saved=saved, receipt=receipt,
+        )
+    else:
+        thread, basis = await _generated_story_basis(
+            session, project=project, actor_id=actor_id, target=ref.changed,
+            proposal_id=ref.proposal_id, item_id=ref.proposal_item_id,
+            source_turn_id=ref.source_turn_id,
+        )
+    if ref.source_basis_hash != content_hash(basis.model_dump(mode="json")):
+        raise _unproven()
+    return thread, basis
+
+
+async def formal_story_source_basis(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    refs: Sequence[FormalSourceReadRef],
+) -> AgentSourceBasis:
+    """Bind each original source to a real read; the per-call receipt retains every row."""
+    attached: list[AgentSourceBasis] = []
+    for ref in {_story_basis_key(ref): ref for ref in refs}.values():
+        _, basis = await _story_ref_origin(
+            session, project=project, actor_id=actor_id, ref=ref,
+        )
+        for origin in basis.origins:
+            attached.append(AgentSourceBasis(
+                origins=(origin.model_copy(update={"formal_read": ref}),),
+            ))
+    return merge_source_bases(*attached)
 
 
 async def vision_revision_basis(
@@ -149,20 +764,21 @@ async def _require_vision_source(
 
 async def _origin_snapshots(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
-    thread_id: UUID,
+    thread_id: UUID, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
     if not basis.origins:
         return []
-    required = {source.turn_id for source in basis.origins}
+    direct = [source for source in basis.origins if source.formal_read is None]
+    required = {source.turn_id for source in direct}
     turns = {turn.id: turn for turn in await session.scalars(select(DirectorTurn).where(
         DirectorTurn.id.in_(required), DirectorTurn.project_id == project.id,
         DirectorTurn.workspace_id == project.workspace_id, DirectorTurn.actor_id == actor_id,
         DirectorTurn.thread_id == thread_id, DirectorTurn.turn_kind == "agent",
-    ).execution_options(populate_existing=True))}
+    ).execution_options(populate_existing=True))} if required else {}
     if turns.keys() != required:
         raise _unproven()
-    snapshots = []
-    for source in basis.origins:
+    snapshots: dict[tuple[UUID, SourceKind], tuple[AgentSourceOrigin, dict[str, object]]] = {}
+    for source in direct:
         turn = turns[source.turn_id]
         snapshot = turn.intent_snapshot.get(source.kind)
         if (
@@ -171,8 +787,38 @@ async def _origin_snapshots(
             or source not in read_source_basis(turn.response_summary.get("source_basis")).origins
         ):
             raise _unproven()
-        snapshots.append((source, snapshot))
-    return snapshots
+        snapshots[(source.turn_id, source.kind)] = (source, snapshot)
+    qualified: dict[FormalSourceReadRef, list[AgentSourceOrigin]] = {}
+    for source in basis.origins:
+        if source.formal_read is not None:
+            qualified.setdefault(source.formal_read, []).append(source)
+    await require_formal_story_refs(
+        session, project=project, actor_id=actor_id,
+        refs=[ref for ref in qualified if not isinstance(ref, FormalEditReadRef)],
+    )
+    for ref, sources in qualified.items():
+        key = _story_basis_key(ref)
+        if key in ancestry or len(ancestry) >= MAX_STORY_DERIVATION_DEPTH:
+            raise _unproven()
+        origin_thread, original = await _story_ref_origin(
+            session, project=project, actor_id=actor_id, ref=ref,
+        )
+        identities = {(src.turn_id, src.kind, src.snapshot_hash) for src in original.origins}
+        if any((src.turn_id, src.kind, src.snapshot_hash) not in identities for src in sources):
+            raise _unproven()
+        inherited = await _origin_snapshots(
+            session, basis=original, project=project, actor_id=actor_id,
+            thread_id=origin_thread, ancestry=ancestry | {key},
+        )
+        for source, snapshot in inherited:
+            identity = (source.turn_id, source.kind)
+            prior = snapshots.get(identity)
+            if prior is not None and prior[0].snapshot_hash != source.snapshot_hash:
+                raise _unproven()
+            snapshots[identity] = (source, snapshot)
+        if len(snapshots) > 128:
+            raise _unproven()
+    return [snapshots[key] for key in sorted(snapshots)]
 
 
 async def require_source_basis(
@@ -437,9 +1083,9 @@ async def freeze_media_context_sources(
     return tuple(grants)
 
 
-async def require_plan_sources(
+async def _plan_origin_basis(
     session: AsyncSession, *, plan: DirectorMasterRunPlan, project: Project, actor_id: UUID,
-    thread_id: UUID, model_resolution: dict[str, object],
+    thread_id: UUID,
 ) -> AgentSourceBasis:
     from app.director.master_runs import plan_hash
 
@@ -466,7 +1112,16 @@ async def require_plan_sources(
         ))
         if origin is None:
             raise _unproven()
-    basis = read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
+    return read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
+
+
+async def require_plan_sources(
+    session: AsyncSession, *, plan: DirectorMasterRunPlan, project: Project, actor_id: UUID,
+    thread_id: UUID, model_resolution: dict[str, object],
+) -> AgentSourceBasis:
+    basis = await _plan_origin_basis(
+        session, plan=plan, project=project, actor_id=actor_id, thread_id=thread_id,
+    )
     await require_source_basis(
         session, basis=basis, project=project, actor_id=actor_id,
         thread_id=thread_id, model_resolution=model_resolution,

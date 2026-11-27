@@ -297,6 +297,7 @@ async def import_project_script(
         filename=body.filename,
         text=body.text,
         actor=user,
+        authored_by_owner=True,
     )
     # Canonical references are intentionally not fabricated during import.
     if result.outcome == IMPORT_OUTCOME_CREATED:

@@ -2,7 +2,7 @@ import { createRoute, useBlocker } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
 
 import { UnsavedChangesDialog } from "../features/scenes/UnsavedChangesDialog";
-import { clearShotDraft } from "../features/shots/shotDraftStorage";
+import { discardStoredShotDraft } from "../features/shots/shotDraftStorage";
 import { LazySceneWorkspace } from "./pages";
 import { projectRoute } from "./projects.$projectId";
 
@@ -96,9 +96,9 @@ function SceneWorkspacePage() {
           detail="当前镜头有未保存的设计。返回保存可保留修改；确认放弃后才会离开当前场景。"
           discardLabel="放弃并离开"
           onReturnToSave={blocker.reset}
-          onDiscard={() => {
+          onDiscard={async () => {
             const dirtyShotId = dirtyShotRef.current;
-            if (dirtyShotId !== null) clearShotDraft(projectId, dirtyShotId);
+            if (dirtyShotId !== null) await discardStoredShotDraft(projectId, dirtyShotId);
             handleDirtyShot(null);
             setDiscardRevision((value) => value + 1);
             blocker.proceed();

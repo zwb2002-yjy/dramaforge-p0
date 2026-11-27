@@ -25,7 +25,10 @@ from app.assets.script_import import ParsedScript, parse_script_markdown, parse_
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.events.models import EventLog
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+
+OWNER_STORY_DRAFT_EVENT = "story_draft_authored"
 
 
 @dataclass(frozen=True)
@@ -431,6 +434,7 @@ async def create_story_proposal(
     filename: str,
     draft_text: str,
     idempotency_key: str,
+    authored_by_owner: bool = False,
 ) -> StoryProposalResult:
     """Persist one typed Story proposal without mutating canonical Story rows."""
 
@@ -553,6 +557,13 @@ async def create_story_proposal(
             for sort_order, op in enumerate(operation_inputs)
         ],
     )
+    if authored_by_owner:
+        session.add(EventLog(
+            project_id=project_id, actor_id=actor.id, aggregate_type="proposal",
+            aggregate_id=proposal.id, event_type=OWNER_STORY_DRAFT_EVENT, schema_version=1,
+            payload={"draft_hash": content_hash, "request_fingerprint": request_hash},
+        ))
+        await session.flush()
     operations = [_operation_dict(op) for op in operation_inputs]
     return StoryProposalResult(
         proposal=proposal,

@@ -66,6 +66,18 @@
 
 正式场镜的四个READ与机器复制/拆分已由Chat确认为同类剩余出口，当前仅完成设计，未计入这批通过数。真实外发保持暂停。
 
+## 来源权限真实 PG 分项收口
+
+0141–0143已真实升级。23个独立用例分冻结候选通过：b991e4b7为12项（研究原边界、公开首次声明双锁序/ACL、三种视觉、计划低权控制与原实体边）；a94f7405为2项文本marker/撤权锁序；6f751c3b为Plan READ后撤权；d2b05dd2为知识用途与撤权准确stale；6cbbbc60为5项私有研究生产/撤回/unknown、跨项目知识文件及手工知识零边的真实FFmpeg双文件；31c0c20b为公图首发前收窄；6f7099aa为公图完整交付及收窄后双文件新用途拒绝、取材零读、历史HTTP字节SHA保留。
+
+产品修复与夹具区分：b991修SQL解析/native一致性及锁；6f751修三个SQLAlchemy结果实体化；d2修早期context_stale状态；6f709补本地context遗漏的真实根Artifact/hash弧。其它候选修正准备或诊断，未放宽原许可/真实回执断言。各scope原件在 `tmp/n13-integration/source-permissions-pg/<sha>/<scope>/run.log`；最后scope为 `6f7099aaf02bca31fd81f4aa93f9578df0072f76/df-n13-pg-02e979bf`，日志SHA-256 `83b3490e2195b2a0f8804956edba64689bc21b83f030081dba070fd564b463b1`。9个scope容器、网络、卷已逐一核0。这不是一次Full，也不包括后继正式正文READ切片。
+
+## 正式正文、固定文本调用与建议草稿来源
+
+本批后端15文件初跑222通过/2个夹具失败，修正后53项窄复验和最后1项通过；全app strict mypy477文件、全Ruff通过，来源回读正向使用真实Apply/接受/Save关系。前端5文件58项和typecheck通过，生成类型重复声明修为真实schema引用后仅复typecheck/API/UI权威，退出0。原件 `tmp/n13-integration/formal-text-qa/{run.log,followup.run.log,final-case.run.log,frontend.log,frontend-static.log}`。实际OpenAPI SHA-256为 `cdd1a5560182cbff307e251153533c1450cbd903807971e7cb7c7e3d67ebeccbb`，源挂载前后指纹一致，具名容器回收。
+
+覆盖同/跨thread正式关系、后续AI来源、真实手输标记、copy/split、源撤回、Story/Shot/Editing原文本发送入口，以及接受建议→对应镜头草稿→单次真实Save、放弃失败保留、A/B迟到隔离。真实PG/真实模型恢复与已在制内容计划内修改均仍待后继，未按这些分组通过宣称完成。
+
 ## 当前验证范围
 
 业务完成条件只维护在 [PHASE_GATES](PHASE_GATES.md)，测试选择、资源归属和完整门只维护在 [DEVELOPMENT](../DEVELOPMENT.md)。实际候选和剩余工作见 [EXECUTION_STATUS](EXECUTION_STATUS.md)。

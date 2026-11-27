@@ -33,9 +33,11 @@ from app.config import get_settings
 from app.director.forbidden_fields import reject_forbidden_fields
 from app.director.runtime.capabilities import require_director_runtime_available
 from app.director.runtime.start import DirectorRuntimeStartService
+from app.director.story_text_sources import prepare_story_text_check
 from app.director.text_transport import DirectorInvocationEvidence, DirectorTextRuntimeAdapter
 from app.providers.model_profiles.slots import ModelSlot
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.story_provenance import StoryEntityVersion
 
 
 class _StrictModel(BaseModel):
@@ -236,6 +238,12 @@ class ShotDirectorSuggestionService:
                 if scene is None:
                     raise NotFoundError("scene not found")
                 require_director_runtime_available(get_settings())
+                thread_id, check_sources = await prepare_story_text_check(
+                    self._session, project=project, actor=actor, members=[
+                        StoryEntityVersion(kind="scene", id=scene.id, version=scene.version),
+                        StoryEntityVersion(kind="shot", id=shot.id, version=shot.version),
+                    ],
+                )
                 text_result = await self._text_transport.generate_structured(
                     project=project,
                     actor=actor,
@@ -296,6 +304,8 @@ class ShotDirectorSuggestionService:
                         },
                     },
                     output_type=ShotDirectorSuggestionCandidate,
+                    source_thread_id=thread_id,
+                    check_sources=check_sources,
                 )
                 candidate = text_result.value
         except ValidationError as exc:

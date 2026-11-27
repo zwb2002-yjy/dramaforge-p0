@@ -16,7 +16,13 @@ from app.access.models import Project, User
 from app.access.projects import ProjectService
 from app.assets.models import Episode, Scene, SceneMergeHistory, Shot
 from app.assets.scene_copy import editable_copy
+from app.events.models import EventLog
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.story_provenance import (
+    STORY_CONTENT_DERIVED_EVENT,
+    StoryDerivationReceipt,
+    StoryEntityVersion,
+)
 
 
 @dataclass
@@ -47,6 +53,12 @@ def _assert_current(expected: str, preview: _Preview) -> None:
         )
 
 
+def _story_identity(row: Scene | Shot) -> StoryEntityVersion:
+    return StoryEntityVersion(
+        kind="scene" if isinstance(row, Scene) else "shot", id=row.id, version=row.version,
+    )
+
+
 class SceneStructureService:
     """Reorder / copy / split / merge with mandatory preview for destructive ops."""
 
@@ -71,12 +83,12 @@ class SceneStructureService:
             raise NotFoundError("scene not found")
         return scene
 
-    async def _shots_in_scene(self, *, scene_id: UUID) -> list[Shot]:
+    async def _shots_in_scene(self, *, project_id: UUID, scene_id: UUID) -> list[Shot]:
         rows = (
             (
                 await self._session.execute(
                     select(Shot)
-                    .where(Shot.scene_id == scene_id)
+                    .where(Shot.scene_id == scene_id, Shot.project_id == project_id)
                     .order_by(Shot.shot_number, Shot.sort_order)
                 )
             )
@@ -97,6 +109,20 @@ class SceneStructureService:
         )
         return list(rows)
 
+    async def _record_derivations(
+        self, *, project_id: UUID, actor_id: UUID, receipts: list[StoryDerivationReceipt],
+    ) -> None:
+        self._session.add_all([
+            EventLog(
+                project_id=project_id, actor_id=actor_id,
+                aggregate_type=receipt.target.kind, aggregate_id=receipt.target.id,
+                event_type=STORY_CONTENT_DERIVED_EVENT, schema_version=1,
+                payload=receipt.model_dump(mode="json"),
+            )
+            for receipt in receipts
+        ])
+        await self._session.flush()
+
     async def copy(self, *, project_id: UUID, scene_id: UUID, actor: User) -> Scene:
         scene = await self._require_scene(project_id=project_id, scene_id=scene_id, actor=actor)
         siblings = await self._episode_scene_numbers(episode_id=scene.episode_id)
@@ -113,25 +139,38 @@ class SceneStructureService:
         )
         self._session.add(new_scene)
         await self._session.flush()
-        for shot in await self._shots_in_scene(scene_id=scene.id):
-            self._session.add(
-                Shot(
-                    project_id=project_id,
-                    scene_id=new_scene.id,
-                    shot_number=shot.shot_number,
-                    shot_type=shot.shot_type,
-                    camera_move=shot.camera_move,
-                    visual_description=shot.visual_description,
-                    dialogue=shot.dialogue,
-                    duration_seconds=shot.duration_seconds,
-                    status="draft",
-                    sort_order=shot.sort_order,
-                    director_state=editable_copy(shot.director_state or {}, scene=False),
-                    image_prompt=shot.image_prompt,
-                    video_prompt=shot.video_prompt,
-                )
+        copies: list[tuple[StoryEntityVersion, Shot]] = []
+        for shot in await self._shots_in_scene(project_id=project_id, scene_id=scene.id):
+            clone = Shot(
+                project_id=project_id,
+                scene_id=new_scene.id,
+                shot_number=shot.shot_number,
+                shot_type=shot.shot_type,
+                camera_move=shot.camera_move,
+                visual_description=shot.visual_description,
+                dialogue=shot.dialogue,
+                duration_seconds=shot.duration_seconds,
+                status="draft",
+                sort_order=shot.sort_order,
+                director_state=editable_copy(shot.director_state or {}, scene=False),
+                image_prompt=shot.image_prompt,
+                video_prompt=shot.video_prompt,
             )
+            copies.append((_story_identity(shot), clone))
+            self._session.add(clone)
         await self._session.flush()
+        await self._record_derivations(
+            project_id=project_id, actor_id=actor.id,
+            receipts=[
+                StoryDerivationReceipt(
+                    operation="scene_copy", source=_story_identity(scene),
+                    target=_story_identity(new_scene),
+                ),
+                *(StoryDerivationReceipt(
+                    operation="scene_copy", source=source, target=_story_identity(clone),
+                ) for source, clone in copies),
+            ],
+        )
         return new_scene
 
     async def _preview(
@@ -384,6 +423,7 @@ class SceneStructureService:
             },
         )
         scene = state.scene
+        source = _story_identity(scene)
         new_number = scene.scene_number + 1
         for sibling in reversed(state.siblings):
             if sibling.scene_number >= new_number:
@@ -406,7 +446,12 @@ class SceneStructureService:
             shot.version += 1
         scene.version += 1
         state.episode.version += 1
-        await self._session.flush()
+        await self._record_derivations(
+            project_id=project_id, actor_id=actor.id,
+            receipts=[StoryDerivationReceipt(
+                operation="scene_split", source=source, target=_story_identity(new_scene),
+            )],
+        )
         return new_scene
 
     async def merge(

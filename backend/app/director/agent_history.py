@@ -88,6 +88,7 @@ async def load_agent_history(
     offset_groups: int = 0,
     model_visible: bool = False,
     source_check: Callable[[AgentSourceBasis], Awaitable[None]] | None = None,
+    record_check: Callable[[DirectorTurn, AgentSourceBasis], Awaitable[None]] | None = None,
 ) -> AgentHistory:
     """Choose newest complete turns, then render each in authoritative ordinal order.
 
@@ -191,6 +192,8 @@ async def load_agent_history(
                 elif basis.origins:
                     denied.append(str(turn.id))
                     continue
+                if record_check is not None:
+                    await record_check(turn, basis)
             except AppError:
                 denied.append(str(turn.id))
                 continue

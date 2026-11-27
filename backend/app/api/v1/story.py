@@ -130,6 +130,7 @@ async def create_project_story_proposal(
         filename=body.filename,
         draft_text=body.draft_text,
         idempotency_key=body.idempotency_key,
+        authored_by_owner=True,
     )
     await session.commit()
     # The request RLS scope is transaction-local.  Re-bind it after commit so

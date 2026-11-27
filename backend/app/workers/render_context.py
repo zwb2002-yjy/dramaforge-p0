@@ -19,12 +19,8 @@ from app.director.agent_sources import (
     merge_source_bases,
     read_source_basis,
 )
-from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.formal_edit_sources import read_applied_edit_sources
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
-from app.director.master_runs import plan_hash
-from app.director.proposal_models import DirectorProposalItem
-from app.editing.models import EditSession
-from app.editing.timeline_schema import timeline_hash as saved_timeline_hash
 from app.execution.models import NodeRun
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import (
@@ -121,70 +117,32 @@ async def resolve_manual_render_context(
         project_id=project_id, actor=actor,
     )
     await session.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
-    edit = await session.scalar(select(EditSession).where(
-        EditSession.id == edit_session_id, EditSession.project_id == project.id,
-    ).execution_options(populate_existing=True))
-    if (
-        edit is None or edit.version < timeline_version
-        or (
-            edit.version == timeline_version and saved_timeline_hash(edit.timeline) != timeline_hash
+    try:
+        sources = await read_applied_edit_sources(
+            session, project=project, actor_id=actor_id, edit_session_id=edit_session_id,
+            timeline_version=timeline_version, timeline_hash=timeline_hash,
         )
-    ):
-        raise _source_changed()
-    if edit.episode_id is None:
-        # Complete-film Save always writes the canonical per-episode EditSession.
-        return None
-    rows = (await session.execute(select(
-        DirectorBusinessFlowStepAttempt, DirectorMasterRunPlan,
-        DirectorMasterRun, DirectorProposalItem,
-    ).join(
-        DirectorMasterRunPlan, DirectorMasterRunPlan.id == DirectorBusinessFlowStepAttempt.plan_id,
-    ).join(
-        DirectorMasterRun,
-        DirectorMasterRun.id == DirectorBusinessFlowStepAttempt.supervisor_run_id,
-    ).join(
-        DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref,
-    ).where(
-        DirectorBusinessFlowStepAttempt.project_id == project.id,
-        DirectorBusinessFlowStepAttempt.action_key == "complete_film.save_edit",
-        DirectorBusinessFlowStepAttempt.status == "succeeded",
-        DirectorBusinessFlowStepAttempt.receipt_ref["edit_session_id"].as_string() == str(edit.id),
-        DirectorMasterRunPlan.project_id == project.id,
-        DirectorMasterRun.project_id == project.id,
-    ).order_by(DirectorBusinessFlowStepAttempt.id))).all()
+    except ValidationAppError as exc:
+        raise _source_changed() from exc
     origins: list[RenderContextSaveRef] = []
     by_thread: dict[UUID, AgentSourceBasis] = {}
-    for attempt, plan, run, decision in rows:
-        receipt = attempt.receipt_ref or {}
-        version, digest = receipt.get("timeline_version"), receipt.get("timeline_hash")
-        if type(version) is not int or not isinstance(digest, str):
-            raise _source_changed()
-        if version > timeline_version:
-            continue
-        if (
-            receipt.get("episode_id") != str(edit.episode_id)
-            or (version == timeline_version and digest != timeline_hash)
-            or run.workspace_id != project.workspace_id or run.actor_id != actor_id
-            or plan.created_by_actor_id != actor_id or plan.master_run_id != run.id
-            or plan.revision != attempt.plan_revision
-            or plan_hash(plan.schema_version, plan.plan_data) != plan.plan_hash
-            or decision.status != "accepted" or decision.payload.get("plan_hash") != plan.plan_hash
-        ):
-            raise _source_changed()
-        basis = read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
+    for source in sources:
+        ref = source.reference
+        basis = read_source_basis(source.plan.plan_data.get(PLAN_SOURCE_BASIS))
         if not basis.origins:
             continue
-        by_thread[run.source_thread_id] = merge_source_bases(
-            by_thread.get(run.source_thread_id, AgentSourceBasis()), basis,
+        by_thread[source.thread_id] = merge_source_bases(
+            by_thread.get(source.thread_id, AgentSourceBasis()), basis,
         )
         origins.append(RenderContextSaveRef(
-            plan_id=plan.id, plan_revision=plan.revision, plan_hash=plan.plan_hash,
-            save_attempt_id=attempt.id, saved_version=version, saved_hash=digest,
+            plan_id=ref.plan_id, plan_revision=ref.plan_revision, plan_hash=ref.plan_hash,
+            save_attempt_id=ref.save_attempt_id, saved_version=ref.saved_version,
+            saved_hash=ref.saved_hash,
         ))
     if not origins:
         return None
     episode_number = await session.scalar(select(Episode.episode_number).where(
-        Episode.id == edit.episode_id, Episode.project_id == project.id,
+        Episode.id == sources[0].episode_id, Episode.project_id == project.id,
     ))
     if episode_number is None:
         raise _source_changed()
@@ -205,7 +163,8 @@ async def resolve_manual_render_context(
     )
     return RenderContextSourceEvidence(
         project_id=project.id, actor_id=actor_id, origin_saves=tuple(origins),
-        episode_number=episode_number, edit_session_id=edit.id, timeline_version=timeline_version,
+        episode_number=episode_number, edit_session_id=edit_session_id,
+        timeline_version=timeline_version,
         timeline_hash=timeline_hash,
         source_basis_hash=media_execution_hash(
             merge_source_bases(*by_thread.values()).model_dump(mode="json"),

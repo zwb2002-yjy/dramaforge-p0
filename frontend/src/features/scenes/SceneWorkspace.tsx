@@ -29,6 +29,7 @@ import type { ShotDesignDraft } from "../shots/ShotDesignPanel";
 import {
   clearShotDraft,
   detectDraftConflicts,
+  discardStoredShotDraft,
   loadShotDraft,
   saveShotDraft,
   restoreShotDraft,
@@ -226,6 +227,33 @@ export function SceneWorkspace({
       );
     },
     [visit],
+  );
+  const applySuggestionDraft = useCallback(
+    (target: ShotLite, draft: ShotDesignDraft) => {
+      if (target.project_id !== projectId) return;
+      const scope = `${projectId}:${target.id}`;
+      const baseline = shotDraftFromServer(target);
+      const directorState = { ...draft.director_state };
+      if (!("voice" in directorState) && baseline.director_state.voice !== undefined) {
+        directorState.voice = baseline.director_state.voice;
+      }
+      saveShotDraft(
+        projectId,
+        target.id,
+        target.version,
+        {
+          ...draft,
+          dialogue: baseline.dialogue,
+          director_state: directorState,
+          director_state_text: JSON.stringify(directorState, null, 2),
+        },
+        baseline,
+      );
+      setInspectorDraft((state) =>
+        state.visit.scope === scope ? { ...state, dirty: true, suggestion: draft } : state,
+      );
+    },
+    [projectId],
   );
   const selectedBindingRows = (selected && data?.references?.[selected.id]) || EMPTY_BINDINGS;
 
@@ -495,10 +523,13 @@ export function SceneWorkspace({
       : null;
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [recoveryChoices, setRecoveryChoices] = useState<DraftConflictChoices>({});
+  const [discardingRecovery, setDiscardingRecovery] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
   useEffect(() => {
     setRecoveryOpen(false);
     setRecoveryChoices({});
+    setRecoveryError(null);
   }, [selected?.id, selected?.version]);
 
   useEffect(() => {
@@ -538,9 +569,21 @@ export function SceneWorkspace({
     setRecoverableDraft(null);
   }, [selected, selectedScope, recoverableDraft, recoveryChoices, projectId, setDesignDirty]);
 
-  const handleDiscardDraft = useCallback(() => {
+  const handleDiscardDraft = useCallback(async () => {
     if (!selected || selectedScope === null) return;
-    clearShotDraft(projectId, selected.id);
+    setDiscardingRecovery(true);
+    setRecoveryError(null);
+    try {
+      await discardStoredShotDraft(projectId, selected.id, recoverableDraft?.draft.suggestion);
+    } catch (error) {
+      if (activeVisit.current === visit) {
+        setRecoveryError(error instanceof Error ? error.message : "放弃失败，草稿已保留。");
+      }
+      return;
+    } finally {
+      setDiscardingRecovery(false);
+    }
+    if (activeVisit.current !== visit) return;
     setRecoverableDraft(null);
     setDesignDrafts((current) => {
       if (!(selectedScope in current)) return current;
@@ -549,7 +592,7 @@ export function SceneWorkspace({
       return next;
     });
     setDesignDirty(false);
-  }, [selected, selectedScope, projectId, setDesignDirty]);
+  }, [selected, selectedScope, projectId, recoverableDraft, setDesignDirty, visit]);
 
   return (
     <div className="qc-scene-workspace" data-testid="scene-workspace">
@@ -633,17 +676,24 @@ export function SceneWorkspace({
                 )}
               </span>
               <div style={{ display: "flex", gap: "8px" }}>
-                <Button size="small" tone="ghost" onClick={handleDiscardDraft}>
+                <Button
+                  size="small"
+                  tone="ghost"
+                  disabled={discardingRecovery}
+                  onClick={() => void handleDiscardDraft()}
+                >
                   放弃本地草稿
                 </Button>
                 <Button
                   size="small"
                   tone={draftConflicts?.hasConflict ? "danger" : "primary"}
+                  disabled={discardingRecovery}
                   onClick={handleRestoreDraft}
                 >
                   {draftConflicts?.hasConflict ? "核对并恢复草稿" : "恢复草稿"}
                 </Button>
               </div>
+              {recoveryError && <span role="alert">{recoveryError}</span>}
             </div>
           }
         />
@@ -786,7 +836,7 @@ export function SceneWorkspace({
           onDesignDraftChange={updateDesignDraft}
           onReferenceLabelChanged={updateReferenceLabel}
           suggestionDraft={suggestionDraft}
-          onApplySuggestionDraft={setSuggestionDraft}
+          onApplySuggestionDraft={applySuggestionDraft}
           onDesignSaved={handleDesignSaved}
           onFactsChanged={handleFactsChanged}
           focusRequest={focusRequest}
@@ -802,9 +852,10 @@ export function SceneWorkspace({
             setPendingSwitch(null);
             requestFocus("generate");
           }}
-          onDiscard={() => {
+          onDiscard={async () => {
             if (selectedShotKey !== null && selectedScope !== null) {
-              clearShotDraft(projectId, selectedShotKey);
+              await discardStoredShotDraft(projectId, selectedShotKey, designDraft?.suggestion);
+              if (activeVisit.current !== visit) return;
               setDesignDrafts((current) => {
                 const next = { ...current };
                 delete next[selectedScope];

@@ -94,6 +94,7 @@ export async function updateShotDesign(
     director_state?: Record<string, unknown>;
     image_prompt?: string;
     video_prompt?: string;
+    suggestion?: import("../director/api").ShotSuggestionDraftRef;
   },
 ): Promise<ShotDesignRead> {
   const csrf = await fetchCsrf();

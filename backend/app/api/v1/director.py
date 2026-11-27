@@ -209,7 +209,7 @@ class DirectorRuntimeDecisionBody(BaseModel):
     signal_id: UUID
     expected_revision: int = Field(ge=1)
     expected_runtime_revision: int = Field(ge=1)
-    decision: Literal["accept", "reject"]
+    decision: Literal["accept", "reject", "discard_draft"]
     accepted_operation_indices: list[StrictInt] = Field(default_factory=list, max_length=20)
 
 
@@ -868,6 +868,8 @@ async def decide_director_runtime_turn(
     )
     turns = DirectorTurnService(session)
     turn = await turns.get(project_id=project_id, turn_id=turn_id)
+    if turn.actor_id != user.id:
+        raise NotFoundError("Director turn not found")
     DirectorEngineRouter.engine_for(turn)
     if turn.proposal_id is not None:
         raise ConflictError(
@@ -888,6 +890,18 @@ async def decide_director_runtime_turn(
                 "revision": turn.runtime_revision,
             },
         )
+    if body.decision == "discard_draft":
+        if body.accepted_operation_indices:
+            raise ValidationAppError(
+                "Discarding a selected draft does not accept operations",
+                details={"code": "DIRECTOR_DECISION_INVALID"},
+            )
+        turn = await turns.discard_selected_shot_suggestion(
+            project_id=project.id, turn_id=turn.id, actor_id=user.id,
+            expected_revision=body.expected_revision,
+        )
+        await session.commit()
+        return DirectorTurnRead.from_model(turn)
     turn = await turns.record_user_decision(
         project_id=project.id,
         turn_id=turn.id,

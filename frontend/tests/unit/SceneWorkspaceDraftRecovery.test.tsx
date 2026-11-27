@@ -1,5 +1,5 @@
-import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, expect, it, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, expect, it, beforeEach, vi, afterEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";
 import {
@@ -45,6 +45,7 @@ describe("SceneWorkspace Draft Recovery", () => {
   beforeEach(() => {
     window.sessionStorage.clear();
   });
+  afterEach(() => vi.restoreAllMocks());
 
   it("surfaces recovery banner when uncommitted draft is in storage, and restores on user click", async () => {
     // Save draft in storage before mounting
@@ -106,7 +107,46 @@ describe("SceneWorkspace Draft Recovery", () => {
     const discardBtn = screen.getByRole("button", { name: "放弃本地草稿" });
     fireEvent.click(discardBtn);
 
-    expect(screen.queryByTestId("recoverable-draft-banner")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByTestId("recoverable-draft-banner")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("keeps an accepted suggestion after a failed discard and restores its exact source", async () => {
+    const shot = { ...mockSceneWorkspaceData.shots[0], project_id: "proj-1" };
+    const selected = { turn_id: "turn-a", output_hash: "a".repeat(64) };
+    const baseline = shotDraftFromServer(shot);
+    saveShotDraft("proj-1", shot.id, 2, { ...baseline, suggestion: selected }, baseline);
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/turns/turn-a")) {
+        return new Response(
+          JSON.stringify({ code: "DIRECTOR_TURN_CONFLICT", detail: "建议暂时无法放弃" }),
+          { status: 409 },
+        );
+      }
+      return new Response("{}");
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(queryKeys.scene.workspace("proj-1", "scene-1"), {
+      ...mockSceneWorkspaceData,
+      shots: [shot],
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SceneWorkspace projectId="proj-1" sceneId="scene-1" />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "放弃本地草稿" }));
+    await waitFor(() =>
+      expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/turns/turn-a"))).toBe(true),
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "恢复草稿" })).toBeEnabled());
+    expect(loadShotDraft("proj-1", shot.id)?.draft.suggestion).toEqual(selected);
+    fireEvent.click(screen.getByRole("button", { name: "恢复草稿" }));
+    expect(loadShotDraft("proj-1", shot.id)?.draft.suggestion).toEqual(selected);
+    expect(screen.getByTestId("shot-design-dirty")).toBeInTheDocument();
   });
 
   it("resolves a concurrent prompt per field while retaining an unrelated new server duration", async () => {

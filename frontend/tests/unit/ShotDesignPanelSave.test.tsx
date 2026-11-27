@@ -6,6 +6,7 @@ import { createRef, useLayoutEffect } from "react";
 
 import {
   ShotDesignPanel,
+  type ShotDesignDraft,
   type ShotDesignPanelHandle,
 } from "../../src/features/shots/ShotDesignPanel";
 import type { ShotLite } from "../../src/features/shots/api";
@@ -42,7 +43,7 @@ function json(body: unknown, status = 200) {
   );
 }
 
-function renderPanel() {
+function renderPanel(applyDraft?: ShotDesignDraft) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -55,6 +56,7 @@ function renderPanel() {
         projectId={PROJECT_ID}
         shot={SHOT}
         onSaved={onSaved}
+        applyDraft={applyDraft}
         promptsOpen
       />
     </QueryClientProvider>,
@@ -80,6 +82,44 @@ function renderPanel() {
 function editImagePrompt(value: string) {
   fireEvent.change(screen.getByLabelText("图片提示词"), { target: { value } });
 }
+
+it("sends the accepted suggestion identity with the single explicit design save", async () => {
+  const suggestion = {
+    turn_id: "11111111-1111-4111-8111-111111111115",
+    output_hash: "b".repeat(64),
+  };
+  const requests: unknown[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const path = String(input);
+    if (path.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+    if (path.endsWith("/design")) requests.push(JSON.parse(String(init?.body)));
+    return json({});
+  });
+  try {
+    const { onSaved } = renderPanel({
+      image_prompt: "accepted image prompt",
+      video_prompt: SHOT.video_prompt ?? "",
+      director_state: SHOT.director_state ?? {},
+      suggestion,
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText("图片提示词")).toHaveValue("accepted image prompt"),
+    );
+    editImagePrompt("accepted and edited by owner");
+    expect(requests).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "保存镜头" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(requests).toEqual([
+      expect.objectContaining({
+        expected_version: SHOT.version,
+        image_prompt: "accepted and edited by owner",
+        suggestion,
+      }),
+    ]);
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 describe("ShotDesignPanel identity changes", () => {
   afterEach(() => vi.restoreAllMocks());

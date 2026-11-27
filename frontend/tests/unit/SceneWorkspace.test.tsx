@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";
+import { loadShotDraft } from "../../src/features/shots/shotDraftStorage";
 import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
 
 function json(body: unknown, status = 200) {
@@ -1025,6 +1026,97 @@ it("keeps each shot draft and candidate scoped across an A→B→A route selecti
   expect(screen.getByLabelText("图片提示词")).toHaveValue("draft for A");
   expect(screen.getByTestId("asset-reference-picker")).toHaveAttribute("data-shot-id", "shot-1");
   expect(sessionStorage.getItem(`df:shot-draft:${projectId}:shot-2`)).toContain("draft for B");
+});
+
+it("recovers A's accepted suggestion when its decision returns while B is selected", async () => {
+  const projectId = "director-scoped-project";
+  const ref = { turn_id: "accepted-a", output_hash: "b".repeat(64) };
+  const turn = {
+    id: ref.turn_id,
+    project_id: projectId,
+    scope_type: "shot",
+    scope_entity_id: SHOT_1.id,
+    status: "awaiting_user",
+    revision: 3,
+    runtime_execution_id: "director-runtime-a",
+    runtime_revision: 2,
+    request_summary: { task: "shot_director_suggestion" },
+    intent_snapshot: { user_instruction: "Push in on A" },
+    response_summary: {},
+    model_resolution: {
+      slot: "planning.storyboard",
+      model_id: "text",
+      model_binding_ref: "text-binding",
+    },
+    output_hash: ref.output_hash,
+    output_snapshot: {
+      base_shot_version: 1,
+      suggested_director_state: {},
+      suggested_image_prompt: "director suggests A",
+      suggested_video_prompt: "locked",
+      change_summary: "push in",
+    },
+  };
+  let resolveDecision: ((response: Response) => void) | undefined;
+  let decisionSettled = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.endsWith("/workspace")) {
+      return json({
+        scene: { id: "scene-1", location_name: "Studio", episode_number: 1, scene_number: 1 },
+        shots: [
+          { ...SHOT_1, project_id: projectId },
+          { ...SHOT_2, project_id: projectId },
+        ],
+        candidates: {},
+        references: {},
+        trace: {},
+      });
+    }
+    if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+    if (url.includes("/turns?") && url.includes("scope_entity_id=shot-1")) {
+      return json(decisionSettled ? [] : [turn]);
+    }
+    if (url.endsWith(`/turns/${turn.id}`)) return json(turn);
+    if (url.endsWith(`/turns/${turn.id}/decision`) && init?.method === "POST") {
+      return new Promise<Response>((resolve) => {
+        resolveDecision = resolve;
+      });
+    }
+    if (
+      url.includes("/turns?") ||
+      url.endsWith("/references") ||
+      url.endsWith("/references/resolve")
+    ) {
+      return json([]);
+    }
+    return json({});
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = (shotId: string) => (
+    <QueryClientProvider client={client}>
+      <ProjectDirectorDraft projectId={projectId}>
+        <SceneWorkspace projectId={projectId} sceneId="scene-1" routeShotId={shotId} openDirector />
+      </ProjectDirectorDraft>
+    </QueryClientProvider>
+  );
+  const mounted = render(view(SHOT_1.id));
+  const apply = await screen.findByTestId("apply-shot-director-suggestion");
+  await waitFor(() => expect(apply).toBeEnabled());
+  fireEvent.click(apply);
+  await waitFor(() => expect(resolveDecision).toBeTypeOf("function"));
+  mounted.rerender(view(SHOT_2.id));
+  decisionSettled = true;
+  await act(async () => resolveDecision?.(await json({ ...turn, status: "succeeded" })));
+  await waitFor(() => expect(loadShotDraft(projectId, SHOT_1.id)?.draft.suggestion).toEqual(ref));
+  expect(loadShotDraft(projectId, SHOT_2.id)).toBeNull();
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue(SHOT_2.image_prompt);
+  mounted.rerender(view(SHOT_1.id));
+  fireEvent.click(await screen.findByRole("button", { name: "恢复草稿" }));
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue("director suggests A");
+  expect(loadShotDraft(projectId, SHOT_1.id)?.draft.suggestion).toEqual(ref);
 });
 
 it("keeps dialogue and voice drafts and guards shot switches without generating", async () => {

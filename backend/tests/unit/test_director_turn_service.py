@@ -8,12 +8,25 @@ from uuid import uuid4
 import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
+from app.director.agent_sources import read_formal_story_refs
+from app.director.story_proposal import get_or_create_project_thread
 from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
+from app.events.models import EventLog
 from app.execution.models import NodeRun
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.production_source_evidence import media_execution_hash
 from app.shared.security import hash_password
+from app.shared.story_provenance import (
+    SHOT_SUGGESTION_DISCARDED_EVENT,
+    SHOT_SUGGESTION_SAVED_EVENT,
+    SHOT_SUGGESTION_SELECTED_EVENT,
+    DetachedShotReadRef,
+    ShotSuggestionDesignSaved,
+    ShotSuggestionDraftRef,
+    StoryEntityVersion,
+)
 from app.workbench.shot_service import ShotDesignService
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -405,13 +418,14 @@ async def _decision_turn(session: AsyncSession):
     )
     turn.status = "awaiting_user"
     turn.request_summary = {"task": "shot_director_suggestion", "max_steps": 4}
-    turn.output_hash = "d" * 64
     turn.output_snapshot = {
         "base_shot_version": shot.version,
         "suggested_director_state": {"mood": "quiet"},
         "suggested_image_prompt": "new image",
         "suggested_video_prompt": "new video",
     }
+    turn.output_hash = media_execution_hash(turn.output_snapshot)
+    turn.transport_status = "succeeded"
     from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 
     turn.engine_version = ENGINE_VERSION
@@ -465,6 +479,83 @@ async def test_detached_suggestion_decision_is_durable_and_leaves_design_unsaved
             accepted_operation_indices=[],
         )
     assert list((await session.execute(select(NodeRun))).scalars()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("save", [True, False])
+async def test_detached_design_save_and_discard_keep_original_decision(
+    session: AsyncSession, save: bool,
+) -> None:
+    project, user, shot, turn, _context = await _decision_turn(session)
+    thread = await get_or_create_project_thread(session, project_id=project.id, actor=user)
+    turn.thread_id = thread.id
+    turn.response_summary = {"source_basis": {"version": "agent_source_basis_v1", "origins": []}}
+    await session.flush()
+    turns = DirectorTurnService(session)
+    initial_turn_revision = turn.revision
+    accepted = await turns.record_user_decision(
+        project_id=project.id, turn_id=turn.id, expected_revision=initial_turn_revision,
+        decision="accept", accepted_operation_indices=[0],
+    )
+    accepted_revision = accepted.revision
+    decision = accepted.response_summary["user_decision"]
+    replayed = await turns.record_user_decision(
+        project_id=project.id, turn_id=turn.id, expected_revision=initial_turn_revision,
+        decision="accept", accepted_operation_indices=[0],
+    )
+    assert replayed.revision == accepted_revision
+    assert turn.output_hash is not None
+    ref = ShotSuggestionDraftRef(turn_id=turn.id, output_hash=turn.output_hash)
+    wrong = ShotSuggestionDraftRef(turn_id=turn.id, output_hash="a" * 64)
+    design = ShotDesignService(session)
+    for supplied, code in (
+        (None, "SHOT_SUGGESTION_DRAFT_REQUIRED"), (wrong, "SHOT_SUGGESTION_DRAFT_STALE"),
+    ):
+        with pytest.raises(ConflictError) as refused:
+            await design.update_shot_design(
+                project_id=project.id, shot_id=shot.id, actor=user, expected_version=1,
+                image_prompt="new image", suggestion=supplied,
+            )
+        assert refused.value.details["code"] == code
+    assert shot.version == 1 and shot.image_prompt == "saved image prompt"
+
+    if save:
+        await design.update_shot_design(
+            project_id=project.id, shot_id=shot.id, actor=user, expected_version=1,
+            image_prompt="new image", video_prompt="saved video prompt", suggestion=ref,
+        )
+    await session.refresh(turn)
+    for _ in range(2):
+        await turns.discard_selected_shot_suggestion(
+            project_id=project.id, turn_id=turn.id, actor_id=user.id,
+            expected_revision=turn.revision,
+        )
+    await session.commit()
+    events = list(await session.scalars(select(EventLog).where(
+        EventLog.project_id == project.id, EventLog.aggregate_id == shot.id,
+    )))
+    terminal = SHOT_SUGGESTION_SAVED_EVENT if save else SHOT_SUGGESTION_DISCARDED_EVENT
+    assert len(events) == 2 and {event.event_type for event in events} == {
+        SHOT_SUGGESTION_SELECTED_EVENT, terminal,
+    }
+    [selected] = [event for event in events if event.event_type == SHOT_SUGGESTION_SELECTED_EVENT]
+    [finished] = [event for event in events if event.event_type == terminal]
+    assert finished.payload["selection_event_id"] == str(selected.event_id)
+    assert turn.response_summary["user_decision"] == decision
+    member = StoryEntityVersion(kind="shot", id=shot.id, version=shot.version)
+    refs = await read_formal_story_refs(
+        session, project=project, actor_id=user.id, members=[member],
+    )
+    if save:
+        assert shot.version == 2 and shot.image_prompt == "new image"
+        saved = ShotSuggestionDesignSaved.model_validate(finished.payload)
+        assert saved.target == member and saved.ref == ref
+        assert saved.prompt_hashes == {"image_prompt": media_execution_hash(shot.image_prompt)}
+        [source] = refs
+        assert isinstance(source, DetachedShotReadRef) and source.save_event_id == finished.event_id
+    else:
+        assert shot.version == 1 and shot.image_prompt == "saved image prompt"
+        assert not refs
 
 
 @pytest.mark.asyncio

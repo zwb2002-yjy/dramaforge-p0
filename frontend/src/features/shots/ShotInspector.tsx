@@ -55,7 +55,7 @@ type ShotInspectorProps = {
   onDesignDraftChange: (draft: ShotDesignDraft) => void;
   onReferenceLabelChanged?: (before: string, after: string) => void;
   suggestionDraft: ShotDesignDraft | null;
-  onApplySuggestionDraft: (draft: ShotDesignDraft | null) => void;
+  onApplySuggestionDraft: (shot: ShotLite, draft: ShotDesignDraft) => void;
   onDesignSaved: () => void | Promise<void>;
   onFactsChanged: () => void | Promise<void>;
   /** Bumps whenever something asks for a section; the latest request wins. */
@@ -146,9 +146,8 @@ export const ShotInspector = memo(function ShotInspector({
   );
 
   const handleSaved = useCallback(async () => {
-    onApplySuggestionDraft(null);
     await onDesignSaved();
-  }, [onApplySuggestionDraft, onDesignSaved]);
+  }, [onDesignSaved]);
 
   useLayoutEffect(() => {
     currentVisit.current = Symbol(shotScope ?? undefined);

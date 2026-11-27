@@ -19,6 +19,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.models import Project
 from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Scene, Shot
 from app.contracts.agent import AgentMessage
@@ -47,6 +48,7 @@ from app.director.agent_proposals import (
     DeliveryPlanProposalRead,
     ShotPromptProposalInput,
 )
+from app.director.agent_sources import formal_story_source_basis, read_formal_story_refs
 from app.director.creative_capabilities.agent_skills import (
     SkillMethodSelection,
     SkillProduct,
@@ -54,6 +56,7 @@ from app.director.creative_capabilities.agent_skills import (
 )
 from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
 from app.shared.errors import AppError
+from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
 
 def _hash(value: object) -> str:
@@ -88,6 +91,10 @@ class ToolContext(_Strict):
 FilmPlanReader = Callable[
     [AsyncSession, ToolContext, FilmPlanSectionInput], Awaitable[FilmPlanSectionRead]
 ]
+FormalStoryReader = Callable[
+    [AsyncSession, ToolContext, Project, tuple[StorySourceReadRef, ...]], Awaitable[None]
+]
+FORMAL_STORY_READ_TOOLS = frozenset({"scenes_list", "scene_get", "shots_list", "shot_get"})
 
 
 class AgentHistoryReader(Protocol):
@@ -541,6 +548,7 @@ class ToolExecutor:
         allowed_tools: frozenset[str] = frozenset(),
         film_plan_reader: FilmPlanReader | None = None,
         history_reader: AgentHistoryReader | None = None,
+        formal_story_reader: FormalStoryReader | None = None,
     ) -> None:
         self._factory = factory
         self._model_tools = model_tools
@@ -549,6 +557,7 @@ class ToolExecutor:
         self._allowed_tools = allowed_tools
         self._film_plan_reader = film_plan_reader
         self._history_reader = history_reader
+        self._formal_story_reader = formal_story_reader
 
     async def execute(
         self,
@@ -687,6 +696,21 @@ class ToolExecutor:
                 ),
             )
         return result.model_copy(update={"result_hash": _hash(result.model_dump(mode="json"))})
+
+    async def _authorize_story_read(
+        self, session: AsyncSession, context: ToolContext, project: Project,
+        kind: Literal["scene", "shot"], rows: Sequence[Scene | Shot],
+    ) -> None:
+        refs = await read_formal_story_refs(
+            session, project=project, actor_id=context.actor_id,
+            members=[StoryEntityVersion(kind=kind, id=row.id, version=row.version) for row in rows],
+        )
+        if self._formal_story_reader is not None:
+            await self._formal_story_reader(session, context, project, refs)
+        elif refs and (await formal_story_source_basis(
+            session, project=project, actor_id=context.actor_id, refs=refs,
+        )).origins:
+            raise _failure("ToolPermissionDenied", "Formal story source checks are unavailable.")
 
     async def _read(
         self,
@@ -840,10 +864,12 @@ class ToolExecutor:
                 )
             if definition.name == "scenes_list" and isinstance(inputs, PageInput):
                 scenes = await reader.scenes(limit=inputs.limit + 1, offset=inputs.offset)
-                for scene in scenes[: inputs.limit]:
+                page_scenes = scenes[: inputs.limit]
+                for scene in page_scenes:
                     observe("scene", scene.id, scene.version)
+                await self._authorize_story_read(session, context, project, "scene", page_scenes)
                 return ScenePage(
-                    items=[_scene_read(row) for row in scenes[: inputs.limit]],
+                    items=[_scene_read(row) for row in page_scenes],
                     next_offset=inputs.offset + inputs.limit
                     if len(scenes) > inputs.limit
                     else None,
@@ -855,14 +881,17 @@ class ToolExecutor:
                 scene = await reader.scene(inputs.scene_id)
                 observe("scene", scene.id, scene.version)
                 if isinstance(inputs, SceneInput):
+                    await self._authorize_story_read(session, context, project, "scene", [scene])
                     return _scene_read(scene)
                 shots = await reader.shots(
                     scene_id=inputs.scene_id, limit=inputs.limit + 1, offset=inputs.offset
                 )
-                for shot in shots[: inputs.limit]:
+                page_shots = shots[: inputs.limit]
+                for shot in page_shots:
                     observe("shot", shot.id, shot.version)
+                await self._authorize_story_read(session, context, project, "shot", page_shots)
                 return ShotPage(
-                    items=[_shot_read(row) for row in shots[: inputs.limit]],
+                    items=[_shot_read(row) for row in page_shots],
                     next_offset=inputs.offset + inputs.limit if len(shots) > inputs.limit else None,
                 )
             if definition.name == "shot_get" and isinstance(inputs, ShotInput):
@@ -872,6 +901,7 @@ class ToolExecutor:
                 if scope_scene is not None and shot.scene_id != scope_scene:
                     raise _failure("ToolPermissionDenied", "Shot is outside the current scope.")
                 observe("shot", shot.id, shot.version)
+                await self._authorize_story_read(session, context, project, "shot", [shot])
                 return _shot_read(shot)
             if definition.name == "assets_list" and isinstance(inputs, PageInput):
                 assets = await reader.assets(limit=inputs.limit + 1, offset=inputs.offset)

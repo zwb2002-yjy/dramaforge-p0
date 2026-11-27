@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import User
+from app.access.models import Project, User
 from app.access.projects import ProjectService
 from app.assets.models import Shot
 from app.assets.schemas import save_shot_director_state
 from app.assets.voice import ShotVoiceSettings
 from app.director.turn_service import DirectorTurnService
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.story_provenance import ShotSuggestionDraftRef
 
 
 class ShotDesignService:
@@ -39,9 +41,13 @@ class ShotDesignService:
         director_state: dict[str, object] | None = None,
         image_prompt: str | None = None,
         video_prompt: str | None = None,
+        suggestion: ShotSuggestionDraftRef | None = None,
     ) -> Shot:
         await ProjectService(self._session).get_project_for_owner(
             project_id=project_id, actor=actor
+        )
+        await self._session.scalar(
+            select(Project.id).where(Project.id == project_id).with_for_update()
         )
         shot = (
             await self._session.execute(
@@ -60,6 +66,15 @@ class ShotDesignService:
                     "actual_version": shot.version,
                 },
             )
+        turns = DirectorTurnService(self._session)
+        writes_prompts = image_prompt is not None or video_prompt is not None
+        pending = (
+            await turns.require_shot_suggestion_save(
+                project_id=project_id, shot_id=shot.id, actor_id=actor.id, ref=suggestion,
+            )
+            if writes_prompts or suggestion is not None else None
+        )
+        changed_prompts: dict[Literal["image_prompt", "video_prompt"], str] = {}
         if director_state is not None:
             if not isinstance(director_state, dict):
                 raise ValidationAppError("director_state must be a JSON object")
@@ -78,12 +93,21 @@ class ShotDesignService:
             except ValueError as exc:
                 raise ValidationAppError(str(exc)) from exc
         if image_prompt is not None:
+            if image_prompt != shot.image_prompt:
+                changed_prompts["image_prompt"] = image_prompt
             shot.image_prompt = image_prompt
         if video_prompt is not None:
+            if video_prompt != shot.video_prompt:
+                changed_prompts["video_prompt"] = video_prompt
             shot.video_prompt = video_prompt
         shot.version += 1
         shot.updated_at = datetime.now(UTC)
-        await DirectorTurnService(self._session).mark_scope_stale(
+        if pending is not None and writes_prompts:
+            turns.record_shot_suggestion_save(
+                project_id=project_id, shot_id=shot.id, actor_id=actor.id,
+                version=shot.version, pending=pending, changed_prompts=changed_prompts,
+            )
+        await turns.mark_scope_stale(
             project_id=project_id,
             scope_type="shot",
             scope_entity_id=shot.id,

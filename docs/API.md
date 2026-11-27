@@ -18,6 +18,8 @@ N13 expands the existing project Director surfaces. `AgentRequest.intent` suppor
 
 Source proofs remain internal. Plan, production, Director, editing/export and OpenCut reads use explicit safe projections and expose `source_evidence_redacted` when source evidence was omitted. Stored payloads, original plan/input hashes, user-authored text, supported vendor options and public material identities are preserved. Typed film preview facts do not expose the internal context grants.
 
+`ShotDesignUpdate.suggestion` binds an accepted suggestion by `turn_id` and `output_hash`. When a selected suggestion is pending for that shot, the normal design Save requires the exact association and records provenance only after a real prompt write. The existing Director decision route also accepts `discard_draft` to abandon a still-pending selection; it does not erase the original decision or saved provenance. Draft recovery and UI navigation retain the same shot-specific reference.
+
 The shipped gateway bounds login/register requests by TCP peer address. Excess
 requests return 429 Problem Details (`AUTH_RATE_LIMITED`) with `Retry-After: 12`
 and `Cache-Control: no-store`; no user identity or password is included. The API

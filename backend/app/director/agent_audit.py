@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.agent import AgentToolCall
+from app.director.agent_proposals import DeliveryPlanProposalInput, ShotPromptProposalInput
 from app.director.agent_tools import ToolSpec
 from app.director.assistant_models import DirectorToolCall
 from app.director.turn_models import DirectorTurn
@@ -30,6 +31,11 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled", "unknown_submission"}
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}\Z")
 _TOOL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,159}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
+_PROPOSAL_FIELDS = {
+    "project_delivery_plan_propose": frozenset(DeliveryPlanProposalInput.model_fields),
+    "shot_prompt_propose": frozenset(ShotPromptProposalInput.model_fields),
+}
+_INPUT_ISSUE_REASONS = frozenset({"missing", "unknown_field", "invalid_value", "limit"})
 _ERRORS: dict[str, tuple[str, bool, str]] = {
     "ToolNotFound": ("Tool is not available in this scope.", True, "correct_input"),
     "SkillContextMissing": (
@@ -50,7 +56,12 @@ _ERRORS: dict[str, tuple[str, bool, str]] = {
     "DeadlineExceeded": ("The turn deadline elapsed.", False, "none"),
     "ToolResultTooLarge": ("Narrow the requested result.", True, "correct_input"),
     "ToolResultInvalid": ("The tool returned an invalid result.", False, "none"),
-    "PROPOSAL_INPUT_INVALID": ("Read the target and correct the proposal.", True, "correct_input"),
+    "PROPOSAL_INPUT_INVALID": (
+        "Correct the proposal fields listed in details.", True, "correct_input",
+    ),
+    "PROPOSAL_PRECONDITION_FAILED": (
+        "Current project facts do not permit this proposal.", False, "none",
+    ),
     "ToolTransactionRequired": ("A durable proposal transaction is required.", False, "none"),
     "TOOL_COMPLETION_UNCONFIRMED": (
         "The turn stopped before a tool receipt was saved; do not replay this call.",
@@ -140,6 +151,27 @@ def _error(code: object) -> dict[str, object]:
     }
 
 
+def _proposal_input_issues(tool_name: str, raw: object) -> list[dict[str, str]]:
+    if not isinstance(raw, dict) or raw.get("code") != "PROPOSAL_INPUT_INVALID":
+        return []
+    details = raw.get("details")
+    issues = details.get("input_issues") if isinstance(details, dict) else None
+    if not isinstance(issues, list):
+        return []
+    fields = _PROPOSAL_FIELDS.get(tool_name, frozenset())
+    safe: list[dict[str, str]] = []
+    for issue in issues[:8]:
+        if not isinstance(issue, dict):
+            continue
+        field, reason = issue.get("field"), issue.get("reason")
+        if (
+            isinstance(field, str) and (field == "input" or field in fields)
+            and isinstance(reason, str) and reason in _INPUT_ISSUE_REASONS
+        ):
+            safe.append({"field": field, "reason": reason})
+    return safe
+
+
 def _provenance(row: DirectorToolCall) -> dict[str, str]:
     previous = row.result.get("provenance")
     risk = previous.get("risk") if isinstance(previous, dict) else None
@@ -179,6 +211,11 @@ def _normalize(
     error_code = raw_error.get("code") if isinstance(raw_error, dict) else "ToolExecutionFailed"
     if invalid:
         error_code = "ToolResultInvalid"
+    error = _error(error_code)
+    if error_code == "PROPOSAL_INPUT_INVALID" and (issues := _proposal_input_issues(
+        row.tool_name, raw_error,
+    )):
+        error["details"] = {"input_issues": issues}
     provenance = _provenance(row)
     raw_provenance = raw.get("provenance")
     if (
@@ -191,7 +228,7 @@ def _normalize(
         "call_id": row.call_id,
         "ok": ok,
         "data": data if ok else None,
-        "error": None if ok else _error(error_code),
+        "error": None if ok else error,
         "observed_versions": observed,
         "provenance": provenance,
         "truncated": raw.get("truncated") is True,

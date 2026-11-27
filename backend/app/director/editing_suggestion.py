@@ -37,6 +37,10 @@ from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.capabilities import require_director_runtime_available
 from app.director.runtime.start import DirectorRuntimeStartService
+from app.director.story_text_sources import (
+    prepare_editing_text_check,
+    require_proposal_text_sources,
+)
 from app.director.text_transport import DirectorInvocationEvidence, DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.editing.adapter import EditingAdapter
@@ -47,6 +51,7 @@ from app.editing.proposal_plan import (
     SetClipDurationOperation,
     SetClipSubtitleOperation,
 )
+from app.editing.timeline_schema import timeline_hash
 from app.providers.model_profiles.slots import ModelSlot
 from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
@@ -382,6 +387,12 @@ class EditingDirectorSuggestionService:
                 )
             else:
                 require_director_runtime_available(get_settings())
+                thread_id, check_sources = await prepare_editing_text_check(
+                    self._session, project=project, actor=actor, edit_session_id=edit_session.id,
+                    timeline_version=context.session_version, timeline_hash=timeline_hash(
+                        edit_session.timeline,
+                    ),
+                )
                 text_result = await self._text_transport.generate_structured(
                     project=project,
                     actor=actor,
@@ -403,6 +414,8 @@ class EditingDirectorSuggestionService:
                     intent_snapshot={"user_instruction": request.user_instruction},
                     context_payload={"timeline": context.model_dump(mode="json")},
                     output_type=EditingDirectorSuggestionCandidate,
+                    source_thread_id=thread_id,
+                    check_sources=check_sources,
                 )
                 candidate = text_result.value
         except ValidationError as exc:
@@ -515,6 +528,8 @@ class EditingDirectorSuggestionService:
             )
 
         try:
+            if text_result is not None:
+                require_proposal_text_sources(text_result.turn, thread_id)
             thread = await self._session.scalar(
                 select(DirectorThread).where(
                     DirectorThread.project_id == project.id,

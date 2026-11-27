@@ -6,6 +6,7 @@ execution. The tests below never call a removed synchronous entry point.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -191,6 +192,253 @@ def _selected_research_fixture(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.director.agent_service.read_discussion", discussion)
     monkeypatch.setattr("app.director.agent_sources.require_discussion_source", authorizes)
     return state
+
+
+async def test_formal_story_read_reuses_original_apply_sources_across_threads(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.director.agent_history import load_agent_history
+    from app.director.agent_sources import read_formal_story_refs
+    from app.director.agent_tools import ToolContext, ToolExecutor
+    from app.director.business_flow_worker import _advance_complete_film
+    from app.director.complete_film_plan import STORY_FLOW_KEY
+    from app.director.master_run_models import DirectorMasterRunPlan
+    from app.director.master_runs import MasterRunService
+    from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+    from app.shared.story_provenance import StoryEntityVersion
+    from app.workers.complete_film import execute_complete_film_step
+
+    world = replace(agent_world, service=DirectorAgentService(
+        agent_world.factory, actor_id=agent_world.service.actor_id,
+        workspace_id=agent_world.service.workspace_id, project_id=agent_world.other_project_id,
+    ))
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        assert project is not None
+        project.work_type, project.planned_episode_count = "single_comic", 1
+        await session.commit()
+
+    permissions = _selected_research_fixture(monkeypatch)
+    file_id, subject, declaration = uuid4(), uuid4(), uuid4()
+
+    async def frozen_timelines(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    async def allow_local_render(_session, *, basis, **kwargs):
+        [source] = basis.origins
+        return (MediaContextSourceGrant(
+            origin_turn_id=source.turn_id, origin_snapshot_hash=source.snapshot_hash,
+            input_role="context:0", file_revision_id=file_id, content_hash="f" * 64,
+            source_revisions={subject: declaration},
+        ),)
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timelines)
+    monkeypatch.setattr("app.director.master_runs.freeze_media_context_sources", allow_local_render)
+    source_thread = await world.service.open_thread(AgentThreadCreate())
+    story = (
+        "# Episode 1 — Bridge\n## Scene 1 — Bridge / day\n"
+        "场景完成证据。\n### Shot 1 — wide\nVisual: FORMAL-PROTECTED-SHOT\n"
+        "Dialogue: The old bridge."
+    )
+    first = await submit(world, source_thread.id, AgentRequest(
+        request_key="formal-source", content="制作一集", intent="create_goal",
+        research_ref=ResearchDiscussionRef(
+            result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+        ),
+    ), model=ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+        call_id="propose-formal", name="project_delivery_plan_propose", arguments={
+            "complete_film": {"title": "桥", "episodes": [{
+                "episode_number": 1, "title": "桥", "story_markdown": story,
+                "clips": [{"source": {
+                    "kind": "public_material", "publication_id": str(uuid4()),
+                    "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4()),
+                }, "duration_seconds": 2}],
+            }]}, "max_provider_calls": 0,
+        },
+    )])))
+    assert first.plan_id is not None
+    [proposal_id] = first.proposal_ids
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        user = await session.get(User, world.service.actor_id)
+        plan = await session.get(DirectorMasterRunPlan, first.plan_id)
+        assert project is not None and user is not None and plan is not None
+        applied = await ProposalService(session, actor=user).partial_apply(
+            project=project, proposal_id=proposal_id,
+            apply_input=PartialApplyInput(decisions=[ProposalDecision(
+                item_id=plan.decision_ref, decision="accepted",
+            )]),
+        )
+        assert applied.accepted == [plan.decision_ref]
+        flows = MasterRunService(session, actor=user, project=project)._flows()
+        [flow] = [item for item in await flows.list_for_run(plan.master_run_id)
+                  if item.flow_key == STORY_FLOW_KEY]
+        for _ in range(2):
+            await _advance_complete_film(
+                session, actor=user, project=project, service=flows, instance=flow,
+                execute_step=execute_complete_film_step,
+            )
+        assert flow.status == "succeeded"
+        episode = await session.scalar(select(Episode).where(Episode.project_id == project.id))
+        assert episode is not None
+        episode_refs = await read_formal_story_refs(
+            session, project=project, actor_id=user.id, members=[StoryEntityVersion(
+                kind="episode", id=episode.id, version=episode.version,
+            )],
+        )
+        assert len(episode_refs) == 1 and episode_refs[0].observed.kind == "episode"
+        shot = await session.scalar(select(Shot).where(Shot.project_id == project.id))
+        assert shot is not None and shot.visual_description == "FORMAL-PROTECTED-SHOT"
+        shot.version += 1
+        scene_id, shot_id, observed_version = shot.scene_id, shot.id, shot.version
+        await session.commit()
+
+    other_thread = await world.service.open_thread(AgentThreadCreate(
+        scope_type="scene", scope_entity_id=scene_id,
+    ))
+    assert other_thread.id != source_thread.id
+    bare = await ToolExecutor(world.factory).execute(
+        name="shot_get", arguments={"shot_id": str(shot_id)}, call_id="bare",
+        context=ToolContext(
+            actor_id=world.service.actor_id, workspace_id=world.service.workspace_id,
+            project_id=world.service.project_id, thread_id=other_thread.id, turn_id=uuid4(),
+            scope_type="scene", scope_entity_id=scene_id,
+        ),
+    )
+    assert not bare.ok and bare.data is None
+
+    for index, thread in enumerate((source_thread, other_thread)):
+        model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="formal-page", name="shots_list", arguments={"scene_id": str(scene_id)},
+        )]), AgentModelResponse(text=f"FORMAL-DERIVED-{index}"))
+        read = await submit(world, thread.id, AgentRequest(
+            content="读取正式分镜", request_key=f"formal-read-{index}",
+        ), model=model)
+        assert read.status == "completed" and len(model.calls) == 2
+        assert "FORMAL-PROTECTED-SHOT" in str(model.calls[1]["messages"])
+        assert "ORIGINAL-ATTACHMENT-BODY" not in str(model.calls[1]["messages"])
+        async with world.factory() as session:
+            saved = await session.get(DirectorTurn, read.turn_id)
+            assert saved is not None
+            receipt = saved.response_summary["tool_source_bases"]["formal-page"]
+            [binding] = receipt["formal_story_reads"]
+            assert binding["observed"]["version"] == observed_version
+            assert binding["applied"]["version"] < observed_version
+            assert binding["plan_id"] == str(first.plan_id)
+            assert any(origin.get("formal_read") == binding
+                       for origin in saved.response_summary["source_basis"]["origins"])
+
+    continuing = ScriptedModel(AgentModelResponse(text="Continue within the formal facts."))
+    await submit(world, other_thread.id, AgentRequest(
+        content="继续", request_key="formal-history",
+    ), model=continuing)
+    assert "FORMAL-DERIVED-1" in str(continuing.calls[0]["messages"])
+
+    async with world.factory() as session:
+        old = await session.get(DirectorTurn, read.turn_id)
+        stored = await session.scalar(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == read.turn_id, DirectorToolCall.call_id == "formal-page",
+        ))
+        project = await session.get(Project, world.service.project_id)
+        assert old is not None and stored is not None and project is not None
+        legacy_basis = {"version": "agent_source_basis_v1", "origins": []}
+        old.response_summary = {
+            **old.response_summary, "source_basis": legacy_basis,
+            "tool_source_bases": {"formal-page": {
+                "result_hash": stored.result["result_hash"], "source_basis": legacy_basis,
+            }},
+        }
+        with pytest.raises(ValidationAppError, match="无法核对工具回执的来源"):
+            await world.service._checked_tool_sources(
+                session, project=project, turn=old, name=stored.tool_name,
+                call_id=stored.call_id, receipt=stored.result,
+            )
+        await session.commit()
+    old_window = ScriptedModel(AgentModelResponse(text="I will use verified facts."))
+    await submit(world, other_thread.id, AgentRequest(
+        content="再继续", request_key="formal-legacy-history",
+    ), model=old_window)
+    assert "FORMAL-DERIVED-1" not in str(old_window.calls[0]["messages"])
+
+    edit_model = ScriptedModel(
+        AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="read-applied-shot", name="shot_get", arguments={"shot_id": str(shot_id)},
+        )]),
+        AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="new-image-prompt", name="shot_prompt_propose", arguments={
+                "shot_id": str(shot_id), "expected_version": observed_version,
+                "image_prompt": "AI-SOURCE-PROMPT", "rationale": "延续已采用的镜头构图。",
+            },
+        )]),
+    )
+    proposed = await submit(world, other_thread.id, AgentRequest(
+        content="读取正式镜头后提出新的画面提示", request_key="formal-ai-edit",
+    ), model=edit_model)
+    assert len(edit_model.calls) == 2
+    assert "FORMAL-PROTECTED-SHOT" in str(edit_model.calls[1]["messages"])
+    assert "ORIGINAL-ATTACHMENT-BODY" not in str(edit_model.calls[1]["messages"])
+    [generated_proposal] = proposed.proposal_ids
+    [generated_item] = proposed.proposal_item_ids
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        user = await session.get(User, world.service.actor_id)
+        assert project is not None and user is not None
+        approved = await ProposalService(session, actor=user).partial_apply(
+            project=project, proposal_id=generated_proposal,
+            apply_input=PartialApplyInput(decisions=[ProposalDecision(
+                item_id=generated_item, decision="accepted",
+            )]),
+        )
+        assert approved.accepted == [generated_item]
+        await session.commit()
+
+    def read_edited_story() -> ScriptedModel:
+        return ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="edited-plot", name="shot_get", arguments={"shot_id": str(shot_id)},
+        )]), AgentModelResponse(text="已核对读取得到的画面提示。"))
+
+    edited_model = read_edited_story()
+    edited = await submit(world, source_thread.id, AgentRequest(
+        content="读取更新后的镜头", request_key="formal-edited-read",
+    ), model=edited_model)
+    assert "AI-SOURCE-PROMPT" in str(edited_model.calls[1]["messages"])
+    async with world.factory() as session:
+        saved = await session.get(DirectorTurn, edited.turn_id)
+        assert saved is not None
+        [applied_ref, edited_ref] = saved.response_summary[
+            "tool_source_bases"
+        ]["edited-plot"]["formal_story_reads"]
+        assert applied_ref["plan_id"] == str(first.plan_id)
+        assert edited_ref["source_turn_id"] == str(proposed.turn_id)
+        assert edited_ref["proposal_item_id"] == str(generated_item)
+        origin = await session.get(DirectorTurn, proposed.turn_id)
+        assert origin is not None
+        origin.response_summary = {
+            key: value for key, value in origin.response_summary.items() if key != "source_basis"
+        }
+        await session.commit()
+
+    unproven = read_edited_story()
+    await submit(world, other_thread.id, AgentRequest(
+        content="核对来源证据缺失的镜头", request_key="formal-unproven-generated",
+    ), model=unproven)
+    assert all("AI-SOURCE-PROMPT" not in str(call["messages"]) for call in unproven.calls)
+
+    permissions.allowed = False
+    denied = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+        call_id="withheld", name="shot_get", arguments={"shot_id": str(shot_id)},
+    )]), AgentModelResponse(text="暂时无法读取。"))
+    await submit(world, other_thread.id, AgentRequest(
+        content="重新读取镜头", request_key="formal-withdrawn",
+    ), model=denied)
+    assert all("FORMAL-PROTECTED-SHOT" not in str(call["messages"]) for call in denied.calls)
+    assert all("FORMAL-DERIVED-1" not in str(call["messages"]) for call in denied.calls)
+    async with world.factory() as session:
+        history = await load_agent_history(
+            session, project_id=world.service.project_id, thread_id=other_thread.id,
+            offset_groups=4,
+        )
+        assert "FORMAL-DERIVED-1" in str(history.messages)
 
 
 @pytest.mark.parametrize("kind", ["research", "knowledge"])
@@ -429,6 +677,36 @@ async def test_scope_denial_stops_batch_and_replay_reads_failed_receipt(
         assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
         assert await session.scalar(select(func.count(NodeRun.id))) == 0
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+
+
+async def test_model_receives_only_safe_proposal_field_diagnostics(agent_world: AgentWorld) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+        name="shot_prompt_propose", call_id="invalid-proposal",
+        arguments={
+            "shot_id": str(world.shot_id), "expected_version": "PRIVATE-BAD-VALUE",
+            "image_prompt": "draft", "rationale": "The current framing can be clearer.",
+            "private_unknown_key": "PRIVATE-BAD-EXTRA",
+        },
+    )]), AgentModelResponse(text="The input needs correction."))
+    result = await submit(world, thread.id, AgentRequest(
+        content="检验提案参数", request_key="proposal-field-error",
+    ), model=model)
+    assert result.status == "completed" and len(model.calls) == 2
+    [tool] = [message for message in model.calls[1]["messages"] if message.role == "tool"]
+    rendered = json.loads(tool.content)
+    async with world.factory() as session:
+        record = await session.scalar(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == result.turn_id,
+        ))
+        assert record is not None and record.result == rendered
+    assert rendered["error"]["retry_class"] == "correct_input"
+    assert {(issue["field"], issue["reason"])
+            for issue in rendered["error"]["details"]["input_issues"]} == {
+        ("expected_version", "invalid_value"), ("input", "unknown_field"),
+    }
+    assert "PRIVATE-BAD" not in tool.content and "private_unknown_key" not in tool.content
 
 
 async def test_unknown_submission_is_journaled_and_never_replayed(agent_world: AgentWorld) -> None:

@@ -28,7 +28,7 @@ type ShotDirectorSuggestionPanelProps = {
   projectId: string;
   shot: ShotLite;
   dirty: boolean;
-  onApplyDraft: (draft: ShotDesignDraft) => void;
+  onApplyDraft: (shot: ShotLite, draft: ShotDesignDraft) => void;
 };
 
 const EMPTY_TURNS: DirectorTurnRead[] = [];
@@ -127,10 +127,8 @@ function decisionFor(turn: DirectorTurnRead): Record<string, unknown> | null {
 /**
  * One-shot Director suggestion surface.
  *
- * A returned suggestion is held in component state while its invocation
- * evidence is durable on the server. Apply sends only design fields to
- * ShotDesignPanel's local draft seam; neither this component nor Apply calls
- * /design, execution-plan, or executions.
+ * Applying a suggestion records the decision and attaches its exact identity
+ * to the local draft. The design editor owns the separate Save action.
  */
 export function ShotDirectorSuggestionPanel({
   projectId,
@@ -224,16 +222,25 @@ export function ShotDirectorSuggestionPanel({
     !request.isPending;
   const canApply = canDecide && !dirty;
   async function persistDetachedDecision(
-    turnId: string,
+    evidence: DirectorInvocationEvidence,
+    target: ShotLite,
     decision: "accept" | "reject",
     acceptedOperationIndices: number[],
   ) {
-    const current = await getDirectorTurn(projectId, turnId);
+    const current = await getDirectorTurn(projectId, evidence.turn_id);
     if (["stale", "cancelled", "failed"].includes(current.status)) {
       throw new Error(`该导演轮次已${current.status}，不能再应用。`);
     }
     if (!current.runtime_execution_id) {
       throw new Error("导演轮次缺少 LangGraph 运行时身份，不能继续旧协调路径。");
+    }
+    if (
+      current.project_id !== target.project_id ||
+      current.scope_type !== "shot" ||
+      current.scope_entity_id !== target.id ||
+      current.output_hash !== evidence.output_hash
+    ) {
+      throw new Error("该导演建议已变化，请重新读取后再决定。");
     }
     return decideDirectorRuntimeTurn(projectId, current, {
       decision,
@@ -242,18 +249,38 @@ export function ShotDirectorSuggestionPanel({
   }
 
   const proposalDecision = useMutation({
-    mutationFn: ({ decision }: { decision: "accept" | "reject" }) => {
-      const turnId = proposal?.director_evidence?.turn_id;
-      if (!turnId) throw new Error("该建议没有可恢复的导演轮次，不能记录决定。");
-      return persistDetachedDecision(turnId, decision, decision === "accept" ? [0] : []);
+    mutationFn: ({
+      decision,
+      suggestion,
+      shot: target,
+    }: {
+      decision: "accept" | "reject";
+      suggestion: ShotDirectorSuggestion;
+      shot: ShotLite;
+      applyDraft: ShotDirectorSuggestionPanelProps["onApplyDraft"];
+    }) => {
+      const evidence = suggestion.director_evidence;
+      if (!evidence) throw new Error("该建议没有可恢复的导演轮次，不能记录决定。");
+      return persistDetachedDecision(evidence, target, decision, decision === "accept" ? [0] : []);
     },
     onSuccess: (turn, variables) => {
       setDismissedTurnIds((current) => new Set(current).add(turn.id));
-      if (variables.decision === "accept" && proposal) {
-        onApplyDraft({
-          image_prompt: proposal.suggested_image_prompt,
-          video_prompt: proposal.suggested_video_prompt,
-          director_state: proposal.suggested_director_state,
+      if (variables.decision === "accept") {
+        if (
+          !turn.output_hash ||
+          turn.output_hash !== variables.suggestion.director_evidence?.output_hash ||
+          turn.project_id !== variables.shot.project_id ||
+          turn.scope_type !== "shot" ||
+          turn.scope_entity_id !== variables.shot.id
+        ) {
+          setMessage("无法确认该建议属于当前镜头，草稿已保留。");
+          return;
+        }
+        variables.applyDraft(variables.shot, {
+          image_prompt: variables.suggestion.suggested_image_prompt,
+          video_prompt: variables.suggestion.suggested_video_prompt,
+          director_state: variables.suggestion.suggested_director_state,
+          suggestion: { turn_id: turn.id, output_hash: turn.output_hash },
         });
         setApplied(true);
         setMessage("采纳决定已保存，建议已应用到镜头草稿；请点击“保存设计”写入服务器事实。");
@@ -289,13 +316,23 @@ export function ShotDirectorSuggestionPanel({
   });
 
   function applyProposal() {
-    if (!canApply || proposalDecision.isPending) return;
-    proposalDecision.mutate({ decision: "accept" });
+    if (!canApply || !proposal || proposalDecision.isPending) return;
+    proposalDecision.mutate({
+      decision: "accept",
+      suggestion: proposal,
+      shot,
+      applyDraft: onApplyDraft,
+    });
   }
 
   function discardProposal() {
-    if (!canDecide || proposalDecision.isPending) return;
-    proposalDecision.mutate({ decision: "reject" });
+    if (!canDecide || !proposal || proposalDecision.isPending) return;
+    proposalDecision.mutate({
+      decision: "reject",
+      suggestion: proposal,
+      shot,
+      applyDraft: onApplyDraft,
+    });
   }
 
   return (

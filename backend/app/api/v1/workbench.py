@@ -44,6 +44,7 @@ from app.production.workbench_execution import (
 from app.providers.compile_preview import CompilePreview
 from app.providers.voice_config import voice_options_for_project
 from app.shared.errors import NotFoundError
+from app.shared.story_provenance import ShotSuggestionDraftRef
 from app.workbench.scene_service import ShotWorkbenchService
 from app.workbench.shot_service import ShotDesignService
 from app.workbench.workspace_state_service import WorkspaceStateService
@@ -64,6 +65,7 @@ class ShotDesignUpdate(BaseModel):
     director_state: ShotDirectorState | None = None
     image_prompt: str | None = Field(default=None, max_length=20000)
     video_prompt: str | None = Field(default=None, max_length=20000)
+    suggestion: ShotSuggestionDraftRef | None = None
 
 
 class ShotDesignRead(BaseModel):
@@ -137,6 +139,7 @@ async def update_shot_design(
         ),
         image_prompt=body.image_prompt,
         video_prompt=body.video_prompt,
+        suggestion=body.suggestion,
     )
     await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()

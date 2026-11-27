@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+import asyncio
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
@@ -11,8 +12,11 @@ from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.director.proposal_models import DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.story_proposal import create_story_proposal
+from app.events.models import EventLog
 from app.execution.models import NodeRun, ProviderOperation
+from app.shared.db import get_session
 from app.shared.security import CSRF_HEADER, hash_password
+from app.shared.story_provenance import STORY_CONTENT_AUTHORED_EVENT, StoryAuthoredReceipt
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -330,6 +334,40 @@ def test_story_proposal_api_create_preview_and_apply(client: TestClient) -> None
     assert workspace_after.json()["document"] is not None
     assert len(workspace_after.json()["episodes"]) == 1
     assert len(workspace_after.json()["episodes"][0]["scenes"]) == 2
+    replay = client.post(
+        f"/api/v1/projects/{project_id}/story/proposals/{proposal['id']}/apply",
+        json={"decisions": [
+            {"item_id": operation["id"], "decision": "accepted"} for operation in operations
+        ]},
+        headers={CSRF_HEADER: csrf},
+    )
+    assert replay.status_code == 200 and replay.json() == result
+    owner = UUID(client.get("/api/v1/auth/me").json()["id"])
+
+    async def check_authoring() -> None:
+        async for session in client.app.dependency_overrides[get_session]():
+            authored = list(await session.scalars(select(EventLog).where(
+                EventLog.project_id == UUID(project_id),
+                EventLog.event_type == STORY_CONTENT_AUTHORED_EVENT,
+            )))
+            assert len(authored) == 6
+            for row in authored:
+                proof = StoryAuthoredReceipt.model_validate(row.payload)
+                assert proof.operation == "manual_story_apply"
+                assert row.actor_id == owner and str(proof.proposal_id) == proposal["id"]
+                assert proof.target.id == row.aggregate_id and proof.target.version == 1
+                assert str(proof.proposal_item_id) in result["accepted"]
+                item = await session.get(DirectorProposalItem, proof.proposal_item_id)
+                assert item is not None and item.status == "accepted"
+                assert proof.input_hash == item.payload["_story_request_fingerprint"]
+                assert await session.get(
+                    {"episode": Episode, "scene": Scene, "shot": Shot}[proof.target.kind],
+                    proof.target.id,
+                )
+            return
+        raise AssertionError("session unavailable")
+
+    asyncio.run(check_authoring())
 
 
 @pytest.mark.asyncio

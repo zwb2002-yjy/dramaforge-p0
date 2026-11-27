@@ -66,6 +66,10 @@ _SHOT_VERSIONED = frozenset(
 )
 
 _EDIT_SESSION_VERSIONED = frozenset({"edit_session.apply_timeline_plan"})
+FORMAL_STORY_TEXT_COMMANDS = frozenset({
+    "story.upsert_episode", "story.upsert_scene", "story.upsert_shot",
+    "shot.update_image_prompt", "shot.update_video_prompt",
+})
 
 
 class ProposalCommandError(ValidationAppError):
@@ -279,7 +283,7 @@ async def _apply_story_upsert_scene(
     project_id: UUID,
     payload: dict[str, Any],
     expected_version: int | None,
-) -> None:
+) -> Scene:
     episode, _ = await _episode_number_row(
         session,
         project_id=project_id,
@@ -311,12 +315,13 @@ async def _apply_story_upsert_scene(
         )
         session.add(scene)
         await session.flush()
-        return
+        return scene
     scene.location_name = location
     scene.time_of_day = time_of_day
     scene.synopsis = synopsis
     scene.version = (scene.version or 1) + 1
     await session.flush()
+    return scene
 
 
 async def _apply_story_upsert_shot(
@@ -325,7 +330,7 @@ async def _apply_story_upsert_shot(
     project_id: UUID,
     payload: dict[str, Any],
     expected_version: int | None,
-) -> None:
+) -> Shot:
     episode, _ = await _episode_number_row(
         session,
         project_id=project_id,
@@ -371,7 +376,7 @@ async def _apply_story_upsert_shot(
         )
         session.add(shot)
         await session.flush()
-        return
+        return shot
     shot.shot_type = str(payload.get("shot_type") or shot.shot_type)[:40]
     shot.camera_move = str(payload.get("camera_move") or shot.camera_move)[:80]
     shot.visual_description = str(payload.get("visual_description") or shot.visual_description)
@@ -382,6 +387,7 @@ async def _apply_story_upsert_shot(
     shot.sort_order = int(payload.get("sort_order") or shot.sort_order)
     shot.version = (shot.version or 1) + 1
     await session.flush()
+    return shot
 
 
 async def _ensure_shot_has_no_execution(
@@ -565,7 +571,7 @@ async def _apply_shot_update(
     command: str,
     payload: dict[str, Any],
     expected_target_version: int | None,
-) -> None:
+) -> Shot:
     shot = await _require_shot(
         session,
         project_id=project_id,
@@ -584,6 +590,7 @@ async def _apply_shot_update(
         shot.video_prompt = str(payload.get("video_prompt", ""))
     shot.version = (shot.version or 1) + 1
     await session.flush()
+    return shot
 
 
 def _edit_session_plan_error(message: str, *, code: str) -> ProposalCommandError:
@@ -898,7 +905,7 @@ class ProposalCommandRegistry:
         payload: dict[str, Any],
         expected_target_version: int | None = None,
         selected_item_id: UUID | None = None,
-    ) -> Episode | None:
+    ) -> Episode | Scene | Shot | None:
         if not self.is_known(command):
             raise ProposalCommandError(
                 f"unknown proposal command: {command}",
@@ -919,14 +926,14 @@ class ProposalCommandRegistry:
                 expected_version=expected_target_version,
             )
         elif command == "story.upsert_scene":
-            await _apply_story_upsert_scene(
+            return await _apply_story_upsert_scene(
                 self._session,
                 project_id=project_id,
                 payload=payload,
                 expected_version=expected_target_version,
             )
         elif command == "story.upsert_shot":
-            await _apply_story_upsert_shot(
+            return await _apply_story_upsert_shot(
                 self._session,
                 project_id=project_id,
                 payload=payload,
@@ -954,13 +961,15 @@ class ProposalCommandRegistry:
                 expected_version=expected_target_version,
             )
         elif command in _SHOT_VERSIONED:
-            await _apply_shot_update(
+            updated_shot = await _apply_shot_update(
                 self._session,
                 project_id=project_id,
                 command=command,
                 payload=payload,
                 expected_target_version=expected_target_version,
             )
+            if command in FORMAL_STORY_TEXT_COMMANDS:
+                return updated_shot
         elif command == "editing.repair_proposal":
             await _acknowledge_editing_repair(
                 self._session, project_id=project_id, payload=payload,

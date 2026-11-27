@@ -61,13 +61,17 @@ from app.director.agent_queue import (
 from app.director.agent_sources import (
     AgentSourceBasis,
     direct_source_basis,
+    formal_story_source_basis,
     merge_source_bases,
+    read_formal_story_refs,
     read_source_basis,
+    require_formal_story_refs,
     require_plan_sources,
     require_source_basis,
     vision_revision_basis,
 )
 from app.director.agent_tools import (
+    FORMAL_STORY_READ_TOOLS,
     ToolContext,
     ToolError,
     ToolExecutor,
@@ -116,6 +120,8 @@ from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import SOURCE_ADMISSION_FAILURES
+from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 from app.shared.vision import (
     MAX_VISION_BYTES,
     MAX_VISION_PARTS,
@@ -1635,10 +1641,27 @@ class DirectorAgentService:
                 thread_id=thread_id, model_resolution=model_resolution,
             )
 
+        async def check_record(turn: DirectorTurn, basis: AgentSourceBasis) -> None:
+            records = list(await session.scalars(select(DirectorToolCall).where(
+                DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
+                DirectorToolCall.tool_name.in_(FORMAL_STORY_READ_TOOLS),
+                DirectorToolCall.status == "completed",
+            ).limit(13)))
+            if len(records) > 12:
+                raise self._unproven_tool_source()
+            for record in records:
+                read_basis = await self._checked_tool_sources(
+                    session, project=project, turn=turn, name=record.tool_name,
+                    call_id=record.call_id, receipt=record.result,
+                )
+                if any(origin.formal_read is not None and origin not in basis.origins
+                       for origin in read_basis.origins):
+                    raise self._unproven_tool_source()
+
         return await load_agent_history(
             session, project_id=project.id, thread_id=thread_id,
             max_turn_groups=max_turn_groups, offset_groups=offset_groups,
-            model_visible=True, source_check=check,
+            model_visible=True, source_check=check, record_check=check_record,
         )
 
     async def _film_planner(
@@ -2100,6 +2123,7 @@ class DirectorAgentService:
     @staticmethod
     def _remember_tool_sources(
         turn: DirectorTurn, *, call_id: str, receipt: dict[str, object], basis: AgentSourceBasis,
+        story_refs: tuple[StorySourceReadRef, ...] | None = None,
     ) -> None:
         if receipt.get("ok") is not True:
             return
@@ -2108,12 +2132,20 @@ class DirectorAgentService:
         records[call_id] = {
             "result_hash": receipt["result_hash"],
             "source_basis": basis.model_dump(mode="json"),
+            **({"formal_story_reads": [ref.model_dump(mode="json") for ref in story_refs]}
+               if story_refs is not None else {}),
         }
         turn.response_summary = {**turn.response_summary, "tool_source_bases": records}
 
     @staticmethod
-    def _tool_sources(
-        turn: DirectorTurn, *, call_id: str, receipt: dict[str, object],
+    def _unproven_tool_source() -> ValidationAppError:
+        return ValidationAppError(
+            "无法核对工具回执的来源", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+        )
+
+    async def _checked_tool_sources(
+        self, session: AsyncSession, *, project: Project, turn: DirectorTurn,
+        name: str, call_id: str, receipt: dict[str, object],
     ) -> AgentSourceBasis:
         if receipt.get("ok") is not True:
             return AgentSourceBasis()
@@ -2125,13 +2157,42 @@ class DirectorAgentService:
             or record.get("result_hash") != receipt["result_hash"]
             or result_fingerprint(receipt) != receipt["result_hash"]
         ):
-            raise ValidationAppError(
-                "无法核对工具回执的来源", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+            raise self._unproven_tool_source()
+        basis = read_source_basis(record.get("source_basis"))
+        if name not in FORMAL_STORY_READ_TOOLS:
+            return basis
+        data, versions = receipt.get("data"), receipt.get("observed_versions")
+        if not isinstance(data, dict) or not isinstance(versions, dict):
+            raise self._unproven_tool_source()
+        rows = data.get("items") if name in {"scenes_list", "shots_list"} else [data]
+        if not isinstance(rows, list) or len(rows) > 50:
+            raise self._unproven_tool_source()
+        kind: Literal["scene", "shot"] = "scene" if name in {"scenes_list", "scene_get"} else "shot"
+        try:
+            members = [StoryEntityVersion.model_validate({
+                "kind": kind, "id": row["id"], "version": row["version"],
+            }) for row in rows]
+            refs = TypeAdapter(tuple[StorySourceReadRef, ...]).validate_python(
+                record.get("formal_story_reads", []),
             )
-        return read_source_basis(record.get("source_basis"))
+        except (KeyError, TypeError, ValidationError) as exc:
+            raise self._unproven_tool_source() from exc
+        if any(versions.get(f"{kind}:{member.id}") != member.version for member in members):
+            raise self._unproven_tool_source()
+        if refs != await read_formal_story_refs(
+            session, project=project, actor_id=self.actor_id, members=members,
+        ):
+            raise self._unproven_tool_source()
+        recorded = await formal_story_source_basis(
+            session, project=project, actor_id=self.actor_id, refs=refs,
+        )
+        if any(origin not in basis.origins for origin in recorded.origins):
+            raise self._unproven_tool_source()
+        return basis
 
     async def _message_tool_sources(
-        self, session: AsyncSession, *, turn: DirectorTurn, messages: list[AgentMessage],
+        self, session: AsyncSession, *, project: Project, turn: DirectorTurn,
+        messages: list[AgentMessage],
     ) -> AgentSourceBasis:
         tool_messages = [message for message in messages if message.role == "tool"]
         if not tool_messages:
@@ -2141,16 +2202,19 @@ class DirectorAgentService:
             DirectorToolCall.project_id == self.project_id, DirectorToolCall.turn_id == turn.id,
             DirectorToolCall.call_id.in_(calls),
         ))
-        known = {row.call_id: row.result for row in rows}
+        known = {row.call_id: row for row in rows}
         sources = []
         for message in tool_messages:
             assert message.tool_call_id is not None
-            receipt = known.get(message.tool_call_id)
-            if receipt is None or json.loads(message.content) != receipt:
+            record = known.get(message.tool_call_id)
+            if record is None or json.loads(message.content) != record.result:
                 raise ValidationAppError(
                     "模型工具正文与原回执不符", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
                 )
-            sources.append(self._tool_sources(turn, call_id=message.tool_call_id, receipt=receipt))
+            sources.append(await self._checked_tool_sources(
+                session, project=project, turn=turn, name=record.tool_name,
+                call_id=message.tool_call_id, receipt=record.result,
+            ))
         return merge_source_bases(*sources)
 
     async def _model_step(
@@ -2200,7 +2264,9 @@ class DirectorAgentService:
                     previous_basis = read_source_basis(previous)
                 sources = merge_source_bases(
                     initial_sources, previous_basis,
-                    await self._message_tool_sources(session, turn=turn, messages=messages),
+                    await self._message_tool_sources(
+                        session, project=project, turn=turn, messages=messages,
+                    ),
                 )
                 # Maintain the same Project lock and authorization transaction through start().
                 inherited = AgentSourceBasis(
@@ -2496,7 +2562,10 @@ class DirectorAgentService:
                         project = await self._reader(session).project()
                         await self._check_turn_sources(
                             session, turn=turn, project=project,
-                            basis=self._tool_sources(turn, call_id=call.call_id, receipt=receipt),
+                            basis=await self._checked_tool_sources(
+                                session, project=project, turn=turn, name=call.name,
+                                call_id=call.call_id, receipt=receipt,
+                            ),
                         )
                     except AppError as exc:
                         raise AgentHalt("context_stale") from exc
@@ -2582,29 +2651,43 @@ class DirectorAgentService:
                         observed_versions=proposal.observed_versions,
                     ).model_dump(mode="json")
                 except (ValidationError, ValidationAppError, ConflictError, NotFoundError) as exc:
-                    stale = isinstance(exc, ConflictError)
-                    denied = (
-                        isinstance(exc, AppError)
-                        and exc.details.get("code") == "ToolPermissionDenied"
-                    )
+                    detail = exc.details.get("code") if isinstance(exc, AppError) else None
+                    diagnostics: list[dict[str, str]] = []
+                    if isinstance(exc, ConflictError) or detail == "SOURCE_USE_CONTEXT_CHANGED":
+                        code = "ContextStale"
+                    elif isinstance(exc, NotFoundError) or (
+                        isinstance(detail, str)
+                        and detail in SOURCE_ADMISSION_FAILURES | {"ToolPermissionDenied"}
+                    ):
+                        code = "ToolPermissionDenied"
+                    elif isinstance(exc, ValidationError):
+                        code = "PROPOSAL_INPUT_INVALID"
+                        fields = spec.input_schema.get("properties")
+                        for issue in exc.errors(
+                            include_input=False, include_context=False, include_url=False,
+                        )[:8]:
+                            loc = issue["loc"]
+                            field = loc[0] if loc else None
+                            reason = {
+                                "missing": "missing", "extra_forbidden": "unknown_field",
+                            }.get(issue["type"], "invalid_value")
+                            safe_field = field if (
+                                isinstance(field, str) and isinstance(fields, dict)
+                                and field in fields
+                            ) else "input"
+                            diagnostics.append({"field": safe_field, "reason": reason})
+                    elif detail == "FLOW_PRODUCTION_LIMIT":
+                        code = "PROPOSAL_INPUT_INVALID"
+                        diagnostics.append({"field": "max_provider_calls", "reason": "limit"})
+                    else:
+                        code = "PROPOSAL_PRECONDITION_FAILED"
                     result = {
                         "call_id": call.call_id,
                         "ok": False,
                         "data": None,
                         "error": {
-                            "code": (
-                                "ToolPermissionDenied" if denied
-                                else "ContextStale" if stale else "PROPOSAL_INPUT_INVALID"
-                            ),
-                            "recoverable": not (stale or denied),
-                            "retry_class": (
-                                "none" if denied else "refresh_context" if stale
-                                else "correct_input"
-                            ),
-                            "message": (
-                                "The requested resource is unavailable in this scope."
-                                if denied else "Read the target and correct the proposal input."
-                            ),
+                            "code": code,
+                            "details": {"input_issues": diagnostics},
                         },
                     }
                 receipt = await audit.complete(
@@ -2635,6 +2718,19 @@ class DirectorAgentService:
                 await self._guard(session, context.turn_id, lease)
 
         read_sources = AgentSourceBasis()
+        story_refs: tuple[StorySourceReadRef, ...] | None = None
+
+        async def read_story(
+            session: AsyncSession, scope: ToolContext, project: Project,
+            refs: tuple[StorySourceReadRef, ...],
+        ) -> None:
+            nonlocal story_refs, read_sources
+            turn = await self._turn(session, scope.turn_id)
+            read_sources = await formal_story_source_basis(
+                session, project=project, actor_id=self.actor_id, refs=refs,
+            )
+            await self._check_turn_sources(session, turn=turn, project=project, basis=read_sources)
+            story_refs = refs
 
         async def read_film(
             session: AsyncSession, scope: ToolContext, request: FilmPlanSectionInput,
@@ -2677,6 +2773,7 @@ class DirectorAgentService:
             model_tools=self.model_tools,
             film_plan_reader=read_film,
             history_reader=read_history,
+            formal_story_reader=read_story,
             skill_snapshot=skill_snapshot,
             allowed_tools=frozenset(item.name for item in specs),
         ).execute(
@@ -2694,6 +2791,10 @@ class DirectorAgentService:
                         read_source_basis(turn.response_summary.get("source_basis")), read_sources,
                     )
                     project = await self._reader(session).project()
+                    if story_refs is not None:
+                        await require_formal_story_refs(
+                            session, project=project, actor_id=self.actor_id, refs=story_refs,
+                        )
                     await self._check_turn_sources(
                         session, turn=turn, project=project, basis=read_sources,
                     )
@@ -2708,6 +2809,7 @@ class DirectorAgentService:
             )
             self._remember_tool_sources(
                 turn, call_id=call.call_id, receipt=receipt, basis=read_sources,
+                story_refs=story_refs,
             )
             return dict(receipt)
 

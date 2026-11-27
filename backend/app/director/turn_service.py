@@ -19,8 +19,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.director.agent_queue import READY_DEFERRED, WAITING_PREDECESSOR, release_agent_successor
 from app.director.proposal_models import DirectorProposalItem
+from app.director.shot_suggestion_draft import (
+    PendingShotSuggestion,
+    ShotPromptField,
+    discard_shot_suggestion_draft,
+    record_shot_suggestion_save,
+    require_shot_suggestion_save,
+    select_shot_suggestion_draft,
+)
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.story_provenance import ShotSuggestionDraftRef
 
 ACTIVE_TURN_STATUSES = frozenset(
     {"queued", "thinking", "awaiting_user", "awaiting_execution"}
@@ -380,6 +389,9 @@ class DirectorTurnService:
         decision: str, accepted_operation_indices: Sequence[int],
     ) -> DirectorTurn:
         """Record a detached Shot suggestion decision, never apply its content."""
+        await self._session.scalar(
+            select(Project.id).where(Project.id == project_id).with_for_update()
+        )
         turn = await self.get(project_id=project_id, turn_id=turn_id)
         task = (turn.request_summary or {}).get("task")
         if (
@@ -464,6 +476,8 @@ class DirectorTurnService:
             if (turn.response_summary or {}).get("user_decision") == audit:
                 return turn
             raise
+        if decision == "accept":
+            await select_shot_suggestion_draft(self._session, turn=turn)
         if audit["rejected_operation_indices"] or decision == "reject":
             # Close already-in-flight sibling requests for the same business
             # context. Their paid transport, if submitted, is not cancelled.
@@ -480,6 +494,41 @@ class DirectorTurnService:
                 )
             )
         return turn
+
+    async def discard_selected_shot_suggestion(
+        self, *, project_id: UUID, turn_id: UUID, actor_id: UUID, expected_revision: int,
+    ) -> DirectorTurn:
+        await self._session.scalar(
+            select(Project.id).where(Project.id == project_id).with_for_update()
+        )
+        turn = await self.get(project_id=project_id, turn_id=turn_id)
+        await self._session.refresh(turn)
+        if turn.actor_id != actor_id:
+            raise NotFoundError("Director turn not found")
+        if turn.revision != expected_revision:
+            raise ConflictError(
+                "Director decision checkpoint changed",
+                details={"code": "DIRECTOR_TURN_REVISION_CONFLICT", "revision": turn.revision},
+            )
+        await discard_shot_suggestion_draft(self._session, turn=turn)
+        return turn
+
+    async def require_shot_suggestion_save(
+        self, *, project_id: UUID, shot_id: UUID, actor_id: UUID,
+        ref: ShotSuggestionDraftRef | None,
+    ) -> PendingShotSuggestion | None:
+        return await require_shot_suggestion_save(
+            self._session, project_id=project_id, shot_id=shot_id, actor_id=actor_id, ref=ref,
+        )
+
+    def record_shot_suggestion_save(
+        self, *, project_id: UUID, shot_id: UUID, actor_id: UUID,
+        version: int, pending: PendingShotSuggestion, changed_prompts: dict[ShotPromptField, str],
+    ) -> None:
+        record_shot_suggestion_save(
+            self._session, project_id=project_id, shot_id=shot_id, actor_id=actor_id,
+            version=version, pending=pending, changed_prompts=changed_prompts,
+        )
 
     async def mark_scope_stale(
         self,

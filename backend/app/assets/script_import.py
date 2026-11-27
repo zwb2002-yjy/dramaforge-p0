@@ -17,7 +17,13 @@ from app.access.models import User
 from app.access.projects import ProjectService
 from app.assets.episodes import lock_episode_project, require_new_episode_capacity
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
+from app.events.models import EventLog
 from app.shared.errors import ValidationAppError
+from app.shared.story_provenance import (
+    STORY_CONTENT_AUTHORED_EVENT,
+    StoryAuthoredReceipt,
+    StoryEntityVersion,
+)
 
 _SCENE_RE = re.compile(
     r"^##\s*(?:Scene\s+|场景\s*)(\d+)\s*[—\-–:：]\s*(.+?)(?:\s*/\s*(.+))?\s*$",
@@ -297,8 +303,11 @@ async def import_script(
     filename: str,
     text: str,
     actor: User | None = None,
+    authored_by_owner: bool = False,
 ) -> ImportResult:
     """Persist ScriptDocument + Episode + Scenes + Shots under an owned project."""
+    if authored_by_owner and (actor is None or actor.id != actor_id):
+        raise ValidationAppError("Owner-authored script import requires the authenticated owner")
     if actor is not None:
         await ProjectService(session).get_project_for_owner(project_id=project_id, actor=actor)
     parsed = parse_script_markdown(text)
@@ -466,6 +475,9 @@ async def import_script(
             shots_by_number[shot.shot_number] = shot
 
     shot_ids: list[UUID] = []
+    authored: list[StoryEntityVersion] = []
+    if authored_by_owner and existing is None:
+        authored.append(StoryEntityVersion(kind="episode", id=ep.id, version=ep.version))
     assigned_shot_ids: set[UUID] = set()
     global_order = 0
     for sc in parsed.scenes:
@@ -481,6 +493,10 @@ async def import_script(
             session.add(scene)
             await session.flush()
             scenes_by_number[sc.scene_number] = scene
+            if authored_by_owner:
+                authored.append(
+                    StoryEntityVersion(kind="scene", id=scene.id, version=scene.version)
+                )
         else:
             scene.location_name = sc.location_name
             scene.time_of_day = sc.time_of_day
@@ -508,6 +524,10 @@ async def import_script(
                 )
                 session.add(shot)
                 await session.flush()
+                if authored_by_owner:
+                    authored.append(
+                        StoryEntityVersion(kind="shot", id=shot.id, version=shot.version)
+                    )
             else:
                 shot.scene_id = scene.id
                 shot.shot_number = sh.shot_number
@@ -521,6 +541,17 @@ async def import_script(
             assigned_shot_ids.add(shot.id)
             shot_ids.append(shot.id)
 
+    for target in authored:
+        receipt = StoryAuthoredReceipt(
+            operation="script_import", target=target, input_hash=doc.content_hash,
+            script_document_id=doc.id, script_version=doc.version,
+        )
+        session.add(EventLog(
+            project_id=project_id, actor_id=actor_id,
+            aggregate_type=target.kind, aggregate_id=target.id,
+            event_type=STORY_CONTENT_AUTHORED_EVENT, schema_version=1,
+            payload=receipt.model_dump(mode="json"),
+        ))
     await session.flush()
     return ImportResult(
         script_document_id=doc.id,

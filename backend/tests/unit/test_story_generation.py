@@ -11,6 +11,8 @@ import pytest
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.config import Settings
+from app.director.agent_sources import AgentSourceBasis
+from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.story_generation import (
@@ -21,6 +23,7 @@ from app.director.story_generation import (
 )
 from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
+from app.events.models import EventLog
 from app.providers.litellm_adapter import LiteLLMModelAdapter
 from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
 from app.providers.model_profiles.orm import ProductionModelProfile
@@ -28,6 +31,12 @@ from app.providers.model_profiles.slots import ModelSlot
 from app.providers.registry import ModelRegistry
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.story_provenance import (
+    STORY_CONTENT_AUTHORED_EVENT,
+    STORY_CONTENT_GENERATED_EVENT,
+    FormalStoryReadRef,
+    StoryGeneratedReceipt,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -264,8 +273,91 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
     assert turn is not None
     assert turn.status == "awaiting_user"
     assert turn.proposal_id == result.proposal.proposal.id
+    assert turn.thread_id == result.proposal.proposal.thread_id
     assert turn.transport_record_id == "story-call-1"
     assert turn.provider_cost == Decimal("0.006")
+    assert turn.response_summary["source_basis"] == AgentSourceBasis().model_dump(mode="json")
+    invocation = await session.scalar(select(DirectorInvocation).where(
+        DirectorInvocation.turn_id == turn.id,
+    ))
+    assert invocation is not None
+    assert invocation.request_snapshot["source_basis"] == turn.response_summary["source_basis"]
+    assert invocation.request_snapshot["formal_source_reads"] == []
+
+
+@pytest.mark.parametrize("deny_on_repair", [False, True])
+async def test_story_source_gate_fences_each_submission_marker(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, deny_on_repair: bool,
+) -> None:
+    project, user = await _seed(session)
+    episode = Episode(
+        project_id=project.id, episode_number=1, title="Recorded title",
+        synopsis="Recorded synopsis",
+    )
+    session.add(episode)
+    await session.commit()
+    provider_calls: list[httpx.Request] = []
+    observed_reads = []
+
+    async def read_fixture(_session, **kwargs):
+        [member] = kwargs["members"]
+        assert (member.kind, member.id, member.version) == ("episode", episode.id, episode.version)
+        ref = FormalStoryReadRef(
+            observed=member, applied=member, derivation_event_ids=(), attempt_id=uuid4(),
+            command_key="source-fixture", receipt_hash="a" * 64,
+            plan_id=uuid4(), plan_revision=1, plan_hash="b" * 64,
+        ) if not observed_reads else observed_reads[0]
+        observed_reads.append(ref)
+        return (ref,)
+
+    async def basis_fixture(_session, **kwargs):
+        return AgentSourceBasis()
+
+    async def authorize_fixture(_session, **kwargs):
+        assert kwargs["model_resolution"]["model_id"] == MODEL_ID
+        if not deny_on_repair or provider_calls:
+            raise ValidationAppError(
+                "Source permission revoked", details={"code": "SOURCE_USE_BLOCKED"},
+            )
+        return [{"fixture": "approved at original marker"}]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        provider_calls.append(request)
+        assert "Recorded synopsis" in json.loads(request.content)["messages"][-1]["content"]
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "not-json"}}]},
+        )
+
+    monkeypatch.setattr("app.director.story_text_sources.read_formal_story_refs", read_fixture)
+    monkeypatch.setattr("app.director.story_text_sources.formal_story_source_basis", basis_fixture)
+    monkeypatch.setattr("app.director.story_text_sources.require_source_basis", authorize_fixture)
+    service = StoryGenerationService(
+        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+    )
+    with pytest.raises(ValidationAppError) as denied:
+        await service.generate_proposal(
+            project=project, actor=user, request=_request(key="story-source-marker"),
+        )
+    assert denied.value.details["code"] == "SOURCE_USE_BLOCKED"
+    turn = await session.scalar(select(DirectorTurn).where(
+        DirectorTurn.project_id == project.id, DirectorTurn.request_key == "story-source-marker",
+    ))
+    assert turn is not None and turn.thread_id is not None
+    invocations = list(await session.scalars(select(DirectorInvocation).where(
+        DirectorInvocation.turn_id == turn.id,
+    )))
+    assert len(provider_calls) == len(invocations) == int(deny_on_repair)
+    assert len(observed_reads) == 1 + int(deny_on_repair)
+    if deny_on_repair:
+        assert invocations[0].invocation_key == "text:primary:1"
+        assert invocations[0].request_snapshot["formal_source_reads"] == [
+            observed_reads[0].model_dump(mode="json"),
+        ]
+        assert turn.response_summary["source_admissions"]["primary"]["admissions"] == [
+            {"fixture": "approved at original marker"},
+        ]
+        assert "schema_repair" not in turn.response_summary["source_admissions"]
+    assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
 
 
 @pytest.mark.asyncio
@@ -392,6 +484,19 @@ async def test_partial_decisions_apply_only_selected_generated_story_items(
         "scenes": 1,
         "shots": 1,
     }
+    generated_rows = list(await session.scalars(select(EventLog).where(
+        EventLog.project_id == project.id, EventLog.event_type == STORY_CONTENT_GENERATED_EVENT,
+    )))
+    assert {row.aggregate_type for row in generated_rows} == {"episode", "scene", "shot"}
+    for row in generated_rows:
+        proof = StoryGeneratedReceipt.model_validate(row.payload)
+        assert row.actor_id == user.id and proof.target.id == row.aggregate_id
+        assert proof.proposal_id == generated.proposal.proposal.id
+        assert proof.proposal_item_id in applied.accepted
+        assert proof.source_turn_id == generated.turn.id
+    assert await session.scalar(select(EventLog.id).where(
+        EventLog.project_id == project.id, EventLog.event_type == STORY_CONTENT_AUTHORED_EVENT,
+    )) is None
 
 
 @pytest.mark.asyncio
