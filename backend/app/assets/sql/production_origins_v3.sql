@@ -41,10 +41,15 @@ WITH RECURSIVE arcs(id,parent) AS NOT MATERIALIZED (
       THEN CAST(n.input_snapshot->'render_context_source_evidence'->'grants' AS {document}) ELSE '[]' END) render_context
     JOIN {schema}artifacts source
       ON replace(CAST(source.id AS text),'-','')=replace(render_context.value->>'artifact_id','-','')
-      AND source.project_id=a.project_id AND source.content_hash=render_context.value->>'content_hash'
+      AND source.content_hash=render_context.value->>'content_hash'
+      AND (
+          (source.project_id=a.project_id AND (render_context.value->'access' IS NULL
+              OR {json_type}(render_context.value->'access')='null'))
+          OR (render_context.value->'access'->>'kind'='public_asset' AND source.id=app.context_public_origin(
+              a.project_id,render_context.value->'access',false))
+      )
     WHERE graph.node_key IN ('edit_session_render','final_film_assembly')
       AND n.status IN ('completed','completed_after_cancel')
-      AND render_context.value->>'native_producer_run_id' IS NOT NULL
 ), lineage(id,depth) AS (
     SELECT {root},0 UNION
     SELECT arc.parent,b.depth+1 FROM lineage b JOIN arcs arc ON arc.id=b.id WHERE b.depth<33

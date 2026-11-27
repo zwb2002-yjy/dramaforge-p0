@@ -14,6 +14,7 @@ import pytest
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.assets.from_artifact_service import read_verified_production_sources
 from app.assets.models import Asset, Shot
+from app.assets.private_edit_media import private_source_revisions
 from app.assets.render_lineage import production_origins_available, reference_source_available
 from app.assets.source_use import SourceUseService, vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse
@@ -883,14 +884,33 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
             historic = await db.get(Artifact, artifact_id)
             assert historic is not None and historic.produced_by_run_id == generation.id
             if outcome in {"knowledge", "knowledge_only", "public"}:
-                for delivered_id in rendered:
-                    assert await db.get(Artifact, delivered_id) is not None
-                    assert not await reference_source_available(
-                        db,
-                        agent.project_id,
-                        delivered_id,
-                        public=False,
-                    )
+                delivered_artifacts = [await db.get(Artifact, item) for item in rendered]
+                assert all(item is not None for item in delivered_artifacts)
+                new_use = {
+                    item.mime_type: await reference_source_available(
+                        db, agent.project_id, item.id, public=False,
+                    ) for item in delivered_artifacts
+                }
+                assert new_use == {"video/mp4": False, "application/x-subrip": False}, new_use
+                if outcome == "public":
+                    def premature_read(**kwargs):
+                        pytest.fail("A new use tried to read object bytes before source admission")
+
+                    with monkeypatch.context() as boundary:
+                        boundary.setattr(output_store, "get_bytes", premature_read)
+                        boundary.setattr(output_store, "iter_bytes", premature_read)
+                        for item in delivered_artifacts:
+                            with pytest.raises(ValidationAppError) as denied:
+                                await private_source_revisions(
+                                    db, agent.project_id, item.id, purpose="export",
+                                )
+                            assert denied.value.details["code"] == "SOURCE_USE_BLOCKED"
+                    for item in delivered_artifacts:
+                        original = await agent.client.get(
+                            f"{project_path}/artifacts/{item.id}/content",
+                        )
+                        assert original.status_code == 200, original.text
+                        assert sha256(original.content).hexdigest() == item.content_hash
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])
