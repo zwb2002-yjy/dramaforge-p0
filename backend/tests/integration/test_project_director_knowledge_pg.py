@@ -14,11 +14,13 @@ from app.director.agent_sources import (
     read_source_basis,
     require_source_basis,
 )
+from app.director.invocation_models import DirectorInvocation
 from app.director.research_discussion import require_discussion_source
 from app.director.turn_models import DirectorTurn
 from app.shared.db import set_rls_context
 from app.shared.errors import AppError
 from app.storage.minio_store import InMemoryObjectStore
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_director_agent_http_pg import _accept, _agent_scope, _settle, _turn_failure
 from test_director_agent_http_pg import agent_destinations as agent_destinations
@@ -272,7 +274,20 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
                 model_resolution=agent_destinations[0][1],
             )
         assert denied_basis.value.details["code"] == "KNOWLEDGE_CONTEXT_STALE"
-    assert (await _settle(a, thread["id"], second))["turn"]["status"] == "stale"
+    expired = (await _settle(a, thread["id"], second))["turn"]
+    assert (expired["status"], expired["stop_reason"]) == ("stale", "context_stale"), (
+        await _turn_failure(a, expired)
+    )
+    async with a.factory() as db:
+        await _agent_scope(a, db)
+        assert (
+            await db.scalar(
+                select(DirectorInvocation.id).where(
+                    DirectorInvocation.turn_id == UUID(second["turn_id"]),
+                )
+            )
+            is None
+        )
     assert len(calls) == 1
     ordinary = await _accept(a, thread["id"], {"content": "换话题", "request_key": "plain"})
     assert (await _settle(a, thread["id"], ordinary))["turn"]["status"] == "completed" and len(

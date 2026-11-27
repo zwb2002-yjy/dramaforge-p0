@@ -2982,11 +2982,12 @@ async def _finish_failed(
     """Fail a Turn this worker owns; a late owner never overrides another epoch."""
     if not await _owns_agent_lease(session, turn, lease):
         return
+    terminal: Literal["failed", "stale"] = "stale" if reason == "context_stale" else "failed"
     if lease.runtime is not None:
-        await DirectorRuntimeControlService(session).settle(lease.runtime, runtime_status="failed")
+        await DirectorRuntimeControlService(session).settle(lease.runtime, runtime_status=terminal)
     else:
         _release_agent_v1(turn)
-    turn.status = "failed"
+    turn.status = terminal
     turn.wait_reason = reason
     turn.last_error = f"Director Agent turn stopped: {reason}."
     turn.revision += 1

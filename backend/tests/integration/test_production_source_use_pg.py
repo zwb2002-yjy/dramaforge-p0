@@ -21,7 +21,10 @@ from app.config import get_settings
 from app.delivery.models import Export
 from app.director.agent_proposals import DeliveryPlanProposalInput
 from app.director.agent_sources import freeze_media_context_sources, read_source_basis
-from app.director.business_flow_models import DirectorBusinessFlowInstance
+from app.director.business_flow_models import (
+    DirectorBusinessFlowInstance,
+    DirectorBusinessFlowStepAttempt,
+)
 from app.director.complete_film_plan import STORY_FLOW_KEY, film_episode_key, film_media_key
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.turn_models import DirectorTurn
@@ -386,7 +389,16 @@ async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_pa
                 continue
             assert result["status"] != "failed", result
     else:
-        pytest.fail("The original cross-project film delivery did not produce its Export")
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            attempts = await db.execute(
+                select(
+                    DirectorBusinessFlowStepAttempt.action_key,
+                    DirectorBusinessFlowStepAttempt.status,
+                    DirectorBusinessFlowStepAttempt.error_code,
+                ).where(DirectorBusinessFlowStepAttempt.project_id == agent.project_id)
+            )
+            pytest.fail(f"Missing cross-project film Export. Step receipts: {attempts.all()}")
 
     snapshot_key = "render_context_source_evidence"
     assert export.render_node_run_id and export.result_artifact_id
@@ -562,8 +574,18 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         facts = plan.plan_data["generation_facts"][film_media_key(1, "bridge-frame")]
         assert facts["context_sources"] == [source.model_dump(mode="json")]
         assert facts["egress"]["destination_revision_id"] == str(destination_id)
+    project_path = f"/api/v1/projects/{agent.project_id}"
+    plan_read = await agent.client.get(
+        f"{project_path}/director/master-runs/{plan.master_run_id}/plans/{plan.id}",
+    )
+    assert plan_read.status_code == 200, plan_read.text
+    public_plan = plan_read.json()
+    assert public_plan["decision_status"] == "pending"
+    assert public_plan["decision_ref"] == str(plan.decision_ref)
+    assert public_plan["proposal_id"] in planned["proposal_ids"]
+    assert all(identifier not in plan_read.text for identifier in context.private_ids)
     applied = await agent.client.post(
-        f"/api/v1/projects/{agent.project_id}/director/proposals/{plan.proposal_id}/apply",
+        f"{project_path}/director/proposals/{public_plan['proposal_id']}/apply",
         headers=agent.headers,
         json={"decisions": [{"item_id": str(plan.decision_ref), "decision": "accepted"}]},
     )
@@ -593,9 +615,26 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
     async with agent.factory() as db:
         await _agent_scope(agent, db)
         nodes = list(
-            await db.scalars(select(NodeRun).where(NodeRun.project_id == agent.project_id))
+            await db.scalars(
+                select(NodeRun)
+                .where(NodeRun.project_id == agent.project_id)
+                .order_by(
+                    NodeRun.created_at,
+                    NodeRun.id,
+                )
+            )
         )
-        [generation] = [node for node in nodes if node.input_snapshot.get("planned_execution")]
+        planned_nodes = [node for node in nodes if node.input_snapshot.get("planned_execution")]
+        if len(planned_nodes) != 1:
+            attempts = await db.execute(
+                select(
+                    DirectorBusinessFlowStepAttempt.action_key,
+                    DirectorBusinessFlowStepAttempt.status,
+                    DirectorBusinessFlowStepAttempt.error_code,
+                ).where(DirectorBusinessFlowStepAttempt.plan_id == plan.id)
+            )
+            pytest.fail(f"Expected one queued media NodeRun. Step receipts: {attempts.all()}")
+        [generation] = planned_nodes
         assert generation.status == "queued"
         assert generation.input_snapshot["workbench_plan"]["planned_references"] == []
         assert not list(await db.scalars(select(ProviderOperation)))
@@ -658,9 +697,10 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
             )
         )
         if outcome in {"withdrawn", "public_withdrawn"}:
-            assert result["status"] == "failed" and not operations and not posts
-            assert run.error_code == "SOURCE_USE_BLOCKED" and run.result_artifact_id is None
+            assert result["status"] == "failed" and not operations and not posts, result
+            assert run.error_code == "SOURCE_USE_BLOCKED" and run.result_artifact_id is None, result
             return
+        assert len(operations) == 1, (result, run.error_code, len(posts))
         [operation] = operations
         assert len(posts) == 1 and operation.purpose == "primary"
         assert operation.request_summary["execution_identity"]["resolved_references"] == []
@@ -717,9 +757,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
                 ) == [str(rev) for rev in context.revisions.values()]
 
     if outcome in {"knowledge", "knowledge_only", "public"}:
-        project_path = f"/api/v1/projects/{agent.project_id}"
         for path in (
-            f"{project_path}/director/master-runs/{plan.master_run_id}/plans/{plan.id}",
             f"{project_path}/snapshot",
             f"{project_path}/director/turns/{origin['turn_id']}",
         ):
