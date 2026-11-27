@@ -90,6 +90,16 @@ b0728241产品与176ec7f8测试快照的真实低权PG首轮4项通过、2项夹
 
 最终 `source-permissions-pg/98b3ad139879a635b9b305fa5cf7e709f11bbc98/df-n13-pg-ba905ffa`（位于 `tmp/n13-integration/`）的 `run.log` SHA-256为 `c16fb29f8692e025d16b4b06cb10a3a2ffa411389f037c1042363544b284b9e0`，`in-progress-revision.json` 为 `a0337b17082171b3471d70fa1104b38a2dd05626e16fd3a30a91ad3b10d80b38`。A在原对话一次确认后真实写正文和提示词、复用原首帧，仅新增一次Mock视频Create，产生18350字节MP4和69字节SRT；B原23080字节MP4与72字节SRT的原身份、SHA及对象版本保持。两份MP4解码、字幕内容和未知操作原身份检查通过；三个scope均核容器/网络/卷为0。同候选真实工作台三作品旅程仍待验，真实外发继续暂停。
 
+## 真实工作台的完整方案与三类交付
+
+cbdf4fb1接入现有机构套件的独立文本Proxy、合成Owner及已许可静图，实际Agent工具读取动态素材ID，业务API未被浏览器拦截。后端质量/编排18项、前端类型及新用例格式/lint通过。首次隔离Proxy因NOINHERIT角色缺本专库schema CREATE失败；8f100b33仅向该专库显式授予USAGE/CREATE，实际核代理角色非superuser/非bypass，不能在应用库CREATE，原应用RLS不变。
+
+8f100b33原机构11项为7通过/4失败。原研究恢复用例失败时伴随ENOMEM与截断trace；新宣传/单集实际Run与导出已成功，但重载后测试把portal菜单误限定侧栏，连续剧遇两集同名素材的严格定位。54686780只改两处定位，资源清理后原研究断言不变，受影响4项全部通过（12.8/48.6/50.1/40.6秒，总2.7分钟）。原7项保留8f的输入/结果，不拼成一次Full。
+
+三类作品在页面从自然语言发起，同一对话形成待确认计划，确认前正式内容/剪辑/生产/产物快照不变；一次真实Apply后由实际Worker/PG/MinIO/FFmpeg交付，共四集MP4/SRT。浏览器刷新后核原回执、字节/大小/hash、字幕时序并实际播放解码；每项目两次合成文本调用，新增真实媒体Provider请求为0。这证明技术与操作链，不证明真实模型创作质量。
+
+原件 `tmp/n13-integration/institution-54686780/2d8b5b85/institution-browser.log` SHA-256 `4781d716e335abd33b2db45dc66d7ba9f2c166c970e6c86b24ac459df88af235`，同目录 `summary.json` 为 `fb6316d39d79a6ba3241b3752519e336827bd87beb6b12a3047abe99b34e3235`。进出浏览器时WSL可用约3.09→3.00GB，Swap空约1.40→1.37GB；scope容器/网络/卷均0。成功时list reporter未持久化body附件，不能声称现已留有可播放副本；后继已修改为校验后显式写入outputPath，随下一批必要旅程验证文件保留，不为此重复启动整组。
+
 ## 当前验证范围
 
 业务完成条件只维护在 [PHASE_GATES](PHASE_GATES.md)，测试选择、资源归属和完整门只维护在 [DEVELOPMENT](../DEVELOPMENT.md)。实际候选和剩余工作见 [EXECUTION_STATUS](EXECUTION_STATUS.md)。

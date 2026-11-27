@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
 
 import type { components } from "../../src/shared/api/generated";
@@ -176,12 +177,16 @@ async function verifyDelivery(
       })),
     )
     .toEqual({ decodable: true, duration: 2, played: true });
-  await test.info().attach(`episode-${number}.mp4`, {
-    body: videoBytes,
+  const testInfo = test.info();
+  const mp4Path = testInfo.outputPath(`episode-${number}.mp4`);
+  const srtPath = testInfo.outputPath(`episode-${number}.srt`);
+  await Promise.all([writeFile(mp4Path, videoBytes), writeFile(srtPath, subtitles)]);
+  await testInfo.attach(`episode-${number}.mp4`, {
+    path: mp4Path,
     contentType: "video/mp4",
   });
-  await test.info().attach(`episode-${number}.srt`, {
-    body: subtitles,
+  await testInfo.attach(`episode-${number}.srt`, {
+    path: srtPath,
     contentType: "application/x-subrip",
   });
   return String(receipt.node_run_id);
