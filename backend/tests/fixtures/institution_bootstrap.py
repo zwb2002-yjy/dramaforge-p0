@@ -14,6 +14,7 @@ import psycopg
 
 ADMIN = "postgresql://dramaforge:quality-postgres-password@postgres-quality:5432/dramaforge"
 DATABASE = "dramaforge_institution"
+PROXY_DATABASE = "litellm_institution"
 GATEWAY = "http://institution-litellm-quality:4000"
 DEMO_EMAIL = "n13-institution@example.com"
 DEMO_PASSWORD = "Synthetic-N13-journey-2026"
@@ -181,6 +182,9 @@ def main() -> None:
             "PASSWORD 'quality-institution-proxy-password'"
         )
         connection.execute("CREATE DATABASE litellm_institution OWNER litellm_institution")
+    # The NOINHERIT proxy login needs direct DDL rights in its own fixture database.
+    with psycopg.connect(ADMIN, dbname=PROXY_DATABASE, autocommit=True) as connection:
+        connection.execute("GRANT USAGE, CREATE ON SCHEMA public TO litellm_institution")
     backend = Path(__file__).resolve().parents[2]
     database_url = ADMIN.replace("postgresql://", "postgresql+asyncpg://").rsplit("/", 1)[0]
     environment = {
