@@ -29,11 +29,7 @@ function New-QualityOutput([string]$Path) {
     return $owner
 }
 
-function Clear-QualityOutput([string]$RepoRoot, [string]$Path, [string]$Owner) {
-    if (-not (Test-QualityOutputBoundary $RepoRoot $Path)) {
-        Write-Warning "Outputs retained outside the safe repository tmp boundary: $Path"
-        return
-    }
+function Get-QualityOutputEntries([string]$Path) {
     $pending = [Collections.Generic.Stack[string]]::new()
     $pending.Push([IO.Path]::GetFullPath($Path))
     while ($pending.Count -gt 0) {
@@ -42,13 +38,26 @@ function Clear-QualityOutput([string]$RepoRoot, [string]$Path, [string]$Owner) {
                 throw "Quality output contains a link; retained: $Path"
             }
             if ($entry.PSIsContainer) { $pending.Push($entry.FullName) }
+            $entry
         }
     }
+}
+
+function Assert-QualityOutputOwner([string]$Path, [string]$Owner) {
     $marker = Join-Path $Path '.quality-owner'
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
         (Get-Content -LiteralPath $marker -Raw) -cne $Owner) {
         throw "Quality output ownership changed; retained: $Path"
     }
+}
+
+function Clear-QualityOutput([string]$RepoRoot, [string]$Path, [string]$Owner) {
+    if (-not (Test-QualityOutputBoundary $RepoRoot $Path)) {
+        Write-Warning "Outputs retained outside the safe repository tmp boundary: $Path"
+        return
+    }
+    Get-QualityOutputEntries $Path | Out-Null
+    Assert-QualityOutputOwner $Path $Owner
     Remove-Item -LiteralPath ([IO.Path]::GetFullPath($Path)) -Recurse -Force
     Write-Output 'Quality checks passed; temporary outputs removed.'
 }

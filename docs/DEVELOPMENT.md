@@ -407,6 +407,8 @@ CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果
 该套件从独立目录测试真实 API、PG 和 Worker，普通 `director-agent`、`editing-deliverables` 等 Mock 用例继续验证隔离交互。
 通过现有 npm 脚本传入 `--config playwright.institution.config.ts`。配置只接受隔离 API 地址，业务测试保留真实受理与持久化验证，所有必需用例均运行。
 
+新增或修改机构 spec，在集成候选前必须先冒烟该 spec。将 `QUALITY_BACKEND_IMAGE` 与 `QUALITY_FRONTEND_IMAGE` 设为由当前 HEAD 构建的不可变镜像 ID（构建时加 `--label org.opencontainers.image.revision=<HEAD>`），再执行 `./scripts/run_institution_checks.ps1 -Spec frontend/tests/institution/complete-film.spec.ts`。此定向结果不替代 Full。
+
 原 `docker-compose.quality.yml` 和 Full 协调脚本使用候选对应的隔离 fixture 服务：
 institution-api-quality、institution-dispatcher-quality、institution-worker-default/director/heavy-quality、
 institution-upstream-quality、institution-browser-quality。它们复用业务镜像/入口，不是新产品Runtime，

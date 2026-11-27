@@ -27,10 +27,65 @@ if ($Scenario) {
         Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'sentinel') -Value 'keep'
     }
     $global:QualityLifecycleScenario = $Scenario
+    if ($Scenario.StartsWith('smoke-')) {
+        $env:QUALITY_BACKEND_IMAGE = 'sha256:' + ('a' * 64)
+        $env:QUALITY_FRONTEND_IMAGE = 'sha256:' + ('b' * 64)
+        $spec = 'frontend/tests/institution/journey.spec.ts'
+        New-Item -ItemType Directory -Path (Join-Path $ScenarioRoot 'frontend/tests/institution') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $ScenarioRoot $spec) -Value '// fixture'
+        if ($Scenario -eq 'smoke-spec-escape') {
+            $spec = 'frontend/tests/institution/../../../outside.spec.ts'
+            Set-Content -LiteralPath (Join-Path $ScenarioRoot 'outside.spec.ts') -Value '// another fixture'
+        }
+        if ($Scenario -eq 'smoke-parent-link') {
+            $linkType = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'Junction' } else { 'SymbolicLink' }
+            New-Item -ItemType $linkType -Path (Join-Path $ScenarioRoot 'tmp') -Target $global:QualityLifecycleOutsidePath | Out-Null
+        }
+        function git {
+            $global:LASTEXITCODE = 0
+            if ($args[-1] -eq 'HEAD') { 'c' * 40 }
+            elseif ($args[-1] -match ':frontend/tests/institution/journey\.spec\.ts$') { 'd' * 40 }
+        }
+    }
     function docker {
         $command = $args -join ' '
         Add-Content -LiteralPath $global:QualityLifecycleCallsPath -Value $command
         $global:LASTEXITCODE = 0
+        if ($global:QualityLifecycleScenario.StartsWith('smoke-')) {
+            if ($command.StartsWith('image inspect ')) { "$($args[-1])|$('c' * 40)"; return }
+            if ($command -match '^(container|network|volume) ls .*label=com\.docker\.compose\.project=df-quality-cccccccc-spec-[a-f0-9]{12}') {
+                if ($global:QualityLifecycleScenario -eq 'smoke-resources-owned') { 'earlier-container' }
+                return
+            }
+            if ($command -match '^network inspect .* (df-quality-cccccccc-spec-[a-f0-9]{12})_institution-quality$') {
+                $internal = if ($global:QualityLifecycleScenario -eq 'smoke-noninternal') { 'false' } else { 'true' }
+                "$internal|$($Matches[1])"
+                return
+            }
+            if ($command -notmatch '^compose --env-file .*isolated\.env .* -p df-quality-cccccccc-spec-[a-f0-9]{12} ') {
+                throw 'Smoke attempted to use an inherited or external resource scope.'
+            }
+            if ($command -match ' up ' -and $command -notmatch 'up .*--no-build .*--pull never') {
+                throw 'Smoke attempted to build or pull images.'
+            }
+            if ($command -match ' run .*institution-browser-quality ') {
+                if ($args[-3] -cne '/workspace/frontend/tests/institution/journey.spec.ts' -or
+                    $args[-2] -cne ('d' * 40) -or
+                    $args[-1] -cne '^/workspace/frontend/tests/institution/journey\.spec\.ts$') {
+                    throw 'Smoke failed to anchor the spec selection and image blob.'
+                }
+                $testOutput = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results/institution/journey'
+                New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
+                foreach ($name in 'test-failed-1.png', 'trace.zip', 'episode-1.mp4', 'episode-1.srt', 'poster.png', 'error-context.md') {
+                    Set-Content -LiteralPath (Join-Path $testOutput $name) -Value 'fixture'
+                }
+                if ($global:QualityLifecycleScenario -eq 'smoke-browser-failed') {
+                    $global:LASTEXITCODE = 29
+                    '  1 failed'
+                } else { '  3 passed (41s)' }
+            }
+            return
+        }
         if ($args[0] -eq 'inspect') { 'healthy'; return }
         if ($command -match ' ps -q ') { 'synthetic-container'; return }
         if ($args[0] -eq 'build') {
@@ -68,6 +123,10 @@ if ($Scenario) {
             $command -match ' run .*institution-browser-quality') {
             $global:LASTEXITCODE = 29
         }
+    }
+    if ($Scenario.StartsWith('smoke-')) {
+        & (Join-Path $ScenarioRoot 'scripts/run_institution_checks.ps1') -Spec $spec
+        exit $LASTEXITCODE
     }
     if ($Scenario.StartsWith('offline-')) {
         . (Join-Path $ScenarioRoot 'scripts/quality_output.ps1')
@@ -115,6 +174,7 @@ if (-not (Test-Path -LiteralPath $shellPath)) {
     throw "No PowerShell host found for the lifecycle test: $shellPath"
 }
 $scenarios = @('success', 'keep', 'failed', 'cleanup-failed', 'nonempty', 'external', 'parent-link', 'child-link', 'owner-changed', 'invalid-id', 'institution-start-failed', 'institution-browser-failed', 'offline-success', 'offline-failed', 'offline-keep')
+$scenarios += @('smoke-success', 'smoke-browser-failed', 'smoke-resources-owned', 'smoke-spec-escape', 'smoke-parent-link', 'smoke-noninternal')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
     $sourceRoot = Join-Path $testRoot 'offline-source'
@@ -292,6 +352,7 @@ try {
         $caseRoot = Join-Path $testRoot $name
         New-Item -ItemType Directory -Path (Join-Path $caseRoot 'scripts') -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/run_quality_in_docker.ps1') -Destination (Join-Path $caseRoot 'scripts')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/run_institution_checks.ps1') -Destination (Join-Path $caseRoot 'scripts')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/quality_output.ps1') -Destination (Join-Path $caseRoot 'scripts')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify_offline_install.ps1') -Destination (Join-Path $caseRoot 'scripts')
         $previousPreference = $ErrorActionPreference
@@ -301,6 +362,32 @@ try {
             $resultCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $previousPreference
+        }
+        if ($name.StartsWith('smoke-')) {
+            $expected = switch ($name) { 'smoke-success' { 0 }; 'smoke-browser-failed' { 29 }; default { 1 } }
+            if ($resultCode -ne $expected) { throw "${name}: expected exit $expected, got $resultCode. $result" }
+            $callsPath = Join-Path $caseRoot 'calls.txt'
+            $calls = if (Test-Path -LiteralPath $callsPath) { Get-Content -LiteralPath $callsPath -Raw } else { '' }
+            $owns = $name -in @('smoke-success', 'smoke-browser-failed', 'smoke-noninternal')
+            if ([bool]($calls -match ' down --volumes --remove-orphans') -ne $owns) { throw "${name}: incorrect scope cleanup." }
+            if (-not $owns -and $calls -match ' (up|run) ') { throw "${name}: rejected preflight started a stack." }
+            if ((Get-Content -LiteralPath (Join-Path $caseRoot 'outside/sentinel') -Raw).Trim() -ne 'keep') {
+                throw "${name}: unrelated data changed."
+            }
+            if ($owns) {
+                $output = Get-ChildItem -LiteralPath (Join-Path $caseRoot 'tmp/quality-contract') -Directory
+                $summary = Get-Content -LiteralPath (Join-Path $output.FullName 'summary.json') -Raw | ConvertFrom-Json
+                if ($summary.head -cne ('c' * 40) -or -not $summary.worktree_clean -or
+                    $summary.exit -ne $expected -or $summary.cleanup_exit -ne 0) { throw "${name}: incorrect summary." }
+                $files = @(Get-ChildItem -LiteralPath $output.FullName -Recurse -File -Force)
+                if ($files.Name -match '(?:test-failed-1\.png$|trace\.zip$|^isolated\.env$)') { throw "${name}: disposable output retained." }
+                $keptMedia = @($files | Where-Object Extension -in @('.mp4', '.srt')).Count
+                if ($name -eq 'smoke-success' -and ($summary.passed -ne 3 -or $keptMedia -ne 2 -or 'poster.png' -notin $files.Name)) { throw 'Smoke lost verified media.' }
+                if ($name -eq 'smoke-browser-failed' -and ('error-context.md' -notin $files.Name -or $keptMedia -ne 0 -or 'poster.png' -in $files.Name)) { throw 'Smoke did not retain only failure diagnostics.' }
+                if ($name -eq 'smoke-noninternal' -and $calls -match ' run ') { throw 'Non-internal network admitted application services.' }
+            }
+            Write-Output "PASS $name"
+            continue
         }
         $expectedCode = if ($name -eq 'failed') { 17 }
             elseif ($name -eq 'institution-start-failed') { 23 }
