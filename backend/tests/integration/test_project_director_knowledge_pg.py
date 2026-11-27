@@ -132,9 +132,12 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
         calls.append(payload)
         messages = payload["messages"]
         if len(calls) == 1:
-            assert all(
-                key not in payload for key in ("tools", "tool_choice", "parallel_tool_calls")
-            ), "Direct knowledge discussion unexpectedly offered executable tools"
+            assert {tool["function"]["name"] for tool in payload["tools"]} == {
+                "creative_skill_list",
+                "creative_skill_prepare",
+                "creative_skill_run",
+            }, "Direct knowledge discussion exposed tools outside its approved skills"
+            assert payload["tool_choice"] == "auto" and payload["parallel_tool_calls"] is False
             assert (
                 messages[-1]["role"] == "tool" and messages[-1]["name"] == "read_pinned_knowledge"
             )

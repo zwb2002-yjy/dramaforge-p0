@@ -33,6 +33,7 @@ from app.director.agent_tools import ToolExecutor
 from app.director.agent_worker import execute_accepted_agent_turn
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
+from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl
@@ -55,6 +56,7 @@ from app.shared.model_registry import load_all_models
 from app.shared.security import CSRF_HEADER, hash_password
 from cryptography.fernet import Fernet
 from langgraph.checkpoint.memory import MemorySaver
+from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -98,6 +100,7 @@ class SyntheticChat:
     shot_id: UUID
     requests: list[dict] = field(default_factory=list)
     timeout_after_submission: bool = False
+    fixture_errors: list[dict[str, object]] = field(default_factory=list)
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
@@ -291,11 +294,23 @@ async def http_agent(
         chat = SyntheticChat(shots[0].id)
         original_client_init = LiteLLMGatewayClient.__init__
 
+        async def observe_text_request(request):
+            try:
+                return await chat.handle(request)
+            except Exception as exc:
+                chat.fixture_errors.append(
+                    {
+                        "type": type(exc).__name__,
+                        "message": str(exc).partition("\n")[0][:200],
+                    }
+                )
+                raise
+
         def inject_text_transport(self, *, settings=None, transport=None, timeout_s=None):
             original_client_init(
                 self,
                 settings=settings,
-                transport=httpx.MockTransport(chat.handle),
+                transport=httpx.MockTransport(observe_text_request),
                 timeout_s=timeout_s,
             )
 
@@ -391,7 +406,14 @@ async def agent_destinations(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPa
                             "type": type(cause).__name__,
                             "code": details.get("code") if isinstance(details, dict) else None,
                             "assertion": str(cause).partition("\n")[0][:160]
-                            if isinstance(cause, AssertionError)
+                            if isinstance(cause, (AssertionError, AppError))
+                            else None,
+                            "validation": cause.errors(
+                                include_input=False,
+                                include_context=False,
+                                include_url=False,
+                            )
+                            if isinstance(cause, ValidationError)
                             else None,
                         }
                     )
@@ -404,6 +426,14 @@ async def agent_destinations(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPa
     for method in ("_execution_inputs", "_model_step", "_tool_step"):
         handler = getattr(DirectorAgentService, method)
         monkeypatch.setattr(DirectorAgentService, method, observed(method, handler))
+    monkeypatch.setattr(
+        MasterRunService,
+        "propose_complete_film",
+        observed(
+            "propose_complete_film",
+            MasterRunService.propose_complete_film,
+        ),
+    )
 
     def inject(self, settings, *, transport=None):
         original(
@@ -554,6 +584,7 @@ async def _turn_failure(agent, result):
                 (call.invocation_key, call.status, call.error_code) for call in invocations
             ],
             "exceptions": agent.captured_failures,
+            "mock_transport_exceptions": agent.chat.fixture_errors,
         }
     return json.dumps(diagnostic, ensure_ascii=False, default=str, indent=2)
 

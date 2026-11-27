@@ -13,12 +13,13 @@ import httpx
 import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.from_artifact_service import read_verified_production_sources
-from app.assets.models import Asset
+from app.assets.models import Asset, Shot
 from app.assets.render_lineage import production_origins_available, reference_source_available
 from app.assets.source_use import SourceUseService, vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse
 from app.config import get_settings
 from app.delivery.models import Export
+from app.director.agent_proposals import DeliveryPlanProposalInput
 from app.director.agent_sources import freeze_media_context_sources, read_source_basis
 from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.complete_film_plan import STORY_FLOW_KEY, film_episode_key, film_media_key
@@ -476,6 +477,9 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
     store = minio_store.reset_object_store_for_tests()
     context = await _context_origin(agent, store, outcome, tmp_path)
     film = await _seed_film(agent, store, image_binding=binding_id)
+    proposal = {"complete_film": film, "max_provider_calls": 1}
+    DeliveryPlanProposalInput.model_validate(proposal)
+    prompt = film["episodes"][0]["generations"][0]["execution"]["prompt"]
     thread = await _open_thread(agent, project_scope=True)
 
     async def discuss(request):
@@ -511,6 +515,19 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         )
         assert real_source == context.source_id and source.source_revisions == context.revisions
         assert (source.access.kind if source.access else None) == context.kind
+        shot = await db.get(Shot, agent.shot_id)
+        assert shot is not None
+        shot_version = shot.version
+
+    # The project fixture has a real saved storyboard. The user saves the
+    # derived prompt before the new plan binds that actual shot and version.
+    design = await agent.client.patch(
+        f"/api/v1/projects/{agent.project_id}/shots/{agent.shot_id}/design",
+        headers=agent.headers,
+        json={"expected_version": shot_version, "image_prompt": prompt},
+    )
+    assert design.status_code == 200, design.text
+    assert design.json()["image_prompt"] == prompt and design.json()["version"] > shot_version
 
     async def plan_json(request):
         payload = json.loads(request.content)
@@ -521,7 +538,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         return _chat_tool(
             request,
             "project_delivery_plan_propose",
-            {"complete_film": film, "max_provider_calls": 1},
+            proposal,
         )
 
     agent.chat.handle = plan_json
@@ -596,7 +613,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         assert request.method == "POST" and request.url.host == "api.agnes-ai.cn"
         assert request.url.path == agnes.AGNES_IMAGE_PATH
         request_body = json.loads(request.content)
-        assert request_body["prompt"] == "由研究转述而来的一束石桥灯影"
+        assert request_body["prompt"] == prompt
         assert request_body["extra_body"] == {"response_format": "url"}
         assert all(identifier not in request.content.decode() for identifier in context.private_ids)
         posts.append(request.url.path)
