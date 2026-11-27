@@ -9,6 +9,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
+IN_FLIGHT_PROVIDER_STATUSES = frozenset({
+    "submission_started", "submitted", "running", "timed_out", "cancel_requested",
+})
+
 
 class ExecutionFact(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -59,6 +63,13 @@ class FlowNodeActivity:
     status: str
     error_code: str | None
     operation_status: str | None
+
+    @property
+    def submission_outstanding(self) -> bool:
+        return (
+            self.status == "unknown_submission" or self.operation_status == "unknown_submission"
+            or self.operation_status in IN_FLIGHT_PROVIDER_STATUSES
+        )
 
 
 @dataclass(frozen=True)

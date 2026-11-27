@@ -3,6 +3,7 @@ import { ActionLink, Disclosure, ExternalLink } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
 import type { components } from "../../shared/api/generated";
 import { filmStepNames } from "./completeFilmLabels";
+import { FilmStoryUpdates } from "./FilmStoryUpdates";
 import "./complete-film-plan.css";
 
 const states: Record<string, string> = {
@@ -108,7 +109,10 @@ export function CompleteFilmPlanCard({
     <section className="complete-film-plan" aria-label="完整制作方案">
       <h3>{plan.title}</h3>
       {Boolean(plan.input_stale_reasons?.length) && (
-        <p role="alert">{plan.input_stale_reasons.map((reason) => staleReasons[reason]).join("；")}。请先调整方案，后续制作会等待核对。</p>
+        <p role="alert">
+          {plan.input_stale_reasons.map((reason) => staleReasons[reason]).join("；")}
+          。请先调整方案，后续制作会等待核对。
+        </p>
       )}
       <p>
         共 {plan.episodes.length} 集。本次预计新增 {plan.new_provider_calls}{" "}
@@ -139,6 +143,7 @@ export function CompleteFilmPlanCard({
                 ? "保留已有剪辑。"
                 : "创建本集剪辑。"}
           </p>
+          <FilmStoryUpdates updates={episode.story_updates} />
           <Disclosure title="本集故事与片段安排">
             <p className="pre-wrap">{episode.story_markdown}</p>
             <ol>

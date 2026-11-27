@@ -11,29 +11,53 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
-from app.assets.models import Episode, ScriptDocument
+from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown, parse_serial_draft
 from app.contracts.domain_events import FormalSelected
+from app.contracts.film_story_updates import (
+    FilmStoryUpdateReceipt,
+    ShotStoryText,
+    film_story_text_hash,
+)
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
     CompleteFilmGeneration,
     CompleteFilmGenerationInput,
 )
-from app.director.complete_film_inputs import require_complete_film_episode_input
+from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.complete_film_inputs import (
+    require_complete_film_episode_input,
+    require_open_film_generation_slot,
+)
 from app.director.complete_film_plan import (
     CompleteFilmEpisodeInput,
     CompleteFilmPlanInput,
+    FilmStoryState,
     film_media_key,
+    film_story_document,
+    film_story_receipt_matches,
     freeze_timeline,
     materialize_film_generation,
+    read_film_story_members,
     read_story_receipt,
+    require_film_story_updates,
 )
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.planned_dispatch import require_planned_execution
+from app.director.proposal_commands import (
+    FILM_STORY_DOCUMENT_PAYLOAD,
+    FILM_STORY_UPDATE_PAYLOAD,
+    film_story_document_id,
+    require_film_story_document,
+)
 from app.director.proposal_models import DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
-from app.director.story_proposal import create_story_proposal
+from app.director.story_proposal import (
+    ProposalItemInput,
+    create_film_story_update_proposal,
+    create_story_proposal,
+)
 from app.director.turn_service import DirectorTurnService
 from app.editing.adapter import EditingAdapter
 from app.editing.models import EditSession
@@ -44,6 +68,7 @@ from app.production.application.events import (
     append_delivery_facts_changed,
     append_production_notice,
 )
+from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction, require_film_first_frame
 from app.production.final_film import (
     get_final_film_status,
@@ -58,6 +83,7 @@ from app.production.planned_selection import (
 )
 from app.production.series_delivery import verify_delivery_target
 from app.shared.errors import ConflictError, ValidationAppError
+from app.workbench.shot_service import ShotDesignService
 from app.workers.render_context import freeze_planned_render_context
 
 
@@ -220,10 +246,210 @@ async def _apply_story(
                 **receipt,
                 "episode_draft_hash": sha256(item.story_markdown.encode()).hexdigest(),
             }
-        return {
+        result_receipt: dict[str, object] = {
             "proposal_id": str(proposal.proposal.id),
             "proposal_item_ids": [str(item_id) for item_id in result.accepted],
             "episodes": evidence,
+        }
+        result_receipt["document"] = film_story_document(result_receipt)
+        return result_receipt
+
+
+async def _story_states(
+    session: AsyncSession, *, project_id: UUID, episode_ids: set[UUID],
+) -> dict[UUID, FilmStoryState]:
+    return {
+        row.member.entity_id: row
+        for episode_id in sorted(episode_ids)
+        for row in await read_film_story_members(
+            session, project_id=project_id, episode_id=episode_id, lock=False,
+        )
+    }
+
+
+async def _lock_updated_story(
+    session: AsyncSession, *, project_id: UUID, episode_ids: set[UUID], document: dict[str, object],
+) -> None:
+    script_id = UUID(str(document["script_document_id"]))
+    for statement in (
+        select(ScriptDocument.id).where(
+            ScriptDocument.project_id == project_id, ScriptDocument.id == script_id,
+        ).with_for_update(),
+        select(Episode.id).where(
+            Episode.project_id == project_id, Episode.id.in_(episode_ids),
+        ).order_by(Episode.id).with_for_update(),
+        select(Scene.id).join(Episode, Episode.id == Scene.episode_id).where(
+            Episode.project_id == project_id, Scene.episode_id.in_(episode_ids),
+        ).order_by(Scene.id).with_for_update(of=Scene),
+        select(Shot.id).join(Scene, Scene.id == Shot.scene_id).where(
+            Shot.project_id == project_id, Scene.episode_id.in_(episode_ids),
+        ).order_by(Shot.id).with_for_update(of=Shot),
+    ):
+        await session.execute(statement)
+
+
+async def _apply_story_updates(
+    session: AsyncSession, *, actor: User, project: Project, scope: PlannedExecution,
+    film: CompleteFilmPlanInput, story: dict[str, object],
+) -> dict[str, object]:
+    original = await session.scalar(select(DirectorBusinessFlowStepAttempt).where(
+        DirectorBusinessFlowStepAttempt.project_id == scope.project_id,
+        DirectorBusinessFlowStepAttempt.supervisor_run_id == scope.master_run_id,
+        DirectorBusinessFlowStepAttempt.plan_id == scope.plan_id,
+        DirectorBusinessFlowStepAttempt.plan_revision == scope.plan_revision,
+        DirectorBusinessFlowStepAttempt.command_key == scope.command_key,
+        DirectorBusinessFlowStepAttempt.action_key == "complete_film.apply_story",
+        DirectorBusinessFlowStepAttempt.status == "succeeded",
+    ))
+    if original is not None:
+        receipt = original.receipt_ref
+        if not receipt or not receipt.get("story_update_receipts"):
+            raise _stale("原改稿命令缺少实际回执")
+        return dict(receipt)
+
+    episodes = cast(dict[str, dict[str, object]], story["episodes"])
+    document = film_story_document(story)
+    touched = {update.before.episode_id for update in film.story_updates}
+    async with session.begin_nested():
+        await _lock_updated_story(
+            session, project_id=project.id, episode_ids=touched, document=document,
+        )
+        await require_film_story_updates(
+            session, project_id=project.id, film=film, story_before=story, lock=False,
+        )
+        for prior_episode in episodes.values():
+            episode_id = UUID(str(prior_episode["episode_id"]))
+            if episode_id in touched:
+                current = await read_story_receipt(
+                    session, project_id=project.id, episode_id=episode_id,
+                    script_id=UUID(str(prior_episode["script_document_id"])), lock=False,
+                )
+                if not film_story_receipt_matches(prior_episode, current):
+                    raise _stale("批准改稿的原分集已经变更")
+        before = await _story_states(session, project_id=project.id, episode_ids=touched)
+        operations: list[ProposalItemInput] = []
+        body_episodes: set[UUID] = set()
+        for update in film.story_updates:
+            state = before[update.before.entity_id]
+            if (
+                isinstance(state.text, ShotStoryText) and isinstance(update.after, ShotStoryText)
+                and state.text.visual_description == update.after.visual_description
+                and state.text.dialogue == update.after.dialogue
+            ):
+                continue
+            body_episodes.add(state.member.episode_id)
+            operations.append(ProposalItemInput(
+                command=f"story.upsert_{state.member.kind}",
+                payload={
+                    "action": "update", "episode_number": state.episode_number,
+                    "scene_number": state.scene_number, "shot_number": state.shot_number,
+                    FILM_STORY_UPDATE_PAYLOAD: update.model_dump(mode="json"),
+                },
+                expected_target_version=state.member.version, rationale="应用已确认的正文改动",
+                action="update", key=str(state.member.entity_id),
+            ))
+        for episode in film.episodes:
+            prior = episodes[str(episode.episode_number)]
+            draft_hash = sha256(episode.story_markdown.encode()).hexdigest()
+            if (
+                UUID(str(prior["episode_id"])) not in body_episodes
+                and prior["episode_draft_hash"] != draft_hash
+            ):
+                raise _stale("非正文改动改变了原剧本段落")
+        proposal_receipt: dict[str, object] = {}
+        item_ids: dict[str, UUID] = {}
+        final_document = document
+        if operations:
+            raw_text = film.combined_story
+            original_document = await require_film_story_document(
+                session, scope=scope, raw_before=document,
+            )
+            document_changed = raw_text != original_document.raw_text
+            if document_changed:
+                operations.insert(0, ProposalItemInput(
+                    command="story.set_script_document", payload={
+                        "action": "update", "raw_text": raw_text,
+                        "content_hash": sha256(raw_text.encode()).hexdigest(),
+                        FILM_STORY_DOCUMENT_PAYLOAD: document,
+                    }, expected_target_version=None, rationale="保存现有剧本的批准改稿",
+                    action="update", key="script_document",
+                ))
+            proposal = await create_film_story_update_proposal(
+                session, project=project, actor=actor, command_key=scope.command_key,
+                operations=operations,
+            )
+            selected = [ProposalDecision(item_id=item.id, decision="accepted")
+                        for item in proposal.items]
+            result = await ProposalService(
+                session, actor=actor, planned_story_execution=scope,
+            ).partial_apply(
+                project=project, proposal_id=proposal.proposal.id,
+                apply_input=PartialApplyInput(decisions=selected),
+            )
+            if result.failed or result.accepted != [decision.item_id for decision in selected]:
+                raise _stale("改稿正文未能完整采用")
+            proposal_receipt = {
+                "proposal_id": str(proposal.proposal.id),
+                "proposal_item_ids": [str(item) for item in result.accepted],
+            }
+            item_ids = {str(item.payload["key"]): item.id for item in proposal.items}
+            if document_changed:
+                script = await session.get(ScriptDocument, film_story_document_id(scope))
+                if script is None or script.raw_text != raw_text:
+                    raise _stale("无法核对已经保存的剧本原文")
+                final_document = {
+                    "script_document_id": str(script.id), "script_version": script.version,
+                    "story_hash": script.content_hash,
+                }
+
+        current_states = await _story_states(session, project_id=project.id, episode_ids=touched)
+        for update in film.story_updates:
+            after = update.after
+            current_state = current_states[update.before.entity_id]
+            previous = current_state.text
+            if not isinstance(after, ShotStoryText) or not isinstance(previous, ShotStoryText):
+                continue
+            image = after.image_prompt if after.image_prompt != previous.image_prompt else None
+            video = after.video_prompt if after.video_prompt != previous.video_prompt else None
+            if image is not None or video is not None:
+                await ShotDesignService(session).update_shot_design(
+                    project_id=project.id, shot_id=update.before.entity_id, actor=actor,
+                    expected_version=current_state.member.version,
+                    image_prompt=image, video_prompt=video,
+                )
+
+        after_states = await _story_states(session, project_id=project.id, episode_ids=touched)
+        changes = []
+        for update in film.story_updates:
+            actual = after_states[update.before.entity_id]
+            if actual.member.version <= update.before.version or (
+                actual.member.text_hash != film_story_text_hash(update.after)
+            ):
+                raise _stale("已保存正文或提示词与批准的改稿不一致")
+            changes.append(FilmStoryUpdateReceipt(
+                before=update.before, after=actual.member,
+                proposal_item_id=item_ids.get(str(actual.member.entity_id)),
+            ).model_dump(mode="json", exclude_none=True))
+        final_episodes = dict(episodes)
+        for episode in film.episodes:
+            key = str(episode.episode_number)
+            prior = episodes[key]
+            episode_id = UUID(str(prior["episode_id"]))
+            if episode_id not in touched:
+                continue
+            source = final_document if episode_id in body_episodes else prior
+            final_episodes[key] = {
+                **await read_story_receipt(
+                    session, project_id=project.id, episode_id=episode_id,
+                    script_id=UUID(str(source["script_document_id"])), lock=False,
+                ),
+                "episode_draft_hash": sha256(episode.story_markdown.encode()).hexdigest(),
+            }
+        if not operations:
+            await append_delivery_facts_changed(session, project_id=project.id, actor_id=actor.id)
+        return {
+            **proposal_receipt, "document": final_document, "episodes": final_episodes,
+            "story_update_receipts": changes, "story_update_command_key": scope.command_key,
         }
 
 
@@ -247,11 +473,7 @@ async def _require_story_receipt(
         episode_id=episode_id,
         script_id=UUID(str(story["script_document_id"])),
     )
-    if any(
-        current[key] != story.get(key)
-        for key in current
-        if all_shot_versions or key != "shot_versions"
-    ):
+    if not film_story_receipt_matches(story, current, ignore_shot_versions=not all_shot_versions):
         raise _stale("方案创建的剧本已变更，需要重新确认")
     return episode_id
 
@@ -291,6 +513,14 @@ async def _generate_media(
         or body.stage != generation.execution.stage
     ):
         raise _stale("方案的生成范围与已采用剧本不一致")
+    episode_number = story.get("episode_number")
+    if type(episode_number) is not int:
+        raise _stale("待生产镜头缺少原分集回执")
+    await require_open_film_generation_slot(
+        session, project_id=scope.project_id, run_id=scope.master_run_id,
+        episode_number=episode_number, generation_key=generation.key,
+        shot_id=shot_id, stage=body.stage, production=ProductionRunFacts(session),
+    )
     accepted_at = await session.scalar(
         select(DirectorProposalItem.decided_at).where(
             DirectorProposalItem.id == plan.decision_ref,
@@ -700,6 +930,14 @@ async def execute_complete_film_step(
     if step_key == "apply_story":
         if episode_number is not None or generation_key is not None:
             raise _invalid("剧本方案必须按作品一次采用")
+        if film.story_updates:
+            story_before = plan.plan_data.get("story_before")
+            if not isinstance(story_before, dict) or "prior_story" in receipts:
+                raise _invalid("正式改稿缺少原采用剧本和版本")
+            return await _apply_story_updates(
+                session, actor=actor, project=project, scope=scope,
+                film=film, story=story_before,
+            )
         if previous_story := receipts.get("prior_story"):
             previous_episodes = previous_story.get("episodes")
             if not isinstance(previous_episodes, dict) or set(previous_episodes) != {

@@ -70,6 +70,7 @@ async def execute_agent_turn(ctx: dict[str, Any], turn_id: str) -> dict[str, obj
         settings=get_settings(),
         model_tools=DirectorModelTools(factory),
         film_production_factory=FilmProduction,
+        run_production_factory=ProductionRunFacts,
     )
 
 

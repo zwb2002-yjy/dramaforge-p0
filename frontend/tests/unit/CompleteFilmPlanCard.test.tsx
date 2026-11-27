@@ -19,6 +19,7 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
       episode_number: number,
       title: `灯会${number}`,
       story_markdown: `第${number}集的已确认故事`,
+      story_updates: [],
       clips: [
         {
           source: {
@@ -53,6 +54,53 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it("shows only actual changes to the identified formal shot before confirmation", () => {
+    const plan = fixture();
+    plan.episodes[0].changes.story = "update";
+    plan.episodes[0].story_updates = [
+      {
+        episode_number: 1,
+        scene_number: 2,
+        shot_number: 3,
+        before: {
+          kind: "shot",
+          episode_id: "episode-1",
+          scene_id: "scene-2",
+          shot_id: "shot-3",
+          version: 4,
+          text_hash: "a".repeat(64),
+        },
+        before_text: {
+          kind: "shot",
+          visual_description: "灯下扎纸",
+          dialogue: "旧对白",
+          image_prompt: "保留的首帧",
+          video_prompt: "旧视频要求",
+        },
+        after: {
+          kind: "shot",
+          visual_description: "灯下扎纸",
+          dialogue: "新的对白",
+          image_prompt: "保留的首帧",
+          video_prompt: "镜头缓慢拉近",
+        },
+      },
+    ];
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    fireEvent.click(screen.getByRole("button", { name: "第 2 场 · 第 3 镜" }));
+    expect(screen.getByText("旧对白")).toBeVisible();
+    expect(screen.getByText("新的对白")).toBeVisible();
+    expect(screen.getByText("旧视频要求")).toBeVisible();
+    expect(screen.getByText("镜头缓慢拉近")).toBeVisible();
+    expect(screen.queryByText("保留的首帧")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "下载本集 MP4" })).not.toBeInTheDocument();
+  });
+
   it.each([true, false])(
     "shows the actual local edit and only reads the exact base on demand (matching=%s)",
     async (matching) => {

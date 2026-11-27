@@ -12,7 +12,7 @@ N13 expands the existing project Director surfaces. `AgentRequest.intent` suppor
 
 `POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` requires `expected_revision` and a new `request_key`; the original submitted intent is read server-side and uncertain or already-effectful calls are not replayed. `GET /projects/{project_id}/director/turns/{turn_id}/skill-product` reads an owned successful method result by `call_id`.
 
-`PlanRead.complete_film` projects the typed per-episode production scope, frozen sources and generation facts, changes, outputs and instance-scoped step receipts. Confirming its existing proposal item authorizes only that plan. `POST /projects/{project_id}/director/master-runs/{run_id}/retry-step` requires current revision, instance and step identity. `RunRead.retryable_steps` identifies eligible targets, and `production_stop` reports original operations after cancellation. Exact schema and optional fields are defined by the current generated OpenAPI.
+`PlanRead.complete_film` projects the typed per-episode production scope, frozen sources and generation facts, changes, outputs and instance-scoped step receipts. Each episode's `story_updates` shows the verified current text and proposed replacement for adopted objects. Confirming its existing proposal item authorizes the listed operations. A paused replacement may include the explicit `continue_after_apply` choice. `POST /projects/{project_id}/director/master-runs/{run_id}/retry-step` requires current revision, instance and step identity. `RunRead.retryable_steps` identifies eligible targets, and `production_stop` reports original operations after cancellation. Exact schema and optional fields are defined by the current generated OpenAPI.
 
 `PlanRead.film_revision` is the typed local-edit comparison: exact base identity, actual before/after summaries with truncation flags, preserved episodes, affected generation keys and operation-count changes. It does not authorize execution or replace the complete new plan preview. The existing exact-plan GET remains the read-only source for the original plan.
 
@@ -621,7 +621,7 @@ repair cannot be abandoned to unlock another submission before reconciliation.
 | `POST /projects/{project_id}/director/agent/turns/{turn_id}/stop` | expected_revision + request_key；仅 Agent，Workflow 使用原 runtime stop；已退役通用 stop 路径保持 404 |
 | `GET /projects/{project_id}/director/turns/{turn_id}/tools` | limit/offset 分页工具身份、状态、hash、观察版本和安全错误；不返回参数或完整结果 |
 | `GET /projects/{project_id}/director/proposals/{proposal_id}` | 读取 Agent 轮次实际创建的待采纳提案及其 items；无 Agent 关联的提案不通过此入口访问 |
-| `POST /projects/{project_id}/director/proposals/{proposal_id}/apply` | 复用 PartialApplyInput/Result 与 ProposalService；用户逐项 accepted/rejected，重验版本；不触发媒体生成 |
+| `POST /projects/{project_id}/director/proposals/{proposal_id}/apply` | 用户逐项 accepted/rejected，重验版本并返回实际决定。完整制作计划通过持久业务步骤推进。暂停后的替换计划可明确选择确认并继续。 |
 
 messages 当前输入为 content/request_key/intent/expected_versions/skill_ids/limits；scope 由
 Thread 决定，skill_ids 只能选择项目已选技能的子集。同键异输入返回冲突。
@@ -1114,10 +1114,11 @@ cancel对远端任务的核对；这些不得据本节设计宣称完成。
 保留`POST /projects/{p}/director/threads`的project/scene/shot三种scope和同scope复用语义。
 分集、研究、知识和候选选择通过下面ui_context表达，不只改Thread CHECK便宣称支持新scope。
 
-目标`POST /projects/{p}/director/threads/{t}/messages`输入沿AgentRequest：content[1..16000]、request_key[1..160]、
-expected_versions（最多100项）、skill_ids（最多20，已选技能子集）、limits（只能收紧服务上限）；新增
-`intent:conversation|create_goal|continue_goal`（默认conversation），`master_run_id?:UUID`及`ui_context`。
-continue_goal必须带同项目/Thread可操作的MasterRun；create_goal不带已有run；conversation不创建Run。
+`POST /projects/{p}/director/threads/{t}/messages` 使用 `AgentRequest`。`content` 长度为 1 至 16000，`request_key` 长度为 1 至 160。
+`expected_versions` 最多 100 项，`skill_ids` 最多 20 项且须为当前可用子集，`limits` 可收紧服务上限。
+`intent` 默认为 `conversation`，支持 `create_goal`、`continue_goal`、`supplement` 和 `revise_goal`。
+`continue_goal` 与 `revise_goal` 需绑定同项目、同线程的 `master_run_id`。`revise_goal` 还需当前 `expected_run_revision`，替换已生效计划前须暂停目标。
+`continue_goal` 可带 `purpose=discussion` 继续讨论暂停目标。`supplement` 需原 `predecessor_turn_id`。普通对话不创建 Run。
 （intent 与 create_goal 已实施。项目工作台已支持 ui_context 的 shot、scene、asset、artifact 引用、同项目分集校验以及历史消息的 context 回读；工作台已接入项目私有 Artifact 的图片及 MP4 抽帧；文件修订的视觉片段与项目固定引用的公共画面已接入。）
 `ui_context={episode_id?:UUID,selected_refs:ContextRef[]}`，最多20；ContextRef判别类型为
 `file_revision|source_fragment|research_revision|knowledge_reference|asset|asset_version|public_asset_link|scene|shot|artifact|proposal`，每项仅`kind,id`，
@@ -1146,7 +1147,7 @@ OCR 只渲染指定行的像素区域；用户裁切在此区域内继续进行�
 原始视频只能按已支持的本地采样步骤选固定帧，不将任意视频流塞入图像profile。原件不修改；精确证据入Invocation快照，
 公开Message只回安全媒体引用和处理摘要，不在日志/SSE重复base64。
 
-expected_versions允许project/scene/shot/asset/research_result/knowledge_reference/edit_session，
+`expected_versions` 允许 `project`、`episode`、`scene`、`shot` 和 `asset`，
 每项`<kind>:<UUID>`→整数>=1；immutable revision以selected_refs精确ID绑定，不强制伪造可变version。
 知识发布head/源限制/模型配置等服务端实际读取依赖仍加入冻结上下文，不能只检查客户端列出的版本。
 
@@ -1196,7 +1197,7 @@ create_goal 在 202 受理事务内建立来源 Run，普通问答保持原有�
 | GET /master-runs/{r} | 无 | RunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
 | GET /master-runs/{r}/plans | limit/offset | PlanRead列表，读取实际计划身份 |
 | GET /master-runs/{r}/plans/{plan} | 无 | PlanRead，含当前完整制作预览及输入失效原因 |
-| POST /master-runs/{r}/plans/complete-film | expected_run_revision、film | PlanRead，等待明确确认 |
+| POST /master-runs/{r}/plans/complete-film | `expected_run_revision`、`film`、`base?` | 返回待确认 `PlanRead`。现有候选或已采用方案需要精确基线 `base` |
 | POST /master-runs/{r}/retry-step | expected_revision、instance_id、step_key | RunRead，只重试符合当前状态的指定步骤 |
 | POST /master-runs/{r}/pause | {expected_revision:int>=1,reason?:string<=1000} | ControlReceipt，停止新推进并封锁旧epoch，已发远端任务仍需核对 |
 | POST /master-runs/{r}/resume | 同上 | 重新核对当前计划/授权，未知任务不重新Create |
@@ -1212,21 +1213,25 @@ unresolved_external_count,reason}`。
 `PlanRead` 返回真实计划身份、原提案项状态、完整制作预览和可选局部修改投影，精确结构由生成 OpenAPI 定义。
 flows是服务注册定义的业务步骤投影；definition_key/version与输入hash只读，UI按业务任务名称呈现。
 limits仅模型/工具/步骤/时间/并发/生产次数，不新增金额预算。
-新计划通过既有`POST …/director/proposals/{proposal}/apply`的PartialApplyInput决定：
-`{decisions:[{item_id,decision:accepted|rejected}]}`。计划属于一个typed `director.master_run_plan_apply` item，
-其已冻结参数绑定expected Run revision/epoch、Plan hash和全部旧Flow disposition；用户不能只发accepted=true绕过版本。
+新计划通过既有 `POST …/director/proposals/{proposal}/apply` 决定。`PartialApplyInput` 提供 `decisions` 和默认 `false` 的布尔值 `continue_after_apply`。
+计划对应一个 typed `director.master_run_plan_apply` 项，其冻结参数绑定 Run revision、epoch、Plan hash 及旧流程处置。
+`continue_after_apply=true` 只允许单独接受暂停目标的当前完整成片替换项。单独确认保持暂停，同时确认并继续则在同一次决定中恢复推进。
+原决定重放读取相同回执。已接受项的继续选项变化返回 `PLAN_APPLY_CHOICE_CONFLICT`，既有结果和运行身份保持。
 decision_basis严格取DATA_MODEL的真实观察版本并入hash；创建候选不先改变该Run业务revision。
 控制变化后需要新候选时重验全部依据，不通过更换expected_revision在原Plan上“修好”过期确认。
 技术交付目标拟定替换计划时，可保留已确认范围，或沿用当前计划的交付方式按项目最新安排重算范围。
 服务冻结新的作品与分集依据，列出既有未完成流程的处置，确认时重新校验依据和计划身份。
-只有显式采用才更新目标文字和有效计划。目标保持暂停，恢复需要独立控制命令。
-PartialApplyResult继续accepted/rejected/failed，但failed目标收敛为`{item_id,code,message,current_versions?}`，
-不让任意dict/异常正文流出。失败项不写目标事实，成功项的实际回执可单独重读；整体HTTP成功不等于每项采用成功。
+显式采用更新目标文字和有效计划。`PartialApplyResult` 返回 `accepted`、`rejected` 和 `failed`。
+失败项不写目标事实，成功项的实际回执可单独重读。客户端应逐项读取结果。
 查看/展开/选择候选、Director聊天中的“看起来不错”不触发此正式Apply。
 
 **完整制作方案**。项目对话明确建立或修改目标后，计划工具接受完整 complete_film 或精确基线的 typed revision，严格二选一。局部修改由服务端保全其余内容并重新校验完整方案，不能通过 JSONPatch、隐式增删或重命名绕过范围。只读工具可按冻结版本和范围分页取故事片段、镜头、剪辑片段及生成项，旧游标和失效来源拒绝。方案按集列出故事、素材、每项生成与前驱、剪辑内容、选用规则及输出。新增供应商调用受实际确认的方案上限约束，跟进讨论使用显式单轮权限。
 
-用户确认实际计划提案项后，单个受控 BusinessFlow 体系按真实领域回执推进剧本采用、每项生成和选用、每集保存与导出。跨步对象身份只来自同计划已提交的前驱回执，执行时重新核对当前输入、许可、计划和控制代次。没有预先存在的镜头时，方案绑定草稿中的位置，实际采用后才解析真实 ID。
+已采用对象的修改在完整方案中使用 `story_updates`，或在局部修订中使用带 `episode_number` 和 `update` 的 `update_formal_story`。
+每项 `before` 绑定分集、必要的父场景或镜头、版本与 `text_hash`，`after` 给出同类对象的拟保存文本。预览显示实际前值，采纳阶段只更新原有对象。
+实际 Apply 和 Save 完成后，后续步骤使用回执中的真实版本与内容 hash。只读预览、冲突和拒绝保持正式状态原样。
+
+用户确认实际计划提案项后，受控 BusinessFlow 按真实领域回执推进剧本采用、每项生成和选用、每集保存与导出。跨步骤使用已提交的前驱回执，包括替换计划明确保留的原计划事实。执行时重新核对输入、许可、计划和控制代次。没有预先存在的镜头时，方案绑定草稿位置，实际采用后才解析真实 ID。
 
 同镜图生视频明确引用该计划已采用的关键帧。预览展示角色、接收模型和最多一张图片，实际编译指纹在素材存在后形成；引用变化会阻止后续提交。用户修改通过当前对话提出差异方案，由同一确认入口采用。旧的仅核验制作模式、旧方案替换 POST、普通制作或导出请求挂接旧计划的字段已经退役。
 

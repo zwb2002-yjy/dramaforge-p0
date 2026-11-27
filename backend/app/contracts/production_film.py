@@ -191,6 +191,11 @@ class ProductionFilmPort(Protocol):
 
     async def require_selection(self, proof: dict[str, object]) -> None: ...
 
+    async def require_retained_first_frame(
+        self, *, project_id: UUID, run_id: UUID, actor_id: UUID, shot_id: UUID,
+        receipt: dict[str, object],
+    ) -> None: ...
+
     async def describe_private_source(
         self,
         *,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, Self, cast
@@ -22,7 +23,16 @@ from app.assets.private_edit_media import read_private_edit_media
 from app.assets.public_asset_models import ProjectPublicAssetLink
 from app.assets.public_assets import PublicAssetService
 from app.assets.public_edit_media import read_public_edit_media
-from app.assets.script_import import parse_script_markdown, script_text_size_error
+from app.assets.script_import import ParsedScript, parse_script_markdown, script_text_size_error
+from app.contracts.film_story_updates import (
+    EpisodeStoryText,
+    FilmStoryMember,
+    FilmStoryText,
+    FilmStoryUpdate,
+    SceneStoryText,
+    ShotStoryText,
+    film_story_text_hash,
+)
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody
 from app.contracts.production_film import (
@@ -39,6 +49,7 @@ from app.contracts.production_film import (
 from app.director.complete_film_inputs import CompleteFilmInputChange
 from app.editing.timeline_schema import ClipSource, normalize_timeline_for_save
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.production_source_evidence import media_execution_hash
 
 if TYPE_CHECKING:
     from app.director.business_flows import BusinessFlowDefinition
@@ -169,11 +180,15 @@ class CompleteFilmPlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=200)
     episodes: list[CompleteFilmEpisodeInput] = Field(min_length=1)
+    story_updates: list[FilmStoryUpdate] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def unique_episode_scope(self) -> Self:
         if len({episode.episode_number for episode in self.episodes}) != len(self.episodes):
             raise ValueError("计划不能重复指定同一集。")
+        story_targets = {update.before.entity_id for update in self.story_updates}
+        if len(story_targets) != len(self.story_updates):
+            raise ValueError("正式故事的同一对象只能修改一次。")
         if size_error := script_text_size_error(self.combined_story):
             raise ValueError(size_error)
         return self
@@ -218,7 +233,7 @@ class CompleteFilmStepPreview(BaseModel):
 
 
 class CompleteFilmChanges(BaseModel):
-    story: Literal["create", "retain"]
+    story: Literal["create", "retain", "update"]
     editing: Literal["create", "replace", "retain"]
     prior_story: dict[str, object] | None = None
     prior_edit: dict[str, object] | None = None
@@ -230,6 +245,13 @@ class CompleteFilmRenderFrame(BaseModel):
     aspect_ratio: str
 
 
+class FilmStoryUpdatePreview(FilmStoryUpdate):
+    episode_number: int
+    scene_number: int | None = None
+    shot_number: int | None = None
+    before_text: FilmStoryText
+
+
 class CompleteFilmEpisodePreview(CompleteFilmEpisodeInput):
     outputs: tuple[Literal["mp4"]] | tuple[Literal["mp4"], Literal["srt"]]
     source_facts: list[CompleteFilmSourceFact]
@@ -237,6 +259,7 @@ class CompleteFilmEpisodePreview(CompleteFilmEpisodeInput):
     render_frame: CompleteFilmRenderFrame | None = None
     changes: CompleteFilmChanges
     steps: list[CompleteFilmStepPreview]
+    story_updates: list[FilmStoryUpdatePreview]
 
 
 class CompleteFilmPreview(BaseModel):
@@ -512,6 +535,233 @@ async def freeze_timeline(
     return timeline
 
 
+@dataclass(frozen=True)
+class FilmStoryState:
+    member: FilmStoryMember
+    text: FilmStoryText
+    episode_number: int
+    scene_number: int | None = None
+    shot_number: int | None = None
+
+
+async def read_film_story_members(
+    session: AsyncSession, *, project_id: UUID, episode_id: UUID, lock: bool,
+) -> list[FilmStoryState]:
+    episodes = select(Episode).where(Episode.id == episode_id, Episode.project_id == project_id)
+    scenes = select(Scene).where(Scene.episode_id == episode_id).order_by(Scene.scene_number)
+    shots = (select(Shot).join(Scene, Scene.id == Shot.scene_id)
+             .where(Shot.project_id == project_id, Scene.episode_id == episode_id)
+             .order_by(Scene.scene_number, Shot.shot_number))
+    if lock:
+        episodes = episodes.with_for_update(read=True)
+        scenes = scenes.with_for_update(read=True)
+        shots = shots.with_for_update(read=True, of=Shot)
+    episode = await session.scalar(episodes.execution_options(populate_existing=True))
+    if episode is None:
+        raise _story_stale()
+    scene_rows = list(await session.scalars(scenes.execution_options(populate_existing=True)))
+    shot_rows = list(await session.scalars(shots.execution_options(populate_existing=True)))
+    numbers = {row.id: row.scene_number for row in scene_rows}
+    episode_text = EpisodeStoryText(kind="episode", title=episode.title, synopsis=episode.synopsis)
+    members = [FilmStoryState(
+        FilmStoryMember(kind="episode", episode_id=episode.id, version=episode.version,
+                        text_hash=film_story_text_hash(episode_text)),
+        episode_text, episode.episode_number,
+    )]
+    for scene in scene_rows:
+        scene_text = SceneStoryText(kind="scene", synopsis=scene.synopsis)
+        members.append(FilmStoryState(
+            FilmStoryMember(kind="scene", episode_id=episode.id, scene_id=scene.id,
+                            version=scene.version, text_hash=film_story_text_hash(scene_text)),
+            scene_text, episode.episode_number, scene.scene_number,
+        ))
+    for shot in shot_rows:
+        shot_text = ShotStoryText(
+            kind="shot", visual_description=shot.visual_description, dialogue=shot.dialogue,
+            image_prompt=shot.image_prompt, video_prompt=shot.video_prompt,
+        )
+        members.append(FilmStoryState(
+            FilmStoryMember(kind="shot", episode_id=episode.id, scene_id=shot.scene_id,
+                            shot_id=shot.id, version=shot.version,
+                            text_hash=film_story_text_hash(shot_text)),
+            shot_text, episode.episode_number, numbers[shot.scene_id], shot.shot_number,
+        ))
+    return members
+
+
+def _story_stale() -> ConflictError:
+    return ConflictError("方案中的剧本或分集已变更。", details={"code": "COMPLETE_FILM_PLAN_STALE"})
+
+
+def film_story_receipt_matches(
+    expected: dict[str, object], actual: dict[str, object], *, ignore_shot_versions: bool = False,
+) -> bool:
+    return all(
+        expected.get(key) == value for key, value in actual.items()
+        if not (ignore_shot_versions and key == "shot_versions")
+        and not (key == "episode_semantic_hash" and key not in expected)
+    )
+
+
+def film_story_document(story: dict[str, object]) -> dict[str, object]:
+    if isinstance(document := story.get("document"), dict):
+        return dict(document)
+    episodes = cast(dict[str, dict[str, object]], story["episodes"])
+    identities = {
+        (str(episode["script_document_id"]), int(str(episode["script_version"])),
+         str(episode["story_hash"]))
+        for episode in episodes.values()
+    }
+    if len(identities) != 1:
+        raise _story_stale()
+    identity, version, digest = identities.pop()
+    return {"script_document_id": identity, "script_version": version, "story_hash": digest}
+
+
+async def require_film_story_updates(
+    session: AsyncSession, *, project_id: UUID, film: CompleteFilmPlanInput,
+    story_before: dict[str, object], lock: bool = True,
+) -> list[FilmStoryUpdatePreview]:
+    """At confirmation and Apply, check the real original members and document."""
+    episodes = cast(dict[str, dict[str, object]], story_before["episodes"])
+    document = film_story_document(story_before)
+    script = await session.scalar(select(ScriptDocument).where(
+        ScriptDocument.id == UUID(str(document["script_document_id"])),
+        ScriptDocument.project_id == project_id,
+    ).execution_options(populate_existing=True))
+    if script is None or script.version != document["script_version"] or (
+        script.content_hash != document["story_hash"]
+        or sha256(script.raw_text.encode()).hexdigest() != script.content_hash
+    ):
+        raise _story_stale()
+    current_script_id = await session.scalar(select(ScriptDocument.id).where(
+        ScriptDocument.project_id == project_id,
+    ).order_by(ScriptDocument.created_at.desc(), ScriptDocument.id.desc()).limit(1))
+    if current_script_id != script.id:
+        raise _story_stale()
+    states: dict[UUID, FilmStoryState] = {}
+    ids = {update.before.episode_id for update in film.story_updates}
+    for episode in episodes.values():
+        episode_id = UUID(str(episode["episode_id"]))
+        if episode_id in ids:
+            for state in await read_film_story_members(
+                session, project_id=project_id, episode_id=episode_id, lock=lock,
+            ):
+                states[state.member.entity_id] = state
+    previews = []
+    for update in film.story_updates:
+        actual = states.get(update.before.entity_id)
+        if actual is None or actual.member != update.before:
+            raise _story_stale()
+        if (
+            isinstance(update.after, EpisodeStoryText) and isinstance(actual.text, EpisodeStoryText)
+            and update.after.title != actual.text.title and not (update.after.title or "").strip()
+        ):
+            raise ValidationAppError("正式剧本文档需要保留分集标题。")
+        previews.append(FilmStoryUpdatePreview(
+            before=update.before, after=update.after, before_text=actual.text,
+            episode_number=actual.episode_number, scene_number=actual.scene_number,
+            shot_number=actual.shot_number,
+        ))
+    return previews
+
+
+def _render_film_episode(draft: ParsedScript) -> str:
+    lines = [f"# Episode {draft.episode_number} — {draft.title}", draft.synopsis]
+    for scene in draft.scenes:
+        lines.extend([
+            f"## Scene {scene.scene_number} — {scene.location_name} / {scene.time_of_day}",
+            scene.synopsis,
+        ])
+        for shot in scene.shots:
+            lines.extend([
+                f"### Shot {shot.shot_number} — {shot.shot_type}",
+                f"Visual: {shot.visual}", f"Dialogue: {shot.dialogue}",
+                f"Camera: {shot.camera_move}", f"Duration: {shot.duration_seconds}",
+            ])
+    markdown = "\n".join(line for line in lines if line).strip()
+    if parse_script_markdown(markdown) != draft:
+        raise ValidationAppError("修改后的正文不能按现有剧本格式保存，请核对文本与段落范围。")
+    return markdown
+
+
+async def freeze_film_story_draft(
+    session: AsyncSession, *, project_id: UUID, film: CompleteFilmPlanInput,
+    previous: CompleteFilmPlanInput, story_before: dict[str, object],
+) -> CompleteFilmPlanInput:
+    """Project only explicitly updated fields onto the original fixed script structure."""
+    frozen = cast(dict[str, dict[str, object]], story_before["episodes"])
+    if [item.episode_number for item in film.episodes] != [
+        item.episode_number for item in previous.episodes
+    ]:
+        raise ValidationAppError("已采用的分集不能增删或重新排序。")
+    updates = {item.before.entity_id: item.after for item in film.story_updates}
+    changed_episodes = {str(item.before.episode_id) for item in film.story_updates}
+    output = []
+    for episode, original in zip(film.episodes, previous.episodes, strict=True):
+        current = parse_script_markdown(original.story_markdown)
+        actual_id = str(frozen[str(episode.episode_number)]["episode_id"])
+        if actual_id not in changed_episodes:
+            if episode.story_markdown != original.story_markdown:
+                raise ValidationAppError("已采用剧本的正文需要指定原对象与具体字段。")
+            output.append(episode)
+            continue
+        observed = await read_film_story_members(
+            session, project_id=project_id,
+            episode_id=UUID(actual_id), lock=True,
+        )
+        loci = {(row.scene_number, row.shot_number): row for row in observed}
+        if loci.keys() != {
+            (None, None), *((scene.scene_number, None) for scene in current.scenes),
+            *((scene.scene_number, shot.shot_number)
+              for scene in current.scenes for shot in scene.shots),
+        }:
+            raise _story_stale()
+        after_episode = updates.get(observed[0].member.entity_id)
+        scenes = []
+        for scene in current.scenes:
+            scene_state = loci[(scene.scene_number, None)]
+            after_scene = updates.get(scene_state.member.entity_id)
+            shots = []
+            for shot in scene.shots:
+                state = loci[(scene.scene_number, shot.shot_number)]
+                after_shot = updates.get(state.member.entity_id)
+                if (
+                    isinstance(after_shot, ShotStoryText) and isinstance(state.text, ShotStoryText)
+                    and (after_shot.visual_description, after_shot.dialogue)
+                    != (state.text.visual_description, state.text.dialogue)
+                ):
+                    shot = replace(
+                        shot, visual=after_shot.visual_description, dialogue=after_shot.dialogue,
+                    )
+                shots.append(shot)
+            synopsis = scene.synopsis
+            if isinstance(after_scene, SceneStoryText) and after_scene != scene_state.text:
+                synopsis = after_scene.synopsis
+            scenes.append(replace(scene, shots=shots, synopsis=synopsis))
+        draft = replace(current, scenes=scenes)
+        original_text = observed[0].text
+        episode_title = episode.title
+        if isinstance(after_episode, EpisodeStoryText) and isinstance(
+            original_text, EpisodeStoryText,
+        ):
+            draft = replace(
+                draft, title=after_episode.title or draft.title, synopsis=after_episode.synopsis,
+            )
+            if after_episode.title is not None and after_episode.title != original_text.title:
+                episode_title = after_episode.title
+        proposed = parse_script_markdown(episode.story_markdown)
+        if proposed != current and proposed != draft:
+            raise ValidationAppError("正文或结构变动必须完全来自已声明的正式故事修改。")
+        markdown = _render_film_episode(draft) if draft != current else original.story_markdown
+        output.append(episode.model_copy(update={
+            "story_markdown": markdown, "title": episode_title,
+        }))
+    return CompleteFilmPlanInput.model_validate({
+        **film.model_dump(), "episodes": output,
+    })
+
+
 async def read_story_receipt(
     session: AsyncSession,
     *,
@@ -528,49 +778,35 @@ async def read_story_receipt(
         )
         .execution_options(populate_existing=True)
     )
-    episode_query = (
-        select(Episode)
-        .where(
-            Episode.id == episode_id,
-            Episode.project_id == project_id,
-        )
-        .execution_options(populate_existing=True)
-    )
     document = await session.scalar(
         document_query.with_for_update(read=True) if lock else document_query,
     )
-    episode = await session.scalar(
-        episode_query.with_for_update(read=True) if lock else episode_query,
+    if document is None:
+        raise _story_stale()
+    members = await read_film_story_members(
+        session, project_id=project_id, episode_id=episode_id, lock=lock,
     )
-    if document is None or episode is None:
-        raise ConflictError(
-            "方案中的剧本或分集已变更。", details={"code": "COMPLETE_FILM_PLAN_STALE"}
-        )
-    scene_query = (select(Scene.id, Scene.version).where(Scene.episode_id == episode.id)
-                   .order_by(Scene.scene_number))
-    shot_query = (
-        select(Shot.id, Shot.version, Scene.scene_number, Shot.shot_number)
-        .join(Scene, Scene.id == Shot.scene_id)
-        .where(Shot.project_id == project_id, Scene.episode_id == episode.id)
-        .order_by(Scene.scene_number, Shot.shot_number)
-    )
-    if lock:
-        scene_query = scene_query.with_for_update(read=True)
-        shot_query = shot_query.with_for_update(read=True, of=Shot)
-    scenes = (await session.execute(scene_query)).all()
-    shots = (await session.execute(shot_query)).all()
+    episode = members[0]
+    scenes = [state.member for state in members if state.member.kind == "scene"]
+    shots = [state for state in members if state.member.kind == "shot"]
     return {
         "script_document_id": str(document.id),
         "script_version": document.version,
         "story_hash": document.content_hash,
-        "episode_id": str(episode.id),
+        "episode_id": str(episode.member.episode_id),
         "episode_number": episode.episode_number,
-        "episode_version": episode.version,
-        "scene_ids": [str(row.id) for row in scenes],
-        "shot_ids": [str(row.id) for row in shots],
-        "scene_versions": {str(row.id): row.version for row in scenes},
-        "shot_versions": {str(row.id): row.version for row in shots},
-        "shot_slots": {f"{row.scene_number}:{row.shot_number}": str(row.id) for row in shots},
+        "episode_version": episode.member.version,
+        "scene_ids": [str(row.entity_id) for row in scenes],
+        "shot_ids": [str(row.member.entity_id) for row in shots],
+        "scene_versions": {str(row.entity_id): row.version for row in scenes},
+        "shot_versions": {str(row.member.entity_id): row.member.version for row in shots},
+        "shot_slots": {
+            f"{row.scene_number}:{row.shot_number}": str(row.member.entity_id) for row in shots
+        },
+        "episode_semantic_hash": media_execution_hash([
+            (state.member.kind, str(state.member.entity_id), state.scene_number, state.shot_number,
+             state.member.text_hash) for state in members
+        ]),
     }
 
 
@@ -584,7 +820,7 @@ async def complete_film_story_matches(
         )
     except (ConflictError, KeyError, ValueError):
         return False
-    return all(expected.get(key) == value for key, value in actual.items())
+    return film_story_receipt_matches(expected, actual)
 
 
 async def existing_story_receipt(
@@ -674,6 +910,7 @@ async def freeze_generation(
     film: CompleteFilmEpisodeInput,
     generation: CompleteFilmGenerationInput,
     story_receipt: dict[str, object],
+    story_updates: tuple[FilmStoryUpdate, ...] = (),
     production: ProductionFilmPort | None = None,
 ) -> CompleteFilmGenerationFacts:
     """Bind the stage to its declared storyboard before asking production to preview."""
@@ -705,7 +942,15 @@ async def freeze_generation(
         if saved_shot is not None:
             known_shot_id = saved_shot.id
             configured = saved_shot.video_prompt if video else saved_shot.image_prompt
-            source_prompt = (configured or "").strip() or saved_shot.visual_description.strip()
+            visual = saved_shot.visual_description
+            for change in story_updates:
+                if change.before.shot_id == saved_shot.id and isinstance(
+                    change.after, ShotStoryText,
+                ):
+                    configured = change.after.video_prompt if video else change.after.image_prompt
+                    visual = change.after.visual_description
+                    break
+            source_prompt = (configured or "").strip() or visual.strip()
             source_duration = saved_shot.duration_seconds
         duration = (
             body.output.duration_seconds if isinstance(body, CompleteFilmDraftExecution) else None

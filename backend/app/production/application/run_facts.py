@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.contracts.production_facts import (
+    IN_FLIGHT_PROVIDER_STATUSES,
     FlowNodeActivity,
     RunProductionAnchor,
     RunProductionScope,
@@ -18,7 +19,6 @@ from app.production.run_control import ProductionRunControl
 from app.shared.errors import ConflictError, NotFoundError
 
 _ACTIVE = {"queued", "running", "cancel_requested"}
-_SUBMITTED = {"submission_started", "submitted", "running", "timed_out", "cancel_requested"}
 _COMPLETE = {"completed", "cached", "completed_after_cancel"}
 
 
@@ -39,7 +39,8 @@ class _RunExecution:
     @property
     def in_flight(self) -> bool:
         return (
-            self.node.status in _ACTIVE and bool(self.operations & _SUBMITTED) and not self.unknown
+            self.node.status in _ACTIVE
+            and bool(self.operations & IN_FLIGHT_PROVIDER_STATUSES) and not self.unknown
         )
 
 

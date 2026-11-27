@@ -248,12 +248,19 @@ class _PlannedSelectionFixture:
 
 @pytest.fixture
 async def planned_selection_fixture(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
 ) -> _PlannedSelectionFixture:
     actor, project, shot = await _env(session)
     project.work_type = "single_comic"
     project.planned_episode_count = 1
     markdown = "# Episode 1 — Room\n## Scene 1 — Room / day\n### Shot 1 — medium\nVisual: A waits"
+    portrait_video = getattr(request, "param", None) == "portrait_video"
+    dimensions = (720, 1280) if portrait_video else (1280, 720)
+    if portrait_video:
+        project.aspect_ratio = "9:16"
+        shot.duration_seconds = Decimal("5")
+        shot.video_prompt = "Camera follows A toward the door"
+        markdown += "\nDuration: 5"
     session.add(ScriptDocument(
         project_id=project.id, imported_by=actor.id, filename="room.md", raw_text=markdown,
         content_hash=sha256(markdown.encode()).hexdigest(),
@@ -281,8 +288,9 @@ async def planned_selection_fixture(
         return CompleteFilmGenerationFacts(
             model_id="fixture/image", model_revision="1", binding_id=binding,
             connection_revision_id=None, credential_revision_id=None, manifest_hash="d" * 64,
-            wire_fingerprint="e" * 64, effective_prompt="A waits", output_aspect_ratio="16:9",
-            output_size="1280x720", egress=EgressPreview(
+            wire_fingerprint="e" * 64, effective_prompt="A waits",
+            output_aspect_ratio=project.aspect_ratio,
+            output_size=f"{dimensions[0]}x{dimensions[1]}", egress=EgressPreview(
                 mode="fixture", policy_revision=1, policy_revision_id=None,
                 actual_processing_location="local", destination_revision_id=None,
                 destination_host=None, purpose="image_generation", required_purposes=[],
@@ -320,7 +328,7 @@ async def planned_selection_fixture(
         command_key=f"flow:{uuid4()}:1",
     )
     artifact = await _artifact(session, project_id=project.id)
-    artifact.width, artifact.height = 1280, 720
+    artifact.width, artifact.height = dimensions
     candidate = await _review_run(
         session, project_id=project.id, shot_id=shot.id, created_by=actor.id,
         node_key="keyframe", status="passed", review_artifact_id=artifact.id,
@@ -1241,6 +1249,7 @@ async def test_planned_first_frame_requires_exact_current_adoption(
     assert await _generation_records(session) == before
 
 
+@pytest.mark.parametrize("planned_selection_fixture", ["portrait_video"], indirect=True)
 async def test_planned_first_frame_materializes_original_reference_and_real_wire(
     session: AsyncSession,
     planned_selection_fixture: _PlannedSelectionFixture,
@@ -1263,9 +1272,6 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
 
     fixture = planned_selection_fixture
     await fixture.approve(session)
-    fixture.project.aspect_ratio = "9:16"
-    fixture.shot.duration_seconds = Decimal("5")
-    fixture.shot.video_prompt = "Camera follows A toward the door"
     await seed_model_infra(session, project=fixture.project, user=fixture.actor)
     bindings = {
         item.media_type: item
@@ -1398,6 +1404,14 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
     assert await _generation_records(session) == before
     receipt = await fixture.adopt(session)
     assert receipt is not None
+    retain_scope = {"project_id": fixture.project.id, "run_id": fixture.run.id,
+                    "actor_id": fixture.actor.id, "shot_id": fixture.shot.id}
+    await production.require_retained_first_frame(**retain_scope, receipt=receipt)
+    with pytest.raises(ConflictError) as mismatched_frame:
+        await production.require_retained_first_frame(
+            **retain_scope, receipt={**receipt, "artifact_hash": "0" * 64},
+        )
+    assert mismatched_frame.value.details["code"] == "COMPLETE_FILM_FIRST_FRAME_NOT_READY"
     shot_id, command = await materialize_film_generation(
         production,
         actor=fixture.actor,

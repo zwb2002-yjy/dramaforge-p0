@@ -62,6 +62,15 @@ class AgentReadService:
         )
         return list(rows)
 
+    async def episode(self, episode_id: UUID) -> Episode:
+        await self.project()
+        row = await self._session.scalar(select(Episode).where(
+            Episode.id == episode_id, Episode.project_id == self._project_id,
+        ))
+        if row is None:
+            raise NotFoundError("episode not found")
+        return row
+
     async def scene(self, scene_id: UUID) -> Scene:
         await self.project()
         row = await self._session.scalar(

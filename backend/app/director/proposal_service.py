@@ -11,13 +11,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.domain_events import DeliveryFactsChanged, ProposalDecided
+from app.contracts.planned_execution import PlannedExecution
+from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import ProductionFilmPort
 from app.director.plan_retirement import is_retired_film_story_proposal, retired_film_plan
 from app.director.proposal_commands import (
@@ -30,7 +32,7 @@ from app.director.story_proposal import OWNER_STORY_DRAFT_EVENT
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.production.application.events import append_production_notice
-from app.shared.errors import ValidationAppError
+from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.story_provenance import (
     STORY_CONTENT_AUTHORED_EVENT,
     STORY_CONTENT_GENERATED_EVENT,
@@ -38,6 +40,9 @@ from app.shared.story_provenance import (
     StoryEntityVersion,
     StoryGeneratedReceipt,
 )
+
+_PLAN_APPLY_COMMAND = "director.master_run_plan_apply"
+_PLAN_APPLY_CHOICE = "director.plan_apply_choice"
 
 
 class ProposalDecision(BaseModel):
@@ -51,6 +56,7 @@ class PartialApplyInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decisions: list[ProposalDecision] = Field(min_length=1)
+    continue_after_apply: StrictBool = False
 
 
 class PartialApplyResult(BaseModel):
@@ -73,10 +79,40 @@ class ProposalService:
     def __init__(
         self, session: AsyncSession, *, actor: User,
         film_production: ProductionFilmPort | None = None,
+        run_production: ProductionRunPort | None = None,
+        planned_story_execution: PlannedExecution | None = None,
     ) -> None:
         self._session = session
         self._actor = actor
         self._film_production = film_production
+        self._run_production = run_production
+        self._planned_story_execution = planned_story_execution
+
+    async def _require_same_plan_choice(self, item: DirectorProposalItem, requested: bool) -> None:
+        choices = list(await self._session.scalars(select(EventLog).where(
+            EventLog.project_id == item.project_id, EventLog.actor_id == self._actor.id,
+            EventLog.aggregate_type == "proposal_item",
+            EventLog.aggregate_id == item.id, EventLog.event_type == _PLAN_APPLY_CHOICE,
+        ).limit(2)))
+        if not choices and not requested:
+            return
+        if len(choices) != 1 or choices[0].schema_version != 1 or choices[0].payload != {
+            "plan_id": item.payload.get("plan_id"), "plan_hash": item.payload.get("plan_hash"),
+            "continue_after_apply": requested,
+        }:
+            raise ConflictError(
+                "此计划已按原确认选项处理。", details={"code": "PLAN_APPLY_CHOICE_CONFLICT"},
+            )
+
+    def _record_plan_choice(self, item: DirectorProposalItem, requested: bool) -> None:
+        self._session.add(EventLog(
+            project_id=item.project_id, actor_id=self._actor.id, aggregate_type="proposal_item",
+            aggregate_id=item.id, event_type=_PLAN_APPLY_CHOICE, schema_version=1,
+            payload={
+                "plan_id": item.payload.get("plan_id"), "plan_hash": item.payload.get("plan_hash"),
+                "continue_after_apply": requested,
+            },
+        ))
 
     async def _story_origin(
         self, proposal: DirectorProposal,
@@ -181,8 +217,21 @@ class ProposalService:
                 "Each proposal item must have one decision",
                 details={"code": "PROPOSAL_DUPLICATE_DECISION"},
             )
+        if apply_input.continue_after_apply and (
+            len(apply_input.decisions) != 1
+            or apply_input.decisions[0].decision != "accepted"
+            or (plan_item := by_id.get(requested_ids[0])) is None
+            or plan_item.command != _PLAN_APPLY_COMMAND
+            or self._planned_story_execution is not None
+        ):
+            raise ValidationAppError(
+                "确认并继续必须只接受一项明确的成片计划。",
+                details={"code": "PLAN_APPLY_CHOICE_SCOPE"},
+            )
         registry = ProposalCommandRegistry(
             self._session, actor_id=self._actor.id, film_production=self._film_production,
+            run_production=self._run_production,
+            planned_story_execution=self._planned_story_execution,
         )
         result = PartialApplyResult()
         historical_story = any(item.command.startswith("story.") for item in items) and (
@@ -209,6 +258,8 @@ class ProposalService:
                 continue
             if item.status != "pending":
                 if item.status == decision.decision:
+                    if item.status == "accepted" and item.command == _PLAN_APPLY_COMMAND:
+                        await self._require_same_plan_choice(item, apply_input.continue_after_apply)
                     decided = result.accepted if item.status == "accepted" else result.rejected
                     decided.append(item.id)
                 else:
@@ -235,6 +286,7 @@ class ProposalService:
                     payload=item.payload,
                     expected_target_version=item.expected_target_version,
                     selected_item_id=item.id,
+                    continue_after_apply=apply_input.continue_after_apply,
                 )
             except ProposalCommandError as exc:
                 if exc.details.get("code") == "PROPOSAL_STALE":
@@ -247,6 +299,8 @@ class ProposalService:
                 continue
             item.status = "accepted"
             item.decided_at = datetime.now(UTC)
+            if item.command == _PLAN_APPLY_COMMAND:
+                self._record_plan_choice(item, apply_input.continue_after_apply)
             if story_origin is not None and isinstance(target, Episode | Scene | Shot):
                 self._record_story_write(origin=story_origin, item=item, target=target)
             result.accepted.append(item.id)

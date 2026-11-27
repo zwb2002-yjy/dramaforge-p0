@@ -1,5 +1,5 @@
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.director.agent_proposals import DeliveryPlanProposalInput
@@ -13,6 +13,7 @@ from app.director.film_revision import (
 )
 from app.shared.errors import ConflictError, ValidationAppError
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest.fixture
@@ -20,6 +21,144 @@ def base() -> FilmRevisionBase:
     return FilmRevisionBase(
         kind="pending", plan_id=uuid4(), plan_revision=2, plan_hash="f" * 64, run_revision=1,
     )
+
+
+async def test_approved_story_updates_write_only_changed_fields_and_preserve_original_receipts(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api.v1.scripts import ShotCanvasUpdateBody, update_shot_canvas
+    from app.assets.models import ScriptDocument
+    from app.contracts.film_story_updates import FilmStoryUpdate, ShotStoryText
+    from app.director.agent_sources import AgentSourceBasis, read_formal_story_refs
+    from app.director.business_flow_worker import _advance_complete_film
+    from app.director.complete_film_plan import STORY_FLOW_KEY, read_film_story_members
+    from app.director.master_runs import MasterRunService, pending_film_basis
+    from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+    from app.shared.story_provenance import StoryEntityVersion
+    from app.workers.complete_film import execute_complete_film_step
+    from sqlalchemy import func, select
+    from tests.unit.test_master_runs import _seed, _turn
+
+    project, actor, thread = await _seed(session)
+    origin = await _turn(session, project, actor, thread)
+    planner = MasterRunService(session, actor=actor, project=project)
+    run = await planner.create_for_origin_turn(turn_id=origin.id, goal="修改两集中的指定镜头")
+
+    async def frozen_timeline(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timeline)
+    draft = CompleteFilmPlanInput.model_validate({"title": "桥灯", "episodes": [
+        {
+            "episode_number": number, "title": "桥灯",
+            "story_markdown": (
+                f"# Episode {number} — 桥灯\n## Scene 1 — 桥 / day\n"
+                "### Shot 1 — medium\nVisual: 桥头。\nDialogue: 算了。\n"
+                "Camera: static\nDuration: 3"
+            ),
+            "clips": [{"source": {"kind": "public_material", "publication_id": str(uuid4()),
+                                  "publication_item_id": str(uuid4()),
+                                  "public_asset_link_id": str(uuid4())}, "duration_seconds": 2}],
+        } for number in (1, 2)
+    ]})
+
+    async def adopt_film(plan_input: CompleteFilmPlanInput, turn, *, continue_after_apply=False):
+        plan, proposal_id = await planner.propose_complete_film(
+            turn, film=plan_input, source_basis=AgentSourceBasis(),
+        )
+        result = await ProposalService(session, actor=actor).partial_apply(
+            project=project, proposal_id=proposal_id,
+            apply_input=PartialApplyInput(
+                decisions=[ProposalDecision(item_id=plan.decision_ref, decision="accepted")],
+                continue_after_apply=continue_after_apply,
+            ),
+        )
+        assert result.accepted == [plan.decision_ref], result.failed
+        flows = planner._flows()
+        [story] = [flow for flow in await flows.list_for_run(run.id)
+                   if flow.flow_key == STORY_FLOW_KEY and flow.plan_id == plan.id]
+        for _ in range(2):
+            await _advance_complete_film(
+                session, actor=actor, project=project, service=flows, instance=story,
+                execute_step=execute_complete_film_step,
+            )
+        assert story.status == "succeeded"
+        return plan, (await flows.complete_film_receipts(story.id))["apply_story"]
+
+    first, initial = await adopt_film(draft, origin)
+    first_id = UUID(initial["document"]["script_document_id"])
+    episode_id = UUID(initial["episodes"]["1"]["episode_id"])
+    sibling = initial["episodes"]["2"]
+
+    async def revise(current, *, visual: str, prompt: str, dialogue: str | None = None):
+        await planner.control(run_id=run.id, operation="pause", expected_revision=run.revision)
+        [old] = [member for member in await read_film_story_members(
+            session, project_id=project.id, episode_id=episode_id, lock=False,
+        ) if isinstance(member.text, ShotStoryText)]
+        updated = FilmStoryUpdate(
+            before=old.member,
+            after=old.text.model_copy(update={
+                "visual_description": visual, "image_prompt": prompt,
+                "dialogue": old.text.dialogue if dialogue is None else dialogue,
+            }),
+        )
+        plan_input = CompleteFilmPlanInput.model_validate(current.plan_data["complete_film"])
+        turn = await _turn(session, project, actor, thread)
+        turn.master_run_id, turn.plan_revision = run.id, current.revision
+        turn.intent_snapshot = {
+            "intent": "revise_goal", "pending_film_basis": pending_film_basis(run, None),
+        }
+        return await adopt_film(
+            plan_input.model_copy(update={"story_updates": [updated]}), turn,
+            continue_after_apply=True,
+        )
+
+    prompt, prompt_result = await revise(first, visual="桥头。", prompt="桥头水波微动。")
+    assert prompt_result["document"] == initial["document"]
+    assert "proposal_id" not in prompt_result
+    assert prompt_result["episodes"]["2"] == sibling
+    [prompt_change] = prompt_result["story_update_receipts"]
+    assert prompt_change["after"]["version"] == prompt_change["before"]["version"] + 1
+
+    body, body_result = await revise(prompt, visual="桥头亮灯。", prompt="灯影随水摇曳。")
+    assert body_result["document"]["script_document_id"] != str(first_id)
+    assert body_result["episodes"]["2"] == sibling
+    [body_change] = body_result["story_update_receipts"]
+    assert body_change["before"] == prompt_change["after"]
+    assert body_change["after"]["version"] == body_change["before"]["version"] + 2
+    assert body_change["proposal_item_id"] in body_result["proposal_item_ids"]
+
+    reverted, final = await revise(body, visual="桥头。", prompt="灯影随水摇曳。")
+    assert final["document"]["story_hash"] == initial["document"]["story_hash"]
+    assert final["document"]["script_document_id"] != str(first_id)
+    assert final["episodes"]["2"] == sibling
+    assert await session.scalar(select(func.count(ScriptDocument.id))) == 3
+    [final_change] = final["story_update_receipts"]
+    shot_id = UUID(final_change["after"]["shot_id"])
+    owner_edit = await update_shot_canvas(
+        project_id=project.id, shot_id=shot_id, user=actor, session=session, _csrf=None,
+        body=ShotCanvasUpdateBody(
+            expected_version=final_change["after"]["version"],
+            visual_description="桥头。", shot_type="medium", camera_move="static",
+            dialogue="主人已另存的对白。",
+        ),
+    )
+    assert owner_edit.shot.dialogue == "主人已另存的对白。"
+    restored, restored_result = await revise(
+        reverted, visual="桥头。", prompt="灯影随水摇曳。", dialogue="算了。",
+    )
+    assert restored_result["document"] == final["document"]
+    assert restored_result["episodes"]["2"] == sibling
+    assert await session.scalar(select(func.count(ScriptDocument.id))) == 3
+    [restored_change] = restored_result["story_update_receipts"]
+    assert restored_result["proposal_item_ids"] == [restored_change["proposal_item_id"]]
+    assert restored_change["after"]["version"] == owner_edit.shot.version + 1
+    refs = await read_formal_story_refs(session, project=project, actor_id=actor.id, members=[
+        StoryEntityVersion(kind="shot", id=shot_id, version=restored_change["after"]["version"]),
+    ])
+    assert {getattr(ref, "plan_id", None) for ref in refs} == {
+        first.id, prompt.id, body.id, reverted.id, restored.id,
+    }
 
 
 @pytest.fixture

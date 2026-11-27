@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
@@ -22,6 +23,15 @@ from app.assets.episodes import lock_episode_project, require_new_episode_capaci
 from app.assets.models import Asset, Episode, Scene, ScriptDocument, Shot
 from app.assets.schemas import save_shot_director_state
 from app.assets.version_service import AssetVersionService
+from app.contracts.film_story_updates import (
+    EpisodeStoryText,
+    FilmStoryUpdate,
+    SceneStoryText,
+    ShotStoryText,
+    film_story_text_hash,
+)
+from app.contracts.planned_execution import PlannedExecution
+from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import ProductionFilmPort
 from app.editing.models import EditSession
 from app.editing.proposal_plan import (
@@ -70,6 +80,8 @@ FORMAL_STORY_TEXT_COMMANDS = frozenset({
     "story.upsert_episode", "story.upsert_scene", "story.upsert_shot",
     "shot.update_image_prompt", "shot.update_video_prompt",
 })
+FILM_STORY_UPDATE_PAYLOAD = "_film_story_update"
+FILM_STORY_DOCUMENT_PAYLOAD = "_film_story_document"
 
 
 class ProposalCommandError(ValidationAppError):
@@ -236,6 +248,115 @@ async def _apply_story_set_script_document(
     )
     session.add(document)
     await session.flush()
+
+
+def film_story_document_id(scope: PlannedExecution) -> UUID:
+    key = f"dramaforge:film-story-document:{scope.project_id}:{scope.command_key}"
+    return uuid5(NAMESPACE_URL, key)
+
+
+async def require_film_story_document(
+    session: AsyncSession, *, scope: PlannedExecution, raw_before: object,
+) -> ScriptDocument:
+    if not isinstance(raw_before, dict):
+        raise ProposalCommandError("改稿缺少原剧本回执")
+    original_id = _require_uuid_field(raw_before, "script_document_id", "story.set_script_document")
+    original = await session.scalar(select(ScriptDocument).where(
+        ScriptDocument.project_id == scope.project_id, ScriptDocument.id == original_id,
+    ).with_for_update())
+    if original is None or raw_before != {
+        "script_document_id": str(original.id), "script_version": original.version,
+        "story_hash": original.content_hash,
+    }:
+        raise ProposalCommandError("原剧本已经变更", details={"code": "PROPOSAL_STALE"})
+    newer = await session.scalar(select(ScriptDocument.id).where(
+        ScriptDocument.project_id == scope.project_id,
+        or_(ScriptDocument.created_at > original.created_at, and_(
+            ScriptDocument.created_at == original.created_at, ScriptDocument.id > original.id,
+        )),
+    ).limit(1))
+    if newer is not None:
+        raise ProposalCommandError("已有另一份当前剧本", details={"code": "PROPOSAL_STALE"})
+    return original
+
+
+async def _write_film_story_document(
+    session: AsyncSession, *, scope: PlannedExecution, payload: dict[str, Any],
+) -> None:
+    original = await require_film_story_document(
+        session, scope=scope, raw_before=payload.get(FILM_STORY_DOCUMENT_PAYLOAD),
+    )
+    raw_text = payload.get("raw_text")
+    digest = payload.get("content_hash")
+    if not isinstance(raw_text, str) or not raw_text.strip() or (
+        sha256(raw_text.encode()).hexdigest() != digest or raw_text == original.raw_text
+    ):
+        raise ProposalCommandError("改稿必须写入新的准确剧本内容")
+    session.add(ScriptDocument(
+        id=film_story_document_id(scope), project_id=scope.project_id, filename=original.filename,
+        content_hash=digest, raw_text=raw_text, format=original.format, imported_by=scope.actor_id,
+        version=original.version + 1, created_at=datetime.now(UTC),
+    ))
+    await session.flush()
+
+
+async def _write_film_story_body(
+    session: AsyncSession, *, project_id: UUID, command: str, payload: dict[str, Any],
+    update: FilmStoryUpdate, expected_version: int | None,
+) -> Episode | Scene | Shot:
+    before, after = update.before, update.after
+    if expected_version != before.version or command != f"story.upsert_{before.kind}":
+        raise ProposalCommandError("改稿命令不属于批准的目标版本")
+    episode, _ = await _episode_number_row(
+        session, project_id=project_id, payload=payload, command=command,
+        expected_version=before.version if isinstance(after, EpisodeStoryText) else None,
+        required=True,
+    )
+    if episode is None or episode.id != before.episode_id:
+        raise ProposalCommandError("原分集已变更", details={"code": "PROPOSAL_STALE"})
+    if isinstance(after, EpisodeStoryText):
+        current = EpisodeStoryText(kind="episode", title=episode.title, synopsis=episode.synopsis)
+        if film_story_text_hash(current) != before.text_hash:
+            raise ProposalCommandError("原分集正文已变更", details={"code": "PROPOSAL_STALE"})
+        episode.title, episode.synopsis = after.title, after.synopsis
+        episode.version += 1
+        await session.flush()
+        return episode
+    scene, _ = await _scene_number_row(
+        session, project_id=project_id, episode=episode, payload=payload, command=command,
+        expected_version=before.version if isinstance(after, SceneStoryText) else None,
+        required=True,
+    )
+    if scene is None or scene.id != before.scene_id:
+        raise ProposalCommandError("原场景已变更", details={"code": "PROPOSAL_STALE"})
+    if isinstance(after, SceneStoryText):
+        current_scene = SceneStoryText(kind="scene", synopsis=scene.synopsis)
+        if film_story_text_hash(current_scene) != before.text_hash:
+            raise ProposalCommandError("原场景正文已变更", details={"code": "PROPOSAL_STALE"})
+        scene.synopsis = after.synopsis
+        scene.version += 1
+        await session.flush()
+        return scene
+    shot, _ = await _shot_row(
+        session, project_id=project_id, scene=scene, payload=payload, command=command,
+        expected_version=before.version, required=True,
+    )
+    if shot is None or shot.id != before.shot_id:
+        raise ProposalCommandError("原镜头已变更", details={"code": "PROPOSAL_STALE"})
+    current_shot = ShotStoryText(
+        kind="shot", visual_description=shot.visual_description, dialogue=shot.dialogue,
+        image_prompt=shot.image_prompt, video_prompt=shot.video_prompt,
+    )
+    if film_story_text_hash(current_shot) != before.text_hash:
+        raise ProposalCommandError("原镜头正文已变更", details={"code": "PROPOSAL_STALE"})
+    if (current_shot.visual_description, current_shot.dialogue) == (
+        after.visual_description, after.dialogue,
+    ):
+        raise ProposalCommandError("镜头提示词应通过实际保存更新")
+    shot.visual_description, shot.dialogue = after.visual_description, after.dialogue
+    shot.version += 1
+    await session.flush()
+    return shot
 
 
 async def _apply_story_upsert_episode(
@@ -843,6 +964,8 @@ async def _apply_master_run_plan(
     actor_id: UUID,
     selected_item_id: UUID | None,
     film_production: ProductionFilmPort | None,
+    run_production: ProductionRunPort | None,
+    continue_after_apply: bool,
 ) -> None:
     """Confirm one accepted plan under the frozen MasterRun CAS basis."""
     from app.director.master_runs import MasterRunService, PlanConfirmation
@@ -866,6 +989,7 @@ async def _apply_master_run_plan(
         )
     service = MasterRunService(
         session, actor=actor, project=project, film_production=film_production,
+        run_production=run_production,
     )
     try:
         await service.apply_plan(
@@ -873,6 +997,7 @@ async def _apply_master_run_plan(
             expected_revision=confirmation.expected_run_revision,
             expected_control_epoch=confirmation.expected_control_epoch,
             expected_plan_hash=confirmation.plan_hash, decision_ref=selected_item_id,
+            continue_after_apply=continue_after_apply,
         )
     except NotFoundError as exc:
         raise ProposalCommandError(
@@ -889,10 +1014,59 @@ class ProposalCommandRegistry:
     def __init__(
         self, session: AsyncSession, *, actor_id: UUID,
         film_production: ProductionFilmPort | None = None,
+        run_production: ProductionRunPort | None = None,
+        planned_story_execution: PlannedExecution | None = None,
     ) -> None:
         self._session = session
         self._actor_id = actor_id
         self._film_production = film_production
+        self._run_production = run_production
+        self._planned_story_execution = planned_story_execution
+
+    async def _apply_frozen_story_item(
+        self, *, project_id: UUID, command: str, payload: dict[str, Any],
+        expected_target_version: int | None, selected_item_id: UUID | None,
+    ) -> Episode | Scene | Shot | None:
+        from app.director.complete_film_plan import CompleteFilmPlanInput
+        from app.director.planned_dispatch import require_planned_execution
+
+        scope = self._planned_story_execution
+        if (
+            scope is None or scope.project_id != project_id or scope.actor_id != self._actor_id
+            or selected_item_id is None or payload.get("idempotency_key") != scope.command_key
+            or payload.get("action") != "update"
+        ):
+            raise ProposalCommandError("改稿命令需要本轮成片计划的实际授权")
+        try:
+            plan = await require_planned_execution(self._session, scope)
+        except AppError as exc:
+            raise ProposalCommandError(
+                "改稿计划已失效", details={"code": "PROPOSAL_STALE"},
+            ) from exc
+        if FILM_STORY_DOCUMENT_PAYLOAD in payload:
+            before = plan.plan_data.get("story_before")
+            if not isinstance(before, dict) or payload[FILM_STORY_DOCUMENT_PAYLOAD] != before.get(
+                "document"
+            ) or command != "story.set_script_document":
+                raise ProposalCommandError("改稿原文档与批准计划不一致")
+            film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
+            if payload.get("raw_text") != film.combined_story:
+                raise ProposalCommandError("新剧本文字与批准计划不一致")
+            await _write_film_story_document(self._session, scope=scope, payload=payload)
+            return None
+        raw = payload.get(FILM_STORY_UPDATE_PAYLOAD)
+        raw_film = plan.plan_data.get("complete_film")
+        updates = raw_film.get("story_updates") if isinstance(raw_film, dict) else None
+        if not isinstance(updates, list) or raw not in updates:
+            raise ProposalCommandError("改稿对象与批准计划不一致")
+        try:
+            update = FilmStoryUpdate.model_validate(raw)
+        except ValidationError as exc:
+            raise ProposalCommandError("改稿对象缺少准确批准内容") from exc
+        return await _write_film_story_body(
+            self._session, project_id=project_id, command=command, payload=payload,
+            update=update, expected_version=expected_target_version,
+        )
 
     def is_known(self, command: str) -> bool:
         return command in COMMAND_WHITELIST
@@ -905,11 +1079,17 @@ class ProposalCommandRegistry:
         payload: dict[str, Any],
         expected_target_version: int | None = None,
         selected_item_id: UUID | None = None,
+        continue_after_apply: bool = False,
     ) -> Episode | Scene | Shot | None:
         if not self.is_known(command):
             raise ProposalCommandError(
                 f"unknown proposal command: {command}",
                 details={"code": "UNKNOWN_COMMAND"},
+            )
+        if FILM_STORY_UPDATE_PAYLOAD in payload or FILM_STORY_DOCUMENT_PAYLOAD in payload:
+            return await self._apply_frozen_story_item(
+                project_id=project_id, command=command, payload=payload,
+                expected_target_version=expected_target_version, selected_item_id=selected_item_id,
             )
         if command == "story.set_script_document":
             await _apply_story_set_script_document(
@@ -1012,6 +1192,8 @@ class ProposalCommandRegistry:
                 actor_id=self._actor_id,
                 selected_item_id=selected_item_id,
                 film_production=self._film_production,
+                run_production=self._run_production,
+                continue_after_apply=continue_after_apply,
             )
         else:  # pragma: no cover - registry covers all whitelisted commands
             raise ProposalCommandError(f"command not implemented: {command}")

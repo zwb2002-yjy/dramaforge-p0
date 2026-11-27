@@ -76,7 +76,15 @@
 
 本批后端15文件初跑222通过/2个夹具失败，修正后53项窄复验和最后1项通过；全app strict mypy477文件、全Ruff通过，来源回读正向使用真实Apply/接受/Save关系。前端5文件58项和typecheck通过，生成类型重复声明修为真实schema引用后仅复typecheck/API/UI权威，退出0。原件 `tmp/n13-integration/formal-text-qa/{run.log,followup.run.log,final-case.run.log,frontend.log,frontend-static.log}`。实际OpenAPI SHA-256为 `cdd1a5560182cbff307e251153533c1450cbd903807971e7cb7c7e3d67ebeccbb`，源挂载前后指纹一致，具名容器回收。
 
-覆盖同/跨thread正式关系、后续AI来源、真实手输标记、copy/split、源撤回、Story/Shot/Editing原文本发送入口，以及接受建议→对应镜头草稿→单次真实Save、放弃失败保留、A/B迟到隔离。真实PG/真实模型恢复与已在制内容计划内修改均仍待后继，未按这些分组通过宣称完成。
+覆盖同/跨thread正式关系、后续AI来源、真实手输标记、copy/split、源撤回、Story/Shot/Editing原文本发送入口，以及接受建议→对应镜头草稿→单次真实Save、放弃失败保留、A/B迟到隔离。
+
+b0728241产品与176ec7f8测试快照的真实低权PG首轮4项通过、2项夹具失败；ff7ac2ff只修真实发送边界和运行时就绪的夹具后，剩余2项通过（27.17秒）。原许可拒绝、正式关系与副作用断言不变。原件位于 `source-permissions-pg/176ec7f8658c7a0c09218fd311a3141ade69a1cd/df-n13-pg-1f9d4902` 与 `source-permissions-pg/ff7ac2ffaec4e21ba204d20bac96dca97a3789ae/df-n13-pg-0130a753`（均在 `tmp/n13-integration/` 下）；最后日志SHA-256为 `26aa2747761e2303502e94e7a3da3f16ef51a4200d309a3ca1cea0db2b4419ff`。两个scope容器、网络和卷已回收。这6项不等于Full；真实模型恢复与后继在制修改候选单列。
+
+## 在制作品的对话改稿
+
+本批在同一非终态目标中加入正式集/场/镜的 typed 改稿、真实域 Apply/Save、明确选择确认后继续或保留暂停，以及原成果与在途任务占位。后端首轮245项中242通过，候选重新冻结及夹具修正后受影响61项通过；全app strict mypy478文件与Ruff通过。正式首帧按阶段保留的7项通过。最后审查补实际生产状态接线、当前文档同文恢复、已保存画面描述保留及标题投影；组合7项中6项通过，完成Node缺Artifact的夹具修正与投影改动后3项窄验通过。没有削弱原数据库约束。最后源码manifest前后同为 `d16447af05f7f97a5cbd26ac8849d5da48e03df04c360b87746503bae7939cb9`，具名容器回收。
+
+前端实际生成API同步，3个相关单测文件34项与typecheck/API/UI权威通过；Chromium七条流程通过，包含三作品方案、拒绝零制作、跨项目拒读、冲突草稿恢复、确认后保持暂停及一次确认后继续。原件在 `tmp/n13-integration/story-revision-qa/` 的 `run.log`、`followup.log`、`retained-frame.log`、`slot-and-document.log`、`final-case.log`、`frontend.log` 与 `browser.log`。界面测试使用Mock HTTP，不冒充实际生产链；六项真实低权PG及同候选工作台交付尚待运行，真实外发继续暂停到整项复核。
 
 ## 当前验证范围
 

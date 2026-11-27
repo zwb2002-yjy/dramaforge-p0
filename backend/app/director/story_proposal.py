@@ -615,8 +615,53 @@ async def _find_by_idempotency_key(
     return None
 
 
+async def create_film_story_update_proposal(
+    session: AsyncSession, *, project: Project, actor: User, command_key: str,
+    operations: list[ProposalItemInput],
+) -> StoryProposalResult:
+    """Stage only the already frozen body/document edits from an approved plan."""
+    if not operations or len({operation.key for operation in operations}) != len(operations):
+        raise ValidationAppError("改稿必须包含唯一的正文命令")
+    drafts = [ProposalItemDraft(
+        command=operation.command,
+        payload={
+            **operation.payload, "idempotency_key": command_key,
+            "key": operation.key, "sort_order": index,
+        },
+        expected_target_version=operation.expected_target_version,
+        rationale=operation.rationale,
+    ) for index, operation in enumerate(operations)]
+    existing = await _find_by_idempotency_key(
+        session, project_id=project.id, idempotency_key=command_key,
+    )
+    if existing is not None:
+        proposal, items = existing
+        if proposal.created_by != actor.id or {
+            (item.command, item.expected_target_version, json.dumps(item.payload, sort_keys=True))
+            for item in items
+        } != {
+            (draft.command, draft.expected_target_version,
+             json.dumps(draft.payload, sort_keys=True))
+            for draft in drafts
+        } or len(items) != len(drafts):
+            raise ConflictError("原改稿命令已绑定其他内容")
+    else:
+        thread = await get_or_create_project_thread(session, project_id=project.id, actor=actor)
+        proposal, items = await create_proposal(
+            session, thread=thread, scope_type="project", scope_entity_id=project.id,
+            created_by=actor.id, items=drafts,
+        )
+    item_order = {operation.key: index for index, operation in enumerate(operations)}
+    return StoryProposalResult(
+        proposal=proposal,
+        items=sorted(items, key=lambda item: item_order[str(item.payload["key"])]),
+        operations=[_operation_dict(operation) for operation in operations],
+    )
+
+
 __all__ = [
     "ProposalItemInput",
     "StoryProposalResult",
+    "create_film_story_update_proposal",
     "create_story_proposal",
 ]

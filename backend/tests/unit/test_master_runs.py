@@ -8,9 +8,16 @@ from uuid import UUID, uuid4
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
-from app.assets.models import Episode, ScriptDocument
+from app.assets.models import Episode, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown
 from app.contracts.domain_events import MasterRunPlanApplied, MasterRunPlanProposed
+from app.contracts.film_story_updates import (
+    EpisodeStoryText,
+    FilmStoryMember,
+    FilmStoryUpdate,
+    ShotStoryText,
+    film_story_text_hash,
+)
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import CompleteFilmDraftGeneration
 from app.director.agent_sources import AgentSourceBasis, direct_source_basis
@@ -22,12 +29,15 @@ from app.director.business_flow_models import (
 )
 from app.director.business_flow_worker import _advance_complete_film
 from app.director.business_flows import DomainFlowObservation
+from app.director.complete_film_inputs import require_open_film_generation_slot
 from app.director.complete_film_plan import (
     STORY_FLOW_KEY,
     CompleteFilmPlanInput,
+    FilmStoryUpdatePreview,
     complete_film_workflows,
     film_episode_key,
     film_media_key,
+    read_film_story_members,
 )
 from app.director.master_run_models import (
     DirectorMasterRun,
@@ -633,6 +643,248 @@ def test_complete_film_first_frame_follows_same_shot_and_replans_changed_source(
     assert frame_key not in carried and video_key not in carried
 
 
+@pytest.mark.parametrize(
+    ("frame_status", "image_input_changed", "frame_body_changed", "expected_new"),
+    [
+        ("adopted", False, False, 1),
+        ("adopted", True, False, 2),
+        ("adopted", False, True, 2),
+        ("not_formal", False, False, None),
+        ("unknown_submission", False, False, None),
+    ],
+)
+def test_replan_reuses_only_an_unchanged_formal_keyframe_for_the_new_video(
+    frame_status, image_input_changed, frame_body_changed, expected_new,
+):
+    shot = {"scene_number": 1, "shot_number": 1}
+    binding = str(uuid4())
+    plan_story = "# Episode {} — Fair\n## Scene 1 — Canal\n### Shot 1 — wide\nVisual: Lantern"
+    frame = {
+        "key": "frame", "draft_shot": shot,
+        "execution": {"stage": "image_keyframe", "mode_id": "text_to_image", "prompt": "Lantern",
+                      "requested_binding_id": binding, "output": {"aspect_ratio": "9:16"}},
+        "selection_rule": "approved_plan_technical_selection_v1",
+    }
+    video = {
+        "key": "video", "draft_shot": shot, "first_frame": {"generation_key": "frame"},
+        "execution": {"stage": "video", "mode_id": "first_frame", "prompt": "Slow push",
+                      "requested_binding_id": binding,
+                      "output": {"aspect_ratio": "9:16", "duration_seconds": 3}},
+        "selection_rule": "approved_plan_technical_selection_v1",
+    }
+    first = {
+        "episode_number": 1, "title": "One", "story_markdown": plan_story.format(1),
+        "generations": [frame, video],
+        "clips": [{"source": {"kind": "generated_media", "generation_key": "video"},
+                   "duration_seconds": 3}],
+    }
+    second = {
+        "episode_number": 2, "title": "Two", "story_markdown": plan_story.format(2),
+        "clips": [{"source": {"kind": "public_material", "publication_id": str(uuid4()),
+                              "publication_item_id": str(uuid4()),
+                              "public_asset_link_id": str(uuid4())}, "duration_seconds": 3}],
+    }
+    old = CompleteFilmPlanInput.model_validate({"title": "Fair", "episodes": [first, second]})
+    new = CompleteFilmPlanInput.model_validate({"title": "Fair", "episodes": [{
+        **first, "generations": [
+            {**frame, "execution": {**frame["execution"], "requested_binding_id": str(uuid4())}}
+            if frame_body_changed else frame,
+            {**video, "execution": {**video["execution"], "prompt": "Pan across the light"}},
+        ],
+    }, second]})
+    shot_id, second_shot_id = uuid4(), uuid4()
+    first_id, scene_id = uuid4(), uuid4()
+    text = ShotStoryText(kind="shot", visual_description="Lantern", dialogue="Old line",
+                         image_prompt="Lantern", video_prompt="Slow push")
+    change = FilmStoryUpdatePreview(
+        episode_number=1, scene_number=1, shot_number=1, before_text=text,
+        before=FilmStoryMember(kind="shot", episode_id=first_id, scene_id=scene_id,
+                               shot_id=shot_id, version=4, text_hash=film_story_text_hash(text)),
+        after=text.model_copy(update={
+            "dialogue": "New line", "video_prompt": "Pan across the light",
+            "image_prompt": "New image" if image_input_changed else text.image_prompt,
+        }),
+    )
+    frame_key, video_key = film_media_key(1, "frame"), film_media_key(1, "video")
+    frame_receipt = {"generate_media": {"node_run_id": str(uuid4()), "status": frame_status}}
+    if frame_status == "adopted":
+        frame_receipt["adopt_media"] = {
+            "shot_id": str(shot_id), "shot_version": 3, "artifact_id": str(uuid4()),
+            "artifact_hash": "a" * 64,
+        }
+    sibling = {"save_edit": {"edit_session_id": str(uuid4())},
+               "queue_export": {"node_run_id": str(uuid4())},
+               "deliver": {"artifact_id": str(uuid4())}}
+    story_hashes = {str(number): hashlib.sha256(plan_story.format(number).encode()).hexdigest()
+                    for number in (1, 2)}
+    committed = {
+        STORY_FLOW_KEY: {"apply_story": {"episodes": {
+            str(part): {"episode_draft_hash": story_hashes[str(part)],
+                        "shot_versions": {str(identity): 2}, "shot_slots": {"1:1": str(identity)}}
+            for part, identity in ((1, shot_id), (2, second_shot_id))
+        }}},
+        frame_key: frame_receipt,
+        film_episode_key(2): sibling,
+    }
+    if frame_status == "adopted":
+        committed[video_key] = {
+            "generate_media": {"node_run_id": str(uuid4())},
+            "adopt_media": {"shot_id": str(shot_id), "shot_version": 4},
+        }
+    facts = {frame_key: {"wire_fingerprint": "b" * 64}, video_key: {}}
+    if expected_new is None:
+        with pytest.raises(ConflictError) as occupied:
+            MasterRunService._carry_film_receipts(
+                new, old, committed, facts, story_updates=[change],
+            )
+        assert occupied.value.details["code"] == "COMPLETE_FILM_INPUT_CHANGED"
+        assert frame_receipt["generate_media"]["status"] == frame_status
+        return
+    carried, frozen = MasterRunService._carry_film_receipts(
+        new, old, committed, facts, story_updates=[change],
+    )
+    assert carried[film_episode_key(2)] == sibling
+    assert video_key not in carried
+    new_calls = sum("generate_media" not in carried.get(key, {}) for key in (frame_key, video_key))
+    assert new_calls == expected_new
+    if expected_new == 1:
+        assert carried[frame_key] == frame_receipt and frozen[frame_key] == facts[frame_key]
+
+
+@pytest.mark.parametrize("continue_after_apply", [False, True])
+async def test_formal_revision_is_frozen_until_the_existing_story_flow_applies(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, continue_after_apply: bool,
+) -> None:
+    from app.api.v1.scripts import ShotCanvasUpdateBody, update_shot_canvas
+
+    project, owner, thread = await _seed(session)
+    turn = await _turn(session, project, owner, thread)
+    service = MasterRunService(session, actor=owner, project=project)
+    flows, proposals = service._flows(), ProposalService(session, actor=owner)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="交付两集灯会")
+    clip = {"source": {"kind": "public_material", "publication_id": str(uuid4()),
+                      "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4())},
+            "duration_seconds": 2}
+    film = CompleteFilmPlanInput.model_validate({"title": "灯会", "episodes": [
+        {"episode_number": number, "title": f"第{number}集", "clips": [clip],
+         "story_markdown": f"# 第{number}集：灯会\n## 场景1：水巷\n### 镜头1：远景\n画面：灯亮。"}
+        for number in (1, 2)
+    ]})
+
+    async def resolved_timeline(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
+
+    async def accept(plan, proposal_id, *, continuing=False):
+        return await proposals.partial_apply(
+            project=project, proposal_id=proposal_id,
+            apply_input=PartialApplyInput(
+                decisions=[ProposalDecision(item_id=plan.decision_ref, decision="accepted")],
+                continue_after_apply=continuing,
+            ),
+        )
+
+    async def apply_story(plan) -> dict:
+        instance = next(row for row in await flows.list_for_run(run.id)
+                        if row.plan_id == plan.id and row.flow_key == STORY_FLOW_KEY)
+        await _advance_complete_film(
+            session, actor=owner, project=project, service=flows, instance=instance,
+            execute_step=execute_complete_film_step,
+        )
+        return (await flows.complete_film_receipts(instance.id))["apply_story"]
+
+    original, original_proposal = await service.propose_complete_film(
+        turn, film=film, source_basis=AgentSourceBasis(),
+    )
+    assert (await accept(original, original_proposal)).accepted == [original.decision_ref]
+    original_story = await apply_story(original)
+    first = original_story["episodes"]["1"]
+    second = original_story["episodes"]["2"]
+    shot_id = UUID(first["shot_slots"]["1:1"])
+    await update_shot_canvas(
+        project_id=project.id, shot_id=shot_id, user=owner, session=session, _csrf=None,
+        body=ShotCanvasUpdateBody(
+            expected_version=first["shot_versions"][str(shot_id)],
+            visual_description="Owner saves this close-up", dialogue="", shot_type="wide",
+            camera_move="static",
+        ),
+    )
+    states = await read_film_story_members(
+        session, project_id=project.id, episode_id=UUID(first["episode_id"]), lock=False,
+    )
+    shot = next(state for state in states if state.member.kind == "shot")
+    episode = next(state for state in states if state.member.kind == "episode")
+    assert isinstance(shot.text, ShotStoryText)
+    assert isinstance(episode.text, EpisodeStoryText)
+    changed = film.model_copy(update={"story_updates": [
+        FilmStoryUpdate(
+            before=shot.member, after=shot.text.model_copy(update={"dialogue": "夜色刚刚亮。"}),
+        ),
+        FilmStoryUpdate(
+            before=episode.member, after=episode.text.model_copy(update={"title": "水巷亮灯"}),
+        ),
+    ]})
+    await service.control(run_id=run.id, operation="pause", expected_revision=run.revision)
+    rev, epoch = run.revision, run.control_epoch
+    [base] = await service.film_revision_bases(run)
+    requested, renamed = changed.story_updates
+    forged = changed.model_copy(update={"story_updates": [requested.model_copy(update={
+        "before": requested.before.model_copy(update={"text_hash": "f" * 64}),
+    }), renamed]})
+    with pytest.raises(ConflictError) as stale:
+        await service.propose_complete_film_for_run(
+            run_id=run.id, expected_run_revision=run.revision, film=forged, base=base,
+        )
+    assert stale.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
+    candidate = await service.propose_complete_film_for_run(
+        run_id=run.id, expected_run_revision=run.revision, film=changed, base=base,
+    )
+    preview = await service.complete_film_preview(candidate)
+    assert preview is not None and preview.input_stale_reasons == []
+    assert preview.episodes[0].story_updates[0].before == shot.member
+    assert preview.episodes[1].story_updates == []
+    assert preview.episodes[1].story_markdown == film.episodes[1].story_markdown
+    assert preview.episodes[0].title == "水巷亮灯"
+    assert preview.episodes[0].story_markdown.startswith("# Episode 1 — 水巷亮灯")
+    assert "Owner saves this close-up" in preview.episodes[0].story_markdown
+    assert "夜色刚刚亮。" in preview.episodes[0].story_markdown
+    row = await session.get(Shot, shot.member.entity_id)
+    assert row is not None and row.dialogue == "" and row.version == shot.member.version
+    assert run.current_plan_id == original.id
+    assert await session.scalar(select(func.count(ScriptDocument.id))) == 1
+    decision = await session.get(DirectorProposalItem, candidate.decision_ref)
+    assert decision is not None
+    accepted = await accept(candidate, decision.proposal_id, continuing=continue_after_apply)
+    assert accepted.accepted == [candidate.decision_ref], accepted.failed
+    assert (run.revision, run.control_epoch) == (rev + 1, epoch + 1)
+    replay = await accept(candidate, decision.proposal_id, continuing=continue_after_apply)
+    assert replay == accepted and (run.revision, run.control_epoch) == (rev + 1, epoch + 1)
+    with pytest.raises(ConflictError):
+        await accept(candidate, decision.proposal_id, continuing=not continue_after_apply)
+    assert row.dialogue == "" and row.version == shot.member.version
+    if continue_after_apply:
+        assert (run.status, run.desired_state) == ("waiting", "run")
+    else:
+        assert (run.status, run.desired_state) == ("paused", "pause")
+        await service.control(run_id=run.id, operation="resume", expected_revision=run.revision)
+    updated = await apply_story(candidate)
+    assert updated["episodes"]["2"] == second
+    assert updated["episodes"]["1"]["shot_slots"] == first["shot_slots"]
+    await session.refresh(row)
+    assert row.dialogue == "夜色刚刚亮。" and row.version == shot.member.version + 1
+    assert row.visual_description == "Owner saves this close-up"
+    new_doc = await session.get(ScriptDocument, UUID(updated["document"]["script_document_id"]))
+    assert new_doc is not None
+    assert new_doc.raw_text == CompleteFilmPlanInput.model_validate(
+        candidate.plan_data["complete_film"],
+    ).combined_story
+    live_episode = await session.get(Episode, episode.member.entity_id)
+    assert live_episode is not None and live_episode.title == preview.episodes[0].title
+    assert await apply_story(candidate) == updated
+    assert await session.scalar(select(func.count(ScriptDocument.id))) == 2
+
+
 async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1176,6 +1428,99 @@ async def test_cancel_requests_only_original_accepted_production(session: AsyncS
     ]
     assert len(list(await session.scalars(select(ProviderOperation)))) == 3
     assert await service.control(run_id=goal.id, operation="cancel", expected_revision=3) == stopped
+
+
+@pytest.mark.parametrize("operation_status", ["unknown_submission", "timed_out", "succeeded"])
+async def test_film_slot_reads_operation_before_attempt_observation(
+    session: AsyncSession, operation_status: str,
+) -> None:
+    project, actor, thread = await _seed(session)
+    service = MasterRunService(session, actor=actor, project=project)
+    turn = await _turn(session, project, actor, thread)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="修订镜头")
+    proposal = await _plan_proposal(session, project, actor, thread)
+    plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
+    graphs = GraphService(session)
+    graph = await graphs.create_graph(
+        project_id=project.id, scope_type="project", scope_entity_id=project.id,
+        template_key="slot-revision", created_by=actor.id,
+        definition={"nodes": [{"key": "video", "type": "video"}], "edges": []},
+    )
+    assert graph.current_version_id is not None
+    nodes = await graphs.materialize_definition(version_id=graph.current_version_id)
+    shot_id = uuid4()
+    artifact_id = None
+    if operation_status == "succeeded":
+        result = Artifact(
+            project_id=project.id, artifact_type="video", storage_state="available",
+            mime_type="video/mp4", object_key=f"fixture/{uuid4()}", content_hash="c" * 64,
+            byte_size=100,
+        )
+        session.add(result)
+        await session.flush()
+        artifact_id = result.id
+    node = NodeRun(
+        project_id=project.id, graph_version_id=graph.current_version_id,
+        graph_node_id=nodes.nodes["video"].id, idempotency_key=str(uuid4()),
+        input_hash="a" * 64, input_snapshot={"shot_id": str(shot_id), "stage": "video"},
+        status="completed" if operation_status == "succeeded" else "failed", created_by=actor.id,
+        result_artifact_id=artifact_id,
+    )
+    instance = DirectorBusinessFlowInstance(
+        project_id=project.id, supervisor_run_id=run.id, plan_id=plan.id,
+        plan_revision=plan.revision, flow_key=film_media_key(1, "old-video"),
+        definition_key="complete_film_media_v1", definition_version="1",
+        input_hash="a" * 64, contract_hash="b" * 64, input_data={"episode_number": 1},
+        scope_type="project", scope_entity_id=project.id,
+    )
+    session.add_all([node, instance])
+    await session.flush()
+    step = DirectorBusinessFlowStep(
+        project_id=project.id, supervisor_run_id=run.id, plan_id=plan.id,
+        plan_revision=plan.revision,
+        instance_id=instance.id, step_key="generate_media", scope_type="project",
+        scope_entity_id=project.id,
+    )
+    session.add(step)
+    await session.flush()
+    original = DirectorBusinessFlowStepAttempt(
+        project_id=project.id, supervisor_run_id=run.id, plan_id=plan.id,
+        plan_revision=plan.revision,
+        instance_id=instance.id, step_id=step.id, scope_type="project", scope_entity_id=project.id,
+        attempt_no=1, control_epoch=1, input_hash="a" * 64, payload_hash="b" * 64,
+        input_snapshot={
+            "episode_number": 1, "generation_key": "old-video", "max_provider_calls": 1,
+        },
+        action_kind="production", action_key="complete_film.generate_media", status="succeeded",
+        command_key=f"flow:{step.id}:1", node_run_id=node.id, unresolved_external=False,
+        receipt_ref={"node_run_id": str(node.id), "shot_id": str(shot_id), "stage": "video"},
+    )
+    operation = ProviderOperation(
+        node_run_id=node.id, operation_kind="video.generate", purpose="primary",
+        actual_provider="fixture", actual_model="fixture", request_fingerprint="a" * 64,
+        status=operation_status,
+    )
+    session.add_all([original, operation])
+    await session.flush()
+    scope = {"project_id": project.id, "run_id": run.id, "episode_number": 1,
+             "generation_key": "new-video", "shot_id": shot_id}
+    if operation_status == "succeeded":
+        await require_open_film_generation_slot(
+            session, **scope, stage="video", production=ProductionRunFacts(session),
+        )
+    else:
+        with pytest.raises(ConflictError) as occupied:
+            await require_open_film_generation_slot(
+                session, **scope, stage="video", production=ProductionRunFacts(session),
+            )
+        assert occupied.value.details["code"] == "COMPLETE_FILM_GENERATION_SLOT_OCCUPIED"
+    with pytest.raises(ConflictError) as missing_reader:
+        await require_open_film_generation_slot(session, **scope, stage="video", production=None)
+    assert missing_reader.value.details["code"] == "COMPLETE_FILM_PRODUCTION_UNAVAILABLE"
+    await require_open_film_generation_slot(
+        session, **scope, stage="image_keyframe", production=ProductionRunFacts(session),
+    )
+    assert original.unresolved_external is False and operation.status == operation_status
 
 
 async def test_control_receipts_are_idempotent_and_state_machine_stays_closed(

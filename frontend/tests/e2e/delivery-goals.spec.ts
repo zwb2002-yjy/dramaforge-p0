@@ -53,6 +53,7 @@ function filmEpisode(number: number, title: string, subtitle: string, generated:
     episode_number: number,
     title,
     story_markdown: `# 第${number}集：${title}\n## 场景1：水巷\n### 镜头1：全景\n画面：${generated ? videoPrompt : "水面映着灯火"}\n时长：5`,
+    story_updates: [],
     clips: [
       {
         source: generated
@@ -255,11 +256,15 @@ function planFor(run: Run, film: Film, previous?: Plan): Plan {
   };
 }
 
-function applyPlan(run: Run, plan: Plan) {
+function applyPlan(run: Run, plan: Plan, continueAfterApply = false) {
   plan.decision_status = "accepted";
   run.goal = String(plan.plan_data.goal);
   run.current_plan_id = plan.id;
   run.current_plan_revision = plan.revision;
+  if (continueAfterApply) {
+    run.desired_state = "run";
+    run.status = "waiting";
+  }
   run.available_actions =
     run.status === "paused" ? ["resume", "cancel", "replan"] : ["pause", "cancel", "replan"];
   run.revision++;
@@ -309,6 +314,7 @@ async function installFilmConversation(
     messages: [] as AgentRequest[],
     writes: [] as string[],
     productionWrites: [] as string[],
+    confirmations: [] as Schema["PartialApplyInput"][],
   };
   const requests = new Map<string, Schema["AgentRequestState"]>();
   const project: Schema["ProjectRead"] = {
@@ -459,7 +465,11 @@ async function installFilmConversation(
         if (decision !== "accepted" && decision !== "rejected") {
           throw new Error("Complete-film proposal requires an explicit decision");
         }
-        expect(body).toEqual({ decisions: [{ item_id: state.plan.decision_ref, decision }] });
+        expect(body).toEqual({
+          decisions: [{ item_id: state.plan.decision_ref, decision }],
+          continue_after_apply: expect.any(Boolean),
+        });
+        state.confirmations.push(body);
         expect(state.plan.decision_status).toBe("pending");
         const result: Required<Schema["PartialApplyResult"]> = {
           accepted: [],
@@ -467,7 +477,7 @@ async function installFilmConversation(
           failed: [],
         };
         if (decision === "accepted") {
-          applyPlan(run, state.plan);
+          applyPlan(run, state.plan, body.continue_after_apply);
           result.accepted.push(state.plan.decision_ref);
         } else {
           state.plan.decision_status = "rejected";
@@ -642,98 +652,115 @@ test("收到其他项目的目标回执时不读取其方案", async ({ page }) 
   expect(state.productionWrites).toEqual([]);
 });
 
-test("暂停仍可讨论，修改冲突保留草稿，刷新后在原对话确认替换", async ({ page }) => {
-  const state = await installFilmConversation(page, "serial_comic", "两集水巷灯会", {
-    accepted: true,
-  });
-  finishEpisode(state.plan, 1);
-  await page.goto(`/projects/${PROJECT_ID}`);
-  let goals = await openGoals(page);
-  const panel = composer(page);
-  const draft = panel.getByRole("textbox", { name: "给导演的想法" });
-  await goals.getByRole("button", { name: "暂停目标" }).click();
-  await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
-  await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
-  await draft.fill("核对第二集字幕的文化用语");
-  await panel.getByTestId("director-agent-send").click();
-  await expect(draft).toHaveValue("");
-  expect(state.messages[0]).toMatchObject({
-    content: "核对第二集字幕的文化用语",
-    intent: "continue_goal",
-    master_run_id: state.run.id,
-    purpose: "discussion",
-  });
-  await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
+for (const continueAfterApply of [false, true]) {
+  test(`暂停仍可讨论，修改冲突保留草稿，刷新后确认替换${continueAfterApply ? "并继续制作" : "保持暂停"}`, async ({
+    page,
+  }) => {
+    const state = await installFilmConversation(page, "serial_comic", "两集水巷灯会", {
+      accepted: true,
+    });
+    finishEpisode(state.plan, 1);
+    await page.goto(`/projects/${PROJECT_ID}`);
+    let goals = await openGoals(page);
+    const panel = composer(page);
+    const draft = panel.getByRole("textbox", { name: "给导演的想法" });
+    await goals.getByRole("button", { name: "暂停目标" }).click();
+    await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
+    await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
+    await draft.fill("核对第二集字幕的文化用语");
+    await panel.getByTestId("director-agent-send").click();
+    await expect(draft).toHaveValue("");
+    expect(state.messages[0]).toMatchObject({
+      content: "核对第二集字幕的文化用语",
+      intent: "continue_goal",
+      master_run_id: state.run.id,
+      purpose: "discussion",
+    });
+    await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
 
-  const instruction = "保留第一集的成片，调整第二集的字幕";
-  const oldRevision = state.run.revision;
-  state.rejectNextRevision = true;
-  await draft.fill(instruction);
-  await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
-  await expect(panel.getByText("目标版本已变化", { exact: true })).toBeVisible();
-  await expect(draft).toHaveValue(instruction);
-  expect(state.plan.id).toBe("film-plan-1");
-  expect(state.messages[1]).toMatchObject({
-    intent: "revise_goal",
-    master_run_id: state.run.id,
-    expected_run_revision: oldRevision,
-    content: instruction,
-  });
+    const instruction = "保留第一集的成片，调整第二集的字幕";
+    const oldRevision = state.run.revision;
+    state.rejectNextRevision = true;
+    await draft.fill(instruction);
+    await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
+    await expect(panel.getByText("目标版本已变化", { exact: true })).toBeVisible();
+    await expect(draft).toHaveValue(instruction);
+    expect(state.plan.id).toBe("film-plan-1");
+    expect(state.messages[1]).toMatchObject({
+      intent: "revise_goal",
+      master_run_id: state.run.id,
+      expected_run_revision: oldRevision,
+      content: instruction,
+    });
 
-  await page.reload();
-  goals = await openGoals(page);
-  await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
-  await expect(draft).toHaveValue(instruction);
-  await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
-  await expect(goals.getByText("当前计划 v1，待确认 v2。")).toBeVisible();
-  expect(state.messages[2]).toMatchObject({
-    intent: "revise_goal",
-    master_run_id: state.run.id,
-    expected_run_revision: oldRevision + 1,
-    content: instruction,
-  });
-  expect(state.run.current_plan_id).toBe("film-plan-1");
-  const changes = goals.getByRole("region", { name: "本次方案修改" });
-  await expect(changes.getByText("未改动：第 1 集。")).toBeVisible();
-  await changes.getByRole("button", { name: "第 2 集 · 第 1 个剪辑片段" }).click();
-  await expect(changes.getByText("下一集来到桥头。", { exact: true })).toBeVisible();
-  await expect(changes.getByText("桥头灯廊，延续旧街的灯俗。", { exact: true })).toBeVisible();
-  const card = goals.getByRole("region", { name: "完整制作方案" });
-  await card.getByRole("button", { name: "第 1 集 · 水巷亮灯" }).click();
-  await expect(card.getByText("保留已有剪辑。")).toBeVisible();
-  await card.getByRole("button", { name: "第 2 集 · 桥头灯廊" }).click();
-  await card.getByRole("button", { name: "本集故事与片段安排" }).last().click();
-  await expect(card.getByText("5 秒 · 桥头灯廊，延续旧街的灯俗。")).toBeVisible();
-  expect(state.writes).toEqual(["pause", "continue_goal", "revise_goal", "revise_goal"]);
+    await page.reload();
+    goals = await openGoals(page);
+    await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
+    await expect(draft).toHaveValue(instruction);
+    await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
+    await expect(goals.getByText("当前计划 v1，待确认 v2。")).toBeVisible();
+    expect(state.messages[2]).toMatchObject({
+      intent: "revise_goal",
+      master_run_id: state.run.id,
+      expected_run_revision: oldRevision + 1,
+      content: instruction,
+    });
+    expect(state.run.current_plan_id).toBe("film-plan-1");
+    const changes = goals.getByRole("region", { name: "本次方案修改" });
+    await expect(changes.getByText("未改动：第 1 集。")).toBeVisible();
+    await changes.getByRole("button", { name: "第 2 集 · 第 1 个剪辑片段" }).click();
+    await expect(changes.getByText("下一集来到桥头。", { exact: true })).toBeVisible();
+    await expect(changes.getByText("桥头灯廊，延续旧街的灯俗。", { exact: true })).toBeVisible();
+    const card = goals.getByRole("region", { name: "完整制作方案" });
+    await card.getByRole("button", { name: "第 1 集 · 水巷亮灯" }).click();
+    await expect(card.getByText("保留已有剪辑。")).toBeVisible();
+    await card.getByRole("button", { name: "第 2 集 · 桥头灯廊" }).click();
+    await card.getByRole("button", { name: "本集故事与片段安排" }).last().click();
+    await expect(card.getByText("5 秒 · 桥头灯廊，延续旧街的灯俗。")).toBeVisible();
+    expect(state.writes).toEqual(["pause", "continue_goal", "revise_goal", "revise_goal"]);
 
-  await goals.getByRole("button", { name: "确认更换计划" }).click();
-  await expect(goals.getByRole("article", { name: instruction })).toBeVisible();
-  await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
-  await expect(card.getByRole("region", { name: "第 1 集成片" })).toBeVisible();
-  expect(state.run.current_plan_id).toBe("film-plan-2");
-  await goals.getByRole("button", { name: "恢复目标" }).click();
-  await expect(goals.getByText("待交付", { exact: true })).toBeVisible();
-  await goals.getByRole("button", { name: "取消目标" }).click();
-  const cancel = page.getByRole("dialog", { name: "取消目标" });
-  await expect(cancel.getByText(/已完成的成果和回执会保留/)).toBeVisible();
-  await cancel.getByRole("button", { name: "返回" }).click();
-  await expect(cancel).toBeHidden();
-  expect(state.writes).toEqual([
-    "pause",
-    "continue_goal",
-    "revise_goal",
-    "revise_goal",
-    "accepted",
-    "resume",
-  ]);
-  await goals.getByRole("button", { name: "取消目标" }).click();
-  await cancel.getByRole("button", { name: "确认取消目标" }).click();
-  await expect(goals.getByText("已取消", { exact: true })).toBeVisible();
-  await panel.getByRole("button", { name: "退出目标讨论" }).click();
-  await draft.fill("另讨论展览导语");
-  await panel.getByTestId("director-agent-send").click();
-  await expect.poll(() => state.messages.length).toBe(4);
-  expect(state.messages[3]).toMatchObject({ intent: "conversation", content: "另讨论展览导语" });
-  expect(state.messages[3]).not.toHaveProperty("master_run_id");
-  expect(state.productionWrites).toEqual([]);
-});
+    await goals
+      .getByRole("button", {
+        name: continueAfterApply ? "确认更换并继续制作" : "确认更换计划",
+        exact: true,
+      })
+      .click();
+    await expect(goals.getByRole("article", { name: instruction })).toBeVisible();
+    expect(state.confirmations).toEqual([
+      {
+        decisions: [{ item_id: state.plan.decision_ref, decision: "accepted" }],
+        continue_after_apply: continueAfterApply,
+      },
+    ]);
+    await expect(card.getByRole("region", { name: "第 1 集成片" })).toBeVisible();
+    expect(state.run.current_plan_id).toBe("film-plan-2");
+    if (!continueAfterApply) {
+      await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
+      await goals.getByRole("button", { name: "恢复目标" }).click();
+    }
+    await expect(goals.getByText("待交付", { exact: true })).toBeVisible();
+    await goals.getByRole("button", { name: "取消目标" }).click();
+    const cancel = page.getByRole("dialog", { name: "取消目标" });
+    await expect(cancel.getByText(/已完成的成果和回执会保留/)).toBeVisible();
+    await cancel.getByRole("button", { name: "返回" }).click();
+    await expect(cancel).toBeHidden();
+    expect(state.writes).toEqual([
+      "pause",
+      "continue_goal",
+      "revise_goal",
+      "revise_goal",
+      "accepted",
+      ...(!continueAfterApply ? ["resume"] : []),
+    ]);
+    await goals.getByRole("button", { name: "取消目标" }).click();
+    await cancel.getByRole("button", { name: "确认取消目标" }).click();
+    await expect(goals.getByText("已取消", { exact: true })).toBeVisible();
+    await panel.getByRole("button", { name: "退出目标讨论" }).click();
+    await draft.fill("另讨论展览导语");
+    await panel.getByTestId("director-agent-send").click();
+    await expect.poll(() => state.messages.length).toBe(4);
+    expect(state.messages[3]).toMatchObject({ intent: "conversation", content: "另讨论展览导语" });
+    expect(state.messages[3]).not.toHaveProperty("master_run_id");
+    expect(state.productionWrites).toEqual([]);
+  });
+}

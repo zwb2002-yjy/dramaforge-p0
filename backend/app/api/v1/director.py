@@ -59,6 +59,7 @@ from app.director.suggestion import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
+from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
@@ -393,7 +394,10 @@ async def apply_director_agent_proposal(
 ) -> PartialApplyResult:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     proposal = await _director_proposal(session, project_id=project_id, proposal_id=proposal_id)
-    service = ProposalService(session, actor=user, film_production=FilmProduction(session))
+    service = ProposalService(
+        session, actor=user, film_production=FilmProduction(session),
+        run_production=ProductionRunFacts(session),
+    )
     result = await service.partial_apply(
         project=project, proposal_id=proposal.id, apply_input=body,
     )
@@ -411,6 +415,7 @@ async def _agent_service(
         actor_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
         model_tools=DirectorModelTools(factory),
         film_production_factory=FilmProduction,
+        run_production_factory=ProductionRunFacts,
     )
     # The Agent uses short, scoped transactions from its own factory. Release
     # the inbound auth/project read transaction before any model network call.

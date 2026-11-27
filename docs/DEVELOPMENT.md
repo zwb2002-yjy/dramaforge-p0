@@ -340,17 +340,17 @@ docker compose --profile maintenance run --rm maintenance restore-verify \
 充当新实例。旧项目数据卷不能自动合并或启动旧任务；需要恢复时单独保管，已明确弃用的
 环境按上述历史批次清理，不默认永久保管。
 
-## 机构版验证合同（D7设计，待实施）
+## 机构版验证合同
 
-需求逐项与测试文件映射维护在[TEST_EVIDENCE](implementation/TEST_EVIDENCE.md)的D7矩阵；
-该矩阵是拟实施验收，不是通过记录。原型DOM通过、单测通过、真实PG通过、Full Gate、真实作品与目标机验收分开。
-下面命令记录D7核对的真实现有入口，不将命令定义当执行证据；D8后按主合同/N11及当时范围实际运行。
+验收条件见 [PHASE_GATES](implementation/PHASE_GATES.md)，具体候选与运行结果见
+[EXECUTION_STATUS](implementation/EXECUTION_STATUS.md) 和 [TEST_EVIDENCE](implementation/TEST_EVIDENCE.md)。
+分别记录原型交互、单测、真实 PG、完整容器门、真实作品与目标机验收。
 
 ### 已核对的执行入口
 
-来源：frontend/package.json、backend/pyproject.toml、两个Dockerfile.quality、docker-compose.quality.yml、
-scripts/run_quality_in_docker.ps1和当前工作区CI。脚本只支持Full/BackendTests/FrontendTests三个Stage，
-BackendTests/FrontendTests构建当前源码镜像并以固定image ID、network none运行；没有PG依赖，不能用它们执行PG验收。
+执行入口来自 `frontend/package.json`、`backend/pyproject.toml`、两个 `Dockerfile.quality`、`docker-compose.quality.yml`、
+`scripts/run_quality_in_docker.ps1` 和当前 CI 定义。脚本支持 `Full`、`BackendTests` 和 `FrontendTests`。
+`BackendTests` 与 `FrontendTests` 构建当前源码镜像，以固定镜像 ID 和 `network none` 运行。PG 验收使用隔离 Compose 栈。
 
 ```powershell
 # 范围内后端单测；这里列出的是当前真实存在的回归文件。
@@ -371,7 +371,7 @@ frontend-quality从该后端导出OpenAPI检查生成类型并执行真实生产
 backend Dockerfile当前Full包含ruff/mypy/unit、alembic upgrade head/check、带--fail-on-skip的integration，
 另由quality编排执行Proxy/媒体/网关合同；源码中对某些Proxy测试的ignore对应后续专用服务，不是可随意增加跳过项。
 前端build已经包含typecheck，除定位失败无需额外重复；generated.ts由后端真实OpenAPI生成，不手写DTO或改期望适配缺陷。
-CI当前文件调用同一-Stage Full；工作区CI本身有原未提交修改，不能据本地文件声称远端CI已执行或规则已生效。
+CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果为准。
 
 ### 测试数据与证据级别
 
@@ -380,7 +380,7 @@ CI当前文件调用同一-Stage Full；工作区CI本身有原未提交修改�
   admin只建fixture和核对不可见事实，受测调用不能借admin session绕过权限。
 - processor/media：固定合成PDF/DOCX/TXT/扫描图/音视频/CSV/XLSX，实际运行锁定处理器/FFmpeg并核验定位/hash/时长，
   不能把stub OCR/ASR返回字符串称全格式通过。离线模型/二进制缺失是未通过，正式门不可skip。
-- 浏览器：固定API fixture验证交互边界；另有连接真实隔离API/PG/对象存储/Workers的机构旅程，按N08/N10三栏结构，
+- 浏览器：固定 API fixture 验证交互边界。连接真实隔离 API、PG、对象存储和 Workers 的机构旅程验证产品三栏流程与持久行为，
   两种证据分别命名，不能用professional-mocks代替真实受理/持久恢复。
 - 上游：默认所有quality新调用都去受限计数Mock服务，拒绝路径断言0，未知提交断言Create累计仍1；
   真实Provider与真实机构资料均有独立Owner授权及明确操作上限，没有授权不执行，也不以mock填通过。
@@ -398,31 +398,25 @@ CI当前文件调用同一-Stage Full；工作区CI本身有原未提交修改�
 局部反馈可以针对未提交工作区，但记录dirty与实际镜像ID；不能伪称等于干净HEAD。
 最终可审计证据沿现有evidence_context校验：起止SHA相同且clean，容器由该候选及锁定依赖构建。
 既有dirty需先审查整合，不reset/覆盖；若尚未形成干净候选就明确最终证据未成立，不签收最终交付。
-通过后的检查只在受影响源码/依赖/环境变化或未决问题时重跑；D8文档冻结不触发付费测试。
+通过后的检查在相关源码、依赖、环境变化或存在未决问题时重跑。付费测试沿当前任务的明确授权执行。
 任一必须的权限/迁移/恢复/三作品/部署/Full项缺失都保留未完成，不通过删用例或降低断言换PASS。
 
-### 真实机构旅程接入现有Full（I0接线已写入，运行待验证）
+### 完整门中的机构浏览器旅程
 
-已读取当前Playwright global-setup和vite.config：它们用进程内Vite及DRAMAFORGE_E2E_API_URL代理，
-现有director-agent/editing-deliverables等用例使用professional-mocks，不能证明真实API/PG/Worker持久闭环。
-已新增`frontend/tests/institution/`与`playwright.institution.config.ts`，
-复用现有global-setup和浏览器启动设置，testDir与现有mock套件分开。测试不拦截业务API制造成功，不使用test.skip。
-通过现有npm脚本传`--config playwright.institution.config.ts`；配置拒绝非隔离API地址。当前容器尚未运行，不能声称浏览器套件通过。
+`frontend/tests/institution/` 使用 `playwright.institution.config.ts`，复用现有浏览器启动设置和由 `DRAMAFORGE_E2E_API_URL` 配置的 Vite 代理。
+该套件从独立目录测试真实 API、PG 和 Worker，普通 `director-agent`、`editing-deliverables` 等 Mock 用例继续验证隔离交互。
+通过现有 npm 脚本传入 `--config playwright.institution.config.ts`。配置只接受隔离 API 地址，业务测试保留真实受理与持久化验证，所有必需用例均运行。
 
-已在原docker-compose.quality.yml与Full协调脚本中增加同候选的隔离fixture服务：
+原 `docker-compose.quality.yml` 和 Full 协调脚本使用候选对应的隔离 fixture 服务：
 institution-api-quality、institution-dispatcher-quality、institution-worker-default/director/heavy-quality、
 institution-upstream-quality、institution-browser-quality。它们复用业务镜像/入口，不是新产品Runtime，
-仅在本次独占df-quality-*项目运行；与当前postgres/redis/minio-quality及计数Mock服务组成内部网络。
+在验收专用 `df-quality-*` 项目运行，与 PostgreSQL、Redis、MinIO 及计数 Mock 服务组成内部网络。
 所有业务URL/密钥/数据库/桶均显式合成配置，不继承本地.env中的真实Provider信息，不挂载Docker socket。
 真实业务测试进程只连internal网络，模型流量仅准入计数Mock，不能走互联网fallback。
 新测试库/桶与其他quality测试隔离，Redis使用独立DB14；institution-bootstrap-quality只接受固定合成目标、拒绝已有同名库，
 执行迁移并核对app/checkpoint角色不绕过RLS。清理由Full现有资源所有权检查负责，不能用于现有实例。
 
-Full在原检查之外启动这组服务、等待真实ready、执行机构浏览器套件并收集退出码，任何失败使同一次Full失败。
-不是拼接另一次窄测试的成功报告；CI仍调用同一-Stage Full，不另加弱化工作流。
-这一层验证真实API/PG/对象存储/Worker与浏览器状态，使用合成媒体与Mock上游；
-Vite代理不是部署后Nginx验收，已有Nginx合同与正式镜像/目标机检查仍保留。
-
-I0首条baseline用例覆盖真实注册/项目/合成TXT上传、dispatcher解析、来源内容读回、浏览器刷新持久性、
-跨用户拒绝与Mock上游零调用。尚未覆盖新机构能力或三作品完整旅程；后续各批直接扩展此套件。
-当前Worker健康沿用队列心跳，只是新隔离队列中的启动检查，不冒充目标中的每进程维护mode/readiness。
+Full 在同一次运行中启动这组服务、核对就绪、执行机构浏览器套件并收集退出码。任一失败都使本次 Full 失败。
+机构套件覆盖注册、项目内容、合成文件处理与读回、浏览器刷新持久性、跨用户隔离、项目意图、知识和图文引用。
+作品旅程与受控生成通过各自的用例和运行证据验收。该套件使用合成资料和计数 Mock 上游。部署后 Nginx、正式镜像和目标机检查分别留证。
+隔离测试中的 Worker 就绪使用队列心跳。

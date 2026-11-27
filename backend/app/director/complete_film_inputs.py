@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import ProjectCreativeProfile
+from app.contracts.production_facts import ProductionRunPort
 from app.director.business_flow_models import (
     DirectorBusinessFlowStep,
     DirectorBusinessFlowStepAttempt,
@@ -17,6 +18,42 @@ from app.director.master_run_models import DirectorMasterRunPlan
 from app.shared.errors import ConflictError
 
 CompleteFilmInputChange = Literal["project_changed", "creative_profile_changed", "story_changed"]
+
+
+async def require_open_film_generation_slot(
+    session: AsyncSession, *, project_id: UUID, run_id: UUID, episode_number: int,
+    generation_key: str, shot_id: UUID, stage: str, production: ProductionRunPort | None,
+) -> None:
+    """An old in-flight or ambiguous submission still occupies its exact slot."""
+    attempt = DirectorBusinessFlowStepAttempt
+    rows = list(await session.scalars(select(attempt).where(
+        attempt.project_id == project_id, attempt.supervisor_run_id == run_id,
+        attempt.action_key == "complete_film.generate_media",
+        attempt.input_snapshot["episode_number"].as_integer() == episode_number,
+    ).execution_options(populate_existing=True)))
+    candidates = []
+    for row in rows:
+        facts = row.receipt_ref or {}
+        recorded = (facts.get("shot_id"), facts.get("stage"))
+        if recorded == (str(shot_id), stage) or (
+            None in recorded and (row.unresolved_external or
+                                  row.input_snapshot.get("generation_key") == generation_key)
+        ):
+            candidates.append(row)
+    node_ids = tuple(row.node_run_id for row in candidates if row.node_run_id is not None)
+    activity = await production.activity(project_id, node_ids) if production and node_ids else ()
+    if any(row.unresolved_external for row in candidates) or any(
+        node.submission_outstanding for node in activity
+    ):
+        raise ConflictError(
+            "此镜头阶段仍有已进入发送流程的原任务，请等待或核对原结果。",
+            details={"code": "COMPLETE_FILM_GENERATION_SLOT_OCCUPIED", "shot_id": str(shot_id)},
+        )
+    if set(node_ids) != {node.node_run_id for node in activity}:
+        raise ConflictError(
+            "无法核对该镜头阶段的原生产任务。",
+            details={"code": "COMPLETE_FILM_PRODUCTION_UNAVAILABLE", "shot_id": str(shot_id)},
+        )
 
 
 def complete_film_input_changes(

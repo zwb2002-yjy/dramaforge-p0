@@ -175,10 +175,17 @@ function GoalDetail({
   const verification = goal.last_verification;
   const culture = verification?.culture_review;
   const decide = useMutation({
-    mutationFn: async (action: "accepted" | "rejected") => {
+    mutationFn: async ({
+      action,
+      continueAfterApply = false,
+    }: {
+      action: "accepted" | "rejected";
+      continueAfterApply?: boolean;
+    }) => {
       if (!plan) throw new Error("请先读取计划");
       const result = await applyDirectorAgentProposal(projectId, plan.proposal_id, {
         decisions: [{ item_id: plan.decision_ref, decision: action }],
+        continue_after_apply: continueAfterApply,
       });
       if (!result[action]?.includes(plan.decision_ref))
         throw new Error(String(result.failed?.[0]?.error ?? "计划已变化，请重新查看"));
@@ -326,7 +333,7 @@ function GoalDetail({
                 确认后保留 {replacement.retain} 个流程、替换 {replacement.supersede} 个流程、取消{" "}
                 {replacement.cancel} 个流程。已完成的成果和回执保留。
               </p>
-              {goal.status === "paused" && <p>更换计划后，目标保持暂停。你可以在核对后恢复。</p>}
+              {goal.status === "paused" && <p>可选择确认后继续制作，或先保持暂停。</p>}
               {!replacement.applicable && (
                 <p role="alert">这个替换计划的依据已变化，请重新制定。</p>
               )}
@@ -338,7 +345,7 @@ function GoalDetail({
               replacement?.applicable === false ||
               Boolean(plan.complete_film?.input_stale_reasons?.length)
             }
-            onClick={() => decide.mutate("accepted")}
+            onClick={() => decide.mutate({ action: "accepted" })}
           >
             {replacement
               ? "确认更换计划"
@@ -346,7 +353,19 @@ function GoalDetail({
                 ? "确认方案并持续制作"
                 : "确认创作计划"}
           </Button>
-          <Button disabled={busy} onClick={() => decide.mutate("rejected")}>
+          {replacement && goal.status === "paused" && (
+            <Button
+              disabled={
+                busy ||
+                replacement.applicable === false ||
+                Boolean(plan.complete_film?.input_stale_reasons?.length)
+              }
+              onClick={() => decide.mutate({ action: "accepted", continueAfterApply: true })}
+            >
+              确认更换并继续制作
+            </Button>
+          )}
+          <Button disabled={busy} onClick={() => decide.mutate({ action: "rejected" })}>
             拒绝计划
           </Button>
         </div>

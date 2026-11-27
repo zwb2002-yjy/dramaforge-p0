@@ -10,11 +10,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.assets.script_import import parse_script_markdown, script_scope_range
+from app.contracts.film_story_updates import FilmStoryUpdate, film_story_text_hash
 from app.contracts.production_film import CompleteFilmGenerationInput, FilmGenerationKey
 from app.director.complete_film_plan import (
     CompleteFilmClip,
     CompleteFilmEpisodeInput,
     CompleteFilmPlanInput,
+    FilmStoryUpdatePreview,
     film_generation_dependencies,
 )
 from app.shared.errors import ConflictError, ValidationAppError
@@ -250,8 +252,15 @@ class ReplaceGeneration(_Frozen):
     generation: CompleteFilmGenerationInput
 
 
+class UpdateFormalStory(_Frozen):
+    kind: Literal["update_formal_story"]
+    episode_number: PositiveOrdinal
+    update: FilmStoryUpdate
+
+
 FilmRevisionOperation = Annotated[
-    ReplaceStorySegment | ReplaceClip | ReplaceGeneration, Field(discriminator="kind")
+    ReplaceStorySegment | ReplaceClip | ReplaceGeneration | UpdateFormalStory,
+    Field(discriminator="kind"),
 ]
 
 
@@ -268,12 +277,15 @@ class FilmRevisionValue(_Frozen):
 
 
 class FilmRevisionChange(_Frozen):
-    kind: Literal["replace_story_segment", "replace_clip", "replace_generation"]
+    kind: Literal[
+        "replace_story_segment", "replace_clip", "replace_generation", "update_formal_story",
+    ]
     episode_number: int
     clip_ordinal: int | None = None
     generation_key: str | None = None
     story_start: int | None = None
     story_end: int | None = None
+    story_entity_id: UUID | None = None
     before: FilmRevisionValue
     after: FilmRevisionValue
 
@@ -323,6 +335,19 @@ def _pair(
         min(len(left), len(right)),
     )
     return _value(before, left, focus=focus), _value(after, right, focus=focus)
+
+
+def describe_formal_revision(
+    change: FilmRevisionChange, update: FilmStoryUpdatePreview,
+) -> FilmRevisionChange:
+    if change.episode_number != update.episode_number:
+        raise ValidationAppError("改稿对象不属于所声明的集号。")
+    left, right = update.before_text.model_dump(mode="json"), update.after.model_dump(mode="json")
+    before_summary, after_summary = _changed_fields(left, right)
+    return change.model_copy(update={
+        "before": _value(_json(left), before_summary),
+        "after": _value(_json(right), after_summary),
+    })
 
 
 def _clip_pair(
@@ -388,6 +413,18 @@ def _edit_episode(
     for change in changes:
         ordinal = start = end = None
         generation_key = None
+        if isinstance(change, UpdateFormalStory):
+            proposed_text = change.update.after
+            diffs.append(FilmRevisionChange(
+                kind=change.kind, episode_number=episode.episode_number,
+                before=FilmRevisionValue(
+                    hash=change.update.before.text_hash, summary="", truncated=False,
+                ),
+                after=FilmRevisionValue(hash=film_story_text_hash(proposed_text),
+                                        summary="", truncated=False),
+                story_entity_id=change.update.before.entity_id,
+            ))
+            continue
         if isinstance(change, ReplaceStorySegment):
             if change.end > len(episode.story_markdown):
                 raise ValidationAppError("故事修订范围超出冻结文本。")
@@ -477,10 +514,29 @@ def revise_film_plan(
         if changes := by_episode.get(original.episode_number):
             episode, diffs = _edit_episode(original, changes)
             changed_items.extend(diffs)
-            affected[str(original.episode_number)] = _affected_generations(original, episode)
+            affected[str(original.episode_number)] = (
+                [command.key for command in episode.generations]
+                if any(isinstance(change, UpdateFormalStory) for change in changes)
+                else _affected_generations(original, episode)
+            )
         else:
             episode = original
             preserved.append(episode.episode_number)
         episodes.append(episode)
-    changed_film = CompleteFilmPlanInput.model_validate({"title": film.title, "episodes": episodes})
+    changes_by_id = {item.before.entity_id: item for item in film.story_updates}
+    edited_members = set()
+    for change in revision.changes:
+        if not isinstance(change, UpdateFormalStory):
+            continue
+        update = change.update
+        target = update.before.entity_id
+        if target in edited_members or (
+            target in changes_by_id and changes_by_id[target].before != update.before
+        ):
+            raise ValidationAppError("正式改稿须绑定同一原对象且不能重复变更。")
+        edited_members.add(target)
+        changes_by_id[target] = update
+    changed_film = CompleteFilmPlanInput.model_validate({
+        "title": film.title, "episodes": episodes, "story_updates": list(changes_by_id.values()),
+    })
     return changed_film, changed_items, affected, preserved

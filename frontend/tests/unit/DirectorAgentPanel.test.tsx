@@ -333,6 +333,7 @@ describe("DirectorAgentPanel", () => {
     expect(world.applied).not.toHaveBeenCalled();
     expect(world.calls.find((call) => call.path.endsWith("/apply"))?.body).toEqual({
       decisions: [{ item_id: "item-1", decision: "accepted" }],
+      continue_after_apply: false,
     });
   });
 

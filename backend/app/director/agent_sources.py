@@ -22,6 +22,11 @@ from app.assets.source_use import vision_source_revisions
 from app.assets.source_use_models import SourceUseRevision, SourceUseSubject
 from app.assets.vision_media import resolve_visual_source
 from app.assets.vision_public import public_media_context_source, public_visual_source
+from app.contracts.film_story_updates import (
+    FilmStoryUpdateReceipt,
+    ShotStoryText,
+    film_story_text_hash,
+)
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
@@ -237,13 +242,10 @@ def _applied_members(
     return found
 
 
-async def _story_apply_plan(
-    session: AsyncSession, *, project: Project, actor_id: UUID,
-    attempt: DirectorBusinessFlowStepAttempt, receipt: dict[str, object],
-) -> tuple[DirectorMasterRunPlan, UUID] | None:
-    from app.director.complete_film_plan import SCHEMA_VERSION, CompleteFilmPlanInput
-    from app.director.master_runs import PLAN_COMMAND, plan_hash
-
+async def _story_apply_items(
+    session: AsyncSession, *, project: Project, actor_id: UUID, receipt: dict[str, object],
+    action: Literal["create", "update"],
+) -> list[DirectorProposalItem]:
     raw_ids = receipt.get("proposal_item_ids")
     if not isinstance(raw_ids, list) or not raw_ids:
         raise _unproven()
@@ -264,16 +266,20 @@ async def _story_apply_plan(
     if (
         proposal is None or {item.id for item in items} != item_ids or len(item_ids) != len(raw_ids)
         or any(
-            item.status != "accepted" or item.payload.get("action") != "create" for item in items
+            item.status != "accepted" or item.payload.get("action") != action for item in items
         )
     ):
         raise _unproven()
-    keys = {str(item.payload.get("idempotency_key")) for item in items}
-    if len(keys) != 1:
-        raise _unproven()
-    if keys != {attempt.command_key}:
-        # A later plan reused these already accepted items and did not create the rows.
-        return None
+    return items
+
+
+async def _approved_story_attempt_plan(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    attempt: DirectorBusinessFlowStepAttempt,
+) -> tuple[DirectorMasterRunPlan, UUID]:
+    from app.director.complete_film_plan import SCHEMA_VERSION
+    from app.director.master_runs import PLAN_COMMAND, plan_hash
+
     if attempt.command_key != f"flow:{attempt.step_id}:{attempt.attempt_no}":
         raise _unproven()
     found = (await session.execute(select(
@@ -306,6 +312,27 @@ async def _story_apply_plan(
         or decision.payload.get("master_run_id") != str(plan.master_run_id)
     ):
         raise _unproven()
+    return plan, origin_thread
+
+
+async def _story_apply_plan(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    attempt: DirectorBusinessFlowStepAttempt, receipt: dict[str, object],
+) -> tuple[DirectorMasterRunPlan, UUID] | None:
+    from app.director.complete_film_plan import CompleteFilmPlanInput
+
+    items = await _story_apply_items(
+        session, project=project, actor_id=actor_id, receipt=receipt, action="create",
+    )
+    keys = {str(item.payload.get("idempotency_key")) for item in items}
+    if len(keys) != 1:
+        raise _unproven()
+    if keys != {attempt.command_key}:
+        # A later plan reused these already accepted items and did not create the rows.
+        return None
+    plan, origin_thread = await _approved_story_attempt_plan(
+        session, project=project, actor_id=actor_id, attempt=attempt,
+    )
     try:
         story = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
     except ValidationError as exc:
@@ -333,6 +360,123 @@ async def _story_apply_plan(
     ):
         raise _unproven()
     return plan, origin_thread
+
+
+async def _story_update_plan(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    attempt: DirectorBusinessFlowStepAttempt, receipt: dict[str, object],
+    changes: Sequence[FilmStoryUpdateReceipt],
+) -> DirectorMasterRunPlan:
+    from app.director.complete_film_plan import (
+        CompleteFilmPlanInput,
+        FilmStoryUpdatePreview,
+        film_story_document,
+    )
+    from app.director.proposal_commands import (
+        FILM_STORY_DOCUMENT_PAYLOAD,
+        FILM_STORY_UPDATE_PAYLOAD,
+    )
+
+    plan, _ = await _approved_story_attempt_plan(
+        session, project=project, actor_id=actor_id, attempt=attempt,
+    )
+    try:
+        film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
+        previews = TypeAdapter(list[FilmStoryUpdatePreview]).validate_python(
+            plan.plan_data.get("story_update_previews"),
+        )
+    except ValidationError as exc:
+        raise _unproven() from exc
+    old = {preview.before.entity_id: preview for preview in previews}
+    updates = {update.before.entity_id: update for update in film.story_updates}
+    if len(changes) != len(updates) or old.keys() != updates.keys() or {
+        change.before.entity_id for change in changes
+    } != updates.keys():
+        raise _unproven()
+    proposal_refs = {change.proposal_item_id for change in changes if change.proposal_item_id}
+    items: list[DirectorProposalItem] = []
+    if proposal_refs:
+        items = await _story_apply_items(
+            session, project=project, actor_id=actor_id, receipt=receipt, action="update",
+        )
+        if {str(item.payload.get("idempotency_key")) for item in items} != {attempt.command_key}:
+            raise _unproven()
+    elif "proposal_id" in receipt or "proposal_item_ids" in receipt:
+        raise _unproven()
+    by_item = {item.id: item for item in items}
+    for change in changes:
+        update = updates[change.before.entity_id]
+        previous = old[change.before.entity_id]
+        approved = update.after
+        body, prompts = True, False
+        if isinstance(previous.before_text, ShotStoryText) and isinstance(approved, ShotStoryText):
+            body = (previous.before_text.visual_description, previous.before_text.dialogue) != (
+                approved.visual_description, approved.dialogue,
+            )
+            prompts = (previous.before_text.image_prompt, previous.before_text.video_prompt) != (
+                approved.image_prompt, approved.video_prompt,
+            )
+        expected = update.before.model_copy(update={
+            "version": update.before.version + int(body) + int(prompts),
+            "text_hash": film_story_text_hash(approved),
+        })
+        if (
+            change.before != update.before or change.after != expected
+            or previous.before != update.before or previous.after != approved
+            or film_story_text_hash(previous.before_text) != update.before.text_hash
+            or (change.proposal_item_id is not None) != body
+        ):
+            raise _unproven()
+        if change.proposal_item_id is not None:
+            item = by_item.get(change.proposal_item_id)
+            if (
+                item is None or item.command != f"story.upsert_{update.before.kind}"
+                or item.expected_target_version != update.before.version
+                or item.payload.get(FILM_STORY_UPDATE_PAYLOAD) != update.model_dump(mode="json")
+            ):
+                raise _unproven()
+    before = plan.plan_data.get("story_before")
+    document = receipt.get("document")
+    if not isinstance(document, dict) or not isinstance(before, dict):
+        raise _unproven()
+    original_document = film_story_document(before)
+    if items:
+        document_items = [item for item in items if item.command == "story.set_script_document"]
+        raw = film.combined_story
+        digest = sha256(raw.encode()).hexdigest()
+        document_changed = digest != original_document["story_hash"]
+        if len(document_items) != int(document_changed) or (
+            len(items) != len(proposal_refs) + len(document_items)
+            or document.get("story_hash") != digest
+        ):
+            raise _unproven()
+        if document_changed:
+            [document_item] = document_items
+            if (
+                document_item.payload.get(FILM_STORY_DOCUMENT_PAYLOAD) != original_document
+                or document_item.payload.get("raw_text") != raw
+                or document.get("script_document_id") == original_document["script_document_id"]
+            ):
+                raise _unproven()
+        elif document != original_document:
+            raise _unproven()
+        try:
+            script_id = UUID(str(document.get("script_document_id")))
+        except ValueError as exc:
+            raise _unproven() from exc
+        script = await session.scalar(select(ScriptDocument).where(
+            ScriptDocument.id == script_id, ScriptDocument.project_id == project.id,
+            ScriptDocument.imported_by == actor_id,
+        ))
+        if (
+            script is None or script.raw_text != raw
+            or script.content_hash != document["story_hash"]
+            or script.version != document.get("script_version")
+        ):
+            raise _unproven()
+    elif document != original_document:
+        raise _unproven()
+    return plan
 
 
 async def _accepted_story_item(
@@ -566,44 +710,82 @@ async def read_formal_story_refs(
         DirectorBusinessFlowStepAttempt.project_id == project.id,
         DirectorBusinessFlowStepAttempt.action_key == "complete_film.apply_story",
         DirectorBusinessFlowStepAttempt.status == "succeeded",
-    ).limit(257)))
+    ).order_by(DirectorBusinessFlowStepAttempt.created_at, DirectorBusinessFlowStepAttempt.id)
+        .limit(257)))
     if len(attempts) > 256:
         raise _unproven()
     claimed: set[StoryMember] = set()
-    origins: dict[StoryMember, FormalStoryReadRef] = {}
+    created: set[StoryMember] = set()
+    claimed_updates: set[tuple[StoryMember, str]] = set()
+    original_updates: set[tuple[StoryMember, str]] = set()
+    origins: dict[StoryMember, list[FormalStoryReadRef]] = {}
     for attempt in attempts:
         receipt = attempt.receipt_ref
         if not isinstance(receipt, dict):
             raise _unproven()
-        if set(receipt) == {"episodes"}:
+        if "story_update_receipts" in receipt:
+            try:
+                changes = TypeAdapter(list[FilmStoryUpdateReceipt]).validate_python(
+                    receipt["story_update_receipts"],
+                )
+            except ValidationError as exc:
+                raise _unproven() from exc
+            matching = {}
+            for change in changes:
+                after = change.after
+                key = (after.kind, after.entity_id)
+                root = expected.get(key)
+                if root is not None and after.version <= root.version:
+                    matching[key] = StoryEntityVersion(
+                        kind=after.kind, id=after.entity_id, version=after.version,
+                    )
+            if not matching:
+                continue
+            command = receipt.get("story_update_command_key")
+            if not isinstance(command, str):
+                raise _unproven()
+            claimed_updates.update((key, command) for key in matching)
+            if command != attempt.command_key:
+                continue
+            plan = await _story_update_plan(
+                session, project=project, actor_id=actor_id, attempt=attempt,
+                receipt=receipt, changes=changes,
+            )
+            original_updates.update((key, command) for key in matching)
+        elif "episodes" in receipt and set(receipt) <= {"episodes", "document"}:
             # existing_story_receipt recorded matching input, with no adopted proposal.
             continue
-        matching = _applied_members(receipt, expected)
-        if not matching:
-            continue
-        claimed.update(matching)
-        origin = await _story_apply_plan(
-            session, project=project, actor_id=actor_id, attempt=attempt, receipt=receipt,
-        )
-        if origin is None:
-            continue
-        plan, _ = origin
+        else:
+            matching = _applied_members(receipt, expected)
+            if not matching:
+                continue
+            claimed.update(matching)
+            origin = await _story_apply_plan(
+                session, project=project, actor_id=actor_id, attempt=attempt, receipt=receipt,
+            )
+            if origin is None:
+                continue
+            plan, _ = origin
+            if created.intersection(matching):
+                raise _unproven()
+            created.update(matching)
         read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
         for applied_key, applied in matching.items():
-            if applied_key in origins:
+            entries = origins.setdefault(applied_key, [])
+            if any(entry.applied.version == applied.version for entry in entries):
                 raise _unproven()
-            origins[applied_key] = FormalStoryReadRef(
+            entries.append(FormalStoryReadRef(
                 observed=applied, applied=applied, derivation_event_ids=(),
                 attempt_id=attempt.id, command_key=attempt.command_key,
                 receipt_hash=content_hash(receipt), plan_id=plan.id,
                 plan_revision=plan.revision, plan_hash=plan.plan_hash,
-            )
-    if origins.keys() != claimed:
+            ))
+    if created != claimed or original_updates != claimed_updates:
         raise _unproven()
     applied_refs = tuple(
         ref.model_copy(update={"observed": member, "derivation_event_ids": path})
         for member, (root, path) in zip(members, roots, strict=True)
-        if (ref := origins.get((root.kind, root.id))) is not None
+        for ref in origins.get((root.kind, root.id), [])
     )
     generated = await _story_event_sources(session, project=project, actor_id=actor_id, paths=paths)
     return (*applied_refs, *generated)

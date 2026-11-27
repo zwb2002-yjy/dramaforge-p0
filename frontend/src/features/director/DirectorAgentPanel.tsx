@@ -469,6 +469,7 @@ export function AgentProposalCard({
         throw new Error("请先保存镜头并重新核对提案。");
       return applyDirectorAgentProposal(projectId, proposalId, {
         decisions: pending.map((item) => ({ item_id: item.id, decision })),
+        continue_after_apply: false,
       });
     },
     onSuccess: (result) => {

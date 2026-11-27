@@ -40,6 +40,7 @@ from app.config import Settings, get_settings
 from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.director_runtime import RuntimeScope
+from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_audit import AgentToolAudit, public_summary, result_fingerprint
 from app.director.agent_context import AgentContext, fit_agent_context
@@ -283,7 +284,7 @@ class AgentRequest(BaseModel):
     def validate_versions(cls, value: dict[str, int]) -> dict[str, int]:
         for key, version_number in value.items():
             kind, _, identity = key.partition(":")
-            if kind not in {"project", "scene", "shot", "asset"} or version_number < 1:
+            if kind not in {"project", "episode", "scene", "shot", "asset"} or version_number < 1:
                 raise ValueError("Invalid observed version")
             UUID(identity)
         return value
@@ -436,6 +437,7 @@ class DirectorAgentService:
         project_id: UUID,
         model_tools: ModelToolsPort | None = None,
         film_production_factory: Callable[[AsyncSession], ProductionFilmPort] | None = None,
+        run_production_factory: Callable[[AsyncSession], ProductionRunPort] | None = None,
     ) -> None:
         self.factory = factory
         self.actor_id = actor_id
@@ -443,6 +445,7 @@ class DirectorAgentService:
         self.project_id = project_id
         self.model_tools = model_tools
         self.film_production_factory = film_production_factory
+        self.run_production_factory = run_production_factory
         self.registry = ToolRegistry(include_model_tools=model_tools is not None)
 
     def _reader(self, session: AsyncSession) -> AgentReadService:
@@ -1675,6 +1678,9 @@ class DirectorAgentService:
             film_production=(
                 self.film_production_factory(session) if self.film_production_factory else None
             ),
+            run_production=(
+                self.run_production_factory(session) if self.run_production_factory else None
+            ),
         )
 
     async def _plan_sources(
@@ -1977,7 +1983,7 @@ class DirectorAgentService:
                 if key in observed and observed[key] != version_number:
                     raise AgentHalt("context_stale")
                 observed[key] = version_number
-        row: Project | Scene | Shot | Asset | None
+        row: Project | Episode | Scene | Shot | Asset | None
         for key, expected in observed.items():
             kind, _, identity = key.partition(":")
             target_id = UUID(identity)
@@ -1985,6 +1991,8 @@ class DirectorAgentService:
                 row = await reader.project()
                 if row.id != target_id:
                     raise AgentHalt("context_stale")
+            elif kind == "episode":
+                row = await reader.episode(target_id)
             elif kind == "scene":
                 row = await reader.scene(target_id)
             elif kind == "shot":
@@ -2167,7 +2175,10 @@ class DirectorAgentService:
         rows = data.get("items") if name in {"scenes_list", "shots_list"} else [data]
         if not isinstance(rows, list) or len(rows) > 50:
             raise self._unproven_tool_source()
-        kind: Literal["scene", "shot"] = "scene" if name in {"scenes_list", "scene_get"} else "shot"
+        kind: Literal["episode", "scene", "shot"] = (
+            "episode" if name == "episode_get" else
+            "scene" if name in {"scenes_list", "scene_get"} else "shot"
+        )
         try:
             members = [StoryEntityVersion.model_validate({
                 "kind": kind, "id": row["id"], "version": row["version"],

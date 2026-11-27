@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.agent_read_service import AgentReadService
-from app.assets.models import Asset, Scene, Shot
+from app.assets.models import Asset, Episode, Scene, Shot
 from app.contracts.agent import AgentMessage
 from app.contracts.director_model_tools import (
     ModelCapabilitiesInput,
@@ -30,6 +30,13 @@ from app.contracts.director_model_tools import (
     ModelCompilePreviewRead,
     ModelToolScope,
     ModelToolsPort,
+)
+from app.contracts.film_story_updates import (
+    EpisodeStoryText,
+    FilmStoryMember,
+    SceneStoryText,
+    ShotStoryText,
+    film_story_text_hash,
 )
 from app.director.agent_facts import (
     DirectorLedgerRead,
@@ -94,7 +101,9 @@ FilmPlanReader = Callable[
 FormalStoryReader = Callable[
     [AsyncSession, ToolContext, Project, tuple[StorySourceReadRef, ...]], Awaitable[None]
 ]
-FORMAL_STORY_READ_TOOLS = frozenset({"scenes_list", "scene_get", "shots_list", "shot_get"})
+FORMAL_STORY_READ_TOOLS = frozenset({
+    "episode_get", "scenes_list", "scene_get", "shots_list", "shot_get",
+})
 
 
 class AgentHistoryReader(Protocol):
@@ -150,6 +159,10 @@ class PageInput(_Strict):
 
 class SceneInput(_Strict):
     scene_id: UUID
+
+
+class EpisodeInput(_Strict):
+    episode_id: UUID
 
 
 class ShotsInput(PageInput):
@@ -217,6 +230,7 @@ class SceneRead(_Strict):
     time_of_day: str
     synopsis: str
     version: int
+    formal_story_member: FilmStoryMember
 
 
 class ShotRead(_Strict):
@@ -232,6 +246,16 @@ class ShotRead(_Strict):
     duration_seconds: float
     status: str
     version: int
+    formal_story_member: FilmStoryMember
+
+
+class EpisodeRead(_Strict):
+    id: UUID
+    episode_number: int
+    title: str | None
+    synopsis: str
+    version: int
+    formal_story_member: FilmStoryMember
 
 
 class AssetRead(_Strict):
@@ -382,6 +406,8 @@ _DELIVERY_PLAN = _Definition(
     "The approved production flow has no additional model or tool calls. "
     "For an existing film revision, read the frozen plan with project_film_plan_section_get "
     "and use revision with exact returned hashes to change only selected content. "
+    "For formal story changes, read episode_get, scene_get or shot_get and copy their exact "
+    "formal_story_member into update_formal_story.before. Change only the intended after text. "
     "Send one of complete_film or revision. A proposal waits for explicit user confirmation "
     "and does not execute. "
     "Never guess a saved clip, binding, contract, authorization, or upload identity.",
@@ -402,6 +428,11 @@ _FILM_PLAN_SECTION = _Definition(
     FilmPlanSectionInput,
     FilmPlanSectionRead,
     ("project",),
+)
+
+_EPISODE_GET = _Definition(
+    "episode_get", "Read one formal episode and its precise revision target.",
+    EpisodeInput, EpisodeRead, ("project",),
 )
 
 _FILM_MATERIALS = _Definition(
@@ -443,7 +474,7 @@ class ToolRegistry:
 
     def _available(self, context: ToolContext | None) -> tuple[_Definition, ...]:
         if context is not None and context.goal_planning:
-            revision = (_FILM_PLAN_SECTION,) if context.goal_revision else ()
+            revision = (_FILM_PLAN_SECTION, _EPISODE_GET) if context.goal_revision else ()
             return (*self._definitions, _FILM_MATERIALS, *revision, _DELIVERY_PLAN)
         return self._definitions
 
@@ -526,11 +557,30 @@ def _failure(
 
 
 def _scene_read(row: Scene) -> SceneRead:
-    return SceneRead.model_validate({key: getattr(row, key) for key in SceneRead.model_fields})
+    fields = {
+        key: getattr(row, key) for key in SceneRead.model_fields if key != "formal_story_member"
+    }
+    return SceneRead.model_validate({
+        **fields,
+        "formal_story_member": FilmStoryMember(
+            kind="scene", episode_id=row.episode_id, scene_id=row.id, version=row.version,
+            text_hash=film_story_text_hash(SceneStoryText(kind="scene", synopsis=row.synopsis)),
+        ),
+    })
 
 
-def _shot_read(row: Shot) -> ShotRead:
-    return ShotRead.model_validate({key: getattr(row, key) for key in ShotRead.model_fields})
+def _shot_read(row: Shot, episode_id: UUID) -> ShotRead:
+    text = ShotStoryText(
+        kind="shot", visual_description=row.visual_description, dialogue=row.dialogue,
+        image_prompt=row.image_prompt, video_prompt=row.video_prompt,
+    )
+    return ShotRead.model_validate({
+        **{key: getattr(row, key) for key in ShotRead.model_fields if key != "formal_story_member"},
+        "formal_story_member": FilmStoryMember(
+            kind="shot", episode_id=episode_id, scene_id=row.scene_id, shot_id=row.id,
+            version=row.version, text_hash=film_story_text_hash(text),
+        ),
+    })
 
 
 def _asset_read(row: Asset) -> AssetRead:
@@ -699,7 +749,7 @@ class ToolExecutor:
 
     async def _authorize_story_read(
         self, session: AsyncSession, context: ToolContext, project: Project,
-        kind: Literal["scene", "shot"], rows: Sequence[Scene | Shot],
+        kind: Literal["episode", "scene", "shot"], rows: Sequence[Episode | Scene | Shot],
     ) -> None:
         refs = await read_formal_story_refs(
             session, project=project, actor_id=context.actor_id,
@@ -874,6 +924,21 @@ class ToolExecutor:
                     if len(scenes) > inputs.limit
                     else None,
                 )
+            if definition.name == "episode_get" and isinstance(inputs, EpisodeInput):
+                episode = await reader.episode(inputs.episode_id)
+                observe("episode", episode.id, episode.version)
+                await self._authorize_story_read(session, context, project, "episode", [episode])
+                text = EpisodeStoryText(
+                    kind="episode", title=episode.title, synopsis=episode.synopsis,
+                )
+                return EpisodeRead(
+                    id=episode.id, episode_number=episode.episode_number, title=episode.title,
+                    synopsis=episode.synopsis, version=episode.version,
+                    formal_story_member=FilmStoryMember(
+                        kind="episode", episode_id=episode.id, version=episode.version,
+                        text_hash=film_story_text_hash(text),
+                    ),
+                )
             if definition.name in {"scene_get", "shots_list"}:
                 assert isinstance(inputs, (SceneInput, ShotsInput))
                 if scope_scene is not None and inputs.scene_id != scope_scene:
@@ -891,7 +956,7 @@ class ToolExecutor:
                     observe("shot", shot.id, shot.version)
                 await self._authorize_story_read(session, context, project, "shot", page_shots)
                 return ShotPage(
-                    items=[_shot_read(row) for row in page_shots],
+                    items=[_shot_read(row, scene.episode_id) for row in page_shots],
                     next_offset=inputs.offset + inputs.limit if len(shots) > inputs.limit else None,
                 )
             if definition.name == "shot_get" and isinstance(inputs, ShotInput):
@@ -902,7 +967,9 @@ class ToolExecutor:
                     raise _failure("ToolPermissionDenied", "Shot is outside the current scope.")
                 observe("shot", shot.id, shot.version)
                 await self._authorize_story_read(session, context, project, "shot", [shot])
-                return _shot_read(shot)
+                containing_scene = await reader.scene(shot.scene_id)
+                observe("scene", containing_scene.id, containing_scene.version)
+                return _shot_read(shot, containing_scene.episode_id)
             if definition.name == "assets_list" and isinstance(inputs, PageInput):
                 assets = await reader.assets(limit=inputs.limit + 1, offset=inputs.offset)
                 for asset in assets[: inputs.limit]:

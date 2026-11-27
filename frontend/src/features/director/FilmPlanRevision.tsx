@@ -14,6 +14,7 @@ function changeName(change: Change) {
   if (change.kind === "replace_story_segment") return `${episode} · 故事片段`;
   if (change.kind === "replace_clip")
     return `${episode} · 第 ${(change.clip_ordinal ?? 0) + 1} 个剪辑片段`;
+  if (change.kind === "update_formal_story") return `${episode} · 已采用内容修改`;
   return `${episode} · 生成项 ${change.generation_key}`;
 }
 

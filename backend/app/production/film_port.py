@@ -407,6 +407,13 @@ async def _freeze_first_frame_approval(
     )
 
 
+def _first_frame_unavailable() -> ConflictError:
+    return ConflictError(
+        "计划指定的首帧尚未正式选用，或原引用已变化。",
+        details={"code": "COMPLETE_FILM_FIRST_FRAME_NOT_READY"},
+    )
+
+
 async def require_film_first_frame(
     session: AsyncSession,
     *,
@@ -415,10 +422,7 @@ async def require_film_first_frame(
     receipt: dict[str, object] | None,
 ) -> tuple[ShotReferenceIntent, int]:
     """Read the approved predecessor's still-current Formal selection."""
-    unavailable = ConflictError(
-        "计划指定的首帧尚未正式选用，或原引用已变化。",
-        details={"code": "COMPLETE_FILM_FIRST_FRAME_NOT_READY"},
-    )
+    unavailable = _first_frame_unavailable()
     if not receipt:
         raise unavailable
     try:
@@ -690,6 +694,21 @@ class FilmProduction:
     async def require_selection(self, proof: dict[str, object]) -> None:
         await require_planned_selection(
             self._session, PlannedTechnicalSelection.model_validate(proof)
+        )
+
+    async def require_retained_first_frame(
+        self, *, project_id: UUID, run_id: UUID, actor_id: UUID, shot_id: UUID,
+        receipt: dict[str, object],
+    ) -> None:
+        try:
+            proof = PlannedTechnicalSelection.model_validate(receipt.get("technical_selection"))
+        except ValidationError as exc:
+            raise _first_frame_unavailable() from exc
+        if (proof.execution.project_id != project_id or proof.execution.master_run_id != run_id
+                or proof.execution.actor_id != actor_id):
+            raise _first_frame_unavailable()
+        await require_film_first_frame(
+            self._session, scope=proof.execution, shot_id=shot_id, receipt=receipt,
         )
 
     async def describe_private_source(
