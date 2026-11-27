@@ -165,6 +165,9 @@ def test_shared_full_container_gate_enforces_dependencies():
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "run_quality_in_docker.ps1 -Stage Full" in workflow
     runner = (ROOT / "scripts/run_quality_in_docker.ps1").read_text()
-    backend_run = "docker compose -f docker-compose.quality.yml run --rm --no-deps backend-quality"
+    backend_run = (
+        "Invoke-FullCompose 'backend_quality' @('run', '--rm', '--no-deps', 'backend-quality')"
+    )
     assert backend_run in runner
+    assert "$Compose = @('compose', '-f', 'docker-compose.quality.yml')" in runner
     assert "scripts/arch_import_scan.py|scripts/architecture-baseline.json" in workflow

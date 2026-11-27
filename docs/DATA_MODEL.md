@@ -2,7 +2,7 @@
 
 Status: current
 Date: 2026-11-27
-Alembic source head: 20261127_0143（当前在途源码；0141扩展媒体上下文来源核验，0142覆盖本地成片，0143覆盖严格用途的公共素材与知识来源。实际升级/权限/回退验证见EXECUTION_STATUS，不表示运行实例已升级。）
+Alembic head: 20261127_0143（当前在途源码；0141扩展媒体上下文来源核验，0142覆盖本地成片，0143覆盖严格用途的公共素材与知识来源。实际升级/权限/回退验证见EXECUTION_STATUS，不表示运行实例已升级。）
 
 当前 Alembic 入口跨越 0084 前强制检查已存在的两张实验表和十张旧模型保障表，锁表后
 非空即阻断升级；事务回滚保留原数据和迁移版本。空库初始化中历史迁移生成的静态目录副本
@@ -210,7 +210,9 @@ tag data before enforcing the canonical constraints.
 
 ## Schema invariants
 
-- Alembic has one worktree head: 20261118_0119 (verify with `alembic heads`; current local runtime remains 0099 until an explicit rollout).
+- Alembic has one source head: 20261127_0143 (verify with `alembic heads`); deployed
+  instances follow [EXECUTION_STATUS](implementation/EXECUTION_STATUS.md) instead of this
+  page (the 8080 workbench currently runs 20261125_0140).
 - Metadata registration is centralized in app/shared/model_registry.py.
 - ProviderOperation is NodeRun-owned only.
 - Identity reference resolution is explicit and version-pinned.

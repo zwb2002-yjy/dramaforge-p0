@@ -143,8 +143,15 @@ def test_browser_failure_evidence_survives_ephemeral_quality_container() -> None
         evidence = next(
             step for step in steps if step.get("name") == "Preserve failed browser evidence"
         )
-        assert evidence["if"] == "failure() && steps.quality.outputs.cleanup_owned == 'true'"
-        assert evidence["with"]["path"] == "tmp/quality-contract/playwright-results"
+        assert (
+            evidence["if"]
+            == "(failure() || steps.quality.outputs.browser_environment_retry == 'true') "
+            "&& steps.quality.outputs.cleanup_owned == 'true'"
+        )
+        assert evidence["with"]["path"].splitlines() == [
+            "tmp/quality-contract/playwright-results",
+            "tmp/quality-contract/summary.json",
+        ]
 
 
 def test_main_pr_preserves_every_required_check_context() -> None:

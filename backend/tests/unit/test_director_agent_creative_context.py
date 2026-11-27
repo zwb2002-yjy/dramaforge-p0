@@ -12,6 +12,7 @@ from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_service import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
+from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.creative_compiler import CreativeCapabilityCompiler
 from app.director.creative_capabilities.freeze import (
     freeze_scene_capabilities,
@@ -23,6 +24,7 @@ from app.director.creative_capabilities.shot_language_library import SHOT_LANGUA
 from app.director.creative_capabilities.skill_library import (
     CHARACTER_CONSISTENCY,
     CONTINUITY_GUARDIAN,
+    WORK_METHODS,
 )
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
@@ -375,9 +377,16 @@ async def test_service_freezes_real_adopted_context_and_rechecks_it_without_read
         "selected_shot_language": SHOT_LANGUAGE_PACKS[0].pack_key,
     }
     assert sent_skills["selected_skill_ids"] == [skill.skill_key for skill in selected_skills]
-    assert [row["contract_hash"] for row in sent_skills["skill_guidance"]] == [
+    guidance_hashes = [row["contract_hash"] for row in sent_skills["skill_guidance"]]
+    assert guidance_hashes[: len(selected_skills)] == [
         skill.contract_hash for skill in selected_skills
     ]
+    # Work methods for the shot stage are injected as discoverable methods
+    # alongside the profile skills; they must never replace them.
+    assert set(guidance_hashes[len(selected_skills) :]) <= {
+        method.contract_hash for method in WORK_METHODS
+        if ContentStage.SHOT in method.applicable_stages
+    }
     sources = sent_creative["adopted_sources"]
     assert [(row["source_type"], row["source_id"], row["source_version"]) for row in sources] == [
         ("scene", str(scene_id), scene_version),
