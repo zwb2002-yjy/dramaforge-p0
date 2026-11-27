@@ -35,6 +35,7 @@ from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.runtime import checkpoint
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.runtime.versions import AGENT_V2
@@ -61,6 +62,7 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
+from test_director_checkpoint_scope_pg import CHECKPOINT_PASSWORD, CHECKPOINT_ROLE, _checkpoint_dsn
 from test_director_turn_lifecycle_pg import (
     _alembic,
     _async_url,
@@ -383,6 +385,35 @@ async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, P
     project = await session.get(Project, agent.project_id)
     assert actor is not None and project is not None
     return actor, project
+
+
+@pytest.fixture
+async def formal_checkpoint(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch):
+    """Select the migrated PostgreSQL checkpointer for Formal READ probes."""
+    assert http_agent.database.name.startswith("dramaforge_agent_http_")
+    monkeypatch.setenv(
+        "DIRECTOR_CHECKPOINT_DATABASE_URL", _checkpoint_dsn(http_agent.database.name)
+    )
+    monkeypatch.setattr(agent_worker, "scoped_checkpointer", checkpoint.scoped_checkpointer)
+    clear_settings_cache()
+    with http_agent.database.engine.begin() as connection:
+        assert (
+            connection.scalar(
+                text("SELECT rolcanlogin FROM pg_roles WHERE rolname=:role"),
+                {"role": CHECKPOINT_ROLE},
+            )
+            is False
+        )
+        connection.execute(
+            text(f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'")
+        )
+    try:
+        await checkpoint.verify_checkpoint_store(get_settings())
+        yield
+    finally:
+        with http_agent.database.engine.begin() as connection:
+            connection.execute(text(f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL"))
+        clear_settings_cache()
 
 
 @pytest.fixture
