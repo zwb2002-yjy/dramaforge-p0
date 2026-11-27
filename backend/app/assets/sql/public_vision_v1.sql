@@ -1,5 +1,9 @@
 -- Resolve only the item fixed by this consuming project link.
-WITH RECURSIVE candidate AS (
+-- The "permitted" placeholder receives the CTE-list prefix of the permitted
+-- statement; the loader splices it here so the whole query stays one flat
+-- statement (a deeply nested EXISTS over the full permitted query would
+-- overflow the parser stack of older SQLite builds).
+WITH RECURSIVE {permitted}candidate AS (
     SELECT a.id, a.project_id, CAST(a.artifact_type AS varchar) AS artifact_type,
            CAST(a.storage_state AS varchar) AS storage_state, a.object_key, a.mime_type,
            a.byte_size, CAST(a.content_hash AS varchar) AS content_hash,
@@ -10,7 +14,8 @@ WITH RECURSIVE candidate AS (
     JOIN {schema}public_asset_publication_items i ON i.publication_id = p.id AND i.id = {item}
     JOIN {schema}artifacts a ON a.id = i.artifact_id
     JOIN {schema}asset_versions v ON v.id = p.source_asset_version_id
-    WHERE l.id = {link} AND l.project_id = {project} AND EXISTS ({permitted})
+    WHERE l.id = {link} AND l.project_id = {project}
+      AND EXISTS (SELECT 1 FROM permitted)
     {row_lock}
 ), media(id, depth) AS (
     SELECT id, 0 FROM candidate

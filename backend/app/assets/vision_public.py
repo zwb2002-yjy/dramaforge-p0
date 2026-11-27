@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
@@ -16,18 +17,46 @@ from app.shared.errors import NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import PublicContextAccess
 from app.shared.vision import PublicVisionInput
 
+# CTE names declared by the permitted public-item statement; they are renamed
+# when its CTE list is spliced into the vision statement.
+_PERMITTED_CTE_NAMES = (
+    "candidate", "media", "bounded", "required", "grants", "arcs", "lineage",
+    "renders", "selections", "declarations", "producers", "selected",
+    "context_selected", "required_revisions", "required_subjects",
+)
+
 
 @lru_cache(maxsize=1)
 def _sqlite_sql() -> str:
     library = _sqlite_public_item_sql(publication="NULL")
     template = Path(__file__).with_name("sql") / "public_vision_v1.sql"
+    # The permitted statement is a full WITH query. Embedding it inside the
+    # candidate WHERE clause (EXISTS (...)) nests it four levels deep and
+    # overflows the parser stack of the older SQLite build used by the quality
+    # image (3.40). Splice its CTE list into the main statement instead: same
+    # single-statement evaluation, flat parse depth. Its CTE names are prefixed
+    # so they cannot collide with the vision statement's own CTEs.
+    permitted = library.strip()
+    marker = "SELECT c.object_key"
+    start = permitted.find("candidate AS (")
+    with_at = permitted.upper().find("WITH ")
+    if with_at < 0 or start < 0 or marker not in permitted or with_at > start:
+        raise ValueError("public item SQL has an unexpected shape")
+    cte_list = permitted[start:permitted.index(marker)]
+    cte_list = cte_list[: cte_list.rfind("\n)") + 2]
+    for name in _PERMITTED_CTE_NAMES:
+        cte_list = re.sub(rf"\b{name}\b", f"permitted_{name}", cte_list)
+    splice = cte_list + ",\n"
     return template.read_text(encoding="utf-8").format(
         schema="", project=":project", item=":item", link=":link", preview=":preview",
-        permitted=library, row_lock="", lock_ctes="", lock_check="",
+        permitted=splice, row_lock="", lock_ctes="", lock_check="",
         external_use="EXISTS (SELECT 1 FROM json_each(r.allowed_uses) "
                      "WHERE value='external_processing')",
         revision_key="SELECT group_concat(revision_id, ',') FROM "
                      "(SELECT revision_id FROM grants ORDER BY revision_id)",
+    ).replace(
+        "EXISTS (SELECT 1 FROM permitted)",
+        "EXISTS (SELECT 1 FROM permitted_candidate)",
     )
 
 
