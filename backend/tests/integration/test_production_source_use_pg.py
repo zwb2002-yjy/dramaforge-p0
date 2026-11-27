@@ -248,6 +248,9 @@ async def _context_origin(agent, store, outcome, tmp_path):
             revisions = {inherited.source_subject_id: inherited.source_revision_id}
 
         async def withdraw_public():
+            before = await agent.client.get(url + "/source-use", headers=headers)
+            assert before.status_code == 200, before.text
+            assert before.json()["version"] == 0 and before.json()["current_revision_id"] is None
             response = await agent.client.put(
                 url + "/source-use",
                 headers=headers,
@@ -259,7 +262,16 @@ async def _context_origin(agent, store, outcome, tmp_path):
                     "request_key": "context-withdraw",
                 },
             )
-            assert response.status_code == 201, response.text
+            assert response.status_code == 200, response.text
+            receipt = response.json()
+            current = await agent.client.get(url + "/source-use", headers=headers)
+            assert current.status_code == 200, current.text
+            declared = current.json()
+            assert declared["current_revision_id"] == receipt["revision_id"]
+            assert declared["subject_id"] == receipt["subject_id"]
+            assert declared["version"] == receipt["result_version"] > 0
+            assert declared["state"] == receipt["state"] == "declared"
+            assert declared["allowed_uses"] == ["library_reference"]
 
         return ContextOrigin(
             {"media_parts": [part]},
