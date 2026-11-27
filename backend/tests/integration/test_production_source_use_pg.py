@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from app.access.models import Project, User, Workspace
+from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.assets.from_artifact_service import read_verified_production_sources
 from app.assets.models import Asset, Shot
 from app.assets.render_lineage import production_origins_available, reference_source_available
@@ -23,6 +23,7 @@ from app.director.agent_proposals import DeliveryPlanProposalInput
 from app.director.agent_sources import freeze_media_context_sources, read_source_basis
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
+    DirectorBusinessFlowStep,
     DirectorBusinessFlowStepAttempt,
 )
 from app.director.complete_film_plan import STORY_FLOW_KEY, film_episode_key, film_media_key
@@ -49,7 +50,7 @@ from app.providers.models import (
 )
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.shared.db import set_rls_context
-from app.shared.errors import ValidationAppError
+from app.shared.errors import AppError, ValidationAppError
 from app.shared.production_source_evidence import (
     MEDIA_CONTEXT_SOURCE_EVIDENCE,
     PRODUCTION_SOURCE_GRANTS,
@@ -58,7 +59,7 @@ from app.shared.production_source_evidence import (
 )
 from app.storage import minio_store
 from app.storage.minio_store import StoredObject
-from app.workers import director, jobs
+from app.workers import complete_film, director, jobs
 from arq import Retry
 from PIL import Image
 from sqlalchemy import func, select, text
@@ -189,6 +190,17 @@ async def _context_media_binding(agent, monkeypatch):
             processing_location="external",
             purposes=["image_generation"],
             additional_result_origins=["https://8.8.8.8"],
+        )
+        # The lightweight HTTP fixture starts with a bare Project. Preserve the
+        # normal creation defaults so the genuine authorization gate can run.
+        db.add(
+            ProjectCreativeProfile(
+                project_id=agent.project_id,
+                version=1,
+                selected_style_ids=[],
+                asset_slot_requirements={"required": [], "optional": []},
+                strategy_snapshot={},
+            )
         )
         await db.commit()
         return binding_id, admitted.id
@@ -348,7 +360,45 @@ async def _context_origin(agent, store, outcome, tmp_path):
     )
 
 
-async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_path):
+async def _film_failure(agent, planned):
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        facts = await db.execute(
+            select(
+                DirectorBusinessFlowInstance.flow_key,
+                DirectorBusinessFlowInstance.status.label("instance_status"),
+                DirectorBusinessFlowInstance.wait_reason.label("instance_wait"),
+                DirectorBusinessFlowStep.step_key,
+                DirectorBusinessFlowStep.status.label("step_status"),
+                DirectorBusinessFlowStep.wait_reason.label("step_wait"),
+                DirectorBusinessFlowStepAttempt.status.label("attempt_status"),
+                DirectorBusinessFlowStepAttempt.error_code,
+                DirectorBusinessFlowStepAttempt.receipt_ref["code"]
+                .as_string()
+                .label("receipt_code"),
+            )
+            .select_from(DirectorBusinessFlowInstance)
+            .join(
+                DirectorBusinessFlowStep,
+                DirectorBusinessFlowStep.instance_id == DirectorBusinessFlowInstance.id,
+            )
+            .outerjoin(
+                DirectorBusinessFlowStepAttempt,
+                DirectorBusinessFlowStepAttempt.step_id == DirectorBusinessFlowStep.id,
+            )
+            .where(DirectorBusinessFlowInstance.plan_id == UUID(planned["plan_id"]))
+            .order_by(
+                DirectorBusinessFlowInstance.flow_key,
+                DirectorBusinessFlowStep.step_key,
+                DirectorBusinessFlowStepAttempt.attempt_no,
+            )
+        )
+        flows = [dict(row) for row in facts.mappings()]
+    diagnostic = {"flow": flows, "agent": json.loads(await _turn_failure(agent, planned))}
+    return json.dumps(diagnostic, ensure_ascii=False, default=str, indent=2)
+
+
+async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_path, planned):
     settings = timeline_renderer.get_settings().model_copy(update={"app_env": "development"})
     monkeypatch.setattr(timeline_renderer, "get_settings", lambda: settings)
     selected_flows = [
@@ -389,16 +439,7 @@ async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_pa
                 continue
             assert result["status"] != "failed", result
     else:
-        async with agent.factory() as db:
-            await _agent_scope(agent, db)
-            attempts = await db.execute(
-                select(
-                    DirectorBusinessFlowStepAttempt.action_key,
-                    DirectorBusinessFlowStepAttempt.status,
-                    DirectorBusinessFlowStepAttempt.error_code,
-                ).where(DirectorBusinessFlowStepAttempt.project_id == agent.project_id)
-            )
-            pytest.fail(f"Missing cross-project film Export. Step receipts: {attempts.all()}")
+        pytest.fail(f"Missing cross-project film Export. {await _film_failure(agent, planned)}")
 
     snapshot_key = "render_context_source_evidence"
     assert export.render_node_run_id and export.result_artifact_id
@@ -595,6 +636,23 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
 
     monkeypatch.setattr(director, "get_session_factory", lambda: agent.factory)
     monkeypatch.setattr(jobs, "get_session_factory", lambda: agent.factory)
+    execute = complete_film.execute_complete_film_step
+
+    async def observe_execution(*args, **kwargs):
+        try:
+            return await execute(*args, **kwargs)
+        except AppError as exc:
+            agent.captured_failures.append(
+                {
+                    "step": kwargs.get("step_key"),
+                    "type": type(exc).__name__,
+                    "code": exc.details.get("code", exc.code),
+                    "message": exc.message[:200],
+                }
+            )
+            raise
+
+    monkeypatch.setattr(complete_film, "execute_complete_film_step", observe_execution)
     # Keep storage reads and writes on the actual isolated MinIO endpoint.
     output_store = minio_store.MinioObjectStore(get_settings())
     monkeypatch.setattr(minio_store, "_MEMORY_SINGLETON", output_store)
@@ -626,14 +684,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         )
         planned_nodes = [node for node in nodes if node.input_snapshot.get("planned_execution")]
         if len(planned_nodes) != 1:
-            attempts = await db.execute(
-                select(
-                    DirectorBusinessFlowStepAttempt.action_key,
-                    DirectorBusinessFlowStepAttempt.status,
-                    DirectorBusinessFlowStepAttempt.error_code,
-                ).where(DirectorBusinessFlowStepAttempt.plan_id == plan.id)
-            )
-            pytest.fail(f"Expected one queued media NodeRun. Step receipts: {attempts.all()}")
+            pytest.fail(f"Expected one queued media NodeRun. {await _film_failure(agent, planned)}")
         [generation] = planned_nodes
         assert generation.status == "queued"
         assert generation.input_snapshot["workbench_plan"]["planned_references"] == []
@@ -765,7 +816,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
             assert response.status_code == 200, response.text
             assert all(identifier not in response.text for identifier in context.private_ids)
         rendered = await _finish_context_film(
-            agent, monkeypatch, flows, context, output_store, tmp_path
+            agent, monkeypatch, flows, context, output_store, tmp_path, planned
         )
         assert len(posts) == 1
     if outcome in {"knowledge", "knowledge_only"}:
