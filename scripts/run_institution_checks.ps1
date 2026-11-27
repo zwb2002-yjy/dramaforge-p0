@@ -49,22 +49,12 @@ foreach ($kind in $images.Keys) {
 }
 
 $project = 'df-quality-' + $head.Substring(0, 8) + '-spec-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
-$label = "label=com.docker.compose.project=$project"
-function Assert-EmptyInstitutionProject {
-    foreach ($kind in 'container', 'volume', 'network') {
-        $arguments = @($kind, 'ls', '-q', '--filter', $label)
-        if ($kind -eq 'container') { $arguments += '--all' }
-        $existing = @(docker @arguments)
-        if ($LASTEXITCODE -ne 0) { throw "Cannot inspect institution $kind resources." }
-        if ($existing.Count) { throw "Institution project $project has existing $kind resources." }
-    }
-}
 
 $output = Join-Path $repoRoot "tmp/quality-contract/$project"
 if (-not (Test-QualityOutputBoundary $repoRoot $output)) {
     throw 'Institution output must stay under repository tmp without links.'
 }
-Assert-EmptyInstitutionProject
+Assert-EmptyQualityProject $project
 $owner = New-QualityOutput $output
 $previousOutput = $env:QUALITY_CONTRACT_DIR
 $explicitEnv = Join-Path $output 'isolated.env'
@@ -107,10 +97,7 @@ try {
             throw "Institution startup failed (exit $code)."
         }
         if ($stage[-1] -eq 'minio-quality') {
-            $network = [string](docker network inspect --format '{{.Internal}}|{{index .Labels "com.docker.compose.project"}}' "${project}_institution-quality")
-            if ($LASTEXITCODE -ne 0 -or $network -cne "true|$project") {
-                throw 'The owned institution network must be internal.'
-            }
+            Assert-InternalInstitutionNetwork $project
         }
     }
 
@@ -149,7 +136,7 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
             }
             $result.cleanup_exit = Invoke-InstitutionCompose $runLog @('down', '--volumes', '--remove-orphans')
             if ($result.cleanup_exit -ne 0 -and $result.exit -eq 0) { $result.exit = $result.cleanup_exit }
-            Assert-EmptyInstitutionProject
+            Assert-EmptyQualityProject $project
         }
     } catch {
         if ($result.exit -eq 0) { $result.exit = 1 }

@@ -27,6 +27,30 @@ if ($Scenario) {
         Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'sentinel') -Value 'keep'
     }
     $global:QualityLifecycleScenario = $Scenario
+    if ($Scenario.StartsWith('candidate-')) {
+        # Use real Git archives with caller content that differs from the tested commit.
+        git -C $ScenarioRoot init --quiet
+        Set-Content -LiteralPath (Join-Path $ScenarioRoot 'docker-compose.quality.yml') -Value 'name: sealed-fixture'
+        Set-Content -LiteralPath (Join-Path $ScenarioRoot 'input.txt') -Value 'candidate bytes'
+        git -C $ScenarioRoot add docker-compose.quality.yml input.txt
+        git -C $ScenarioRoot -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null commit --quiet -m candidate
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize candidate fixture.' }
+        $global:QualityLifecycleCandidate = [string](git -C $ScenarioRoot rev-parse HEAD)
+        Set-Content -LiteralPath (Join-Path $ScenarioRoot 'input.txt') -Value 'caller commit bytes'
+        git -C $ScenarioRoot add input.txt
+        git -C $ScenarioRoot -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null commit --quiet -m caller
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize caller fixture.' }
+        $global:QualityLifecycleCallerHead = [string](git -C $ScenarioRoot rev-parse HEAD)
+        Set-Content -LiteralPath (Join-Path $ScenarioRoot '.env') -Value '# caller only'
+        $global:QualityLifecycleDown = $false
+        $env:GITHUB_OUTPUT = Join-Path $ScenarioRoot 'github-output.txt'
+    } elseif (-not $Scenario.StartsWith('smoke-')) {
+        $env:GITHUB_OUTPUT = Join-Path $ScenarioRoot 'github-output.txt'
+        function git {
+            $global:LASTEXITCODE = 0
+            if ($args[-1] -eq 'HEAD') { 'f' * 40 }
+        }
+    }
     if ($Scenario.StartsWith('smoke-')) {
         $env:QUALITY_BACKEND_IMAGE = 'sha256:' + ('a' * 64)
         $env:QUALITY_FRONTEND_IMAGE = 'sha256:' + ('b' * 64)
@@ -51,6 +75,54 @@ if ($Scenario) {
         $command = $args -join ' '
         Add-Content -LiteralPath $global:QualityLifecycleCallsPath -Value $command
         $global:LASTEXITCODE = 0
+        if ($global:QualityLifecycleScenario.StartsWith('candidate-')) {
+            if ($command -match '^(container|network|volume) ls .*label=com\.docker\.compose\.project=df-quality-lifecycle-test') {
+                if (($global:QualityLifecycleScenario -eq 'candidate-existing-scope' -and $args[0] -eq 'volume') -or
+                    ($global:QualityLifecycleScenario -eq 'candidate-cleanup-remnant' -and $global:QualityLifecycleDown -and $args[0] -eq 'container')) {
+                    'earlier-resource'
+                }
+                return
+            }
+            if ($args[0] -eq 'build') {
+                $root = Join-Path $global:QualityLifecycleOutputPath 'candidate-source'
+                if ($args[-1] -cne $root -or "org.opencontainers.image.revision=$global:QualityLifecycleCandidate" -notin $args -or
+                    (Get-Content -LiteralPath (Join-Path $root 'input.txt')) -cne 'candidate bytes' -or
+                    (Test-Path -LiteralPath (Join-Path $root '.env'))) { throw 'Candidate build consumed caller content.' }
+                $iidIndex = [Array]::IndexOf($args, '--iidfile')
+                $digit = if ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
+                Set-Content -LiteralPath $args[$iidIndex + 1] -Value ('sha256:' + ($digit * 64)) -NoNewline
+                return
+            }
+            if ($command.StartsWith('image inspect ')) {
+                $revision = if ($global:QualityLifecycleScenario -eq 'candidate-bad-revision') { 'e' * 40 }
+                    else { $global:QualityLifecycleCandidate }
+                "$($args[-1])|$revision"
+                return
+            }
+            if ($args[0] -eq 'inspect') { 'healthy'; return }
+            if ($command -match '^network inspect .* df-quality-lifecycle-test_institution-quality$') {
+                $internal = if ($global:QualityLifecycleScenario -eq 'candidate-noninternal') { 'false' } else { 'true' }
+                "$internal|df-quality-lifecycle-test"
+                return
+            }
+            if ($command -notmatch '^compose --env-file .*isolated\.env --project-directory .*candidate-source -p df-quality-lifecycle-test -f .*candidate-source[\\/]docker-compose\.quality\.yml ') {
+                throw 'Candidate Compose read caller resources or .env.'
+            }
+            if ($env:QUALITY_BACKEND_IMAGE -cne ('sha256:' + ('a' * 64)) -or
+                $env:QUALITY_FRONTEND_IMAGE -cne ('sha256:' + ('b' * 64))) { throw 'Candidate used unpinned images.' }
+            if ($command -match ' ps -q ') { 'synthetic-container'; return }
+            if ($command -match ' exec -T institution-api-quality ') {
+                if ($command -notmatch 'dramaforge_director_checkpoint' -or $command -notmatch 'rolbypassrls') {
+                    throw 'Candidate omitted the application and checkpoint role checks.'
+                }
+                if ($global:QualityLifecycleScenario -eq 'candidate-db-failed') { $global:LASTEXITCODE = 37 }
+                else { '{"role":"fixture"}' }
+                return
+            }
+            if ($command -match ' run --rm --no-deps institution-browser-quality$') { '  11 passed (100s)' }
+            if ($command -match ' down --volumes --remove-orphans$') { $global:QualityLifecycleDown = $true }
+            return
+        }
         if ($global:QualityLifecycleScenario.StartsWith('smoke-')) {
             if ($command.StartsWith('image inspect ')) { "$($args[-1])|$('c' * 40)"; return }
             if ($command -match '^(container|network|volume) ls .*label=com\.docker\.compose\.project=df-quality-cccccccc-spec-[a-f0-9]{12}') {
@@ -86,11 +158,23 @@ if ($Scenario) {
             }
             return
         }
+        if ($command.StartsWith('image inspect ')) { "$($args[-1])|$('f' * 40)"; return }
+        if ($command -match '^network inspect .* df-quality-lifecycle-test_institution-quality$') {
+            if ($global:QualityLifecycleScenario -eq 'institution-network-failed') { 'false|df-quality-lifecycle-test' }
+            else { 'true|df-quality-lifecycle-test' }
+            return
+        }
+        if ($command -match ' exec -T institution-api-quality ') {
+            if ($global:QualityLifecycleScenario -eq 'institution-role-failed') { $global:LASTEXITCODE = 37 }
+            else { '{"role":"fixture"}' }
+            return
+        }
         if ($args[0] -eq 'inspect') { 'healthy'; return }
         if ($command -match ' ps -q ') { 'synthetic-container'; return }
         if ($args[0] -eq 'build') {
             $iidIndex = [Array]::IndexOf($args, '--iidfile')
             if ($iidIndex -lt 0) { throw 'A build must return its own immutable image ID.' }
+            if ("org.opencontainers.image.revision=$('f' * 40)" -notin $args) { throw 'Default Full did not bind caller HEAD.' }
             $digit = if ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
             $identity = if ($global:QualityLifecycleScenario -eq 'invalid-id') { 'not-an-image' } else { 'sha256:' + ($digit * 64) }
             Set-Content -LiteralPath $args[$iidIndex + 1] -Value $identity -NoNewline
@@ -123,6 +207,17 @@ if ($Scenario) {
             $command -match ' run .*institution-browser-quality') {
             $global:LASTEXITCODE = 29
         }
+        if ($command -match ' run --rm --no-deps institution-browser-quality$' -and $global:LASTEXITCODE -eq 0) {
+            '  11 passed (100s)'
+        }
+    }
+    if ($Scenario.StartsWith('candidate-')) {
+        $candidate = if ($Scenario -eq 'candidate-missing') { 'c' * 40 } else { $global:QualityLifecycleCandidate }
+        & (Join-Path $ScenarioRoot 'scripts/run_quality_in_docker.ps1') -Stage Full -Candidate $candidate
+        if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend') {
+            throw 'Candidate did not restore caller image configuration.'
+        }
+        exit $LASTEXITCODE
     }
     if ($Scenario.StartsWith('smoke-')) {
         & (Join-Path $ScenarioRoot 'scripts/run_institution_checks.ps1') -Spec $spec
@@ -174,7 +269,10 @@ if (-not (Test-Path -LiteralPath $shellPath)) {
     throw "No PowerShell host found for the lifecycle test: $shellPath"
 }
 $scenarios = @('success', 'keep', 'failed', 'cleanup-failed', 'nonempty', 'external', 'parent-link', 'child-link', 'owner-changed', 'invalid-id', 'institution-start-failed', 'institution-browser-failed', 'offline-success', 'offline-failed', 'offline-keep')
+$scenarios += @('institution-network-failed', 'institution-role-failed')
 $scenarios += @('smoke-success', 'smoke-browser-failed', 'smoke-resources-owned', 'smoke-spec-escape', 'smoke-parent-link', 'smoke-noninternal')
+$scenarios += @('candidate-success', 'candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision',
+    'candidate-noninternal', 'candidate-db-failed', 'candidate-cleanup-remnant')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
     $sourceRoot = Join-Path $testRoot 'offline-source'
@@ -363,6 +461,53 @@ try {
         } finally {
             $ErrorActionPreference = $previousPreference
         }
+        if ($name.StartsWith('candidate-')) {
+            $expectedCode = switch ($name) { 'candidate-success' { 0 }; 'candidate-db-failed' { 37 }; default { 1 } }
+            if ($resultCode -ne $expectedCode) { throw "${name}: expected exit $expectedCode, got $resultCode. $result" }
+            $callsFile = Join-Path $caseRoot 'calls.txt'
+            $calls = if (Test-Path -LiteralPath $callsFile) { Get-Content -LiteralPath $callsFile -Raw } else { '' }
+            $owns = $name -notin @('candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision')
+            if ([bool]($calls -match ' down --volumes --remove-orphans') -ne $owns -or
+                (-not $owns -and $calls -match 'compose .* (up|run) ')) { throw "${name}: improper resource ownership." }
+            $githubOutput = Join-Path $caseRoot 'github-output.txt'
+            if ((Test-Path -LiteralPath $githubOutput) -ne $owns -or
+                ($owns -and (Get-Content -LiteralPath $githubOutput).Trim() -cne 'cleanup_owned=true')) {
+                throw "${name}: incorrect CI cancellation ownership receipt."
+            }
+            if ($name -in @('candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision')) {
+                if ($name -ne 'candidate-bad-revision' -and $calls -match '(?m)^build ') { throw "${name}: rejected candidate reached build." }
+            }
+            $output = Join-Path $caseRoot 'tmp/output'
+            $summaryPath = Join-Path $output 'summary.json'
+            if ($name -in @('candidate-missing', 'candidate-existing-scope')) {
+                if (Test-Path -LiteralPath $output) { throw "${name}: rejected candidate created output." }
+            } else {
+                $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+                if ($summary.head -eq $summary.candidate -or $summary.worktree_clean -or
+                    $summary.exit -ne $expectedCode -or $summary.archive_sha256 -notmatch '^[a-f0-9]{64}$') {
+                    throw "${name}: incorrect caller or candidate summary."
+                }
+                if ((Test-Path -LiteralPath (Join-Path $output 'candidate-source')) -ne ($name -eq 'candidate-cleanup-remnant')) {
+                    throw "${name}: incorrect sealed source lifetime."
+                }
+            }
+            if ($name -eq 'candidate-success') {
+                if ($summary.institution_last_line.Trim() -cne '11 passed (100s)' -or
+                    $summary.stage_exits.backend_quality -ne 0 -or $summary.stage_exits.frontend_quality -ne 0 -or
+                    $summary.stage_exits.media_resource -ne 0 -or $summary.stage_exits.auth_gateway -ne 0 -or
+                    $summary.stage_exits.litellm_integration -ne 0 -or $summary.stage_exits.institution_db_role -ne 0 -or
+                    $summary.stage_exits.institution_browser -ne 0 -or $summary.stage_exits.cleanup -ne 0) {
+                    throw 'Candidate omitted an original Full stage or verification receipt.'
+                }
+            }
+            if ($name -in @('candidate-noninternal', 'candidate-db-failed') -and
+                $calls -match ' run --rm --no-deps institution-browser-quality') { throw "${name}: rejected institution reached the browser." }
+            if ($name -eq 'candidate-cleanup-remnant' -and $summary.remaining_resources.container -ne 1) {
+                throw 'Candidate did not certify cleanup counts.'
+            }
+            Write-Output "PASS $name"
+            continue
+        }
         if ($name.StartsWith('smoke-')) {
             $expected = switch ($name) { 'smoke-success' { 0 }; 'smoke-browser-failed' { 29 }; default { 1 } }
             if ($resultCode -ne $expected) { throw "${name}: expected exit $expected, got $resultCode. $result" }
@@ -392,14 +537,15 @@ try {
         $expectedCode = if ($name -eq 'failed') { 17 }
             elseif ($name -eq 'institution-start-failed') { 23 }
             elseif ($name -eq 'institution-browser-failed') { 29 }
-            elseif ($name -in @('cleanup-failed', 'nonempty', 'child-link', 'owner-changed', 'invalid-id')) { 1 }
+            elseif ($name -eq 'institution-role-failed') { 37 }
+            elseif ($name -in @('cleanup-failed', 'nonempty', 'child-link', 'owner-changed', 'invalid-id', 'institution-network-failed')) { 1 }
             else { 0 }
         if ($resultCode -ne $expectedCode) {
             throw "${name}: expected exit $expectedCode, got $resultCode. $result"
         }
         $output = if ($name -eq 'external') { Join-Path $caseRoot 'outside/output' }
             else { Join-Path $caseRoot 'tmp/output' }
-        if ((Test-Path -LiteralPath $output) -ne ($name -notin @('success', 'offline-success'))) {
+        if ((Test-Path -LiteralPath $output) -ne ($name -ne 'offline-success')) {
             throw "${name}: unexpected output retention. $result"
         }
         if ((Get-Content -LiteralPath (Join-Path $caseRoot 'outside/sentinel') -Raw).Trim() -ne 'keep') {
@@ -415,7 +561,8 @@ try {
         }
         $callsFile = Join-Path $caseRoot 'calls.txt'
         $calls = if (Test-Path -LiteralPath $callsFile) { Get-Content -LiteralPath $callsFile -Raw } else { '' }
-        if ($name -eq 'institution-start-failed' -and $calls -match ' run .*institution-browser-quality') {
+        if ($name -in @('institution-start-failed', 'institution-network-failed', 'institution-role-failed') -and
+            $calls -match ' run .*institution-browser-quality') {
             throw 'Failed institution startup must not execute browser tests.'
         }
         if ($name.StartsWith('institution-') -and $calls -notmatch ' down --volumes --remove-orphans') {
@@ -426,6 +573,18 @@ try {
                 throw "${name}: owned install resources were not reclaimed."
             }
         } elseif ($expectedCode -eq 0) {
+            $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
+            if ($summary.head -cne ('f' * 40) -or -not $summary.worktree_clean -or $summary.candidate -or
+                $summary.input_kind -cne 'worktree' -or $summary.exit -ne 0 -or
+                $summary.image_ids.backend -cne ('sha256:' + ('a' * 64)) -or
+                $summary.image_ids.frontend -cne ('sha256:' + ('b' * 64)) -or
+                $summary.stage_exits.institution_internal_network -ne 0 -or $summary.stage_exits.institution_db_role -ne 0 -or
+                $summary.remaining_resources.container -ne 0) {
+                throw 'Default Full omitted verified input, isolation or cleanup evidence.'
+            }
+            if ($name -eq 'success' -and @(Get-ChildItem -LiteralPath $output -Force).Count -ne 2) {
+                throw 'Ordinary success retained more than its summary and owner marker.'
+            }
             $position = -1
             foreach ($stage in @('run .* backend-quality', 'run .* frontend-quality',
                 '--exit-code-from media-resource-quality', '--exit-code-from auth-gateway-integration-quality',
@@ -436,7 +595,13 @@ try {
                 $position = $match.Index
             }
         }
-        if ($calls -match '(?m)^image ' -or $calls -match '--rmi') {
+        if ($name -eq 'child-link') {
+            $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
+            if ($summary.exit -ne 1 -or -not $summary.output_cleanup_error) {
+                throw 'Failed output cleanup was reported as success.'
+            }
+        }
+        if ($calls -match '(?m)^image (?:rm|prune)\b' -or $calls -match '--rmi') {
             throw "${name}: shared quality images must be retained."
         }
         Write-Output "PASS $name"

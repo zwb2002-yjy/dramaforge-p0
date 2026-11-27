@@ -46,18 +46,53 @@ function Get-QualityOutputEntries([string]$Path) {
 function Assert-QualityOutputOwner([string]$Path, [string]$Owner) {
     $marker = Join-Path $Path '.quality-owner'
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+        ((Get-Item -LiteralPath $marker -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         (Get-Content -LiteralPath $marker -Raw) -cne $Owner) {
         throw "Quality output ownership changed; retained: $Path"
     }
 }
 
-function Clear-QualityOutput([string]$RepoRoot, [string]$Path, [string]$Owner) {
+function Clear-QualityOutput([string]$RepoRoot, [string]$Path, [string]$Owner, [string[]]$KeepRootFiles = @()) {
     if (-not (Test-QualityOutputBoundary $RepoRoot $Path)) {
         Write-Warning "Outputs retained outside the safe repository tmp boundary: $Path"
         return
     }
     Get-QualityOutputEntries $Path | Out-Null
     Assert-QualityOutputOwner $Path $Owner
+    if ($KeepRootFiles.Count) {
+        foreach ($entry in Get-ChildItem -LiteralPath $Path -Force) {
+            if ($entry.PSIsContainer -or $entry.Name -cnotin ($KeepRootFiles + '.quality-owner')) {
+                Remove-Item -LiteralPath $entry.FullName -Recurse -Force
+            }
+        }
+        return
+    }
     Remove-Item -LiteralPath ([IO.Path]::GetFullPath($Path)) -Recurse -Force
     Write-Output 'Quality checks passed; temporary outputs removed.'
+}
+
+function Get-QualityProjectResourceCounts([string]$Project) {
+    $counts = [ordered]@{}
+    foreach ($kind in 'container', 'volume', 'network') {
+        $arguments = @($kind, 'ls', '-q', '--filter', "label=com.docker.compose.project=$Project")
+        if ($kind -eq 'container') { $arguments += '--all' }
+        $existing = @(docker @arguments)
+        if ($LASTEXITCODE -ne 0) { throw "Cannot inspect quality $kind resources." }
+        $counts[$kind] = $existing.Count
+    }
+    return $counts
+}
+
+function Assert-EmptyQualityProject([string]$Project) {
+    $counts = Get-QualityProjectResourceCounts $Project
+    foreach ($kind in $counts.Keys) {
+        if ($counts[$kind]) { throw "Quality project $Project already has $kind resources." }
+    }
+}
+
+function Assert-InternalInstitutionNetwork([string]$Project) {
+    $network = [string](docker network inspect --format '{{.Internal}}|{{index .Labels "com.docker.compose.project"}}' "${Project}_institution-quality")
+    if ($LASTEXITCODE -ne 0 -or $network -cne "true|$Project") {
+        throw 'The owned institution network must be internal.'
+    }
 }

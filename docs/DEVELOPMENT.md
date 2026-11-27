@@ -226,12 +226,17 @@ CI/Release 用 run ID 和 attempt 绑定项目。显式设置 `COMPOSE_PROJECT_N
 通过 `QUALITY_BACKEND_IMAGE` / `QUALITY_FRONTEND_IMAGE` 使用本次 ID；共享标签被其他构建
 覆盖也不会切换执行源码。不同运行仍必须使用独立项目和输出目录；不要对活跃任务做全局 prune。
 Playwright 结果写入该目录的 `playwright-results/`。普通 Full 在全部检查及容器回收成功后，
-自动删除本次独占且位于仓库 `tmp/` 内的输出目录；两个固定质量镜像保留，供后续构建与
+清理本次独占且位于仓库 `tmp/` 内的临时输出，保留 `summary.json` 和归属标记；两个固定质量镜像保留，供后续构建与
 发布步骤复用，不再逐次创建并删除项目镜像。固定标签不等于 Docker 层缓存自动清空，
 也不授权清除其他任务的旧镜像或全局 prune。
 失败、中断和容器回收失败保留输出与镜像。已有非空目录仍拒绝覆盖；外部路径不自动删除，
 目录归属变化或内部链接使清理失败并保留材料。正式候选需要保留成功输出时显式传
 `-Stage Full -KeepArtifacts`；Release workflow 使用此开关。
+
+核验指定候选时，执行 `./scripts/run_quality_in_docker.ps1 -Stage Full -Candidate (git rev-parse HEAD)`，
+也可直接传另一个完整提交 SHA。此时构建和 Compose 挂载只使用该提交的 Git 归档。所有 Full 均核对实际镜像的
+OCI revision、机构内网、低权数据库角色和本次资源回收。`summary.json` 区分调用工作树的 HEAD、clean 状态与
+归档候选，记录实际镜像、各阶段退出、机构执行最后一行和最终清理结果。需保留测试产物时加 `-KeepArtifacts`。
 CI/Release 仅在失败时上传已有结果，普通失败证据在远端保留 7 天（workflow `retention-days: 7`）；
 正式发布制品按发布流程另行管理。
 本地失败原件及显式保留的候选输出按上述生命周期收尾，不自动回收其他任务目录。
