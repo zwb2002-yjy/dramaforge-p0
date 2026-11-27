@@ -137,6 +137,7 @@ LangGraph、生产事实链、用户门、执行身份和付费授权不是依�
 
 专项执行聚焦回归，主 Agent 在整合后的当前源码上统一运行受影响门及必要完整门。
 可并行只读审计；有写权的批次必须明确文件清单，共享 fixture 由一个负责人修改。
+并行写入各用独立检出目录，使用 `git worktree add -b codex/<name> tmp/worktrees/<name> <base>`。
 同一整合候选的 Full 由一个协调者运行，各 Agent 不各跑一遍；全部修改须冻结后才开始。
 若 Full 失败，先复现/修复受影响阶段，再按合同验证新候选；不得把旧失败改成通过或盲目重跑。
 提交前核对其他会话改动；回滚只还原本切片代码，不删除历史事实、证据或数据卷。
@@ -235,8 +236,10 @@ Playwright 结果写入该目录的 `playwright-results/`。普通 Full 在全�
 
 核验指定候选时，执行 `./scripts/run_quality_in_docker.ps1 -Stage Full -Candidate (git rev-parse HEAD)`，
 也可直接传另一个完整提交 SHA。此时构建和 Compose 挂载只使用该提交的 Git 归档。所有 Full 均核对实际镜像的
-OCI revision、机构内网、低权数据库角色和本次资源回收。`summary.json` 区分调用工作树的 HEAD、clean 状态与
-归档候选，记录实际镜像、各阶段退出、机构执行最后一行和最终清理结果。需保留测试产物时加 `-KeepArtifacts`。
+OCI revision、机构内网、低权数据库角色和本次资源回收。启动前 `git status --porcelain` 必须为空，
+否则不调用 Docker、不创建输出目录。`summary.json` 记录调用工作树起止的 HEAD 和 clean 状态，单列归档候选，
+并记录实际镜像、各阶段退出及最终清理结果。本次运行中调用方 HEAD 或 clean 状态发生变化时判为失败。
+需保留测试产物时加 `-KeepArtifacts`。
 CI/Release 仅在失败时上传已有结果，普通失败证据在远端保留 7 天（workflow `retention-days: 7`）；
 正式发布制品按发布流程另行管理。
 本地失败原件及显式保留的候选输出按上述生命周期收尾，不自动回收其他任务目录。
@@ -412,7 +415,7 @@ CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果
 该套件从独立目录测试真实 API、PG 和 Worker，普通 `director-agent`、`editing-deliverables` 等 Mock 用例继续验证隔离交互。
 通过现有 npm 脚本传入 `--config playwright.institution.config.ts`。配置只接受隔离 API 地址，业务测试保留真实受理与持久化验证，所有必需用例均运行。
 
-新增或修改机构 spec，在集成候选前必须先冒烟该 spec。将 `QUALITY_BACKEND_IMAGE` 与 `QUALITY_FRONTEND_IMAGE` 设为由当前 HEAD 构建的不可变镜像 ID（构建时加 `--label org.opencontainers.image.revision=<HEAD>`），再执行 `./scripts/run_institution_checks.ps1 -Spec frontend/tests/institution/complete-film.spec.ts`。此定向结果不替代 Full。
+新增或修改机构 spec，在集成候选前必须先用干净工作树冒烟该 spec。将 `QUALITY_BACKEND_IMAGE` 与 `QUALITY_FRONTEND_IMAGE` 设为由当前 HEAD 构建的不可变镜像 ID（构建时加 `--label org.opencontainers.image.revision=<HEAD>`），再执行 `./scripts/run_institution_checks.ps1 -Spec frontend/tests/institution/complete-film.spec.ts`。此定向结果不替代 Full。
 
 原 `docker-compose.quality.yml` 和 Full 协调脚本使用候选对应的隔离 fixture 服务：
 institution-api-quality、institution-dispatcher-quality、institution-worker-default/director/heavy-quality、

@@ -76,6 +76,10 @@
 
 ## Git and Ownership
 
+- Use a separate checkout for each parallel writing task. Create it under
+  `tmp/worktrees/<name>` with `git worktree add -b codex/<name> tmp/worktrees/<name> <base>`.
+- Full and the institution smoke runner require an empty `git status --porcelain`
+  before starting. Keep the caller HEAD and worktree unchanged until they finish.
 - Routine integration happens on `dev`, currently in fast-development mode:
   no dev PR CI and no active dev ruleset, so Owner-authorized tasks may push or merge
   into `dev` directly. `main` only advances through a protected `dev -> main`

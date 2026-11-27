@@ -1,4 +1,21 @@
-# Shared ownership checks for disposable verification output, not a history ledger.
+# Shared gate checks for Git input and owned verification output.
+function Get-QualityCallerState([string]$RepoRoot) {
+    $head = [string](git -C $RepoRoot rev-parse --verify HEAD)
+    if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot identify caller HEAD.' }
+    $changes = @(git -C $RepoRoot status --porcelain --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify caller worktree status.' }
+    return @{ head = $head; worktree_clean = $changes.Count -eq 0 }
+}
+
+function Assert-QualityCallerUnchanged([string]$RepoRoot, [Collections.IDictionary]$Summary) {
+    $state = Get-QualityCallerState $RepoRoot
+    $Summary.end_head = $state.head
+    $Summary.end_worktree_clean = $state.worktree_clean
+    if ($state.head -cne $Summary.head -or -not $state.worktree_clean) {
+        throw 'Caller HEAD or worktree status changed during verification.'
+    }
+}
+
 function Test-QualityOutputBoundary([string]$RepoRoot, [string]$Path) {
     $temporaryRoot = [IO.Path]::GetFullPath((Join-Path $RepoRoot 'tmp')).TrimEnd('\', '/')
     $candidate = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')

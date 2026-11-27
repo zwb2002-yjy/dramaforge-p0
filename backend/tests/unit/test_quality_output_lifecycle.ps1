@@ -27,21 +27,31 @@ if ($Scenario) {
         Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'sentinel') -Value 'keep'
     }
     $global:QualityLifecycleScenario = $Scenario
-    if ($Scenario.StartsWith('candidate-')) {
+    $realGit = $Scenario.StartsWith('candidate-') -or $Scenario -in @('full-dirty', 'smoke-dirty')
+    if ($realGit) {
         # Use real Git archives with caller content that differs from the tested commit.
         git -C $ScenarioRoot init --quiet
+        Set-Content -LiteralPath (Join-Path $ScenarioRoot '.gitignore') -Value @('/tmp/', '/calls.txt', '/github-output.txt')
         Set-Content -LiteralPath (Join-Path $ScenarioRoot 'docker-compose.quality.yml') -Value 'name: sealed-fixture'
         Set-Content -LiteralPath (Join-Path $ScenarioRoot 'input.txt') -Value 'candidate bytes'
-        git -C $ScenarioRoot add docker-compose.quality.yml input.txt
+        if ($Scenario -eq 'smoke-dirty') {
+            New-Item -ItemType Directory -Path (Join-Path $ScenarioRoot 'frontend/tests/institution') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $ScenarioRoot 'frontend/tests/institution/journey.spec.ts') -Value '// fixture'
+        }
+        git -C $ScenarioRoot add .
         git -C $ScenarioRoot -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null commit --quiet -m candidate
         if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize candidate fixture.' }
         $global:QualityLifecycleCandidate = [string](git -C $ScenarioRoot rev-parse HEAD)
         Set-Content -LiteralPath (Join-Path $ScenarioRoot 'input.txt') -Value 'caller commit bytes'
-        git -C $ScenarioRoot add input.txt
+        Set-Content -LiteralPath (Join-Path $ScenarioRoot '.env') -Value '# caller only'
+        git -C $ScenarioRoot add -f input.txt .env
         git -C $ScenarioRoot -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null commit --quiet -m caller
         if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize caller fixture.' }
         $global:QualityLifecycleCallerHead = [string](git -C $ScenarioRoot rev-parse HEAD)
-        Set-Content -LiteralPath (Join-Path $ScenarioRoot '.env') -Value '# caller only'
+        if (@(git -C $ScenarioRoot status --porcelain).Count) { throw 'Git fixture should begin clean.' }
+        if ($Scenario -in @('candidate-dirty', 'full-dirty', 'smoke-dirty')) {
+            Set-Content -LiteralPath (Join-Path $ScenarioRoot 'operator-probe.txt') -Value 'untracked fixture'
+        }
         $global:QualityLifecycleDown = $false
         $env:GITHUB_OUTPUT = Join-Path $ScenarioRoot 'github-output.txt'
     } elseif (-not $Scenario.StartsWith('smoke-')) {
@@ -65,10 +75,12 @@ if ($Scenario) {
             $linkType = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'Junction' } else { 'SymbolicLink' }
             New-Item -ItemType $linkType -Path (Join-Path $ScenarioRoot 'tmp') -Target $global:QualityLifecycleOutsidePath | Out-Null
         }
-        function git {
-            $global:LASTEXITCODE = 0
-            if ($args[-1] -eq 'HEAD') { 'c' * 40 }
-            elseif ($args[-1] -match ':frontend/tests/institution/journey\.spec\.ts$') { 'd' * 40 }
+        if (-not $realGit) {
+            function git {
+                $global:LASTEXITCODE = 0
+                if ($args[-1] -eq 'HEAD') { 'c' * 40 }
+                elseif ($args[-1] -match ':frontend/tests/institution/journey\.spec\.ts$') { 'd' * 40 }
+            }
         }
     }
     function docker {
@@ -119,7 +131,16 @@ if ($Scenario) {
                 else { '{"role":"fixture"}' }
                 return
             }
-            if ($command -match ' run --rm --no-deps institution-browser-quality$') { '  11 passed (100s)' }
+            if ($command -match ' run --rm --no-deps institution-browser-quality$') {
+                if ($global:QualityLifecycleScenario -eq 'candidate-drift-dirty') {
+                    Set-Content -LiteralPath (Join-Path $ScenarioRoot 'operator-probe.txt') -Value 'appeared during the run'
+                }
+                if ($global:QualityLifecycleScenario -eq 'candidate-drift-head') {
+                    git -C $ScenarioRoot -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null commit --allow-empty --quiet -m drift
+                    if ($LASTEXITCODE -ne 0) { throw 'Cannot move caller HEAD during the fixture.' }
+                }
+                '  11 passed (100s)'
+            }
             if ($command -match ' down --volumes --remove-orphans$') { $global:QualityLifecycleDown = $true }
             return
         }
@@ -273,6 +294,7 @@ $scenarios += @('institution-network-failed', 'institution-role-failed')
 $scenarios += @('smoke-success', 'smoke-browser-failed', 'smoke-resources-owned', 'smoke-spec-escape', 'smoke-parent-link', 'smoke-noninternal')
 $scenarios += @('candidate-success', 'candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision',
     'candidate-noninternal', 'candidate-db-failed', 'candidate-cleanup-remnant')
+$scenarios += @('full-dirty', 'candidate-dirty', 'smoke-dirty', 'candidate-drift-head', 'candidate-drift-dirty')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
     $sourceRoot = Join-Path $testRoot 'offline-source'
@@ -461,6 +483,16 @@ try {
         } finally {
             $ErrorActionPreference = $previousPreference
         }
+        if ($name -in @('full-dirty', 'candidate-dirty', 'smoke-dirty')) {
+            if ($resultCode -ne 1 -or ($result | Out-String) -notmatch 'requires a clean worktree' -or
+                (Test-Path -LiteralPath (Join-Path $caseRoot 'tmp')) -or
+                (Test-Path -LiteralPath (Join-Path $caseRoot 'calls.txt')) -or
+                (Test-Path -LiteralPath (Join-Path $caseRoot 'github-output.txt'))) {
+                throw "${name}: dirty Git preflight had side effects or the wrong exit. $result"
+            }
+            Write-Output "PASS $name"
+            continue
+        }
         if ($name.StartsWith('candidate-')) {
             $expectedCode = switch ($name) { 'candidate-success' { 0 }; 'candidate-db-failed' { 37 }; default { 1 } }
             if ($resultCode -ne $expectedCode) { throw "${name}: expected exit $expectedCode, got $resultCode. $result" }
@@ -483,7 +515,7 @@ try {
                 if (Test-Path -LiteralPath $output) { throw "${name}: rejected candidate created output." }
             } else {
                 $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-                if ($summary.head -eq $summary.candidate -or $summary.worktree_clean -or
+                if ($summary.head -eq $summary.candidate -or -not $summary.worktree_clean -or
                     $summary.exit -ne $expectedCode -or $summary.archive_sha256 -notmatch '^[a-f0-9]{64}$') {
                     throw "${name}: incorrect caller or candidate summary."
                 }
@@ -493,6 +525,7 @@ try {
             }
             if ($name -eq 'candidate-success') {
                 if ($summary.institution_last_line.Trim() -cne '11 passed (100s)' -or
+                    $summary.end_head -cne $summary.head -or -not $summary.end_worktree_clean -or
                     $summary.stage_exits.backend_quality -ne 0 -or $summary.stage_exits.frontend_quality -ne 0 -or
                     $summary.stage_exits.media_resource -ne 0 -or $summary.stage_exits.auth_gateway -ne 0 -or
                     $summary.stage_exits.litellm_integration -ne 0 -or $summary.stage_exits.institution_db_role -ne 0 -or
@@ -504,6 +537,12 @@ try {
                 $calls -match ' run --rm --no-deps institution-browser-quality') { throw "${name}: rejected institution reached the browser." }
             if ($name -eq 'candidate-cleanup-remnant' -and $summary.remaining_resources.container -ne 1) {
                 throw 'Candidate did not certify cleanup counts.'
+            }
+            if ($name -in @('candidate-drift-head', 'candidate-drift-dirty')) {
+                $headChanged = $name -eq 'candidate-drift-head'
+                if (-not $summary.caller_state_error -or ($summary.end_head -cne $summary.head) -ne $headChanged -or
+                    $summary.end_worktree_clean -ne $headChanged -or $summary.stage_exits.institution_browser -ne 0 -or
+                    $summary.stage_exits.cleanup -ne 0) { throw "${name}: caller drift was not enforced." }
             }
             Write-Output "PASS $name"
             continue
@@ -523,6 +562,7 @@ try {
                 $output = Get-ChildItem -LiteralPath (Join-Path $caseRoot 'tmp/quality-contract') -Directory
                 $summary = Get-Content -LiteralPath (Join-Path $output.FullName 'summary.json') -Raw | ConvertFrom-Json
                 if ($summary.head -cne ('c' * 40) -or -not $summary.worktree_clean -or
+                    $summary.end_head -cne $summary.head -or -not $summary.end_worktree_clean -or
                     $summary.exit -ne $expected -or $summary.cleanup_exit -ne 0) { throw "${name}: incorrect summary." }
                 $files = @(Get-ChildItem -LiteralPath $output.FullName -Recurse -File -Force)
                 if ($files.Name -match '(?:test-failed-1\.png$|trace\.zip$|^isolated\.env$)') { throw "${name}: disposable output retained." }
@@ -575,6 +615,7 @@ try {
         } elseif ($expectedCode -eq 0) {
             $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
             if ($summary.head -cne ('f' * 40) -or -not $summary.worktree_clean -or $summary.candidate -or
+                $summary.end_head -cne $summary.head -or -not $summary.end_worktree_clean -or
                 $summary.input_kind -cne 'worktree' -or $summary.exit -ne 0 -or
                 $summary.image_ids.backend -cne ('sha256:' + ('a' * 64)) -or
                 $summary.image_ids.frontend -cne ('sha256:' + ('b' * 64)) -or

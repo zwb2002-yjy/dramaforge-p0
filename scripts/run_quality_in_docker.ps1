@@ -77,12 +77,11 @@ $Clock = [Diagnostics.Stopwatch]::StartNew()
 $Stages = [ordered]@{}
 $inputKind = if ($SealedCandidate) { 'git_archive' } else { 'worktree' }
 $Summary = [ordered]@{project = $QualityProject; candidate = $null; input_kind = $inputKind; image_ids = [ordered]@{};
-    stage_exits = $Stages; institution_last_line = $null}
-$Summary.head = [string](git -C $RepoRoot rev-parse --verify HEAD)
-if ($LASTEXITCODE -ne 0 -or $Summary.head -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot identify caller HEAD.' }
-$dirty = @(git -C $RepoRoot status --porcelain --untracked-files=normal)
-if ($LASTEXITCODE -ne 0) { throw 'Cannot verify caller worktree status.' }
-$Summary.worktree_clean = $dirty.Count -eq 0
+    stage_exits = $Stages; institution_last_line = $null; end_head = $null; end_worktree_clean = $null}
+$caller = Get-QualityCallerState $RepoRoot
+if (-not $caller.worktree_clean) { throw 'Full requires a clean worktree (git status --porcelain is not empty).' }
+$Summary.head = $caller.head
+$Summary.worktree_clean = $caller.worktree_clean
 $Revision = if ($SealedCandidate) { $Candidate } else { $Summary.head }
 $Summary.oci_revision = $Revision
 
@@ -270,6 +269,12 @@ finally {
         Pop-Location
     }
     if ($OutputOwner) {
+        try { Assert-QualityCallerUnchanged $RepoRoot $Summary }
+        catch {
+            if ($FullExit -eq 0) { $FullExit = 1 }
+            $Summary.caller_state_error = $_.Exception.Message
+            Write-Error $Summary.caller_state_error -ErrorAction Continue
+        }
         try {
             if ($SealedCandidate) {
                 if (-not (Test-QualityOutputBoundary $RepoRoot $QualityContractDir)) { throw 'Candidate output boundary changed.' }

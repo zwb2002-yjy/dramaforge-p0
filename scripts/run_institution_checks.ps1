@@ -4,6 +4,9 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repoRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 . (Join-Path $PSScriptRoot 'quality_output.ps1')
+$caller = Get-QualityCallerState $repoRoot
+if (-not $caller.worktree_clean) { throw 'Institution smoke requires a clean worktree (git status --porcelain is not empty).' }
+$head = $caller.head
 
 $institution = [IO.Path]::GetFullPath((Join-Path $repoRoot 'frontend/tests/institution'))
 $specPath = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($Spec)) {
@@ -22,8 +25,6 @@ for ($path = $specPath; $path -ne $repoRoot; $path = Split-Path -Parent $path) {
     }
 }
 $relativeSpec = $specPath.Substring($repoRoot.Length + 1).Replace('\', '/')
-$head = [string](git -C $repoRoot rev-parse --verify HEAD)
-if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot identify the current HEAD.' }
 $blob = [string](git -C $repoRoot rev-parse --verify "${head}:$relativeSpec")
 if ($LASTEXITCODE -ne 0 -or $blob -cnotmatch '^[a-f0-9]{40}$') {
     throw 'The spec must be present at the current HEAD.'
@@ -33,9 +34,6 @@ if ($LASTEXITCODE -ne 0) { throw 'The spec, Compose and mounted proxy inputs mus
 if (@(git -C $repoRoot ls-files --others -- infra/litellm).Count -or $LASTEXITCODE -ne 0) {
     throw 'Untracked proxy inputs would enter the institution runtime.'
 }
-$changes = @(git -C $repoRoot status --porcelain --untracked-files=normal)
-if ($LASTEXITCODE -ne 0) { throw 'Cannot verify worktree status.' }
-
 $images = [ordered]@{backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE}
 foreach ($kind in $images.Keys) {
     $iid = $images[$kind]
@@ -63,7 +61,8 @@ $compose = @('compose', '--env-file', $explicitEnv, '--project-directory', $repo
 $runLog = Join-Path $output 'institution.log'
 $browserLog = Join-Path $output 'browser.log'
 $elapsed = [Diagnostics.Stopwatch]::StartNew()
-$result = [ordered]@{head = $head; worktree_clean = $changes.Count -eq 0;
+$result = [ordered]@{head = $head; worktree_clean = $caller.worktree_clean;
+    end_head = $null; end_worktree_clean = $null;
     spec = $relativeSpec; project = $project; images = $images;
     passed = 0; browser_exit = $null; cleanup_exit = $null; exit = 1}
 
@@ -144,6 +143,13 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
         Write-Warning $result.cleanup_error
     } finally {
         $env:QUALITY_CONTRACT_DIR = $previousOutput
+    }
+
+    try { Assert-QualityCallerUnchanged $repoRoot $result }
+    catch {
+        if ($result.exit -eq 0) { $result.exit = 1 }
+        $result.caller_state_error = $_.Exception.Message
+        Write-Warning $result.caller_state_error
     }
 
     $result.elapsed_seconds = [Math]::Round($elapsed.Elapsed.TotalSeconds, 2)
