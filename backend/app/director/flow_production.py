@@ -44,6 +44,7 @@ async def observe_production_flow(
         DirectorBusinessFlowStepAttempt.project_id == project_id,
         DirectorBusinessFlowStepAttempt.action_key == _GENERATE_ACTION,
         DirectorBusinessFlowStepAttempt.node_run_id == node_run_id,
+        DirectorBusinessFlowStepAttempt.receipt_ref["retained"].as_boolean().is_not(True),
     )))
     if not attempts:
         return
@@ -81,6 +82,7 @@ async def observe_resumed_production(
         DirectorBusinessFlowStepAttempt.supervisor_run_id == run_id,
         DirectorBusinessFlowStepAttempt.action_key == _GENERATE_ACTION,
         DirectorBusinessFlowStepAttempt.node_run_id.is_not(None),
+        DirectorBusinessFlowStepAttempt.receipt_ref["retained"].as_boolean().is_not(True),
     ).distinct())
     for node_id in node_ids:
         if node_id is not None:

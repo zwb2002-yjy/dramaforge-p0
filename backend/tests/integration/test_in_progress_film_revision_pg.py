@@ -31,6 +31,7 @@ from app.director.turn_models import DirectorTurn
 from app.editing.models import EditSession
 from app.execution import media_io
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.execution.runtime_invariants import evaluate_required_dependencies
 from app.production import timeline_renderer
 from app.providers import agnes, connection_service
 from app.providers.availability_models import ProviderModelAvailability
@@ -369,6 +370,7 @@ async def _steps(world: RevisionWorld, plan_id: str) -> list[dict]:
                 DirectorBusinessFlowStep.status,
                 DirectorBusinessFlowStep.wait_reason,
                 DirectorBusinessFlowStepAttempt.status.label("attempt_status"),
+                DirectorBusinessFlowStepAttempt.node_run_id,
                 DirectorBusinessFlowStepAttempt.error_code,
                 DirectorBusinessFlowStepAttempt.receipt_ref,
             )
@@ -420,9 +422,7 @@ def _status_evidence(steps: list[dict]) -> list[dict]:
     ]
 
 
-async def _drain(
-    world: RevisionWorld, plan_id: str, chosen: set[str], stop, *, permitted_failure=()
-) -> list[dict]:
+async def _drain(world: RevisionWorld, plan_id: str, chosen: set[str], stop) -> list[dict]:
     flows = await _flows(world, plan_id)
     assert chosen <= flows.keys()
     for _ in range(125):
@@ -462,7 +462,30 @@ async def _drain(
                 async with world.agent.factory() as db:
                     await _agent_scope(world.agent, db)
                     node = await db.get(NodeRun, identity)
-                    assert node is not None and node.error_code in permitted_failure, result
+                    assert node is not None and world.media.original_outcome == "unknown", result
+                    video_id = node.id
+                    if node.error_code == "UPSTREAM_TERMINAL_FAILURE":
+                        dependency = await evaluate_required_dependencies(db, run=node)
+                        assert dependency.error_code == node.error_code
+                        [video_id] = [
+                            item.run_id
+                            for item in dependency.dependencies
+                            if item.node_key == "video" and item.status == "failed"
+                        ]
+                        video = await db.get(NodeRun, video_id)
+                        assert (
+                            video is not None and video.error_code == "PROVIDER_SUBMISSION_UNKNOWN"
+                        )
+                    else:
+                        assert node.error_code == "PROVIDER_SUBMISSION_UNKNOWN", result
+                    op = await db.scalar(
+                        select(ProviderOperation).where(
+                            ProviderOperation.node_run_id == video_id,
+                            ProviderOperation.operation_kind == "video.generate",
+                            ProviderOperation.status == "unknown_submission",
+                        )
+                    )
+                    assert op is not None and op.provider_operation_id is None, result
         await asyncio.sleep(0.2)
     pytest.fail(
         str(
@@ -793,7 +816,6 @@ async def revision_world(
                 film_episode_key(2),
             },
             initial_ready,
-            permitted_failure=("PROVIDER_SUBMISSION_UNKNOWN",),
         )
         assert (await _goal(world))["status"] != "succeeded"
         assert [item["kind"] for item in media.media_calls] == ["image", "video"]
@@ -1119,6 +1141,15 @@ async def test_in_progress_revision_updates_one_episode_and_preserves_another(
         )
 
     finished = await _drain(world, plan["id"], set(flows), complete)
+    [retained_generation] = [
+        row
+        for row in finished
+        if row["flow_key"] == film_media_key(1, "frame")
+        and row["step_key"] == "generate_media"
+        and row["attempt_status"] == "succeeded"
+    ]
+    assert retained_generation["node_run_id"] == UUID(old_frame["node_run_id"])
+    assert retained_generation["receipt_ref"]["retained"] is True
     new_frame = _receipt(finished, film_media_key(1, "frame"), "adopt_media")
     new_video = _receipt(finished, film_media_key(1, "video"), "adopt_media")
     assert (

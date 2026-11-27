@@ -1039,6 +1039,7 @@ class BusinessFlowService:
                 DirectorBusinessFlowStepAttempt.node_run_id == UUID(raw_node),
                 DirectorBusinessFlowStepAttempt.status == "succeeded",
                 DirectorBusinessFlowStepAttempt.unresolved_external.is_(False),
+                DirectorBusinessFlowStepAttempt.receipt_ref["retained"].as_boolean().is_not(True),
             ).with_for_update())
             if origin is None:
                 raise ConflictError("缺少原生成请求的受理回执")
@@ -1115,10 +1116,8 @@ class BusinessFlowService:
                 revision=0,
             )
             self._session.add(attempt)
-        if (
-            spec.tool_name == "complete_film.generate_media" and observation.status == "succeeded"
-            and observation.evidence.get("retained") is not True
-        ):
+        # A retained success still names the original production NodeRun.
+        if spec.tool_name == "complete_film.generate_media" and observation.status == "succeeded":
             attempt.node_run_id = UUID(str(observation.evidence["node_run_id"]))
         attempt_status = (
             "unknown_submission" if observation.unresolved_external else observation.status

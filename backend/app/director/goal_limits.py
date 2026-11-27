@@ -34,6 +34,10 @@ async def reserved_production_calls(
             DirectorBusinessFlowStepAttempt.action_kind.in_(("production", "repair")),
             not_(and_(
                 DirectorBusinessFlowStepAttempt.action_key == "complete_film.generate_media",
+                DirectorBusinessFlowStepAttempt.receipt_ref["retained"].as_boolean().is_(True),
+            )),
+            not_(and_(
+                DirectorBusinessFlowStepAttempt.action_key == "complete_film.generate_media",
                 DirectorBusinessFlowStepAttempt.status == "failed",
                 DirectorBusinessFlowStepAttempt.receipt_ref["first_send_never_started"]
                 .as_boolean().is_(True),
