@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from app.api.v1.production import (
-    _public_provider_request_summary,
-    _public_provider_response_summary,
-)
+from app.api.public_metadata import public_provider_request, public_provider_response
 from app.execution.models import ProviderOperation
 
 
@@ -46,8 +43,8 @@ def _operation() -> ProviderOperation:
 def test_project_snapshot_exposes_only_sanitized_execution_evidence() -> None:
     operation = _operation()
 
-    request = _public_provider_request_summary(operation)
-    response = _public_provider_response_summary(operation)
+    request = public_provider_request(operation.request_summary).values
+    response = public_provider_response(operation.response_summary).values
 
     assert request["execution_path"] == "unified-v1"
     assert request["effective_request_redacted"]["reference_artifact_ids"] == ["artifact-1"]
