@@ -23,8 +23,8 @@ x-institution-runtime: &institution-runtime
     AGNES_ENABLED: "false"
     MINIMAX_ENABLED: "false"
     VOLCENGINE_ENABLED: "false"
-    LITELLM_GATEWAY_URL: ""
-    LITELLM_API_KEY: ""
+    LITELLM_GATEWAY_URL: http://institution-litellm-quality:4000
+    LITELLM_API_KEY: sk-quality-institution-data
     HTTP_PROXY: ""
     HTTPS_PROXY: ""
     ALL_PROXY: ""
@@ -32,6 +32,8 @@ x-institution-runtime: &institution-runtime
     DB_MAX_OVERFLOW: "2"
   depends_on:
     institution-bootstrap-quality:
+      condition: service_completed_successfully
+    institution-gateway-bootstrap-quality:
       condition: service_completed_successfully
     redis-quality:
       condition: service_healthy
@@ -132,12 +134,56 @@ services:
     working_dir: /workspace/backend
     networks: [institution-quality]
     environment:
+      <<: *institution-environment
       INSTITUTION_QUALITY_FIXTURE: "1"
-      SESSION_SECRET: quality-institution-session-secret-32-characters
-      BYOK_FERNET_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
     command: ["/workspace/backend/.venv/bin/python", "tests/fixtures/institution_bootstrap.py"]
     depends_on:
       postgres-quality:
+        condition: service_healthy
+      minio-quality:
+        condition: service_healthy
+
+  institution-litellm-quality:
+    image: ghcr.io/berriai/litellm:v1.96.0@sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672
+    networks: [institution-quality]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      DATABASE_URL: postgresql://litellm_institution:quality-institution-proxy-password@postgres-quality:5432/litellm_institution
+      LITELLM_MASTER_KEY: sk-quality-institution-master
+      LITELLM_SALT_KEY: sk-quality-institution-salt
+      STORE_MODEL_IN_DB: "True"
+      ENFORCE_PRISMA_MIGRATION_CHECK: "true"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      PYTHONPATH: /etc/dramaforge-litellm
+    volumes:
+      - ./infra/litellm:/etc/dramaforge-litellm:ro
+    command: ["--config", "/etc/dramaforge-litellm/policy-quality-config.yaml", "--port", "4000", "--num_workers", "1"]
+    depends_on:
+      institution-bootstrap-quality:
+        condition: service_completed_successfully
+      institution-upstream-quality:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness')"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  institution-gateway-bootstrap-quality:
+    image: ${QUALITY_BACKEND_IMAGE:-dramaforge-backend-quality:local}
+    working_dir: /workspace/backend
+    networks: [institution-quality]
+    environment:
+      <<: *institution-environment
+      INSTITUTION_QUALITY_FIXTURE: "1"
+      LITELLM_MASTER_KEY: sk-quality-institution-master
+      LITELLM_MODEL_ADMIN_KEY: sk-quality-institution-model-admin
+    volumes:
+      - ./infra/litellm:/etc/dramaforge-litellm:ro
+    command: ["/workspace/backend/.venv/bin/python", "tests/fixtures/institution_bootstrap.py", "gateway"]
+    depends_on:
+      institution-litellm-quality:
         condition: service_healthy
 
   institution-api-quality:

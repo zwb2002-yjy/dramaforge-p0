@@ -10,14 +10,26 @@ from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
 from typing import Any
+from uuid import UUID
 
 EVENTS: list[dict[str, Any]] = []
+FILM_EVENTS: list[dict[str, Any]] = []
 LOCK = Lock()
 TOOL_NAME = "inspect_shot"
 TOOL_ARGUMENTS = {
     "shot_id": "shot-fixture-1",
     "language": "中文",
     "options": {"detail": "summary"},
+}
+FILM_MODEL = "institution-film-fixture"
+FILM_STILL = "N13 许可蓝色静图"
+FILM_MATERIALS = "film_materials_list"
+FILM_PROPOSE = "project_delivery_plan_propose"
+FILM_MATERIALS_CALL = "institution-film-materials"
+FILM_SHAPES = {
+    "宣传片": ("N13 机构宣传片", 1),
+    "单集": ("N13 机构单集漫剧", 1),
+    "两集": ("N13 机构连续漫剧", 2),
 }
 
 
@@ -80,11 +92,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         with LOCK:
-            snapshot = list(EVENTS)
-        self.respond(200, snapshot if self.path == "/events" else {"ok": True})
+            snapshots = {"/events": list(EVENTS), "/film-events": list(FILM_EVENTS)}
+        self.respond(200, snapshots.get(self.path, {"ok": True}))
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if self.path.startswith("/n13-film/"):
+            self.film_completion(body)
+            return
         event = {"model": body.get("model"), "path": self.path, "port": self.server.server_port}
         if "/tools/" in self.path or "/vision/" in self.path:
             event["protocol"] = protocol_summary(body)
@@ -175,6 +190,70 @@ class Handler(BaseHTTPRequestHandler):
             "choices": [{"index": 0, "message": message, "finish_reason": reason}],
             "usage": usage,
         })
+
+    def film_completion(self, body: dict[str, Any]) -> None:
+        phase = "invalid"
+        count = None
+        try:
+            if self.path != "/n13-film/v1/chat/completions" or body.get("model") != FILM_MODEL:
+                raise ValueError("Unexpected synthetic film request")
+            messages = body["messages"]
+            tools = {item["function"]["name"] for item in body["tools"]}
+            if not {FILM_MATERIALS, FILM_PROPOSE}.issubset(tools):
+                raise ValueError("Expected the current complete-film tool scope")
+            latest = next(message for message in reversed(messages) if message["role"] == "user")
+            [(title, count)] = [shape for label, shape in FILM_SHAPES.items()
+                                if label in latest["content"]]
+            if messages[-1]["role"] == "user":
+                phase = "materials"
+                name, call_id, arguments = FILM_MATERIALS, FILM_MATERIALS_CALL, {}
+            else:
+                if messages[-1].get("tool_call_id") != FILM_MATERIALS_CALL:
+                    raise ValueError("The plan requires its own actual materials tool receipt")
+                receipt = json.loads(messages[-1]["content"])
+                if receipt["ok"] is not True:
+                    raise ValueError("Material eligibility check failed")
+                [source] = [item["source"] for item in receipt["data"]["items"]
+                            if item["name"] == FILM_STILL and item["media_kind"] == "image"]
+                if source["kind"] != "asset_version":
+                    raise ValueError("Expected the fixed adopted private still")
+                for field in ("asset_id", "asset_version_id", "asset_version_reference_id"):
+                    UUID(source[field])
+                phase = "propose"
+                name, call_id = FILM_PROPOSE, "institution-film-proposal"
+                arguments = {"complete_film": {"title": title, "episodes": [
+                    {
+                        "episode_number": number,
+                        "title": f"灯下印记 · 第 {number} 集",
+                        "story_markdown": (
+                            f"# Episode {number} — 灯下印记\n"
+                            "## Scene 1 — 河岸 / 夜\n"
+                            "### Shot 1 — wide\nVisual: 蓝色静图展示灯影映水。\nDuration: 2"
+                        ),
+                        "clips": [{"source": source, "duration_seconds": 2,
+                                   "subtitle": f"第 {number} 集，灯影映水。"}],
+                    } for number in range(1, count + 1)
+                ]}, "max_provider_calls": 0}
+        except (KeyError, TypeError, ValueError, StopIteration):
+            response = (422, {"error": {"message": "Synthetic film scenario mismatch"}})
+        else:
+            response = (200, {
+                "id": f"synthetic-film-{phase}", "object": "chat.completion", "created": 1,
+                "model": FILM_MODEL, "choices": [{
+                    "index": 0, "finish_reason": "tool_calls", "message": {
+                        "role": "assistant", "content": None, "tool_calls": [{
+                            "id": call_id, "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(arguments)},
+                        }],
+                    },
+                }], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            })
+        with LOCK:
+            FILM_EVENTS.append({
+                "kind": "text", "phase": phase, "path": self.path,
+                "model": body.get("model"), "episode_count": count,
+            })
+        self.respond(*response)
 
 
 if __name__ == "__main__":

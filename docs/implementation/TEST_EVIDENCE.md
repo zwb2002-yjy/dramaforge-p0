@@ -84,7 +84,11 @@ b0728241产品与176ec7f8测试快照的真实低权PG首轮4项通过、2项夹
 
 本批在同一非终态目标中加入正式集/场/镜的 typed 改稿、真实域 Apply/Save、明确选择确认后继续或保留暂停，以及原成果与在途任务占位。后端首轮245项中242通过，候选重新冻结及夹具修正后受影响61项通过；全app strict mypy478文件与Ruff通过。正式首帧按阶段保留的7项通过。最后审查补实际生产状态接线、当前文档同文恢复、已保存画面描述保留及标题投影；组合7项中6项通过，完成Node缺Artifact的夹具修正与投影改动后3项窄验通过。没有削弱原数据库约束。最后源码manifest前后同为 `d16447af05f7f97a5cbd26ac8849d5da48e03df04c360b87746503bae7939cb9`，具名容器回收。
 
-前端实际生成API同步，3个相关单测文件34项与typecheck/API/UI权威通过；Chromium七条流程通过，包含三作品方案、拒绝零制作、跨项目拒读、冲突草稿恢复、确认后保持暂停及一次确认后继续。原件在 `tmp/n13-integration/story-revision-qa/` 的 `run.log`、`followup.log`、`retained-frame.log`、`slot-and-document.log`、`final-case.log`、`frontend.log` 与 `browser.log`。界面测试使用Mock HTTP，不冒充实际生产链；六项真实低权PG及同候选工作台交付尚待运行，真实外发继续暂停到整项复核。
+前端实际生成API同步，3个相关单测文件34项与typecheck/API/UI权威通过；Chromium七条流程通过，包含三作品方案、拒绝零制作、跨项目拒读、冲突草稿恢复、确认后保持暂停及一次确认后继续。原件在 `tmp/n13-integration/story-revision-qa/` 的 `run.log`、`followup.log`、`retained-frame.log`、`slot-and-document.log`、`final-case.log`、`frontend.log`、`frontend-contract.log` 与 `browser.log`。界面测试使用Mock HTTP，不冒充实际生产链。
+
+真实PG首次e15bd555升级0143后受测试conftest覆盖Redis影响，前三项setup ERROR、第四项setup中受控停止；没有把它记为业务通过。67a36d40只修隔离队列夹具，随后CAS/暂停/取消/迟到四项通过。正例已真实改稿后暴露PG的生产成功回执FK约束，unknown另有预期依赖失败的夹具漏项。98b3ad13保留原NodeRun FK，且限额、重试和恢复观察只认原执行，未改数据库约束或重发；修后剩余正例/unknown两项70.65秒通过，三个受影响产品文件strict mypy通过。这六项归属各自候选，不报告成一次Full。
+
+最终 `source-permissions-pg/98b3ad139879a635b9b305fa5cf7e709f11bbc98/df-n13-pg-ba905ffa`（位于 `tmp/n13-integration/`）的 `run.log` SHA-256为 `c16fb29f8692e025d16b4b06cb10a3a2ffa411389f037c1042363544b284b9e0`，`in-progress-revision.json` 为 `a0337b17082171b3471d70fa1104b38a2dd05626e16fd3a30a91ad3b10d80b38`。A在原对话一次确认后真实写正文和提示词、复用原首帧，仅新增一次Mock视频Create，产生18350字节MP4和69字节SRT；B原23080字节MP4与72字节SRT的原身份、SHA及对象版本保持。两份MP4解码、字幕内容和未知操作原身份检查通过；三个scope均核容器/网络/卷为0。同候选真实工作台三作品旅程仍待验，真实外发继续暂停。
 
 ## 当前验证范围
 

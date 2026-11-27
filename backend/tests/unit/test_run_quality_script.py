@@ -42,28 +42,69 @@ def test_ci_and_release_invoke_unfiltered_full_gate() -> None:
         )
 
 
-def test_institution_business_processes_have_no_external_network_or_credentials() -> None:
+def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
     """An inherited Compose change must not expose the real-API fixture to providers."""
     import yaml
 
-    compose = yaml.safe_load((REPO_ROOT / "docker-compose.quality.yml").read_text())
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.quality.yml").read_text(encoding="utf-8"))
     services = compose["services"]
     assert compose["networks"]["institution-quality"]["internal"] is True
     institution = {
         name: value for name, value in services.items() if name.startswith("institution-")
     }
     assert len(institution) >= 8
+    proxy_name = "institution-litellm-quality"
+    gateway_seed = "institution-gateway-bootstrap-quality"
+    data_services = {"postgres-quality", "redis-quality", "minio-quality"}
+    dependencies = set(institution) | data_services
+    policy_mount = "./infra/litellm:/etc/dramaforge-litellm:ro"
+    allowed_mounts = {
+        proxy_name: [policy_mount],
+        gateway_seed: [policy_mount],
+        "institution-browser-quality": [
+            "${QUALITY_CONTRACT_DIR:-./tmp/quality-contract}/playwright-results:"
+            "/workspace/frontend/test-results",
+        ],
+    }
     for name, service in institution.items():
         assert service["networks"] == ["institution-quality"], name
-        assert not service.get("ports"), name
-        assert not service.get("network_mode"), name
-        assert not service.get("env_file"), name
-        assert not service.get("privileged"), name
-        assert not service.get("extra_hosts"), name
-        for mount in service.get("volumes", []):
-            assert "/playwright-results:" in mount, (name, mount)
-        for key, value in service.get("environment", {}).items():
+        for forbidden in (
+            "ports", "network_mode", "extra_hosts", "env_file", "privileged", "dns",
+            "external_links",
+        ):
+            assert not service.get(forbidden), (name, forbidden)
+        assert service.get("volumes", []) == allowed_mounts.get(name, []), name
+        assert set(service.get("depends_on", {})) <= dependencies, name
+        environment = service.get("environment", {})
+        for key, value in environment.items():
             assert "${" not in str(value), (name, key)
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            assert not environment.get(key), (name, key)
+    for name in data_services:
+        assert set(services[name]["networks"]) == {"default", "institution-quality"}
+        assert not services[name].get("ports"), name
+
+    proxy = institution[proxy_name]
+    assert proxy["image"] == services["litellm-policy-quality"]["image"]
+    assert "@sha256:" in proxy["image"]
+    assert "/etc/dramaforge-litellm/policy-quality-config.yaml" in proxy["command"]
+    assert proxy["environment"]["DATABASE_URL"].endswith(
+        "@postgres-quality:5432/litellm_institution"
+    )
+    assert proxy["depends_on"] == {
+        "institution-bootstrap-quality": {"condition": "service_completed_successfully"},
+        "institution-upstream-quality": {"condition": "service_healthy"},
+    }
+    seed = institution[gateway_seed]
+    assert seed["depends_on"] == {proxy_name: {"condition": "service_healthy"}}
+    assert seed["command"][-2:] == ["tests/fixtures/institution_bootstrap.py", "gateway"]
+    assert seed["environment"]["INSTITUTION_QUALITY_FIXTURE"] == "1"
+    master = proxy["environment"]["LITELLM_MASTER_KEY"]
+    assert master == seed["environment"]["LITELLM_MASTER_KEY"]
+    data_key = seed["environment"]["LITELLM_API_KEY"]
+    admin_key = seed["environment"]["LITELLM_MODEL_ADMIN_KEY"]
+    assert len({data_key, admin_key, master}) == 3
+    assert all(key.startswith("sk-quality-institution-") for key in (data_key, admin_key, master))
     for name in (
         "institution-api-quality", "institution-dispatcher-quality",
         "institution-worker-default-quality", "institution-worker-director-quality",
@@ -75,4 +116,16 @@ def test_institution_business_processes_have_no_external_network_or_credentials(
         assert environment["REDIS_URL"].endswith("/14")
         assert environment["MINIO_BUCKET"] == "quality-institution"
         assert environment["APP_ENV"] != "test"  # Exercise the real SSE bridge.
-        assert environment["LITELLM_GATEWAY_URL"] == ""
+        assert environment["LITELLM_GATEWAY_URL"] == f"http://{proxy_name}:4000"
+        assert environment["LITELLM_API_KEY"] == data_key
+        assert "LITELLM_MASTER_KEY" not in environment
+        assert "LITELLM_MODEL_ADMIN_KEY" not in environment
+        assert all(environment[key] == "false" for key in (
+            "AGNES_ENABLED", "MINIMAX_ENABLED", "VOLCENGINE_ENABLED",
+        ))
+        assert services[name]["depends_on"] == {
+            "institution-bootstrap-quality": {"condition": "service_completed_successfully"},
+            gateway_seed: {"condition": "service_completed_successfully"},
+            "redis-quality": {"condition": "service_healthy"},
+            "minio-quality": {"condition": "service_healthy"},
+        }
