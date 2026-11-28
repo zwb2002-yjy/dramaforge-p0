@@ -30,12 +30,14 @@ _PERMITTED_CTE_NAMES = (
 def _sqlite_sql() -> str:
     library = _sqlite_public_item_sql(publication="NULL")
     template = Path(__file__).with_name("sql") / "public_vision_v1.sql"
-    # The permitted statement is a full WITH query. Embedding it inside the
-    # candidate WHERE clause (EXISTS (...)) nests it four levels deep and
-    # overflows the parser stack of the older SQLite build used by the quality
-    # image (3.40). Splice its CTE list into the main statement instead: same
-    # single-statement evaluation, flat parse depth. Its CTE names are prefixed
-    # so they cannot collide with the vision statement's own CTEs.
+    # The permitted statement is a full WITH query whose final SELECT is a
+    # projection. Nesting that whole projection inside the candidate WHERE
+    # clause (EXISTS (...)) stacks it four parser levels deep and overflows
+    # the stack of the older SQLite build used by the quality image (3.40).
+    # Keep the template's EXISTS shape (the PG migration shares it and passes
+    # a function call) but feed it a flat statement: the CTE list verbatim,
+    # then a bare "SELECT 1" over the permitted candidate. CTE names are
+    # prefixed so they cannot collide with the vision statement's own CTEs.
     permitted = library.strip()
     marker = "SELECT c.object_key"
     start = permitted.find("candidate AS (")
@@ -46,17 +48,14 @@ def _sqlite_sql() -> str:
     cte_list = cte_list[: cte_list.rfind("\n)") + 2]
     for name in _PERMITTED_CTE_NAMES:
         cte_list = re.sub(rf"\b{name}\b", f"permitted_{name}", cte_list)
-    splice = cte_list + ",\n"
+    flat = "WITH RECURSIVE " + cte_list + " SELECT 1 FROM permitted_candidate"
     return template.read_text(encoding="utf-8").format(
         schema="", project=":project", item=":item", link=":link", preview=":preview",
-        permitted=splice, row_lock="", lock_ctes="", lock_check="",
+        permitted=flat, row_lock="", lock_ctes="", lock_check="",
         external_use="EXISTS (SELECT 1 FROM json_each(r.allowed_uses) "
                      "WHERE value='external_processing')",
         revision_key="SELECT group_concat(revision_id, ',') FROM "
                      "(SELECT revision_id FROM grants ORDER BY revision_id)",
-    ).replace(
-        "EXISTS (SELECT 1 FROM permitted)",
-        "EXISTS (SELECT 1 FROM permitted_candidate)",
     )
 
 
