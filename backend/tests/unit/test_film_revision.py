@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.director.agent_proposals import DeliveryPlanProposalInput
-from app.director.complete_film_plan import CompleteFilmPlanInput
+from app.director.complete_film_plan import CompleteFilmClip, CompleteFilmPlanInput
 from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmRevisionBase,
@@ -280,6 +280,155 @@ def test_revision_changes_exact_items_and_retains_siblings_and_dependencies(film
     broken["changes"][0]["generation"] = rewired
     with pytest.raises(ValidationError, match="不能形成循环"):
         revise_film_plan(film, FilmRevisionInput.model_validate(broken))
+
+
+def test_clip_layout_changes_bind_original_order_and_keep_generation_dependencies(film, base):
+    episode = film.episodes[0]
+    generated = episode.clips[0]
+    first, second, extra = [CompleteFilmClip.model_validate({
+        "source": {"kind": "asset_version", "asset_id": str(uuid4()),
+                   "asset_version_id": str(uuid4()),
+                   "asset_version_reference_id": str(uuid4())},
+        "duration_seconds": 3, "subtitle": caption,
+    }) for caption in ("原静图一", "原静图二", "新片段")]
+    episode = episode.model_copy(update={"clips": [generated, first, second]})
+    film = film.model_copy(update={"episodes": [episode, film.episodes[1]]})
+    delivered = base.model_copy(update={"kind": "delivered"})
+    original = read_film_plan_section(film, request=FilmPlanSectionInput(
+        base=delivered, section="clips", episode_number=2,
+    ))
+    scope = {"episode_number": 2, "expected_section_hash": original.section_hash}
+    reorder = {**scope, "kind": "reorder_clips", "retained_ordinals": [2, 0]}
+    remove = {**scope, "kind": "remove_clip", "clip_ordinal": 1,
+              "expected_hash": original.items[1].item_hash}
+    insert = {**scope, "kind": "insert_clip", "before_clip_ordinal": 0,
+              "clip": extra.model_dump(mode="json")}
+
+    def apply(*changes):
+        return revise_film_plan(film, FilmRevisionInput.model_validate({
+            "base": delivered, "changes": changes,
+        }))
+
+    updated, diffs, affected, preserved = apply(reorder, remove, insert)
+    assert updated.episodes[0].clips == [second, extra, generated]
+    assert updated.episodes[0].generations == episode.generations
+    assert updated.episodes[1] == film.episodes[1] and preserved == [5]
+    assert affected == {"2": []}
+    assert diffs[0].before.summary == "1 → 3" and diffs[0].after.summary == "3 → 1"
+    assert diffs[0].clip_impact.model_dump() == {
+        "before_count": 3, "after_count": 3, "added_count": 1,
+        "removed_count": 1, "reordered_count": 2, "removed_generation_keys": [],
+    }
+    assert "从本版成片移除" in diffs[1].after.summary and "原第 1 个片段" in diffs[2].after.summary
+
+    cut, diffs, _, _ = apply({**remove, "clip_ordinal": 0,
+                              "expected_hash": original.items[0].item_hash})
+    assert cut.episodes[0].clips == [first, second]
+    assert not cut.episodes[0].generations
+    assert diffs[0].clip_impact.removed_generation_keys == ["frame", "video"]
+    assert film.episodes[0] == episode and len(episode.generations) == 2
+
+    with pytest.raises(ConflictError, match="剪辑原顺序已变化"):
+        apply({**insert, "expected_section_hash": "2" * 64})
+    with pytest.raises(ConflictError, match="原片段已变化"):
+        apply({**remove, "expected_hash": "f" * 64})
+    with pytest.raises(ValidationAppError, match="恰好包含"):
+        apply({**reorder, "retained_ordinals": [2, 2]}, remove, insert)
+    with pytest.raises(ValidationAppError, match="指向一个保留的原片段"):
+        apply(remove, {**insert, "before_clip_ordinal": 1})
+
+
+def test_additive_story_and_generation_can_be_planned_without_rewriting_siblings(film, base):
+    episode = film.episodes[0]
+    frozen_episode = {"kind": "episode", "episode_id": str(uuid4()),
+                      "version": 4, "text_hash": "a" * 64}
+    frozen_scene = {**frozen_episode, "kind": "scene", "scene_id": str(uuid4())}
+    new_shot = {
+        "shot_number": 1, "shot_type": "wide", "camera_move": "static", "duration_seconds": "3",
+        "text": {"kind": "shot", "visual_description": "桥头拱门", "dialogue": "晚安。",
+                 "image_prompt": "桥头拱门", "video_prompt": ""},
+    }
+    new_scene = {
+        "kind": "add_formal_story", "episode_number": 2,
+        "addition": {"kind": "scene", "episode_number": 2, "parent": frozen_episode,
+                     "scene_number": 3, "location_name": "拱桥", "time_of_day": "night",
+                     "text": {"kind": "scene", "synopsis": "灯下的桥"}, "shots": [new_shot]},
+    }
+    another = {
+        "kind": "add_formal_story", "episode_number": 2,
+        "addition": {"kind": "shot", "episode_number": 2, "parent": frozen_scene,
+                     "scene_number": 1, "shot": {**new_shot, "shot_number": 2}},
+    }
+    generation = episode.generations[0].model_dump(mode="json")
+    generation.update(key="new-still", draft_shot={"scene_number": 3, "shot_number": 1})
+    generation["execution"]["prompt"] = "桥头拱门"
+    generation_page = read_film_plan_section(film, request=FilmPlanSectionInput(
+        base=base, section="generations", episode_number=2,
+    ))
+    clips_page = read_film_plan_section(film, request=FilmPlanSectionInput(
+        base=base, section="clips", episode_number=2,
+    ))
+    insert_generation = {
+        "kind": "insert_generation", "episode_number": 2,
+        "expected_section_hash": generation_page.section_hash, "generation": generation,
+    }
+    insert_clip = {
+        "kind": "insert_clip", "episode_number": 2,
+        "expected_section_hash": clips_page.section_hash,
+        "clip": {"source": {"kind": "generated_media", "generation_key": "new-still"},
+                 "duration_seconds": 3},
+    }
+
+    def apply(*changes):
+        return revise_film_plan(film, FilmRevisionInput.model_validate({
+            "base": base, "changes": changes,
+        }))
+
+    revised, changes, affected, preserved = apply(
+        new_scene, another, insert_generation, insert_clip,
+    )
+    assert revised.episodes[1] == film.episodes[1] and preserved == [5]
+    assert revised.episodes[0].story_markdown == episode.story_markdown
+    assert revised.episodes[0].generations[:2] == episode.generations
+    assert len(revised.story_additions) == 2 and affected == {"2": ["new-still"]}
+    assert changes[0].story_scene_number == 3 and changes[1].story_shot_number == 2
+    assert "拱桥" in changes[0].after.summary and "桥头拱门" in changes[1].after.summary
+    with pytest.raises(ConflictError, match="场次已存在"):
+        apply({**new_scene, "addition": {**new_scene["addition"], "scene_number": 1}})
+    with pytest.raises(ConflictError, match="镜头编号"):
+        apply({**another, "addition": {**another["addition"], "shot": new_shot}})
+    with pytest.raises(ConflictError, match="原生成范围已变化"):
+        apply(new_scene, {**insert_generation, "expected_section_hash": "0" * 64}, insert_clip)
+    with pytest.raises(ValidationAppError, match="本集片段或明确的首帧引用"):
+        apply(new_scene, insert_generation)
+
+
+def test_delivered_first_frame_is_not_an_authorization_for_another_keyframe_call(film, base):
+    delivered = base.model_copy(update={"kind": "delivered"})
+    episode = film.episodes[0]
+    template = episode.generations[1].model_dump(mode="json")
+    template.update(key="new-video", first_frame={
+        "source": "delivered_plan_formal_keyframe", "generation_key": "frame",
+    })
+    generation_page = read_film_plan_section(film, request=FilmPlanSectionInput(
+        base=delivered, section="generations", episode_number=2,
+    ))
+    clips = read_film_plan_section(film, request=FilmPlanSectionInput(
+        base=delivered, section="clips", episode_number=2,
+    ))
+    revision = FilmRevisionInput.model_validate({"base": delivered, "changes": [
+        {"kind": "insert_generation", "episode_number": 2,
+         "expected_section_hash": generation_page.section_hash, "generation": template},
+        {"kind": "replace_clip", "episode_number": 2, "clip_ordinal": 0,
+         "expected_hash": clips.items[0].item_hash,
+         "clip": {"source": {"kind": "generated_media", "generation_key": "new-video"},
+                  "duration_seconds": 5}},
+    ]})
+    revised, changes, affected, preserved = revise_film_plan(film, revision)
+    assert [item.key for item in revised.episodes[0].generations] == ["new-video"]
+    assert len(episode.generations) == 2 and preserved == [5]
+    assert affected == {"2": ["new-video"]}
+    assert changes[1].clip_impact.removed_generation_keys == ["frame", "video"]
 
 
 def test_story_fragment_replacement_rejects_overlap_and_keeps_rest_literal(film, base):
