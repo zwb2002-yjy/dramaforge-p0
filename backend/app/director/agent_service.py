@@ -38,6 +38,7 @@ from app.assets.models import Asset, Episode, Scene, Shot
 from app.assets.vision_media import VisionFrame, prepare_vision_frame, resolve_visual_source
 from app.config import Settings, get_settings
 from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
+from app.contracts.delivered_film import DELIVERED_FILM_INPUT, DeliveredFilmBase
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.director_runtime import RuntimeScope
 from app.contracts.production_facts import ProductionRunPort
@@ -85,6 +86,10 @@ from app.director.complete_film_plan import CompleteFilmPlanInput
 from app.director.creative_capabilities.agent_skills import SkillProduct, build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.skill_library import WORK_METHODS
+from app.director.delivered_film import (
+    delivered_film_input,
+    delivered_film_stale,
+)
 from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmPlanSectionRead,
@@ -249,6 +254,7 @@ class AgentRequest(BaseModel):
         "conversation"
     )
     master_run_id: UUID | None = None
+    delivered_film_base: DeliveredFilmBase | None = None
     predecessor_turn_id: UUID | None = None
     expected_run_revision: int | None = Field(default=None, ge=1, strict=True)
     purpose: Literal["discussion"] | None = None
@@ -277,6 +283,8 @@ class AgentRequest(BaseModel):
             omit.add("expected_run_revision")
         if self.purpose is None:
             omit.add("purpose")
+        if self.delivered_film_base is None:
+            omit.add("delivered_film_base")
         return self.model_dump(exclude=omit)
 
     @field_validator("expected_versions")
@@ -301,6 +309,8 @@ class AgentRequest(BaseModel):
             raise ValueError("Research requires a conversation or an explicit new story goal")
         if (self.intent in {"continue_goal", "revise_goal"}) != (self.master_run_id is not None):
             raise ValueError("Existing goals must be bound explicitly")
+        if self.delivered_film_base is not None and self.intent != "create_goal":
+            raise ValueError("An existing delivery requires a new goal")
         if self.purpose is not None and self.intent != "continue_goal":
             raise ValueError("Discussion purpose requires an explicit existing goal")
         if self.intent == "revise_goal" and self.expected_run_revision is None:
@@ -832,7 +842,8 @@ class DirectorAgentService:
                 "scope_entity_id": thread.scope_entity_id,
                 "expected_versions": request.expected_versions,
                 "goal_planning": request.intent in {"create_goal", "revise_goal"},
-                "goal_revision": request.intent == "revise_goal",
+                "goal_revision": request.intent == "revise_goal"
+                or request.delivered_film_base is not None,
                 "deadline": deadline,
             }
         )
@@ -1371,7 +1382,22 @@ class DirectorAgentService:
                             details={"code": "MASTER_RUN_PLAN_STALE", "request_accepted": False},
                         )
                     turn.intent_snapshot = {**turn.intent_snapshot, "pending_film_basis": basis}
-                    if request.intent == "revise_goal":
+                    if request.delivered_film_base is not None:
+                        planner = await self._film_planner(session, project)
+                        source = await planner.freeze_delivered_film(
+                            request.delivered_film_base, thread_id=thread.id,
+                        )
+                        turn.intent_snapshot = {
+                            **turn.intent_snapshot,
+                            DELIVERED_FILM_INPUT: source.model_dump(mode="json"),
+                            "film_revision_bases": [FilmRevisionBase(
+                                kind="delivered", plan_id=source.base.plan_id,
+                                plan_revision=source.base.plan_revision,
+                                plan_hash=source.base.plan_hash,
+                                run_revision=source.run_revision,
+                            ).model_dump(mode="json")],
+                        }
+                    elif request.intent == "revise_goal":
                         planner = await self._film_planner(session, project)
                         turn.intent_snapshot = {
                             **turn.intent_snapshot,
@@ -2755,10 +2781,21 @@ class DirectorAgentService:
                 session, turn=turn, project=project, plan=plan,
             )
             limit = AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes
-            return read_film_plan_section(
-                CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film")),
-                request=request, content_bytes=min(4096, limit // 8),
+            film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
+            first_frames = []
+            if request.base.kind == "delivered":
+                original = delivered_film_input(turn.intent_snapshot)
+                if original is None:
+                    raise delivered_film_stale()
+                film, _, frames = await planner.delivered_revision_content(original, plan)
+                first_frames = [
+                    frame.choice for frame in frames
+                    if request.episode_number in (None, frame.choice.episode_number)
+                ]
+            result = read_film_plan_section(
+                film, request=request, content_bytes=min(4096, limit // 8),
             )
+            return result.model_copy(update={"delivered_first_frames": first_frames})
 
         async def read_history(
             session: AsyncSession,

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.api.public_metadata import public_film_plan_data, public_source_metadata
+from app.contracts.delivered_film import DeliveredFilmBase
 from app.contracts.delivery_verification import (
     AppliedEpisodeReceipt,
     DeliveryPackage,
@@ -20,6 +21,7 @@ from app.director.complete_film_plan import (
     CompleteFilmStepPreview,
     FilmStepKey,
 )
+from app.director.delivered_film import delivered_film_input
 from app.director.film_revision import FilmRevisionBase, FilmRevisionDiff
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
@@ -98,6 +100,7 @@ class PlanRead(BaseModel):
     decision_status: str
     complete_film: CompleteFilmPreview | None = None
     film_revision: FilmRevisionDiff | None = None
+    delivered_film_base: DeliveredFilmBase | None = None
     source_evidence_redacted: bool = False
 
 
@@ -148,6 +151,7 @@ async def _plan_read(
     assert item is not None
     data = public_film_plan_data(plan.plan_data)
     preview, preview_redacted = _public_film_preview(await service.complete_film_preview(plan))
+    original = delivered_film_input(plan.plan_data)
     return PlanRead.model_validate(
         {
             **{
@@ -155,7 +159,7 @@ async def _plan_read(
                 for key in PlanRead.model_fields
                 if key not in {
                     "proposal_id", "decision_status", "complete_film", "film_revision",
-                    "plan_data", "source_evidence_redacted",
+                    "plan_data", "source_evidence_redacted", "delivered_film_base",
                 }
             },
             "proposal_id": item.proposal_id,
@@ -163,6 +167,7 @@ async def _plan_read(
             "plan_data": data.values,
             "complete_film": preview,
             "film_revision": plan.plan_data.get("film_revision"),
+            "delivered_film_base": original.base if original is not None else None,
             "source_evidence_redacted": data.source_evidence_redacted or preview_redacted,
         }
     )

@@ -12,6 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
+from app.contracts.delivered_film import (
+    DeliveredEpisodeEvidence,
+    DeliveredEpisodeSnapshot,
+    DeliveredFirstFrameBinding,
+    DeliveredRenderMedia,
+)
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
@@ -27,11 +33,15 @@ from app.contracts.production_film import (
     FilmShotTarget,
 )
 from app.contracts.shot_reference import ShotReferenceIntent
-from app.execution.models import Artifact
+from app.execution.models import Artifact, NodeRun
 from app.production.planned_selection import (
     PlannedTechnicalSelection,
     matches_planned_first_frame,
     require_planned_selection,
+)
+from app.production.series_delivery import (
+    read_original_film_delivery,
+    require_delivered_render_media,
 )
 from app.shared.errors import ConflictError, ValidationAppError
 
@@ -441,12 +451,19 @@ async def require_film_first_frame(
         or receipt.get("node_run_id") != str(evidence.candidate_node_run_id)
     ):
         raise unavailable
+    return await _current_film_frame(session, evidence)
+
+
+async def _current_film_frame(
+    session: AsyncSession, evidence: PlannedTechnicalSelection,
+) -> tuple[ShotReferenceIntent, int]:
+    unavailable = _first_frame_unavailable()
     await require_planned_selection(session, evidence)
     if (
         await _previous_formal(
             session,
-            project_id=scope.project_id,
-            shot_id=shot_id,
+            project_id=evidence.execution.project_id,
+            shot_id=evidence.shot_id,
             stage="image_keyframe",
         )
         != evidence.artifact_id
@@ -455,7 +472,7 @@ async def require_film_first_frame(
     artifact = await session.scalar(
         select(Artifact)
         .where(
-            Artifact.project_id == scope.project_id,
+            Artifact.project_id == evidence.execution.project_id,
             Artifact.id == evidence.artifact_id,
             Artifact.artifact_type == "image",
             Artifact.content_hash == evidence.artifact_hash,
@@ -472,7 +489,50 @@ async def require_film_first_frame(
         artifact_id=artifact.id,
         fingerprint=artifact.content_hash,
         mime_type=artifact.mime_type,
-    ), version
+    ), evidence.input_shot_version + 1
+
+
+async def require_delivered_first_frame(
+    session: AsyncSession, *, project_id: UUID, actor_id: UUID, shot_id: UUID,
+    binding: DeliveredFirstFrameBinding,
+) -> tuple[ShotReferenceIntent, int]:
+    """Verify the actual image referenced by a different run's completed video."""
+    original = await read_original_film_delivery(
+        session, project_id=project_id, evidence=binding.original,
+    )
+    video = binding.video
+    clip = next((item for item in original.timeline["clips"] if item["id"] == video.clip_id), None)
+    if (
+        video.source_kind != "shot_formal" or video.shot_id != shot_id or clip is None
+        or clip["source"].get("artifact_id") != str(video.artifact_id)
+        or clip["selection_snapshot"].get("artifact_hash") != video.artifact_hash
+    ):
+        raise _first_frame_unavailable()
+    frame = PlannedTechnicalSelection.model_validate(binding.frame_selection)
+    proof = next((
+        item for raw in original.technical_selections
+        if (item := PlannedTechnicalSelection.model_validate(raw)).stage == "video"
+        and item.shot_id == shot_id and item.artifact_id == video.artifact_id
+        and item.artifact_hash == video.artifact_hash
+    ), None)
+    if (
+        proof is None or proof.execution.project_id != project_id
+        or proof.execution.actor_id != actor_id or frame.execution.project_id != project_id
+        or frame.execution.actor_id != actor_id or frame.shot_id != shot_id
+        or frame.stage != "image_keyframe"
+    ):
+        raise _first_frame_unavailable()
+    await require_planned_selection(session, proof)
+    reference, version = await _current_film_frame(session, frame)
+    workbench = await session.scalar(select(NodeRun.input_snapshot["workbench_plan"]).where(
+        NodeRun.id == proof.candidate_node_run_id, NodeRun.project_id == project_id,
+    ).with_for_update(read=True))
+    if not matches_planned_first_frame(
+        workbench, artifact_id=frame.artifact_id, artifact_hash=frame.artifact_hash,
+        mime_type=reference.mime_type,
+    ):
+        raise _first_frame_unavailable()
+    return reference, version
 
 
 async def _matches_film_reference_approval(
@@ -548,6 +608,7 @@ async def _materialize_generation(
     expected: CompleteFilmGenerationFacts,
     scope: PlannedExecution | None = None,
     first_frame_receipt: dict[str, object] | None = None,
+    delivered_first_frame: DeliveredFirstFrameBinding | None = None,
 ) -> ExecutionBody:
     """Compile the concrete target against the previously approved production scope."""
     from app.production.application.commands import execution_input
@@ -562,16 +623,22 @@ async def _materialize_generation(
             scope is None
             or expected.reference_scope is None
             or expected.reference_scope.generation_key != generation.first_frame.generation_key
+            or expected.reference_scope.source != generation.first_frame.source
         ):
             raise ConflictError(
                 "方案缺少已批准的首帧来源。", details={"code": "COMPLETE_FILM_PLAN_STALE"}
             )
-        reference, source_version = await require_film_first_frame(
-            session,
-            scope=scope,
-            shot_id=shot_id,
-            receipt=first_frame_receipt,
-        )
+        if generation.first_frame.source == "delivered_plan_formal_keyframe":
+            if delivered_first_frame is None or first_frame_receipt is not None:
+                raise _first_frame_unavailable()
+            reference, source_version = await require_delivered_first_frame(
+                session, project_id=scope.project_id, actor_id=actor_id, shot_id=shot_id,
+                binding=delivered_first_frame,
+            )
+        else:
+            reference, source_version = await require_film_first_frame(
+                session, scope=scope, shot_id=shot_id, receipt=first_frame_receipt,
+            )
         version = max(version, source_version)
     command = ExecutionPlanBody(
         stage=body.stage,
@@ -640,6 +707,45 @@ class FilmProduction:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def original_delivery(
+        self, *, project_id: UUID, evidence: DeliveredEpisodeEvidence,
+        require_current_use: bool = False,
+    ) -> DeliveredEpisodeSnapshot:
+        return await read_original_film_delivery(
+            self._session, project_id=project_id, evidence=evidence,
+            require_current_use=require_current_use,
+        )
+
+    async def require_delivered_media(
+        self, *, project_id: UUID, actor_id: UUID, media: DeliveredRenderMedia,
+    ) -> None:
+        await require_delivered_render_media(
+            self._session, project_id=project_id, actor_id=actor_id, media=media,
+        )
+
+    async def require_delivered_first_frame(
+        self, *, project_id: UUID, actor_id: UUID, shot_id: UUID,
+        binding: DeliveredFirstFrameBinding, model_binding_id: UUID,
+    ) -> None:
+        from app.production.media_egress import media_egress_preview
+
+        reference, _ = await require_delivered_first_frame(
+            self._session, project_id=project_id, actor_id=actor_id, shot_id=shot_id,
+            binding=binding,
+        )
+        assert reference.artifact_id is not None
+        admission = await media_egress_preview(
+            self._session, project=await self._project(project_id), binding_id=model_binding_id,
+            purpose="video_generation", artifact_ids=[reference.artifact_id], lock=True,
+        )
+        if admission.blockers or not admission.source_eligibility.allowed:
+            raise ValidationAppError(
+                "原作首帧没有当前模型的制作及外发许可。",
+                details={
+                    "code": admission.blockers[0] if admission.blockers else "SOURCE_USE_BLOCKED",
+                },
+            )
+
     async def _project(self, project_id: UUID) -> Project:
         project = await self._session.get(Project, project_id)
         if project is None or project.deleted_at is not None:
@@ -679,6 +785,7 @@ class FilmProduction:
         facts: CompleteFilmGenerationFacts,
         scope: PlannedExecution | None,
         first_frame_receipt: dict[str, object] | None,
+        delivered_first_frame: DeliveredFirstFrameBinding | None = None,
     ) -> ExecutionBody:
         return await _materialize_generation(
             self._session,
@@ -689,6 +796,7 @@ class FilmProduction:
             expected=facts,
             scope=scope,
             first_frame_receipt=first_frame_receipt,
+            delivered_first_frame=delivered_first_frame,
         )
 
     async def require_selection(self, proof: dict[str, object]) -> None:

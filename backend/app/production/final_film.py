@@ -26,6 +26,11 @@ from app.access.models import Project, ProjectCreativeProfile
 from app.assets.models import Shot
 from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
+from app.contracts.delivered_film import (
+    DELIVERED_RENDER_MEDIA,
+    DELIVERED_TECHNICAL_SELECTIONS,
+    DeliveredRenderMedia,
+)
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import PlannedMediaSourceProof
@@ -60,6 +65,7 @@ from app.production.render_context_provenance import (
     complete_render_context_grants,
     read_render_context,
 )
+from app.production.series_delivery import require_delivered_render_media
 from app.providers.voice_config import freeze_project_voice
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.errors import (
@@ -1345,12 +1351,18 @@ async def _assert_delivery_reviews(
     refs: list[_TimelineRef],
     document: dict[str, Any],
     technical_selections: tuple[PlannedTechnicalSelection, ...] = (),
+    delivered_selections: tuple[PlannedTechnicalSelection, ...] = (),
 ) -> None:
     """Check exact review evidence for each Formal source in the frozen timeline."""
     from app.production.review_gate import evaluate_artifact_admission
 
     planned_targets = await _assert_planned_formal_selections(
         session, project_id, document, technical_selections,
+    )
+    planned_targets.update(
+        (item.shot_id, item.artifact_id,
+         "formal_keyframe" if item.stage == "image_keyframe" else "formal_video")
+        for item in delivered_selections
     )
     targets = [(ref.shot_id, ref.artifact_id, "formal_video") for ref in refs]
     targets.extend((shot, artifact, "formal_keyframe") for shot, artifact in _keyframes(document))
@@ -1773,6 +1785,7 @@ async def queue_final_film_render(
     name: str,
     planned_execution: PlannedExecution | None = None,
     technical_selections: tuple[PlannedTechnicalSelection, ...] = (),
+    delivered_media: DeliveredRenderMedia | None = None,
     render_context: RenderContextSourceEvidence | None = None,
     resolve_context: ManualRenderContextResolver | None = None,
 ) -> FinalFilmJobRead:
@@ -1788,6 +1801,10 @@ async def queue_final_film_render(
         for selection in technical_selections
     ):
         raise ValidationAppError("正式选用证据与批准的导出范围不一致")
+    if delivered_media is not None and (
+        planned_execution is None or delivered_media.original.edit_session_id != edit_session_id
+    ):
+        raise ValidationAppError("原作正式素材必须经新目标的精确批准。")
     original = None
     if idempotency_key:
         original = await existing_film_command(
@@ -1855,9 +1872,13 @@ async def queue_final_film_render(
             session, project_id=project_id, refs=refs, saved_typed=typed
         )
     }
+    delivered_selections = await require_delivered_render_media(
+        session, project_id=project_id, actor_id=actor_id, media=delivered_media,
+    ) if delivered_media is not None else ()
     await _assert_delivery_reviews(
         session, project_id=project_id, refs=refs, document=edit_session.timeline,
         technical_selections=technical_selections,
+        delivered_selections=delivered_selections,
     )
     metadata = (edit_session.timeline or {}).get("metadata")
     timeline: dict[str, Any] = {
@@ -1890,6 +1911,11 @@ async def queue_final_film_render(
     if technical_selections:
         request_payload["technical_selections"] = [
             selection.model_dump(mode="json") for selection in technical_selections
+        ]
+    if delivered_media is not None:
+        request_payload[DELIVERED_RENDER_MEDIA] = delivered_media.model_dump(mode="json")
+        request_payload[DELIVERED_TECHNICAL_SELECTIONS] = [
+            item.model_dump(mode="json") for item in delivered_selections
         ]
     if render_context is not None:
         request_payload[RENDER_CONTEXT_SOURCE_EVIDENCE] = render_context.model_dump(mode="json")

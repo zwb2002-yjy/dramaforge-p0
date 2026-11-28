@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
+from app.assets.from_artifact_service import read_media_source
 from app.assets.models import (
     Episode,
     Scene,
@@ -23,7 +24,20 @@ from app.assets.private_edit_media import read_private_edit_media
 from app.assets.public_asset_models import ProjectPublicAssetLink
 from app.assets.public_assets import PublicAssetService
 from app.assets.public_edit_media import read_public_edit_media
-from app.assets.script_import import ParsedScript, parse_script_markdown, script_text_size_error
+from app.assets.script_import import (
+    ParsedScene,
+    ParsedScript,
+    ParsedShot,
+    parse_script_markdown,
+    script_text_size_error,
+)
+from app.contracts.delivered_film import (
+    DeliveredEpisodeEvidence,
+    DeliveredFirstFrameBinding,
+    DeliveredMediaBinding,
+    DeliveredMediaSource,
+)
+from app.contracts.film_story_additions import FilmNewShot, FilmSceneAddition, FilmStoryAddition
 from app.contracts.film_story_updates import (
     EpisodeStoryText,
     FilmStoryMember,
@@ -75,7 +89,10 @@ class GeneratedFilmSource(BaseModel):
 
 
 def film_generation_dependencies(generation: CompleteFilmGenerationInput) -> tuple[str, ...]:
-    if isinstance(generation, CompleteFilmDraftGeneration) and generation.first_frame:
+    if (
+        isinstance(generation, CompleteFilmDraftGeneration) and generation.first_frame
+        and generation.first_frame.source == "approved_plan_formal_keyframe"
+    ):
         return tuple(dict.fromkeys((*generation.after, generation.first_frame.generation_key)))
     return tuple(generation.after)
 
@@ -83,7 +100,7 @@ def film_generation_dependencies(generation: CompleteFilmGenerationInput) -> tup
 class CompleteFilmClip(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
-    source: ClipSource | GeneratedFilmSource
+    source: ClipSource | GeneratedFilmSource | DeliveredMediaSource
     duration_seconds: float = Field(gt=0, allow_inf_nan=False)
     source_in_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
     source_out_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
@@ -140,6 +157,10 @@ class CompleteFilmEpisodeInput(BaseModel):
         for command in self.generations:
             if not isinstance(command, CompleteFilmDraftGeneration) or command.first_frame is None:
                 continue
+            if command.first_frame.source == "delivered_plan_formal_keyframe":
+                if (command.draft_shot.slot, "image_keyframe") in targets:
+                    raise ValueError("同次新关键帧不能覆盖已引用原作首帧。")
+                continue
             source = commands.get(command.first_frame.generation_key)
             if (
                 not isinstance(source, CompleteFilmDraftGeneration)
@@ -181,6 +202,7 @@ class CompleteFilmPlanInput(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     episodes: list[CompleteFilmEpisodeInput] = Field(min_length=1)
     story_updates: list[FilmStoryUpdate] = Field(default_factory=list)
+    story_additions: list[FilmStoryAddition] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
     def unique_episode_scope(self) -> Self:
@@ -260,6 +282,8 @@ class CompleteFilmEpisodePreview(CompleteFilmEpisodeInput):
     changes: CompleteFilmChanges
     steps: list[CompleteFilmStepPreview]
     story_updates: list[FilmStoryUpdatePreview]
+    retained_delivery: DeliveredEpisodeEvidence | None = None
+    story_additions: list[FilmStoryAddition] = Field(default_factory=list)
 
 
 class CompleteFilmPreview(BaseModel):
@@ -350,6 +374,8 @@ def film_episode_key(episode_number: int) -> str:
 def complete_film_workflows(
     project_id: UUID,
     film: CompleteFilmPlanInput,
+    *,
+    retained_episodes: frozenset[int] = frozenset(),
 ) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
     from app.director.business_flows import project_flow
 
@@ -360,6 +386,8 @@ def complete_film_workflows(
     dependencies: list[dict[str, str]] = []
     for episode in film.episodes:
         number = episode.episode_number
+        if number in retained_episodes:
+            continue
         delivery_key = film_episode_key(number)
         for generation in episode.generations:
             key = film_media_key(number, generation.key)
@@ -414,18 +442,31 @@ async def freeze_timeline(
     actor: User,
     film: CompleteFilmEpisodeInput,
     production: ProductionFilmPort | None = None,
+    delivered_media: dict[str, DeliveredMediaBinding] | None = None,
 ) -> dict[str, object]:
     """Use the canonical timeline verifier and freeze exact export-eligible sources."""
     fixed = [
         (index, clip)
         for index, clip in enumerate(film.clips, 1)
-        if isinstance(clip.source, ClipSource)
+        if not isinstance(clip.source, GeneratedFilmSource)
     ]
+    sources = {}
+    for index, clip in fixed:
+        source = clip.source
+        if isinstance(source, DeliveredMediaSource):
+            binding = (delivered_media or {}).get(source.generation_key)
+            if binding is None:
+                raise ValidationAppError("成片片段没有绑定原作正式素材。")
+            source = ClipSource(
+                kind=binding.source_kind, shot_id=binding.shot_id, artifact_id=binding.artifact_id,
+            )
+        sources[index] = source
     draft: dict[str, object] = {
         "schema_version": 2,
         "clips": [
             {
                 **clip.model_dump(mode="json", exclude_none=True),
+                "source": sources[index].model_dump(mode="json", exclude_none=True),
                 "id": f"film-clip-{index}",
                 "order": contiguous_order,
                 "subtitle_enabled": bool(clip.subtitle),
@@ -436,11 +477,32 @@ async def freeze_timeline(
     }
     timeline = await normalize_timeline_for_save(session, project_id=project_id, timeline=draft)
     frozen = cast(list[dict[str, object]], timeline["clips"])
-    for (index, intent), clip in zip(fixed, frozen, strict=True):
-        clip["order"] = index
+    for (index, intent), frozen_clip in zip(fixed, frozen, strict=True):
+        frozen_clip["order"] = index
         source = intent.source
+        observed = cast(dict[str, object], frozen_clip["selection_snapshot"])
+        if isinstance(source, DeliveredMediaSource):
+            binding = (delivered_media or {})[source.generation_key]
+            original = await read_media_source(session, artifact_id=binding.artifact_id)
+            if (observed["artifact_id"], observed["artifact_hash"]) != (
+                str(binding.artifact_id), binding.artifact_hash,
+            ) or original is None or original.project_id != project_id:
+                raise ConflictError(
+                    "原作正式素材已变化。", details={"code": "DELIVERED_FILM_INPUT_STALE"},
+                )
+            if original.artifact_type == "video":
+                playable = original.duration_seconds
+                if playable is None or max(
+                    intent.source_out_seconds or 0,
+                    intent.source_in_seconds + intent.duration_seconds,
+                ) > playable + 0.001:
+                    raise ValidationAppError("片段超出原作视频的可用范围。")
+            elif intent.source_in_seconds != 0 or intent.source_out_seconds is not None:
+                raise ValidationAppError("静态图片片段只能指定显示时长。")
+            observed["display_name"] = "原作正式素材"
+            observed.pop("confirmed_at", None)
+            continue
         assert isinstance(source, ClipSource)
-        observed = cast(dict[str, object], clip["selection_snapshot"])
         if source.kind == "public_material":
             assert (
                 source.public_asset_link_id and source.publication_id and source.publication_item_id
@@ -666,6 +728,70 @@ async def require_film_story_updates(
     return previews
 
 
+def film_added_shot(
+    additions: list[FilmStoryAddition] | tuple[FilmStoryAddition, ...],
+    *, episode_id: UUID, scene_number: int, shot_number: int,
+) -> FilmNewShot | None:
+    for addition in additions:
+        if addition.parent.episode_id != episode_id or addition.scene_number != scene_number:
+            continue
+        shots = addition.shots if isinstance(addition, FilmSceneAddition) else [addition.shot]
+        if found := next((shot for shot in shots if shot.shot_number == shot_number), None):
+            return found
+    return None
+
+
+async def require_film_story_additions(
+    session: AsyncSession, *, project_id: UUID, film: CompleteFilmPlanInput,
+    story_before: dict[str, object], lock: bool = True,
+) -> None:
+    """An approved new row must still have its exact old parent and an empty slot."""
+    if not film.story_additions:
+        return
+    episodes = cast(dict[str, dict[str, object]], story_before["episodes"])
+    selected = {UUID(str(item["episode_id"])) for item in episodes.values()}
+    targets = {item.parent.episode_id for item in film.story_additions}
+    if targets - selected:
+        raise _story_stale()
+    total_shots = sum(
+        len(item.shots) if isinstance(item, FilmSceneAddition) else 1
+        for item in film.story_additions
+    )
+    if total_shots > 24:
+        raise ValidationAppError("单次制作计划最多新增 24 个镜头。")
+    for episode_id in sorted(targets):
+        rows = await read_film_story_members(
+            session, project_id=project_id, episode_id=episode_id, lock=lock,
+        )
+        members = {row.member.entity_id: row for row in rows}
+        occupied = {(row.scene_number, row.shot_number) for row in rows}
+        for addition in film.story_additions:
+            if addition.parent.episode_id != episode_id:
+                continue
+            original = members.get(addition.parent.entity_id)
+            if (original is None or original.member != addition.parent
+                    or original.episode_number != addition.episode_number):
+                raise _story_stale()
+            slot: tuple[int, int | None]
+            if isinstance(addition, FilmSceneAddition):
+                slot = (addition.scene_number, None)
+            else:
+                if original.scene_number != addition.scene_number:
+                    raise _story_stale()
+                slot = (addition.scene_number, addition.shot.shot_number)
+            if slot in occupied:
+                raise _story_stale()
+            occupied.add(slot)
+
+
+def _added_draft_shot(shot: FilmNewShot) -> ParsedShot:
+    return ParsedShot(
+        shot_number=shot.shot_number, shot_type=shot.shot_type, visual=shot.text.visual_description,
+        dialogue=shot.text.dialogue, camera_move=shot.camera_move,
+        duration_seconds=shot.duration_seconds,
+    )
+
+
 def _render_film_episode(draft: ParsedScript) -> str:
     lines = [f"# Episode {draft.episode_number} — {draft.title}", draft.synopsis]
     for scene in draft.scenes:
@@ -696,7 +822,10 @@ async def freeze_film_story_draft(
     ]:
         raise ValidationAppError("已采用的分集不能增删或重新排序。")
     updates = {item.before.entity_id: item.after for item in film.story_updates}
-    changed_episodes = {str(item.before.episode_id) for item in film.story_updates}
+    changed_episodes = {
+        *(str(item.before.episode_id) for item in film.story_updates),
+        *(str(item.parent.episode_id) for item in film.story_additions),
+    }
     output = []
     for episode, original in zip(film.episodes, previous.episodes, strict=True):
         current = parse_script_markdown(original.story_markdown)
@@ -710,6 +839,9 @@ async def freeze_film_story_draft(
             session, project_id=project_id,
             episode_id=UUID(actual_id), lock=True,
         )
+        additions = [
+            item for item in film.story_additions if str(item.parent.episode_id) == actual_id
+        ]
         loci = {(row.scene_number, row.shot_number): row for row in observed}
         if loci.keys() != {
             (None, None), *((scene.scene_number, None) for scene in current.scenes),
@@ -738,7 +870,17 @@ async def freeze_film_story_draft(
             synopsis = scene.synopsis
             if isinstance(after_scene, SceneStoryText) and after_scene != scene_state.text:
                 synopsis = after_scene.synopsis
+            shots.extend(_added_draft_shot(item.shot) for item in additions
+                         if not isinstance(item, FilmSceneAddition)
+                         and item.scene_number == scene.scene_number)
             scenes.append(replace(scene, shots=shots, synopsis=synopsis))
+        scenes.extend(ParsedScene(
+            scene_number=item.scene_number, location_name=item.location_name,
+            time_of_day=item.time_of_day, synopsis=item.text.synopsis,
+            shots=[_added_draft_shot(shot) for shot in item.shots],
+        ) for item in additions if isinstance(item, FilmSceneAddition))
+        if additions:
+            scenes.sort(key=lambda scene: scene.scene_number)
         draft = replace(current, scenes=scenes)
         original_text = observed[0].text
         episode_title = episode.title
@@ -911,6 +1053,7 @@ async def freeze_generation(
     generation: CompleteFilmGenerationInput,
     story_receipt: dict[str, object],
     story_updates: tuple[FilmStoryUpdate, ...] = (),
+    story_additions: tuple[FilmStoryAddition, ...] = (),
     production: ProductionFilmPort | None = None,
 ) -> CompleteFilmGenerationFacts:
     """Bind the stage to its declared storyboard before asking production to preview."""
@@ -952,13 +1095,23 @@ async def freeze_generation(
                     break
             source_prompt = (configured or "").strip() or visual.strip()
             source_duration = saved_shot.duration_seconds
+        declared = None
+        if saved_shot is None and story_additions and story_receipt:
+            declared = film_added_shot(
+                story_additions, episode_id=UUID(str(story_receipt["episode_id"])),
+                scene_number=slot.scene_number, shot_number=slot.shot_number,
+            )
+            if declared is not None:
+                prompt = declared.text.video_prompt if video else declared.text.image_prompt
+                source_prompt = prompt.strip() or declared.text.visual_description.strip()
+                source_duration = declared.duration_seconds
         duration = (
             body.output.duration_seconds if isinstance(body, CompleteFilmDraftExecution) else None
         )
         if (
             len(drafts) != 1
             or bool(story_receipt)
-            and saved_shot is None
+            and saved_shot is None and declared is None
             or source_prompt != body.prompt
             or duration is not None
             and source_duration != duration
@@ -992,6 +1145,7 @@ async def materialize_film_generation(
     facts: object,
     scope: PlannedExecution | None = None,
     first_frame_receipt: dict[str, object] | None = None,
+    delivered_first_frame: DeliveredFirstFrameBinding | None = None,
 ) -> tuple[UUID, ExecutionBody]:
     """The logical target can resolve only through the plan's committed Story receipt."""
     if isinstance(generation, CompleteFilmGeneration):
@@ -1014,5 +1168,6 @@ async def materialize_film_generation(
         facts=CompleteFilmGenerationFacts.model_validate(facts),
         scope=scope,
         first_frame_receipt=first_frame_receipt,
+        delivered_first_frame=delivered_first_frame,
     )
     return target.shot_id, body

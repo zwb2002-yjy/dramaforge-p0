@@ -4214,6 +4214,7 @@ export interface components {
             intent: "conversation" | "create_goal" | "continue_goal" | "supplement" | "revise_goal";
             /** Master Run Id */
             master_run_id?: string | null;
+            delivered_film_base?: components["schemas"]["DeliveredFilmBase"] | null;
             /** Predecessor Turn Id */
             predecessor_turn_id?: string | null;
             /** Expected Run Revision */
@@ -6298,7 +6299,7 @@ export interface components {
         /** CompleteFilmClip */
         CompleteFilmClip: {
             /** Source */
-            source: components["schemas"]["ClipSource"] | components["schemas"]["GeneratedFilmSource"];
+            source: components["schemas"]["ClipSource"] | components["schemas"]["GeneratedFilmSource"] | components["schemas"]["DeliveredMediaSource"];
             /** Duration Seconds */
             duration_seconds: number;
             /**
@@ -6451,6 +6452,9 @@ export interface components {
             steps: components["schemas"]["CompleteFilmStepPreview"][];
             /** Story Updates */
             story_updates: components["schemas"]["FilmStoryUpdatePreview"][];
+            retained_delivery?: components["schemas"]["DeliveredEpisodeEvidence"] | null;
+            /** Story Additions */
+            story_additions?: (components["schemas"]["FilmSceneAddition-Output"] | components["schemas"]["FilmShotAddition-Output"])[];
         };
         /** CompleteFilmFirstFrame */
         CompleteFilmFirstFrame: {
@@ -6465,9 +6469,9 @@ export interface components {
             /**
              * Source
              * @default approved_plan_formal_keyframe
-             * @constant
+             * @enum {string}
              */
-            source: "approved_plan_formal_keyframe";
+            source: "approved_plan_formal_keyframe" | "delivered_plan_formal_keyframe";
         };
         /** CompleteFilmFirstFrameApproval */
         CompleteFilmFirstFrameApproval: {
@@ -6482,9 +6486,9 @@ export interface components {
             /**
              * Source
              * @default approved_plan_formal_keyframe
-             * @constant
+             * @enum {string}
              */
-            source: "approved_plan_formal_keyframe";
+            source: "approved_plan_formal_keyframe" | "delivered_plan_formal_keyframe";
             /**
              * Max Count
              * @default 1
@@ -6574,6 +6578,8 @@ export interface components {
             episodes: components["schemas"]["CompleteFilmEpisodeInput"][];
             /** Story Updates */
             story_updates?: components["schemas"]["FilmStoryUpdate"][];
+            /** Story Additions */
+            story_additions?: (components["schemas"]["FilmSceneAddition-Input"] | components["schemas"]["FilmShotAddition-Input"])[];
         };
         /** CompleteFilmPlanRequest */
         CompleteFilmPlanRequest: {
@@ -6978,6 +6984,66 @@ export interface components {
             /** Csrf Token */
             csrf_token: string;
         };
+        /** DeliveredEpisodeEvidence */
+        DeliveredEpisodeEvidence: {
+            episode_number: components["schemas"]["PositiveVersion"];
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /**
+             * Edit Session Id
+             * Format: uuid
+             */
+            edit_session_id: string;
+            timeline_version: components["schemas"]["PositiveVersion"];
+            timeline_hash: components["schemas"]["Digest"];
+            /**
+             * Export Id
+             * Format: uuid
+             */
+            export_id: string;
+            /**
+             * Render Node Run Id
+             * Format: uuid
+             */
+            render_node_run_id: string;
+            /**
+             * Mp4 Artifact Id
+             * Format: uuid
+             */
+            mp4_artifact_id: string;
+            mp4_content_hash: components["schemas"]["Digest"];
+            /** Srt Artifact Id */
+            srt_artifact_id?: string | null;
+            srt_content_hash?: components["schemas"]["Digest"] | null;
+        };
+        /** DeliveredFilmBase */
+        DeliveredFilmBase: {
+            /**
+             * Master Run Id
+             * Format: uuid
+             */
+            master_run_id: string;
+            /**
+             * Plan Id
+             * Format: uuid
+             */
+            plan_id: string;
+            plan_revision: components["schemas"]["PositiveVersion"];
+            plan_hash: components["schemas"]["Digest"];
+        };
+        /** DeliveredMediaSource */
+        DeliveredMediaSource: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "delivered_media";
+            /** Generation Key */
+            generation_key: string;
+        };
         /** DeliveryPackage */
         DeliveryPackage: {
             /** Episode Id */
@@ -7056,6 +7122,7 @@ export interface components {
             /** Additional Result Origins */
             additional_result_origins?: string[];
         };
+        Digest: string;
         /** DirectorAgentMessageRead */
         DirectorAgentMessageRead: {
             research_ref?: components["schemas"]["ResearchDiscussionRef"] | null;
@@ -8450,13 +8517,35 @@ export interface components {
              */
             source_fragment_id: string;
         };
+        /** FilmNewShot */
+        "FilmNewShot-Input": {
+            shot_number: components["schemas"]["StorySlotNumber"];
+            /** Shot Type */
+            shot_type: string;
+            /** Camera Move */
+            camera_move: string;
+            /** Duration Seconds */
+            duration_seconds: number | string;
+            text: components["schemas"]["ShotStoryText"];
+        };
+        /** FilmNewShot */
+        "FilmNewShot-Output": {
+            shot_number: components["schemas"]["StorySlotNumber"];
+            /** Shot Type */
+            shot_type: string;
+            /** Camera Move */
+            camera_move: string;
+            /** Duration Seconds */
+            duration_seconds: string;
+            text: components["schemas"]["ShotStoryText"];
+        };
         /** FilmRevisionBase */
         FilmRevisionBase: {
             /**
              * Kind
              * @enum {string}
              */
-            kind: "pending" | "accepted";
+            kind: "pending" | "accepted" | "delivered";
             /**
              * Plan Id
              * Format: uuid
@@ -8475,7 +8564,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "replace_story_segment" | "replace_clip" | "replace_generation" | "update_formal_story";
+            kind: "replace_story_segment" | "replace_clip" | "replace_generation" | "update_formal_story" | "insert_clip" | "remove_clip" | "reorder_clips" | "add_formal_story" | "insert_generation";
             /** Episode Number */
             episode_number: number;
             /** Clip Ordinal */
@@ -8488,8 +8577,28 @@ export interface components {
             story_end?: number | null;
             /** Story Entity Id */
             story_entity_id?: string | null;
+            /** Story Scene Number */
+            story_scene_number?: number | null;
+            /** Story Shot Number */
+            story_shot_number?: number | null;
+            clip_impact?: components["schemas"]["FilmRevisionClipImpact"] | null;
             before: components["schemas"]["FilmRevisionValue"];
             after: components["schemas"]["FilmRevisionValue"];
+        };
+        /** FilmRevisionClipImpact */
+        FilmRevisionClipImpact: {
+            /** Before Count */
+            before_count: number;
+            /** After Count */
+            after_count: number;
+            /** Added Count */
+            added_count: number;
+            /** Removed Count */
+            removed_count: number;
+            /** Reordered Count */
+            reordered_count: number;
+            /** Removed Generation Keys */
+            removed_generation_keys: string[];
         };
         /** FilmRevisionDiff */
         FilmRevisionDiff: {
@@ -8523,6 +8632,66 @@ export interface components {
             summary: string;
             /** Truncated */
             truncated: boolean;
+        };
+        /** FilmSceneAddition */
+        "FilmSceneAddition-Input": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "scene";
+            parent: components["schemas"]["FilmStoryMember"];
+            episode_number: components["schemas"]["StorySlotNumber"];
+            scene_number: components["schemas"]["StorySlotNumber"];
+            /** Location Name */
+            location_name: string;
+            /** Time Of Day */
+            time_of_day: string;
+            text: components["schemas"]["SceneStoryText"];
+            /** Shots */
+            shots: components["schemas"]["FilmNewShot-Input"][];
+        };
+        /** FilmSceneAddition */
+        "FilmSceneAddition-Output": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "scene";
+            parent: components["schemas"]["FilmStoryMember"];
+            episode_number: components["schemas"]["StorySlotNumber"];
+            scene_number: components["schemas"]["StorySlotNumber"];
+            /** Location Name */
+            location_name: string;
+            /** Time Of Day */
+            time_of_day: string;
+            text: components["schemas"]["SceneStoryText"];
+            /** Shots */
+            shots: components["schemas"]["FilmNewShot-Output"][];
+        };
+        /** FilmShotAddition */
+        "FilmShotAddition-Input": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "shot";
+            parent: components["schemas"]["FilmStoryMember"];
+            episode_number: components["schemas"]["StorySlotNumber"];
+            scene_number: components["schemas"]["StorySlotNumber"];
+            shot: components["schemas"]["FilmNewShot-Input"];
+        };
+        /** FilmShotAddition */
+        "FilmShotAddition-Output": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "shot";
+            parent: components["schemas"]["FilmStoryMember"];
+            episode_number: components["schemas"]["StorySlotNumber"];
+            scene_number: components["schemas"]["StorySlotNumber"];
+            shot: components["schemas"]["FilmNewShot-Output"];
         };
         /** @enum {string} */
         FilmStoryKind: "episode" | "scene" | "shot";
@@ -10260,6 +10429,7 @@ export interface components {
             decision_status: string;
             complete_film?: components["schemas"]["CompleteFilmPreview"] | null;
             film_revision?: components["schemas"]["FilmRevisionDiff"] | null;
+            delivered_film_base?: components["schemas"]["DeliveredFilmBase"] | null;
             /**
              * Source Evidence Redacted
              * @default false
@@ -10307,6 +10477,7 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        PositiveVersion: number;
         /** PreparationOperation */
         PreparationOperation: {
             /** Operation Key */
@@ -13875,6 +14046,7 @@ export interface components {
             /** Operations */
             operations: components["schemas"]["StoryOperationRead"][];
         };
+        StorySlotNumber: number;
         /**
          * SubmissionDiagnostics
          * @description Observed submission boundary, never a claim of billing or inference.

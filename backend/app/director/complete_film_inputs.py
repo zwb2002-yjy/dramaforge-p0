@@ -5,7 +5,7 @@ from hashlib import sha256
 from typing import Literal, cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import ProjectCreativeProfile
@@ -27,17 +27,23 @@ async def require_open_film_generation_slot(
     """An old in-flight or ambiguous submission still occupies its exact slot."""
     attempt = DirectorBusinessFlowStepAttempt
     rows = list(await session.scalars(select(attempt).where(
-        attempt.project_id == project_id, attempt.supervisor_run_id == run_id,
+        attempt.project_id == project_id,
         attempt.action_key == "complete_film.generate_media",
-        attempt.input_snapshot["episode_number"].as_integer() == episode_number,
+        or_(
+            and_(attempt.receipt_ref["shot_id"].as_string() == str(shot_id),
+                 attempt.receipt_ref["stage"].as_string() == stage),
+            attempt.input_snapshot["episode_number"].as_integer() == episode_number,
+        ),
     ).execution_options(populate_existing=True)))
     candidates = []
     for row in rows:
         facts = row.receipt_ref or {}
         recorded = (facts.get("shot_id"), facts.get("stage"))
         if recorded == (str(shot_id), stage) or (
-            None in recorded and (row.unresolved_external or
-                                  row.input_snapshot.get("generation_key") == generation_key)
+            None in recorded and (row.unresolved_external or (
+                row.supervisor_run_id == run_id
+                and row.input_snapshot.get("generation_key") == generation_key
+            ))
         ):
             candidates.append(row)
     node_ids = tuple(row.node_run_id for row in candidates if row.node_run_id is not None)

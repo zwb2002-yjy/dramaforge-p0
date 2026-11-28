@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import Shot
+from app.contracts.delivered_film import DELIVERED_RENDER_MEDIA, DELIVERED_TECHNICAL_SELECTIONS
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
@@ -23,12 +24,22 @@ from app.director.business_flow_models import (
     DirectorBusinessFlowStepAttempt,
 )
 from app.director.complete_film_inputs import require_complete_film_episode_input
+from app.director.delivered_film import (
+    delivered_film_input,
+    delivered_first_frame,
+    delivered_render_media,
+    retained_film_deliveries,
+)
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.plan_retirement import is_retired_film_plan, retired_film_plan
 from app.director.planned_dispatch import planned_execution_expired, require_planned_execution
 from app.execution.models import NodeRun
-from app.production.film_port import require_film_first_frame
+from app.production.film_port import require_delivered_first_frame, require_film_first_frame
 from app.production.planned_selection import PlannedTechnicalSelection, matches_planned_first_frame
+from app.production.series_delivery import (
+    read_original_film_delivery,
+    require_delivered_render_media,
+)
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import (
     PLAN_SOURCE_BASIS,
@@ -88,6 +99,23 @@ async def _require_current_first_frame(
     if generation is None:
         raise planned_execution_expired()
     if not isinstance(generation, CompleteFilmDraftGeneration) or generation.first_frame is None:
+        return
+    if original := delivered_first_frame(
+        delivered_film_input(plan.plan_data), episode_number=episode.episode_number,
+        generation=generation,
+    ):
+        reference, source_version = await require_delivered_first_frame(
+            session, project_id=scope.project_id, actor_id=scope.actor_id, shot_id=shot_id,
+            binding=original,
+        )
+        if (
+            shot_version < source_version or reference.artifact_id is None
+            or reference.fingerprint is None or not matches_planned_first_frame(
+                workbench, artifact_id=reference.artifact_id, artifact_hash=reference.fingerprint,
+                mime_type=reference.mime_type,
+            )
+        ):
+            raise planned_execution_expired()
         return
     frame_key = film_media_key(episode.episode_number, generation.first_frame.generation_key)
     source = await session.scalar(
@@ -239,6 +267,25 @@ async def require_planned_node_run(
         episode_number = story.get("episode_number")
         if type(episode_number) is not int:
             raise planned_execution_expired()
+        original_media = delivered_render_media(plan.plan_data, episode_number)
+        if original_media is not None:
+            # Distinct name: the adopt_media branch below binds ``proofs`` to a
+            # list of (selection, raw) pairs and mypy narrows per scope.
+            delivered_proofs = await require_delivered_render_media(
+                session, project_id=scope.project_id, actor_id=scope.actor_id, media=original_media,
+            )
+            if (
+                snapshot.get(DELIVERED_RENDER_MEDIA) != original_media.model_dump(mode="json")
+                or snapshot.get(DELIVERED_TECHNICAL_SELECTIONS)
+                != [proof.model_dump(mode="json") for proof in delivered_proofs]
+            ):
+                raise planned_execution_expired()
+        elif DELIVERED_RENDER_MEDIA in snapshot or DELIVERED_TECHNICAL_SELECTIONS in snapshot:
+            raise planned_execution_expired()
+        for retained in retained_film_deliveries(plan.plan_data).values():
+            await read_original_film_delivery(
+                session, project_id=scope.project_id, evidence=retained, require_current_use=True,
+            )
         await require_planned_render_sources(
             session, run, scope=scope, plan=plan, episode_number=episode_number,
         )

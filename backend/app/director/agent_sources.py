@@ -22,6 +22,7 @@ from app.assets.source_use import vision_source_revisions
 from app.assets.source_use_models import SourceUseRevision, SourceUseSubject
 from app.assets.vision_media import resolve_visual_source
 from app.assets.vision_public import public_media_context_source, public_visual_source
+from app.contracts.film_story_additions import FilmSceneAddition, FilmStoryAdditionReceipt
 from app.contracts.film_story_updates import (
     FilmStoryUpdateReceipt,
     ShotStoryText,
@@ -245,6 +246,7 @@ def _applied_members(
 async def _story_apply_items(
     session: AsyncSession, *, project: Project, actor_id: UUID, receipt: dict[str, object],
     action: Literal["create", "update"],
+    mixed_revision: bool = False,
 ) -> list[DirectorProposalItem]:
     raw_ids = receipt.get("proposal_item_ids")
     if not isinstance(raw_ids, list) or not raw_ids:
@@ -266,7 +268,8 @@ async def _story_apply_items(
     if (
         proposal is None or {item.id for item in items} != item_ids or len(item_ids) != len(raw_ids)
         or any(
-            item.status != "accepted" or item.payload.get("action") != action for item in items
+            item.status != "accepted" or item.payload.get("action") not in
+            ({"create", "update"} if mixed_revision else {action}) for item in items
         )
     ):
         raise _unproven()
@@ -366,6 +369,7 @@ async def _story_update_plan(
     session: AsyncSession, *, project: Project, actor_id: UUID,
     attempt: DirectorBusinessFlowStepAttempt, receipt: dict[str, object],
     changes: Sequence[FilmStoryUpdateReceipt],
+    additions: Sequence[FilmStoryAdditionReceipt],
 ) -> DirectorMasterRunPlan:
     from app.director.complete_film_plan import (
         CompleteFilmPlanInput,
@@ -373,8 +377,10 @@ async def _story_update_plan(
         film_story_document,
     )
     from app.director.proposal_commands import (
+        FILM_STORY_ADDITION_PAYLOAD,
         FILM_STORY_DOCUMENT_PAYLOAD,
         FILM_STORY_UPDATE_PAYLOAD,
+        film_story_addition_id,
     )
 
     plan, _ = await _approved_story_attempt_plan(
@@ -393,17 +399,49 @@ async def _story_update_plan(
         change.before.entity_id for change in changes
     } != updates.keys():
         raise _unproven()
-    proposal_refs = {change.proposal_item_id for change in changes if change.proposal_item_id}
+    if [added.addition for added in additions] != film.story_additions:
+        raise _unproven()
+    proposal_refs = {
+        *(change.proposal_item_id for change in changes if change.proposal_item_id),
+        *(item for added in additions for item in added.proposal_item_ids),
+    }
     items: list[DirectorProposalItem] = []
     if proposal_refs:
         items = await _story_apply_items(
             session, project=project, actor_id=actor_id, receipt=receipt, action="update",
+            mixed_revision=bool(additions),
         )
         if {str(item.payload.get("idempotency_key")) for item in items} != {attempt.command_key}:
             raise _unproven()
     elif "proposal_id" in receipt or "proposal_item_ids" in receipt:
         raise _unproven()
     by_item = {item.id: item for item in items}
+    for added in additions:
+        addition = added.addition
+        positions: list[int | None] = (
+            [None, *(shot.shot_number for shot in addition.shots)]
+            if isinstance(addition, FilmSceneAddition) else [addition.shot.shot_number]
+        )
+        for position, member, item_id in zip(
+            positions, added.members, added.proposal_item_ids, strict=True,
+        ):
+            item = by_item.get(item_id)
+            identity = film_story_addition_id(project.id, attempt.command_key, addition, position)
+            if (
+                item is None or item.command != f"story.upsert_{member.kind}"
+                or item.expected_target_version is not None
+                or item.payload.get("action") != "create"
+                or item.payload.get("key") != str(identity)
+                or item.payload.get("shot_number") != position
+                or item.payload.get(FILM_STORY_ADDITION_PAYLOAD) != addition.model_dump(mode="json")
+                or member.entity_id != identity or member.version != 1
+                or not _applied_members(receipt, {
+                    (member.kind, identity): StoryEntityVersion(
+                        kind=member.kind, id=identity, version=member.version,
+                    ),
+                })
+            ):
+                raise _unproven()
     for change in changes:
         update = updates[change.before.entity_id]
         previous = old[change.before.entity_id]
@@ -431,6 +469,7 @@ async def _story_update_plan(
             item = by_item.get(change.proposal_item_id)
             if (
                 item is None or item.command != f"story.upsert_{update.before.kind}"
+                or item.payload.get("action") != "update"
                 or item.expected_target_version != update.before.version
                 or item.payload.get(FILM_STORY_UPDATE_PAYLOAD) != update.model_dump(mode="json")
             ):
@@ -454,6 +493,7 @@ async def _story_update_plan(
             [document_item] = document_items
             if (
                 document_item.payload.get(FILM_STORY_DOCUMENT_PAYLOAD) != original_document
+                or document_item.payload.get("action") != "update"
                 or document_item.payload.get("raw_text") != raw
                 or document.get("script_document_id") == original_document["script_document_id"]
             ):
@@ -728,11 +768,14 @@ async def read_formal_story_refs(
                 changes = TypeAdapter(list[FilmStoryUpdateReceipt]).validate_python(
                     receipt["story_update_receipts"],
                 )
+                additions = TypeAdapter(list[FilmStoryAdditionReceipt]).validate_python(
+                    receipt.get("story_addition_receipts", []),
+                )
             except ValidationError as exc:
                 raise _unproven() from exc
             matching = {}
-            for change in changes:
-                after = change.after
+            for after in [*(change.after for change in changes),
+                          *(member for added in additions for member in added.members)]:
                 key = (after.kind, after.entity_id)
                 root = expected.get(key)
                 if root is not None and after.version <= root.version:
@@ -749,7 +792,7 @@ async def read_formal_story_refs(
                 continue
             plan = await _story_update_plan(
                 session, project=project, actor_id=actor_id, attempt=attempt,
-                receipt=receipt, changes=changes,
+                receipt=receipt, changes=changes, additions=additions,
             )
             original_updates.update((key, command) for key in matching)
         elif "episodes" in receipt and set(receipt) <= {"episodes", "document"}:

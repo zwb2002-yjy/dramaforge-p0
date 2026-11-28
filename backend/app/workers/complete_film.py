@@ -13,8 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown, parse_serial_draft
+from app.contracts.delivered_film import DeliveredFirstFrameBinding, DeliveredRenderMedia
 from app.contracts.domain_events import FormalSelected
+from app.contracts.film_story_additions import FilmSceneAddition, FilmStoryAdditionReceipt
 from app.contracts.film_story_updates import (
+    FilmStoryText,
     FilmStoryUpdateReceipt,
     ShotStoryText,
     film_story_text_hash,
@@ -41,13 +44,22 @@ from app.director.complete_film_plan import (
     materialize_film_generation,
     read_film_story_members,
     read_story_receipt,
+    require_film_story_additions,
     require_film_story_updates,
+)
+from app.director.delivered_film import (
+    delivered_film_input,
+    delivered_first_frame,
+    delivered_render_media,
+    retained_film_deliveries,
 )
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_commands import (
+    FILM_STORY_ADDITION_PAYLOAD,
     FILM_STORY_DOCUMENT_PAYLOAD,
     FILM_STORY_UPDATE_PAYLOAD,
+    film_story_addition_id,
     film_story_document_id,
     require_film_story_document,
 )
@@ -69,7 +81,11 @@ from app.production.application.events import (
     append_production_notice,
 )
 from app.production.application.run_facts import ProductionRunFacts
-from app.production.film_port import FilmProduction, require_film_first_frame
+from app.production.film_port import (
+    FilmProduction,
+    require_delivered_first_frame,
+    require_film_first_frame,
+)
 from app.production.final_film import (
     get_final_film_status,
     queue_final_film_render,
@@ -149,9 +165,16 @@ async def _assert_current_sources(
     actor: User,
     film: CompleteFilmEpisodeInput,
     timeline: dict[str, object],
+    delivered: DeliveredRenderMedia | None,
 ) -> None:
+    production = FilmProduction(session)
+    if delivered is not None:
+        await production.require_delivered_media(
+            project_id=project_id, actor_id=actor.id, media=delivered,
+        )
     current = await freeze_timeline(
-        session, project_id=project_id, actor=actor, film=film, production=FilmProduction(session),
+        session, project_id=project_id, actor=actor, film=film, production=production,
+        delivered_media=delivered.bindings if delivered is not None else None,
     )
     if current != timeline:
         raise _stale("方案中的剪辑来源或内容已变更，需要重新确认")
@@ -303,18 +326,26 @@ async def _apply_story_updates(
     ))
     if original is not None:
         receipt = original.receipt_ref
-        if not receipt or not receipt.get("story_update_receipts"):
+        if not receipt or not (
+            receipt.get("story_update_receipts") or receipt.get("story_addition_receipts")
+        ):
             raise _stale("原改稿命令缺少实际回执")
         return dict(receipt)
 
     episodes = cast(dict[str, dict[str, object]], story["episodes"])
     document = film_story_document(story)
-    touched = {update.before.episode_id for update in film.story_updates}
+    touched = {
+        *(update.before.episode_id for update in film.story_updates),
+        *(addition.parent.episode_id for addition in film.story_additions),
+    }
     async with session.begin_nested():
         await _lock_updated_story(
             session, project_id=project.id, episode_ids=touched, document=document,
         )
         await require_film_story_updates(
+            session, project_id=project.id, film=film, story_before=story, lock=False,
+        )
+        await require_film_story_additions(
             session, project_id=project.id, film=film, story_before=story, lock=False,
         )
         for prior_episode in episodes.values():
@@ -329,6 +360,29 @@ async def _apply_story_updates(
         before = await _story_states(session, project_id=project.id, episode_ids=touched)
         operations: list[ProposalItemInput] = []
         body_episodes: set[UUID] = set()
+        addition_ids = []
+        for addition in film.story_additions:
+            body_episodes.add(addition.parent.episode_id)
+            positions: list[int | None] = (
+                [None, *(shot.shot_number for shot in addition.shots)]
+                if isinstance(addition, FilmSceneAddition) else [addition.shot.shot_number]
+            )
+            identities = []
+            for position in positions:
+                identity = film_story_addition_id(
+                    project.id, scope.command_key, addition, position,
+                )
+                identities.append(identity)
+                operations.append(ProposalItemInput(
+                    command="story.upsert_scene" if position is None else "story.upsert_shot",
+                    payload={
+                        FILM_STORY_ADDITION_PAYLOAD: addition.model_dump(mode="json"),
+                        "action": "create", "shot_number": position,
+                    },
+                    expected_target_version=None, rationale="新增已确认的场景或镜头",
+                    action="create", key=str(identity),
+                ))
+            addition_ids.append((addition, identities))
         for update in film.story_updates:
             state = before[update.before.entity_id]
             if (
@@ -419,6 +473,20 @@ async def _apply_story_updates(
                 )
 
         after_states = await _story_states(session, project_id=project.id, episode_ids=touched)
+        additions = []
+        for addition, identities in addition_ids:
+            added = [after_states[identity].member for identity in identities]
+            expected: list[FilmStoryText] = (
+                [addition.text, *(shot.text for shot in addition.shots)]
+                if isinstance(addition, FilmSceneAddition) else [addition.shot.text]
+            )
+            if any(member.version != 1 or member.text_hash != film_story_text_hash(content)
+                   for member, content in zip(added, expected, strict=True)):
+                raise _stale("实际创建的内容与批准的新增段落不一致")
+            additions.append(FilmStoryAdditionReceipt(
+                addition=addition, members=tuple(added),
+                proposal_item_ids=tuple(item_ids[str(identity)] for identity in identities),
+            ).model_dump(mode="json"))
         changes = []
         for update in film.story_updates:
             actual = after_states[update.before.entity_id]
@@ -450,6 +518,7 @@ async def _apply_story_updates(
         return {
             **proposal_receipt, "document": final_document, "episodes": final_episodes,
             "story_update_receipts": changes, "story_update_command_key": scope.command_key,
+            **({"story_addition_receipts": additions} if additions else {}),
         }
 
 
@@ -489,6 +558,7 @@ async def _generate_media(
     generation_facts: object,
     story: dict[str, object],
     first_frame_receipt: dict[str, object] | None,
+    original_frame: DeliveredFirstFrameBinding | None,
 ) -> dict[str, object]:
     await _require_story_receipt(session, scope.project_id, story, all_shot_versions=False)
     shot_id, body = await materialize_film_generation(
@@ -500,6 +570,7 @@ async def _generate_media(
         facts=generation_facts,
         scope=scope,
         first_frame_receipt=first_frame_receipt,
+        delivered_first_frame=original_frame,
     )
     expected_version = cast(dict[str, int], story["shot_versions"]).get(str(shot_id))
     if first_frame_receipt is not None and expected_version is not None:
@@ -564,6 +635,7 @@ async def _adopt_media(
     story: dict[str, object],
     accepted: dict[str, object],
     first_frame_receipt: dict[str, object] | None,
+    original_frame: DeliveredFirstFrameBinding | None,
 ) -> dict[str, object] | None:
     expected_id = _generation_target(generation, story)
     if (
@@ -574,13 +646,18 @@ async def _adopt_media(
     expected_version = cast(dict[str, int], story["shot_versions"]).get(str(expected_id))
     stage = generation.execution.stage
     candidate_id = UUID(str(accepted["node_run_id"]))
-    if first_frame_receipt is not None and expected_id is not None and expected_version is not None:
-        reference, source_version = await require_film_first_frame(
-            session,
-            scope=scope,
-            shot_id=UUID(expected_id),
-            receipt=first_frame_receipt,
-        )
+    if (first_frame_receipt is not None or original_frame is not None) and (
+        expected_id is not None and expected_version is not None
+    ):
+        if original_frame is not None:
+            reference, source_version = await require_delivered_first_frame(
+                session, project_id=scope.project_id, actor_id=scope.actor_id,
+                shot_id=UUID(expected_id), binding=original_frame,
+            )
+        else:
+            reference, source_version = await require_film_first_frame(
+                session, scope=scope, shot_id=UUID(expected_id), receipt=first_frame_receipt,
+            )
         expected_version = max(expected_version, source_version)
         workbench = await session.scalar(
             select(NodeRun.input_snapshot["workbench_plan"])
@@ -831,6 +908,7 @@ async def _queue_export(
         name=title,
         planned_execution=scope,
         technical_selections=technical_selections,
+        delivered_media=delivered_render_media(plan.plan_data, episode_number),
         render_context=render_context,
     )
     return {**saved, "node_run_id": str(job.node_run_id), "story": story}
@@ -930,7 +1008,7 @@ async def execute_complete_film_step(
     if step_key == "apply_story":
         if episode_number is not None or generation_key is not None:
             raise _invalid("剧本方案必须按作品一次采用")
-        if film.story_updates:
+        if film.story_updates or film.story_additions:
             story_before = plan.plan_data.get("story_before")
             if not isinstance(story_before, dict) or "prior_story" in receipts:
                 raise _invalid("正式改稿缺少原采用剧本和版本")
@@ -979,8 +1057,13 @@ async def execute_complete_film_step(
         first_frame_receipt = (
             _prior(receipts, f"adopt_media:{generation.first_frame.generation_key}")
             if isinstance(generation, CompleteFilmDraftGeneration) and generation.first_frame
+            and generation.first_frame.source == "approved_plan_formal_keyframe"
             else None
         )
+        original_frame = delivered_first_frame(
+            delivered_film_input(plan.plan_data), episode_number=episode.episode_number,
+            generation=generation,
+        ) if isinstance(generation, CompleteFilmDraftGeneration) else None
         if step_key == "generate_media":
             facts = plan.plan_data.get("generation_facts")
             if not isinstance(facts, dict):
@@ -995,6 +1078,7 @@ async def execute_complete_film_step(
                 generation_facts=facts.get(film_media_key(episode.episode_number, generation.key)),
                 story=story,
                 first_frame_receipt=first_frame_receipt,
+                original_frame=original_frame,
             )
         return await _adopt_media(
             session,
@@ -1003,11 +1087,15 @@ async def execute_complete_film_step(
             story=story,
             accepted=_prior(receipts, "generate_media"),
             first_frame_receipt=first_frame_receipt,
+            original_frame=original_frame,
         )
     if generation_key is not None:
         raise _invalid("分集剪辑与交付步骤不能绑定单镜生成槽")
     if step_key in {"save_edit", "queue_export", "deliver"}:
-        await _assert_current_sources(session, project.id, actor, episode, timeline)
+        await _assert_current_sources(
+            session, project.id, actor, episode, timeline,
+            delivered_render_media(plan.plan_data, episode.episode_number),
+        )
         adopted: dict[str, PlannedTechnicalSelection] = {}
         shot_versions = dict(cast(dict[str, int], story["shot_versions"]))
         for item in episode.generations:
@@ -1030,6 +1118,10 @@ async def execute_complete_film_step(
         if step_key != "save_edit":
             await _require_story_receipt(session, project.id, current_story)
         if step_key == "deliver":
+            for original in retained_film_deliveries(plan.plan_data).values():
+                await FilmProduction(session).original_delivery(
+                    project_id=project.id, evidence=original, require_current_use=True,
+                )
             queued = _prior(receipts, "queue_export")
             if (
                 queued.get("episode_id") != story["episode_id"]

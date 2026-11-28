@@ -4,11 +4,17 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import NamedTuple
 
+from app.contracts.delivered_film import (
+    DELIVERED_FILM_INPUT,
+    DELIVERED_RENDER_MEDIA,
+    DELIVERED_TECHNICAL_SELECTIONS,
+)
 from app.shared.production_source_evidence import INTERNAL_PRODUCTION_SOURCE_FIELDS
 
 _SOURCE_FIELDS = INTERNAL_PRODUCTION_SOURCE_FIELDS | {
     "private_source_grants", "public_source_grants", "source_grants", "source_revisions",
     "source_admissions", "tool_source_bases",
+    DELIVERED_FILM_INPUT, DELIVERED_RENDER_MEDIA, DELIVERED_TECHNICAL_SELECTIONS,
 }
 _TIMELINE_OBSERVATIONS = (
     ("clips", "*", "selection_snapshot"),

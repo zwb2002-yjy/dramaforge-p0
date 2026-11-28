@@ -23,6 +23,7 @@ from app.assets.episodes import lock_episode_project, require_new_episode_capaci
 from app.assets.models import Asset, Episode, Scene, ScriptDocument, Shot
 from app.assets.schemas import save_shot_director_state
 from app.assets.version_service import AssetVersionService
+from app.contracts.film_story_additions import FilmSceneAddition, FilmStoryAddition
 from app.contracts.film_story_updates import (
     EpisodeStoryText,
     FilmStoryUpdate,
@@ -82,6 +83,7 @@ FORMAL_STORY_TEXT_COMMANDS = frozenset({
 })
 FILM_STORY_UPDATE_PAYLOAD = "_film_story_update"
 FILM_STORY_DOCUMENT_PAYLOAD = "_film_story_document"
+FILM_STORY_ADDITION_PAYLOAD = "_film_story_addition"
 
 
 class ProposalCommandError(ValidationAppError):
@@ -253,6 +255,70 @@ async def _apply_story_set_script_document(
 def film_story_document_id(scope: PlannedExecution) -> UUID:
     key = f"dramaforge:film-story-document:{scope.project_id}:{scope.command_key}"
     return uuid5(NAMESPACE_URL, key)
+
+
+def film_story_addition_id(
+    project_id: UUID, command_key: str, addition: FilmStoryAddition, shot_number: int | None,
+) -> UUID:
+    return uuid5(NAMESPACE_URL, (
+        f"dramaforge:film-story-addition:{project_id}:{command_key}:"
+        f"{addition.parent.episode_id}:{addition.scene_number}:{shot_number}"
+    ))
+
+
+async def _write_film_story_addition(
+    session: AsyncSession, *, scope: PlannedExecution, command: str,
+    addition: FilmStoryAddition, shot_number: int | None,
+) -> Scene | Shot:
+    from app.director.complete_film_plan import read_film_story_members
+
+    states = await read_film_story_members(
+        session, project_id=scope.project_id, episode_id=addition.parent.episode_id, lock=False,
+    )
+    parent = next((state for state in states if state.member == addition.parent), None)
+    if parent is None or parent.episode_number != addition.episode_number:
+        raise ProposalCommandError("新增段落的原父级已变化", details={"code": "PROPOSAL_STALE"})
+    if any((state.scene_number, state.shot_number) == (addition.scene_number, shot_number)
+           for state in states):
+        raise ProposalCommandError("新增段落的位置已被占用", details={"code": "PROPOSAL_STALE"})
+    identity = film_story_addition_id(scope.project_id, scope.command_key, addition, shot_number)
+    if shot_number is None:
+        if command != "story.upsert_scene" or not isinstance(addition, FilmSceneAddition):
+            raise ProposalCommandError("新增场景与批准内容不一致")
+        scene = Scene(
+            id=identity, episode_id=addition.parent.episode_id, scene_number=addition.scene_number,
+            location_name=addition.location_name, time_of_day=addition.time_of_day,
+            synopsis=addition.text.synopsis,
+        )
+        session.add(scene)
+        await session.flush()
+        return scene
+    if command != "story.upsert_shot":
+        raise ProposalCommandError("新增镜头与批准内容不一致")
+    added_scene_id: UUID | None
+    if isinstance(addition, FilmSceneAddition):
+        added_scene_id = film_story_addition_id(scope.project_id, scope.command_key, addition, None)
+        if not any(state.member.scene_id == added_scene_id and state.member.kind == "scene"
+                   for state in states):
+            raise ProposalCommandError("新增镜头缺少本命令真正创建的场景")
+        draft = next((item for item in addition.shots if item.shot_number == shot_number), None)
+    else:
+        if parent.scene_number != addition.scene_number:
+            raise ProposalCommandError("新增镜头不属于批准的原场景")
+        added_scene_id = addition.parent.scene_id
+        draft = addition.shot if addition.shot.shot_number == shot_number else None
+    if draft is None or added_scene_id is None:
+        raise ProposalCommandError("新增镜头未被该方案批准")
+    shot = Shot(
+        id=identity, project_id=scope.project_id, scene_id=added_scene_id,
+        shot_number=shot_number, shot_type=draft.shot_type, camera_move=draft.camera_move,
+        duration_seconds=draft.duration_seconds, visual_description=draft.text.visual_description,
+        dialogue=draft.text.dialogue, image_prompt=draft.text.image_prompt,
+        video_prompt=draft.text.video_prompt, status="draft", sort_order=shot_number,
+    )
+    session.add(shot)
+    await session.flush()
+    return shot
 
 
 async def require_film_story_document(
@@ -1034,7 +1100,8 @@ class ProposalCommandRegistry:
         if (
             scope is None or scope.project_id != project_id or scope.actor_id != self._actor_id
             or selected_item_id is None or payload.get("idempotency_key") != scope.command_key
-            or payload.get("action") != "update"
+            or payload.get("action") != ("create" if FILM_STORY_ADDITION_PAYLOAD in payload
+                                         else "update")
         ):
             raise ProposalCommandError("改稿命令需要本轮成片计划的实际授权")
         try:
@@ -1043,6 +1110,25 @@ class ProposalCommandRegistry:
             raise ProposalCommandError(
                 "改稿计划已失效", details={"code": "PROPOSAL_STALE"},
             ) from exc
+        if FILM_STORY_ADDITION_PAYLOAD in payload:
+            film = CompleteFilmPlanInput.model_validate(plan.plan_data["complete_film"])
+            raw = payload[FILM_STORY_ADDITION_PAYLOAD]
+            addition = next((item for item in film.story_additions
+                             if item.model_dump(mode="json") == raw), None)
+            shot_number = payload.get("shot_number")
+            if (
+                addition is None or expected_target_version is not None
+                or (shot_number is not None and type(shot_number) is not int)
+                or payload.get("key") != str(film_story_addition_id(
+                    project_id, scope.command_key, addition, shot_number,
+                ))
+                or FILM_STORY_DOCUMENT_PAYLOAD in payload or FILM_STORY_UPDATE_PAYLOAD in payload
+            ):
+                raise ProposalCommandError("新增镜头或场景与批准内容不一致")
+            return await _write_film_story_addition(
+                self._session, scope=scope, command=command,
+                addition=addition, shot_number=shot_number,
+            )
         if FILM_STORY_DOCUMENT_PAYLOAD in payload:
             before = plan.plan_data.get("story_before")
             if not isinstance(before, dict) or payload[FILM_STORY_DOCUMENT_PAYLOAD] != before.get(
@@ -1086,7 +1172,8 @@ class ProposalCommandRegistry:
                 f"unknown proposal command: {command}",
                 details={"code": "UNKNOWN_COMMAND"},
             )
-        if FILM_STORY_UPDATE_PAYLOAD in payload or FILM_STORY_DOCUMENT_PAYLOAD in payload:
+        if {FILM_STORY_UPDATE_PAYLOAD, FILM_STORY_DOCUMENT_PAYLOAD,
+            FILM_STORY_ADDITION_PAYLOAD}.intersection(payload):
             return await self._apply_frozen_story_item(
                 project_id=project_id, command=command, payload=payload,
                 expected_target_version=expected_target_version, selected_item_id=selected_item_id,

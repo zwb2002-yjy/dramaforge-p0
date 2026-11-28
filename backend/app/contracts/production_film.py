@@ -7,6 +7,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.contracts.delivered_film import (
+    DeliveredEpisodeEvidence,
+    DeliveredEpisodeSnapshot,
+    DeliveredFirstFrameBinding,
+    DeliveredRenderMedia,
+)
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody
@@ -81,7 +87,9 @@ class CompleteFilmFirstFrame(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     generation_key: FilmGenerationKey
     role: Literal["first_frame"] = "first_frame"
-    source: Literal["approved_plan_formal_keyframe"] = "approved_plan_formal_keyframe"
+    source: Literal["approved_plan_formal_keyframe", "delivered_plan_formal_keyframe"] = (
+        "approved_plan_formal_keyframe"
+    )
 
 
 class CompleteFilmDraftGeneration(CompleteFilmGenerationScope):
@@ -168,6 +176,20 @@ class FilmMediaDisplay:
 class ProductionFilmPort(Protocol):
     """Production reads and compile checks in the caller's existing transaction."""
 
+    async def require_delivered_media(
+        self, *, project_id: UUID, actor_id: UUID, media: DeliveredRenderMedia,
+    ) -> None: ...
+
+    async def require_delivered_first_frame(
+        self, *, project_id: UUID, actor_id: UUID, shot_id: UUID,
+        binding: DeliveredFirstFrameBinding, model_binding_id: UUID,
+    ) -> None: ...
+
+    async def original_delivery(
+        self, *, project_id: UUID, evidence: DeliveredEpisodeEvidence,
+        require_current_use: bool = False,
+    ) -> DeliveredEpisodeSnapshot: ...
+
     async def preview_generation(
         self,
         *,
@@ -187,6 +209,7 @@ class ProductionFilmPort(Protocol):
         facts: CompleteFilmGenerationFacts,
         scope: PlannedExecution | None,
         first_frame_receipt: dict[str, object] | None,
+        delivered_first_frame: DeliveredFirstFrameBinding | None = None,
     ) -> ExecutionBody: ...
 
     async def require_selection(self, proof: dict[str, object]) -> None: ...

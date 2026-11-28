@@ -40,9 +40,14 @@ import { ContentFields } from "../research/ResearchContent";
 import {
   ConversationGoalCard,
   DeliveryGoals,
+  type DeliveredFilmBase,
+  type GoalDeliveryRevision,
   type GoalDiscussion,
 } from "../director/DeliveryGoals";
-import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
+import {
+  AgentProposalCard,
+  DirectorAgentPanel,
+} from "../director/DirectorAgentPanel";
 import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
 import { queryKeys } from "../../lib/queryKeys";
 import {
@@ -66,8 +71,15 @@ import {
   type DirectionComparison,
   type StoryDirectionOption,
 } from "./api";
-import { StoryDirectionComparison, DirectionDiscussionSource } from "./StoryDirectionComparison";
-import { compareDirectionPrompt, directionsInReply, emptyDirection } from "./storyDirectionOptions";
+import {
+  StoryDirectionComparison,
+  DirectionDiscussionSource,
+} from "./StoryDirectionComparison";
+import {
+  compareDirectionPrompt,
+  directionsInReply,
+  emptyDirection,
+} from "./storyDirectionOptions";
 import type { components } from "../../shared/api/generated";
 import "./creative-direction.css";
 
@@ -78,7 +90,53 @@ type CreativeDirectionPanelProps = {
   shotScope?: ShotDirectorScope | null;
   onOpenModelSettings?: () => void;
 };
-type ConversationInput = Omit<components["schemas"]["AgentRequest"], "request_key">;
+type ConversationInput = Omit<
+  components["schemas"]["AgentRequest"],
+  "request_key"
+>;
+
+function sameDelivery(left: DeliveredFilmBase, right: DeliveredFilmBase) {
+  return (
+    left.master_run_id === right.master_run_id &&
+    left.plan_id === right.plan_id &&
+    left.plan_hash === right.plan_hash &&
+    left.plan_revision === right.plan_revision
+  );
+}
+
+function readDeliveryDraft(key: string | null): GoalDeliveryRevision | null {
+  if (!key) return null;
+  try {
+    const draft = JSON.parse(
+      sessionStorage.getItem(key) ?? "null",
+    ) as GoalDeliveryRevision | null;
+    const base = draft?.base;
+    if (
+      typeof draft?.goal !== "string" ||
+      typeof draft.source_thread_id !== "string" ||
+      typeof base?.master_run_id !== "string" ||
+      typeof base.plan_id !== "string" ||
+      typeof base.plan_hash !== "string" ||
+      !/^[a-f0-9]{64}$/.test(base.plan_hash) ||
+      !Number.isInteger(base.plan_revision) ||
+      base.plan_revision < 1
+    )
+      return null;
+    return draft;
+  } catch {
+    return null;
+  }
+}
+
+function readPendingMessage(key: string): ConversationInput | null {
+  try {
+    return JSON.parse(
+      sessionStorage.getItem(`${key}:body`) ?? "null",
+    ) as ConversationInput | null;
+  } catch {
+    return null;
+  }
+}
 
 const MEDIA_PROMPTS = [
   { label: "修改画面", text: "我想修改当前画面的" },
@@ -122,20 +180,32 @@ export function CreativeDirectionPanel({
   onOpenModelSettings,
 }: CreativeDirectionPanelProps) {
   const modelSettingsHref = `/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`;
-  const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
-  const workspaceMatches = !projectWorkspaceId || workspaceId === projectWorkspaceId;
+  const workspaceId = useSyncExternalStore(
+    subscribeSelectedWorkspaceId,
+    getSelectedWorkspaceId,
+  );
+  const workspaceMatches =
+    !projectWorkspaceId || workspaceId === projectWorkspaceId;
   const studio = useContext(StudioSelection);
   const selectedSubject = useContext(StudioSubjectContext);
   const selection = workspaceMatches ? studio?.attachment : null;
   const selectedPart = selection && "part" in selection ? selection.part : null;
   const discussion =
-    selection && ("research_ref" in selection || "knowledge_ref" in selection) ? selection : null;
-  const knowledge = discussion && "knowledge_ref" in discussion ? discussion : null;
-  const research = discussion && "research_ref" in discussion ? discussion : null;
+    selection && ("research_ref" in selection || "knowledge_ref" in selection)
+      ? selection
+      : null;
+  const knowledge =
+    discussion && "knowledge_ref" in discussion ? discussion : null;
+  const research =
+    discussion && "research_ref" in discussion ? discussion : null;
   const subject = workspaceMatches ? selectedSubject : null;
-  const scopedShot = subject?.context.selected_refs?.find((ref) => ref.kind === "shot")?.id;
+  const scopedShot = subject?.context.selected_refs?.find(
+    (ref) => ref.kind === "shot",
+  )?.id;
   const media =
-    !workspaceMatches || (subject && studio?.media?.shotId !== scopedShot) ? null : studio?.media;
+    !workspaceMatches || (subject && studio?.media?.shotId !== scopedShot)
+      ? null
+      : studio?.media;
   const preview = selection ? null : media;
   const shotDirty = Boolean(subject?.unsavedShot);
   const scopePending = Boolean(subject?.pending);
@@ -164,7 +234,8 @@ export function CreativeDirectionPanel({
     retry: false,
   });
   const existingThread =
-    discovery.data?.scope_type === "project" && discovery.data.scope_entity_id === projectId
+    discovery.data?.scope_type === "project" &&
+    discovery.data.scope_entity_id === projectId
       ? discovery.data.id
       : null;
   const threadId = workspaceMatches ? (existingThread ?? openedThread) : null;
@@ -179,12 +250,42 @@ export function CreativeDirectionPanel({
       ? `${storageKey}.${userId}.${workspaceId}.draft`
       : null;
   const composerReady = !projectWorkspaceId || Boolean(draftKey);
+  const deliveredDraftKey = draftKey ? `${draftKey}.delivered-film-base` : null;
+  const restoredDelivery = useMemo(
+    () => readDeliveryDraft(deliveredDraftKey),
+    [deliveredDraftKey],
+  );
+  const [deliveryDraft, setDeliveryDraft] = useState<{
+    key: string | null;
+    target: GoalDeliveryRevision | null;
+  } | null>(null);
+  const deliveredRevision = workspaceMatches
+    ? deliveryDraft?.key === deliveredDraftKey
+      ? deliveryDraft.target
+      : restoredDelivery
+    : null;
+  const setDeliveredRevision = useCallback(
+    (target: GoalDeliveryRevision | null) => {
+      setDeliveryDraft({ key: deliveredDraftKey, target });
+      if (!deliveredDraftKey) return;
+      if (target)
+        sessionStorage.setItem(deliveredDraftKey, JSON.stringify(target));
+      else sessionStorage.removeItem(deliveredDraftKey);
+    },
+    [deliveredDraftKey],
+  );
   const restored = useMemo(
     () => (draftKey ? (sessionStorage.getItem(draftKey) ?? "") : ""),
     [draftKey],
   );
-  const [localDraft, setLocalDraft] = useState<{ key: string | null; text: string } | null>(null);
-  const question = workspaceMatches && localDraft?.key === draftKey ? localDraft.text : restored;
+  const [localDraft, setLocalDraft] = useState<{
+    key: string | null;
+    text: string;
+  } | null>(null);
+  const question =
+    workspaceMatches && localDraft?.key === draftKey
+      ? localDraft.text
+      : restored;
   const composer = useContext(ProjectDirectorDraftContext);
   const draftReader = composer?.reader;
   useLayoutEffect(() => {
@@ -199,7 +300,10 @@ export function CreativeDirectionPanel({
     (action: SetStateAction<string>) => {
       setLocalDraft((current) => {
         const previous = current?.key === draftKey ? current.text : restored;
-        return { key: draftKey, text: typeof action === "function" ? action(previous) : action };
+        return {
+          key: draftKey,
+          text: typeof action === "function" ? action(previous) : action,
+        };
       });
     },
     [draftKey, restored],
@@ -213,7 +317,9 @@ export function CreativeDirectionPanel({
   useEffect(() => {
     if (!discussion) return;
     const prior = lastSuggestedQuestion.current;
-    setQuestion((value) => (!value.trim() || value === prior ? discussion.prompt : value));
+    setQuestion((value) =>
+      !value.trim() || value === prior ? discussion.prompt : value,
+    );
     lastSuggestedQuestion.current = discussion.prompt;
   }, [discussion, setQuestion]);
   const submitLock = useRef(false);
@@ -234,9 +340,14 @@ export function CreativeDirectionPanel({
     projectId: string;
     target: GoalDiscussion;
   } | null>(null);
-  const currentGoal = goalDiscussion?.projectId === projectId ? goalDiscussion.target : null;
+  const currentGoal =
+    goalDiscussion?.projectId === projectId ? goalDiscussion.target : null;
   const currentGoalRead = useQuery({
-    queryKey: [...queryKeys.director.goals(projectId), "discussion", currentGoal?.id],
+    queryKey: [
+      ...queryKeys.director.goals(projectId),
+      "discussion",
+      currentGoal?.id,
+    ],
     queryFn: ({ signal }) =>
       apiGet<components["schemas"]["RunRead"]>(
         `/api/v1/projects/${projectId}/director/master-runs/${currentGoal!.id}`,
@@ -249,7 +360,9 @@ export function CreativeDirectionPanel({
   const currentGoalReady =
     currentGoalRead.data &&
     currentGoalRead.data.id === currentGoal?.id &&
-    ["planning", "waiting", "running", "paused"].includes(currentGoalRead.data.status) &&
+    ["planning", "waiting", "running", "paused"].includes(
+      currentGoalRead.data.status,
+    ) &&
     currentGoalRead.data.source_thread_id === threadId;
   const [attachment, setAttachment] = useState<{
     id: string;
@@ -275,7 +388,12 @@ export function CreativeDirectionPanel({
             selectedPart.expected_content_hash,
           )
         : attached
-          ? artifactVisionPreviewUrl(projectId, attached.id, attached.hash, attached.time)
+          ? artifactVisionPreviewUrl(
+              projectId,
+              attached.id,
+              attached.hash,
+              attached.time,
+            )
           : "";
   useEffect(() => {
     setAttachment(null);
@@ -287,7 +405,12 @@ export function CreativeDirectionPanel({
       ? Math.floor((preview.player.current?.currentTime ?? 0) * 1000)
       : null;
     setLoadedPreview("");
-    setAttachment({ id: preview.id, shotId: preview.shotId, hash: preview.contentHash, time });
+    setAttachment({
+      id: preview.id,
+      shotId: preview.shotId,
+      hash: preview.contentHash,
+      time,
+    });
   };
   const pendingKey = storageKey + ".pending-request";
   const [pendingRequest, setPendingRequest] = useState<string | null>(() =>
@@ -320,7 +443,10 @@ export function CreativeDirectionPanel({
       });
   }
 
-  async function openComparison(proposed?: StoryDirectionOption[], messageId?: string) {
+  async function openComparison(
+    proposed?: StoryDirectionOption[],
+    messageId?: string,
+  ) {
     setOpen(true);
     if (!proposed && comparison) {
       setCompareOpen(true);
@@ -333,9 +459,12 @@ export function CreativeDirectionPanel({
     const saved = edit ? edit.comparison : row.comparison;
     setComparison({
       baseVersion: edit?.baseVersion ?? row.profile_version,
-      options: proposed ?? saved?.options ?? [emptyDirection(), emptyDirection()],
+      options: proposed ??
+        saved?.options ?? [emptyDirection(), emptyDirection()],
       selected: proposed ? null : (saved?.selected_index ?? null),
-      sourceMessageId: proposed ? (messageId ?? null) : (saved?.source_message_id ?? null),
+      sourceMessageId: proposed
+        ? (messageId ?? null)
+        : (saved?.source_message_id ?? null),
     });
     setCompareOpen(true);
   }
@@ -348,44 +477,92 @@ export function CreativeDirectionPanel({
       const references = item.context?.selected_refs ?? [];
       return (
         item.role === "assistant" &&
-        references.some((ref) => ref.kind === "shot" && ref.id === preview.shotId) &&
-        references.some((ref) => ref.kind === "artifact" && ref.id === preview.id)
+        references.some(
+          (ref) => ref.kind === "shot" && ref.id === preview.shotId,
+        ) &&
+        references.some(
+          (ref) => ref.kind === "artifact" && ref.id === preview.id,
+        )
       );
     });
   const lastMessageId = last?.id;
   const lastTurnId = last?.turn_id;
   const previous = useQuery({
-    queryKey: ["project-conversation-last-turn", projectId, threadId, lastTurnId],
+    queryKey: [
+      "project-conversation-last-turn",
+      projectId,
+      threadId,
+      lastTurnId,
+    ],
     queryFn: () => getDirectorTurn(projectId, lastTurnId!),
     enabled: !!lastTurnId && !pendingRequest,
     retry: false,
     refetchInterval: (q) =>
-      q.state.data && ["queued", "thinking", "awaiting_execution"].includes(q.state.data.status)
+      q.state.data &&
+      ["queued", "thinking", "awaiting_execution"].includes(q.state.data.status)
         ? 1800
         : false,
   });
   const observed = previous.data?.thread_id === threadId ? previous.data : null;
   const observedReceipt = useQuery({
-    queryKey: ["project-director-receipt", projectId, threadId, observed?.request_key],
+    queryKey: [
+      "project-director-receipt",
+      projectId,
+      threadId,
+      observed?.request_key,
+    ],
     queryFn: ({ signal }) =>
-      getDirectorAgentRequest(projectId, threadId!, observed!.request_key, signal),
+      getDirectorAgentRequest(
+        projectId,
+        threadId!,
+        observed!.request_key,
+        signal,
+      ),
     enabled: Boolean(!pendingRequest && threadId && observed?.request_key),
     retry: false,
   });
   const rawProposalIds = observed?.output_snapshot?.proposal_ids;
   const rawGoalId =
-    observedReceipt.data?.turn?.master_run_id ?? observed?.output_snapshot?.master_run_id;
-  const visibleGoalId = typeof rawGoalId === "string" ? rawGoalId : currentGoal?.id;
+    observedReceipt.data?.turn?.master_run_id ??
+    observed?.output_snapshot?.master_run_id;
+  const visibleGoalId =
+    currentGoal?.id ?? (typeof rawGoalId === "string" ? rawGoalId : null);
   const shotProposalIds = Array.isArray(rawProposalIds)
     ? rawProposalIds.filter((id): id is string => typeof id === "string")
     : [];
   const awaitingReply = Boolean(
     pendingRequest ||
-    (observed && ["queued", "thinking", "awaiting_execution"].includes(observed.status)),
+    (observed &&
+      ["queued", "thinking", "awaiting_execution"].includes(observed.status)),
   );
+  function beginDeliveryRevision(target: GoalDeliveryRevision) {
+    if (!composerReady || awaitingReply || submitLock.current) return;
+    if (target.source_thread_id !== threadId) {
+      setError("无法核对这版成片所在的项目对话，请重新选择。");
+      return;
+    }
+    setGoalDiscussion(null);
+    setDeliveredRevision(target);
+    setGoalsOpen(false);
+    setError(null);
+    composerInput.current?.focus();
+  }
+
+  function beginGoalDiscussion(target: GoalDiscussion) {
+    if (deliveredRevision && (awaitingReply || submitLock.current)) return;
+    if (target.source_thread_id !== threadId) {
+      setError("当前对话无法继续此目标，请刷新后重新选择。");
+      return;
+    }
+    setDeliveredRevision(null);
+    setGoalDiscussion({ projectId, target });
+    composerInput.current?.focus();
+  }
   useEffect(() => {
     if (observed && ["completed", "awaiting_user"].includes(observed.status)) {
-      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["direction-thread", projectId],
+      });
     }
   }, [observed, projectId, queryClient]);
   useLayoutEffect(() => {
@@ -394,17 +571,26 @@ export function CreativeDirectionPanel({
   }, [lastMessageId, awaitingReply, preview?.id, previewUrl, selection]);
   const receipt = useQuery({
     queryKey: ["project-director-receipt", projectId, threadId, pendingRequest],
-    queryFn: ({ signal }) => getDirectorAgentRequest(projectId, threadId!, pendingRequest!, signal),
+    queryFn: ({ signal }) =>
+      getDirectorAgentRequest(projectId, threadId!, pendingRequest!, signal),
     enabled: !!threadId && !!pendingRequest && !submitting,
     retry: false,
-    refetchInterval: (query) => (pendingRequest && !query.state.error ? 1800 : false),
+    refetchInterval: (query) =>
+      pendingRequest && !query.state.error ? 1800 : false,
   });
   useEffect(() => {
     const state = receipt.data?.turn.status;
     if (
       pendingRequest &&
       state &&
-      ["failed", "cancelled", "completed", "awaiting_user", "stale", "rejected"].includes(state)
+      [
+        "failed",
+        "cancelled",
+        "completed",
+        "awaiting_user",
+        "stale",
+        "rejected",
+      ].includes(state)
     ) {
       if (receipt.data?.turn.transport_status === "unknown_submission") {
         setError("模型提交结果未知。请核对原任务的回执后再决定下一步。");
@@ -414,15 +600,38 @@ export function CreativeDirectionPanel({
           thread.data?.messages.find(
             (item) => item.id === receipt.data?.acceptance?.user_message_id,
           )?.content;
-        if (original) setQuestion((current) => (current.trim() === original.trim() ? "" : current));
+        if (original)
+          setQuestion((current) =>
+            current.trim() === original.trim() ? "" : current,
+          );
       } else if (state === "failed") {
-        setError(`导演未能完成本轮：${receipt.data?.turn.stop_reason || "请检查文本模型连接"}。`);
-      } else if (state === "stale" || state === "cancelled" || state === "rejected") {
+        setError(
+          `导演未能完成本轮：${receipt.data?.turn.stop_reason || "请检查文本模型连接"}。`,
+        );
+      } else if (
+        state === "stale" ||
+        state === "cancelled" ||
+        state === "rejected"
+      ) {
         setError(
           state === "stale"
             ? "本轮依据已变化，请重新选择讨论内容。"
             : "本轮已结束，未产生新的回复。",
         );
+      }
+      const accepted = receipt.data?.acceptance;
+      const submittedDelivery =
+        readPendingMessage(pendingKey)?.delivered_film_base;
+      if (
+        deliveredRevision &&
+        submittedDelivery &&
+        sameDelivery(deliveredRevision.base, submittedDelivery) &&
+        accepted?.thread_id === deliveredRevision.source_thread_id &&
+        accepted.request_key === pendingRequest &&
+        accepted.master_run_id &&
+        submittedDelivery.master_run_id !== accepted.master_run_id
+      ) {
+        setDeliveredRevision(null);
       }
       sentText.current = null;
       if (sessionStorage.getItem(pendingKey) === pendingRequest)
@@ -430,10 +639,24 @@ export function CreativeDirectionPanel({
       sessionStorage.removeItem(pendingKey + ":body");
       sessionStorage.removeItem(pendingKey + ":intent");
       setPendingRequest(null);
-      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
+      void queryClient.invalidateQueries({
+        queryKey: ["direction-thread", projectId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.director.goals(projectId),
+      });
     }
-  }, [pendingRequest, pendingKey, receipt.data, thread.data, projectId, queryClient, setQuestion]);
+  }, [
+    pendingRequest,
+    pendingKey,
+    receipt.data,
+    thread.data,
+    projectId,
+    queryClient,
+    setQuestion,
+    deliveredRevision,
+    setDeliveredRevision,
+  ]);
 
   const save = useMutation({
     mutationFn: () => {
@@ -451,7 +674,9 @@ export function CreativeDirectionPanel({
       setComparison(null);
       setCompareOpen(false);
       queryClient.setQueryData(["creative-direction", projectId], saved);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.director.goals(projectId),
+      });
     },
     onError: (cause) => {
       setMessage(null);
@@ -461,30 +686,62 @@ export function CreativeDirectionPanel({
 
   const send = useMutation({
     retry: false,
-    mutationFn: async ({ input, reuseKey }: { input: ConversationInput; reuseKey?: string }) => {
-      const opened = threadId ? null : await openProjectDirectorThread(projectId);
-      if (opened && (opened.scope_type !== "project" || opened.scope_entity_id !== projectId))
+    mutationFn: async ({
+      input,
+      reuseKey,
+    }: {
+      input: ConversationInput;
+      reuseKey?: string;
+    }) => {
+      const opened = threadId
+        ? null
+        : await openProjectDirectorThread(projectId);
+      if (
+        opened &&
+        (opened.scope_type !== "project" ||
+          opened.scope_entity_id !== projectId)
+      )
         throw new Error("无法核对当前项目会话，请重新打开项目。");
       if (!mounted.current) throw new Error("已离开当前项目。");
       if (projectWorkspaceId && getSelectedWorkspaceId() !== projectWorkspaceId)
         throw new Error("工作空间已切换，请返回原项目会话。");
       const id = opened?.id ?? threadId!;
       setOpenedThread(id);
-      if (opened) queryClient.setQueryData(["project-director-thread", projectId], opened);
+      if (opened)
+        queryClient.setQueryData(
+          ["project-director-thread", projectId],
+          opened,
+        );
       // getRandomValues is available on LAN HTTP as well as HTTPS.
       const requestKey =
         reuseKey ??
-        `direction:${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-          b.toString(16).padStart(2, "0"),
+        `direction:${Array.from(
+          crypto.getRandomValues(new Uint8Array(16)),
+          (b) => b.toString(16).padStart(2, "0"),
         ).join("")}`;
       sentText.current = input.content;
       sessionStorage.setItem(pendingKey, requestKey);
       if (!reuseKey) {
         sessionStorage.setItem(pendingKey + ":body", JSON.stringify(input));
-        sessionStorage.setItem(pendingKey + ":intent", input.intent ?? "conversation");
+        sessionStorage.setItem(
+          pendingKey + ":intent",
+          input.intent ?? "conversation",
+        );
       }
       setPendingRequest(requestKey);
-      return sendDirectorAgentMessage(projectId, id, { ...input, request_key: requestKey });
+      const accepted = await sendDirectorAgentMessage(projectId, id, {
+        ...input,
+        request_key: requestKey,
+      });
+      if (
+        input.delivered_film_base &&
+        (accepted.thread_id !== id ||
+          accepted.request_key !== requestKey ||
+          !accepted.master_run_id ||
+          accepted.master_run_id === input.delivered_film_base.master_run_id)
+      )
+        throw new Error("无法核对新目标的身份，请读取原请求回执。");
+      return accepted;
     },
     onMutate: () => setSubmitting(true),
     onSettled: () => {
@@ -493,6 +750,12 @@ export function CreativeDirectionPanel({
     },
     onSuccess: (accepted, { input }) => {
       if (!mounted.current) return;
+      if (
+        input.delivered_film_base &&
+        projectWorkspaceId &&
+        getSelectedWorkspaceId() !== projectWorkspaceId
+      )
+        return;
       if (accepted.master_run_id) {
         const goalId = accepted.master_run_id;
         setGoalDiscussion((current) => ({
@@ -500,25 +763,45 @@ export function CreativeDirectionPanel({
           target:
             current?.projectId === projectId && current.target.id === goalId
               ? current.target
-              : { id: goalId, source_thread_id: accepted.thread_id, goal: input.content },
+              : {
+                  id: goalId,
+                  source_thread_id: accepted.thread_id,
+                  goal: input.content,
+                },
         }));
+      }
+      if (
+        input.delivered_film_base &&
+        deliveredRevision &&
+        sameDelivery(input.delivered_film_base, deliveredRevision.base)
+      ) {
+        setDeliveredRevision(null);
       }
       studio?.showAttachment(null);
       setAttachment(null);
       setError(null);
-      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["direction-thread", projectId],
+      });
     },
     onError: (cause) => {
-      if (cause instanceof ApiError && cause.details.request_accepted === false) {
+      if (
+        cause instanceof ApiError &&
+        cause.details.request_accepted === false
+      ) {
         sessionStorage.removeItem(pendingKey);
         sessionStorage.removeItem(pendingKey + ":body");
         sessionStorage.removeItem(pendingKey + ":intent");
         setPendingRequest(null);
       }
-      const code = cause instanceof ApiError ? String(cause.details.code ?? cause.code) : "";
-      const needsModel = /MODEL_PROFILE|MODEL_UNAVAILABLE|TOOLS_UNAVAILABLE|MODEL_BINDING/.test(
-        code,
-      );
+      const code =
+        cause instanceof ApiError
+          ? String(cause.details.code ?? cause.code)
+          : "";
+      const needsModel =
+        /MODEL_PROFILE|MODEL_UNAVAILABLE|TOOLS_UNAVAILABLE|MODEL_BINDING/.test(
+          code,
+        );
       setModelSetup(needsModel);
       setError(
         needsModel
@@ -536,26 +819,39 @@ export function CreativeDirectionPanel({
       : send.data?.request_key === pendingRequest
         ? send.data
         : null;
-  const predecessorTurnId = acceptedPending?.turn_id ?? (awaitingReply ? observed?.id : null);
-  const canSupplement = Boolean(awaitingReply && predecessorTurnId && !submitting);
+  const predecessorTurnId =
+    acceptedPending?.turn_id ?? (awaitingReply ? observed?.id : null);
+  const canSupplement = Boolean(
+    awaitingReply && predecessorTurnId && !submitting,
+  );
   const canReviseGoal = Boolean(
     currentGoalReady &&
     currentGoalRead.data &&
     (currentGoalRead.data.current_plan_id
       ? currentGoalRead.data.available_actions?.includes("replan")
-      : currentGoalRead.data.status === "planning" && currentGoalRead.data.desired_state === "run"),
+      : currentGoalRead.data.status === "planning" &&
+        currentGoalRead.data.desired_state === "run"),
   );
-  const activeTurn = receipt.data?.turn ?? observedReceipt.data?.turn ?? observed;
+  const activeTurn =
+    receipt.data?.turn ?? observedReceipt.data?.turn ?? observed;
   const turnSummary = receipt.data?.turn ?? observedReceipt.data?.turn;
   const activityTurnId =
-    activeTurn && ("turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id);
+    activeTurn &&
+    ("turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id);
   const stopTurn = useMutation({
     retry: false,
     mutationFn: () => {
-      if (!activeTurn || !["queued", "thinking", "awaiting_execution"].includes(activeTurn.status))
+      if (
+        !activeTurn ||
+        !["queued", "thinking", "awaiting_execution"].includes(
+          activeTurn.status,
+        )
+      )
         throw new Error("当前对话已经结束，请重新读取状态。");
-      const turnId = "turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id;
-      const revision = "turn_id" in activeTurn ? activeTurn.version : activeTurn.revision;
+      const turnId =
+        "turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id;
+      const revision =
+        "turn_id" in activeTurn ? activeTurn.version : activeTurn.revision;
       return stopDirectorAgentTurn(projectId, turnId, {
         expected_revision: revision,
         request_key: `stop:${turnId}:${revision}`,
@@ -565,14 +861,19 @@ export function CreativeDirectionPanel({
       void queryClient.invalidateQueries({
         queryKey: ["project-conversation-last-turn", projectId],
       });
-      void queryClient.invalidateQueries({ queryKey: ["project-director-receipt", projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-director-receipt", projectId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["direction-thread", projectId],
+      });
     },
   });
   const retryTurn = useMutation({
     retry: false,
     mutationFn: async () => {
-      if (!observed || awaitingReply) throw new Error("请先核对当前轮次是否可以重试。");
+      if (!observed || awaitingReply)
+        throw new Error("请先核对当前轮次是否可以重试。");
       const key = `retry:${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
       return retryDirectorAgentTurn(projectId, observed.id, {
         expected_revision: observed.revision,
@@ -586,7 +887,9 @@ export function CreativeDirectionPanel({
       sessionStorage.removeItem(pendingKey + ":intent");
       setPendingRequest(accepted.request_key);
       setError(null);
-      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["direction-thread", projectId],
+      });
     },
   });
 
@@ -596,12 +899,18 @@ export function CreativeDirectionPanel({
     action?: "supplement" | "revise_goal",
   ) {
     if (reuseKey) {
-      if (submitLock.current || !composerReady || scopePending || shotDirty) return;
+      if (submitLock.current || !composerReady || scopePending || shotDirty)
+        return;
       try {
-        const frozen = JSON.parse(
-          sessionStorage.getItem(pendingKey + ":body") ?? "null",
-        ) as ConversationInput | null;
-        if (!frozen || typeof frozen.content !== "string" || frozen.content !== question.trim()) {
+        const frozen = readPendingMessage(pendingKey);
+        if (!frozen) {
+          setError("无法读取原请求内容，请继续核对服务器回执。");
+          return;
+        }
+        if (
+          typeof frozen.content !== "string" ||
+          frozen.content !== question.trim()
+        ) {
           setError("内容已变化，请先核对原请求回执。新要求需要单独发送。");
           return;
         }
@@ -623,9 +932,20 @@ export function CreativeDirectionPanel({
       (awaitingReply && !action)
     )
       return;
+    const delivery = action === undefined ? deliveredRevision : null;
+    if (delivery && delivery.source_thread_id !== threadId) {
+      setError("无法核对这版成片所在的项目对话，请重新选择。");
+      return;
+    }
     const intent =
       action ??
-      (currentGoal ? "continue_goal" : continuing && !knowledge ? "create_goal" : "conversation");
+      (delivery
+        ? "create_goal"
+        : currentGoal
+          ? "continue_goal"
+          : continuing && !knowledge
+            ? "create_goal"
+            : "conversation");
     if (intent === "supplement" && !canSupplement) return;
     if (intent === "revise_goal" && !canReviseGoal) return;
     if (intent === "continue_goal" && (!currentGoal || !currentGoalReady)) {
@@ -640,8 +960,12 @@ export function CreativeDirectionPanel({
     const input: ConversationInput = {
       content: question.trim(),
       intent,
+      ...(delivery && { delivered_film_base: delivery.base }),
       ...(intent === "continue_goal" &&
-        currentGoal && { master_run_id: currentGoal.id, purpose: "discussion" as const }),
+        currentGoal && {
+          master_run_id: currentGoal.id,
+          purpose: "discussion" as const,
+        }),
       ...(intent === "supplement" &&
         predecessorTurnId && { predecessor_turn_id: predecessorTurnId }),
       ...(intent === "revise_goal" &&
@@ -663,17 +987,23 @@ export function CreativeDirectionPanel({
           },
         ],
       }),
-      ...((selectedRefs.length || subject?.context.episode_id || media) && {
-        ui_context: {
-          ...subject?.context,
-          selected_refs: [
-            ...selectedRefs,
-            ...(media && !scopedShot ? [{ kind: "shot" as const, id: media.shotId }] : []),
-            ...(media ? [{ kind: "artifact" as const, id: media.id }] : []),
-          ],
-        },
-      }),
-      ...(subject?.expectedVersions && { expected_versions: subject.expectedVersions }),
+      ...(!delivery &&
+        (selectedRefs.length || subject?.context.episode_id || media) && {
+          ui_context: {
+            ...subject?.context,
+            selected_refs: [
+              ...selectedRefs,
+              ...(media && !scopedShot
+                ? [{ kind: "shot" as const, id: media.shotId }]
+                : []),
+              ...(media ? [{ kind: "artifact" as const, id: media.id }] : []),
+            ],
+          },
+        }),
+      ...(!delivery &&
+        subject?.expectedVersions && {
+          expected_versions: subject.expectedVersions,
+        }),
     };
     submitLock.current = true;
     followLatest.current = true;
@@ -735,7 +1065,9 @@ export function CreativeDirectionPanel({
         <img src={preview.url} alt="当前选中的画面" />
       )}
       <div className="studio-context-controls">
-        {compactMediaContext && <strong>{attached ? "本条消息的附件" : "当前讨论的画面"}</strong>}
+        {compactMediaContext && (
+          <strong>{attached ? "本条消息的附件" : "当前讨论的画面"}</strong>
+        )}
         {attached ? (
           <Button
             size={compactMediaContext ? "small" : undefined}
@@ -767,7 +1099,12 @@ export function CreativeDirectionPanel({
       data-testid="creative-direction"
     >
       <header className="studio-chat-header">
-        <Sparkle className="studio-chat-emblem" size={24} fill="currentColor" aria-hidden="true" />
+        <Sparkle
+          className="studio-chat-emblem"
+          size={24}
+          fill="currentColor"
+          aria-hidden="true"
+        />
         <div>
           <h2>AI 创意助手</h2>
           <p>随时告诉我你的想法，一起修改和完善作品。</p>
@@ -776,10 +1113,21 @@ export function CreativeDirectionPanel({
           <Dropdown
             trigger={["click"]}
             menu={{
-              selectedKeys: [...(goalsOpen ? ["goals"] : []), ...(open ? ["direction"] : [])],
+              selectedKeys: [
+                ...(goalsOpen ? ["goals"] : []),
+                ...(open ? ["direction"] : []),
+              ],
               items: [
-                { key: "goals", label: "持续目标", onClick: () => setGoalsOpen(!goalsOpen) },
-                { key: "direction", label: "创作方向", onClick: () => setOpen(!open) },
+                {
+                  key: "goals",
+                  label: "持续目标",
+                  onClick: () => setGoalsOpen(!goalsOpen),
+                },
+                {
+                  key: "direction",
+                  label: "创作方向",
+                  onClick: () => setOpen(!open),
+                },
                 ...(onOpenModelSettings
                   ? [
                       {
@@ -792,7 +1140,12 @@ export function CreativeDirectionPanel({
               ],
             }}
           >
-            <Button tone="ghost" size="small" aria-label="创意助手工具" aria-haspopup="menu">
+            <Button
+              tone="ghost"
+              size="small"
+              aria-label="创意助手工具"
+              aria-haspopup="menu"
+            >
               <MoreHorizontal size={18} aria-hidden="true" />
             </Button>
           </Dropdown>
@@ -803,14 +1156,8 @@ export function CreativeDirectionPanel({
           <DeliveryGoals
             key={projectId}
             projectId={projectId}
-            onDiscuss={(target) => {
-              if (target.source_thread_id !== threadId) {
-                setError("当前对话无法继续此目标，请刷新后重新选择。");
-                return;
-              }
-              setGoalDiscussion({ projectId, target });
-              document.getElementById("project-director-message")?.focus();
-            }}
+            onDiscuss={beginGoalDiscussion}
+            onReviseDelivery={beginDeliveryRevision}
           />
         )}
         {shotScope && shotScope.shot.id === scopedShot && (
@@ -823,8 +1170,12 @@ export function CreativeDirectionPanel({
                   ? {
                       hasText: question.length > 0,
                       copy: (text) => {
-                        setQuestion((current) => (current.length > 0 ? current : text));
-                        document.getElementById("project-director-message")?.focus();
+                        setQuestion((current) =>
+                          current.length > 0 ? current : text,
+                        );
+                        document
+                          .getElementById("project-director-message")
+                          ?.focus();
                       },
                     }
                   : undefined
@@ -837,15 +1188,24 @@ export function CreativeDirectionPanel({
             <Button
               tone="ghost"
               aria-expanded={compareOpen}
-              onClick={() => void openComparison().catch(() => setError("无法读取创作方向"))}
+              onClick={() =>
+                void openComparison().catch(() => setError("无法读取创作方向"))
+              }
             >
               比较故事方向
             </Button>
             {comparison && compareOpen && (
-              <Dialog open size="wide" title="比较故事方向" onClose={() => setCompareOpen(false)}>
+              <Dialog
+                open
+                size="wide"
+                title="比较故事方向"
+                onClose={() => setCompareOpen(false)}
+              >
                 <Button
                   tone="ghost"
-                  disabled={!!question.trim() && question !== discussion?.prompt}
+                  disabled={
+                    !!question.trim() && question !== discussion?.prompt
+                  }
                   onClick={() => {
                     setQuestion(compareDirectionPrompt);
                     setCompareOpen(false);
@@ -899,7 +1259,9 @@ export function CreativeDirectionPanel({
             {direction.isError && <p role="alert">无法读取方向说明。</p>}
             <Button
               disabled={
-                !edit || save.isPending || (!draft.trim() && !direction.data?.direction.trim())
+                !edit ||
+                save.isPending ||
+                (!draft.trim() && !direction.data?.direction.trim())
               }
               onClick={() => save.mutate()}
             >
@@ -929,18 +1291,22 @@ export function CreativeDirectionPanel({
         }}
         onScroll={(event) => {
           const el = event.currentTarget;
-          followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+          followLatest.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 32;
         }}
       >
         {discovery.isError && !threadId && (
           <p role="alert">
             项目对话读取失败。
-            <Button onClick={() => void discovery.refetch()}>重新读取项目对话</Button>
+            <Button onClick={() => void discovery.refetch()}>
+              重新读取项目对话
+            </Button>
           </p>
         )}
         {thread.isError && (
           <p role="alert">
-            读取对话失败。<Button onClick={() => void thread.refetch()}>重试</Button>
+            读取对话失败。
+            <Button onClick={() => void thread.refetch()}>重试</Button>
           </p>
         )}
         {!messages.length &&
@@ -955,11 +1321,17 @@ export function CreativeDirectionPanel({
           ) : (
             !discovery.isPending &&
             (!threadId || !thread.isPending) && (
-              <p className="studio-chat-empty">从一个想法或一条修改意见开始。</p>
+              <p className="studio-chat-empty">
+                从一个想法或一条修改意见开始。
+              </p>
             )
           ))}
         {messages.map((item) => (
-          <article key={item.id} className="studio-chat-row" data-role={item.role}>
+          <article
+            key={item.id}
+            className="studio-chat-row"
+            data-role={item.role}
+          >
             <span className="studio-chat-avatar" aria-hidden="true">
               {item.role === "assistant" ? (
                 <Sparkle size={15} fill="currentColor" />
@@ -968,14 +1340,16 @@ export function CreativeDirectionPanel({
               )}
             </span>
             <div className="studio-chat-bubble">
-              <span className="sr-only">{item.role === "assistant" ? "导演" : "你"}</span>
+              <span className="sr-only">
+                {item.role === "assistant" ? "导演" : "你"}
+              </span>
               <p>{item.content}</p>
-              {item.role === "user" && "knowledge_ref" in item && !!item.knowledge_ref && (
-                <small>已引用项目固定知识版本</small>
-              )}
-              {item.role === "user" && "research_ref" in item && !!item.research_ref && (
-                <small>已引用固定研究版本</small>
-              )}
+              {item.role === "user" &&
+                "knowledge_ref" in item &&
+                !!item.knowledge_ref && <small>已引用项目固定知识版本</small>}
+              {item.role === "user" &&
+                "research_ref" in item &&
+                !!item.research_ref && <small>已引用固定研究版本</small>}
               {item.role === "user" &&
                 item.media_parts?.map((part, index) => (
                   <img
@@ -1014,7 +1388,9 @@ export function CreativeDirectionPanel({
                     to="/projects/$projectId"
                     params={{ projectId }}
                     search={{
-                      previewShot: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
+                      previewShot: item.context?.selected_refs?.find(
+                        (r) => r.kind === "shot",
+                      )?.id,
                       previewArtifact: ref.id,
                     }}
                     className={
@@ -1055,7 +1431,10 @@ export function CreativeDirectionPanel({
                             queryFn: () => fetchCreativeDirection(projectId),
                           })
                           .then((row) =>
-                            setEdit({ text: item.content, baseVersion: row.profile_version }),
+                            setEdit({
+                              text: item.content,
+                              baseVersion: row.profile_version,
+                            }),
                           )
                           .catch(() => setError("无法读取创作方向"));
                       }}
@@ -1074,13 +1453,16 @@ export function CreativeDirectionPanel({
             projectId={projectId}
             threadId={threadId}
             goalId={visibleGoalId}
-            onDiscuss={(target) => setGoalDiscussion({ projectId, target })}
+            onDiscuss={beginGoalDiscussion}
+            onReviseDelivery={beginDeliveryRevision}
           />
         )}
         {discussion && (
           <article
             className="studio-context-card"
-            aria-label={knowledge ? "将随消息发送的知识正文" : "将随消息发送的研究正文"}
+            aria-label={
+              knowledge ? "将随消息发送的知识正文" : "将随消息发送的研究正文"
+            }
           >
             <strong>{discussion.label}</strong>
             <ContentFields value={discussion.body} />
@@ -1120,7 +1502,10 @@ export function CreativeDirectionPanel({
           </p>
         )}
         {!awaitingReply && observedReceipt.data?.turn?.retry_candidate && (
-          <Button disabled={retryTurn.isPending} onClick={() => retryTurn.mutate()}>
+          <Button
+            disabled={retryTurn.isPending}
+            onClick={() => retryTurn.mutate()}
+          >
             按原要求重试这一轮
           </Button>
         )}
@@ -1128,13 +1513,16 @@ export function CreativeDirectionPanel({
         {turnSummary && (
           <Disclosure title="本轮上下文与用量">
             <p>
-              模型调用 {turnSummary.model_calls} / {turnSummary.model_call_limit ?? "—"}，工具调用{" "}
+              模型调用 {turnSummary.model_calls} /{" "}
+              {turnSummary.model_call_limit ?? "—"}，工具调用{" "}
               {turnSummary.tool_calls} / {turnSummary.tool_call_limit ?? "—"}。
             </p>
             {turnSummary.context_usage && (
               <p>
-                已使用 {turnSummary.context_usage.retained_history_groups} 轮完整历史。
-                {turnSummary.context_usage.window_omitted_groups} 轮较早记录可按需回读。
+                已使用 {turnSummary.context_usage.retained_history_groups}{" "}
+                轮完整历史。
+                {turnSummary.context_usage.window_omitted_groups}{" "}
+                轮较早记录可按需回读。
               </p>
             )}
           </Disclosure>
@@ -1169,13 +1557,21 @@ export function CreativeDirectionPanel({
               shot={shotScope.shot}
               dirty={shotScope.dirty}
               threadId={threadId}
-              queryPrefix={["direction-thread", projectId, threadId, "shot-proposal"]}
+              queryPrefix={[
+                "direction-thread",
+                projectId,
+                threadId,
+                "shot-proposal",
+              ]}
               enabled
               hideOtherScopes
               onApplied={shotScope.onApplied}
               onReadRefresh={async () => {
                 await queryClient.invalidateQueries({
-                  queryKey: queryKeys.scene.workspace(projectId, shotScope.shot.scene_id),
+                  queryKey: queryKeys.scene.workspace(
+                    projectId,
+                    shotScope.shot.scene_id,
+                  ),
                 });
               }}
             />
@@ -1184,20 +1580,28 @@ export function CreativeDirectionPanel({
       <div className="studio-chat-composer">
         {compactMediaContext && currentMediaCard}
         <div className="studio-chat-feedback">
-          {pendingRequest && !submitting && (receipt.isError || receipt.data === null) && (
-            <Button tone="ghost" onClick={() => void receipt.refetch()}>
-              重新读取本次回执
-            </Button>
-          )}
-          {pendingRequest && receipt.data === null && !receipt.isFetching && !submitting && (
-            <Button
-              tone="ghost"
-              disabled={!question.trim() || (!!previewUrl && loadedPreview !== previewUrl)}
-              onClick={() => submitMessage(pendingRequest)}
-            >
-              按原请求键重发原要求与附件
-            </Button>
-          )}
+          {pendingRequest &&
+            !submitting &&
+            (receipt.isError || receipt.data === null) && (
+              <Button tone="ghost" onClick={() => void receipt.refetch()}>
+                重新读取本次回执
+              </Button>
+            )}
+          {pendingRequest &&
+            receipt.data === null &&
+            !receipt.isFetching &&
+            !submitting && (
+              <Button
+                tone="ghost"
+                disabled={
+                  !question.trim() ||
+                  (!!previewUrl && loadedPreview !== previewUrl)
+                }
+                onClick={() => submitMessage(pendingRequest)}
+              >
+                按原请求键重发原要求与附件
+              </Button>
+            )}
           {error && (
             <p role="alert">
               {error}
@@ -1225,18 +1629,47 @@ export function CreativeDirectionPanel({
           )}
           {currentGoal && (
             <div className="df-section-actions">
-              <span>继续讨论 · {currentGoalRead.data?.goal ?? currentGoal.goal}</span>
-              {currentGoalRead.isFetching && <span role="status">正在读取目标状态…</span>}
+              <span>
+                继续讨论 · {currentGoalRead.data?.goal ?? currentGoal.goal}
+              </span>
+              {currentGoalRead.isFetching && (
+                <span role="status">正在读取目标状态…</span>
+              )}
               {currentGoalRead.isError && (
-                <Button type="button" onClick={() => void currentGoalRead.refetch()}>
+                <Button
+                  type="button"
+                  onClick={() => void currentGoalRead.refetch()}
+                >
                   重新读取目标
                 </Button>
               )}
-              {currentGoalRead.data && !currentGoalReady && <span>此目标当前无法续聊。</span>}
+              {currentGoalRead.data && !currentGoalReady && (
+                <span>此目标当前无法续聊。</span>
+              )}
               {currentGoalRead.data?.status === "paused" && (
                 <span>制作已暂停，继续讨论不会恢复执行。</span>
               )}
-              <Button onClick={() => setGoalDiscussion(null)}>退出目标讨论</Button>
+              <Button onClick={() => setGoalDiscussion(null)}>
+                退出目标讨论
+              </Button>
+            </div>
+          )}
+          {deliveredRevision && (
+            <div
+              className="df-section-actions"
+              aria-label="已交付修改依据"
+              role="group"
+            >
+              <span>
+                从已交付版本修改 · {deliveredRevision.goal} · v
+                {deliveredRevision.base.plan_revision}
+              </span>
+              <Button
+                disabled={awaitingReply || send.isPending}
+                onClick={() => setDeliveredRevision(null)}
+              >
+                取消使用这版成片
+              </Button>
             </div>
           )}
           {shotDirty && (
@@ -1247,7 +1680,7 @@ export function CreativeDirectionPanel({
           {composer?.setActionHost && (
             <div ref={composer.setActionHost} className="df-section-actions" />
           )}
-          {!knowledge && !currentGoal && (
+          {(!knowledge || deliveredRevision) && !currentGoal && (
             <Button
               disabled={
                 !composerReady ||
@@ -1260,20 +1693,31 @@ export function CreativeDirectionPanel({
               }
               onClick={() => submitMessage(undefined, true)}
             >
-              {research ? "根据这份研究制定制作方案" : "制定完整制作方案"}
+              {deliveredRevision
+                ? "按这版制定新方案"
+                : research
+                  ? "根据这份研究制定制作方案"
+                  : "制定完整制作方案"}
             </Button>
           )}
           {canSupplement && (
             <Button
-              disabled={!question.trim() || send.isPending || shotDirty || scopePending}
+              disabled={
+                !question.trim() || send.isPending || shotDirty || scopePending
+              }
               onClick={() => submitMessage(undefined, false, "supplement")}
             >
               补充要求，当前轮结束后处理
             </Button>
           )}
           {activeTurn &&
-            ["queued", "thinking", "awaiting_execution"].includes(activeTurn.status) && (
-              <Button disabled={stopTurn.isPending} onClick={() => stopTurn.mutate()}>
+            ["queued", "thinking", "awaiting_execution"].includes(
+              activeTurn.status,
+            ) && (
+              <Button
+                disabled={stopTurn.isPending}
+                onClick={() => stopTurn.mutate()}
+              >
                 {turnSummary?.queued_reason === "waiting_predecessor"
                   ? "取消这条排队补充"
                   : "停止当前回复"}
@@ -1282,7 +1726,9 @@ export function CreativeDirectionPanel({
           {stopTurn.isError && <p role="alert">{stopTurn.error.message}</p>}
           {canReviseGoal && (
             <Button
-              disabled={!question.trim() || send.isPending || shotDirty || scopePending}
+              disabled={
+                !question.trim() || send.isPending || shotDirty || scopePending
+              }
               onClick={() => submitMessage(undefined, false, "revise_goal")}
             >
               {currentGoalRead.data?.current_plan_id
@@ -1292,18 +1738,24 @@ export function CreativeDirectionPanel({
           )}
         </div>
         {composerReady && (
-          <div className="studio-chat-shortcuts" role="group" aria-label="快捷创作建议">
-            {(preview ? MEDIA_PROMPTS : STORY_PROMPTS).map(({ label, text }) => (
-              <Button
-                key={label}
-                className="studio-chat-shortcut"
-                size="small"
-                onClick={() => fillPrompt(text)}
-              >
-                <Sparkle size={12} fill="currentColor" aria-hidden="true" />
-                {label}
-              </Button>
-            ))}
+          <div
+            className="studio-chat-shortcuts"
+            role="group"
+            aria-label="快捷创作建议"
+          >
+            {(preview ? MEDIA_PROMPTS : STORY_PROMPTS).map(
+              ({ label, text }) => (
+                <Button
+                  key={label}
+                  className="studio-chat-shortcut"
+                  size="small"
+                  onClick={() => fillPrompt(text)}
+                >
+                  <Sparkle size={12} fill="currentColor" aria-hidden="true" />
+                  {label}
+                </Button>
+              ),
+            )}
           </div>
         )}
         <form

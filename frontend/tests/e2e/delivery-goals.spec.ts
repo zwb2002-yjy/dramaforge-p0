@@ -310,6 +310,7 @@ async function installFilmConversation(
     rejectNextRevision: false,
     run,
     plan: initial,
+    successor: null as { run: Run; plan: Plan } | null,
     planReads: 0,
     messages: [] as AgentRequest[],
     writes: [] as string[],
@@ -403,13 +404,32 @@ async function installFilmConversation(
           state.plan = planFor(run, revised, initial);
         }
         const turnId = `turn-${state.messages.length}`;
+        if (message.delivered_film_base) {
+          expect(message.intent).toBe("create_goal");
+          expect(message.delivered_film_base).toEqual({
+            master_run_id: run.id,
+            plan_id: initial.id,
+            plan_revision: initial.revision,
+            plan_hash: initial.plan_hash,
+          });
+          expect(run.status).toBe("succeeded");
+          const successor = { ...initialRun(message.content), id: "new-film-run", origin_turn_id: turnId };
+          const successorPlan = {
+            ...planFor(successor, filmFor(workType, message.content)),
+            id: "new-film-plan",
+            delivered_film_base: message.delivered_film_base,
+          } satisfies Plan;
+          state.successor = { run: successor, plan: successorPlan };
+        }
+        const receivedRun = message.delivered_film_base ? state.successor!.run : run;
+        const receivedPlan = message.delivered_film_base ? state.successor!.plan : state.plan;
         const changesPlan = message.intent === "create_goal" || message.intent === "revise_goal";
         const belongsToGoal = message.intent !== "conversation";
         const acceptance: Schema["AgentAcceptance"] = {
           thread_id: thread.id,
           turn_id: turnId,
           user_message_id: `user-${turnId}`,
-          master_run_id: belongsToGoal ? run.id : null,
+          master_run_id: belongsToGoal ? receivedRun.id : null,
           status: "queued",
           accepted_revision: 1,
           read_url: `${directorPath}/turns/${turnId}`,
@@ -420,12 +440,12 @@ async function installFilmConversation(
           turn: {
             thread_id: thread.id,
             turn_id: turnId,
-            master_run_id: belongsToGoal ? run.id : null,
+            master_run_id: belongsToGoal ? receivedRun.id : null,
             status: changesPlan ? "awaiting_user" : "completed",
             transport_status: "completed",
-            plan_id: changesPlan ? state.plan.id : null,
-            proposal_ids: changesPlan ? [state.plan.proposal_id] : [],
-            proposal_item_ids: changesPlan ? [state.plan.decision_ref] : [],
+            plan_id: changesPlan ? receivedPlan.id : null,
+            proposal_ids: changesPlan ? [receivedPlan.proposal_id] : [],
+            proposal_item_ids: changesPlan ? [receivedPlan.decision_ref] : [],
             retry_candidate: false,
             model_calls: 1,
             tool_calls: changesPlan ? 1 : 0,
@@ -516,9 +536,16 @@ async function installFilmConversation(
         return route.fulfill({ json: receipt });
       }
       if (method === "GET" && path === goalsPath) {
-        const result: Schema["RunPage"] = { items: state.created ? [run] : [], next_offset: null };
+        const result: Schema["RunPage"] = {
+          items: state.successor ? [state.successor.run, run] : state.created ? [run] : [],
+          next_offset: null,
+        };
         return route.fulfill({ json: result });
       }
+      if (state.successor && method === "GET" && path === `${goalsPath}/${state.successor.run.id}`)
+        return route.fulfill({ json: state.successor.run });
+      if (state.successor && method === "GET" && path === `${goalsPath}/${state.successor.run.id}/plans`)
+        return route.fulfill({ json: [state.successor.plan] });
       if (method === "GET" && path === goalPath) return route.fulfill({ json: run });
       if (method === "GET" && path === `${goalPath}/plans`) {
         state.planReads++;
@@ -632,6 +659,48 @@ test("拒绝待确认方案后不创建执行，也不显示成片", async ({ pa
   await expect(conversation.getByRole("link", { name: "下载本集 MP4" })).toHaveCount(0);
   expect(state.run.current_plan_id).toBeNull();
   expect(state.writes).toEqual(["create_goal", "rejected"]);
+  expect(state.productionWrites).toEqual([]);
+});
+
+test("从原交付版本继续修改，刷新保留草稿，同一对话创建独立待确认目标", async ({ page }) => {
+  const state = await installFilmConversation(page, "single_comic", "已交付的灯会", { accepted: true });
+  finishEpisode(state.plan, 1);
+  state.run.status = "succeeded";
+  state.run.available_actions = [];
+  const originalId = state.run.id;
+  const originalVersion = state.run.revision;
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const panel = composer(page);
+  const text = "把开头缩短，片尾加上现在已经有许可的桥头静图。";
+  const editor = panel.getByRole("textbox", { name: "给导演的想法" });
+  await editor.fill(text);
+  const old = await openGoals(page);
+  await old.getByRole("button", { name: "在这版成片上修改", exact: true }).click();
+  const revision = panel.getByRole("group", { name: "已交付修改依据" });
+  await expect(revision).toContainText("已交付的灯会");
+  await expect(editor).toHaveValue(text);
+  expect(state.writes).toEqual([]);
+  await page.reload();
+  await expect(revision).toBeVisible();
+  await expect(editor).toHaveValue(text);
+  await panel.getByRole("button", { name: "按这版制定新方案", exact: true }).click();
+  await expect(panel.getByRole("region", { name: "本次制作方案与进度" })
+    .getByRole("button", { name: "确认方案并持续制作", exact: true })).toBeVisible();
+  await expect(revision).toHaveCount(0);
+  expect(state.writes).toEqual(["create_goal"]);
+  expect(state.messages).toHaveLength(1);
+  expect(state.messages[0]).toMatchObject({
+    content: text,
+    intent: "create_goal",
+    delivered_film_base: { master_run_id: originalId, plan_id: state.plan.id,
+                           plan_revision: state.plan.revision, plan_hash: state.plan.plan_hash },
+  });
+  expect(state.messages[0].master_run_id).toBeUndefined();
+  expect(state.successor?.run.id).not.toBe(originalId);
+  expect([state.run.status, state.run.revision]).toEqual(["succeeded", originalVersion]);
+  expect(state.plan.decision_status).toBe("accepted");
+  await panel.getByRole("button", { name: "查看原方案", exact: true }).click();
+  await expect(panel.getByRole("heading", { name: "已交付的灯会", exact: true })).toBeVisible();
   expect(state.productionWrites).toEqual([]);
 });
 
