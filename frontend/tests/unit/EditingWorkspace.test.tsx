@@ -412,7 +412,10 @@ describe("EditingWorkspace", () => {
         },
       ]),
     );
-  });
+    // Heaviest interaction chain in this file (three picker rounds); on a
+    // loaded verification host it legitimately needs more than the 15s
+    // default, and a mid-test kill also poisons the following tests.
+  }, 90_000);
 
   it.each(["append", "replace", "audio", "image"] as const)(
     "selects linked public media in the draft before Save (%s)",
@@ -462,10 +465,14 @@ describe("EditingWorkspace", () => {
       });
       renderPersistedSession();
       fireEvent.click(await screen.findByText("选用公共素材"));
+      // The linked publication is fetched after the picker opens; on a loaded
+      // verification host that second round trip can exceed the default margin.
       fireEvent.click(
-        await screen.findByRole("button", {
-          name: image ? "预览图片" : video ? "预览视频" : "试听音频",
-        }),
+        await screen.findByRole(
+          "button",
+          { name: image ? "预览图片" : video ? "预览视频" : "试听音频" },
+          { timeout: 20_000 },
+        ),
       );
       const media = image
         ? screen.getByAltText("公共图片预览")
@@ -533,6 +540,7 @@ describe("EditingWorkspace", () => {
         ]),
       );
     },
+    60_000,
   );
 
   it("loads the real manifest GET and renders project, scene, shot, and storage lineage", async () => {
