@@ -68,6 +68,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 数据模型 | [DATA_MODEL.md](DATA_MODEL.md) |
 | API | [API.md](API.md) |
 | 前端工作台 | [FRONTEND_WORKBENCH.md](FRONTEND_WORKBENCH.md) |
+| 信息架构（导航/路由/门位置/术语） | [INFORMATION_ARCHITECTURE.md](INFORMATION_ARCHITECTURE.md) |
 | 当前 V1 / 发布状态 | [V1_STATUS.md](V1_STATUS.md) |
 | 开发与测试 | [DEVELOPMENT.md](DEVELOPMENT.md) |
 | 部署 | [DEPLOYMENT.md](DEPLOYMENT.md) |
@@ -87,6 +88,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 模块依赖与真实债务 | MODULE_BOUNDARIES（规则）、ARCHITECTURE_MAPPING（差距） | `arch_import_scan.py --check`、`test_architecture_gate.py`、baseline；仅检查已覆盖依赖、新增债务和过期豁免 |
 | 共享领域术语 | DOMAIN_VOCABULARY | 类型/公共合同与 Review；不检查普通变量或逐字文案 |
 | 用户门、执行身份、幂等、恢复、RLS | CURRENT 表中对应领域权威 | 现有 Unit、PG Integration、关键 E2E；静态 import 门不能替代行为验证 |
+| 导航条目、路由归属、用户门落点、界面术语 | INFORMATION_ARCHITECTURE | 四表与代码同批更新；无独立检查器，靠 Review 与对应页面测试 |
 | 退役表面、目录与敏感文件、Provider 权威 | ARCHITECTURE 退役边界、目录策略、MODEL_PROVIDER | `check_canonical_surface.py` 检查代码标识符及精确合同字符串，忽略普通说明；目录与 Provider 检查分工不变。静态引用检查不替代动态注册与实际行为验证 |
 | Agent 范围、授权与报告 | AGENTS.md | 对话中的任务分工、GitHub 保护与本地 pre-push；`repo_guardrails.py` 只检查现行工作流入口，不维护完成/审批台账 |
 | 验证选择、测试资产、产物生命周期 | DEVELOPMENT | 共享质量脚本及 `test_run_quality_script.py` / Compose 合同；批次与保留判断由任务审查落实 |

@@ -8,7 +8,8 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 **完整验收未完成的开发合同**，已存在的部分须复用，不得将全部目标当作现状或发布证据。与 API.md / PRODUCT.md 冲突时
 以后者与代码为准。视觉具体值唯一归
 [frontend/design/README.md](../frontend/design/README.md)；本文只保留工作台结构、
-状态归属与用户门约束。
+状态归属与用户门约束。导航条目、路由归属、用户门落点与界面术语见
+[INFORMATION_ARCHITECTURE](INFORMATION_ARCHITECTURE.md)。
 
 ## 技术栈
 
