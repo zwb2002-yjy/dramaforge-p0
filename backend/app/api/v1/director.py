@@ -318,8 +318,11 @@ async def _director_proposal(
         .join(DirectorMasterRun, DirectorMasterRun.id == DirectorMasterRunPlan.master_run_id)
         .where(
             DirectorMasterRunPlan.project_id == project_id,
-            DirectorMasterRunPlan.created_by_turn_id.is_(None),
-            DirectorMasterRunPlan.plan_data["supersedes_plan_id"].as_string().is_not(None),
+            # Any plan-backed proposal of this thread/actor may reach Apply:
+            # revised plans (created outside a turn), historical plans whose
+            # pre-N13 turn never pointed back, and current plans whose turn
+            # does. Which of these may proceed is decided by the service,
+            # which refuses retired plans by name instead of a lookup miss.
             DirectorMasterRun.project_id == project_id,
             DirectorMasterRun.source_thread_id == DirectorProposal.thread_id,
             DirectorMasterRun.actor_id == DirectorProposal.created_by,

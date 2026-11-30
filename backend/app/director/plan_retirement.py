@@ -49,6 +49,13 @@ def retired_film_plan() -> ConflictError:
 async def is_retired_film_story_proposal(
     session: AsyncSession, *, project_id: UUID, proposal_id: UUID,
 ) -> bool:
+    """Whether Apply on this proposal must be refused as a retired film plan.
+
+    Two historical shapes exist: a plan-created proposal whose flow attempts
+    recorded it, and a plan whose ``PLAN_COMMAND`` item still points at it
+    (the shape persisted plans restore). Both are refused so the refusal is a
+    stated ``FILM_PLAN_RETIRED`` rather than a lookup miss.
+    """
     original = await session.scalar(select(DirectorBusinessFlowStepAttempt.id).join(
         DirectorBusinessFlowInstance,
         DirectorBusinessFlowInstance.id == DirectorBusinessFlowStepAttempt.instance_id,
@@ -63,7 +70,26 @@ async def is_retired_film_story_proposal(
         DirectorBusinessFlowStepAttempt.action_key == "create_story_proposal",
         DirectorBusinessFlowStepAttempt.receipt_ref["proposal_id"].as_string() == str(proposal_id),
     ).limit(1))
-    return original is not None
+    if original is not None:
+        return True
+    from app.director.master_runs import PLAN_COMMAND
+    from app.director.proposal_models import DirectorProposalItem
+
+    plan = await session.scalar(
+        select(DirectorMasterRunPlan)
+        .join(
+            DirectorProposalItem,
+            DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref,
+        )
+        .where(
+            DirectorMasterRunPlan.project_id == project_id,
+            DirectorProposalItem.project_id == project_id,
+            DirectorProposalItem.proposal_id == proposal_id,
+            DirectorProposalItem.command == PLAN_COMMAND,
+        )
+        .limit(1)
+    )
+    return is_retired_film_plan(plan)
 
 
 async def is_retired_film_attempt(

@@ -117,13 +117,19 @@ async def test_complete_film_goal_via_project_conversation(http_agent, monkeypat
             if item["function"]["name"] == "project_delivery_plan_propose"
         ]
         parameters = tool["parameters"]
-        assert parameters["required"] == ["complete_film"]
+        # The contract offers exactly one of a new plan or a revision; the
+        # choice is enforced by oneOf rather than a flat required list.
         assert set(parameters["properties"]) == {
             "complete_film",
+            "revision",
             "max_model_calls",
             "max_tool_calls",
             "max_provider_calls",
         }
+        assert sorted(parameters["oneOf"], key=lambda branch: sorted(branch["required"])) == [
+            {"not": {"required": ["revision"]}, "required": ["complete_film"]},
+            {"not": {"required": ["complete_film"]}, "required": ["revision"]},
+        ]
         calls.append(request.url.path)
         return httpx.Response(
             200,

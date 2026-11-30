@@ -181,8 +181,10 @@ async def test_cancel_restart_never_recreates_remote_task(
             node_keys=["prompt", "keyframe"],
         )
         await session.commit()
-        runtime = WorkerRuntime(session, before_planned_dispatch=require_node_run_dispatch)
-        assert await runtime.process_one(run_ids[0])
+        # Distinct name: ``runtime`` is the fake plugin runtime that the
+        # runtime_factory closure captures below.
+        worker = WorkerRuntime(session, before_planned_dispatch=require_node_run_dispatch)
+        assert await worker.process_one(run_ids[0])
         await session.commit()
         if outcome == "queued_cancel":
             run = await session.get(NodeRun, run_ids[1])

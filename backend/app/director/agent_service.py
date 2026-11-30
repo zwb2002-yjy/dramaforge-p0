@@ -2832,6 +2832,22 @@ class DirectorAgentService:
             recheck=recheck,
         )
         async with self._db() as session:
+            late_turn = await self._turn(session, context.turn_id)
+            if late_turn.stop_requested_at is not None or late_turn.status == "cancelled":
+                # A tool that returns after the stop is acknowledged must still
+                # leave its outcome on the audit row: the guard below would
+                # raise first and drop the evidence entirely.
+                await AgentToolAudit(session).complete(
+                    project_id=self.project_id,
+                    turn_id=context.turn_id,
+                    call_id=call.call_id,
+                    result=read_result.model_dump(mode="json"),
+                    latency_ms=int((perf_counter() - started_at) * 1000),
+                )
+                # _db() only commits on normal exit, and the halt below unwinds
+                # through it, so the evidence is committed explicitly first.
+                await session.commit()
+                raise AgentHalt("cancelled")
             turn = await self._guard(session, context.turn_id, lease)
             if read_result.ok:
                 try:
