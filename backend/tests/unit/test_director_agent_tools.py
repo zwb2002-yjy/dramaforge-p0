@@ -12,6 +12,7 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Episode, Scene, Shot
+from app.director.agent_facts import has_execution_artifact_receipt
 from app.director.agent_proposals import ShotPromptProposalInput, create_agent_shot_proposal
 from app.director.agent_tools import (
     ToolContext,
@@ -20,7 +21,9 @@ from app.director.agent_tools import (
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorThread
+from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
+from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationAppError
@@ -348,6 +351,100 @@ async def test_selected_skill_requires_context_and_cannot_grant_tools(world: Wor
         context=world.context,
     )
     assert denied.error and denied.error.code == "ToolPermissionDenied"
+
+
+async def test_goal_execution_reads_original_scoped_receipts_without_side_effects(world: World):
+    run_id, current_plan_id, original_plan_id, export_id, artifact_id = (uuid4() for _ in range(5))
+    ctx = world.context
+    now = datetime.now(UTC)
+    async with world.factory() as session:
+        await _thread(world, session)
+        session.add(DirectorMasterRun(
+            id=run_id, project_id=ctx.project_id, workspace_id=ctx.workspace_id,
+            actor_id=ctx.actor_id, source_thread_id=ctx.thread_id, origin_turn_id=ctx.turn_id,
+            goal="Deliver a film", current_plan_id=current_plan_id,
+            status="waiting", wait_reason="production_pending",
+        ))
+        for number, plan_id, action, receipt in [
+            (1, original_plan_id, "complete_film.deliver", {
+                "export_id": str(export_id), "artifact_id": str(artifact_id),
+                "private_path": "/private/film.mp4",
+            }),
+            (2, current_plan_id, "complete_film.save_edit", {"timeline_version": 1}),
+        ]:
+            session.add(DirectorBusinessFlowStepAttempt(
+                project_id=ctx.project_id, supervisor_run_id=run_id, plan_id=plan_id,
+                plan_revision=number, scope_type="project", scope_entity_id=ctx.project_id,
+                step_id=uuid4(), instance_id=uuid4(), attempt_no=1, input_hash="a" * 64,
+                payload_hash="b" * 64, input_snapshot={"episode_number": number},
+                action_kind="apply", action_key=action, command_key=f"goal-execution-{number}",
+                status="succeeded", receipt_ref=receipt, updated_at=now + timedelta(seconds=number),
+            ))
+        await session.commit()
+
+    async def observe(context: ToolContext = ctx, **arguments: object):
+        return await world.executor.execute(
+            name="goal_execution_get", arguments={"master_run_id": str(run_id), **arguments},
+            call_id="goal-execution", context=context,
+        )
+
+    world.statements.clear()
+    first = await observe(limit=1)
+    assert first.ok and first.data is not None
+    assert first.data["current_plan_id"] == str(current_plan_id)
+    assert first.data["items"][0]["plan_id"] == str(current_plan_id)
+    assert first.data["next_offset"] == 1
+    original = await observe(limit=1, offset=1)
+    assert original.ok and original.data is not None
+    assert original.data["next_offset"] is None
+    item = original.data["items"][0]
+    assert item["plan_id"] == str(original_plan_id) and item["episode_number"] == 1
+    assert item["receipt"] == {"export_id": str(export_id), "artifact_id": str(artifact_id)}
+    delivery = await observe(delivery_only=True)
+    assert delivery.data is not None and delivery.data["items"] == [item]
+    assert not any(
+        sql.lstrip().startswith(("UPDATE", "INSERT", "DELETE")) for sql in world.statements
+    )
+    async with world.factory() as session:
+        assert await has_execution_artifact_receipt(
+            session, project_id=ctx.project_id, actor_id=ctx.actor_id, thread_id=ctx.thread_id,
+        )
+        assert not await has_execution_artifact_receipt(
+            session, project_id=ctx.project_id, actor_id=ctx.actor_id, thread_id=uuid4(),
+        )
+    inaccessible = await observe(ctx.model_copy(update={"thread_id": uuid4()}))
+    assert not inaccessible.ok and inaccessible.data is None
+    too_large = await observe(limit=11)
+    assert too_large.error is not None and too_large.error.code == "ToolInputInvalid"
+
+
+async def test_skill_product_limit_is_actionable_before_tool_receipt_truncation(world: World):
+    methods = {
+        "research-source-basis-v1": ("usable_source_facts", "source_uncertainties"),
+        "plan-visual-continuity-v1": ("visual_anchors", "reference_requirements"),
+        "review-film-evidence-v1": ("review_observations", "review_uncertainties"),
+        "plan-cut-delivery-v1": ("cut_outline", "subtitle_plan"),
+    }
+    snapshot = build_agent_skill_context(
+        selected_skill_ids=[], work_method_ids=list(methods),
+        available_context=["project_intent", "source_material", "execution_receipt"],
+    )
+    executor = ToolExecutor(world.factory, skill_snapshot=snapshot)
+    request = [
+        {"skill_id": key, "draft_outputs": {field: "\n\\" * 995 for field in fields}}
+        for key, fields in methods.items()
+    ]
+    result = await executor.execute(
+        name="creative_skill_run", arguments={"methods": request},
+        call_id="large-product", context=world.context,
+    )
+    assert result.error is not None and result.error.code == "SkillProductTooLarge"
+    assert not result.truncated and result.error.retry_class == "correct_input"
+    smaller = await executor.execute(
+        name="creative_skill_run", arguments={"methods": request[:1]},
+        call_id="smaller-product", context=world.context,
+    )
+    assert smaller.ok and smaller.data is not None and len(smaller.data["outputs"]) == 2
 
 
 async def test_transient_read_retries_once_only_after_scope_recheck(world: World) -> None:

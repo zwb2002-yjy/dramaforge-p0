@@ -41,11 +41,13 @@ from app.contracts.film_story_updates import (
 from app.director.agent_facts import (
     DirectorLedgerRead,
     FilmMaterialsRead,
+    GoalExecutionRead,
     GoalStateFact,
     ProjectIntentFact,
     project_intent_fact,
     read_director_ledger,
     read_film_materials,
+    read_goal_execution,
     read_goal_state,
 )
 from app.director.agent_history import AgentHistory, AgentHistoryInvalid, load_agent_history
@@ -59,6 +61,7 @@ from app.director.agent_sources import formal_story_source_basis, read_formal_st
 from app.director.creative_capabilities.agent_skills import (
     SkillMethodSelection,
     SkillProduct,
+    SkillProductTooLarge,
     compile_skill_product,
 )
 from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
@@ -179,6 +182,13 @@ class AssetInput(_Strict):
 
 class GoalStateInput(_Strict):
     master_run_id: UUID
+
+
+class GoalExecutionInput(_Strict):
+    master_run_id: UUID
+    delivery_only: bool = Field(default=False, strict=True)
+    limit: int = Field(default=5, ge=1, le=10, strict=True)
+    offset: int = Field(default=0, ge=0, le=100_000, strict=True)
 
 
 class CreativeMethodInput(_Strict):
@@ -346,6 +356,15 @@ _DEFINITIONS = (
         "Read the status, current plan and pause/stop state of a goal in this thread.",
         GoalStateInput,
         GoalStateFact,
+        ("project",),
+    ),
+    _Definition(
+        "goal_execution_get",
+        "Page through this thread's recorded attempts for one project goal. "
+        "Use delivery_only for the recorded delivery attempts and file receipt identities. "
+        "Each receipt stays bound to its original plan. The tool cannot verify playback or retry.",
+        GoalExecutionInput,
+        GoalExecutionRead,
         ("project",),
     ),
     _Definition(
@@ -843,6 +862,17 @@ class ToolExecutor:
                     run_id=inputs.master_run_id,
                 )
                 return goal.model_copy(update={"confirmed_objective": None})
+            if isinstance(inputs, GoalExecutionInput):
+                return await read_goal_execution(
+                    session,
+                    project_id=project.id,
+                    actor_id=context.actor_id,
+                    thread_id=context.thread_id,
+                    run_id=inputs.master_run_id,
+                    delivery_only=inputs.delivery_only,
+                    limit=inputs.limit,
+                    offset=inputs.offset,
+                )
             if isinstance(inputs, FilmPlanSectionInput):
                 if self._film_plan_reader is None:
                     raise _failure("ToolPermissionDenied", "Frozen film reads are unavailable.")
@@ -1039,6 +1069,8 @@ class ToolExecutor:
             "shot_get",
             "assets_list",
         }
+        if "execution_receipt" in required_context:
+            method_tools.update({"director_ledger_get", "goal_execution_get"})
         return CreativeMethodRead(
             skill_id=inputs.skill_id,
             readiness="missing_context" if missing else "ready",
@@ -1079,6 +1111,11 @@ class ToolExecutor:
                 allowed_tools=tools,
                 source_context_hash=source_hash,
             )
+        except SkillProductTooLarge as exc:
+            raise _failure(
+                "SkillProductTooLarge",
+                "Shorten the drafts or compile fewer methods in this call.",
+            ) from exc
         except ValueError as exc:
             raise _failure(
                 "SkillOutputInvalid", "The composed draft does not match its contracts."

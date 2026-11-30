@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Badge, Button, Dialog, Disclosure } from "../../components/ui";
-import { apiGet } from "../../lib/api";
+import { ApiError, apiGet } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
 import {
@@ -14,12 +14,17 @@ import { BusinessFlowPanel } from "./BusinessFlowPanel";
 import { CompleteFilmPlanCard } from "./CompleteFilmPlanCard";
 import { FilmPlanRevision, OriginalFilmPlan } from "./FilmPlanRevision";
 import { filmStepNames } from "./completeFilmLabels";
+import { agentErrorMessage } from "./agentPanelLabels";
+import {
+  deliveryGoalPath as base,
+  deliveryGoalKey,
+  useDeliveryGoal,
+  type DeliveryGoal as Goal,
+} from "./deliveryGoalQueries";
 
-type Goal = components["schemas"]["RunRead"];
 export type GoalDiscussion = Pick<Goal, "id" | "goal" | "source_thread_id">;
-export type DeliveredFilmBase = NonNullable<
-  components["schemas"]["AgentRequest"]["delivered_film_base"]
->;
+type DiscussGoal = (goal: GoalDiscussion, episodeNumber?: number) => void;
+export type DeliveredFilmBase = components["schemas"]["DeliveredFilmBase"];
 export type GoalDeliveryRevision = {
   goal: string;
   source_thread_id: string;
@@ -32,6 +37,14 @@ type RequestedControl = {
   operation: MasterRunControl;
   revision: number;
   epoch: number;
+};
+
+type PlanDecision = {
+  plan: Plan;
+  runRevision: number;
+  controlEpoch: number;
+  continueAfterApply: boolean;
+  label: string;
 };
 
 const controls = {
@@ -60,6 +73,10 @@ const statuses: Record<string, string> = {
   stopping: "正在停止",
 };
 const reasons: Record<string, string> = {
+  user_decision: "等待你的确认",
+  failed: "制作中有步骤未完成",
+  permission_revoked: "制作所需的访问权限已变化",
+  definition_unavailable: "当前制作流程暂不可用",
   review_required: "等待审核决定",
   authorization_required: "等待制作方案授权",
   unknown_submission: "已发送请求的结果仍在核对",
@@ -96,29 +113,105 @@ const reasons: Record<string, string> = {
   WORK_REVIEW_REQUIRED: "请完成所选镜头的审片与采用",
   WORK_EXPORT_REQUIRED: "请为当前剪辑确认导出",
 };
-const base = (projectId: string) =>
-  `/api/v1/projects/${projectId}/director/master-runs`;
+
+const progressFields = {
+  waiting_user: "待确认",
+  waiting_execution: "等待执行",
+  blocked_steps: "受阻",
+};
+const planStates: Record<string, string> = {
+  pending: "待确认",
+  accepted: "已确认",
+  rejected: "已拒绝",
+  stale: "已失效",
+};
+const PLAN_HISTORY_PAGE_SIZE = 5;
+
+function GoalPlanHistory({ projectId, goal }: { projectId: string; goal: Goal }) {
+  const [offset, setOffset] = useState(1);
+  const plans = useQuery({
+    queryKey: [...queryKeys.director.goals(projectId), goal.id, "plan-history", offset],
+    queryFn: ({ signal }) =>
+      apiGet<Plan[]>(
+        `${base(projectId)}/${goal.id}/plans?limit=${PLAN_HISTORY_PAGE_SIZE + 1}&offset=${offset}`,
+        undefined,
+        signal,
+      ),
+    retry: false,
+  });
+  if (plans.isPending) return <p role="status">正在读取历史方案…</p>;
+  if (plans.isError) {
+    return <Button onClick={() => void plans.refetch()}>重新读取历史方案</Button>;
+  }
+  return (
+    <>
+      {plans.data.length === 0 && <p>暂无更早的方案。</p>}
+      {plans.data.slice(0, PLAN_HISTORY_PAGE_SIZE).map((plan) => (
+        <Disclosure
+          key={plan.id}
+          title={`v${plan.revision} · ${planStates[plan.decision_status] ?? "状态待核对"}${plan.id === goal.current_plan_id ? " · 当前执行版本" : ""}`}
+          compact
+        >
+          {plan.complete_film ? (
+            <CompleteFilmPlanCard projectId={projectId} plan={plan.complete_film} />
+          ) : (
+            <p>此版本没有可展开的制作预览。</p>
+          )}
+        </Disclosure>
+      ))}
+      {offset > 1 && (
+        <Button onClick={() => setOffset(offset - PLAN_HISTORY_PAGE_SIZE)}>较新方案</Button>
+      )}
+      {plans.data.length > PLAN_HISTORY_PAGE_SIZE && (
+        <Button onClick={() => setOffset(offset + PLAN_HISTORY_PAGE_SIZE)}>更早方案</Button>
+      )}
+    </>
+  );
+}
+
+function GoalProgress({ goal }: { goal: Goal }) {
+  const progress = goal.progress;
+  const pending = Object.entries(progressFields).flatMap(([key, label]) =>
+    progress?.[key] > 0 ? [`${label} ${progress[key]} 项`] : [],
+  );
+  return (
+    <div role="status">
+      {progress?.required_steps > 0 && (
+        <p>
+          已完成 {progress.completed_steps} / {progress.required_steps} 项
+        </p>
+      )}
+      {goal.wait_reason && <p>当前状态 · {reasons[goal.wait_reason] ?? "请查看流程与执行记录"}</p>}
+      {pending.length > 0 && <p>{pending.join(" · ")}</p>}
+      {goal.unresolved_external_count > 0 && !goal.production_stop && (
+        <p>{goal.unresolved_external_count} 项外部结果待核对</p>
+      )}
+    </div>
+  );
+}
+
+function planBasisMatches(plan: Plan, goal: Goal) {
+  const basis = plan.plan_data?.decision_basis as Record<string, unknown> | undefined;
+  return (
+    basis?.current_plan_id === goal.current_plan_id &&
+    basis?.current_plan_revision === goal.current_plan_revision &&
+    basis?.expected_run_revision === goal.revision &&
+    basis?.expected_control_epoch === goal.control_epoch
+  );
+}
 
 function replacementDetails(plan: Plan, goal: Goal) {
   const baseId = plan.plan_data?.supersedes_plan_id;
   if (typeof baseId !== "string") return null;
   const data = plan.plan_data;
-  const basis = data.decision_basis as Record<string, unknown> | undefined;
   const dispositions = data.flow_dispositions;
   const effects = Array.isArray(dispositions)
-    ? dispositions.map(
-        (item) => (item as { disposition?: string } | null)?.disposition,
-      )
+    ? dispositions.map((item) => (item as { disposition?: string } | null)?.disposition)
     : dispositions && typeof dispositions === "object"
       ? Object.values(dispositions)
       : [];
   return {
-    applicable:
-      baseId === goal.current_plan_id &&
-      basis?.current_plan_id === goal.current_plan_id &&
-      basis?.current_plan_revision === goal.current_plan_revision &&
-      basis?.expected_run_revision === goal.revision &&
-      basis?.expected_control_epoch === goal.control_epoch,
+    applicable: baseId === goal.current_plan_id && planBasisMatches(plan, goal),
     reason: typeof data.change_reason === "string" ? data.change_reason : null,
     objective: typeof data.goal === "string" ? data.goal : null,
     retain: effects.filter((effect) => effect === "retain").length,
@@ -137,15 +230,21 @@ function GoalDetail({
   projectId: string;
   goal: Goal;
   unread: boolean;
-  onDiscuss: (goal: GoalDiscussion) => void;
+  onDiscuss: DiscussGoal;
   onReviseDelivery?: (target: GoalDeliveryRevision) => void;
 }) {
   const client = useQueryClient();
   const [requested, setRequested] = useState<RequestedControl | null>(null);
   const [controlOpen, setControlOpen] = useState(false);
+  const [decision, setDecision] = useState<PlanDecision | null>(null);
+  const [decisionOpen, setDecisionOpen] = useState(false);
+  const [checkingDecision, setCheckingDecision] = useState(false);
+  const [decisionCheckFailed, setDecisionCheckFailed] = useState(false);
+  const heading = useRef<HTMLElement>(null);
+  const focusAfterDecision = useRef(false);
   const submitting = useRef(false);
-  const actions = (Object.keys(controls) as MasterRunControl[]).filter(
-    (operation) => goal.available_actions?.includes(operation),
+  const actions = (Object.keys(controls) as MasterRunControl[]).filter((operation) =>
+    goal.available_actions?.includes(operation),
   );
   const control = useMutation({
     mutationFn: async (request: RequestedControl) => {
@@ -177,14 +276,25 @@ function GoalDetail({
   const plans = useQuery({
     queryKey: [...queryKeys.director.goals(projectId), goal.id, "plans"],
     queryFn: ({ signal }) =>
-      apiGet<Plan[]>(
-        `${base(projectId)}/${goal.id}/plans?limit=1`,
-        undefined,
-        signal,
-      ),
+      apiGet<Plan[]>(`${base(projectId)}/${goal.id}/plans?limit=1`, undefined, signal),
     retry: false,
   });
+  const refreshPlan = plans.refetch;
+  const progressVersion = JSON.stringify([
+    goal.revision,
+    goal.status,
+    goal.wait_reason,
+    goal.progress,
+  ]);
+  const previousProgress = useRef(progressVersion);
+  useEffect(() => {
+    if (previousProgress.current !== progressVersion) {
+      previousProgress.current = progressVersion;
+      void refreshPlan({ cancelRefetch: false });
+    }
+  }, [progressVersion, refreshPlan]);
   const plan = plans.data?.[0];
+  const canDiscuss = ["planning", "waiting", "running", "paused"].includes(goal.status);
   const delivered =
     goal.status === "succeeded" &&
     plan?.decision_status === "accepted" &&
@@ -206,10 +316,10 @@ function GoalDetail({
     )
       ? plan
       : null;
-  const replacement =
-    plan?.decision_status === "pending" ? replacementDetails(plan, goal) : null;
+  const replacement = plan?.decision_status === "pending" ? replacementDetails(plan, goal) : null;
   const canDecidePlan =
     Boolean(plan?.complete_film) &&
+    plan?.master_run_id === goal.id &&
     plan?.decision_status === "pending" &&
     !["cancelled", "succeeded", "failed", "stopping"].includes(goal.status) &&
     (replacement !== null || (plan.complete_film && !goal.current_plan_id));
@@ -217,41 +327,46 @@ function GoalDetail({
   const culture = verification?.culture_review;
   const decide = useMutation({
     mutationFn: async ({
+      target,
       action,
       continueAfterApply = false,
     }: {
+      target: Plan;
       action: "accepted" | "rejected";
       continueAfterApply?: boolean;
     }) => {
-      if (!plan) throw new Error("请先读取计划");
-      const result = await applyDirectorAgentProposal(
-        projectId,
-        plan.proposal_id,
-        {
-          decisions: [{ item_id: plan.decision_ref, decision: action }],
-          continue_after_apply: continueAfterApply,
-        },
-      );
-      if (!result[action]?.includes(plan.decision_ref))
-        throw new Error(
-          String(result.failed?.[0]?.error ?? "计划已变化，请重新查看"),
+      const result = await applyDirectorAgentProposal(projectId, target.proposal_id, {
+        decisions: [{ item_id: target.decision_ref, decision: action }],
+        continue_after_apply: continueAfterApply,
+      });
+      if (!result[action]?.includes(target.decision_ref)) {
+        const failure = result.failed?.find((entry) => entry.item_id === target.decision_ref);
+        throw new ApiError(
+          "无法确认方案决定",
+          409,
+          typeof failure?.code === "string" ? failure.code : "PLAN_CONFIRMATION_UNAVAILABLE",
         );
+      }
       return null;
     },
     retry: false,
-    onSettled: () =>
-      client.invalidateQueries({
-        queryKey: queryKeys.director.goals(projectId),
-      }),
+    onSettled: async (_data, error, { action }) => {
+      await client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
+      if (action === "accepted") {
+        focusAfterDecision.current = true;
+        setDecisionOpen(false);
+      } else if (!error) {
+        heading.current?.focus();
+      }
+      submitting.current = false;
+    },
   });
   const retryStep = useMutation({
     retry: false,
     mutationFn: (target: components["schemas"]["CompleteFilmRetryTarget"]) => {
       if (
         !(goal.retryable_steps ?? []).some(
-          (step) =>
-            step.instance_id === target.instance_id &&
-            step.step_key === target.step_key,
+          (step) => step.instance_id === target.instance_id && step.step_key === target.step_key,
         )
       )
         throw new Error("此步骤当前不能重试，请重新读取目标状态。");
@@ -266,8 +381,46 @@ function GoalDetail({
         queryKey: queryKeys.director.goals(projectId),
       }),
   });
-  const busy =
-    unread || decide.isPending || control.isPending || retryStep.isPending;
+  const busy = unread || decide.isPending || control.isPending || retryStep.isPending;
+  const planStale =
+    Boolean(plan?.complete_film?.input_stale_reasons?.length) ||
+    Boolean(plan?.decision_status === "pending" && !planBasisMatches(plan, goal)) ||
+    replacement?.applicable === false;
+  const decisionIsCurrent =
+    canDecidePlan &&
+    !planStale &&
+    decision?.plan.id === plan?.id &&
+    decision?.plan.plan_hash === plan?.plan_hash &&
+    decision?.plan.decision_ref === plan?.decision_ref &&
+    decision?.runRevision === goal.revision &&
+    decision?.controlEpoch === goal.control_epoch;
+  async function requestDecision(continueAfterApply: boolean, label: string) {
+    if (!plan || busy || plans.isError || planStale || submitting.current) return;
+    decide.reset();
+    setDecision({
+      plan,
+      runRevision: goal.revision,
+      controlEpoch: goal.control_epoch,
+      label,
+      continueAfterApply,
+    });
+    setDecisionOpen(true);
+    setCheckingDecision(true);
+    setDecisionCheckFailed(false);
+    try {
+      await Promise.all([
+        client.refetchQueries(
+          { queryKey: deliveryGoalKey(projectId, goal.id), exact: true },
+          { cancelRefetch: false, throwOnError: true },
+        ),
+        refreshPlan({ cancelRefetch: false, throwOnError: true }),
+      ]);
+    } catch {
+      setDecisionCheckFailed(true);
+    } finally {
+      setCheckingDecision(false);
+    }
+  }
   const requestIsCurrent =
     requested &&
     actions.includes(requested.operation) &&
@@ -291,8 +444,11 @@ function GoalDetail({
   }
   return (
     <article aria-label={goal.goal}>
-      <strong>{goal.goal}</strong>{" "}
+      <strong ref={heading} tabIndex={-1}>
+        {goal.goal}
+      </strong>{" "}
       <Badge>{statuses[goal.status] ?? goal.status}</Badge>
+      <GoalProgress goal={goal} />
       {(goal.retryable_steps ?? []).map((target) => (
         <Button
           key={`${target.instance_id}:${target.step_key}`}
@@ -302,8 +458,8 @@ function GoalDetail({
           重试 · {filmStepNames[target.step_key]}
         </Button>
       ))}
-      {retryStep.isError && <p role="alert">{retryStep.error.message}</p>}
-      {["planning", "waiting", "running", "paused"].includes(goal.status) && (
+      {retryStep.isError && <p role="alert">{agentErrorMessage(retryStep.error)}</p>}
+      {canDiscuss && (
         <Button disabled={busy} onClick={() => onDiscuss(goal)}>
           继续讨论这个目标
         </Button>
@@ -332,17 +488,9 @@ function GoalDetail({
           <p>
             暂停会让后续步骤等待，恢复时系统重新核对当前计划和许可。已经提交的执行仍按原身份核对。
           </p>
-          <div
-            className="df-section-actions"
-            role="group"
-            aria-label="持续目标操作"
-          >
+          <div className="df-section-actions" role="group" aria-label="持续目标操作">
             {actions.map((operation) => (
-              <Button
-                key={operation}
-                disabled={busy}
-                onClick={() => startControl(operation)}
-              >
+              <Button key={operation} disabled={busy} onClick={() => startControl(operation)}>
                 {controls[operation].label}
               </Button>
             ))}
@@ -352,17 +500,14 @@ function GoalDetail({
       {control.isPending && <p role="status">正在更新目标状态…</p>}
       {goal.production_stop && (
         <p role="status">
-          已请求停止 {goal.production_stop.cancellation_requested_count ?? 0}{" "}
-          个任务。 仍有 {goal.production_stop.in_flight_count ?? 0} 个任务在途，
-          {goal.production_stop.unresolved_external_count ?? 0}{" "}
-          个外部结果待核对。
+          已请求停止 {goal.production_stop.cancellation_requested_count ?? 0} 个任务。 仍有{" "}
+          {goal.production_stop.in_flight_count ?? 0} 个任务在途，
+          {goal.production_stop.unresolved_external_count ?? 0} 个外部结果待核对。
           {Boolean(goal.production_stop.completed_after_cancel_count) &&
             `${goal.production_stop.completed_after_cancel_count} 个任务在停止后返回了完成结果。`}
         </p>
       )}
-      {control.isError && (
-        <p role="alert">未能确认控制结果，请核对最新目标状态后再决定。</p>
-      )}
+      {control.isError && <p role="alert">未能确认控制结果，请核对最新目标状态后再决定。</p>}
       {requested && (
         <Dialog
           open={controlOpen}
@@ -370,15 +515,10 @@ function GoalDetail({
           onClose={() => {
             if (!submitting.current) setControlOpen(false);
           }}
-          afterClose={() =>
-            setRequested((value) => (value === requested ? null : value))
-          }
+          afterClose={() => setRequested((value) => (value === requested ? null : value))}
           actions={
             <>
-              <Button
-                disabled={control.isPending}
-                onClick={() => setControlOpen(false)}
-              >
+              <Button disabled={control.isPending} onClick={() => setControlOpen(false)}>
                 返回
               </Button>
               <Button
@@ -401,12 +541,14 @@ function GoalDetail({
             goal.unresolved_external_count > 0 && (
               <p>还有 {goal.unresolved_external_count} 项外部执行待核对。</p>
             )}
-          {!requestIsCurrent && (
-            <p role="alert">目标已变化。请返回后重新选择操作。</p>
-          )}
+          {!requestIsCurrent && <p role="alert">目标已变化。请返回后重新选择操作。</p>}
         </Dialog>
       )}
-      {plans.isError && <p role="alert">无法读取计划</p>}
+      {plans.isError && (
+        <p role="alert">
+          无法读取计划 <Button onClick={() => void refreshPlan()}>重新读取</Button>
+        </p>
+      )}
       {plan?.film_revision && (
         <FilmPlanRevision
           key={plan.id}
@@ -425,77 +567,144 @@ function GoalDetail({
         />
       )}
       {plan?.complete_film && (
-        <CompleteFilmPlanCard projectId={projectId} plan={plan.complete_film} />
+        <CompleteFilmPlanCard
+          projectId={projectId}
+          plan={plan.complete_film}
+          onReviseEpisode={canDiscuss ? (episode) => onDiscuss(goal, episode) : undefined}
+        />
       )}
       {plan && canDecidePlan && (
         <div aria-label={replacement ? "计划变更" : "完整制作方案决定"}>
           {replacement && (
             <>
               <p>
-                当前计划 v{goal.current_plan_revision}，待确认 v{plan.revision}
-                。
+                当前计划 v{goal.current_plan_revision}，待确认 v{plan.revision}。
               </p>
               {replacement.objective && <p>新目标 · {replacement.objective}</p>}
               {replacement.reason && <p>{replacement.reason}</p>}
               <p>
-                确认后保留 {replacement.retain} 个流程、替换{" "}
-                {replacement.supersede} 个流程、取消 {replacement.cancel}{" "}
-                个流程。已完成的成果和回执保留。
+                确认后保留 {replacement.retain} 个流程、替换 {replacement.supersede} 个流程、取消{" "}
+                {replacement.cancel} 个流程。已完成的成果和回执保留。
               </p>
-              {goal.status === "paused" && (
-                <p>可选择确认后继续制作，或先保持暂停。</p>
-              )}
+              {goal.status === "paused" && <p>可选择确认后继续制作，或先保持暂停。</p>}
               {!replacement.applicable && (
                 <p role="alert">这个替换计划的依据已变化，请重新制定。</p>
               )}
             </>
           )}
           <Button
-            disabled={
-              busy ||
-              replacement?.applicable === false ||
-              Boolean(plan.complete_film?.input_stale_reasons?.length)
+            disabled={busy || plans.isError || planStale}
+            onClick={() =>
+              void requestDecision(false, replacement ? "确认更换计划" : "确认方案并持续制作")
             }
-            onClick={() => decide.mutate({ action: "accepted" })}
           >
-            {replacement
-              ? "确认更换计划"
-              : plan.complete_film
-                ? "确认方案并持续制作"
-                : "确认创作计划"}
+            {replacement ? "确认更换计划" : "确认方案并持续制作"}
           </Button>
           {replacement && goal.status === "paused" && (
             <Button
-              disabled={
-                busy ||
-                replacement.applicable === false ||
-                Boolean(plan.complete_film?.input_stale_reasons?.length)
-              }
-              onClick={() =>
-                decide.mutate({ action: "accepted", continueAfterApply: true })
-              }
+              disabled={busy || plans.isError || planStale}
+              onClick={() => void requestDecision(true, "确认更换并继续制作")}
             >
               确认更换并继续制作
             </Button>
           )}
           <Button
-            disabled={busy}
-            onClick={() => decide.mutate({ action: "rejected" })}
+            disabled={busy || plans.isError}
+            onClick={() => {
+              if (submitting.current) return;
+              submitting.current = true;
+              decide.mutate({ target: plan, action: "rejected" });
+            }}
           >
             拒绝计划
           </Button>
         </div>
       )}
-      {plan?.decision_status === "rejected" && <p>此计划已拒绝</p>}
-      {decide.isError && (
-        <Alert type="error" role="alert" description={String(decide.error)} />
-      )}
-      {verification && (
-        <div
-          aria-label={
-            verification.source === "historical" ? "历史交付记录" : "交付结果"
+      {decision?.plan.complete_film && (
+        <Dialog
+          open={decisionOpen}
+          title="核对制作授权"
+          testId="director-authorization"
+          onClose={() => {
+            if (!submitting.current) setDecisionOpen(false);
+          }}
+          afterClose={() => {
+            setDecision(null);
+            if (focusAfterDecision.current) {
+              focusAfterDecision.current = false;
+              heading.current?.focus();
+            }
+          }}
+          actions={
+            <>
+              <Button disabled={decide.isPending} onClick={() => setDecisionOpen(false)}>
+                返回核对方案
+              </Button>
+              <Button
+                tone="primary"
+                disabled={
+                  !decisionIsCurrent ||
+                  checkingDecision ||
+                  decisionCheckFailed ||
+                  plans.isFetching ||
+                  busy
+                }
+                onClick={() => {
+                  if (
+                    !decisionIsCurrent ||
+                    checkingDecision ||
+                    decisionCheckFailed ||
+                    plans.isFetching ||
+                    plans.isError ||
+                    busy ||
+                    submitting.current
+                  )
+                    return;
+                  submitting.current = true;
+                  decide.mutate({
+                    target: decision.plan,
+                    action: "accepted",
+                    continueAfterApply: decision.continueAfterApply,
+                  });
+                }}
+              >
+                {decision.label}
+              </Button>
+            </>
           }
         >
+          <p>
+            {decision.plan.complete_film.title} · v{decision.plan.revision}
+          </p>
+          <p>
+            制作范围 ·{" "}
+            {decision.plan.complete_film.episodes
+              .map((episode) => `第 ${episode.episode_number} 集`)
+              .join("、")}
+          </p>
+          <p>
+            本次预计新增 {decision.plan.complete_film.new_provider_calls} 次供应商操作，
+            目标累计上限 {decision.plan.complete_film.max_provider_calls} 次。
+          </p>
+          <p>
+            {replacement && !decision.continueAfterApply
+              ? "更换方案后保持暂停，恢复后按新方案制作。"
+              : "确认后，导演按本方案的范围继续制作和交付。"}
+          </p>
+          {checkingDecision && <p role="status">正在核对最新方案和目标…</p>}
+          {decisionCheckFailed && <p role="alert">无法读取当前方案，请返回后重新读取。</p>}
+          {!decisionIsCurrent && <p role="alert">计划或目标状态已变化，请返回核对。</p>}
+        </Dialog>
+      )}
+      {plan?.decision_status === "rejected" && <p>此计划已拒绝</p>}
+      {decide.isError && (
+        <Alert type="error" role="alert" description={agentErrorMessage(decide.error)} />
+      )}
+      {canDiscuss && (planStale || decide.isError) && (
+        <Button onClick={() => onDiscuss(goal)}>按最新状态重新拟定方案</Button>
+      )}
+      {verification && (
+        <div aria-label={verification.source === "historical" ? "历史交付记录" : "交付结果"}>
           <strong>
             {verification.source === "historical"
               ? "历史交付核验"
@@ -507,37 +716,24 @@ function GoalDetail({
           </strong>
           {culture && (
             <section aria-label="宣传片文化表达核对">
-              {culture.status === "pending" && (
-                <p>请核对成片的宣传重点和文化表达。</p>
-              )}
-              {culture.status === "rejected" && (
-                <p>此版本的文化表达需要修改。</p>
-              )}
-              {culture.status === "accepted" && (
-                <p>此版本的宣传重点和文化表达已确认。</p>
-              )}
+              {culture.status === "pending" && <p>请核对成片的宣传重点和文化表达。</p>}
+              {culture.status === "rejected" && <p>此版本的文化表达需要修改。</p>}
+              {culture.status === "accepted" && <p>此版本的宣传重点和文化表达已确认。</p>}
             </section>
           )}
           {verification.checks.map((entry, index) => (
             <div key={index}>
-              {entry.reason_code && (
-                <p>{reasons[entry.reason_code] ?? entry.reason_code}</p>
-              )}
+              {entry.reason_code && <p>{reasons[entry.reason_code] ?? entry.reason_code}</p>}
               {entry.affected_episode_numbers?.length ? (
                 <p>
                   需核对的分集{" "}
-                  {entry.affected_episode_numbers
-                    .map((number) => `第 ${number} 集`)
-                    .join("、")}
+                  {entry.affected_episode_numbers.map((number) => `第 ${number} 集`).join("、")}
                 </p>
               ) : null}
               {entry.missing_episode_ranges?.map(([first, last]) => (
                 <p key={first}>
-                  {first === last ? `第 ${first} 集` : `第 ${first}–${last} 集`}{" "}
-                  ·{" "}
-                  {entry.reason_code?.startsWith("STORY_")
-                    ? "缺少有效采纳回执"
-                    : "尚未建立分集"}
+                  {first === last ? `第 ${first} 集` : `第 ${first}–${last} 集`} ·{" "}
+                  {entry.reason_code?.startsWith("STORY_") ? "缺少有效采纳回执" : "尚未建立分集"}
                 </p>
               ))}
               {entry.evidence_refs?.map((e, i) => (
@@ -557,12 +753,13 @@ function GoalDetail({
           ))}
         </div>
       )}
+      {plan && plan.revision > 1 && (
+        <Disclosure title="查看历史方案" lazy compact>
+          <GoalPlanHistory projectId={projectId} goal={goal} />
+        </Disclosure>
+      )}
       <Disclosure title="查看流程与执行记录" lazy compact>
-        <BusinessFlowPanel
-          key={goal.control_epoch}
-          projectId={projectId}
-          runId={goal.id}
-        />
+        <BusinessFlowPanel key={goal.control_epoch} projectId={projectId} runId={goal.id} />
       </Disclosure>
     </article>
   );
@@ -578,15 +775,10 @@ export function ConversationGoalCard({
   projectId: string;
   threadId: string;
   goalId: string;
-  onDiscuss: (goal: GoalDiscussion) => void;
+  onDiscuss: DiscussGoal;
   onReviseDelivery?: (target: GoalDeliveryRevision) => void;
 }) {
-  const goal = useQuery({
-    queryKey: [...queryKeys.director.goals(projectId), "discussion", goalId],
-    queryFn: ({ signal }) =>
-      apiGet<Goal>(`${base(projectId)}/${goalId}`, undefined, signal),
-    retry: false,
-  });
+  const goal = useDeliveryGoal(projectId, goalId);
   if (goal.isPending) return <p role="status">正在读取制作方案与进度…</p>;
   if (goal.isError)
     return (
@@ -596,14 +788,11 @@ export function ConversationGoalCard({
         action={<Button onClick={() => void goal.refetch()}>重新读取</Button>}
       />
     );
-  if (
-    goal.data.source_thread_id !== threadId ||
-    goal.data.project_id !== projectId
-  )
-    return null;
+  if (goal.data.source_thread_id !== threadId || goal.data.project_id !== projectId) return null;
   return (
     <section aria-label="本次制作方案与进度">
       <GoalDetail
+        key={goal.data.id}
         projectId={projectId}
         goal={goal.data}
         unread={false}
@@ -620,7 +809,7 @@ export function DeliveryGoals({
   onReviseDelivery,
 }: {
   projectId: string;
-  onDiscuss: (goal: GoalDiscussion) => void;
+  onDiscuss: DiscussGoal;
   onReviseDelivery?: (target: GoalDeliveryRevision) => void;
 }) {
   const [offset, setOffset] = useState(0);
@@ -628,16 +817,11 @@ export function DeliveryGoals({
   const goals = useQuery({
     queryKey: [...queryKeys.director.goals(projectId), "page", offset],
     queryFn: ({ signal }) =>
-      apiGet<Page>(
-        `${base(projectId)}?limit=10&offset=${offset}`,
-        undefined,
-        signal,
-      ),
+      apiGet<Page>(`${base(projectId)}?limit=10&offset=${offset}`, undefined, signal),
     retry: false,
   });
-  const current =
-    goals.data?.items.find((item) => item.id === selected) ??
-    goals.data?.items[0];
+  const current = goals.data?.items.find((item) => item.id === selected) ?? goals.data?.items[0];
+  const currentRead = useDeliveryGoal(projectId, current?.id);
   return (
     <section aria-label="项目持续目标">
       {goals.isPending && <p role="status">正在读取目标…</p>}
@@ -656,22 +840,18 @@ export function DeliveryGoals({
       {current && (
         <GoalDetail
           key={current.id}
-          goal={current}
+          goal={currentRead.data ?? current}
           projectId={projectId}
-          unread={goals.isError}
+          unread={goals.isError || currentRead.isError}
           onDiscuss={onDiscuss}
           onReviseDelivery={onReviseDelivery}
         />
       )}
       {offset > 0 && (
-        <Button onClick={() => setOffset(Math.max(0, offset - 10))}>
-          上一页目标
-        </Button>
+        <Button onClick={() => setOffset(Math.max(0, offset - 10))}>上一页目标</Button>
       )}
       {goals.data?.next_offset != null && (
-        <Button onClick={() => setOffset(goals.data!.next_offset!)}>
-          下一页目标
-        </Button>
+        <Button onClick={() => setOffset(goals.data!.next_offset!)}>下一页目标</Button>
       )}
     </section>
   );

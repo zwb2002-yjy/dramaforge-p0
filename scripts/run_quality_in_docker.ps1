@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Full', 'BackendTests', 'FrontendTests')]
+    [ValidateSet('Full', 'BackendTests', 'FrontendTests', 'DirectorSmoke')]
     [string]$Stage = 'Full',
     [string[]]$TestArgs = @(),
     [switch]$OfflineProjectInstall,
@@ -13,8 +13,8 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $SealedCandidate = $PSBoundParameters.ContainsKey('Candidate')
 $BuildArgs = @()
 if ($OfflineProjectInstall) { $BuildArgs = @('--build-arg', 'QUALITY_UV_OFFLINE=true') }
-if ($Stage -eq 'Full' -and $TestArgs.Count -gt 0) {
-    throw 'TestArgs is only supported for targeted test stages; Full must not be filtered.'
+if ($Stage -in @('Full', 'DirectorSmoke') -and $TestArgs.Count -gt 0) {
+    throw 'TestArgs is only supported for BackendTests and FrontendTests.'
 }
 if ($Stage -ne 'Full' -and $KeepArtifacts) {
     throw 'KeepArtifacts is only supported for Full.'
@@ -28,29 +28,47 @@ if ($SealedCandidate -and ($Stage -ne 'Full' -or $Candidate -cnotmatch '^[a-f0-9
 
 # Targeted feedback builds current source with cached locked dependencies. It
 # never starts or tears down a shared Compose stack and cannot call providers.
-if ($Stage -ne 'Full') {
-    $target = if ($Stage -eq 'BackendTests') { 'backend' } else { 'frontend' }
-    $image = "dramaforge-targeted-${target}:local"
+function Invoke-TargetedQuality([string]$Target, [string[]]$Command) {
+    $image = "dramaforge-targeted-${Target}:local"
     $imageIdFile = Join-Path ([IO.Path]::GetTempPath()) ('df-quality-' + [guid]::NewGuid().ToString('N') + '.iid')
     Push-Location $RepoRoot
     try {
-        docker build -f "$target/Dockerfile.quality" -t $image --iidfile $imageIdFile @BuildArgs .
+        docker build -f "$Target/Dockerfile.quality" -t $image --iidfile $imageIdFile @BuildArgs .
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         # Bind tests to this build, even if another invocation retags the image.
         $imageId = (Get-Content -LiteralPath $imageIdFile -Raw).Trim()
         if ($imageId -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Build did not produce a valid image ID.' }
-        if ($target -eq 'backend') {
-            if ($TestArgs.Count -eq 0) { $TestArgs = @('tests/unit', '-q') }
-            docker run --rm --network none -w /workspace/backend $imageId /workspace/backend/.venv/bin/pytest @TestArgs
-        } else {
-            docker run --rm --network none -w /workspace/frontend $imageId npm test -- @TestArgs
-        }
-        exit $LASTEXITCODE
+        docker run --rm --init --network none -w "/workspace/$Target" $imageId @Command
     }
     finally {
         if (Test-Path -LiteralPath $imageIdFile) { Remove-Item -LiteralPath $imageIdFile }
         Pop-Location
     }
+}
+
+if ($Stage -eq 'DirectorSmoke') {
+    Invoke-TargetedQuality 'backend' @(
+        '/workspace/backend/.venv/bin/pytest', '-q',
+        'tests/unit/test_director_agent_harness.py',
+        'tests/unit/test_director_agent_service.py',
+        'tests/unit/test_director_agent_skills.py',
+        'tests/unit/test_director_agent_tools.py'
+    )
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Invoke-TargetedQuality 'frontend' @(
+        'npm', 'run', 'test:e2e', '--', '--project=chromium',
+        'delivery-goals.spec.ts', 'navigation-ia.spec.ts'
+    )
+    exit $LASTEXITCODE
+}
+if ($Stage -eq 'BackendTests') {
+    if ($TestArgs.Count -eq 0) { $TestArgs = @('tests/unit', '-q') }
+    Invoke-TargetedQuality 'backend' (@('/workspace/backend/.venv/bin/pytest') + $TestArgs)
+    exit $LASTEXITCODE
+}
+if ($Stage -eq 'FrontendTests') {
+    Invoke-TargetedQuality 'frontend' (@('npm', 'test', '--') + $TestArgs)
+    exit $LASTEXITCODE
 }
 
 $PreviousProject = $env:COMPOSE_PROJECT_NAME

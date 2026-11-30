@@ -10,6 +10,24 @@
   min-width: 0;
 }
 
+.institution-director-host,
+.institution-stage > .institution-director-slot {
+  display: contents;
+}
+
+.institution-director-drawer .institution-director-slot,
+.institution-director-drawer .institution-director {
+  height: 100%;
+}
+
+.institution-director-drawer .institution-director {
+  position: static;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 .qc-project-shell[data-workspace-view="overview"] .qc-project-canvas {
   padding: 0;
 }
@@ -42,20 +60,5 @@
 @media (max-width: 799px) {
   .institution-stage {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .institution-stage .institution-director {
-    display: none;
-  }
-
-  .df-global-shell[data-chat-expanded="true"] .institution-stage .institution-director {
-    display: flex;
-    position: fixed;
-    inset: var(--df-workstation-top) 0 0 auto;
-    z-index: var(--df-z-sticky);
-    width: min(100%, 26rem);
-    height: auto;
-    margin: 0;
-    box-shadow: var(--df-surface-tier-overlay-shadow);
   }
 }

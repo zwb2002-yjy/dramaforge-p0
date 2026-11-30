@@ -19,7 +19,20 @@ export const PROJECT_VIEW_LABELS: Record<WorkspaceView, string> = {
 
 export function focusProjectDirector() {
   const input = document.getElementById("project-director-message");
-  if (input && !input.getClientRects().length)
-    document.getElementById("studio-chat-toggle")?.click();
-  requestAnimationFrame(() => input?.focus());
+  if (input?.getClientRects().length) {
+    input.focus();
+    return;
+  }
+  const toggle = document.getElementById("studio-chat-toggle");
+  if (toggle?.getClientRects().length && toggle.getAttribute("aria-expanded") === "false") {
+    toggle.dataset.focusComposerOnOpen = "true";
+    toggle.click();
+  }
+}
+
+export function focusProjectDirectorAfterOpen() {
+  const toggle = document.getElementById("studio-chat-toggle");
+  if (!toggle?.dataset.focusComposerOnOpen) return;
+  delete toggle.dataset.focusComposerOnOpen;
+  document.getElementById("project-director-message")?.focus();
 }

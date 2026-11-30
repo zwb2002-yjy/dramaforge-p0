@@ -1,5 +1,5 @@
 import { EgressSummary } from "../../components/EgressSummary";
-import { ActionLink, Disclosure, ExternalLink } from "../../components/ui";
+import { ActionLink, Button, Disclosure, ExternalLink } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
 import type { components } from "../../shared/api/generated";
 import { filmStepNames } from "./completeFilmLabels";
@@ -41,13 +41,8 @@ function FilmStep({
             shotId: step.review_target.shot_id,
             artifactId: step.review_target.artifact_id,
             stage:
-              step.review_target.stage === "image_keyframe"
-                ? "formal_keyframe"
-                : "formal_video",
-            reviewKind:
-              step.review_target.stage === "image_keyframe"
-                ? "identity"
-                : "video_drift",
+              step.review_target.stage === "image_keyframe" ? "formal_keyframe" : "formal_video",
+            reviewKind: step.review_target.stage === "image_keyframe" ? "identity" : "video_drift",
             from: "overview",
           }}
         >
@@ -76,8 +71,7 @@ function FilmDelivery({
   const exportId = receipt?.export_id ?? retained?.export_id;
   const subtitleId = receipt?.subtitle_artifact_id ?? retained?.srt_artifact_id;
   const editSessionId = receipt?.edit_session_id ?? retained?.edit_session_id;
-  if (typeof artifactId !== "string" || typeof exportId !== "string")
-    return null;
+  if (typeof artifactId !== "string" || typeof exportId !== "string") return null;
   return (
     <section aria-label={`第 ${episode.episode_number} 集成片`}>
       {!receipt && retained && <p>保留本集原来交付的成片。</p>}
@@ -88,13 +82,9 @@ function FilmDelivery({
         aria-label={`第 ${episode.episode_number} 集成片播放器`}
         src={artifactContentUrl(projectId, artifactId)}
       />
-      <ExternalLink href={artifactContentUrl(projectId, artifactId)}>
-        下载本集 MP4
-      </ExternalLink>
+      <ExternalLink href={artifactContentUrl(projectId, artifactId)}>下载本集 MP4</ExternalLink>
       {typeof subtitleId === "string" && (
-        <ExternalLink href={artifactContentUrl(projectId, subtitleId)}>
-          下载本集字幕
-        </ExternalLink>
+        <ExternalLink href={artifactContentUrl(projectId, subtitleId)}>下载本集字幕</ExternalLink>
       )}
       {typeof editSessionId === "string" && (
         <ActionLink
@@ -112,18 +102,18 @@ function FilmDelivery({
 export function CompleteFilmPlanCard({
   projectId,
   plan,
+  onReviseEpisode,
 }: {
   projectId: string;
   plan: components["schemas"]["CompleteFilmPreview"];
+  onReviseEpisode?: (episodeNumber: number) => void;
 }) {
   return (
     <section className="complete-film-plan" aria-label="完整制作方案">
       <h3>{plan.title}</h3>
       {Boolean(plan.input_stale_reasons?.length) && (
         <p role="alert">
-          {plan.input_stale_reasons
-            .map((reason) => staleReasons[reason])
-            .join("；")}
+          {plan.input_stale_reasons.map((reason) => staleReasons[reason]).join("；")}
           。请先调整方案，后续制作会等待核对。
         </p>
       )}
@@ -139,18 +129,19 @@ export function CompleteFilmPlanCard({
           key={episode.episode_number}
           title={"第 " + episode.episode_number + " 集 · " + episode.title}
         >
+          {onReviseEpisode && plan.episodes.length > 1 && (
+            <Button onClick={() => onReviseEpisode(episode.episode_number)}>
+              提出对第 {episode.episode_number} 集的修改
+            </Button>
+          )}
           <p>
             {episode.clips.length} 个片段，共{" "}
-            {episode.clips.reduce(
-              (sum, clip) => sum + clip.duration_seconds,
-              0,
-            )}{" "}
-            秒，交付 {episode.outputs.join("、").toUpperCase()}。
+            {episode.clips.reduce((sum, clip) => sum + clip.duration_seconds, 0)} 秒，交付{" "}
+            {episode.outputs.join("、").toUpperCase()}。
           </p>
           {episode.render_frame && (
             <p>
-              成片画面 {episode.render_frame.width} ×{" "}
-              {episode.render_frame.height}。
+              成片画面 {episode.render_frame.width} × {episode.render_frame.height}。
             </p>
           )}
           <p>
@@ -169,23 +160,19 @@ export function CompleteFilmPlanCard({
                     {addition.kind === "scene" ? (
                       <>
                         <p>
-                          新增场景 {addition.scene_number} ·{" "}
-                          {addition.location_name} · {addition.time_of_day}
+                          新增场景 {addition.scene_number} · {addition.location_name} ·{" "}
+                          {addition.time_of_day}
                         </p>
-                        {addition.text.synopsis && (
-                          <p>{addition.text.synopsis}</p>
-                        )}
+                        {addition.text.synopsis && <p>{addition.text.synopsis}</p>}
                         {addition.shots.map((shot) => (
                           <p key={shot.shot_number}>
-                            镜头 {shot.shot_number} ·{" "}
-                            {shot.text.visual_description}
+                            镜头 {shot.shot_number} · {shot.text.visual_description}
                           </p>
                         ))}
                       </>
                     ) : (
                       <p>
-                        场景 {addition.scene_number} 新增镜头{" "}
-                        {addition.shot.shot_number} ·{" "}
+                        场景 {addition.scene_number} 新增镜头 {addition.shot.shot_number} ·{" "}
                         {addition.shot.text.visual_description}
                       </p>
                     )}
@@ -241,18 +228,14 @@ export function CompleteFilmPlanCard({
                 <p>
                   模型修订 {facts.model_revision}，画幅{" "}
                   {facts.output_aspect_ratio ?? "由有效模型规格决定"}，规格{" "}
-                  {facts.output_size ??
-                    facts.output_resolution ??
-                    "由有效模型规格决定"}
-                  。
+                  {facts.output_size ?? facts.output_resolution ?? "由有效模型规格决定"}。
                 </p>
                 {facts.duration_seconds != null && (
                   <p>本次向供应商申请 {facts.duration_seconds} 秒视频。</p>
                 )}
                 {facts.reference_scope && (
                   <p>
-                    {facts.reference_scope.source ===
-                    "delivered_plan_formal_keyframe"
+                    {facts.reference_scope.source === "delivered_plan_formal_keyframe"
                       ? "使用原交付已正式选用的关键帧作为首帧"
                       : referencePosition >= 0
                         ? `使用本集第 ${referencePosition + 1} 项生成并选用的关键帧作为首帧`
@@ -262,20 +245,14 @@ export function CompleteFilmPlanCard({
                   </p>
                 )}
                 <p className="pre-wrap">{facts.effective_prompt}</p>
-                <p>
-                  按批准的技术检查和来源许可规则选用候选。人工审阅结论单独记录。
-                </p>
+                <p>按批准的技术检查和来源许可规则选用候选。人工审阅结论单独记录。</p>
                 <EgressSummary egress={facts.egress} />
               </Disclosure>
             );
           })}
           <ol aria-label={"第 " + episode.episode_number + " 集制作步骤"}>
             {episode.steps.map((step) => (
-              <FilmStep
-                key={step.flow_key + ":" + step.key}
-                projectId={projectId}
-                step={step}
-              />
+              <FilmStep key={step.flow_key + ":" + step.key} projectId={projectId} step={step} />
             ))}
           </ol>
           <FilmDelivery projectId={projectId} episode={episode} />

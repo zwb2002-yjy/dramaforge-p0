@@ -27,6 +27,12 @@ from app.director.creative_capabilities.skill_library import BASELINE_SKILLS, WO
 
 _MAX_SKILLS = 32
 _MAX_CONTEXT_BYTES = 65_536
+# Headroom for the tool receipt's call identity, provenance and JSON envelope.
+_MAX_PRODUCT_BYTES = 20_000
+
+
+class SkillProductTooLarge(ValueError):
+    pass
 
 
 class SkillDraftInvocation(BaseModel):
@@ -129,7 +135,7 @@ def compile_skill_product(
     output_hash = hashlib.sha256(
         _json([value.model_dump(mode="json") for value in values]).encode()
     ).hexdigest()
-    return SkillProduct(
+    product = SkillProduct(
         skill_ids=skills,
         method_contract_hashes=hashes,
         source_context_hash=source_context_hash,
@@ -139,6 +145,9 @@ def compile_skill_product(
         observed_versions=observed_versions,
         tools=sorted(allowed_tools),
     )
+    if len(product.model_dump_json().encode("utf-8")) > _MAX_PRODUCT_BYTES:
+        raise SkillProductTooLarge("The combined skill product exceeds the draft byte budget")
+    return product
 
 
 def _json(value: object) -> str:

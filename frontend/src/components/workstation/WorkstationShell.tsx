@@ -44,6 +44,7 @@ import {
 import { queryKeys } from "../../lib/queryKeys";
 import { zhProjectStage } from "../../lib/zh";
 import { ContextNavigation } from "./ContextNavigation";
+import { ProjectChatLayout } from "./projectChatLayout";
 import {
   ProjectDirectorDraftContext,
   SetStudioMedia,
@@ -282,9 +283,16 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
     () => hasContext && window.innerWidth >= drawerWidth,
   );
   const projectTrigger = useRef<HTMLButtonElement>(null);
+  const chatTrigger = useRef<HTMLButtonElement>(null);
   const settingsTrigger = useRef<HTMLAnchorElement>(null);
   const [chatProjectId, setChatProjectId] = useState<string | null>(null);
   const chatExpanded = isProject && chatProjectId !== null && chatProjectId === projectId;
+  const closeChat = useCallback(() => setChatProjectId(null), []);
+  const restoreChatFocus = useCallback(() => chatTrigger.current?.focus(), []);
+  const chatLayout = useMemo(
+    () => ({ narrow, open: chatExpanded, close: closeChat, restoreFocus: restoreChatFocus }),
+    [narrow, chatExpanded, closeChat, restoreChatFocus],
+  );
   const projectOverview = isProject && pathname.replace(/\/$/, "") === `/projects/${projectId}`;
   const restoreFocusPending = useRef(false);
   const openRef = useRef(secondaryOpen);
@@ -419,6 +427,8 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const returnUrl = new URL(returnTo ?? "/", window.location.origin);
   const returnSearch = defaultParseSearch(returnUrl.search);
   const creationView = creationViewFromPath(pathname);
+  const storyActive = creationView === "script";
+  const publicAssetsActive = creationView === "assets" && location.search.scope === "public";
   // Return links use a stable parent (or the validated settings origin), not
   // browser history, so they also work after a refresh or a direct visit.
   let backTarget: {
@@ -565,11 +575,12 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
               <Menu size={18} aria-hidden="true" />
             </Button>
             <Button
+              ref={chatTrigger}
               className="studio-chat-toggle"
               id="studio-chat-toggle"
               tone="ghost"
-              aria-label={chatExpanded ? "返回作品" : "创意助手"}
-              title={chatExpanded ? "返回作品" : "创意助手"}
+              aria-label="创意助手"
+              title="创意助手"
               aria-expanded={chatExpanded}
               aria-controls="project-chat-rail"
               onClick={() => setChatProjectId(chatExpanded ? null : projectId)}
@@ -668,7 +679,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     icon={BookOpen}
                   />
                   <ContextLink
-                    active={creationView === "script"}
+                    active={storyActive}
                     label="内容"
                     to={`/projects/${projectId}/script`}
                     icon={Layers}
@@ -676,8 +687,8 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                   <ContextLink
                     active={
                       creationView === "assets" &&
-                      !location.searchStr.includes("kind=") &&
-                      !location.searchStr.includes("scope=public")
+                      typeof location.search.kind !== "string" &&
+                      !publicAssetsActive
                     }
                     label="素材"
                     to={`/projects/${projectId}/assets`}
@@ -691,7 +702,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                   />
                   <div className="studio-nav-group">项目素材</div>
                   <ContextLink
-                    active={false}
+                    active={storyActive}
                     label="故事内容"
                     to={`/projects/${projectId}/script`}
                     icon={Folder}
@@ -705,7 +716,9 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     <ContextLink
                       key={kind}
                       active={
-                        creationView === "assets" && location.searchStr.includes("kind=" + kind)
+                        creationView === "assets" &&
+                        !publicAssetsActive &&
+                        location.search.kind === kind
                       }
                       label={label}
                       to={`/projects/${projectId}/assets`}
@@ -714,9 +727,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     />
                   ))}
                   <ContextLink
-                    active={
-                      creationView === "assets" && location.searchStr.includes("scope=public")
-                    }
+                    active={publicAssetsActive}
                     label="公共资产"
                     to={`/projects/${projectId}/assets`}
                     search={{ scope: "public" }}
@@ -777,7 +788,9 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
 
       <div className="df-shell-content">
         {!isProject && pageReturn}
-        <StudioSubjectProvider pathname={pathname}>{projectContent}</StudioSubjectProvider>
+        <ProjectChatLayout.Provider value={chatLayout}>
+          <StudioSubjectProvider pathname={pathname}>{projectContent}</StudioSubjectProvider>
+        </ProjectChatLayout.Provider>
       </div>
     </div>
   );

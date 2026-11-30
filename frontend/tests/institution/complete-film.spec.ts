@@ -273,6 +273,10 @@ for (const { projectName, workType, episodeCount, instruction } of filmCases) {
         response.request().method() === "POST" && new URL(response.url()).pathname === applyPath,
     );
     await confirm.click();
+    await page
+      .getByRole("dialog", { name: "核对制作授权" })
+      .getByRole("button", { name: "确认方案并持续制作", exact: true })
+      .click();
     const applied = await applyResponse;
     expect(applied.status()).toBe(200);
     expect(applied.request().postDataJSON()).toMatchObject({
@@ -291,8 +295,7 @@ for (const { projectName, workType, episodeCount, instruction } of filmCases) {
     expect(actual.complete_film?.story_step.status).toBe("succeeded");
     expect(actual.complete_film?.episodes).toHaveLength(episodeCount);
     await page.reload();
-    await panel.getByRole("button", { name: "创意助手工具", exact: true }).click();
-    await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
+    await panel.getByRole("button", { name: "持续目标", exact: true }).click();
     const saved = panel.getByRole("region", { name: "项目持续目标" }).getByRole("region", {
       name: "完整制作方案",
     });

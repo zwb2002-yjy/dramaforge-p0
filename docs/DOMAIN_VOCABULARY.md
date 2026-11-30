@@ -54,9 +54,10 @@ Updated: 2026-10-08；迁移状态统一见 [DATA_MODEL.md](DATA_MODEL.md)。
 | 显示名称 | 含义 / 既有地址 | 前端代码锚点 |
 |---|---|---|
 | 我的项目 | 全局唯一项目列表 `/`；创建、查找、切换当前空间项目 | `routes/index.tsx` |
-| 进入工作台 | 卡片唯一主动作 `/projects/:id`；按本项目导航偏好恢复，不推断业务进度 | `routes/projects.$projectId.tsx` |
-| 项目导航 | 项目顶栏的侧栏/抽屉开关 | `components/workstation/ProjectWorkspaceShell.tsx` |
-| 项目总览 | `/projects/:id/production` | `components/workstation/projectNavigation.ts` |
+| 进入工作台 | 卡片主动作进入 `/projects/:id`，从项目概览可继续已保存的位置 | `routes/projects.$projectId.tsx` |
+| 项目导航 | 项目顶栏的侧栏或抽屉开关 | `components/workstation/WorkstationShell.tsx` |
+| 项目概览 | `/projects/:id` 的作品预览、待确认事项和最近成果 | `features/project/StudioOverview.tsx` |
+| 制作进度 | `/projects/:id/production` 的生产监视和执行记录 | `components/workstation/projectNavigation.ts` |
 | 故事剧本 | `/projects/:id/script` | 同上 |
 | 角色与素材 | `/projects/:id/assets` | 同上 |
 | 分镜制作 | `/projects/:id/scenes` 及具体场景；生成关键帧/视频仍是独立业务操作 | 同上 |

@@ -29,12 +29,17 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```powershell
 .\scripts\run_quality_in_docker.ps1 -Stage BackendTests -TestArgs @('tests/unit/test_ci_workflow_contract.py', '-q')
 .\scripts\run_quality_in_docker.ps1 -Stage FrontendTests
+.\scripts\run_quality_in_docker.ps1 -Stage DirectorSmoke
 ```
 
 BackendTests 默认执行后端 unit；FrontendTests 默认执行 Vitest，可用 TestArgs 传递
 测试路径/过滤参数。参数直接传给测试程序，不拼接 shell。定向模式禁用容器网络，
 不启动 PostgreSQL、Redis 或真实 Provider，不执行 Compose down，不生成额外报告目录。
 因此它不适用于需要外部服务的集成测试，也不代表 Full Gate 通过。
+
+`DirectorSmoke` 先跑 Director 工具循环、技能、工具与持久受理单测，随后在独立容器中用 Chromium
+跑导航和导演对话旅程。浏览器旅程使用 mock API，覆盖预览、明确授权、进度、修订冲突、停止和交付查看。
+阶段固定用例，任一步失败时返回该退出码。
 
 一次任务按“完成一个连贯修改批次 → 相关测试 → 修复失败 → 受影响回归 → 合同要求的完整门”推进。
 不在每次保存、删除一个文件或整理一条断言后机械启动验证；诊断失败需要快速反馈时可提前跑

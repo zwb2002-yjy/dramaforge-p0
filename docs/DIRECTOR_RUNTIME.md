@@ -71,9 +71,8 @@ Director Runtime 是**独立于生产执行的编排 runtime**：它驱动导演
   其中 propose 的领域 port 读取已有 Proposal/经验证 suggestion，不调用 LLM 自主选工具。
 - `agent_harness.py` 使用同一 LangGraph 引擎实现 model → tools → model，
   `agent_service.py` 复用 Turn/Message/Invocation，工具调用有原身份和审计记录。
-  目前开放项目、场景、镜头、资产七个 READ 工具、媒体能力检查/纯编译预览
-  两个只读模型工具与 `shot_prompt_propose`；后者
-  只创建一个镜头的一个 image/video prompt 待采纳提案，返回真实 Proposal 后停止。
+  只读工具按轮次范围开放项目意图、场景、镜头、素材、目标、账本、历史、创作方法和模型合同。
+  正式故事修订可读取分集及场镜的精确版本。镜头提示词和完整制作方案工具返回待确认提案，提交后结束本轮。
   Apply、媒体生成、Formal 和 Export 继续由已有用户入口控制。
 - 文本协议支持 assistant tool_calls / tool result / call_id、usage 与 stop_reason；
   Agent 通过 `chat_tools_v1` 或 `chat_tools_vision_v1` 选择工具能力，视觉附件还需当前外发目的权限。
@@ -110,6 +109,12 @@ Agent 默认上限为 6 次模型调用、12 次工具调用、120 秒；可以�
 stop 同事务保存未完成工具的取消回执，并把在途文本标为结果未知；迟到文本可以补全
 原 Invocation，迟到工具只补摘要，均不能复活轮次。终态读取也收敛遗留未完成记录。
 Skill 上下文复用 CreativeSkillSpec/Compiler，冻结 profile/version/hash；不赋予执行权限。
+内置工作方法包含分集节拍规划、分镜覆盖规划及成片文件核对。方法按阶段和已验证的上下文准备，
+产出回执带方法合同、输入和输出哈希以及观察版本。组合草稿过大时返回可纠正的工具错误，
+模型可缩短草稿或按范围拆分，用户门继续由领域服务校验。
+
+`goal_execution_get` 按项目、Owner、原对话与目标身份读取真实流程尝试。支持分页和只看交付尝试，
+返回原方案版本、步骤状态及允许披露的回执字段。工件位置与授权凭据保留在领域服务中。
 实际模型上下文另读取 ProjectCreativeProfile 的全部已保存选择，以及当前 Scene/Shot
 各自已保存的 creative_capabilities；保留来源对象、版本、compiled_hash 和 value_sources。
 不把多个 Style 偷换成一个，也不把记录中的 pack 默认值提升成已接受提案；pending 推荐

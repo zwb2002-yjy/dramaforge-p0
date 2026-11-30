@@ -1,7 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { CreativeDirectionPanel } from "../../features/script/CreativeDirectionPanel";
+import { Drawer } from "../ui";
 import "./institution-studio.css";
+import { ProjectChatLayout } from "./projectChatLayout";
+import { focusProjectDirectorAfterOpen } from "./projectNavigation";
 import { SetShotDirectorScope, type ShotDirectorScope } from "./ShotDirectorScope";
 
 import "./project-shell.css";
@@ -35,6 +39,42 @@ export function ProjectWorkspaceShell({
 }: ProjectWorkspaceShellProps) {
   const navigate = useNavigate();
   const returnTo = useRouterState({ select: (state) => state.location.href });
+  const chat = useContext(ProjectChatLayout);
+  // A stable portal keeps the same conversation mounted when the viewport crosses the breakpoint.
+  const [chatHost] = useState(() => {
+    const host = document.createElement("div");
+    host.className = "institution-director-host";
+    return host;
+  });
+  const placeChat = useCallback(
+    (slot: HTMLDivElement | null) => {
+      if (slot) slot.appendChild(chatHost);
+    },
+    [chatHost],
+  );
+  const chatIsOpen = chat?.narrow && chat.open;
+  const closeChat = chat?.close;
+  useEffect(() => {
+    if (!chatIsOpen || !closeChat) return;
+    function onEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      const drawer = chatHost.closest('[role="dialog"]');
+      const target = event.target;
+      if (!drawer || !(target instanceof Element) || target.closest('[role="dialog"]') !== drawer)
+        return;
+      // The composer is in a stable portal. Resolve the active layer from the DOM
+      // so a newly closed confirmation cannot keep consuming the drawer's Escape.
+      const otherModal = Array.from(
+        document.querySelectorAll('[role="dialog"][aria-modal="true"]'),
+      ).some((modal) => modal !== drawer && modal.getClientRects().length > 0);
+      if (otherModal) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeChat?.();
+    }
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
+  }, [chatHost, chatIsOpen, closeChat]);
   const [shotDirectorScope, setShotDirectorScope] = useState<ShotDirectorScope | null>(null);
   const activeShot =
     activeView === "scenes" && shotDirectorScope?.shot.project_id === projectId
@@ -53,20 +93,38 @@ export function ProjectWorkspaceShell({
             {children}
           </SetShotDirectorScope.Provider>
         </main>
-        <CreativeDirectionPanel
-          key={projectId}
-          projectId={projectId}
-          projectWorkspaceId={projectWorkspaceId}
-          goal={goal}
-          shotScope={activeShot}
-          onOpenModelSettings={() =>
-            void navigate({
-              to: "/settings/projects/$projectId",
-              params: { projectId },
-              search: { returnTo },
-            })
-          }
-        />
+        {chat?.narrow ? (
+          <Drawer
+            open={chat.open}
+            onClose={chat.close}
+            onOpenComplete={focusProjectDirectorAfterOpen}
+            onRestoreFocus={chat.restoreFocus}
+            title="项目导演对话"
+            closeLabel="返回作品"
+            className="institution-director-drawer"
+          >
+            <div ref={placeChat} className="institution-director-slot" />
+          </Drawer>
+        ) : (
+          <div ref={placeChat} className="institution-director-slot" />
+        )}
+        {createPortal(
+          <CreativeDirectionPanel
+            key={projectId}
+            projectId={projectId}
+            projectWorkspaceId={projectWorkspaceId}
+            goal={goal}
+            shotScope={activeShot}
+            onOpenModelSettings={() =>
+              void navigate({
+                to: "/settings/projects/$projectId",
+                params: { projectId },
+                search: { returnTo },
+              })
+            }
+          />,
+          chatHost,
+        )}
       </div>
     </div>
   );

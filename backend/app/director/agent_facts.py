@@ -6,8 +6,9 @@ import re
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import Select
 
 from app.access.models import Project, User
 from app.access.project_intent import ProjectIntent
@@ -96,6 +97,14 @@ async def read_goal_state(
     thread_id: UUID,
     run_id: UUID,
 ) -> GoalStateFact:
+    return goal_state_fact(await _owned_goal(
+        session, project_id=project_id, actor_id=actor_id, thread_id=thread_id, run_id=run_id,
+    ))
+
+
+async def _owned_goal(
+    session: AsyncSession, *, project_id: UUID, actor_id: UUID, thread_id: UUID, run_id: UUID,
+) -> DirectorMasterRun:
     run = await session.scalar(
         select(DirectorMasterRun)
         .where(
@@ -108,7 +117,7 @@ async def read_goal_state(
     )
     if run is None:
         raise NotFoundError("Director goal is unavailable in this thread")
-    return goal_state_fact(run)
+    return run
 
 
 class LedgerFact(BaseModel):
@@ -128,6 +137,16 @@ class DirectorLedgerRead(BaseModel):
     proposals: LedgerFact
     decisions: LedgerFact
     execution_receipts: LedgerFact
+
+
+class GoalExecutionRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    master_run_id: UUID
+    run_revision: int
+    current_plan_id: UUID | None
+    items: list[dict[str, JsonValue]]
+    next_offset: int | None
 
 
 class FilmMaterialsRead(BaseModel):
@@ -266,6 +285,96 @@ def _receipt_summary(value: dict[str, object] | None) -> dict[str, JsonValue]:
     return evidence
 
 
+def _attempt_summary(row: DirectorBusinessFlowStepAttempt) -> dict[str, JsonValue]:
+    return {
+        "master_run_id": str(row.supervisor_run_id),
+        "plan_id": str(row.plan_id),
+        "attempt_id": str(row.id),
+        "revision": row.revision,
+        "plan_revision": row.plan_revision,
+        "control_epoch": row.control_epoch,
+        "action": _code(row.action_key),
+        "status": row.status,
+        "error_code": _code(row.error_code),
+        "unresolved_external": row.unresolved_external,
+        "node_run_id": str(row.node_run_id) if row.node_run_id else None,
+        "receipt": _receipt_summary(row.receipt_ref),
+    }
+
+
+def _goal_attempt_summary(row: DirectorBusinessFlowStepAttempt) -> dict[str, JsonValue]:
+    episode = row.input_snapshot.get("episode_number")
+    return {
+        **_attempt_summary(row),
+        "instance_id": str(row.instance_id),
+        "episode_number": episode if type(episode) is int and episode > 0 else None,
+    }
+
+
+def _thread_attempts(
+    *, project_id: UUID, actor_id: UUID, thread_id: UUID,
+) -> Select[tuple[DirectorBusinessFlowStepAttempt]]:
+    attempt = DirectorBusinessFlowStepAttempt
+    return (
+        select(attempt)
+        .join(DirectorMasterRun, DirectorMasterRun.id == attempt.supervisor_run_id)
+        .where(
+            attempt.project_id == project_id,
+            DirectorMasterRun.project_id == project_id,
+            DirectorMasterRun.actor_id == actor_id,
+            DirectorMasterRun.source_thread_id == thread_id,
+        )
+    )
+
+
+async def has_execution_artifact_receipt(
+    session: AsyncSession, *, project_id: UUID, actor_id: UUID, thread_id: UUID,
+) -> bool:
+    """Check the full scoped history for artifact evidence before preparing a method."""
+    attempt = DirectorBusinessFlowStepAttempt
+    query = _thread_attempts(project_id=project_id, actor_id=actor_id, thread_id=thread_id).where(
+        attempt.status == "succeeded",
+        or_(
+            attempt.receipt_ref["artifact_id"].as_string().is_not(None),
+            attempt.receipt_ref["subtitle_artifact_id"].as_string().is_not(None),
+        ),
+    )
+    return bool(await session.scalar(select(query.exists())))
+
+
+async def read_goal_execution(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    actor_id: UUID,
+    thread_id: UUID,
+    run_id: UUID,
+    delivery_only: bool,
+    limit: int,
+    offset: int,
+) -> GoalExecutionRead:
+    """Read actual attempts with their original plan and receipt identities."""
+    run = await _owned_goal(
+        session, project_id=project_id, actor_id=actor_id, thread_id=thread_id, run_id=run_id,
+    )
+    attempt = DirectorBusinessFlowStepAttempt
+    query = select(attempt).where(
+        attempt.project_id == project_id, attempt.supervisor_run_id == run.id,
+    )
+    if delivery_only:
+        query = query.where(attempt.action_key == "complete_film.deliver")
+    rows = list(await session.scalars(query.order_by(
+        attempt.updated_at.desc(), attempt.id.desc(),
+    ).offset(offset).limit(limit + 1)))
+    return GoalExecutionRead(
+        master_run_id=run.id,
+        run_revision=run.revision,
+        current_plan_id=run.current_plan_id,
+        items=[_goal_attempt_summary(row) for row in rows[:limit]],
+        next_offset=offset + limit if len(rows) > limit else None,
+    )
+
+
 async def read_director_ledger(
     session: AsyncSession,
     *,
@@ -331,18 +440,8 @@ async def read_director_ledger(
             omitted=total - len(rows),
         )
 
-    attempts = (
-        select(DirectorBusinessFlowStepAttempt)
-        .join(
-            DirectorMasterRun,
-            DirectorMasterRun.id == DirectorBusinessFlowStepAttempt.supervisor_run_id,
-        )
-        .where(
-            DirectorBusinessFlowStepAttempt.project_id == project.id,
-            DirectorMasterRun.project_id == project.id,
-            DirectorMasterRun.actor_id == actor_id,
-            DirectorMasterRun.source_thread_id == thread_id,
-        )
+    attempts = _thread_attempts(
+        project_id=project.id, actor_id=actor_id, thread_id=thread_id,
     )
     total = int(await session.scalar(select(func.count()).select_from(attempts.subquery())) or 0)
     rows = list(
@@ -353,23 +452,7 @@ async def read_director_ledger(
             ).limit(limit)
         )
     )
-    results: list[dict[str, JsonValue]] = [
-        {
-            "master_run_id": str(row.supervisor_run_id),
-            "plan_id": str(row.plan_id),
-            "attempt_id": str(row.id),
-            "revision": row.revision,
-            "plan_revision": row.plan_revision,
-            "control_epoch": row.control_epoch,
-            "action": _code(row.action_key),
-            "status": row.status,
-            "error_code": _code(row.error_code),
-            "unresolved_external": row.unresolved_external,
-            "node_run_id": str(row.node_run_id) if row.node_run_id else None,
-            "receipt": _receipt_summary(row.receipt_ref),
-        }
-        for row in rows
-    ]
+    results = [_attempt_summary(row) for row in rows]
     return DirectorLedgerRead(
         project_id=project.id,
         thread_id=thread_id,

@@ -30,6 +30,12 @@ async function installProfessionalMock(page: Page) {
         ],
       }),
   );
+  await page.route(
+    (url) =>
+      url.pathname === "/api/v1/public-assets" ||
+      url.pathname === `/api/v1/projects/${PROJECT_ID}/public-asset-links`,
+    (route) => route.fulfill({ json: { items: [], total: 0, next_offset: null } }),
+  );
   return state;
 }
 
@@ -52,7 +58,7 @@ test("global navigation owns projects and settings; the project top bar controls
   page,
 }) => {
   const pageErrors: string[] = [];
-  page.on("pageerror", (error) => pageErrors.push(String(error)));
+  page.on("pageerror", (error) => pageErrors.push(error.stack ?? String(error)));
   await installProfessionalMock(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/projects/${PROJECT_ID}/production`);
@@ -90,6 +96,23 @@ test("global navigation owns projects and settings; the project top bar controls
   await tools.click();
   await expect(creationNavigation.getByRole("link", { name: "审片确认" })).toBeVisible();
   await expect(creationNavigation.getByRole("link", { name: "制作进度" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await creationNavigation.getByRole("link", { name: "故事内容" }).click();
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/script`);
+  for (const name of ["内容", "故事内容"]) {
+    await expect(creationNavigation.getByRole("link", { name, exact: true })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  }
+  await creationNavigation.getByRole("link", { name: "公共资产" }).click();
+  await expect(creationNavigation.getByRole("link", { name: "公共资产" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(creationNavigation.getByRole("link", { name: "故事内容" })).not.toHaveAttribute(
     "aria-current",
     "page",
   );

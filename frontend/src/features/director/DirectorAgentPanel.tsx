@@ -453,29 +453,32 @@ export function AgentProposalCard({
     value.scope_type === "shot" &&
     value.scope_entity_id === shot.id;
   const pending = owned ? value.items.filter((item) => item.status === "pending") : [];
-  const supported = pending.every(
-    (item) =>
-      ["shot.update_image_prompt", "shot.update_video_prompt"].includes(item.command) &&
-      item.payload.shot_id === shot.id &&
-      typeof item.payload[
-        item.command.endsWith("image_prompt") ? "image_prompt" : "video_prompt"
-      ] === "string",
-  );
+  const isSupported = (item: (typeof pending)[number]) =>
+    ["shot.update_image_prompt", "shot.update_video_prompt"].includes(item.command) &&
+    item.payload.shot_id === shot.id &&
+    typeof item.payload[item.command.endsWith("image_prompt") ? "image_prompt" : "video_prompt"] ===
+      "string";
   const stale = pending.some((item) => item.expected_target_version !== shot.version);
   const decide = useMutation({
     retry: false,
-    mutationFn: async (decision: "accepted" | "rejected") => {
-      if (!owned || !pending.length || (decision === "accepted" && (dirty || stale || !supported)))
+    mutationFn: async ({ id, decision }: { id: string; decision: "accepted" | "rejected" }) => {
+      const item = pending.find((candidate) => candidate.id === id);
+      if (
+        !owned ||
+        !item ||
+        (decision === "accepted" &&
+          (dirty || item.expected_target_version !== shot.version || !isSupported(item)))
+      )
         throw new Error("请先保存镜头并重新核对提案。");
       return applyDirectorAgentProposal(projectId, proposalId, {
-        decisions: pending.map((item) => ({ item_id: item.id, decision })),
+        decisions: [{ item_id: item.id, decision }],
         continue_after_apply: false,
       });
     },
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       if ((result.accepted?.length ?? 0) > 0) onApplied();
       setError((result.failed?.length ?? 0) > 0 ? "部分建议未能处理，请核对版本后再操作。" : null);
-      void client.invalidateQueries({ queryKey: [...queryPrefix, "proposal", proposalId] });
+      await client.invalidateQueries({ queryKey: [...queryPrefix, "proposal", proposalId] });
     },
     onError: (failure) => {
       setError(`${agentErrorMessage(failure)} 未覆盖你的输入，请重新核对版本。`);
@@ -507,8 +510,9 @@ export function AgentProposalCard({
       <RecordList>
         {pending.map((item) => {
           const image = item.command === "shot.update_image_prompt";
+          const label = image ? "画面提示词" : "视频提示词";
           return (
-            <RecordItem key={item.id} title={image ? "画面提示词" : "视频提示词"}>
+            <RecordItem key={item.id} title={label}>
               <p>{item.rationale}</p>
               <p>当前内容</p>
               <p data-testid="director-agent-before" style={{ overflowWrap: "anywhere" }}>
@@ -520,27 +524,35 @@ export function AgentProposalCard({
                   item.payload[image ? "image_prompt" : "video_prompt"] ?? "当前界面不支持此建议",
                 )}
               </p>
+              <div className="df-section-actions">
+                <Button
+                  tone="accent"
+                  data-testid="director-agent-apply"
+                  disabled={
+                    dirty ||
+                    item.expected_target_version !== shot.version ||
+                    !isSupported(item) ||
+                    decide.isPending ||
+                    !enabled
+                  }
+                  onClick={() => decide.mutate({ id: item.id, decision: "accepted" })}
+                >
+                  {pending.length > 1 ? `采纳${label}` : "采纳建议"}
+                </Button>
+                <Button
+                  data-testid="director-agent-reject"
+                  disabled={decide.isPending || !enabled}
+                  onClick={() => decide.mutate({ id: item.id, decision: "rejected" })}
+                >
+                  {pending.length > 1 ? `拒绝${label}` : "拒绝建议"}
+                </Button>
+              </div>
             </RecordItem>
           );
         })}
       </RecordList>
       {stale && <p role="status">镜头版本已变化，请重新核对建议。</p>}
       {error && <p role="alert">{error}</p>}
-      <Button
-        tone="accent"
-        data-testid="director-agent-apply"
-        disabled={dirty || stale || !supported || decide.isPending || !enabled}
-        onClick={() => decide.mutate("accepted")}
-      >
-        采纳建议
-      </Button>
-      <Button
-        data-testid="director-agent-reject"
-        disabled={decide.isPending || !enabled}
-        onClick={() => decide.mutate("rejected")}
-      >
-        拒绝建议
-      </Button>
     </section>
   );
 }

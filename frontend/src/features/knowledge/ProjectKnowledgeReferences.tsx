@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Disclosure, Field, Input, Select } from "../../components/ui";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { ContentFields } from "../research/ResearchContent";
 import {
   createKnowledgeReference,
@@ -65,9 +66,7 @@ function ReferenceRow({
       body: data.body,
       prompt: "请解释这份已发布知识，指出仍需核实的内容。",
     });
-    const input = document.getElementById("project-director-message");
-    if (!input?.getClientRects().length) document.getElementById("studio-chat-toggle")?.click();
-    requestAnimationFrame(() => input?.focus());
+    focusProjectDirector();
   }
   return (
     <li>

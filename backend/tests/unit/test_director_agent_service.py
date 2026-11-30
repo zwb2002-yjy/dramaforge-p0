@@ -1550,6 +1550,22 @@ async def test_composed_work_methods_persist_output_without_selected_styles(agen
                                     "subtitle_plan": "灯初上，水巷醒了。",
                                 },
                             },
+                            {
+                                "skill_id": "plan-episode-beats-v1",
+                                "draft_inputs": {"story_outline": "沿水巷找到老灯匠。"},
+                                "draft_outputs": {
+                                    "episode_beats": "灯匠发现旧灯需要修补。",
+                                    "episode_handoffs": "本集以点灯结束。",
+                                },
+                            },
+                            {
+                                "skill_id": "plan-storyboard-coverage-v1",
+                                "draft_inputs": {"scene_beats": "灯影亮起，水边人停步。"},
+                                "draft_outputs": {
+                                    "coverage_sequence": "全景建立水巷，再切灯影。",
+                                    "continuity_checks": "保持人物视线方向。",
+                                },
+                            },
                         ]
                     },
                 )
@@ -1562,12 +1578,19 @@ async def test_composed_work_methods_persist_output_without_selected_styles(agen
     )
     assert finished.status == "completed"
     saved = await world.service.read_skill_product(finished.turn_id, "compose-film-methods")
-    assert saved.product.skill_ids == ["build-film-story-v1", "plan-cut-delivery-v1"]
+    assert saved.product.skill_ids == [
+        "build-film-story-v1", "plan-cut-delivery-v1", "plan-episode-beats-v1",
+        "plan-storyboard-coverage-v1",
+    ]
     fields = {item.field: item.value for item in saved.product.outputs}
     assert fields == {
         "story_markdown": draft,
         "cut_outline": "水乡灯会静帧。",
         "subtitle_plan": "灯初上，水巷醒了。",
+        "episode_beats": "灯匠发现旧灯需要修补。",
+        "episode_handoffs": "本集以点灯结束。",
+        "coverage_sequence": "全景建立水巷，再切灯影。",
+        "continuity_checks": "保持人物视线方向。",
     }
     assert saved.product.observed_versions[f"project:{world.service.project_id}"] == 1
     assert len(saved.result_hash) == 64 and len(saved.product.output_hash) == 64

@@ -46,7 +46,12 @@ from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_audit import AgentToolAudit, public_summary, result_fingerprint
 from app.director.agent_context import AgentContext, fit_agent_context
 from app.director.agent_creative_context import load_agent_creative_context
-from app.director.agent_facts import goal_state_fact, project_intent_fact, read_director_ledger
+from app.director.agent_facts import (
+    goal_state_fact,
+    has_execution_artifact_receipt,
+    project_intent_fact,
+    read_director_ledger,
+)
 from app.director.agent_harness import (
     AgentHalt,
     AgentLimits,
@@ -795,11 +800,8 @@ class DirectorAgentService:
         has_source = request.research_ref is not None or request.knowledge_ref is not None
         if has_source:
             required_context.append("source_material")
-        if any(
-            row["status"] == "succeeded"
-            and isinstance((receipt := row.get("receipt")), dict)
-            and (receipt.get("artifact_id") or receipt.get("subtitle_artifact_id"))
-            for row in ledger.execution_receipts.items
+        if await has_execution_artifact_receipt(
+            session, project_id=project.id, actor_id=self.actor_id, thread_id=thread.id,
         ):
             required_context.append("execution_receipt")
         if thread.scope_type in {"scene", "shot"}:

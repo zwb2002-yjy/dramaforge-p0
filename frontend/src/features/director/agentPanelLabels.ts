@@ -21,13 +21,26 @@ const errors: Record<string, string> = {
   DIRECTOR_AGENT_THREAD_BUSY: "此会话已有正在处理的请求，请先核对状态或停止该轮。",
   DIRECTOR_AGENT_CSRF_UNAVAILABLE: "无法确认请求身份，尚未发送。请检查连接后再次发送。",
   PROPOSAL_STALE: "镜头版本已变化，请重新核对建议。",
+  MASTER_RUN_VERSION_CONFLICT: "目标已变化。请按最新状态重新制定方案。",
+  MASTER_RUN_EPOCH_CONFLICT: "目标的控制状态已变化。请重新核对方案。",
+  MASTER_RUN_STATE_CONFLICT: "当前目标状态已变化。请核对最新进度和可用操作。",
+  MASTER_RUN_PLAN_STALE: "方案依据已变化。请先按最新状态重新制定方案。",
+  COMPLETE_FILM_INPUT_CHANGED: "作品或素材已变化。请核对后重新制定方案。",
+  COMPLETE_FILM_GENERATION_SLOT_OCCUPIED: "相关镜头已有制作请求，请先到制作进度核对。",
+  DELIVERY_OUTPUT_SLOT_UNAVAILABLE: "当前分集还有交付任务，请先核对制作进度。",
+  PLAN_CONFIRMATION_UNAVAILABLE: "原方案确认已失效，请核对最新方案。",
+  PLAN_APPLY_CHOICE_CONFLICT: "此方案已处理，请查看最新状态。",
 };
+
+export function agentErrorCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  return typeof error.details.code === "string" ? error.details.code : error.code;
+}
 
 export function agentErrorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof ApiError) {
-    const code = typeof error.details.code === "string" ? error.details.code : error.code;
-    return errors[code] ?? "操作未完成，请核对状态；诊断中可查看错误详情。";
+    return errors[agentErrorCode(error) ?? ""] ?? "操作未完成，请重新读取状态。";
   }
   return "连接或操作未完成，请核对状态；诊断中可查看错误详情。";
 }

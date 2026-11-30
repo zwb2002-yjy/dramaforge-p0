@@ -274,6 +274,10 @@ function applyPlan(run: Run, plan: Plan, continueAfterApply = false) {
     run.wait_reason = "production_pending";
   }
   const film = plan.complete_film!;
+  run.progress = {
+    required_steps: 1 + film.episodes.reduce((total, episode) => total + episode.steps.length, 0),
+    completed_steps: 0,
+  };
   if (film.story_step.status === "proposed") film.story_step.status = "pending";
   for (const episode of film.episodes) {
     for (const action of episode.steps) {
@@ -413,7 +417,11 @@ async function installFilmConversation(
             plan_hash: initial.plan_hash,
           });
           expect(run.status).toBe("succeeded");
-          const successor = { ...initialRun(message.content), id: "new-film-run", origin_turn_id: turnId };
+          const successor = {
+            ...initialRun(message.content),
+            id: "new-film-run",
+            origin_turn_id: turnId,
+          };
           const successorPlan = {
             ...planFor(successor, filmFor(workType, message.content)),
             id: "new-film-plan",
@@ -544,12 +552,22 @@ async function installFilmConversation(
       }
       if (state.successor && method === "GET" && path === `${goalsPath}/${state.successor.run.id}`)
         return route.fulfill({ json: state.successor.run });
-      if (state.successor && method === "GET" && path === `${goalsPath}/${state.successor.run.id}/plans`)
+      if (
+        state.successor &&
+        method === "GET" &&
+        path === `${goalsPath}/${state.successor.run.id}/plans`
+      )
         return route.fulfill({ json: [state.successor.plan] });
       if (method === "GET" && path === goalPath) return route.fulfill({ json: run });
       if (method === "GET" && path === `${goalPath}/plans`) {
         state.planReads++;
-        return route.fulfill({ json: state.created ? [state.plan] : [] });
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const plans = state.plan.id === initial.id ? [initial] : [state.plan, initial];
+        return route.fulfill({
+          json: state.created
+            ? plans.slice(offset, offset + Number(url.searchParams.get("limit") ?? 1))
+            : [],
+        });
       }
       if (method === "GET" && path === `${goalPath}/plans/${initial.id}`) {
         return route.fulfill({ json: initial });
@@ -576,9 +594,16 @@ async function startFilm(page: Page, text: string) {
 
 async function openGoals(page: Page) {
   const panel = composer(page);
-  await panel.getByRole("button", { name: "创意助手工具" }).click();
-  await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
+  await panel.getByRole("button", { name: "持续目标", exact: true }).click();
   return panel.getByRole("region", { name: "项目持续目标" });
+}
+
+async function confirmPlan(page: Page, subject: ReturnType<Page["getByRole"]>, label: string) {
+  await subject.getByRole("button", { name: label, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "核对制作授权" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: label, exact: true }).click();
+  await expect(dialog).toBeHidden();
 }
 
 const cases: { workType: WorkType; title: string; episodeCount: number; output: string }[] = [
@@ -610,9 +635,11 @@ for (const { workType, title, episodeCount, output } of cases) {
     expect(state.writes).toEqual(["create_goal"]);
     expect(state.messages[0]).toMatchObject({ intent: "create_goal", content: title });
     await expect(card.getByRole("link", { name: "下载本集 MP4" })).toHaveCount(0);
-    await conversation.getByRole("button", { name: "确认方案并持续制作" }).click();
+    await confirmPlan(page, conversation, "确认方案并持续制作");
     await expect(conversation.getByRole("button", { name: "确认方案并持续制作" })).toHaveCount(0);
     await expect(conversation.getByText("待交付", { exact: true })).toBeVisible();
+    await expect(conversation.getByText("当前状态 · 等待已受理的制作任务")).toBeVisible();
+    await expect(conversation.getByText(/已完成 0 \/ \d+ 项/)).toBeVisible();
     expect(state.writes).toEqual(["create_goal", "accepted"]);
 
     finishEpisode(state.plan, 1);
@@ -663,7 +690,9 @@ test("拒绝待确认方案后不创建执行，也不显示成片", async ({ pa
 });
 
 test("从原交付版本继续修改，刷新保留草稿，同一对话创建独立待确认目标", async ({ page }) => {
-  const state = await installFilmConversation(page, "single_comic", "已交付的灯会", { accepted: true });
+  const state = await installFilmConversation(page, "single_comic", "已交付的灯会", {
+    accepted: true,
+  });
   finishEpisode(state.plan, 1);
   state.run.status = "succeeded";
   state.run.available_actions = [];
@@ -684,16 +713,23 @@ test("从原交付版本继续修改，刷新保留草稿，同一对话创建�
   await expect(revision).toBeVisible();
   await expect(editor).toHaveValue(text);
   await panel.getByRole("button", { name: "按这版制定新方案", exact: true }).click();
-  await expect(panel.getByRole("region", { name: "本次制作方案与进度" })
-    .getByRole("button", { name: "确认方案并持续制作", exact: true })).toBeVisible();
+  await expect(
+    panel
+      .getByRole("region", { name: "本次制作方案与进度" })
+      .getByRole("button", { name: "确认方案并持续制作", exact: true }),
+  ).toBeVisible();
   await expect(revision).toHaveCount(0);
   expect(state.writes).toEqual(["create_goal"]);
   expect(state.messages).toHaveLength(1);
   expect(state.messages[0]).toMatchObject({
     content: text,
     intent: "create_goal",
-    delivered_film_base: { master_run_id: originalId, plan_id: state.plan.id,
-                           plan_revision: state.plan.revision, plan_hash: state.plan.plan_hash },
+    delivered_film_base: {
+      master_run_id: originalId,
+      plan_id: state.plan.id,
+      plan_revision: state.plan.revision,
+      plan_hash: state.plan.plan_hash,
+    },
   });
   expect(state.messages[0].master_run_id).toBeUndefined();
   expect(state.successor?.run.id).not.toBe(originalId);
@@ -722,7 +758,7 @@ test("收到其他项目的目标回执时不读取其方案", async ({ page }) 
 });
 
 for (const continueAfterApply of [false, true]) {
-  test(`暂停仍可讨论，修改冲突保留草稿，刷新后确认替换${continueAfterApply ? "并继续制作" : "保持暂停"}`, async ({
+  test(`暂停仍可讨论，修改冲突保留草稿，原地确认替换${continueAfterApply ? "并继续制作" : "保持暂停"}`, async ({
     page,
   }) => {
     const state = await installFilmConversation(page, "serial_comic", "两集水巷灯会", {
@@ -730,12 +766,13 @@ for (const continueAfterApply of [false, true]) {
     });
     finishEpisode(state.plan, 1);
     await page.goto(`/projects/${PROJECT_ID}`);
-    let goals = await openGoals(page);
+    const goalsList = await openGoals(page);
     const panel = composer(page);
     const draft = panel.getByRole("textbox", { name: "给导演的想法" });
-    await goals.getByRole("button", { name: "暂停目标" }).click();
-    await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
-    await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
+    await goalsList.getByRole("button", { name: "暂停目标" }).click();
+    await expect(goalsList.getByText("已暂停", { exact: true })).toBeVisible();
+    await goalsList.getByRole("button", { name: "继续讨论这个目标" }).click();
+    const goals = panel.getByRole("region", { name: "本次制作方案与进度" });
     await draft.fill("核对第二集字幕的文化用语");
     await panel.getByTestId("director-agent-send").click();
     await expect(draft).toHaveValue("");
@@ -752,7 +789,9 @@ for (const continueAfterApply of [false, true]) {
     state.rejectNextRevision = true;
     await draft.fill(instruction);
     await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
-    await expect(panel.getByText("目标版本已变化", { exact: true })).toBeVisible();
+    await expect(
+      panel.getByText("目标已变化。请按最新状态重新制定方案。", { exact: true }),
+    ).toBeVisible();
     await expect(draft).toHaveValue(instruction);
     expect(state.plan.id).toBe("film-plan-1");
     expect(state.messages[1]).toMatchObject({
@@ -762,10 +801,6 @@ for (const continueAfterApply of [false, true]) {
       content: instruction,
     });
 
-    await page.reload();
-    goals = await openGoals(page);
-    await goals.getByRole("button", { name: "继续讨论这个目标" }).click();
-    await expect(draft).toHaveValue(instruction);
     await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
     await expect(goals.getByText("当前计划 v1，待确认 v2。")).toBeVisible();
     expect(state.messages[2]).toMatchObject({
@@ -788,12 +823,7 @@ for (const continueAfterApply of [false, true]) {
     await expect(card.getByText("5 秒 · 桥头灯廊，延续旧街的灯俗。")).toBeVisible();
     expect(state.writes).toEqual(["pause", "continue_goal", "revise_goal", "revise_goal"]);
 
-    await goals
-      .getByRole("button", {
-        name: continueAfterApply ? "确认更换并继续制作" : "确认更换计划",
-        exact: true,
-      })
-      .click();
+    await confirmPlan(page, goals, continueAfterApply ? "确认更换并继续制作" : "确认更换计划");
     await expect(goals.getByRole("article", { name: instruction })).toBeVisible();
     expect(state.confirmations).toEqual([
       {
@@ -803,6 +833,10 @@ for (const continueAfterApply of [false, true]) {
     ]);
     await expect(card.getByRole("region", { name: "第 1 集成片" })).toBeVisible();
     expect(state.run.current_plan_id).toBe("film-plan-2");
+    if (continueAfterApply) {
+      await goals.getByRole("button", { name: "查看历史方案" }).click();
+      await expect(goals.getByRole("button", { name: "v1 · 已确认" })).toBeVisible();
+    }
     if (!continueAfterApply) {
       await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
       await goals.getByRole("button", { name: "恢复目标" }).click();
@@ -824,7 +858,7 @@ for (const continueAfterApply of [false, true]) {
     await goals.getByRole("button", { name: "取消目标" }).click();
     await cancel.getByRole("button", { name: "确认取消目标" }).click();
     await expect(goals.getByText("已取消", { exact: true })).toBeVisible();
-    await panel.getByRole("button", { name: "退出目标讨论" }).click();
+    await expect(panel.getByText("这项持续目标已结束，可以继续项目对话。")).toBeVisible();
     await draft.fill("另讨论展览导语");
     await panel.getByTestId("director-agent-send").click();
     await expect.poll(() => state.messages.length).toBe(4);
@@ -833,3 +867,95 @@ for (const continueAfterApply of [false, true]) {
     expect(state.productionWrites).toEqual([]);
   });
 }
+
+test("窄屏能键盘查看授权，返回时保留草稿且没有发起制作", async ({ page }) => {
+  const title = "两集水巷灯会";
+  const state = await installFilmConversation(page, "serial_comic", title);
+  await page.route(
+    (url) => [`${projectPath}/shots`, `${projectPath}/assets`].includes(url.pathname),
+    (route) => route.fulfill({ json: [] }),
+  );
+  await page.goto(`/projects/${PROJECT_ID}`);
+  await startFilm(page, title);
+  const draft = composer(page).getByRole("textbox", { name: "给导演的想法" });
+  await draft.fill("保留这条补充要求");
+  await page.setViewportSize({ width: 640, height: 600 });
+  const toggle = page.getByRole("button", { name: "创意助手", exact: true });
+  await page.getByRole("button", { name: "和导演讨论", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "项目导演对话" });
+  await expect(drawer).toHaveAttribute("aria-modal", "true");
+  await expect(draft).toBeFocused();
+  await expect(drawer.getByRole("textbox", { name: "给导演的想法" })).toHaveValue(
+    "保留这条补充要求",
+  );
+  await drawer.getByRole("button", { name: "确认方案并持续制作", exact: true }).click();
+  const decision = page.getByRole("dialog", { name: "核对制作授权" });
+  await expect(decision.getByText(/本次预计新增 1 次供应商操作/)).toBeVisible();
+  expect(state.confirmations).toEqual([]);
+  await decision.getByRole("button", { name: "返回核对方案" }).click();
+  await expect(decision).toBeHidden();
+  await expect(page.getByTestId("director-authorization")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect
+    .poll(() => drawer.evaluate((element) => element.contains(document.activeElement)))
+    .toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(toggle).toBeFocused();
+  expect(state.writes).toEqual(["create_goal"]);
+  expect(state.productionWrites).toEqual([]);
+});
+
+test("较早对话以当前项目线程分页且不重复最新一页", async ({ page }) => {
+  const state = await installFilmConversation(page, "single_comic", "水巷灯影");
+  const messages: Schema["DirectorAgentMessageRead"][] = Array.from({ length: 27 }, (_, index) => ({
+    id: `message-${index}`,
+    turn_id: null,
+    role: "user",
+    content: `剧情讨论第 ${index + 1} 条`,
+    created_at: date,
+  }));
+  await page.route(
+    (url) => url.pathname === threadPath,
+    (route) => {
+      const offset = Number(new URL(route.request().url()).searchParams.get("offset") ?? 7);
+      return route.fulfill({
+        json: {
+          ...thread,
+          messages: messages.slice(offset, offset + 20),
+          offset,
+          limit: 20,
+          total: 27,
+          has_more: offset < 7,
+          has_previous: offset > 0,
+        },
+      });
+    },
+  );
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const log = composer(page).getByRole("log", { name: "项目对话记录" });
+  await expect(log.getByText("剧情讨论第 27 条", { exact: true })).toBeVisible();
+  await log.getByRole("button", { name: "查看更早的对话" }).click();
+  await expect(log.getByText("剧情讨论第 1 条", { exact: true })).toBeVisible();
+  await expect(log.getByText("剧情讨论第 8 条", { exact: true })).toHaveCount(0);
+  await log.getByRole("button", { name: "返回最新对话" }).click();
+  await expect(log.getByText("剧情讨论第 8 条", { exact: true })).toBeVisible();
+  expect(state.writes).toEqual([]);
+});
+
+test("授权确认前重新读取计划并阻止已经失效的版本", async ({ page }) => {
+  const title = "两集水巷灯会";
+  const state = await installFilmConversation(page, "serial_comic", title);
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const conversation = await startFilm(page, title);
+  const open = conversation.getByRole("button", { name: "确认方案并持续制作", exact: true });
+  state.plan.complete_film!.input_stale_reasons = ["story_changed"];
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "核对制作授权" });
+  await expect(dialog.getByText("计划或目标状态已变化，请返回核对。")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "确认方案并持续制作" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "返回核对方案" }).click();
+  await expect(conversation.getByRole("button", { name: "按最新状态重新拟定方案" })).toBeVisible();
+  expect(state.confirmations).toEqual([]);
+  expect(state.productionWrites).toEqual([]);
+});

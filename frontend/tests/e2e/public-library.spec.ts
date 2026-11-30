@@ -198,8 +198,7 @@ for (const video of [false, true]) {
     await card.getByRole("button", { name: video ? "将当前帧附给导演" : "将图片附给导演" }).click();
     await expect(page.getByRole("img", { name: "将随消息发送的公共画面" })).toBeVisible();
     if (video) {
-      await page.getByRole("button", { name: "创意助手工具" }).click();
-      await page.getByRole("menuitem", { name: "持续目标", exact: true }).click();
+      await page.getByRole("button", { name: "持续目标", exact: true }).click();
       await page.getByRole("button", { name: "继续讨论这个目标" }).click();
       await expect(page.getByText(`继续讨论 · ${goal.goal}`, { exact: true })).toBeVisible();
       await expect(page.getByRole("img", { name: "将随消息发送的公共画面" })).toBeVisible();
