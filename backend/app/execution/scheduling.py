@@ -36,7 +36,11 @@ def provider_retry_delay(value: object, *, now: datetime) -> float:
 
 def node_run_dispatch_generation(run: NodeRun) -> str:
     original = str((run.input_snapshot or {}).get("dispatch_generation") or "")
-    sequence = (run.output_summary or {}).get("provider_poll_sequence")
+    summary = run.output_summary or {}
+    recovery = summary.get("recovery")
+    if isinstance(recovery, dict) and isinstance(failed_at := recovery.get("failed_at"), str):
+        original = f"{original}:recovery-{failed_at}"
+    sequence = summary.get("provider_poll_sequence")
     if isinstance(sequence, int) and sequence > 0:
         return f"{original}:poll-{sequence}"
     return original

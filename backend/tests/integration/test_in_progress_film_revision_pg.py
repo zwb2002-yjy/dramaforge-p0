@@ -26,9 +26,12 @@ from app.director.business_flow_models import (
     DirectorBusinessFlowStepAttempt,
 )
 from app.director.complete_film_plan import STORY_FLOW_KEY, film_episode_key, film_media_key
+from app.director.inbox import receive_production_event
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.turn_models import DirectorTurn
+from app.director.wakeup import process_director_wakeup
 from app.editing.models import EditSession
+from app.events.models import EventLog, OutboxEvent
 from app.execution import media_io
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.runtime_invariants import evaluate_required_dependencies
@@ -40,6 +43,7 @@ from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.runtime.scheduler import NodeRunScheduler, RedisStreamPublisher
+from app.shared.db import list_pending_business_flow_rls_scopes
 from app.storage import minio_store
 from app.workers import director, jobs
 from arq import Retry
@@ -1267,6 +1271,95 @@ async def test_in_progress_revision_keeps_unknown_provider_slot_without_another_
     ), await _turn_failure(world.agent, proposed)
     assert (await _goal(world))["current_plan_id"] == world.original_plan["id"]
     assert await _state(world) == before
+    assert [item["kind"] for item in world.media.media_calls] == ["image", "video"]
+
+
+@pytest.mark.parametrize("revision_world", ["late"], indirect=True)
+async def test_download_recovery_wakes_original_film_without_another_create(
+    revision_world, monkeypatch,
+):
+    world = revision_world
+    plan_id = world.original_plan["id"]
+    flow_key = film_media_key(1, "video")
+    flow_id = (await _flows(world, plan_id))[flow_key]
+    original = next(item for item in (await _state(world))["media"] if item[2] == "video.generate")
+    operation_id, node_id, _, _, handle, *_ = original
+    assert handle is not None
+    world.media.complete_old = True
+    async with world.agent.factory() as db:
+        await _agent_scope(world.agent, db)
+        node = await db.get(NodeRun, node_id)
+        node.next_attempt_at = datetime.now(UTC)
+        await db.commit()
+    with monkeypatch.context() as failure:
+        async def lost_download(**_kwargs):
+            raise httpx.ReadTimeout("synthetic download timeout")
+
+        failure.setattr(media_io, "_download_provider_media", lost_download)
+        result = await jobs.execute_node_run({}, str(node_id))
+    assert result["status"] == "failed", result
+    await director.execute_business_flow({}, str(flow_id))
+    waiting = await _plan(world, plan_id)
+    step = next(
+        item for item in waiting["complete_film"]["episodes"][0]["steps"]
+        if item["key"] == "adopt_media" and item["generation_key"] == "video"
+    )
+    assert step["wait_reason"] == "PROVIDER_MEDIA_DOWNLOAD_FAILED"
+    recovery = step["receipt"]["download_recovery"]
+    assert recovery["node_run_id"] == str(node_id)
+    assert not step["retryable"]
+    rejected = await world.agent.client.post(
+        f"/api/v1/maintenance/media-node-runs/{node_id}/replay",
+        headers=world.agent.headers,
+        json={"project_id": str(uuid4()), "expected_failed_at": recovery["failed_at"]},
+    )
+    assert rejected.status_code == 404
+    resumed = await world.agent.client.post(
+        f"/api/v1/maintenance/media-node-runs/{node_id}/replay",
+        headers=world.agent.headers,
+        json={
+            "project_id": str(world.agent.project_id),
+            "expected_failed_at": recovery["failed_at"],
+        },
+    )
+    assert resumed.status_code == 200 and resumed.json()["applied"], resumed.text
+    async with world.agent.factory() as db:
+        await _agent_scope(world.agent, db)
+        generations = list(await db.scalars(select(
+            OutboxEvent.payload["dispatch_generation"].as_string(),
+        ).where(
+            OutboxEvent.project_id == world.agent.project_id,
+            OutboxEvent.topic == "node_run.enqueue",
+            OutboxEvent.payload["node_run_id"].as_string() == str(node_id),
+        )))
+        assert any(":recovery-" in value for value in generations)
+        assert any(":recovery-" not in value for value in generations)
+    result = await jobs.execute_node_run({}, str(node_id))
+    assert result["status"] == "completed", result
+    async with world.agent.factory() as db:
+        await _agent_scope(world.agent, db)
+        event_id = await db.scalar(select(EventLog.event_id).where(
+            EventLog.project_id == world.agent.project_id,
+            EventLog.event_type == "film_candidate_changed",
+            EventLog.payload["notice"]["node_run_id"].as_string() == str(node_id),
+        ).order_by(EventLog.id.desc()).limit(1))
+        assert event_id is not None
+        inbox_id = await receive_production_event(db, project_id=world.agent.project_id,
+                                                  event_id=event_id)
+        await db.commit()
+    assert await process_director_wakeup(world.agent.factory, inbox_id=inbox_id)
+    async with world.agent.factory() as db:
+        ready = await list_pending_business_flow_rls_scopes(db, limit=50)
+        assert flow_id in {identity for identity, _ in ready}
+
+    async def delivered(steps):
+        return _receipt(steps, film_episode_key(1), "deliver") is not None
+
+    steps = await _drain(world, plan_id, {flow_key, film_episode_key(1)}, delivered)
+    adopted = _receipt(steps, flow_key, "adopt_media")
+    assert adopted is not None and adopted["node_run_id"] == str(node_id)
+    current = next(item for item in (await _state(world))["media"] if item[0] == operation_id)
+    assert current[1] == node_id and current[4] == handle
     assert [item["kind"] for item in world.media.media_calls] == ["image", "video"]
 
 

@@ -10,8 +10,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReviewWorkspace } from "../../src/features/review/ReviewWorkspace";
 import {
+  reviewOriginSearch,
   reviewTargetHref,
   reviewTargetSearch,
+  type ReviewOrigin,
   type ReviewTargetSearch,
 } from "../../src/features/review/reviewTarget";
 
@@ -35,12 +37,12 @@ const json = (body: unknown) =>
   Promise.resolve(
     new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }),
   );
-function show(search: ReviewTargetSearch) {
+function show(search: ReviewTargetSearch, origin?: ReviewOrigin) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const root = createRootRoute({
     component: () => (
       <QueryClientProvider client={client}>
-        <ReviewWorkspace projectId="p1" targetSearch={search} />
+        <ReviewWorkspace projectId="p1" targetSearch={search} origin={origin} />
       </QueryClientProvider>
     ),
   });
@@ -108,11 +110,54 @@ function mockApi() {
   return { writes, summaries };
 }
 describe("exact review target", () => {
+  it.each(["approved", "rejected"] as const)(
+    "records %s for the exact goal candidate and leaves Formal to the confirmed plan",
+    async (decision) => {
+      const { writes } = mockApi();
+      show(target, reviewOriginSearch({ from: "goal" }));
+
+      expect(await screen.findByLabelText("指定视频审片播放器")).toHaveAttribute(
+        "src",
+        "/api/v1/projects/p1/artifacts/candidate-B/content",
+      );
+      expect(screen.queryByRole("button", { name: "通过并设为正式" })).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: "返回此镜头选择正式版本" }),
+      ).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("视频漂移审查判断理由"), {
+        target: { value: "核对本次候选" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: decision === "approved" ? "人工通过此素材" : "人工拒绝此素材",
+        }),
+      );
+      await waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]).toMatchObject({
+        artifact_id: "candidate-B",
+        review_node_run_id: "review-B",
+        decision,
+      });
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).not.toContain(
+        "/api/v1/projects/p1/shots/s1/formal-video",
+      );
+      expect(await screen.findByTestId("review-decision-feedback")).toHaveTextContent(
+        "可在原制作目标查看后续进度",
+      );
+    },
+  );
+  it("rejects a goal-review link without its exact candidate", async () => {
+    mockApi();
+    show({ shotId: "s1" }, reviewOriginSearch({ from: "goal" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("无法审查指定结果");
+    expect(screen.queryByLabelText("正式视频审片播放器")).not.toBeInTheDocument();
+  });
   it("binds a repair candidate's player, annotation and decision to B, never formal A", async () => {
     const { writes, summaries } = mockApi();
     show({ ...target, repairRequestId: "r1", repairStepId: "step1" });
     const player = await screen.findByLabelText("指定视频审片播放器");
     expect(player).toHaveAttribute("src", "/api/v1/projects/p1/artifacts/candidate-B/content");
+    expect(screen.getByRole("button", { name: "通过并设为正式" })).toBeVisible();
     expect(screen.queryByText("甲的批注")).not.toBeInTheDocument();
     expect(summaries.every((url) => url.includes("artifact_id=candidate-B"))).toBe(true);
     Object.defineProperty(player, "duration", { value: 5, configurable: true });

@@ -70,6 +70,7 @@ def _worker_failure_code(exc: Exception) -> str:
             "PLANNED_SUBMISSION_LIMIT_REACHED",
             "PLANNED_TIMELINE_STALE",
             "COMPLETE_FILM_AWAITING_TECHNICAL_REVIEW",
+            "RECOVERY_ORIGINAL_OPERATION_MISMATCH",
         }:
             return detail
         if exc.code != "VALIDATION_ERROR":
@@ -250,6 +251,7 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
         fail_run_for_dependency,
     )
     from app.execution.scheduling import node_run_is_due, provider_retry_delay
+    from app.production.planned_selection import notify_film_candidate_changed
 
     _ = ctx
     factory = get_session_factory()
@@ -350,6 +352,25 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
                 before_planned_dispatch=require_node_run_dispatch,
             )
             terminal_status = run.status
+            if terminal_status == "completed":
+                snapshot = run.input_snapshot or {}
+                if isinstance(snapshot.get("planned_execution"), dict):
+                    await notify_film_candidate_changed(
+                        session, project_id=run.project_id, node_run_id=run.id,
+                    )
+                elif snapshot.get("node_key") in {"identity_review", "video_drift_review"}:
+                    upstream_id = snapshot.get("upstream_node_run_id")
+                    upstream_artifact_id = snapshot.get("upstream_artifact_id")
+                    if isinstance(upstream_id, str) and isinstance(upstream_artifact_id, str):
+                        try:
+                            review_target = UUID(upstream_id), UUID(upstream_artifact_id)
+                        except ValueError:
+                            pass  # Old review snapshots may lack canonical lineage.
+                        else:
+                            await notify_film_candidate_changed(
+                                session, project_id=run.project_id, node_run_id=review_target[0],
+                                artifact_id=review_target[1],
+                            )
             await session.commit()
             return {
                 "status": terminal_status,

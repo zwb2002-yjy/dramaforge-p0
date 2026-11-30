@@ -1,7 +1,7 @@
 """Owner-only maintenance API: list and replay persisted failures.
 
-This is deliberately not part of the creative workbench. Replays are
-per-item, require the exact failure identity the caller saw, and are audited.
+Settings lists recovery items and workbench callers can resume an exact failed
+media task. Replays are per item, bind the observed failure, and are audited.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import CsrfDep, CurrentUser, SessionDep
 from app.maintenance import recovery_service
+from app.shared.db import resolve_node_run_rls_scope, set_rls_context
+from app.shared.errors import NotFoundError
 
 router = APIRouter(prefix="/maintenance", tags=["maintenance"])
 
@@ -148,6 +150,12 @@ async def replay_media_node_run(
     _csrf: CsrfDep,
 ) -> RecoveryReplayRead:
     """Resume one failed media generation over the remote task it already created."""
+    scope = await resolve_node_run_rls_scope(session, node_run_id=node_run_id)
+    if scope is None or scope.user_id != user.id or scope.project_id != body.project_id:
+        raise NotFoundError("node run not found")
+    await set_rls_context(
+        session, user_id=user.id, workspace_id=scope.workspace_id, project_id=scope.project_id,
+    )
     applied = await recovery_service.replay_media_node_run(
         session,
         actor=user,

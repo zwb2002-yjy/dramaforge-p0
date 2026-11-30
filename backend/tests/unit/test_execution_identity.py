@@ -195,7 +195,7 @@ def test_native_context_requires_original_authorized_source_basis() -> None:
     )
 
 
-@pytest.mark.parametrize("source_kind", ["file", "knowledge_only", "native_artifact"])
+@pytest.mark.parametrize("source_kind", ["file", "knowledge_only", "native_artifact", "none"])
 async def test_prompt_context_binds_actual_media_destination_without_wire_reference(
     source_kind: str,
 ) -> None:
@@ -234,11 +234,13 @@ async def test_prompt_context_binds_actual_media_destination_without_wire_refere
             MediaContextSourceGrant.model_validate({
                 **source.model_dump(mode="json"), "native_producer_run_id": None,
             })
-    else:
+    elif source_kind == "file":
         source = MediaContextSourceGrant(
             origin_turn_id=uuid4(), origin_snapshot_hash="e" * 64, file_revision_id=uuid4(),
             source_revisions={uuid4(): uuid4()}, content_hash="f" * 64, input_role="context:0",
         )
+    else:
+        source = None
     admission = EgressPreview(
         mode="allowlisted", policy_revision=2, policy_revision_id=uuid4(),
         actual_processing_location="external", destination_revision_id=uuid4(),
@@ -257,12 +259,13 @@ async def test_prompt_context_binds_actual_media_destination_without_wire_refere
         manifest_hash=identity.manifest_hash,
         wire_fingerprint="c" * 64,
         effective_prompt="A licensed prompt derived from a file",
-        egress=admission, context_sources=(source,),
+        egress=admission, context_sources=(source,) if source is not None else (),
     )
     recheck = AsyncMock()
     proof = PlannedMediaSourceProof(
         scope=scope, node_run_id=run.id, episode_number=1, generation_key="bridge",
-        source_basis_hash="a" * 64, generation=generation, recheck=recheck,
+        source_basis_hash=EMPTY_AGENT_SOURCE_BASIS_HASH if source is None else "a" * 64,
+        generation=generation, recheck=recheck,
     )
     with pytest.raises(ValidationAppError) as wrong_destination:
         await _admit_media_context(
@@ -276,6 +279,9 @@ async def test_prompt_context_binds_actual_media_destination_without_wire_refere
         run, proof=proof, identity=identity, admission=admission, verified_wire="c" * 64,
     )
     recheck.assert_awaited_once()
+    if source is None:
+        assert evidence.sources == ()
+        return
     recorded = evidence.model_dump(mode="json", exclude_none=True)
     assert identity.resolved_references == []
     assert ("artifact_id" in recorded["sources"][0]) is (source_kind == "native_artifact")

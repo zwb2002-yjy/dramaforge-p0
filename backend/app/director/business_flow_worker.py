@@ -159,7 +159,7 @@ async def _advance_complete_film(
     step = ready[0] if ready else next((
         row for _, row, attempt in await service.complete_film_steps(plan, instance_id=instance.id)
         if row.step_key == "adopt_media" and (
-            row.status == "waiting_execution"
+            row.status in {"ready", "waiting_execution"}
             or row.status == "waiting_user" and attempt is not None
             and (attempt.receipt_ref or {}).get("review_target") is not None
         )
@@ -241,6 +241,13 @@ async def _advance_complete_film(
                 review_target = CompleteFilmReviewTarget.model_validate(raw_review).model_dump(
                     mode="json",
                 )
+        download = exc.details.get("download_recovery")
+        download_recovery = (
+            download if step.step_key == "adopt_media"
+            and code == "PROVIDER_MEDIA_DOWNLOAD_FAILED" and isinstance(download, dict)
+            and download.get("node_run_id") == generated.get("node_run_id")
+            else None
+        )
         # The local-command savepoint rolled back completely. A terminal export
         # has already been accepted and is recovered through its original receipt.
         observation = (
@@ -249,7 +256,9 @@ async def _advance_complete_film(
             if step.step_key == "adopt_media" and code == "PROVIDER_SUBMISSION_UNKNOWN"
             else DomainFlowObservation(
                 "waiting_user", detail=code,
-                evidence={"review_target": review_target, "code": code, "retryable": (
+                evidence={"review_target": review_target, "code": code,
+                          **({"download_recovery": download_recovery} if download_recovery else {}),
+                          "retryable": (
                     retry_unsent
                     or step.step_key == "deliver" and code == "PLANNED_EXECUTION_STALE"
                     and exc.details.get("status") == "failed"

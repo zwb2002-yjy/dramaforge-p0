@@ -1,7 +1,10 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { EgressSummary } from "../../components/EgressSummary";
 import { ActionLink, Button, Disclosure, ExternalLink } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
+import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
+import { replayRecoveryItem } from "../maintenance/api";
 import { filmStepNames } from "./completeFilmLabels";
 import { FilmStoryUpdates } from "./FilmStoryUpdates";
 import "./complete-film-plan.css";
@@ -23,17 +26,74 @@ const staleReasons: Record<string, string> = {
   story_changed: "故事、镜头或提示词已变化",
 };
 
+function FilmDownloadRecovery({
+  projectId,
+  nodeRunId,
+  failedAt,
+}: {
+  projectId: string;
+  nodeRunId: string;
+  failedAt: string;
+}) {
+  const client = useQueryClient();
+  const recover = useMutation({
+    retry: false,
+    mutationFn: () =>
+      replayRecoveryItem({
+        kind: "media_node_run",
+        id: nodeRunId,
+        project_id: projectId,
+        failed_at: failedAt,
+      }),
+    onSettled: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
+        client.invalidateQueries({ queryKey: queryKeys.maintenance.recovery() }),
+      ]);
+    },
+  });
+  return (
+    <>
+      <p>供应商已返回结果，素材下载失败。</p>
+      <Button disabled={recover.isPending || recover.isSuccess} onClick={() => recover.mutate()}>
+        重新下载原素材
+      </Button>
+      {recover.isSuccess && (
+        <p role="status">{recover.data.applied ? "已安排重新下载。" : "原任务状态已更新。"}</p>
+      )}
+      {recover.isError && <p role="alert">未能确认下载恢复，请核对原任务状态。</p>}
+    </>
+  );
+}
+
 function FilmStep({
   projectId,
   step,
+  allowRecovery,
 }: {
   projectId: string;
   step: components["schemas"]["CompleteFilmStepPreview"];
+  allowRecovery?: boolean;
 }) {
+  const download = step.receipt?.download_recovery as
+    { node_run_id?: unknown; failed_at?: unknown } | undefined;
+  const nodeRunId = typeof download?.node_run_id === "string" ? download.node_run_id : null;
+  const failedAt = typeof download?.failed_at === "string" ? download.failed_at : null;
+  const canRecover =
+    allowRecovery &&
+    step.status === "waiting_user" &&
+    step.wait_reason === "PROVIDER_MEDIA_DOWNLOAD_FAILED";
   return (
     <li>
       {filmStepNames[step.key]} · {states[step.status] ?? "等待核对状态"}
-      {step.review_target ? (
+      {canRecover && nodeRunId && failedAt ? (
+        <FilmDownloadRecovery
+          key={failedAt}
+          projectId={projectId}
+          nodeRunId={nodeRunId}
+          failedAt={failedAt}
+        />
+      ) : step.review_target ? (
         <ActionLink
           to="/projects/$projectId/review"
           params={{ projectId }}
@@ -43,7 +103,7 @@ function FilmStep({
             stage:
               step.review_target.stage === "image_keyframe" ? "formal_keyframe" : "formal_video",
             reviewKind: step.review_target.stage === "image_keyframe" ? "identity" : "video_drift",
-            from: "overview",
+            from: "goal",
           }}
         >
           查看这次候选并作出审片决定
@@ -103,10 +163,12 @@ export function CompleteFilmPlanCard({
   projectId,
   plan,
   onReviseEpisode,
+  allowRecovery = false,
 }: {
   projectId: string;
   plan: components["schemas"]["CompleteFilmPreview"];
   onReviseEpisode?: (episodeNumber: number) => void;
+  allowRecovery?: boolean;
 }) {
   return (
     <section className="complete-film-plan" aria-label="完整制作方案">
@@ -252,7 +314,12 @@ export function CompleteFilmPlanCard({
           })}
           <ol aria-label={"第 " + episode.episode_number + " 集制作步骤"}>
             {episode.steps.map((step) => (
-              <FilmStep key={step.flow_key + ":" + step.key} projectId={projectId} step={step} />
+              <FilmStep
+                key={step.flow_key + ":" + step.key}
+                projectId={projectId}
+                step={step}
+                allowRecovery={allowRecovery}
+              />
             ))}
           </ol>
           <FilmDelivery projectId={projectId} episode={episode} />

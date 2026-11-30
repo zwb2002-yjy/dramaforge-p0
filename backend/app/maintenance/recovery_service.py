@@ -33,7 +33,11 @@ from app.events.models import OutboxDeadLetter, OutboxEvent
 from app.events.outbox import OutboxDispatcher, StreamPublisher
 from app.events.service import EventService
 from app.execution.models import GraphNode, NodeRun, ProviderOperation
-from app.execution.synchronous_results import synchronous_image_receipt
+from app.execution.synchronous_results import (
+    has_resumable_media_operation,
+    latest_primary_media_operation,
+    unified_primary_media_operations,
+)
 from app.runtime.scheduler import NodeRunScheduler, RedisStreamPublisher
 from app.shared.enums import OutboxStatus
 from app.shared.errors import ConflictError, ForbiddenError, NotFoundError
@@ -156,7 +160,10 @@ async def list_recovery_items(
                     NodeRun.finished_at.is_not(None),
                     NodeRun.result_artifact_id.is_(None),
                     NodeRun.id.in_(
-                        select(ProviderOperation.node_run_id).where(
+                        unified_primary_media_operations().with_only_columns(
+                            ProviderOperation.node_run_id,
+                        ).where(
+                            ProviderOperation.status != "unknown_submission",
                             or_(
                                 ProviderOperation.provider_operation_id.is_not(None),
                                 ProviderOperation.response_summary["synchronous_result"]
@@ -203,8 +210,12 @@ async def replay_media_node_run(
     the failure is no longer replayable exactly as the caller saw it.
     """
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=actor)
+    await session.scalar(
+        select(Project.id).where(Project.id == project_id).with_for_update()
+    )
     run = await session.scalar(
         select(NodeRun).where(NodeRun.id == node_run_id, NodeRun.project_id == project_id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     if run is None:
         raise NotFoundError("node run not found")
@@ -218,18 +229,8 @@ async def replay_media_node_run(
             "this run's failure changed since the page was loaded",
             details={"code": "RECOVERY_STALE_FAILURE"},
         )
-    operation = await session.scalar(
-        select(ProviderOperation)
-        .where(
-            ProviderOperation.node_run_id == node_run_id,
-        )
-        .order_by(ProviderOperation.attempt_no.desc(), ProviderOperation.created_at.desc())
-        .limit(1)
-    )
-    if operation is None or operation.status == "unknown_submission" or (
-        not operation.provider_operation_id
-        and synchronous_image_receipt(run=run, operation=operation) is None
-    ):
+    operation = await latest_primary_media_operation(session, node_run_id)
+    if operation is None or not has_resumable_media_operation(run=run, operation=operation):
         # Nothing remote to resume: a fresh retry would be a new paid
         # submission, which this surface deliberately does not perform.
         raise ConflictError(
@@ -241,20 +242,25 @@ async def replay_media_node_run(
     run.error_code = None
     run.error_summary = None
     run.finished_at = None
+    run.started_at = None
+    run.next_attempt_at = None
+    # Stage a fresh dispatch generation before the scheduler deduplicates Outbox
+    # entries. The Provider operation and frozen input stay on the original run.
+    run.output_summary = {
+        **(run.output_summary or {}),
+        "recovery": {
+            "replayed_from": previous_status,
+            "operation_id": str(operation.id),
+            "failed_at": failed_at.isoformat(),
+            "resumed": True,
+        },
+    }
     await session.flush()
 
     async def _record_replay() -> None:
         # Runs inside the enqueue transaction: the queue transition and the
         # audit fact that explains it are committed together, so a crash can
         # never leave a replayed run without its audit record.
-        run.output_summary = {
-            **(run.output_summary or {}),
-            "recovery": {
-                "replayed_from": previous_status,
-                "operation_id": str(operation.id),
-                "resumed": True,
-            },
-        }
         if get_settings().app_env != "test":
             await EventService(session).append_with_outbox(
                 project_id=project_id,

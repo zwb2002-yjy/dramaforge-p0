@@ -103,6 +103,7 @@ async def _preview_existing_generation(
     checked = await service.build_plan(
         project=project,
         execution_input=execution_input(project.id, generation.shot_id, body),
+        legacy_current=False,
     )
     wire = await service.preview_compiler_contract(project=project, plan=checked)
     model = checked.resolved_model
@@ -207,7 +208,6 @@ async def _freeze_draft_generation(
         binding_id=body.requested_binding_id,
         purpose="video_generation" if video else "image_generation",
         lock=True,
-        legacy_current=first_frame is None,
     )
     if (
         entry is None
@@ -654,6 +654,7 @@ async def _materialize_generation(
         project=project,
         execution_input=execution_input(project.id, shot_id, command),
         approved_output_options=options,
+        legacy_current=False,
     )
     wire = await service.preview_compiler_contract(project=project, plan=actual)
     model = actual.resolved_model

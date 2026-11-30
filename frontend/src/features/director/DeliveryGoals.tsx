@@ -73,6 +73,7 @@ const statuses: Record<string, string> = {
   stopping: "正在停止",
 };
 const reasons: Record<string, string> = {
+  media_download_failed: "原任务已生成，等待重新下载素材",
   user_decision: "等待你的确认",
   failed: "制作中有步骤未完成",
   permission_revoked: "制作所需的访问权限已变化",
@@ -571,6 +572,9 @@ function GoalDetail({
           projectId={projectId}
           plan={plan.complete_film}
           onReviseEpisode={canDiscuss ? (episode) => onDiscuss(goal, episode) : undefined}
+          allowRecovery={
+            plan.id === goal.current_plan_id && ["waiting", "running"].includes(goal.status)
+          }
         />
       )}
       {plan && canDecidePlan && (

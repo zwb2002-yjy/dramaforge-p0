@@ -304,11 +304,32 @@ def _attempt_summary(row: DirectorBusinessFlowStepAttempt) -> dict[str, JsonValu
 
 def _goal_attempt_summary(row: DirectorBusinessFlowStepAttempt) -> dict[str, JsonValue]:
     episode = row.input_snapshot.get("episode_number")
-    return {
+    receipt = row.receipt_ref or {}
+    summary: dict[str, JsonValue] = {
         **_attempt_summary(row),
         "instance_id": str(row.instance_id),
         "episode_number": episode if type(episode) is int and episode > 0 else None,
+        "receipt_code": _code(receipt.get("code")),
     }
+    if isinstance(target := receipt.get("review_target"), dict):
+        shot_id = _ids(target.get("shot_id"))
+        artifact_id = _ids(target.get("artifact_id"))
+        stage = _code(target.get("stage"))
+        if shot_id and artifact_id and stage in {"image_keyframe", "video"}:
+            summary["review_target"] = {
+                "shot_id": shot_id, "artifact_id": artifact_id, "stage": stage,
+                "review_node_run_id": _ids(target.get("review_node_run_id")),
+                "reason": _code(target.get("reason")),
+            }
+    if isinstance(proof := receipt.get("technical_selection"), dict):
+        summary["review_evidence"] = {
+            "review_node_run_id": _ids(proof.get("review_node_run_id")),
+            "review_artifact_id": _ids(proof.get("review_artifact_id")),
+            "human_review_decision_id": _ids(proof.get("human_review_decision_id")),
+            "selection_origin": _code(proof.get("selection_origin")),
+            "machine_result": _code(proof.get("machine_result")),
+        }
+    return summary
 
 
 def _thread_attempts(

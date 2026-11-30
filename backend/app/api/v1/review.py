@@ -17,6 +17,7 @@ from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_work
 from app.assets.models import Shot
 from app.delivery.models import HumanReviewDecision, ReviewAnnotation
 from app.execution.models import Artifact, NodeRun
+from app.production.planned_selection import notify_film_candidate_changed
 from app.production.review_gate import evaluate_artifact_admission, record_human_decision
 from app.shared.errors import ConflictError, NotFoundError
 
@@ -482,6 +483,12 @@ async def create_review_decision(
         shot_version=shot.version or 1,
         request_key=idempotency_key,
     )
+    artifact = await session.get(Artifact, row.artifact_id)
+    if artifact is not None and artifact.produced_by_run_id is not None:
+        await notify_film_candidate_changed(
+            session, project_id=project_id, node_run_id=artifact.produced_by_run_id,
+            artifact_id=row.artifact_id,
+        )
     await session.commit()
     return _decision_read(row)
 

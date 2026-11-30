@@ -7,15 +7,44 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.contracts.domain_events import FilmCandidateChanged
 from app.contracts.planned_execution import PlannedExecution
 from app.delivery.models import HumanReviewDecision
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.execution.synchronous_results import has_resumable_media_operation
+from app.production.application.events import append_production_notice
 from app.production.review_gate import evaluate_artifact_admission, latest_review_decision
 from app.shared.errors import ConflictError, ValidationAppError
 
 RULE: Final = "approved_plan_technical_selection_v1"
 SelectionStage = Literal["image_keyframe", "video"]
 SelectionOrigin = Literal["technical", "human_approved"]
+
+
+async def notify_film_candidate_changed(
+    session: AsyncSession, *, project_id: UUID, node_run_id: UUID,
+    artifact_id: UUID | None = None,
+) -> None:
+    """Publish an exact candidate signal after committed media or review changes."""
+    candidate = await session.get(NodeRun, node_run_id)
+    if (
+        candidate is None or candidate.project_id != project_id
+        or candidate.status != "completed" or candidate.result_artifact_id is None
+        or (artifact_id is not None and candidate.result_artifact_id != artifact_id)
+    ):
+        return
+    snapshot = candidate.input_snapshot or {}
+    raw_shot = snapshot.get("shot_id")
+    if not isinstance(raw_shot, str) or not isinstance(snapshot.get("planned_execution"), dict):
+        return
+    try:
+        shot_id = UUID(raw_shot)
+    except ValueError:
+        return
+    await append_production_notice(
+        session, project_id=project_id, actor_id=candidate.created_by,
+        notice=FilmCandidateChanged(shot_id=shot_id, node_run_id=candidate.id),
+    )
 
 
 def matches_planned_first_frame(
@@ -144,11 +173,19 @@ async def observe_planned_selection(
         or operation is None
         or operation.status != "succeeded"
     ):
+        download_failure = (
+            run.error_code == "PROVIDER_MEDIA_DOWNLOAD_FAILED" and run.status == "failed"
+            and run.finished_at is not None and run.result_artifact_id is None
+            and has_resumable_media_operation(run=run, operation=operation)
+        )
         raise ValidationAppError(
             "此方案的原生成请求未产生可采用的媒体",
             details={
                 "code": run.error_code or "COMPLETE_FILM_GENERATION_FAILED",
                 "node_run_id": str(run.id),
+                **({"download_recovery": {
+                    "node_run_id": str(run.id), "failed_at": run.finished_at.isoformat(),
+                }} if download_failure and run.finished_at is not None else {}),
             },
         )
     media_kind = "video" if stage == "video" else "image"

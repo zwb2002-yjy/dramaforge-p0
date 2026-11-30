@@ -40,6 +40,8 @@ from app.execution.run_state import (
 )
 from app.execution.scheduling import node_run_dispatch_generation
 from app.execution.synchronous_results import (
+    has_resumable_media_operation,
+    latest_primary_media_operation,
     persist_synchronous_image_result,
     synchronous_image_receipt,
 )
@@ -81,6 +83,18 @@ def same_provider_attempt(first: datetime | None, second: datetime | None) -> bo
     return utc(first) == utc(second)
 
 
+async def _lock_planned_project_for_persistence(session: AsyncSession, run: NodeRun) -> None:
+    if (run.input_snapshot or {}).get("planned_execution") is not None:
+        # Concurrent film observation takes Project before reading NodeRun.
+        # Nightly and request workers must follow the same order before writing
+        # a Project-owned Artifact or Outbox event. I/O has already returned.
+        with session.no_autoflush:
+            await session.scalar(
+                select(Project.id).where(Project.id == run.project_id)
+                .with_for_update(read=True, key_share=True)
+            )
+
+
 async def defer_remote_poll(
     session: AsyncSession,
     *,
@@ -90,6 +104,7 @@ async def defer_remote_poll(
     expected_started_at: datetime | None,
 ) -> None:
     """Release the attempt and schedule the same remote identity atomically."""
+    await _lock_planned_project_for_persistence(session, run)
     await session.refresh(run, with_for_update=True)
     if not same_provider_attempt(run.started_at, expected_started_at):
         raise NodeRunAlreadyClaimedError()
@@ -105,11 +120,13 @@ async def defer_remote_poll(
     run.next_attempt_at = due
     run.error_code = "PROVIDER_TASK_PENDING"
     run.error_summary = "Remote Provider task is still running"
+    recovery = (run.output_summary or {}).get("recovery")
     run.output_summary = {
         "status": "provider_pending",
         "provider_operation_id": str(operation.id),
         "provider_poll_sequence": sequence,
         "next_attempt_at": due.isoformat(),
+        **({"recovery": recovery} if isinstance(recovery, dict) else {}),
     }
     session.add(
         OutboxEvent(
@@ -288,15 +305,16 @@ async def _execute_unified_media_node_run(
     if await set_node_run_rls_context(session, node_run_id=run.id) is None:
         raise ValidationAppError("node_run ownership context unavailable")
 
-    op = await session.scalar(
-        select(ProviderOperation)
-        .where(
-            ProviderOperation.node_run_id == run.id,
-            ProviderOperation.execution_path_version == UNIFIED_PATH_VERSION,
+    op = await latest_primary_media_operation(session, run.id)
+    recovery = (run.output_summary or {}).get("recovery")
+    if isinstance(recovery, dict) and recovery.get("resumed") is True and (
+        op is None or recovery.get("operation_id") != str(op.id)
+        or not has_resumable_media_operation(run=run, operation=op)
+    ):
+        raise ValidationAppError(
+            "原操作回执已变化，不能继续下载",
+            details={"code": "RECOVERY_ORIGINAL_OPERATION_MISMATCH"},
         )
-        .order_by(ProviderOperation.attempt_no.desc(), ProviderOperation.created_at.desc())
-        .limit(1)
-    )
     frozen_identity: ExecutionIdentitySnapshot | None = None
     operation_identity = (
         op.selection_plan.get("execution_identity")
@@ -820,6 +838,7 @@ async def _execute_unified_media_node_run(
     # Serialize the final local state with a concurrent cancellation request.
     # If cancellation committed first, retain the immutable late Artifact but
     # never make it the graph's latest successful/Formal input.
+    await _lock_planned_project_for_persistence(session, run)
     await session.refresh(run, with_for_update=True)
     if not same_provider_attempt(run.started_at, attempt_started_at):
         raise NodeRunAlreadyClaimedError()

@@ -16,7 +16,9 @@ export function fetchRecoveryItems(): Promise<RecoveryListRead> {
  * Replay one item with the failure identity the panel displayed, so a page
  * that is out of date gets a conflict instead of resetting a newer failure.
  */
-export async function replayRecoveryItem(item: RecoveryItemRead): Promise<RecoveryReplayRead> {
+export async function replayRecoveryItem(
+  item: Pick<RecoveryItemRead, "kind" | "id" | "project_id" | "failed_at">,
+): Promise<RecoveryReplayRead> {
   const csrf = await fetchCsrf();
   if (item.kind === "director_wakeup") {
     if (!item.project_id) throw new Error("该唤醒缺少项目身份，无法重放。");

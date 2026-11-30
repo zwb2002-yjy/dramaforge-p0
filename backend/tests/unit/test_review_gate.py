@@ -1249,6 +1249,87 @@ async def test_planned_first_frame_requires_exact_current_adoption(
     assert await _generation_records(session) == before
 
 
+async def test_planned_draft_without_first_frame_requires_a_verified_destination(
+    session: AsyncSession,
+) -> None:
+    from app.contracts.production_film import CompleteFilmDraftGeneration
+    from app.production.media_egress import media_egress_preview, require_media_egress
+    from app.providers.destinations import DestinationService, destination_configuration_hash
+    from app.providers.models import ProviderConnection, ProviderModelBinding
+    from tests.unit.model_infra_fixture import seed_model_infra
+
+    actor, project, _ = await _env(session)
+    await seed_model_infra(session, project=project, user=actor)
+    binding = await session.scalar(select(ProviderModelBinding).where(
+        ProviderModelBinding.workspace_id == project.workspace_id,
+        ProviderModelBinding.media_type == "image",
+    ))
+    assert binding is not None
+    connection = await session.get(ProviderConnection, binding.connection_id)
+    workspace = await session.get(Workspace, project.workspace_id)
+    assert connection is not None and workspace is not None
+    generation = CompleteFilmDraftGeneration.model_validate({
+        "key": "opening",
+        "draft_shot": {"scene_number": 1, "shot_number": 1},
+        "selection_rule": "approved_plan_technical_selection_v1",
+        "execution": {
+            "stage": "image_keyframe", "mode_id": "text_to_image",
+            "prompt": "A waits", "requested_binding_id": str(binding.id),
+            "output": {"aspect_ratio": "16:9"},
+        },
+    })
+    production = FilmProduction(session)
+    before = await _generation_records(session)
+
+    async def preview() -> CompleteFilmGenerationFacts:
+        return await production.preview_generation(
+            project_id=project.id, actor_id=actor.id, generation=generation, known_shot_id=None,
+        )
+
+    legacy = await media_egress_preview(
+        session, project=project, binding_id=binding.id, purpose="image_generation",
+        legacy_current=True,
+    )
+    assert legacy.mode == "current" and not legacy.blockers
+    assert legacy.destination_revision_id is None
+    with pytest.raises(ValidationAppError) as missing:
+        await preview()
+    assert missing.value.details["code"] == "EGRESS_DESTINATION_REQUIRED"
+    with pytest.raises(ValidationAppError) as stale_legacy:
+        await require_media_egress(
+            session, project=project, binding_id=binding.id, purpose="image_generation",
+            artifact_ids=[], frozen=legacy.model_dump(mode="json"), legacy_current=False,
+        )
+    assert stale_legacy.value.details["code"] == "EGRESS_DESTINATION_REQUIRED"
+
+    destinations = DestinationService(session, actor=actor, workspace=workspace)
+    configuration_hash = destination_configuration_hash(binding, connection)
+    unknown = await destinations.declare(
+        binding_ref=str(binding.id), expected_revision=0,
+        expected_configuration_hash=configuration_hash, processing_location="unknown",
+        purposes=["image_generation"],
+    )
+    with pytest.raises(ValidationAppError) as unverified:
+        await preview()
+    assert unverified.value.details["code"] == "EGRESS_LOCATION_UNVERIFIED"
+    target = await destinations.declare(
+        binding_ref=str(binding.id), expected_revision=unknown.revision,
+        expected_configuration_hash=configuration_hash, processing_location="external",
+        purposes=["image_generation"],
+    )
+    facts = await preview()
+    assert facts.wire_fingerprint is not None
+    assert facts.egress.destination_revision_id == target.id
+    assert facts.egress.actual_processing_location == "external"
+    assert facts.egress.source_eligibility.status == "no_source_inputs"
+    actual = await require_media_egress(
+        session, project=project, binding_id=binding.id, purpose="image_generation",
+        artifact_ids=[], frozen=facts.egress.model_dump(mode="json"), legacy_current=False,
+    )
+    assert actual == facts.egress
+    assert await _generation_records(session) == before
+
+
 @pytest.mark.parametrize("planned_selection_fixture", ["portrait_video"], indirect=True)
 async def test_planned_first_frame_materializes_original_reference_and_real_wire(
     session: AsyncSession,
@@ -1267,7 +1348,13 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
         ProviderConnectionRevision,
         ProviderModelBinding,
     )
-    from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
+    from app.shared.production_source_evidence import (
+        EMPTY_AGENT_SOURCE_BASIS_HASH,
+        MEDIA_CONTEXT_SOURCE_EVIDENCE,
+        PRODUCTION_SOURCE_GRANTS,
+        MediaContextSourceEvidence,
+        media_execution_hash,
+    )
     from tests.unit.model_infra_fixture import seed_model_infra
 
     fixture = planned_selection_fixture
@@ -1291,7 +1378,15 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
         )
     )
     assert revision is not None
-    target = await DestinationService(session, actor=fixture.actor, workspace=workspace).declare(
+    destinations = DestinationService(session, actor=fixture.actor, workspace=workspace)
+    await destinations.declare(
+        binding_ref=str(image.id),
+        expected_revision=0,
+        expected_configuration_hash=destination_configuration_hash(image, connection),
+        processing_location="external",
+        purposes=["image_generation"],
+    )
+    target = await destinations.declare(
         binding_ref=str(video.id),
         expected_revision=0,
         expected_configuration_hash=destination_configuration_hash(video, connection),
@@ -1387,6 +1482,29 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
         generation=episode.generations[0], story_receipt=story, production=production,
     )
     assert still_facts.wire_fingerprint is not None
+    image_admission = still_facts.egress.model_dump(mode="json")
+    original_context = MediaContextSourceEvidence(
+        plan_id=fixture.origin.plan_id,
+        plan_revision=fixture.origin.plan_revision,
+        plan_hash=fixture.origin.plan_hash,
+        episode_number=1,
+        generation_key="opening",
+        node_run_id=fixture.candidate.id,
+        source_basis_hash=EMPTY_AGENT_SOURCE_BASIS_HASH,
+        execution_identity_hash=media_execution_hash(produced),
+        egress=image_admission,
+        sources=(),
+    ).model_dump(mode="json")
+    fixture.candidate.input_snapshot = {
+        **fixture.candidate.input_snapshot,
+        MEDIA_CONTEXT_SOURCE_EVIDENCE: original_context,
+    }
+    operation.request_summary = {
+        **operation.request_summary,
+        "egress_admission": image_admission,
+        MEDIA_CONTEXT_SOURCE_EVIDENCE: original_context,
+    }
+    await session.flush()
     facts = await freeze_generation(
         session,
         actor=fixture.actor,

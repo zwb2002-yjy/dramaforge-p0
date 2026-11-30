@@ -99,6 +99,8 @@ async def media_egress_preview(
         blockers.append(decision.reason_code)
     if not local and not target and not (legacy_current and decision.mode == "current"):
         blockers.append("EGRESS_DESTINATION_REQUIRED")
+    if target is not None and not legacy_current and location == "unknown":
+        blockers.append("EGRESS_LOCATION_UNVERIFIED")
     grants = {}
     undeclared = False
     denied = False

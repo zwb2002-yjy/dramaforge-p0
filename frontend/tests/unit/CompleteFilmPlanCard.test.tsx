@@ -4,9 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { UiProvider } from "../../src/components/ui";
 import { CompleteFilmPlanCard } from "../../src/features/director/CompleteFilmPlanCard";
 import { FilmPlanRevision } from "../../src/features/director/FilmPlanRevision";
+import * as recoveryApi from "../../src/features/maintenance/api";
 import type { components } from "../../src/shared/api/generated";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function fixture(): components["schemas"]["CompleteFilmPreview"] {
   return {
@@ -54,6 +58,52 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it("recovers the original accepted media failure only from the current plan", async () => {
+    const plan = fixture();
+    const failure = "2026-11-30T10:09:08.001234Z";
+    plan.episodes[0].steps = [
+      {
+        key: "adopt_media",
+        flow_key: "episode-1-video",
+        status: "waiting_user",
+        wait_reason: "PROVIDER_MEDIA_DOWNLOAD_FAILED",
+        retryable: false,
+        receipt: { download_recovery: { node_run_id: "original-run", failed_at: failure } },
+      },
+    ];
+    const restart = vi.spyOn(recoveryApi, "replayRecoveryItem").mockResolvedValue({
+      kind: "media_node_run",
+      id: "original-run",
+      applied: true,
+      replayed_at: "2026-11-30T10:10:00Z",
+    });
+    const client = new QueryClient();
+    function content(allowRecovery: boolean) {
+      return (
+        <QueryClientProvider client={client}>
+          <UiProvider>
+            <CompleteFilmPlanCard projectId="project-1" plan={plan} allowRecovery={allowRecovery} />
+          </UiProvider>
+        </QueryClientProvider>
+      );
+    }
+    const view = render(content(false));
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    expect(screen.queryByRole("button", { name: "重新下载原素材" })).not.toBeInTheDocument();
+    view.rerender(content(true));
+    const retry = screen.getByRole("button", { name: "重新下载原素材" });
+    expect(restart).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    expect(await screen.findByText("已安排重新下载。")).toBeVisible();
+    expect(restart).toHaveBeenCalledExactlyOnceWith({
+      kind: "media_node_run",
+      project_id: "project-1",
+      id: "original-run",
+      failed_at: failure,
+    });
+    expect(retry).toBeDisabled();
+  });
+
   it("shows only actual changes to the identified formal shot before confirmation", () => {
     const plan = fixture();
     plan.episodes[0].changes.story = "update";

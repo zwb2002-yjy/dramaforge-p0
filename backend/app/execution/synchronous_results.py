@@ -1,12 +1,15 @@
-"""Durable receipts for an already-returned synchronous image, never a new Create."""
+"""Original media operation lookup and durable synchronous image receipts."""
 
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.execution.media_io import _MAX_PROVIDER_IMAGE_BYTES, _validate_provider_media
 from app.execution.models import NodeRun, ProviderOperation
+from app.execution.run_state import UNIFIED_PATH_VERSION
 from app.providers.runtime import SubmissionResult
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import ObjectStore
@@ -58,6 +61,39 @@ def synchronous_image_receipt(
             details={"code": "SYNCHRONOUS_RESULT_INVALID"},
         ) from exc
     return receipt
+
+
+def unified_primary_media_operations() -> Select[tuple[ProviderOperation]]:
+    return select(ProviderOperation).where(
+        ProviderOperation.execution_path_version == UNIFIED_PATH_VERSION,
+        ProviderOperation.purpose == "primary",
+    )
+
+
+async def latest_primary_media_operation(
+    session: AsyncSession, node_run_id: UUID,
+) -> ProviderOperation | None:
+    operation: ProviderOperation | None = await session.scalar(
+        unified_primary_media_operations().where(ProviderOperation.node_run_id == node_run_id)
+        .order_by(
+            ProviderOperation.attempt_no.desc(), ProviderOperation.created_at.desc(),
+            ProviderOperation.id.desc(),
+        ).limit(1)
+    )
+    return operation
+
+
+def has_resumable_media_operation(
+    *, run: NodeRun, operation: ProviderOperation | None,
+) -> bool:
+    """Accept only an original remote handle or a verified synchronous result."""
+    return bool(
+        operation is not None and operation.node_run_id == run.id
+        and operation.execution_path_version == UNIFIED_PATH_VERSION
+        and operation.purpose == "primary" and operation.status != "unknown_submission"
+        and (operation.provider_operation_id
+             or synchronous_image_receipt(run=run, operation=operation) is not None)
+    )
 
 
 async def persist_synchronous_image_result(

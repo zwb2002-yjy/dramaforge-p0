@@ -180,6 +180,7 @@ async def _seed_failed_media_run(
         actual_model="agnes-video-v2.0",
         status="running",
         provider_operation_id="video_remote_task_1",
+        execution_path_version="unified-v1",
         request_fingerprint="fingerprint-1",
         request_summary={},
         response_summary={},
@@ -286,7 +287,8 @@ async def test_failed_media_run_is_resumable_and_never_resubmitted() -> None:
         await engine.dispose()  # type: ignore[union-attr]
 
 
-async def test_media_run_without_a_remote_task_is_not_offered() -> None:
+@pytest.mark.parametrize("unavailable", ["missing_handle", "unverified_path"])
+async def test_media_run_without_a_resumable_operation_is_not_offered(unavailable: str) -> None:
     engine, session = await _make_env()
     try:
         owner, project = await _seed_owner(session)
@@ -295,7 +297,10 @@ async def test_media_run_without_a_remote_task_is_not_offered() -> None:
         run, operation = await _seed_failed_media_run(
             session, project=project, owner=owner, failed_at=failed_at
         )
-        operation.provider_operation_id = None
+        if unavailable == "missing_handle":
+            operation.provider_operation_id = None
+        else:
+            operation.execution_path_version = None
         await session.flush()
 
         assert await recovery_service.list_recovery_items(session, actor=owner) == []

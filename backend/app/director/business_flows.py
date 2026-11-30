@@ -50,7 +50,7 @@ FLOW_ATTEMPT_STALE_SECONDS = 300
 _RUN_WAIT_PRIORITY = (
     "unknown_submission", "permission_revoked", "policy_denied", "definition_unavailable",
     "input_stale", "review_required", "authorization_required", "user_decision",
-    "production_pending", "resource_unavailable",
+    "media_download_failed", "production_pending", "resource_unavailable",
 )
 _ACTIVE_OPERATIONS = frozenset({"submission_started", "submitted", "running", "cancel_requested"})
 COMPLETION_RULE_IDS = frozenset(
@@ -1613,6 +1613,8 @@ class BusinessFlowService:
             return "review_required"
         if "AUTHORIZATION" in code or code == "FLOW_PRODUCTION_LIMIT":
             return "authorization_required"
+        if code == "PROVIDER_MEDIA_DOWNLOAD_FAILED":
+            return "media_download_failed"
         if code in {
             "COMPLETE_FILM_INPUT_CHANGED", "COMPLETE_FILM_PLAN_STALE",
             "PLANNED_EXECUTION_STALE", "PLANNED_FORMAL_SELECTION_STALE",

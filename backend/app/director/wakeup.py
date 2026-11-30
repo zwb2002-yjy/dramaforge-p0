@@ -10,6 +10,7 @@ from app.access.models import Project, Workspace
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.contracts.domain_events import (
     ExecutionChanged,
+    FilmCandidateChanged,
     FormalSelected,
     MasterRunChanged,
     ProductionEvent,
@@ -120,7 +121,7 @@ async def _observe_production(session: AsyncSession, *, event: ProductionEvent) 
 
     payload = event.payload
     resumed = isinstance(payload, MasterRunChanged) and payload.desired_state == "run"
-    if not isinstance(payload, ExecutionChanged) and not resumed:
+    if not isinstance(payload, (ExecutionChanged, FilmCandidateChanged)) and not resumed:
         return
     actor_id = await session.scalar(select(Workspace.owner_user_id).join(
         Project, Project.workspace_id == Workspace.id,
@@ -128,7 +129,7 @@ async def _observe_production(session: AsyncSession, *, event: ProductionEvent) 
     if actor_id is None:
         return
     read_execution = ProductionFacts(session).flow_observation
-    if isinstance(payload, ExecutionChanged):
+    if isinstance(payload, (ExecutionChanged, FilmCandidateChanged)):
         await observe_production_flow(
             session, project_id=event.project_id, node_run_id=payload.node_run_id,
             actor_id=actor_id, read_execution=read_execution,

@@ -118,13 +118,12 @@ class ProductionCommands:
                 details={"code": "SHOT_VERSION_MISMATCH"},
             )
         command_input = execution_input(project_id, shot_id, body)
-        approved = body.planned_output_options
-        if approved is None:
-            plan = await service.build_plan(project=project, execution_input=command_input)
-        else:
-            plan = await service.build_plan(
-                project=project, execution_input=command_input, approved_output_options=approved,
-            )
+        plan = await service.build_plan(
+            project=project,
+            execution_input=command_input,
+            approved_output_options=body.planned_output_options,
+            legacy_current=planned_execution is None,
+        )
         if plan.egress is None or plan.egress.blockers:
             raise ValidationAppError(
                 "项目外发策略或参考素材许可不允许本次生成",

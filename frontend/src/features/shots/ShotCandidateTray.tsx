@@ -411,7 +411,7 @@ export function ShotCandidateTray({
             stage={reviewCandidate.stage === "image_keyframe" ? "formal_keyframe" : "formal_video"}
             shotVersion={shot.version}
             title={reviewCandidate.stage === "image_keyframe" ? "关键帧身份审查" : "视频漂移审查"}
-            showFormalAction={false}
+            formalSelection="separate"
             onChanged={async () => {
               await queryClient.invalidateQueries({
                 queryKey: queryKeys.scene.workspace(projectId, shot.scene_id),

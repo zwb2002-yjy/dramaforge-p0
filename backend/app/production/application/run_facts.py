@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.contracts.production_facts import (
+    ACTIVE_NODE_RUN_STATUSES,
     IN_FLIGHT_PROVIDER_STATUSES,
     FlowNodeActivity,
     RunProductionAnchor,
@@ -18,7 +19,6 @@ from app.execution.models import NodeRun, ProviderOperation
 from app.production.run_control import ProductionRunControl
 from app.shared.errors import ConflictError, NotFoundError
 
-_ACTIVE = {"queued", "running", "cancel_requested"}
 _COMPLETE = {"completed", "cached", "completed_after_cancel"}
 
 
@@ -39,7 +39,7 @@ class _RunExecution:
     @property
     def in_flight(self) -> bool:
         return (
-            self.node.status in _ACTIVE
+            self.node.status in ACTIVE_NODE_RUN_STATUSES
             and bool(self.operations & IN_FLIGHT_PROVIDER_STATUSES) and not self.unknown
         )
 
@@ -188,7 +188,8 @@ class ProductionRunFacts:
         """Use the original cancellation admission without waiting on a finishing worker."""
         executions, _ = await self._original_executions(scope)
         eligible = [
-            row.node.id for row in executions if row.node.status in _ACTIVE and not row.unknown
+            row.node.id for row in executions
+            if row.node.status in ACTIVE_NODE_RUN_STATUSES and not row.unknown
         ]
         if eligible:
             project = await self._session.get(Project, scope.project_id)
@@ -199,7 +200,7 @@ class ProductionRunFacts:
                 .where(
                     NodeRun.id.in_(eligible),
                     NodeRun.project_id == scope.project_id,
-                    NodeRun.status.in_(_ACTIVE),
+                    NodeRun.status.in_(ACTIVE_NODE_RUN_STATUSES),
                 )
                 .order_by(NodeRun.id)
                 .with_for_update(skip_locked=True)

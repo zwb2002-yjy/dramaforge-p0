@@ -1253,6 +1253,7 @@ class WorkbenchExecutionService:
         execution_input: WorkbenchExecutionInput,
         allow_unaccepted_approximations: bool = False,
         approved_output_options: Mapping[str, JsonValue] | None = None,
+        legacy_current: bool = True,
     ) -> WorkbenchExecutionPlan:
         """Resolve model, compile references and freeze a WorkbenchExecutionPlan.
 
@@ -1775,7 +1776,7 @@ class WorkbenchExecutionService:
                 for r in compiled.planned_references
                 if r.artifact_id is not None and r.delivery != "unsupported"
             ],
-            legacy_current=True,
+            legacy_current=legacy_current,
         )
         plan = WorkbenchExecutionPlan(
             egress=egress,
@@ -1998,6 +1999,7 @@ class WorkbenchExecutionService:
         plan = prepared_plan or await self.build_plan(
             project=project,
             execution_input=execution_input,
+            legacy_current=planned_execution is None,
         )
         existing = await self.find_command_receipt(
             project_id=project.id,

@@ -10,7 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.contracts.production_facts import FlowExecutionReader
-from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.business_flow_models import (
+    DirectorBusinessFlowStep,
+    DirectorBusinessFlowStepAttempt,
+)
 from app.director.master_run_models import DirectorMasterRun
 from app.shared.errors import NotFoundError
 
@@ -44,8 +47,7 @@ async def observe_production_flow(
         DirectorBusinessFlowStepAttempt.project_id == project_id,
         DirectorBusinessFlowStepAttempt.action_key == _GENERATE_ACTION,
         DirectorBusinessFlowStepAttempt.node_run_id == node_run_id,
-        DirectorBusinessFlowStepAttempt.receipt_ref["retained"].as_boolean().is_not(True),
-    )))
+    ).order_by(DirectorBusinessFlowStepAttempt.supervisor_run_id)))
     if not attempts:
         return
     await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
@@ -53,9 +55,17 @@ async def observe_production_flow(
     if node is None:
         return
     for attempt in attempts:
-        await _lock_run(session, project_id=project_id, actor_id=actor_id,
-                        run_id=attempt.supervisor_run_id)
+        run = await _lock_run(session, project_id=project_id, actor_id=actor_id,
+                              run_id=attempt.supervisor_run_id)
         await session.refresh(attempt, with_for_update=True)
+        if (
+            node.status == "completed" and node.artifact_id is not None
+            and attempt.status == "succeeded" and attempt.plan_id == run.current_plan_id
+            and run.status in {"waiting", "running"} and run.desired_state == "run"
+        ):
+            await _make_adoption_ready(session, attempt=attempt)
+        if (attempt.receipt_ref or {}).get("retained") is True:
+            continue
         unknown = node.status == "unknown_submission" or any(
             status == "unknown_submission" for _, status in node.operations
         )
@@ -71,6 +81,27 @@ async def observe_production_flow(
             attempt.unresolved_external = unknown
             attempt.revision += 1
             attempt.updated_at = datetime.now(UTC)
+
+
+async def _make_adoption_ready(
+    session: AsyncSession, *, attempt: DirectorBusinessFlowStepAttempt,
+) -> None:
+    """Reuse the durable flow scan and let adoption revalidate the original media."""
+    step = await session.scalar(select(DirectorBusinessFlowStep).where(
+        DirectorBusinessFlowStep.project_id == attempt.project_id,
+        DirectorBusinessFlowStep.instance_id == attempt.instance_id,
+        DirectorBusinessFlowStep.step_key == "adopt_media",
+        DirectorBusinessFlowStep.status.in_(("waiting_user", "waiting_execution")),
+        DirectorBusinessFlowStep.wait_reason.in_((
+            "COMPLETE_FILM_AWAITING_TECHNICAL_REVIEW",
+            "PROVIDER_MEDIA_DOWNLOAD_FAILED",
+            "unknown_submission",
+        )),
+    ).with_for_update().execution_options(populate_existing=True))
+    if step is not None:
+        step.status = "ready"
+        step.revision += 1
+        step.updated_at = datetime.now(UTC)
 
 
 async def observe_resumed_production(

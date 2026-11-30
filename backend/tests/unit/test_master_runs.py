@@ -1430,9 +1430,21 @@ async def test_cancel_requests_only_original_accepted_production(session: AsyncS
     assert await service.control(run_id=goal.id, operation="cancel", expected_revision=3) == stopped
 
 
-@pytest.mark.parametrize("operation_status", ["unknown_submission", "timed_out", "succeeded"])
-async def test_film_slot_reads_operation_before_attempt_observation(
-    session: AsyncSession, operation_status: str,
+@pytest.mark.parametrize(
+    ("node_status", "operation_status", "blocks_slot"),
+    [
+        ("queued", None, True),
+        ("running", None, True),
+        ("cancel_requested", None, True),
+        ("failed", "unknown_submission", True),
+        ("failed", "timed_out", True),
+        ("completed", "succeeded", False),
+        ("cancelled", None, False),
+        ("failed", None, False),
+    ],
+)
+async def test_film_slot_reads_original_execution_before_attempt_observation(
+    session: AsyncSession, node_status: str, operation_status: str | None, blocks_slot: bool,
 ) -> None:
     project, actor, thread = await _seed(session)
     service = MasterRunService(session, actor=actor, project=project)
@@ -1450,7 +1462,7 @@ async def test_film_slot_reads_operation_before_attempt_observation(
     nodes = await graphs.materialize_definition(version_id=graph.current_version_id)
     shot_id = uuid4()
     artifact_id = None
-    if operation_status == "succeeded":
+    if node_status == "completed":
         result = Artifact(
             project_id=project.id, artifact_type="video", storage_state="available",
             mime_type="video/mp4", object_key=f"fixture/{uuid4()}", content_hash="c" * 64,
@@ -1463,7 +1475,7 @@ async def test_film_slot_reads_operation_before_attempt_observation(
         project_id=project.id, graph_version_id=graph.current_version_id,
         graph_node_id=nodes.nodes["video"].id, idempotency_key=str(uuid4()),
         input_hash="a" * 64, input_snapshot={"shot_id": str(shot_id), "stage": "video"},
-        status="completed" if operation_status == "succeeded" else "failed", created_by=actor.id,
+        status=node_status, created_by=actor.id,
         result_artifact_id=artifact_id,
     )
     instance = DirectorBusinessFlowInstance(
@@ -1495,32 +1507,39 @@ async def test_film_slot_reads_operation_before_attempt_observation(
         command_key=f"flow:{step.id}:1", node_run_id=node.id, unresolved_external=False,
         receipt_ref={"node_run_id": str(node.id), "shot_id": str(shot_id), "stage": "video"},
     )
-    operation = ProviderOperation(
-        node_run_id=node.id, operation_kind="video.generate", purpose="primary",
-        actual_provider="fixture", actual_model="fixture", request_fingerprint="a" * 64,
-        status=operation_status,
-    )
-    session.add_all([original, operation])
-    await session.flush()
-    scope = {"project_id": project.id, "run_id": run.id, "episode_number": 1,
-             "generation_key": "new-video", "shot_id": shot_id}
-    if operation_status == "succeeded":
-        await require_open_film_generation_slot(
-            session, **scope, stage="video", production=ProductionRunFacts(session),
+    session.add(original)
+    operation = None
+    if operation_status is not None:
+        operation = ProviderOperation(
+            node_run_id=node.id, operation_kind="video.generate", purpose="primary",
+            actual_provider="fixture", actual_model="fixture", request_fingerprint="a" * 64,
+            status=operation_status,
         )
-    else:
+        session.add(operation)
+    await session.flush()
+    next_turn = await _turn(session, project, actor, thread)
+    next_run = await service.create_for_origin_turn(turn_id=next_turn.id, goal="后续镜头修订")
+    scope = {"project_id": project.id, "run_id": next_run.id, "episode_number": 1,
+             "generation_key": "new-video", "shot_id": shot_id}
+    if blocks_slot:
         with pytest.raises(ConflictError) as occupied:
             await require_open_film_generation_slot(
                 session, **scope, stage="video", production=ProductionRunFacts(session),
             )
         assert occupied.value.details["code"] == "COMPLETE_FILM_GENERATION_SLOT_OCCUPIED"
+    else:
+        await require_open_film_generation_slot(
+            session, **scope, stage="video", production=ProductionRunFacts(session),
+        )
     with pytest.raises(ConflictError) as missing_reader:
         await require_open_film_generation_slot(session, **scope, stage="video", production=None)
     assert missing_reader.value.details["code"] == "COMPLETE_FILM_PRODUCTION_UNAVAILABLE"
     await require_open_film_generation_slot(
         session, **scope, stage="image_keyframe", production=ProductionRunFacts(session),
     )
-    assert original.unresolved_external is False and operation.status == operation_status
+    assert original.unresolved_external is False and node.status == node_status
+    if operation is not None:
+        assert operation.status == operation_status
 
 
 async def test_control_receipts_are_idempotent_and_state_machine_stays_closed(

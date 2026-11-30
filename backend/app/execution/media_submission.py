@@ -154,17 +154,15 @@ async def _admit_media_context(
         or identity.manifest_hash != approved.manifest_hash
         or not isinstance(verified_wire, str)
         or (approved.wire_fingerprint is not None and verified_wire != approved.wire_fingerprint)
-        or (approved.context_sources and (
-            admission.destination_revision_id is None
-            or admission.destination_revision_id != frozen.destination_revision_id
-            or admission.actual_processing_location not in {"local", "external"}
-            or admission.actual_processing_location != frozen.actual_processing_location
-            or admission.mode != frozen.mode
-            or admission.policy_revision_id != frozen.policy_revision_id
-            or admission.policy_revision != frozen.policy_revision
-            or admission.purpose != frozen.purpose
-            or frozen.blockers or admission.blockers or not admission.source_eligibility.allowed
-        ))
+        or admission.destination_revision_id is None
+        or admission.destination_revision_id != frozen.destination_revision_id
+        or admission.actual_processing_location not in {"local", "external"}
+        or admission.actual_processing_location != frozen.actual_processing_location
+        or admission.mode != frozen.mode
+        or admission.policy_revision_id != frozen.policy_revision_id
+        or admission.policy_revision != frozen.policy_revision
+        or admission.purpose != frozen.purpose
+        or frozen.blockers or admission.blockers or not admission.source_eligibility.allowed
     ):
         raise ValidationAppError(
             "成片上下文所批准的模型或实际媒体目的地已变化",
@@ -1322,8 +1320,8 @@ async def prepare_media_submission(
         )
     identity_json = identity.model_dump(mode="json")
     # The compiler's actual referenced artifacts and actual binding determine the final admission.
-    # Older current-mode shot operations keep their historical input contract; an asset job or a
-    # strict-policy job without a frozen preview needs a new explicit decision.
+    # Existing manual current-mode shot operations keep their historical input contract.
+    # Planned production requires the approved destination for every new submission.
     from app.production.media_egress import require_media_egress
 
     context_proof = None
@@ -1343,7 +1341,7 @@ async def prepare_media_submission(
         purpose="video_generation" if node_type == "video" else "image_generation",
         artifact_ids=list(compiled.reference_artifact_ids),
         frozen=snap.get("egress"),
-        legacy_current=not snap.get("asset_id"),
+        legacy_current=not snap.get("asset_id") and snap.get("planned_execution") is None,
     )
     await require_frozen_create_admission(session, identity)
     if reference_authority is not None:

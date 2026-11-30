@@ -24,7 +24,7 @@ async def require_open_film_generation_slot(
     session: AsyncSession, *, project_id: UUID, run_id: UUID, episode_number: int,
     generation_key: str, shot_id: UUID, stage: str, production: ProductionRunPort | None,
 ) -> None:
-    """An old in-flight or ambiguous submission still occupies its exact slot."""
+    """Active NodeRuns and unresolved submissions occupy their original generation slot."""
     attempt = DirectorBusinessFlowStepAttempt
     rows = list(await session.scalars(select(attempt).where(
         attempt.project_id == project_id,
@@ -49,10 +49,10 @@ async def require_open_film_generation_slot(
     node_ids = tuple(row.node_run_id for row in candidates if row.node_run_id is not None)
     activity = await production.activity(project_id, node_ids) if production and node_ids else ()
     if any(row.unresolved_external for row in candidates) or any(
-        node.submission_outstanding for node in activity
+        node.occupies_generation_slot for node in activity
     ):
         raise ConflictError(
-            "此镜头阶段仍有已进入发送流程的原任务，请等待或核对原结果。",
+            "此镜头阶段仍有未结束的原任务，请等待或核对原任务结果。",
             details={"code": "COMPLETE_FILM_GENERATION_SLOT_OCCUPIED", "shot_id": str(shot_id)},
         )
     if set(node_ids) != {node.node_run_id for node in activity}:

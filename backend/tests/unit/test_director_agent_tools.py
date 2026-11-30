@@ -355,6 +355,11 @@ async def test_selected_skill_requires_context_and_cannot_grant_tools(world: Wor
 
 async def test_goal_execution_reads_original_scoped_receipts_without_side_effects(world: World):
     run_id, current_plan_id, original_plan_id, export_id, artifact_id = (uuid4() for _ in range(5))
+    review_run_id = uuid4()
+    review_target = {
+        "shot_id": str(world.shot_ids[0]), "artifact_id": str(artifact_id), "stage": "video",
+        "review_node_run_id": str(review_run_id), "reason": "MACHINE_EVIDENCE_REQUIRES_HUMAN",
+    }
     ctx = world.context
     now = datetime.now(UTC)
     async with world.factory() as session:
@@ -365,12 +370,15 @@ async def test_goal_execution_reads_original_scoped_receipts_without_side_effect
             goal="Deliver a film", current_plan_id=current_plan_id,
             status="waiting", wait_reason="production_pending",
         ))
-        for number, plan_id, action, receipt in [
-            (1, original_plan_id, "complete_film.deliver", {
+        for number, plan_id, action, status, receipt in [
+            (1, original_plan_id, "complete_film.deliver", "succeeded", {
                 "export_id": str(export_id), "artifact_id": str(artifact_id),
                 "private_path": "/private/film.mp4",
             }),
-            (2, current_plan_id, "complete_film.save_edit", {"timeline_version": 1}),
+            (2, current_plan_id, "complete_film.adopt_media", "waiting_user", {
+                "code": "COMPLETE_FILM_AWAITING_TECHNICAL_REVIEW",
+                "review_target": {**review_target, "object_key": "/private/candidate"},
+            }),
         ]:
             session.add(DirectorBusinessFlowStepAttempt(
                 project_id=ctx.project_id, supervisor_run_id=run_id, plan_id=plan_id,
@@ -378,7 +386,7 @@ async def test_goal_execution_reads_original_scoped_receipts_without_side_effect
                 step_id=uuid4(), instance_id=uuid4(), attempt_no=1, input_hash="a" * 64,
                 payload_hash="b" * 64, input_snapshot={"episode_number": number},
                 action_kind="apply", action_key=action, command_key=f"goal-execution-{number}",
-                status="succeeded", receipt_ref=receipt, updated_at=now + timedelta(seconds=number),
+                status=status, receipt_ref=receipt, updated_at=now + timedelta(seconds=number),
             ))
         await session.commit()
 
@@ -392,7 +400,10 @@ async def test_goal_execution_reads_original_scoped_receipts_without_side_effect
     first = await observe(limit=1)
     assert first.ok and first.data is not None
     assert first.data["current_plan_id"] == str(current_plan_id)
-    assert first.data["items"][0]["plan_id"] == str(current_plan_id)
+    waiting = first.data["items"][0]
+    assert waiting["plan_id"] == str(current_plan_id)
+    assert waiting["receipt_code"] == "COMPLETE_FILM_AWAITING_TECHNICAL_REVIEW"
+    assert waiting["review_target"] == review_target
     assert first.data["next_offset"] == 1
     original = await observe(limit=1, offset=1)
     assert original.ok and original.data is not None

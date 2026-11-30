@@ -220,6 +220,38 @@ async def test_worker_never_uses_current_connection_when_frozen_identity_is_miss
     assert recovery.queue.calls == []
 
 
+async def test_replayed_worker_stops_if_original_operation_is_unavailable(recovery, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.execution.models import NodeRun, ProviderOperation
+    from app.execution.provider_execution import _execute_unified_media_node_run
+    from app.shared.errors import ValidationAppError
+    from sqlalchemy import select
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("recovery must stop before preparing a new submission")
+
+    monkeypatch.setattr("app.execution.provider_execution.prepare_media_submission", forbidden)
+    (run_id,) = await seed(recovery)
+    async with recovery.factory() as session:
+        run = await session.get(NodeRun, run_id)
+        op = await session.scalar(select(ProviderOperation).where(
+            ProviderOperation.node_run_id == run_id,
+        ))
+        assert run is not None and op is not None
+        run.output_summary = {"recovery": {"resumed": True, "operation_id": str(op.id)}}
+        op.execution_path_version = None
+        await session.flush()
+        with pytest.raises(ValidationAppError) as exc:
+            await _execute_unified_media_node_run(
+                session, node=recovery.node, run=run, node_type="keyframe",
+                snap=run.input_snapshot, obj_store=SimpleNamespace(), prompt="unit",
+                canonical_image_bytes=None, lead_identity_required=False,
+                has_canonical_binding=False,
+            )
+        assert exc.value.details["code"] == "RECOVERY_ORIGINAL_OPERATION_MISMATCH"
+
+
 @pytest.mark.parametrize(
     "field", ["remote_task_id", "provider_type", "protocol_profile", "remote_secondary_id"]
 )

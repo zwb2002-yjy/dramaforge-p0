@@ -38,6 +38,16 @@ class ExecutionStarted(BaseModel):
     node_run_id: UUID
 
 
+class FilmCandidateChanged(BaseModel):
+    """A planned candidate or its exact review evidence became observable."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["film_candidate_changed"] = "film_candidate_changed"
+    shot_id: UUID
+    node_run_id: UUID
+
+
 class FormalSelected(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -152,7 +162,8 @@ class ResearchAnalysisSettled(BaseModel):
 
 
 ProductionNotice = Annotated[
-    ExecutionAccepted | ExecutionChanged | ExecutionStarted | FormalSelected | ProposalDecided
+    ExecutionAccepted | ExecutionChanged | ExecutionStarted | FilmCandidateChanged
+    | FormalSelected | ProposalDecided
     | ProjectChanged
     | DeliveryFactsChanged | MasterRunChanged | MasterRunPlanProposed | MasterRunPlanApplied
     | BusinessFlowChanged | BusinessStepChanged

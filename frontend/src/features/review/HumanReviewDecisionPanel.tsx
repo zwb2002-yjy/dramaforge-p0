@@ -26,7 +26,7 @@ type ReviewDecisionPanelProps = {
   /** Server Shot version this page is looking at (optimistic lock). */
   shotVersion: number;
   title: string;
-  showFormalAction?: boolean;
+  formalSelection?: "combined" | "separate" | "goal";
   onChanged?: () => void | Promise<void>;
 };
 
@@ -43,6 +43,7 @@ export function HumanReviewDecisionPanel(props: ReviewDecisionPanelProps) {
     props.artifactId,
     props.reviewKind,
     props.stage,
+    props.formalSelection ?? "combined",
   ]);
   return <ReviewDecisionSession key={identity} {...props} />;
 }
@@ -54,7 +55,7 @@ function ReviewDecisionSession({
   stage,
   shotVersion,
   title,
-  showFormalAction = true,
+  formalSelection = "combined",
   onChanged,
 }: ReviewDecisionPanelProps) {
   const queryClient = useQueryClient();
@@ -87,11 +88,13 @@ function ReviewDecisionSession({
       // A new decision is a new operation: the next submit must use a new key.
       requestKey.current = `review:${globalThis.crypto.randomUUID()}`;
       const nextStep =
-        saved.decision === "approved"
-          ? "下一步：可设为镜头正式素材。"
-          : saved.decision === "rejected"
-            ? "下一步：调整提示词后重新生成候选。"
-            : "下一步：如需正式放行，请完成视觉质检并人工通过。";
+        formalSelection === "goal"
+          ? "可在原制作目标查看后续进度。"
+          : saved.decision === "approved"
+            ? "下一步：可设为镜头正式素材。"
+            : saved.decision === "rejected"
+              ? "下一步：调整提示词后重新生成候选。"
+              : "下一步：如需正式放行，请完成视觉质检并人工通过。";
       setFeedback(
         saved.decision === "approved"
           ? `已记录人工通过：镜头 ${shotId}，素材 ${artifactId}。${nextStep}`
@@ -297,21 +300,22 @@ function ReviewDecisionSession({
         />
       </Field>
       <div className="qc-unsaved-actions">
-        {showFormalAction && (stage === "formal_keyframe" || stage === "formal_video") && (
-          <Button
-            type="button"
-            data-testid={`review-approve-and-formal-${reviewKind}`}
-            disabled={
-              decide.isPending ||
-              approveAndFormal.isPending ||
-              !hasEvidence ||
-              (data?.decision !== "approved" && !reason.trim())
-            }
-            onClick={() => approveAndFormal.mutate()}
-          >
-            {approveAndFormal.isPending ? "正在通过并设置…" : "通过并设为正式"}
-          </Button>
-        )}
+        {formalSelection === "combined" &&
+          (stage === "formal_keyframe" || stage === "formal_video") && (
+            <Button
+              type="button"
+              data-testid={`review-approve-and-formal-${reviewKind}`}
+              disabled={
+                decide.isPending ||
+                approveAndFormal.isPending ||
+                !hasEvidence ||
+                (data?.decision !== "approved" && !reason.trim())
+              }
+              onClick={() => approveAndFormal.mutate()}
+            >
+              {approveAndFormal.isPending ? "正在通过并设置…" : "通过并设为正式"}
+            </Button>
+          )}
         <Button
           type="button"
           data-testid={`review-approve-${reviewKind}`}
@@ -368,9 +372,11 @@ function ReviewDecisionSession({
         </p>
       )}
       <p className="muted">
-        {showFormalAction
-          ? "“通过并设为正式”用于连续审片；单独通过/拒绝保留为高级模式。"
-          : "通过仅记录人工判断；返回候选后仍须显式设为正式。"}
+        {formalSelection === "goal"
+          ? "通过或拒绝会记录到这份候选。原制作目标按已确认的方案处理后续步骤。"
+          : formalSelection === "combined"
+            ? "“通过并设为正式”用于连续审片；单独通过/拒绝保留为高级模式。"
+            : "通过仅记录人工判断；返回候选后仍须显式设为正式。"}
         自动检查只是初筛，不能替代人工判断。
       </p>
     </section>
