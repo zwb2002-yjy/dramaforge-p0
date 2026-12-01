@@ -116,6 +116,12 @@ Skill 上下文复用 CreativeSkillSpec/Compiler，冻结 profile/version/hash�
 `goal_execution_get` 按项目、Owner、原对话与目标身份读取真实流程尝试。支持分页和只看交付尝试，
 返回原方案版本、步骤状态及允许披露的回执字段。待审片时带原候选与审片任务身份，已采用时带机器证据和人工决定的引用。
 工件位置与授权凭据保留在领域服务中。
+普通对话可用 `goal_film_plan_get` 先列同 Owner/项目/原线程的有界目标目录，再读取指定目标的
+已确认方案目录与正文页。后续页绑定原 plan ID/revision/hash，替换当前方案不会偷换读取基线；
+正文每页重验来源许可，来源证明仅用于内部回执和发送前守卫，不授予修订或执行权限。
+`shot_execution_diagnostics` 通过既有 ProductionRunPort 查询范围内的原 NodeRun、ProviderOperation、
+冻结模型与审片阻塞状态。按镜头过滤后分页，不输出原提示词、请求/错误正文、凭据或人工批注；
+未知提交明确标记，机器证据与人工决定分别呈现，不声称自动判断画面相似度。
 实际模型上下文另读取 ProjectCreativeProfile 的全部已保存选择，以及当前 Scene/Shot
 各自已保存的 creative_capabilities；保留来源对象、版本、compiled_hash 和 value_sources。
 不把多个 Style 偷换成一个，也不把记录中的 pack 默认值提升成已接受提案；pending 推荐
