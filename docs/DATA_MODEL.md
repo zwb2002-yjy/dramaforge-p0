@@ -433,8 +433,8 @@ Story通过typed Proposal/ScriptDocument现有事实，不新建独立可变Stor
 | source_extractions | 公共列；project_id/file_id/file_revision_id UUID N；attempt Integer N>0；parser_key/parser_version String(80) N；content_hash CHAR64 N；extraction_schema_version Integer N>0；coverage JSONB object N；completed_at timestamptz N | UNIQUE(file_revision_id,attempt)、UNIQUE(id,file_revision_id,project_id)；FK(file_revision_id,file_id,project_id)→project_file_revisions(id,file_id,project_id)；索引(project_id,file_revision_id,created_at,id) |
 | source_fragments | id UUID PK；project_id/extraction_id/file_revision_id UUID N；ordinal Integer N>=0；locator_kind String(24) N；locator JSONB object N；text_content Text N default ''；content_hash CHAR64 N；created_at N now() | UNIQUE(extraction_id,ordinal)、UNIQUE(id,file_revision_id,project_id)；FK(extraction_id,file_revision_id,project_id)→source_extractions(id,file_revision_id,project_id)；CHECK locator_kind合法；索引(project_id,file_revision_id,ordinal) |
 
-locator_kind=paragraph/page_region/image_region/time_range/table_cells；具体locator typed schema在D4冻结，
-至少保留起止段/页与归一化区域、毫秒时间段、sheet及行列范围。coverage包含处理总量/已处理量/遗漏及原因，
+locator_kind=paragraph/page_region/image_region/time_range/table_cells；当前定位形状见下文研究/来源JSON合同，
+保留起止段/页、带坐标空间的像素区域、毫秒时间段、sheet及行列范围。coverage包含处理总量/已处理量/遗漏及原因，
 不能在部分覆盖时标全量完成。限制校验在数据库检查JSON种类与服务typed校验两层，不声称JSON跨表有FK。
 
 project_file_revisions增加current_extraction_id UUID?，复合FK(current_extraction_id,id,project_id)

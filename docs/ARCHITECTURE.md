@@ -260,8 +260,9 @@ TXT line N→[N-1,N)；CSV/TSV row/column N→N-1并保留原line_start/end说�
 DOCX part/表格/单元格/段落分别转换，不将表格内段号误当正文段号。
 UI显示为人类习惯的1-based页/行/格，但API标index_base=0，不能二次减一。
 
-PDF bbox以固定页面坐标原点/旋转矩阵归一化；图片EXIF方向与视频旋转同样保存转换信息。
-显示定位必须用同一变换后的预览，必要时可反算原始像素；不能声称模型猜出的区域是OCR定位。
+PDF 原生文本保留页码与字符范围；OCR bbox 使用 raster_dpi 对应栅格化页面的左上角像素坐标，
+不使用 0..1 归一化框。图片 EXIF 方向与视频旋转保留转换信息；显示定位使用同一坐标空间和
+变换后的预览。具体字段见 DATA_MODEL 的研究/来源JSON合同，不能把模型猜出的区域当作OCR定位。
 机器转写标ASR来源、模型hash和时间窗，不把它称为原件内原生文字；Vision解释写ResearchResult，
 SourceFragment只保存可定位输入/机器转写，不把创造性描述伪装逐字引文。
 模型引用仅可选本次给出的fragment IDs和合法子范围；不存在/越界/别项目引用失败即待核实或拒绝整项。
