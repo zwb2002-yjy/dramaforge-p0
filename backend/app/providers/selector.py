@@ -1,11 +1,11 @@
-"""Default model selector (spec §34).
+"""Resolve an explicit model or one unambiguous registered choice.
 
-Priority: requested model → project/workspace default → system default → error.
-P0 keeps a deterministic system default: the first registered model (stable
-sort) that satisfies the capability. Project/workspace defaults are resolved by
-the DB-bound service layer; this selector handles only an explicit request or
-one unambiguous system default. Smart routing and implicit fallback are not part
-of the current contract.
+Project/workspace defaults are resolved by the DB-bound service layer. Multiple
+eligible registrations require an explicit choice; registration order never
+selects a model. Text lookup uses a single managed reference when available,
+otherwise the explicitly configured deployment name. Execution admission still
+checks the resolved identity; this selector does not grant fallback or create
+permission.
 """
 
 from __future__ import annotations
