@@ -24,7 +24,8 @@ type ReviewDecisionPanelProps = {
   reviewKind: ReviewDecisionWrite["review_kind"];
   stage: ReviewStage;
   /** Server Shot version this page is looking at (optimistic lock). */
-  shotVersion: number;
+  shotVersion?: number;
+  expectedReviewNodeRunId?: string | null;
   title: string;
   formalSelection?: "combined" | "separate" | "goal";
   onChanged?: () => void | Promise<void>;
@@ -44,6 +45,7 @@ export function HumanReviewDecisionPanel(props: ReviewDecisionPanelProps) {
     props.reviewKind,
     props.stage,
     props.formalSelection ?? "combined",
+    props.expectedReviewNodeRunId ?? null,
   ]);
   return <ReviewDecisionSession key={identity} {...props} />;
 }
@@ -54,6 +56,7 @@ function ReviewDecisionSession({
   reviewKind,
   stage,
   shotVersion,
+  expectedReviewNodeRunId,
   title,
   formalSelection = "combined",
   onChanged,
@@ -68,10 +71,18 @@ function ReviewDecisionSession({
     queryFn: () => fetchReviewSummary(projectId, shotId, artifactId, reviewKind, stage),
     enabled: Boolean(projectId) && Boolean(shotId) && Boolean(artifactId),
   });
+  const evidenceChanged = Boolean(
+    expectedReviewNodeRunId &&
+    summary.data?.review_node_run_id &&
+    summary.data.review_node_run_id !== expectedReviewNodeRunId,
+  );
 
   const decide = useMutation({
-    mutationFn: (decision: "approved" | "rejected") =>
-      createReviewDecision(
+    mutationFn: (decision: "approved" | "rejected") => {
+      if (evidenceChanged) throw new Error("审片证据已变化，请重新读取当前制作目标。");
+      const version = summary.data?.shot_version ?? shotVersion;
+      if (version == null) throw new Error("无法核对镜头版本，请重新读取审片状态。");
+      return createReviewDecision(
         projectId,
         shotId,
         {
@@ -80,10 +91,11 @@ function ReviewDecisionSession({
           review_kind: reviewKind,
           decision,
           reason: reason.trim(),
-          expected_shot_version: summary.data?.shot_version ?? shotVersion,
+          expected_shot_version: version,
         },
         requestKey.current,
-      ),
+      );
+    },
     onSuccess: async (saved) => {
       // A new decision is a new operation: the next submit must use a new key.
       requestKey.current = `review:${globalThis.crypto.randomUUID()}`;
@@ -117,6 +129,8 @@ function ReviewDecisionSession({
 
   const approveAndFormal = useMutation({
     mutationFn: async () => {
+      const version = summary.data?.shot_version ?? shotVersion;
+      if (version == null) throw new Error("无法核对镜头版本，请重新读取审片状态。");
       let decision = summary.data?.decision ?? null;
       if (decision !== "approved") {
         const saved = await createReviewDecision(
@@ -128,7 +142,7 @@ function ReviewDecisionSession({
             review_kind: reviewKind,
             decision: "approved",
             reason: reason.trim(),
-            expected_shot_version: summary.data?.shot_version ?? shotVersion,
+            expected_shot_version: version,
           },
           requestKey.current,
         );
@@ -138,19 +152,9 @@ function ReviewDecisionSession({
       if (decision !== "approved") throw new Error("人工判断未被记录为通过");
       const formal =
         stage === "formal_keyframe"
-          ? await setShotFormalKeyframe(
-              projectId,
-              shotId,
-              artifactId,
-              summary.data?.shot_version ?? shotVersion,
-            )
+          ? await setShotFormalKeyframe(projectId, shotId, artifactId, version)
           : stage === "formal_video"
-            ? await setShotFormalVideo(
-                projectId,
-                shotId,
-                artifactId,
-                summary.data?.shot_version ?? shotVersion,
-              )
+            ? await setShotFormalVideo(projectId, shotId, artifactId, version)
             : null;
       if (!formal) throw new Error("交付审查不支持设为镜头正式素材");
       return formal;
@@ -245,7 +249,9 @@ function ReviewDecisionSession({
 
   const data: ReviewSummaryRead | undefined = summary.data;
   const blocker = reviewBlockerLabel(data?.blocked_reason ?? null);
-  const hasEvidence = Boolean(data?.review_node_run_id && data?.review_artifact_id);
+  const hasEvidence = Boolean(
+    !summary.isError && data?.review_node_run_id && data?.review_artifact_id,
+  );
 
   return (
     <section className="qc-review-decision" data-testid={`review-decision-${reviewKind}`}>
@@ -259,6 +265,7 @@ function ReviewDecisionSession({
           description={<>无法读取审查状态。</>}
         />
       )}
+      {evidenceChanged && <p role="alert">审片证据已变化，请重新读取当前制作目标。</p>}
       <dl className="qc-review-decision-facts">
         <dt>自动检查</dt>
         <dd data-testid="review-machine-status">
@@ -320,7 +327,11 @@ function ReviewDecisionSession({
           type="button"
           data-testid={`review-approve-${reviewKind}`}
           disabled={
-            approveAndFormal.isPending || decide.isPending || !reason.trim() || !hasEvidence
+            approveAndFormal.isPending ||
+            decide.isPending ||
+            !reason.trim() ||
+            !hasEvidence ||
+            evidenceChanged
           }
           onClick={() => decide.mutate("approved")}
         >
@@ -330,7 +341,11 @@ function ReviewDecisionSession({
           type="button"
           data-testid={`review-reject-${reviewKind}`}
           disabled={
-            approveAndFormal.isPending || decide.isPending || !reason.trim() || !hasEvidence
+            approveAndFormal.isPending ||
+            decide.isPending ||
+            !reason.trim() ||
+            !hasEvidence ||
+            evidenceChanged
           }
           onClick={() => decide.mutate("rejected")}
           tone="default"

@@ -287,11 +287,18 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const settingsTrigger = useRef<HTMLAnchorElement>(null);
   const [chatProjectId, setChatProjectId] = useState<string | null>(null);
   const chatExpanded = isProject && chatProjectId !== null && chatProjectId === projectId;
+  const showChat = useCallback(() => setChatProjectId(projectId ?? null), [projectId]);
   const closeChat = useCallback(() => setChatProjectId(null), []);
   const restoreChatFocus = useCallback(() => chatTrigger.current?.focus(), []);
   const chatLayout = useMemo(
-    () => ({ narrow, open: chatExpanded, close: closeChat, restoreFocus: restoreChatFocus }),
-    [narrow, chatExpanded, closeChat, restoreChatFocus],
+    () => ({
+      narrow,
+      open: chatExpanded,
+      show: showChat,
+      close: closeChat,
+      restoreFocus: restoreChatFocus,
+    }),
+    [narrow, chatExpanded, showChat, closeChat, restoreChatFocus],
   );
   const projectOverview = isProject && pathname.replace(/\/$/, "") === `/projects/${projectId}`;
   const restoreFocusPending = useRef(false);

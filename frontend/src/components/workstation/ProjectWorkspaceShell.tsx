@@ -1,10 +1,10 @@
-import { useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { CreativeDirectionPanel } from "../../features/script/CreativeDirectionPanel";
 import { Drawer } from "../ui";
 import "./institution-studio.css";
-import { ProjectChatLayout } from "./projectChatLayout";
+import { OpenDirectorGoal, ProjectChatLayout, type DirectorGoalFocus } from "./projectChatLayout";
 import { focusProjectDirectorAfterOpen } from "./projectNavigation";
 import { SetShotDirectorScope, type ShotDirectorScope } from "./ShotDirectorScope";
 
@@ -40,6 +40,18 @@ export function ProjectWorkspaceShell({
   const navigate = useNavigate();
   const returnTo = useRouterState({ select: (state) => state.location.href });
   const chat = useContext(ProjectChatLayout);
+  const [goalFocus, setGoalFocus] = useState<(DirectorGoalFocus & { projectId: string }) | null>(
+    null,
+  );
+  const [drawerReady, setDrawerReady] = useState(false);
+  const launchTrigger = useRef<HTMLElement | null>(null);
+  const openGoal = (target: DirectorGoalFocus, trigger: HTMLElement) => {
+    setGoalFocus({ ...target, projectId });
+    if (chat?.narrow && !chat.open) {
+      launchTrigger.current = trigger;
+      chat.show();
+    }
+  };
   // A stable portal keeps the same conversation mounted when the viewport crosses the breakpoint.
   const [chatHost] = useState(() => {
     const host = document.createElement("div");
@@ -90,15 +102,24 @@ export function ProjectWorkspaceShell({
       <div className="institution-stage">
         <main className="qc-main-canvas qc-project-canvas">
           <SetShotDirectorScope.Provider value={setShotDirectorScope}>
-            {children}
+            <OpenDirectorGoal.Provider value={openGoal}>{children}</OpenDirectorGoal.Provider>
           </SetShotDirectorScope.Provider>
         </main>
         {chat?.narrow ? (
           <Drawer
             open={chat.open}
             onClose={chat.close}
-            onOpenComplete={focusProjectDirectorAfterOpen}
-            onRestoreFocus={chat.restoreFocus}
+            onOpenComplete={() => {
+              setDrawerReady(true);
+              focusProjectDirectorAfterOpen();
+            }}
+            onRestoreFocus={() => {
+              setDrawerReady(false);
+              const trigger = launchTrigger.current;
+              launchTrigger.current = null;
+              if (trigger?.isConnected) trigger.focus();
+              else chat.restoreFocus();
+            }}
             title="项目导演对话"
             closeLabel="返回作品"
             className="institution-director-drawer"
@@ -114,6 +135,8 @@ export function ProjectWorkspaceShell({
             projectId={projectId}
             projectWorkspaceId={projectWorkspaceId}
             goal={goal}
+            goalFocus={goalFocus?.projectId === projectId ? goalFocus : null}
+            canFocusGoal={!chat?.narrow || (chat.open && drawerReady)}
             shotScope={activeShot}
             onOpenModelSettings={() =>
               void navigate({

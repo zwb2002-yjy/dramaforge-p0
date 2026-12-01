@@ -5,6 +5,7 @@ import { artifactContentUrl } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
 import { replayRecoveryItem } from "../maintenance/api";
+import { HumanReviewDecisionPanel } from "../review";
 import { filmStepNames } from "./completeFilmLabels";
 import { FilmStoryUpdates } from "./FilmStoryUpdates";
 import "./complete-film-plan.css";
@@ -25,6 +26,42 @@ const staleReasons: Record<string, string> = {
   creative_profile_changed: "创作方向或创作设置已变化",
   story_changed: "故事、镜头或提示词已变化",
 };
+
+type Step = components["schemas"]["CompleteFilmStepPreview"];
+
+function FilmCandidateReview({
+  projectId,
+  target,
+}: {
+  projectId: string;
+  target: components["schemas"]["CompleteFilmReviewTarget"];
+}) {
+  const client = useQueryClient();
+  const image = target.stage === "image_keyframe";
+  const media = artifactContentUrl(projectId, target.artifact_id);
+  return (
+    <Disclosure title="查看这次候选并作出审片决定" compact lazy>
+      {image ? (
+        <img src={media} alt="本次制作的关键帧候选" className="complete-film-review-media" />
+      ) : (
+        <video src={media} controls playsInline preload="none" aria-label="本次制作的视频候选" />
+      )}
+      <HumanReviewDecisionPanel
+        projectId={projectId}
+        shotId={target.shot_id}
+        artifactId={target.artifact_id}
+        stage={image ? "formal_keyframe" : "formal_video"}
+        reviewKind={image ? "identity" : "video_drift"}
+        expectedReviewNodeRunId={target.review_node_run_id}
+        title={image ? "关键帧审片" : "视频审片"}
+        formalSelection="goal"
+        onChanged={() =>
+          client.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) })
+        }
+      />
+    </Disclosure>
+  );
+}
 
 function FilmDownloadRecovery({
   projectId,
@@ -69,22 +106,23 @@ function FilmDownloadRecovery({
 function FilmStep({
   projectId,
   step,
-  allowRecovery,
+  actionable = false,
 }: {
   projectId: string;
-  step: components["schemas"]["CompleteFilmStepPreview"];
-  allowRecovery?: boolean;
+  step: Step;
+  actionable?: boolean;
 }) {
   const download = step.receipt?.download_recovery as
     { node_run_id?: unknown; failed_at?: unknown } | undefined;
   const nodeRunId = typeof download?.node_run_id === "string" ? download.node_run_id : null;
   const failedAt = typeof download?.failed_at === "string" ? download.failed_at : null;
   const canRecover =
-    allowRecovery &&
+    actionable &&
     step.status === "waiting_user" &&
     step.wait_reason === "PROVIDER_MEDIA_DOWNLOAD_FAILED";
   return (
     <li>
+      {actionable && step.episode_number != null && `第 ${step.episode_number} 集 · `}
       {filmStepNames[step.key]} · {states[step.status] ?? "等待核对状态"}
       {canRecover && nodeRunId && failedAt ? (
         <FilmDownloadRecovery
@@ -93,21 +131,8 @@ function FilmStep({
           nodeRunId={nodeRunId}
           failedAt={failedAt}
         />
-      ) : step.review_target ? (
-        <ActionLink
-          to="/projects/$projectId/review"
-          params={{ projectId }}
-          search={{
-            shotId: step.review_target.shot_id,
-            artifactId: step.review_target.artifact_id,
-            stage:
-              step.review_target.stage === "image_keyframe" ? "formal_keyframe" : "formal_video",
-            reviewKind: step.review_target.stage === "image_keyframe" ? "identity" : "video_drift",
-            from: "goal",
-          }}
-        >
-          查看这次候选并作出审片决定
-        </ActionLink>
+      ) : actionable && step.review_target ? (
+        <FilmCandidateReview projectId={projectId} target={step.review_target} />
       ) : (
         step.wait_reason && <p>这一步有待处理事项，请查看目标中的等待原因。</p>
       )}
@@ -131,20 +156,36 @@ function FilmDelivery({
   const exportId = receipt?.export_id ?? retained?.export_id;
   const subtitleId = receipt?.subtitle_artifact_id ?? retained?.srt_artifact_id;
   const editSessionId = receipt?.edit_session_id ?? retained?.edit_session_id;
+  const timelineVersion = receipt?.timeline_version ?? retained?.timeline_version;
   if (typeof artifactId !== "string" || typeof exportId !== "string") return null;
   return (
     <section aria-label={`第 ${episode.episode_number} 集成片`}>
+      {typeof timelineVersion === "number" && (
+        <p>
+          第 {episode.episode_number} 集 · 剪辑 v{timelineVersion}
+        </p>
+      )}
       {!receipt && retained && <p>保留本集原来交付的成片。</p>}
       <video
         controls
         playsInline
-        preload="metadata"
+        preload="none"
         aria-label={`第 ${episode.episode_number} 集成片播放器`}
         src={artifactContentUrl(projectId, artifactId)}
       />
-      <ExternalLink href={artifactContentUrl(projectId, artifactId)}>下载本集 MP4</ExternalLink>
+      <ExternalLink
+        href={artifactContentUrl(projectId, artifactId)}
+        download={`episode-${episode.episode_number}.mp4`}
+      >
+        下载本集 MP4
+      </ExternalLink>
       {typeof subtitleId === "string" && (
-        <ExternalLink href={artifactContentUrl(projectId, subtitleId)}>下载本集字幕</ExternalLink>
+        <ExternalLink
+          href={artifactContentUrl(projectId, subtitleId)}
+          download={`episode-${episode.episode_number}.srt`}
+        >
+          下载本集字幕
+        </ExternalLink>
       )}
       {typeof editSessionId === "string" && (
         <ActionLink
@@ -163,13 +204,25 @@ export function CompleteFilmPlanCard({
   projectId,
   plan,
   onReviseEpisode,
-  allowRecovery = false,
+  allowActions = false,
+  showDeliveryFirst = false,
 }: {
   projectId: string;
   plan: components["schemas"]["CompleteFilmPreview"];
   onReviseEpisode?: (episodeNumber: number) => void;
-  allowRecovery?: boolean;
+  allowActions?: boolean;
+  showDeliveryFirst?: boolean;
 }) {
+  const actionable = allowActions
+    ? plan.episodes.flatMap((episode) =>
+        episode.steps.filter(
+          (step) =>
+            step.status === "waiting_user" &&
+            step.wait_reason !== "input_stale" &&
+            (step.review_target || step.wait_reason === "PROVIDER_MEDIA_DOWNLOAD_FAILED"),
+        ),
+      )
+    : [];
   return (
     <section className="complete-film-plan" aria-label="完整制作方案">
       <h3>{plan.title}</h3>
@@ -183,6 +236,22 @@ export function CompleteFilmPlanCard({
         共 {plan.episodes.length} 集。本次预计新增 {plan.new_provider_calls}{" "}
         次供应商操作，目标累计上限 {plan.max_provider_calls} 次。
       </p>
+      {showDeliveryFirst &&
+        plan.episodes.map((episode) => (
+          <FilmDelivery key={episode.episode_number} projectId={projectId} episode={episode} />
+        ))}
+      {actionable.length > 0 && (
+        <ol aria-label="需要处理的制作步骤">
+          {actionable.map((step) => (
+            <FilmStep
+              key={step.flow_key + ":" + step.key}
+              projectId={projectId}
+              step={step}
+              actionable
+            />
+          ))}
+        </ol>
+      )}
       <ol aria-label="故事准备">
         <FilmStep projectId={projectId} step={plan.story_step} />
       </ol>
@@ -314,15 +383,10 @@ export function CompleteFilmPlanCard({
           })}
           <ol aria-label={"第 " + episode.episode_number + " 集制作步骤"}>
             {episode.steps.map((step) => (
-              <FilmStep
-                key={step.flow_key + ":" + step.key}
-                projectId={projectId}
-                step={step}
-                allowRecovery={allowRecovery}
-              />
+              <FilmStep key={step.flow_key + ":" + step.key} projectId={projectId} step={step} />
             ))}
           </ol>
-          <FilmDelivery projectId={projectId} episode={episode} />
+          {!showDeliveryFirst && <FilmDelivery projectId={projectId} episode={episode} />}
         </Disclosure>
       ))}
     </section>
