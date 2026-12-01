@@ -49,7 +49,12 @@ from app.contracts.production_facts import (
 )
 from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_audit import AgentToolAudit, public_summary, result_fingerprint
-from app.director.agent_context import AgentContext, fit_agent_context
+from app.director.agent_context import (
+    AgentContext,
+    AgentContextInvalid,
+    AgentContextOverflow,
+    fit_agent_context,
+)
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_facts import (
     goal_state_fact,
@@ -2481,6 +2486,29 @@ class DirectorAgentService:
                         # Keep the original identity/receipt path; an unknown or completed
                         # generation is never re-counted into permission for another call.
                         budget_evidence = previous_call.request_snapshot.get("context_budget")
+                        previous_projection = previous_call.request_snapshot.get(
+                            "context_projection",
+                        )
+                        if not isinstance(previous_projection, dict):
+                            raise AgentHalt("context_stale")
+                        recorded_omission = previous_projection.get("omitted_history_groups")
+                        if type(recorded_omission) is not int:
+                            raise AgentHalt("context_stale")
+                        try:
+                            projected = fit_agent_context(
+                                messages=projected.original_messages, tools=tools,
+                                max_bytes=AgentLimits.model_validate(
+                                    turn.request_summary["limits"],
+                                ).context_bytes,
+                                minimum_omitted_history_groups=recorded_omission,
+                            )
+                        except (AgentContextInvalid, AgentContextOverflow) as exc:
+                            raise AgentHalt("context_stale") from exc
+                        messages = list(projected.messages)
+                        prepared_request = model.prepare_request(
+                            messages=messages, tools=tools,
+                            images=tuple(frame.png for _, frame in prepared) if prepared else (),
+                        )
                     elif _context_checked_request is None:
                         # The read-only external preflight has just passed the same source
                         # and destination checks. Release locks before HTTP, then repeat all
