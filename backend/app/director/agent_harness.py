@@ -15,6 +15,7 @@ from app.contracts.agent import (
     AgentMessage,
     AgentModelResponse,
     AgentToolCall,
+    parse_director_reply,
 )
 from app.director.agent_context import (
     AgentContext,
@@ -45,6 +46,9 @@ class AgentState(TypedDict):
     repeated: list[str]
     stop_reason: str
     answer: str
+    memory_update: Any
+    memory_status: str
+    memory_model_step: int
 
 
 class AgentHalt(Exception):
@@ -106,6 +110,9 @@ class DirectorAgentHarness:
             "repeated": [],
             "stop_reason": "",
             "answer": "",
+            "memory_update": None,
+            "memory_status": "missing",
+            "memory_model_step": 0,
         }
         # Admission owns once-only execution. Re-entering HTTP reads the receipt;
         # it never uses a checkpoint to replay external side effects.
@@ -147,16 +154,20 @@ class DirectorAgentHarness:
                 # A partial/blocked/unknown response cannot authorize tool execution
                 # or be presented as a completed answer, even when its JSON parses.
                 raise AgentHalt("model_stop_unsupported")
+            reply = parse_director_reply(response.text)
             message = AgentMessage(
                 role="assistant",
-                content=response.text,
+                content=reply.answer,
                 tool_calls=response.tool_calls,
             )
             return {
                 "messages": [*state["messages"], message.model_dump(mode="json")],
                 "model_calls": count,
                 "pending": [call.model_dump(mode="json") for call in response.tool_calls],
-                "answer": response.text,
+                "answer": reply.answer,
+                "memory_update": reply.memory,
+                "memory_status": reply.memory_status,
+                "memory_model_step": count,
                 "stop_reason": "" if response.tool_calls else "completed",
             }
         except AgentHalt as exc:

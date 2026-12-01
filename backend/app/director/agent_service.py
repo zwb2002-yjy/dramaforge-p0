@@ -63,6 +63,16 @@ from app.director.agent_harness import (
     DirectorAgentHarness,
 )
 from app.director.agent_history import AgentHistory, AgentHistoryInvalid, load_agent_history
+from app.director.agent_memory import (
+    MEMORY_KEY,
+    MemorySelection,
+    MemoryUpdateResult,
+    complete_memory,
+    memory_labels,
+    memory_message,
+    require_same_selection,
+    select_memory,
+)
 from app.director.agent_queue import (
     ACCEPTED_EVENT_TOPIC,
     READY_DEFERRED,
@@ -888,6 +898,11 @@ class DirectorAgentService:
                 "Director conversation history is incomplete",
                 details={"code": "AGENT_HISTORY_INVALID"},
             ) from exc
+        memory = await select_memory(
+            session, project=project, actor_id=self.actor_id, thread_id=thread_id,
+            scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
+            model_resolution=model.resolution,
+        )
         snapshot: dict[str, object] = {
             "intent": request.intent,
             **({"purpose": "discussion"} if discussion else {}),
@@ -902,6 +917,7 @@ class DirectorAgentService:
             ],
             "scope": context.model_dump(mode="json"),
             "history_selection": history.audit,
+            "conversation_memory_selection": memory.audit,
             "creative_state": creative_state,
             "project_intent": project_intent.model_dump(mode="json"),
             "director_ledger": ledger.model_dump(mode="json"),
@@ -1622,6 +1638,9 @@ class DirectorAgentService:
             project=self.project_id, turn=turn_id, execution=lease.runtime.runtime_execution_id,
             epoch=lease.runtime.epoch,
         ) if lease.runtime is not None else f"dramaforge:{self.project_id}:{turn_id}")
+        memory_update = None
+        memory_status = "missing"
+        memory_step = 0
         try:
             time_left = (
                 (context.deadline - _now()).total_seconds()
@@ -1639,6 +1658,9 @@ class DirectorAgentService:
                         checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
                     )
             reason, answer = state["stop_reason"], state["answer"]
+            memory_update = state["memory_update"]
+            memory_status = state["memory_status"]
+            memory_step = state["memory_model_step"]
         except TimeoutError:
             reason, answer = "deadline_exceeded", ""
         except AgentHalt as exc:
@@ -1649,7 +1671,10 @@ class DirectorAgentService:
         except Exception:
             # Public errors deliberately omit exception messages and tool/model payloads.
             reason, answer = "runtime_failed", ""
-        return await self._finish(turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref)
+        return await self._finish(
+            turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
+            memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
+        )
 
     def _execution_context(self, turn: DirectorTurn) -> ToolContext:
         assert turn.thread_id is not None
@@ -1786,6 +1811,8 @@ class DirectorAgentService:
             and selection.get("source_range_hash") != history.source_range_hash
         ):
             raise AgentHalt("context_stale")
+        memory = await self._selected_memory(session, turn=turn, project=project)
+        labels = await memory_labels(session, turn=turn, history=history, selected=memory)
         # Historical chat is advisory; exact current facts are retrieved by tools.
         messages = [
             AgentMessage(role="system", content=SYSTEM_INSTRUCTION),
@@ -1838,6 +1865,8 @@ class DirectorAgentService:
             messages.append(history.history_notice)
         if history.legacy_advisory is not None:
             messages.append(history.legacy_advisory)
+        if "conversation_memory_selection" in snapshot:
+            messages.append(memory_message(memory, labels))
         if snapshot.get("ui_context"):
             messages.append(
                 AgentMessage(
@@ -1853,7 +1882,23 @@ class DirectorAgentService:
             )
         messages.extend(history.messages)
         messages.append(AgentMessage(role="user", content=message.content))
-        return messages, merge_source_bases(history.source_basis, plan_sources)
+        return messages, merge_source_bases(history.source_basis, plan_sources, memory.sources)
+
+    async def _selected_memory(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
+    ) -> MemorySelection:
+        if "conversation_memory_selection" not in turn.intent_snapshot or turn.thread_id is None:
+            return MemorySelection(None, None, ())
+        selected = await select_memory(
+            session, project=project, actor_id=self.actor_id, thread_id=turn.thread_id,
+            scope_type=turn.scope_type, scope_entity_id=turn.scope_entity_id,
+            model_resolution=dict(turn.model_resolution),
+        )
+        try:
+            require_same_selection(turn.intent_snapshot["conversation_memory_selection"], selected)
+        except ConflictError as exc:
+            raise AgentHalt("context_stale") from exc
+        return selected
 
     async def _user_message(self, session: AsyncSession, turn: DirectorTurn) -> DirectorMessage:
         message = await session.scalar(
@@ -2052,6 +2097,7 @@ class DirectorAgentService:
             profile.version if profile else None
         ):
             raise AgentHalt("context_stale")
+        await self._selected_memory(session, turn=turn, project=await reader.project())
         return turn
 
     async def replay(self, thread_id: UUID, request: AgentRequest) -> AgentAcceptance | None:
@@ -2950,6 +2996,9 @@ class DirectorAgentService:
         answer: str,
         *,
         checkpoint_ref: CheckpointRef | None = None,
+        memory_update: object | None = None,
+        memory_status: str = "missing",
+        memory_step: int = 0,
     ) -> AgentTurnResult:
         async with self._db() as session:
             await self._lock_project(session)
@@ -2970,6 +3019,37 @@ class DirectorAgentService:
             if not await _owns_agent_lease(session, turn, lease):
                 await recover_expired(session, project_id=self.project_id, turn=turn)
                 return self.result(turn)
+            message = None
+            memory_result = MemoryUpdateResult(None, {"status": "not_completed"})
+            if answer and reason == "completed":
+                message = DirectorMessage(
+                    id=uuid4(), thread_id=turn.thread_id, project_id=self.project_id,
+                    turn_id=turn.id, ordinal=1, role="assistant", content=answer,
+                    created_at=datetime.now(UTC),
+                )
+                try:
+                    assert turn.thread_id is not None
+                    project = await self._reader(session).project()
+                    selected = await self._selected_memory(session, turn=turn, project=project)
+                    if memory_status == "candidate":
+                        history = await self._model_history(
+                            session, project=project, thread_id=turn.thread_id,
+                            model_resolution=dict(turn.model_resolution),
+                        )
+                        if turn.intent_snapshot.get("history_selection") != history.audit:
+                            raise AgentHalt("context_stale")
+                        memory_result = await complete_memory(
+                            session, project=project, turn=turn, message=message, history=history,
+                            selected=selected, raw_update=memory_update,
+                            update_status=memory_status,
+                            model_step=memory_step,
+                        )
+                    else:
+                        memory_result = MemoryUpdateResult(None, {
+                            "status": memory_status, "previous": selected.audit,
+                        })
+                except (AppError, AgentHalt, AgentHistoryInvalid):
+                    reason = "context_stale"
             turn.status = (
                 "completed"
                 if reason == "completed"
@@ -2989,17 +3069,12 @@ class DirectorAgentService:
                 _release_agent_v1(turn)
             turn.revision += 1
             await settle_interrupted_calls(session, project_id=self.project_id, turn=turn)
-            if answer and turn.status == "completed":
-                message = DirectorMessage(
-                    id=uuid4(),
-                    thread_id=turn.thread_id,
-                    project_id=self.project_id,
-                    turn_id=turn.id,
-                    ordinal=1,
-                    role="assistant",
-                    content=answer,
-                    created_at=datetime.now(UTC),
-                )
+            if message is not None and turn.status == "completed":
+                if memory_result.record is not None:
+                    message.metadata_json = {MEMORY_KEY: memory_result.record}
+                turn.response_summary = {
+                    **turn.response_summary, "memory_update": memory_result.audit,
+                }
                 session.add(message)
                 turn.output_snapshot = {
                     **turn.output_snapshot,
