@@ -121,6 +121,17 @@ class Handler(BaseHTTPRequestHandler):
                     "model": body.get("model"), "path": self.path,
                     "kind": "context_render" if is_render else "generation",
                     "input_hash": json_hash({key: body[key] for key in fields if key in body}),
+                    "input_summary": {
+                        "fields": {
+                            key: {"type": type(body[key]).__name__, "hash": json_hash(body[key])}
+                            for key in fields if key in body
+                        },
+                        "message_shapes": [
+                            {"keys": sorted(message), "content_type": type(message.get("content")).__name__}
+                            for message in body.get("messages", [])
+                        ],
+                        "protocol": protocol_summary(body),
+                    },
                 })
             if is_render:
                 self.respond(200, {
