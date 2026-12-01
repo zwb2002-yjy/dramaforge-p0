@@ -186,17 +186,21 @@ def test_agent_endpoints_require_authentication(api, agent_http):
     assert agent_http["calls"] == []
 
 
-def test_agent_request_receipt_uses_read_only_query_with_full_key(api, agent_http):
+@pytest.mark.parametrize("memory_status", [None, "updated", "invalid", "missing"])
+def test_agent_request_receipt_uses_read_only_query_with_full_key(api, agent_http, memory_status):
     client, _ = api
     workspace_id = _register(client)
     project_id = _project(client, workspace_id, "Read receipt")
     thread_id = agent_http["receipt"].thread_id
+    agent_http["receipt"].memory_status = memory_status
     key = "agent/request ? 中文"
     response = client.get(
         f"/api/v1/projects/{project_id}/director/threads/{thread_id}/requests",
         params={"request_key": key},
     )
     assert response.status_code == 200
+    assert response.json()["turn"]["memory_status"] == memory_status
+    assert "roots" not in response.text and "source_basis" not in response.text
     assert response.json() == AgentRequestState(
         acceptance=agent_http["acceptance"], turn=agent_http["receipt"]
     ).model_dump(mode="json")

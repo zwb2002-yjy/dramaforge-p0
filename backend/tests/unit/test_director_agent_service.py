@@ -342,6 +342,7 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
     request = AgentRequest(content="我偏好素雅画风", request_key="remember-style")
     first = await submit(world, thread.id, request, model=model)
     assert first.status == "completed" and len(model.calls) == 1
+    assert first.memory_status == "updated"
     async with world.factory() as session:
         turn = await session.get(DirectorTurn, first.turn_id)
         record_message = await session.get(
@@ -353,6 +354,13 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
         assert entry["roots"][0]["turn_id"] == str(first.turn_id)
         assert entry["producer_invocation_id"]
         assert "我偏好素雅画风" not in json.dumps(turn.response_summary, ensure_ascii=False)
+        original_summary = turn.response_summary
+        turn.response_summary = {}
+        assert world.service.result(turn).memory_status is None
+        turn.response_summary = original_summary
+        turn.status = "thinking"
+        assert world.service.result(turn).memory_status is None
+        turn.status = "completed"
     replayed, repeated = await replay(world, thread.id, request, model=model)
     assert repeated.turn_id == first.turn_id and replayed.turn_id == first.turn_id
     assert len(model.calls) == 1
@@ -361,9 +369,10 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
             content=f"继续讨论第 {index} 项", request_key=f"memory-intervening-{index}",
         ), model=ScriptedModel(AgentModelResponse(text="可以继续。")))
     later = ScriptedModel(AgentModelResponse(text="会参考你的画风偏好。"))
-    assert (await submit(world, thread.id, AgentRequest(
+    later_result = await submit(world, thread.id, AgentRequest(
         content="整理之前的偏好", request_key="memory-after-window",
-    ), model=later)).status == "completed"
+    ), model=later)
+    assert later_result.status == "completed" and later_result.memory_status == "missing"
     notes = _visible_memory(later)
     assert notes["items"][0]["quotes"] == ["我偏好素雅画风"]
     assert notes["source_labels"][-1]["role"] == "user"
@@ -409,6 +418,8 @@ async def test_soft_memory_invalid_updates_preserve_answer_and_forget_never_reve
         content="继续", request_key="memory-invalid",
     ), model=invalid)
     assert result.status == "completed" and len(invalid.calls) == 1
+    assert result.memory_status == "invalid"
+    assert "roots" not in result.model_dump_json()
     async with world.factory() as session:
         turn = await session.get(DirectorTurn, result.turn_id)
         assert turn.response_summary["memory_update"]["status"] == "invalid"
@@ -603,6 +614,7 @@ async def test_incomplete_responses_never_activate_conversation_memory(agent_wor
         content="采用素雅画风", request_key="memory-incomplete",
     ), model=model)
     assert result.status == "failed" and len(model.calls) == 1
+    assert result.memory_status is None
     async with world.factory() as session:
         assert await session.scalar(select(func.count(DirectorMessage.id)).where(
             DirectorMessage.metadata_json["conversation_memory"].as_string().is_not(None),
