@@ -93,6 +93,8 @@ async def workspace_model_registry(
                     "credential_revision_id": str(revision.credential_revision_id),
                     "gateway_reference": reference.execution_reference(),
                     "contract_profile": reference.contract_profile,
+                    **({"text_context_budget": reference.context_budget.model_dump(mode="json")}
+                       if "context_budget" in (connection.gateway_ref or {}) else {}),
                     "new_create_blocker": None if settings else "GATEWAY_DATA_PLANE_CHANGED",
                 }
             )

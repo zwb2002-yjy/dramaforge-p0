@@ -58,6 +58,74 @@ class ScriptedModel:
         return response
 
 
+@pytest.mark.parametrize("outcome", ["limit", "success", "unknown", "drift"])
+async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
+    agent_world, monkeypatch, outcome,
+):
+    from app.providers.contracts.text import TextContextBudgetReceipt
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    world = agent_world
+    budget = strict_text_budget()
+    checked = []
+    generated = []
+    binding = text_transport.ResolvedAgentTextModel(
+        model_id="frozen", resolution={
+            "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
+        }, text_model=None, native_options={},
+    )
+
+    async def resolve(_session, *, project):
+        return replace(binding, resolution={**binding.resolution, "connection_revision_id": "r2"}) if outcome == "drift" and checked else binding
+
+    async def preflight(self, request):
+        async with world.factory() as session:
+            assert await session.scalar(select(func.count()).select_from(DirectorInvocation)) == 0
+        checked.append(request)
+        assert request.payload.max_tokens == 4096 and request.payload.tools
+        if outcome == "limit":
+            raise ValidationAppError("context limit", details={
+                "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT", "generation_submitted": False,
+            })
+        return TextContextBudgetReceipt(
+            counting_mode="exact", contract_hash=budget.fingerprint(), request_hash="b" * 64,
+            input_tokens=100, reserved_output_tokens=4096, context_window_tokens=16384,
+            counter_version=budget.counter_version, proof="synthetic-proof",
+        )
+
+    async def generate(self, **kwargs):
+        async with world.factory() as session:
+            [invocation] = list(await session.scalars(select(DirectorInvocation)))
+            assert invocation.status == "submission_started"
+            assert invocation.request_snapshot["context_budget"]["input_tokens"] == 100
+            assert "proof" not in invocation.request_snapshot["context_budget"]
+        assert kwargs["prepared_request"] is checked[0]
+        generated.append(kwargs)
+        if outcome == "unknown":
+            raise ValidationAppError("response lost", details={"code": "DIRECTOR_AGENT_MODEL_UNKNOWN"})
+        return AgentModelResponse(text="Checked reply")
+
+    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    thread = await world.service.open_thread(AgentThreadCreate())
+    request = AgentRequest(content="看一下当前方案", request_key="strict-window")
+    accepted = await accept_turn(world, thread.id, request, model=binding)
+    result = await execute(world, accepted, model=binding)
+    assert len(checked) == 1
+    if outcome in {"limit", "drift"}:
+        assert not generated and result.transport_status != "unknown_submission"
+        assert result.stop_reason == ("context_limit" if outcome == "limit" else "context_stale")
+        async with world.factory() as session:
+            assert await session.scalar(select(func.count()).select_from(DirectorInvocation)) == 0
+    elif outcome == "unknown":
+        assert result.transport_status == "unknown_submission" and len(generated) == 1
+        await execute(world, accepted, model=binding)
+        assert len(checked) == len(generated) == 1
+    else:
+        assert result.status == "completed" and len(generated) == 1
+
+
 async def test_plain_conversation_discovers_and_reads_original_confirmed_plan(agent_world):
     from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
     from app.director.master_runs import MasterRunService

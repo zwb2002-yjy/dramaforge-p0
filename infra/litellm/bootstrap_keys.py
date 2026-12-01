@@ -7,7 +7,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DATA_ROUTES = ["/v1/models", "/models", "/v1/chat/completions", "/chat/completions"]
+CHAT_DATA_ROUTES = ["/v1/models", "/models", "/v1/chat/completions", "/chat/completions"]
+DATA_ROUTES = [*CHAT_DATA_ROUTES, "/utils/dramaforge/context-check"]
 # 1.96.0 virtual-key auth supports prefix matching, not {model_id} templates.
 # Keep this within model management; the proxy policy constrains mutations.
 ADMIN_ROUTES = ["/model/*"]
@@ -53,7 +54,12 @@ def main():
             raise RuntimeError("cannot verify service key metadata")
         rows = listed.get("keys", [])
         if rows:
-            if len(rows) != 1 or set(rows[0].get("allowed_routes") or []) != set(routes):
+            permitted = [set(routes)]
+            if user_id is None:
+                # Existing keys keep their explicit permissions. Unverified Chat
+                # remains usable; strict checking requires operator key provisioning.
+                permitted.append(set(CHAT_DATA_ROUTES))
+            if len(rows) != 1 or set(rows[0].get("allowed_routes") or []) not in permitted:
                 raise RuntimeError("existing service key permissions require operator review")
             if user_id is not None and rows[0].get("user_id") != user_id:
                 raise RuntimeError("model management key has an unexpected owner")

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import User, Workspace
 from app.config import Settings, get_settings
 from app.providers.connection_service import ProviderConnectionService
+from app.providers.contracts.text import TextContextContract
 from app.providers.litellm_gateway.management import (
     GatewayConfigurationRead,
     GatewayKeyWrite,
@@ -161,6 +162,8 @@ class GatewayModelService:
             or not body.api_key.get_secret_value().strip()
         ):
             raise ValidationAppError("model name, remote ID and credential must not be blank")
+        if body.context_budget.mode == "strict" and not body.base_url.endswith("/v1"):
+            raise ValidationAppError("Strict vLLM counting requires the exact /v1 API base")
         fingerprint = self._fingerprint(
             {
                 **body.model_dump(mode="json", exclude={"api_key"}),
@@ -212,6 +215,7 @@ class GatewayModelService:
             request_fingerprint=fingerprint,
             state="reserved",
             contract_profile=body.contract_profile,
+            context_budget=body.context_budget,
         )
         if connection is None:
             credential = await store_credential(
@@ -305,6 +309,10 @@ class GatewayModelService:
             and info.get("df_connection_id") == str(connection.id)
             and info.get("df_config_hash") == reference.config_hash
             and info.get("df_contract_profile") == reference.contract_profile
+            and (
+                info.get("df_context_budget") == reference.context_budget.model_dump(mode="json")
+                or (info.get("df_context_budget") is None and reference.context_budget == TextContextContract())
+            )
             and params.get("model") == f"openai/{reference.remote_model_id}"
             and isinstance(params.get("api_base"), str)
             and physical_hash(params["api_base"], params["model"]) == reference.config_hash
@@ -440,4 +448,5 @@ class GatewayModelService:
             deployment_id=reference.deployment_id,
             key_revision=reference.key_revision,
             contract_profile=reference.contract_profile,
+            context_budget=reference.context_budget,
         )

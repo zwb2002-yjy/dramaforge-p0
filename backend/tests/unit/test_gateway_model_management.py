@@ -119,6 +119,57 @@ def model() -> GatewayModelWrite:
     )
 
 
+async def test_context_budget_is_versioned_and_drift_cannot_reuse_an_old_reference(session):
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    user, workspace, _, proxy, manager = await fixture(session)
+    body = model().model_copy(update={"context_budget": strict_text_budget()})
+    connection = await manager.register(workspace_id=workspace.id, actor=user, body=body)
+    original = GatewayReference.model_validate(connection.gateway_ref)
+    assert original.execution_reference()["context_budget_hash"] == body.context_budget.fingerprint()
+    config = await manager.configuration(workspace_id=workspace.id, actor=user, connection_id=connection.id)
+    assert config.context_budget == body.context_budget
+    changed = body.model_copy(update={
+        "request_id": uuid4(), "context_budget": strict_text_budget(reserved_output_tokens=2048),
+    })
+    updated = await manager.register(
+        workspace_id=workspace.id, actor=user, body=changed, connection_id=connection.id,
+    )
+    current = GatewayReference.model_validate(updated.gateway_ref)
+    assert current.deployment_id != original.deployment_id
+    revisions = list(await session.scalars(select(ProviderConnectionRevision).where(
+        ProviderConnectionRevision.connection_id == connection.id,
+    )))
+    assert any(row.gateway_ref == original.model_dump(mode="json") for row in revisions)
+    proxy.rows[str(current.deployment_id)]["model_info"]["df_context_budget"]["reserved_output_tokens"] = 1024
+    with pytest.raises(ConflictError):
+        await manager.configuration(workspace_id=workspace.id, actor=user, connection_id=connection.id)
+    assert proxy.creates == 2
+
+
+async def test_older_serialized_reference_stays_identical_when_context_budget_is_unknown(session):
+    user, workspace, _, proxy, manager = await fixture(session)
+    body = model()
+    assert "context_budget" not in body.model_dump(mode="json")
+    connection = await manager.register(workspace_id=workspace.id, actor=user, body=body)
+    reference = GatewayReference.model_validate(connection.gateway_ref)
+    original = dict(connection.gateway_ref)
+    assert "context_budget" not in original
+    # Older deployments do not have the new metadata at all.
+    proxy.rows[str(reference.deployment_id)]["model_info"].pop("df_context_budget")
+    await manager.reconcile(workspace_id=workspace.id, actor=user, connection_id=connection.id)
+    read = await manager.configuration(workspace_id=workspace.id, actor=user, connection_id=connection.id)
+    assert read.context_budget.mode == "unverified"
+    assert connection.gateway_ref == original == reference.model_dump(mode="json")
+    assert "context_budget_hash" not in reference.execution_reference()
+    replayed = await manager.register(workspace_id=workspace.id, actor=user, body=body)
+    assert replayed.gateway_ref == original and proxy.creates == 1
+    revisions = list(await session.scalars(select(ProviderConnectionRevision).where(
+        ProviderConnectionRevision.connection_id == connection.id,
+    )))
+    assert len(revisions) == 1 and revisions[0].gateway_ref == original
+
+
 async def test_upstream_secret_and_url_never_become_drama_configuration(
     session: AsyncSession,
 ) -> None:

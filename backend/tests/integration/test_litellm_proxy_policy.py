@@ -96,6 +96,74 @@ def _managed_payload(contract_profile: object, *, scenario: str = "tools") -> tu
     return body, frozen
 
 
+def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(proxy):
+    from app.providers.contracts.text import TextContextContract
+    from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
+
+    body, frozen = _managed_payload("chat_tools_v1")
+    upstream = body["litellm_params"]["model"].removeprefix("openai/")
+    body["litellm_params"]["api_base"] = f"http://litellm-mock-quality:9000/context-budget/{upstream}/v1"
+    config_hash = hashlib.sha256(json.dumps({
+        "model": body["litellm_params"]["model"], "api_base": body["litellm_params"]["api_base"],
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    budget = TextContextContract(
+        mode="strict", counter_profile="vllm_chat_render_text_v1",
+        counter_version="vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
+        context_window_tokens=16384, max_output_tokens=4096, reserved_output_tokens=4096,
+        tokenizer_config_hash=json_hash(CONTEXT_TOKENIZER), deployment_evidence_ref="isolated-quality-deployment",
+    )
+    body["model_info"].update({"df_config_hash": config_hash, "df_context_budget": budget.model_dump(mode="json")})
+    frozen.update({"config_hash": config_hash, "context_budget_hash": budget.fingerprint()})
+    created = proxy.post("/model/new", json=body)
+    assert created.status_code == 200, created.text
+    data_key = "sk-context-data-" + uuid.uuid4().hex
+    chat_only_key = "sk-context-chat-only-" + uuid.uuid4().hex
+    for key, routes in (
+        (data_key, ["/utils/dramaforge/context-check", "/v1/chat/completions"]),
+        (chat_only_key, ["/v1/chat/completions"]),
+    ):
+        issued = proxy.post("/key/generate", json={
+            "key": key, "models": [body["model_name"]], "allowed_routes": routes,
+        })
+        assert issued.status_code == 200, issued.text
+    headers = {"Authorization": "Bearer " + data_key}
+    wire = {
+        "model": body["model_name"], "max_tokens": 4096,
+        "messages": [
+            {"role": "system", "content": "中文🏮"},
+            {"role": "user", "content": "Inspect then return JSON"},
+            {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "exact-read", "type": "function",
+                "function": {"name": "inspect", "arguments": "{}"},
+            }]},
+            {"role": "tool", "tool_call_id": "exact-read", "content": "{}"},
+            {"role": "user", "content": "Return the inspected result as JSON"},
+        ],
+        "tools": [{"type": "function", "function": {"name": "inspect", "parameters": {"type": "object", "properties": {}}}}],
+        "tool_choice": "auto", "parallel_tool_calls": False,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": {"type": "object", "properties": {}, "additionalProperties": False}}},
+        "metadata": {"dramaforge_execution": frozen},
+    }
+    assert proxy.post("/utils/dramaforge/context-check", json=wire, headers={"Authorization": ""}).status_code in {401, 403}
+    assert proxy.post("/utils/dramaforge/context-check", json=wire, headers={"Authorization": "Bearer " + chat_only_key}).status_code == 403
+    wrong_identity = {**wire, "metadata": {"dramaforge_execution": {**frozen, "connection_id": str(uuid.uuid4())}}}
+    assert proxy.post("/utils/dramaforge/context-check", json=wrong_identity, headers=headers).status_code == 409
+    assert event_count(upstream) == 0
+    assert proxy.post("/v1/chat/completions", json=wire, headers=headers).status_code == 409
+    counted = proxy.post("/utils/dramaforge/context-check", json=wire, headers=headers)
+    assert counted.status_code == 200, counted.text
+    receipt = counted.json()
+    assert receipt["counting_mode"] == "exact" and receipt["input_tokens"] == 100
+    wire["metadata"]["dramaforge_context_budget"] = receipt["proof"]
+    result = proxy.post("/v1/chat/completions", json=wire, headers=headers)
+    assert result.status_code == 200, result.text
+    assert proxy.post("/v1/chat/completions", json=wire, headers=headers).status_code == 409
+    events = httpx.get(os.environ["LITELLM_MOCK_URL"] + "/events", trust_env=False).json()
+    calls = [event for event in events if event["model"] == upstream]
+    assert [event["kind"] for event in calls] == ["context_render", "generation"]
+    assert calls[0]["input_hash"] == calls[1]["input_hash"]
+
+
 @pytest.mark.parametrize("contract_profile", ["chat_tools_v2", "", None, ["chat_tools_v1"]])
 def test_managed_create_rejects_unknown_protocol_contracts_without_upstream(
     proxy: httpx.Client, contract_profile: object,

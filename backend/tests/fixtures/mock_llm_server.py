@@ -31,6 +31,7 @@ FILM_SHAPES = {
     "单集": ("N13 机构单集漫剧", 1),
     "两集": ("N13 机构连续漫剧", 2),
 }
+CONTEXT_TOKENIZER = {"tokenizer_class": "synthetic-vllm", "chat_template": "quality-only-template"}
 
 
 def json_hash(value: Any) -> str:
@@ -91,12 +92,46 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self) -> None:
+        if self.path.startswith("/context-budget/"):
+            parts = self.path.split("/")
+            if self.path.endswith("/version"):
+                self.respond(200, {"version": "0.24.0"})
+            elif self.path.endswith("/tokenizer_info"):
+                self.respond(200, CONTEXT_TOKENIZER)
+            elif self.path.endswith("/v1/models"):
+                self.respond(200, {"data": [{"id": parts[2], "max_model_len": 16384}]})
+            else:
+                self.respond(404, {"error": "unknown synthetic context route"})
+            return
         with LOCK:
             snapshots = {"/events": list(EVENTS), "/film-events": list(FILM_EVENTS)}
         self.respond(200, snapshots.get(self.path, {"ok": True}))
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if self.path.startswith("/context-budget/"):
+            # This response is a deterministic protocol fixture, not tokenizer evidence.
+            is_render = self.path.endswith("/chat/completions/render")
+            fields = ("model", "messages", "tools", "tool_choice", "parallel_tool_calls", "response_format", "max_tokens", "temperature")
+            with LOCK:
+                EVENTS.append({
+                    "model": body.get("model"), "path": self.path,
+                    "kind": "context_render" if is_render else "generation",
+                    "input_hash": json_hash({key: body[key] for key in fields if key in body}),
+                })
+            if is_render:
+                self.respond(200, {
+                    "model": body["model"], "token_ids": list(range(100)), "features": None,
+                    "sampling_params": {"max_tokens": body["max_tokens"]},
+                })
+            else:
+                self.respond(200, {
+                    "id": "chatcmpl-context-fixture", "object": "chat.completion",
+                    "created": 0, "model": body["model"],
+                    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 2, "total_tokens": 102},
+                })
+            return
         if self.path.startswith("/n13-film/"):
             self.film_completion(body)
             return

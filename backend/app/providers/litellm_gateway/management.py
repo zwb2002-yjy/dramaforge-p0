@@ -14,6 +14,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.config import Settings
+from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ValidationAppError
 
 
@@ -34,6 +35,10 @@ class GatewayModelWrite(BaseModel):
     model_id: str = Field(min_length=1, max_length=160)
     api_key: SecretStr = Field(min_length=1, max_length=4096)
     contract_profile: GatewayContractProfile = "chat_text_v1"
+    context_budget: TextContextContract = Field(
+        default_factory=TextContextContract,
+        exclude_if=lambda value: value == TextContextContract(),
+    )
 
 
 class GatewayKeyWrite(BaseModel):
@@ -48,6 +53,7 @@ class GatewayConfigurationRead(BaseModel):
     deployment_id: UUID
     key_revision: int
     contract_profile: GatewayContractProfile
+    context_budget: TextContextContract = Field(default_factory=TextContextContract)
 
 
 class GatewayReference(BaseModel):
@@ -65,16 +71,23 @@ class GatewayReference(BaseModel):
     state: Literal["reserved", "submission_started", "ready", "unknown", "rejected"]
     operation: Literal["create", "rotate_key"] = "create"
     contract_profile: GatewayContractProfile = "chat_text_v1"
+    context_budget: TextContextContract = Field(
+        default_factory=TextContextContract,
+        exclude_if=lambda value: value == TextContextContract(),
+    )
     error_code: str | None = None
 
     def execution_reference(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "deployment_id": str(self.deployment_id),
             "workspace_id": str(self.workspace_id),
             "connection_id": str(self.connection_id),
             "config_hash": self.config_hash,
             "key_revision": self.key_revision,
         }
+        if self.context_budget.mode == "strict":
+            result["context_budget_hash"] = self.context_budget.fingerprint()
+        return result
 
 
 def physical_hash(base_url: str, model: str) -> str:
@@ -218,6 +231,7 @@ class GatewayManagementClient:
                 "df_key_revision": 1,
                 "df_request_id": str(reference.request_id),
                 "df_contract_profile": reference.contract_profile,
+                "df_context_budget": reference.context_budget.model_dump(mode="json"),
             },
         }
         response = await self._call("POST", "/model/new", body=payload)

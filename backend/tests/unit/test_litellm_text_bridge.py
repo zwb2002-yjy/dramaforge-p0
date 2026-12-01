@@ -7,6 +7,8 @@ the canonical LiteLLM capability and resolver path.
 from __future__ import annotations
 
 import json
+import importlib.util
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -19,12 +21,17 @@ from app.providers.contracts.common import (
     ExecutionContext,
     GenerationStatus,
 )
-from app.providers.contracts.text import TextGenerateRequest, TextMessage
+from app.providers.contracts.text import (
+    TextContextContract, TextGenerateRequest, TextMessage, text_request_hash,
+)
 from app.providers.litellm_adapter import LiteLLMModelAdapter
 from app.providers.model_profiles.resolver import ModelBindingResolver
 from app.providers.model_profiles.slots import ModelSlot
 from app.providers.registry import ModelRegistry
 from app.providers.router import CapabilityRouter
+from app.shared.errors import ValidationAppError
+from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _GATEWAY = Settings(
@@ -40,6 +47,151 @@ def _gateway_settings() -> Settings:
         litellm_gateway_url="https://gateway.example",
         litellm_api_key="gateway-key",
     )
+
+
+def strict_text_budget(**overrides):
+    return TextContextContract.model_validate({
+        "mode": "strict", "counter_profile": "vllm_chat_render_text_v1",
+        "counter_version": "vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
+        "context_window_tokens": 16384, "max_output_tokens": 4096,
+        "reserved_output_tokens": 4096, "tokenizer_config_hash": "a" * 64,
+        "deployment_evidence_ref": "controlled-test-deployment", **overrides,
+    })
+
+
+@pytest.fixture
+def context_proxy(monkeypatch):
+    path = Path(__file__).resolve().parents[3] / "infra/litellm/context_budget.py"
+    spec = importlib.util.spec_from_file_location("context_budget_fixture", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    state = {"tokens": 100, "version": "0.24.0", "render_status": 200, "calls": []}
+    tokenizer = {"tokenizer_class": "synthetic", "chat_template": "synthetic renderer contract"}
+    budget = strict_text_budget(tokenizer_config_hash=module.digest(tokenizer))
+    entry = {
+        "model_info": {"df_context_budget": budget.model_dump(mode="json")},
+        "litellm_params": {
+            "api_base": "https://controlled.example/prefix/v1",
+            "api_key": "synthetic-secret", "model": "openai/exact-model",
+        },
+    }
+
+    def handle(request):
+        state["calls"].append(request)
+        assert request.url.host == "controlled.example"
+        assert request.headers["Authorization"] == "Bearer synthetic-secret"
+        if request.url.path == "/prefix/version":
+            return httpx.Response(200, json={"version": state["version"]})
+        if request.url.path == "/prefix/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "exact-model", "max_model_len": 16384}]})
+        if request.url.path == "/prefix/tokenizer_info":
+            return httpx.Response(200, json=tokenizer)
+        assert request.url.path == "/prefix/v1/chat/completions/render"
+        body = json.loads(request.content)
+        assert body["model"] == "exact-model" and "metadata" not in body
+        # Synthetic upstream proves boundary behavior, not a real model's tokenizer.
+        return httpx.Response(state["render_status"], json={
+            "model": "exact-model", "token_ids": list(range(state["tokens"])),
+            "features": None, "sampling_params": {"max_tokens": body["max_tokens"]},
+        })
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: client_type(
+        **kwargs, transport=httpx.MockTransport(handle),
+    ))
+    return module, entry, state
+
+
+def test_context_contract_keeps_unknown_models_unknown_and_validates_output_reservation():
+    assert TextContextContract().mode == "unverified"
+    assert TextContextContract().context_window_tokens is None
+    for fields in ({"reserved_output_tokens": 4097}, {"max_input_tokens": 16385}, {"tokenizer_config_hash": None}):
+        with pytest.raises(ValidationError):
+            strict_text_budget(**fields)
+
+
+async def test_strict_context_counts_complete_wire_and_consumes_only_its_matching_proof(context_proxy):
+    module, entry, state = context_proxy
+    body = {
+        "model": "managed-alias", "max_tokens": 4096,
+        "messages": [{"role": "system", "content": "中文🏮"}, {"role": "user", "content": "Read"}],
+        "tools": [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}],
+        "tool_choice": "auto", "parallel_tool_calls": False,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}},
+        "metadata": {"dramaforge_execution": {"deployment_id": "frozen"}},
+    }
+    receipt = await module.check_request(body, entry)
+    assert receipt["counting_mode"] == "exact" and receipt["input_tokens"] == 100
+    assert receipt["request_hash"] == text_request_hash(body["model"], body)
+    rendered = json.loads(state["calls"][-1].content)
+    assert rendered == {**{key: value for key, value in body.items() if key != "metadata"}, "model": "exact-model"}
+    sent = {**body, "metadata": {**body["metadata"], module.PROOF_KEY: receipt["proof"]}}
+    await module.consume_proof(sent, entry)
+    with pytest.raises(HTTPException) as duplicate:
+        await module.consume_proof(sent, entry)
+    assert duplicate.value.detail["generation_submitted"] is False
+    assert all(not request.url.path.endswith("/chat/completions") for request in state["calls"])
+
+
+@pytest.mark.parametrize("failure", ["overflow", "media", "drift", "timeout", "expired", "changed"])
+async def test_strict_context_failure_never_generates_or_falls_back(context_proxy, failure):
+    module, entry, state = context_proxy
+    body = {"model": "managed-alias", "messages": [{"role": "user", "content": "unchanged"}], "max_tokens": 4096}
+    if failure == "overflow":
+        state["tokens"] = 13000
+    elif failure == "media":
+        body["messages"][0]["content"] = [{"type": "image_url", "image_url": {"url": "https://forbidden.example/picture"}}]
+    elif failure == "drift":
+        state["version"] = "changed"
+    elif failure == "timeout":
+        state["render_status"] = 503
+    with pytest.raises(HTTPException) as refused:
+        receipt = await module.check_request(body, entry)
+        if failure == "expired":
+            module._proofs[receipt["proof"]] = (receipt, -1)
+        elif failure == "changed":
+            body["messages"][0]["content"] = "different"
+        body["metadata"] = {module.PROOF_KEY: receipt["proof"]}
+        await module.consume_proof(body, entry)
+    assert refused.value.detail["generation_submitted"] is False
+    assert all(not request.url.path.endswith("/chat/completions") for request in state["calls"])
+    if failure == "media":
+        assert not state["calls"]
+
+
+async def test_adapter_requires_matching_strict_proof_for_the_final_request():
+    calls = []
+    manifest = default_text_manifest()
+    budget = strict_text_budget()
+    manifest.metadata["text_context_budget"] = budget.model_dump(mode="json")
+    alias = manifest.metadata["backend"]["gateway_model"]
+
+    def handle(request):
+        calls.append(request.url.path)
+        payload = json.loads(request.content)
+        if request.url.path.endswith("context-check"):
+            return httpx.Response(200, json={
+                "counting_mode": "exact", "contract_hash": budget.fingerprint(),
+                "request_hash": text_request_hash(alias, payload), "input_tokens": 100,
+                "reserved_output_tokens": 4096, "context_window_tokens": 16384,
+                "counter_version": budget.counter_version, "proof": "one-time-fixture-proof",
+            })
+        assert payload["metadata"]["dramaforge_context_budget"] == "one-time-fixture-proof"
+        return _text_result(payload)
+
+    adapter = LiteLLMModelAdapter(manifest, settings=_gateway_settings(), transport=httpx.MockTransport(handle))
+    request = TextGenerateRequest(messages=[TextMessage(role="user", content="Original")], max_tokens=4096)
+    with pytest.raises(ValidationAppError):
+        await adapter.create(Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"))
+    assert not calls
+    request.context_budget_receipt = await adapter.preflight_context(request)
+    assert "proof" not in request.context_budget_receipt.model_dump()
+    request.messages[0].content = "Changed"
+    with pytest.raises(ValidationAppError):
+        await adapter.create(Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"))
+    assert calls == ["/utils/dramaforge/context-check"]
+    request.messages[0].content = "Original"
+    assert (await adapter.create(Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"))).status == GenerationStatus.SUCCEEDED
 
 
 def _text_result(payload: dict[str, Any]) -> httpx.Response:

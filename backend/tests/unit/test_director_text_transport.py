@@ -167,6 +167,79 @@ def _registry(handler: Handler, *, configured: bool = True) -> ModelRegistry:
     return registry
 
 
+@pytest.mark.parametrize("outcome", ["limit", "success", "repair"])
+async def test_structured_window_preflight_counts_each_actual_request_before_submission(session, monkeypatch, outcome):
+    from app.director import text_transport as transport_module
+    from app.providers.contracts.text import text_request_hash
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    user, project, scene, shot, _other = await _seed(session)
+    restore = transport_module.set_rls_context
+    scopes = []
+
+    async def restore_scope(scoped_session, **scope):
+        scopes.append(scope)
+        assert scope == {"user_id": user.id, "workspace_id": project.workspace_id, "project_id": project.id}
+        return await restore(scoped_session, **scope)
+
+    monkeypatch.setattr(transport_module, "set_rls_context", restore_scope)
+    budget = strict_text_budget()
+    counted = []
+    generated = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("context-check"):
+            counted.append(body)
+            assert body["response_format"]["type"] == "json_schema"
+            assert await session.scalar(select(func.count()).select_from(DirectorInvocation).where(
+                DirectorInvocation.status == "submission_started",
+            )) == 0
+            if outcome == "limit":
+                return httpx.Response(422, json={"detail": {
+                    "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT", "generation_submitted": False,
+                }})
+            return httpx.Response(200, json={
+                "counting_mode": "exact", "contract_hash": budget.fingerprint(),
+                "request_hash": text_request_hash(body["model"], body), "input_tokens": 200,
+                "reserved_output_tokens": 4096, "context_window_tokens": 16384,
+                "counter_version": budget.counter_version, "proof": f"proof-{len(counted)}",
+            })
+        generated.append(body)
+        assert body["metadata"]["dramaforge_context_budget"] == f"proof-{len(counted)}"
+        assert text_request_hash(body["model"], body) == text_request_hash(counted[-1]["model"], counted[-1])
+        text = "not json" if outcome == "repair" and len(generated) == 1 else json.dumps(_valid_candidate(request))
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 200},
+        })
+
+    registry = _registry(handler)
+    registry.get(MODEL_ID).manifest.metadata["text_context_budget"] = budget.model_dump(mode="json")
+    service = ShotDirectorSuggestionService(
+        session, text_transport=DirectorTextRuntimeAdapter(session, registry=registry),
+    )
+    request = _request(scene, shot, key="strict-structured")
+    if outcome == "limit":
+        with pytest.raises(ValidationAppError) as failure:
+            await service.suggest(project_id=project.id, actor=user, request=request)
+        assert failure.value.details["code"] == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+        assert len(counted) == 1 and not generated
+        assert await session.scalar(select(func.count()).select_from(DirectorInvocation)) == 0
+        [turn] = list(await session.scalars(select(DirectorTurn)))
+        assert turn.transport_status != "unknown_submission"
+    else:
+        await service.suggest(project_id=project.id, actor=user, request=request)
+        assert len(counted) == len(generated) == (2 if outcome == "repair" else 1)
+        if outcome == "repair":
+            assert counted[0]["messages"] != counted[1]["messages"]
+        saved = list(await session.scalars(select(DirectorInvocation)))
+        assert all(row.request_snapshot["context_budget"]["input_tokens"] == 200 for row in saved)
+        assert all("proof" not in row.request_snapshot["context_budget"] for row in saved)
+        await service.suggest(project_id=project.id, actor=user, request=request)
+        assert len(counted) == len(generated) == (2 if outcome == "repair" else 1)
+    assert scopes
+
+
 def _request(scene: Scene, shot: Shot, *, key: str, instruction: str = "更克制"):
     return ShotDirectorSuggestionRequest(
         scene_id=scene.id,
