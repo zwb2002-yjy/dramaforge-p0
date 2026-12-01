@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Literal
@@ -118,7 +119,7 @@ class SourceLabel:
 
 
 async def _versions_match(
-    session: AsyncSession, *, reader: AgentReadService, versions: dict[str, int],
+    session: AsyncSession, *, reader: AgentReadService, versions: Mapping[str, object],
     project_id: UUID, profile_version: int | None,
 ) -> bool:
     profile = await session.scalar(select(ProjectCreativeProfile).where(
@@ -127,6 +128,8 @@ async def _versions_match(
     if (profile.version if profile else None) != profile_version:
         return False
     for key, expected in versions.items():
+        if type(expected) is not int or expected < 1:
+            return False
         kind, _, identity = key.partition(":")
         try:
             target = UUID(identity)

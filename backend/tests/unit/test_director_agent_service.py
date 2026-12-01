@@ -476,7 +476,9 @@ async def test_soft_memory_inherits_research_permission_and_revocation_blocks_ne
         content=note, request_key="memory-source", research_ref=ResearchDiscussionRef(
             result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
         ),
-    ), model=ScriptedModel(_memory_reply("记下讨论偏好。", [_note("preference", "current_user", note)])))
+    ), model=ScriptedModel(_memory_reply(
+        "记下讨论偏好。", [_note("preference", "current_user", note)],
+    )))
     assert first.status == "completed"
     later = ScriptedModel(AgentModelResponse(text="不应发送。"))
     accepted = await accept_turn(world, thread.id, AgentRequest(

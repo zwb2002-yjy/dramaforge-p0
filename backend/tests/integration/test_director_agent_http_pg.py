@@ -197,7 +197,9 @@ async def test_same_response_memory_persists_message_roots_under_pg_rls(http_age
     completed = await _settle(agent, thread_id, accepted)
     assert completed["turn"]["status"] == "completed", (completed, agent.chat.fixture_errors)
     assert len(agent.chat.requests) == 1
-    second = await _accept(agent, thread_id, {"content": "继续讨论", "request_key": "pg-memory-read"})
+    second = await _accept(
+        agent, thread_id, {"content": "继续讨论", "request_key": "pg-memory-read"},
+    )
     assert (await _settle(agent, thread_id, second))["turn"]["status"] == "completed"
     assert len(agent.chat.requests) == 2
     async with agent.factory() as session:
