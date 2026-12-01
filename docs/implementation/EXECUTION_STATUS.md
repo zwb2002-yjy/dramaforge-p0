@@ -28,7 +28,7 @@
 - 在制改稿、来源撤权与跨集交付的具体候选、覆盖范围和原件路径保留在
   [TEST_EVIDENCE](TEST_EVIDENCE.md)。历史修复流水通过该页及 Git 追溯。
 - `9f5743b6` 的原 200ms 性能门仍有失败记录（EV278）；未有后继通过证据，
-  不因更换候选取消门槛。
+  不因更换候选取消门槛。新的性能采样与修复范围仍待 Owner 处置。
 
 业务完成条件只维护在 [PHASE_GATES](PHASE_GATES.md)，实施顺序见
 [MASTER_EXECUTION_PLAN](MASTER_EXECUTION_PLAN.md)，验证选择与资源生命周期见
