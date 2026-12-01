@@ -20,6 +20,7 @@ import {
 } from "./api";
 import {
   agentErrorMessage,
+  agentMemoryStatusLabel,
   agentProposalResultLabel,
   agentStatusLabel,
   agentTurnFailureMessage,
@@ -329,6 +330,13 @@ function AgentPanelScope({
             : agentStatusLabel(status)}
         {submissionUnknown && " 提交状态待核实，请勿重复发送。"}
       </p>
+      {status === "completed" &&
+        !submissionUnknown &&
+        agentMemoryStatusLabel(receiptTurn?.memory_status) && (
+          <p role={receiptTurn?.memory_status === "invalid" ? "alert" : "status"}>
+            {agentMemoryStatusLabel(receiptTurn?.memory_status)}
+          </p>
+        )}
       {status === "failed" && !submissionUnknown && (
         <p role="alert">{agentTurnFailureMessage(stopReason)}</p>
       )}

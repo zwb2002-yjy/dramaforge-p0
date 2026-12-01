@@ -358,6 +358,19 @@ describe("DirectorAgentPanel", () => {
     expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
   });
 
+  it.each([
+    ["updated", "讨论记录已更新"],
+    ["invalid", "本轮讨论记录未能更新；先前有效记录保留"],
+    ["missing", "本轮未更新讨论记录，可从对话历史回读"],
+  ])("shows the actual %s memory result without another request", async (memoryStatus, text) => {
+    const world = setup({ restored: true });
+    seedPending();
+    world.setOutcome({ ...result, proposal_ids: [], memory_status: memoryStatus });
+    render(world.view());
+    expect(await screen.findByText(new RegExp(text))).toBeInTheDocument();
+    expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
+  });
+
   it("prioritizes an unknown submission over advice to send a smaller request", async () => {
     const world = setup({ restored: true });
     const key = seedPending();

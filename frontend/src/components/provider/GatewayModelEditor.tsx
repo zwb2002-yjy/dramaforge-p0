@@ -394,9 +394,7 @@ export function GatewayModelEditor({
           </p>
         </>
       ) : (
-        <p role="status">
-          模型窗口未核验。此连接沿用现有字节限制，不提供严格 token 窗口保证。
-        </p>
+        <p role="status">模型窗口未核验。此连接沿用现有字节限制，不提供严格 token 窗口保证。</p>
       )}
       <Field>
         API Key

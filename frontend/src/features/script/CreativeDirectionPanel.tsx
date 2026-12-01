@@ -47,6 +47,7 @@ import {
 import {
   agentErrorCode,
   agentErrorMessage,
+  agentMemoryStatusLabel,
   agentTurnFailureMessage,
 } from "../director/agentPanelLabels";
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
@@ -1410,6 +1411,13 @@ export function CreativeDirectionPanel({
             )}
           </Disclosure>
         )}
+        {turnSummary?.status === "completed" &&
+          turnSummary.transport_status !== "unknown_submission" &&
+          agentMemoryStatusLabel(turnSummary.memory_status) && (
+            <p role={turnSummary.memory_status === "invalid" ? "alert" : "status"}>
+              {agentMemoryStatusLabel(turnSummary.memory_status)}
+            </p>
+          )}
         {typeof activityTurnId === "string" && activityTurnId && (
           <ProjectAgentActivity
             key={activityTurnId}

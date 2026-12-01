@@ -70,6 +70,13 @@ export function agentTurnFailureMessage(reason?: string | null): string {
   return errors[reason ?? ""] ?? `导演未能完成本轮：${reason || "请检查文本模型连接"}。`;
 }
 
+export function agentMemoryStatusLabel(status?: string | null): string | null {
+  if (status === "updated") return "讨论记录已更新。";
+  if (status === "invalid") return "本轮讨论记录未能更新；先前有效记录保留。";
+  if (status === "missing") return "本轮未更新讨论记录，可从对话历史回读。";
+  return null;
+}
+
 export function agentProposalResultLabel(status: string, items: string[]): string {
   if (status === "stale" || items.includes("stale")) return "建议已过期";
   if (items.length && items.every((item) => item === "accepted")) return "建议已采纳";

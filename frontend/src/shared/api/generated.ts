@@ -4324,6 +4324,8 @@ export interface components {
             /** Tool Call Limit */
             tool_call_limit?: number | null;
             context_usage?: components["schemas"]["AgentContextUsage"] | null;
+            /** Memory Status */
+            memory_status?: ("updated" | "invalid" | "missing") | null;
             /** Version */
             version: number;
         };
@@ -9093,6 +9095,7 @@ export interface components {
              * @enum {string}
              */
             contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
+            context_budget?: components["schemas"]["TextContextContract"];
         };
         /** GatewayKeyWrite */
         GatewayKeyWrite: {
@@ -9131,6 +9134,7 @@ export interface components {
              * @enum {string}
              */
             contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
+            context_budget?: components["schemas"]["TextContextContract"];
         };
         /** GatewayReference */
         GatewayReference: {
@@ -9184,6 +9188,7 @@ export interface components {
              * @enum {string}
              */
             contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
+            context_budget?: components["schemas"]["TextContextContract"];
             /** Error Code */
             error_code?: string | null;
         };
@@ -14102,6 +14107,37 @@ export interface components {
             result_id: string;
             /** Base Revision Id */
             base_revision_id?: string | null;
+        };
+        /**
+         * TextContextContract
+         * @description Explicit per-connection input-window contract; missing facts stay unknown.
+         */
+        TextContextContract: {
+            /**
+             * Mode
+             * @default unverified
+             * @enum {string}
+             */
+            mode: "unverified" | "strict";
+            /** Counter Profile */
+            counter_profile?: "vllm_chat_render_text_v1" | null;
+            /** Counter Version */
+            counter_version?: "vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389" | null;
+            /** Context Window Tokens */
+            context_window_tokens?: number | null;
+            /** Max Input Tokens */
+            max_input_tokens?: number | null;
+            /** Max Output Tokens */
+            max_output_tokens?: number | null;
+            /**
+             * Reserved Output Tokens
+             * @default 4096
+             */
+            reserved_output_tokens: number;
+            /** Tokenizer Config Hash */
+            tokenizer_config_hash?: string | null;
+            /** Deployment Evidence Ref */
+            deployment_evidence_ref?: string | null;
         };
         TextDigest: string;
         /** TimelinePreviewClipRead */

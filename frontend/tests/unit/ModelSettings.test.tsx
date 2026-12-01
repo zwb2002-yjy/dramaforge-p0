@@ -641,8 +641,7 @@ describe("GatewayModelEditor", () => {
         });
       if (method === "PUT" && url.endsWith(`/provider-connections/${CONN}/gateway`)) {
         attempts += 1;
-        if (attempts === 1)
-          return json({ code: "VALIDATION_ERROR", detail: "配置未保存" }, 422);
+        if (attempts === 1) return json({ code: "VALIDATION_ERROR", detail: "配置未保存" }, 422);
         configured = true;
         return json(strictSaved);
       }
