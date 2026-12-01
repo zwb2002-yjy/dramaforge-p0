@@ -24,6 +24,7 @@ import {
   StudioSubjectContext,
 } from "../../components/workstation/StudioSelection";
 import type { ShotDirectorScope } from "../../components/workstation/ShotDirectorScope";
+import type { DirectorGoalFocus } from "../../components/workstation/projectChatLayout";
 import { StudioMediaThumbnail } from "../../components/workstation/StudioMediaThumbnail";
 import {
   ActionLink,
@@ -44,12 +45,11 @@ import {
   type GoalDiscussion,
 } from "../director/DeliveryGoals";
 import { agentErrorCode, agentErrorMessage } from "../director/agentPanelLabels";
-import { useDeliveryGoal } from "../director/deliveryGoalQueries";
+import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
 import { queryKeys } from "../../lib/queryKeys";
 import {
-  findProjectDirectorThread,
   getDirectorAgentRequest,
   getDirectorTurn,
   openProjectDirectorThread,
@@ -78,6 +78,8 @@ type CreativeDirectionPanelProps = {
   projectId: string;
   projectWorkspaceId?: string;
   goal?: string;
+  goalFocus?: DirectorGoalFocus | null;
+  canFocusGoal?: boolean;
   shotScope?: ShotDirectorScope | null;
   onOpenModelSettings?: () => void;
 };
@@ -160,6 +162,8 @@ export function CreativeDirectionPanel({
   projectId,
   projectWorkspaceId,
   goal,
+  goalFocus,
+  canFocusGoal = true,
   shotScope,
   onOpenModelSettings,
 }: CreativeDirectionPanelProps) {
@@ -199,12 +203,7 @@ export function CreativeDirectionPanel({
   const [error, setError] = useState<string | null>(null);
   const storageKey = `df.project.director.${projectId}`;
   const [openedThread, setOpenedThread] = useState<string | null>(null);
-  const discovery = useQuery({
-    queryKey: ["project-director-thread", projectId],
-    queryFn: ({ signal }) => findProjectDirectorThread(projectId, signal),
-    enabled: workspaceMatches,
-    retry: false,
-  });
+  const discovery = useProjectDirectorThread(projectId, workspaceMatches);
   const existingThread =
     discovery.data?.scope_type === "project" && discovery.data.scope_entity_id === projectId
       ? discovery.data.id
@@ -298,6 +297,11 @@ export function CreativeDirectionPanel({
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
+  const [dismissedGoalFocus, setDismissedGoalFocus] = useState<DirectorGoalFocus | null>(null);
+  const focusedGoal = goalFocus && goalFocus !== dismissedGoalFocus ? goalFocus : null;
+  useEffect(() => {
+    if (goalFocus) setGoalsOpen(false);
+  }, [goalFocus]);
   const [goalDiscussion, setGoalDiscussion] = useState<{
     projectId: string;
     target: GoalDiscussion;
@@ -459,7 +463,8 @@ export function CreativeDirectionPanel({
   const rawProposalIds = observed?.output_snapshot?.proposal_ids;
   const rawGoalId =
     observedReceipt.data?.turn?.master_run_id ?? observed?.output_snapshot?.master_run_id;
-  const visibleGoalId = selectedGoal?.id ?? (typeof rawGoalId === "string" ? rawGoalId : null);
+  const visibleGoalId =
+    focusedGoal?.goalId ?? selectedGoal?.id ?? (typeof rawGoalId === "string" ? rawGoalId : null);
   const shotProposalIds = Array.isArray(rawProposalIds)
     ? rawProposalIds.filter((id): id is string => typeof id === "string")
     : [];
@@ -487,6 +492,7 @@ export function CreativeDirectionPanel({
       return;
     }
     setDeliveredRevision(null);
+    setDismissedGoalFocus(goalFocus ?? null);
     setGoalDiscussion({ projectId, target });
     setGoalsOpen(false);
     setError(null);
@@ -664,6 +670,7 @@ export function CreativeDirectionPanel({
       )
         return;
       if (accepted.master_run_id) {
+        setDismissedGoalFocus(goalFocus ?? null);
         const goalId = accepted.master_run_id;
         setGoalDiscussion((current) => ({
           projectId,
@@ -1331,6 +1338,8 @@ export function CreativeDirectionPanel({
             projectId={projectId}
             threadId={threadId}
             goalId={visibleGoalId}
+            focusRequest={focusedGoal}
+            canFocus={canFocusGoal}
             onDiscuss={beginGoalDiscussion}
             onReviseDelivery={beginDeliveryRevision}
           />

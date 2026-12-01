@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Badge, Button, Dialog, Disclosure } from "../../components/ui";
+import type { DirectorGoalFocus } from "../../components/workstation/projectChatLayout";
 import { ApiError, apiGet } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
@@ -19,6 +20,8 @@ import {
   deliveryGoalPath as base,
   deliveryGoalKey,
   useDeliveryGoal,
+  useDeliveryGoalPage,
+  useDeliveryGoalPlan,
   type DeliveryGoal as Goal,
 } from "./deliveryGoalQueries";
 
@@ -31,7 +34,6 @@ export type GoalDeliveryRevision = {
   base: DeliveredFilmBase;
 };
 type Plan = components["schemas"]["PlanRead"];
-type Page = components["schemas"]["RunPage"];
 
 type RequestedControl = {
   operation: MasterRunControl;
@@ -227,12 +229,14 @@ function GoalDetail({
   unread,
   onDiscuss,
   onReviseDelivery,
+  focusSection,
 }: {
   projectId: string;
   goal: Goal;
   unread: boolean;
   onDiscuss: DiscussGoal;
   onReviseDelivery?: (target: GoalDeliveryRevision) => void;
+  focusSection?: DirectorGoalFocus["section"];
 }) {
   const client = useQueryClient();
   const [requested, setRequested] = useState<RequestedControl | null>(null);
@@ -274,12 +278,7 @@ function GoalDetail({
       submitting.current = false;
     },
   });
-  const plans = useQuery({
-    queryKey: [...queryKeys.director.goals(projectId), goal.id, "plans"],
-    queryFn: ({ signal }) =>
-      apiGet<Plan[]>(`${base(projectId)}/${goal.id}/plans?limit=1`, undefined, signal),
-    retry: false,
-  });
+  const plans = useDeliveryGoalPlan(projectId, goal.id);
   const refreshPlan = plans.refetch;
   const progressVersion = JSON.stringify([
     goal.revision,
@@ -572,8 +571,16 @@ function GoalDetail({
           projectId={projectId}
           plan={plan.complete_film}
           onReviseEpisode={canDiscuss ? (episode) => onDiscuss(goal, episode) : undefined}
-          allowRecovery={
-            plan.id === goal.current_plan_id && ["waiting", "running"].includes(goal.status)
+          allowActions={
+            !unread &&
+            !plans.isError &&
+            plan.id === goal.current_plan_id &&
+            plan.revision === goal.current_plan_revision &&
+            plan.decision_status === "accepted" &&
+            ["waiting", "running"].includes(goal.status)
+          }
+          showDeliveryFirst={
+            focusSection === "delivery" || goal.status === "succeeded" || Boolean(culture)
           }
         />
       )}
@@ -691,6 +698,10 @@ function GoalDetail({
             目标累计上限 {decision.plan.complete_film.max_provider_calls} 次。
           </p>
           <p>
+            素材下载失败可恢复原任务。提交结果未知、可能已计费时，继续核对原任务。
+            超出本次批准的生成次数、外发或修改范围时，导演会把变化列入新方案供你确认。
+          </p>
+          <p>
             {replacement && !decision.continueAfterApply
               ? "更换方案后保持暂停，恢复后按新方案制作。"
               : "确认后，导演按本方案的范围继续制作和交付。"}
@@ -773,28 +784,47 @@ export function ConversationGoalCard({
   projectId,
   threadId,
   goalId,
+  focusRequest,
+  canFocus = true,
   onDiscuss,
   onReviseDelivery,
 }: {
   projectId: string;
   threadId: string;
   goalId: string;
+  focusRequest?: DirectorGoalFocus | null;
+  canFocus?: boolean;
   onDiscuss: DiscussGoal;
   onReviseDelivery?: (target: GoalDeliveryRevision) => void;
 }) {
   const goal = useDeliveryGoal(projectId, goalId);
+  const card = useRef<HTMLElement>(null);
+  const appliedFocus = useRef<DirectorGoalFocus | null>(null);
+  useEffect(() => {
+    if (!canFocus || !focusRequest || appliedFocus.current === focusRequest || !card.current)
+      return;
+    card.current.focus();
+    appliedFocus.current = focusRequest;
+  }, [canFocus, focusRequest, goal.data, goal.isError]);
   if (goal.isPending) return <p role="status">正在读取制作方案与进度…</p>;
   if (goal.isError)
     return (
-      <Alert
-        type="error"
-        description="暂时无法读取制作目标。"
-        action={<Button onClick={() => void goal.refetch()}>重新读取</Button>}
-      />
+      <section ref={card} tabIndex={-1} aria-label="制作目标读取失败">
+        <Alert
+          type="error"
+          description="暂时无法读取制作目标。"
+          action={<Button onClick={() => void goal.refetch()}>重新读取</Button>}
+        />
+      </section>
     );
-  if (goal.data.source_thread_id !== threadId || goal.data.project_id !== projectId) return null;
+  if (
+    goal.data.id !== goalId ||
+    goal.data.source_thread_id !== threadId ||
+    goal.data.project_id !== projectId
+  )
+    return null;
   return (
-    <section aria-label="本次制作方案与进度">
+    <section ref={card} tabIndex={-1} aria-label="本次制作方案与进度">
       <GoalDetail
         key={goal.data.id}
         projectId={projectId}
@@ -802,6 +832,7 @@ export function ConversationGoalCard({
         unread={false}
         onDiscuss={onDiscuss}
         onReviseDelivery={onReviseDelivery}
+        focusSection={focusRequest?.section}
       />
     </section>
   );
@@ -818,12 +849,7 @@ export function DeliveryGoals({
 }) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const goals = useQuery({
-    queryKey: [...queryKeys.director.goals(projectId), "page", offset],
-    queryFn: ({ signal }) =>
-      apiGet<Page>(`${base(projectId)}?limit=10&offset=${offset}`, undefined, signal),
-    retry: false,
-  });
+  const goals = useDeliveryGoalPage(projectId, offset);
   const current = goals.data?.items.find((item) => item.id === selected) ?? goals.data?.items[0];
   const currentRead = useDeliveryGoal(projectId, current?.id);
   return (

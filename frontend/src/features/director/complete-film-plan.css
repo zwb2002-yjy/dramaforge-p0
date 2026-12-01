@@ -3,7 +3,8 @@
   overflow-wrap: anywhere;
 }
 
-.complete-film-plan video {
+.complete-film-plan video,
+.complete-film-review-media {
   display: block;
   width: 100%;
   max-height: 24rem;

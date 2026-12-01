@@ -1,10 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UiProvider } from "../../src/components/ui";
 import { CompleteFilmPlanCard } from "../../src/features/director/CompleteFilmPlanCard";
 import { FilmPlanRevision } from "../../src/features/director/FilmPlanRevision";
 import * as recoveryApi from "../../src/features/maintenance/api";
+import * as reviewApi from "../../src/features/review/reviewDecisionApi";
 import type { components } from "../../src/shared/api/generated";
 
 afterEach(() => {
@@ -58,6 +59,84 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it.each(["current", "replaced"] as const)(
+    "binds a rejection in the director conversation to the %s review evidence",
+    async (evidence) => {
+      const plan = fixture();
+      plan.episodes[0].steps.unshift({
+        key: "adopt_media",
+        flow_key: "episode-1-video",
+        status: "waiting_user",
+        retryable: false,
+        review_target: {
+          shot_id: "shot-1",
+          artifact_id: "candidate-1",
+          stage: "video",
+          reason: "REVIEW_REQUIRED",
+          review_node_run_id: "review-1",
+        },
+      });
+      const summary = vi.spyOn(reviewApi, "fetchReviewSummary").mockResolvedValue({
+        review_node_run_id: evidence === "current" ? "review-1" : "review-2",
+        review_artifact_id: "evidence",
+        shot_version: 3,
+      } as reviewApi.ReviewSummaryRead);
+      const record = vi.spyOn(reviewApi, "createReviewDecision").mockResolvedValue({
+        decision: "rejected",
+      } as reviewApi.ReviewDecisionRead);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <UiProvider>
+            <CompleteFilmPlanCard projectId="project-1" plan={plan} allowActions />
+          </UiProvider>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "查看这次候选并作出审片决定" }));
+      expect(screen.getByLabelText("本次制作的视频候选")).toHaveAttribute(
+        "src",
+        "/api/v1/projects/project-1/artifacts/candidate-1/content",
+      );
+      expect(screen.queryByRole("button", { name: "通过并设为正式" })).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(summary).toHaveBeenCalledWith(
+          "project-1",
+          "shot-1",
+          "candidate-1",
+          "video_drift",
+          "formal_video",
+        ),
+      );
+      fireEvent.change(screen.getByRole("textbox", { name: "视频审片判断理由" }), {
+        target: { value: "画面不符" },
+      });
+      const reject = screen.getByRole("button", { name: "人工拒绝此素材" });
+      if (evidence === "replaced") {
+        expect(await screen.findByText("审片证据已变化，请重新读取当前制作目标。")).toBeVisible();
+        expect(reject).toBeDisabled();
+        expect(record).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(reject).toBeEnabled());
+        fireEvent.click(reject);
+        await waitFor(() =>
+          expect(record).toHaveBeenCalledExactlyOnceWith(
+            "project-1",
+            "shot-1",
+            {
+              artifact_id: "candidate-1",
+              review_node_run_id: "review-1",
+              review_kind: "video_drift",
+              decision: "rejected",
+              reason: "画面不符",
+              expected_shot_version: 3,
+            },
+            expect.any(String),
+          ),
+        );
+      }
+    },
+  );
+
   it("recovers the original accepted media failure only from the current plan", async () => {
     const plan = fixture();
     const failure = "2026-11-30T10:09:08.001234Z";
@@ -78,11 +157,11 @@ describe("Complete film plan in the project conversation", () => {
       replayed_at: "2026-11-30T10:10:00Z",
     });
     const client = new QueryClient();
-    function content(allowRecovery: boolean) {
+    function content(allowActions: boolean) {
       return (
         <QueryClientProvider client={client}>
           <UiProvider>
-            <CompleteFilmPlanCard projectId="project-1" plan={plan} allowRecovery={allowRecovery} />
+            <CompleteFilmPlanCard projectId="project-1" plan={plan} allowActions={allowActions} />
           </UiProvider>
         </QueryClientProvider>
       );

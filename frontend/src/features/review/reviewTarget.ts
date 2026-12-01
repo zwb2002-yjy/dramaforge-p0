@@ -19,7 +19,7 @@ export type ReviewTarget = {
 };
 
 export type ReviewOrigin = {
-  from?: "overview" | "production" | "scenes" | "scene" | "review" | "goal";
+  from?: "overview" | "production" | "scenes" | "scene" | "review";
   sceneId?: string;
 };
 
@@ -28,8 +28,7 @@ export function reviewOriginSearch(search: Record<string, unknown>): ReviewOrigi
     search.from === "overview" ||
     search.from === "production" ||
     search.from === "scenes" ||
-    search.from === "review" ||
-    search.from === "goal"
+    search.from === "review"
   )
     return { from: search.from };
   if (

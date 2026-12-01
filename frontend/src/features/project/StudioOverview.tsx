@@ -1,15 +1,25 @@
 import { CompareCandidates } from "../shots/CompareCandidates";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Clapperboard, ImageOff } from "lucide-react";
 import { StudioMediaThumbnail } from "../../components/workstation/StudioMediaThumbnail";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
+import { OpenDirectorGoal } from "../../components/workstation/projectChatLayout";
 import { ActionLink, Alert, Button, Field, Select, Disclosure } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
+import {
+  getSelectedWorkspaceId,
+  subscribeSelectedWorkspaceId,
+} from "../../lib/navigationPreferences";
 import { fetchOpenCutManifest } from "../editing/api";
+import {
+  useDeliveryGoalPage,
+  useDeliveryGoalPlan,
+  useProjectDirectorThread,
+} from "../director/deliveryGoalQueries";
 import { fetchProjectAssets } from "../assets/api";
 import { fetchScriptWorkspace } from "../script/api";
 import { fetchProjectShots, fetchShotWorkbench } from "../shots/api";
@@ -17,6 +27,103 @@ import { parseShotCandidates, isConfirmableShotCandidate } from "../shots/shotCa
 import { WORK_TYPE_LABELS } from "./projectIntent";
 import type { ProjectRead } from "./api";
 import "./studio-overview.css";
+
+function ProjectDirectorNextStep({
+  projectId,
+  workspaceId,
+}: {
+  projectId: string;
+  workspaceId: string;
+}) {
+  const openGoal = useContext(OpenDirectorGoal);
+  const currentWorkspace = useSyncExternalStore(
+    subscribeSelectedWorkspaceId,
+    getSelectedWorkspaceId,
+  );
+  const canOpen = Boolean(openGoal && workspaceId === currentWorkspace);
+  const thread = useProjectDirectorThread(projectId, canOpen);
+  const threadId =
+    canOpen && thread.data?.scope_type === "project" && thread.data.scope_entity_id === projectId
+      ? thread.data.id
+      : null;
+  const goals = useDeliveryGoalPage(projectId, 0, Boolean(threadId));
+  const matching =
+    goals.data?.items.filter(
+      (goal) => goal.project_id === projectId && goal.source_thread_id === threadId,
+    ) ?? [];
+  const awaitingAuthorization = matching.find(
+    (goal) =>
+      goal.status === "planning" ||
+      (goal.status === "waiting" && goal.wait_reason === "authorization_required"),
+  );
+  const blocked = matching.find(
+    (goal) =>
+      goal.status === "failed" ||
+      (goal.status === "waiting" &&
+        (goal.progress.blocked_steps > 0 ||
+          goal.progress.waiting_user > 0 ||
+          goal.unresolved_external_count > 0 ||
+          ["media_download_failed", "review_required", "input_stale", "policy_denied"].includes(
+            goal.wait_reason ?? "",
+          ))),
+  );
+  const active =
+    awaitingAuthorization ??
+    blocked ??
+    matching.find((goal) =>
+      ["planning", "waiting", "running", "paused", "stopping"].includes(goal.status),
+    );
+  const plans = useDeliveryGoalPlan(
+    projectId,
+    active?.id,
+    Boolean(awaitingAuthorization || active?.status === "paused"),
+  );
+  const plan = plans.isError ? null : plans.data?.[0];
+  const pending = Boolean(
+    (awaitingAuthorization || active?.status === "paused") &&
+    plan?.master_run_id === active?.id &&
+    plan?.decision_status === "pending" &&
+    plan.complete_film,
+  );
+  const delivered = matching.find(
+    (goal) =>
+      goal.current_plan_id &&
+      goal.last_verification?.source === "system" &&
+      goal.last_verification.checks.some((check) =>
+        check.evidence_refs?.some(
+          (item) => item.export_id && item.mp4_artifact_id && item.blockers.length === 0,
+        ),
+      ),
+  );
+
+  if (!openGoal || !canOpen || (!active && !delivered) || thread.isError || goals.isError)
+    return null;
+  return (
+    <section aria-label="导演下一步" className="df-section-actions">
+      {active && (
+        <Button
+          onClick={(event) =>
+            openGoal(
+              { goalId: active.id, section: pending ? "plan" : "progress" },
+              event.currentTarget,
+            )
+          }
+        >
+          {pending ? "查看待确认方案" : active.id === blocked?.id ? "查看制作原因" : "查看制作进度"}
+        </Button>
+      )}
+      {delivered && (
+        <Button
+          onClick={(event) =>
+            openGoal({ goalId: delivered.id, section: "delivery" }, event.currentTarget)
+          }
+        >
+          查看已交付成片
+        </Button>
+      )}
+    </section>
+  );
+}
 
 export function StudioOverview({
   project,
@@ -184,6 +291,7 @@ export function StudioOverview({
           </div>
         )}
       </div>
+      <ProjectDirectorNextStep projectId={projectId} workspaceId={project.workspace_id} />
       <section className="studio-results" aria-label="生成结果">
         <div className="studio-results-heading">
           <h2>生成结果 {!overviewPending && <span>（{results.length}）</span>}</h2>

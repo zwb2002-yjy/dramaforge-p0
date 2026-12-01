@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFile, stat } from "node:fs/promises";
 import type { components } from "../../src/shared/api/generated";
 import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID } from "./professional-mocks";
 
@@ -191,6 +192,7 @@ function initialRun(title: string): Run {
 
 function planFor(run: Run, film: Film, previous?: Plan): Plan {
   const revision = (previous?.revision ?? 0) + 1;
+  const revisedEpisode = film.episodes.at(-1)!;
   return {
     id: `film-plan-${revision}`,
     master_run_id: run.id,
@@ -206,7 +208,7 @@ function planFor(run: Run, film: Film, previous?: Plan): Plan {
       goal: film.title,
       ...(previous && {
         supersedes_plan_id: previous.id,
-        change_reason: "调整第二集的制作要求",
+        change_reason: `调整第 ${revisedEpisode.episode_number} 集的制作要求`,
         flow_dispositions: { "unfinished-episode": "supersede" },
       }),
       decision_basis: {
@@ -229,22 +231,24 @@ function planFor(run: Run, film: Film, previous?: Plan): Plan {
           changes: [
             {
               kind: "replace_clip",
-              episode_number: 2,
+              episode_number: revisedEpisode.episode_number,
               clip_ordinal: 0,
               before: {
                 hash: digest,
-                summary: previous.complete_film.episodes[1].clips[0].subtitle ?? "",
+                summary: previous.complete_film.episodes.at(-1)!.clips[0].subtitle ?? "",
                 truncated: false,
               },
               after: {
                 hash: "e".repeat(64),
-                summary: film.episodes[1].clips[0].subtitle ?? "",
+                summary: revisedEpisode.clips[0].subtitle ?? "",
                 truncated: false,
               },
             },
           ],
           affected_generation_keys: {},
-          preserved_episode_numbers: [1],
+          preserved_episode_numbers: film.episodes
+            .slice(0, -1)
+            .map((episode) => episode.episode_number),
           provider_calls: {
             before_total: previous.complete_film.max_provider_calls,
             after_total: film.max_provider_calls,
@@ -381,7 +385,10 @@ async function installFilmConversation(
         const message: AgentRequest = request.postDataJSON();
         state.messages.push(message);
         state.writes.push(message.intent);
-        if (message.intent === "create_goal") state.created = true;
+        if (message.intent === "create_goal") {
+          state.created = true;
+          run.wait_reason = "user_decision";
+        }
         if (message.intent === "revise_goal") {
           expect(message.master_run_id).toBe(run.id);
           expect(message.expected_run_revision).toBe(run.revision);
@@ -399,12 +406,16 @@ async function installFilmConversation(
           }
           const revised = filmFor(workType, message.content);
           revised.story_step.status = "succeeded";
-          revised.episodes[0] = {
-            ...state.plan.complete_film!.episodes[0],
-            changes: { story: "retain", editing: "retain" },
-          };
-          revised.episodes[1].clips[0].subtitle = "桥头灯廊，延续旧街的灯俗。";
-          revised.episodes[1].changes.story = "retain";
+          if (revised.episodes.length > 1) {
+            revised.episodes[0] = {
+              ...state.plan.complete_film!.episodes[0],
+              changes: { story: "retain", editing: "retain" },
+            };
+          }
+          const episode = revised.episodes.at(-1)!;
+          episode.clips[0].subtitle = "桥头灯廊，延续旧街的灯俗。";
+          episode.changes.story = "retain";
+          if (revised.episodes.length === 1) episode.outputs = ["mp4", "srt"];
           state.plan = planFor(run, revised, initial);
         }
         const turnId = `turn-${state.messages.length}`;
@@ -689,6 +700,202 @@ test("拒绝待确认方案后不创建执行，也不显示成片", async ({ pa
   expect(state.productionWrites).toEqual([]);
 });
 
+test("宣传片从一句要求到播放和下载，查看原因、恢复、审片及局部修改都留在原对话", async ({
+  page,
+}) => {
+  const title = "用馆藏资料做一条灯影宣传片，带字幕";
+  const state = await installFilmConversation(page, "animation_promo", title);
+  const expectedReviewId = "lantern-review";
+  const recoveryPath = "/api/v1/maintenance/media-node-runs/original-video/replay";
+  const reviewPath = `${projectPath}/shots/lantern-shot`;
+  const artifactBase = `${projectPath}/artifacts`;
+  const videoFixture = "public/examples/lantern-scene.mp4";
+  let recoveries = 0;
+  let reviews = 0;
+  const waitingStep = step("adopt_media", 1, "lantern-show") as Schema["CompleteFilmStepPreview"];
+  await page.route(
+    (url) => url.pathname === recoveryPath,
+    (route) => {
+      expect(route.request().postDataJSON()).toEqual({
+        project_id: PROJECT_ID,
+        expected_failed_at: date,
+      });
+      recoveries++;
+      state.run.wait_reason = "review_required";
+      waitingStep.wait_reason = "REVIEW_REQUIRED";
+      waitingStep.review_target = {
+        shot_id: "lantern-shot",
+        artifact_id: "lantern-candidate",
+        stage: "video",
+        review_node_run_id: expectedReviewId,
+        reason: "REVIEW_REQUIRED",
+      };
+      return route.fulfill({
+        json: { kind: "media_node_run", id: "original-video", applied: true, replayed_at: date },
+      });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === `${reviewPath}/review-summary`,
+    (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      expect(params.get("artifact_id")).toBe("lantern-candidate");
+      expect(params.get("stage")).toBe("formal_video");
+      return route.fulfill({
+        json: {
+          artifact_id: "lantern-candidate",
+          review_node_run_id: expectedReviewId,
+          review_artifact_id: "lantern-review-evidence",
+          shot_version: 4,
+          machine_status: "needs_human",
+        },
+      });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === `${reviewPath}/review-decisions`,
+    (route) => {
+      const body = route.request().postDataJSON();
+      expect(body).toMatchObject({
+        artifact_id: "lantern-candidate",
+        review_node_run_id: expectedReviewId,
+        expected_shot_version: 4,
+        decision: "approved",
+      });
+      reviews++;
+      waitingStep.status = "succeeded";
+      waitingStep.wait_reason = null;
+      waitingStep.review_target = null;
+      state.run.wait_reason = "production_pending";
+      return route.fulfill({ json: { ...body, id: "lantern-decision" } });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === `${artifactBase}/lantern-candidate/content`,
+    (route) => route.fulfill({ contentType: "video/mp4", path: videoFixture }),
+  );
+  await page.route(
+    (url) => url.pathname.startsWith(`${artifactBase}/director-ia-download.`),
+    (route) => route.continue(),
+  );
+
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const conversation = await startFilm(page, title);
+  const panel = composer(page);
+  const draft = panel.getByRole("textbox", { name: "给导演的想法" });
+  const shortcuts = page.getByRole("region", { name: "导演下一步" });
+  await shortcuts.getByRole("button", { name: "查看待确认方案" }).click();
+  await expect(conversation).toBeFocused();
+  expect(state.writes).toEqual(["create_goal"]);
+  await confirmPlan(page, conversation, "确认方案并持续制作");
+
+  waitingStep.status = "waiting_user";
+  waitingStep.wait_reason = "PROVIDER_MEDIA_DOWNLOAD_FAILED";
+  waitingStep.receipt = { download_recovery: { node_run_id: "original-video", failed_at: date } };
+  state.plan.complete_film!.episodes[0].steps.unshift(waitingStep);
+  state.run.wait_reason = "media_download_failed";
+  await shortcuts.getByRole("button", { name: "查看制作原因" }).click({ timeout: 12_000 });
+  await expect(conversation.getByText("供应商已返回结果，素材下载失败。")).toBeVisible();
+  await draft.fill("为什么卡住了？");
+  await panel.getByTestId("director-agent-send").click();
+  await expect(draft).toHaveValue("");
+  expect(state.messages.at(-1)).toMatchObject({
+    intent: "continue_goal",
+    purpose: "discussion",
+    master_run_id: state.run.id,
+  });
+  expect(recoveries).toBe(0);
+  await conversation.getByRole("button", { name: "重新下载原素材" }).click();
+  await conversation.getByRole("button", { name: "查看这次候选并作出审片决定" }).click();
+  await expect(conversation.getByLabel("本次制作的视频候选")).toHaveAttribute(
+    "src",
+    /lantern-candidate/,
+  );
+  await expect(conversation.getByRole("button", { name: "通过并设为正式" })).toHaveCount(0);
+  await conversation.getByRole("textbox", { name: "视频审片判断理由" }).fill("已核对当前镜头");
+  await conversation.getByRole("button", { name: "人工通过此素材" }).click();
+  await expect(conversation.getByText("当前状态 · 等待已受理的制作任务")).toBeVisible();
+
+  await conversation.getByRole("button", { name: "暂停目标" }).click();
+  await expect(conversation.getByText("已暂停", { exact: true })).toBeVisible();
+  const change = "只改片尾字幕，其余保留";
+  await draft.fill(change);
+  await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
+  await expect(conversation.getByText("当前计划 v1，待确认 v2。")).toBeVisible();
+  await confirmPlan(page, conversation, "确认更换并继续制作");
+  expect(state.run.current_plan_revision).toBe(2);
+
+  finishEpisode(state.plan, 1);
+  const receipt = state.plan.complete_film!.episodes[0].steps.find(
+    (entry) => entry.key === "deliver",
+  )!.receipt!;
+  receipt.artifact_id = "director-ia-download.mp4";
+  receipt.subtitle_artifact_id = "director-ia-download.srt";
+  receipt.timeline_version = 2;
+  state.run.status = "succeeded";
+  state.run.wait_reason = null;
+  state.run.available_actions = [];
+  state.run.last_verification = {
+    source: "system",
+    satisfied: true,
+    checks: [
+      {
+        rule_id: "fixture_delivery",
+        satisfied: true,
+        evidence_refs: [
+          {
+            episode_id: "lantern-episode",
+            episode_number: 1,
+            export_id: "film-export-1",
+            mp4_artifact_id: "director-ia-download.mp4",
+            srt_artifact_id: "director-ia-download.srt",
+            blockers: [],
+          },
+        ],
+      },
+    ],
+  };
+  await shortcuts.getByRole("button", { name: "查看已交付成片" }).click({ timeout: 12_000 });
+  const delivery = conversation.getByRole("region", { name: "第 1 集成片" });
+  await expect(delivery.getByText("第 1 集 · 剪辑 v2")).toBeVisible();
+  const player = delivery.getByLabel("第 1 集成片播放器");
+  await player.evaluate(async (element) => {
+    const video = element as HTMLVideoElement;
+    video.muted = true;
+    await video.play();
+  });
+  await expect
+    .poll(() => player.evaluate((element) => (element as HTMLVideoElement).currentTime))
+    .toBeGreaterThan(0);
+  for (const [label, filename] of [
+    ["下载本集 MP4", "episode-1.mp4"],
+    ["下载本集字幕", "episode-1.srt"],
+  ]) {
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      delivery.getByRole("link", { name: label }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe(filename);
+    expect(await download.failure()).toBeNull();
+    const downloaded = (await download.path())!;
+    if (filename.endsWith(".mp4"))
+      expect((await stat(downloaded)).size).toBe((await stat(videoFixture)).size);
+    else expect(await readFile(downloaded, "utf8")).toContain("桥头灯廊，延续旧街的灯俗。");
+  }
+  await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT_ID}$`));
+  expect(recoveries).toBe(1);
+  expect(reviews).toBe(1);
+  expect(state.productionWrites).toEqual([`${reviewPath}/review-decisions`]);
+  expect(state.writes).toEqual([
+    "create_goal",
+    "accepted",
+    "continue_goal",
+    "pause",
+    "revise_goal",
+    "accepted",
+  ]);
+});
+
 test("从原交付版本继续修改，刷新保留草稿，同一对话创建独立待确认目标", async ({ page }) => {
   const state = await installFilmConversation(page, "single_comic", "已交付的灯会", {
     accepted: true,
@@ -902,6 +1109,16 @@ test("窄屏能键盘查看授权，返回时保留草稿且没有发起制作",
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
   await expect(toggle).toBeFocused();
+  const overviewShortcut = page.getByRole("button", { name: "查看待确认方案" });
+  await overviewShortcut.focus();
+  await page.keyboard.press("Enter");
+  await expect(drawer.getByRole("region", { name: "本次制作方案与进度" })).toBeFocused();
+  await expect(drawer.getByRole("textbox", { name: "给导演的想法" })).toHaveValue(
+    "保留这条补充要求",
+  );
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(overviewShortcut).toBeFocused();
   expect(state.writes).toEqual(["create_goal"]);
   expect(state.productionWrites).toEqual([]);
 });

@@ -87,20 +87,11 @@ export function ReviewWorkspace(props: ReviewWorkspaceProps) {
 function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: ReviewWorkspaceProps) {
   // A shot-only link is navigation, never an exact Artifact selection.
   // Extra fields, even malformed, preserve strict fail-closed review semantics.
-  const fromGoal = origin?.from === "goal";
   const explicitTarget =
-    fromGoal ||
     Object.keys(targetSearch).some((key) => key !== "shotId") ||
     ("shotId" in targetSearch && !targetSearch.shotId);
   const target = parseReviewTarget(targetSearch);
   const queryClient = useQueryClient();
-  const goalReview = fromGoal
-    ? {
-        formalSelection: "goal" as const,
-        onChanged: () =>
-          queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) }),
-      }
-    : undefined;
   const showPreview = useContext(StudioSelection)?.show;
   const player = useRef<HTMLVideoElement>(null);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
@@ -274,8 +265,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
       <PageHeader
         title="审片确认"
         actions={
-          shot &&
-          !fromGoal && (
+          shot && (
             <ActionLink
               tone="default"
               to="/projects/$projectId/scenes/$sceneId"
@@ -416,7 +406,6 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
                 stage="formal_keyframe"
                 shotVersion={shot.version}
                 title="关键帧身份审查"
-                {...goalReview}
               />
             ) : !explicitTarget ? (
               <p className="muted" data-testid="review-keyframe-missing">
@@ -432,7 +421,6 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
                 stage="formal_video"
                 shotVersion={shot.version}
                 title="视频漂移审查"
-                {...goalReview}
               />
             )}
           </section>
@@ -477,26 +465,24 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
               </div>
             </section>
           )}
-          {!fromGoal && (
-            <section className="review-repair">
-              <h2>修复</h2>
-              <Button
-                type="button"
-                data-testid="review-open-repair"
-                onClick={() => setRepairOpen((open) => !open)}
-                disabled={!shotId}
-              >
-                {repairOpen ? "收起修复计划" : "创建修复计划"}
-              </Button>
-              {repairOpen && shotId && (
-                <RepairPlanPanel
-                  projectId={projectId}
-                  shotId={shotId}
-                  onClose={() => setRepairOpen(false)}
-                />
-              )}
-            </section>
-          )}
+          <section className="review-repair">
+            <h2>修复</h2>
+            <Button
+              type="button"
+              data-testid="review-open-repair"
+              onClick={() => setRepairOpen((open) => !open)}
+              disabled={!shotId}
+            >
+              {repairOpen ? "收起修复计划" : "创建修复计划"}
+            </Button>
+            {repairOpen && shotId && (
+              <RepairPlanPanel
+                projectId={projectId}
+                shotId={shotId}
+                onClose={() => setRepairOpen(false)}
+              />
+            )}
+          </section>
 
           <section data-testid="review-annotation-list">
             <h2>批注清单</h2>
