@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -68,6 +69,11 @@ def context_proxy(monkeypatch):
     spec = importlib.util.spec_from_file_location("context_budget_fixture", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Backend unit tests isolate HTTP/receipt behavior without a LiteLLM SDK.
+    # The actual installed transform is covered by the pinned Proxy integration.
+    monkeypatch.setattr(module, "check_request", partial(
+        module.check_request, request_transform=lambda wire, _entry: wire,
+    ))
     state = {"tokens": 100, "version": "0.24.0", "render_status": 200, "calls": []}
     tokenizer = {"tokenizer_class": "synthetic", "chat_template": "synthetic renderer contract"}
     budget = strict_text_budget(tokenizer_config_hash=module.digest(tokenizer))
@@ -148,6 +154,33 @@ async def test_strict_context_counts_complete_wire_and_consumes_only_its_matchin
         await module.consume_proof(sent, entry)
     assert duplicate.value.detail["generation_submitted"] is False
     assert all(not request.url.path.endswith("/chat/completions") for request in state["calls"])
+
+
+async def test_context_projection_does_not_mutate_the_original_receipt_input(context_proxy):
+    module, entry, state = context_proxy
+    body = {
+        "model": "managed-alias", "max_tokens": 4096,
+        "messages": [
+            {"role": "user", "content": "Read"},
+            {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "read", "type": "function",
+                "function": {"name": "inspect", "arguments": "{}"},
+            }]},
+            {"role": "tool", "tool_call_id": "read", "content": "{}"},
+        ],
+    }
+
+    def synthetic_projection(wire, _entry):
+        wire["messages"][1].pop("content")
+        return wire
+
+    original_hash = text_request_hash(body["model"], body)
+    receipt = await module.check_request(body, entry, request_transform=synthetic_projection)
+    assert "content" in body["messages"][1] and body["messages"][1]["content"] is None
+    assert receipt["request_hash"] == original_hash == text_request_hash(body["model"], body)
+    rendered = json.loads(state["calls"][-1].content)
+    assert "content" not in rendered["messages"][1]
+    assert rendered["messages"][1]["tool_calls"] == body["messages"][1]["tool_calls"]
 
 
 @pytest.mark.parametrize("failure", ["overflow", "media", "drift", "timeout", "expired", "changed"])

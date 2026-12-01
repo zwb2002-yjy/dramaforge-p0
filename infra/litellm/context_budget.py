@@ -9,6 +9,7 @@ import hashlib
 import json
 import secrets
 import time
+from copy import deepcopy
 
 import httpx
 from fastapi import HTTPException
@@ -138,11 +139,14 @@ async def _verify_deployment(client, base, wire, headers, value):
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
 
 
-async def check_request(body, entry):
+async def check_request(body, entry, *, request_transform):
     value = contract(entry)
     if value.get("mode") != "strict":
         fail("DIRECTOR_TOKEN_COUNTER_UNVERIFIED")
     base, wire = upstream_request(body, entry, value)
+    # The pinned Proxy supplies the same pure OpenAI preparation path that it
+    # uses for generation. Keep the original body intact for the one-use proof.
+    wire = request_transform(deepcopy(wire), entry)
     headers = {"Authorization": "Bearer " + entry["litellm_params"]["api_key"]}
     async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client:
         await _verify_deployment(client, base, wire, headers, value)
