@@ -92,7 +92,8 @@ def context_proxy(monkeypatch):
         # Synthetic upstream proves boundary behavior, not a real model's tokenizer.
         return httpx.Response(state["render_status"], json={
             "model": "exact-model", "token_ids": list(range(state["tokens"])),
-            "features": None, "sampling_params": {"max_tokens": body["max_tokens"]},
+            "features": None,
+            "sampling_params": {"max_tokens": min(body["max_tokens"], 16384 - state["tokens"])},
         })
 
     client_type = httpx.AsyncClient
@@ -154,6 +155,8 @@ async def test_strict_context_failure_never_generates_or_falls_back(context_prox
         body["metadata"] = {module.PROOF_KEY: receipt["proof"]}
         await module.consume_proof(body, entry)
     assert refused.value.detail["generation_submitted"] is False
+    if failure == "overflow":
+        assert refused.value.detail["code"] == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
     assert all(not request.url.path.endswith("/chat/completions") for request in state["calls"])
     if failure == "media":
         assert not state["calls"]

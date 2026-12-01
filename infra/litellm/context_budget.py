@@ -146,14 +146,15 @@ async def check_request(body, entry):
             or not isinstance(tokens, list) or not tokens
             or any(type(token) is not int or token < 0 for token in tokens)
             or not isinstance(params, dict)
-            or type(params.get("max_tokens")) is not int
-            or params.get("max_tokens") != value["reserved_output_tokens"]):
+            or type(params.get("max_tokens")) is not int):
         fail("DIRECTOR_TOKEN_COUNT_UNAVAILABLE", 503)
     reserve = value["reserved_output_tokens"]
     count = len(tokens)
     if (count + reserve > value["context_window_tokens"]
             or (value.get("max_input_tokens") is not None and count > value["max_input_tokens"])):
         fail("DIRECTOR_TOKEN_CONTEXT_LIMIT")
+    if params["max_tokens"] != reserve:
+        fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     receipt = {
         "counting_mode": "exact", "contract_hash": digest(value),
         "request_hash": request_hash(body), "input_tokens": count,
