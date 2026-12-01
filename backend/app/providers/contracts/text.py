@@ -11,6 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, SecretBytes, field_validator,
 from app.shared.vision import MAX_VISION_PARTS
 
 
+TEXT_CONTEXT_BUDGET_ERRORS = frozenset({
+    "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "DIRECTOR_MODEL_CONTEXT_UNKNOWN",
+    "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "DIRECTOR_CONTEXT_CONTRACT_STALE",
+    "DIRECTOR_TOKEN_CONTEXT_LIMIT", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
+})
+
+
 class TextContextContract(BaseModel):
     """Explicit per-connection input-window contract; missing facts stay unknown."""
 

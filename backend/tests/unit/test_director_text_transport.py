@@ -167,7 +167,11 @@ def _registry(handler: Handler, *, configured: bool = True) -> ModelRegistry:
     return registry
 
 
-@pytest.mark.parametrize("outcome", ["limit", "success", "repair"])
+@pytest.mark.parametrize("outcome", [
+    "limit", "success", "repair", "DIRECTOR_TOKEN_COUNTER_UNVERIFIED",
+    "DIRECTOR_MODEL_CONTEXT_UNKNOWN", "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED",
+    "DIRECTOR_CONTEXT_CONTRACT_STALE", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
+])
 async def test_structured_window_preflight_counts_each_actual_request_before_submission(session, monkeypatch, outcome):
     from app.director import text_transport as transport_module
     from app.providers.contracts.text import text_request_hash
@@ -184,6 +188,10 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
 
     monkeypatch.setattr(transport_module, "set_rls_context", restore_scope)
     budget = strict_text_budget()
+    failure_code = (
+        "DIRECTOR_TOKEN_CONTEXT_LIMIT" if outcome == "limit"
+        else outcome if outcome.startswith("DIRECTOR_") else None
+    )
     counted = []
     generated = []
 
@@ -195,9 +203,9 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
             assert await session.scalar(select(func.count()).select_from(DirectorInvocation).where(
                 DirectorInvocation.status == "submission_started",
             )) == 0
-            if outcome == "limit":
+            if failure_code:
                 return httpx.Response(422, json={"detail": {
-                    "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT", "generation_submitted": False,
+                    "code": failure_code, "generation_submitted": False,
                 }})
             return httpx.Response(200, json={
                 "counting_mode": "exact", "contract_hash": budget.fingerprint(),
@@ -219,10 +227,11 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
         session, text_transport=DirectorTextRuntimeAdapter(session, registry=registry),
     )
     request = _request(scene, shot, key="strict-structured")
-    if outcome == "limit":
+    if failure_code:
         with pytest.raises(ValidationAppError) as failure:
             await service.suggest(project_id=project.id, actor=user, request=request)
-        assert failure.value.details["code"] == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+        assert failure.value.details["code"] == failure_code
+        assert failure.value.details["generation_submitted"] is False
         assert len(counted) == 1 and not generated
         assert await session.scalar(select(func.count()).select_from(DirectorInvocation)) == 0
         [turn] = list(await session.scalars(select(DirectorTurn)))

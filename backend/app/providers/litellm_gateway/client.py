@@ -17,7 +17,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings, get_settings
-from app.providers.contracts.text import TextContextBudgetReceipt
+from app.providers.contracts.text import TEXT_CONTEXT_BUDGET_ERRORS, TextContextBudgetReceipt
 from app.providers.errors import ProviderError, SubmissionOutcomeUnknownError
 from app.providers.litellm_gateway.errors import (
     classify_http,
@@ -154,11 +154,6 @@ class LiteLLMGatewayClient:
         """A single read-only preflight; failure never implies generation submission."""
         root = self._base_url()
         root = root[:-3] if root.endswith("/v1") else root
-        known = {
-            "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "DIRECTOR_MODEL_CONTEXT_UNKNOWN",
-            "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "DIRECTOR_CONTEXT_CONTRACT_STALE",
-            "DIRECTOR_TOKEN_CONTEXT_LIMIT", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
-        }
         code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
         try:
             async with self._client(60) as client:
@@ -170,7 +165,7 @@ class LiteLLMGatewayClient:
             if response.status_code == 200:
                 return TextContextBudgetReceipt.model_validate(data)
             detail = data.get("detail") if isinstance(data, dict) else None
-            if isinstance(detail, dict) and detail.get("code") in known:
+            if isinstance(detail, dict) and detail.get("code") in TEXT_CONTEXT_BUDGET_ERRORS:
                 code = detail["code"]
         except (httpx.HTTPError, ValueError, ValidationError):
             pass
