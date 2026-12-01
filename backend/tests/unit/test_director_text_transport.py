@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
@@ -202,6 +203,7 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
     async def handler(request):
         body = json.loads(request.content)
         if request.url.path.endswith("context-check"):
+            assert not session.in_transaction()
             counted.append(body)
             assert body["response_format"]["type"] == "json_schema"
             assert await session.scalar(select(func.count()).select_from(DirectorInvocation).where(
@@ -217,6 +219,7 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
                 "reserved_output_tokens": 4096, "context_window_tokens": 16384,
                 "counter_version": budget.counter_version, "proof": f"proof-{len(counted)}",
             })
+        assert not session.in_transaction()
         generated.append(body)
         assert body["metadata"]["dramaforge_context_budget"] == f"proof-{len(counted)}"
         assert text_request_hash(body["model"], body) == text_request_hash(
@@ -910,6 +913,32 @@ async def test_unknown_schema_repair_keeps_exact_invocation_and_never_replays(se
     assert turn.schema_repair_count == 1
     await _assert_stored_failure(service, project, user, request)
     assert len(calls) == 2
+
+
+async def test_cancelled_structured_network_call_keeps_durable_unknown_identity(session):
+    user, project, scene, shot, _ = await _seed(session)
+    calls = []
+
+    async def handler(request):
+        assert not session.in_transaction()
+        calls.append(request)
+        raise asyncio.CancelledError
+
+    service = ShotDirectorSuggestionService(
+        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+    )
+    request = _request(scene, shot, key="structured-cancelled-network")
+    with pytest.raises(asyncio.CancelledError):
+        await service.suggest(project_id=project.id, actor=user, request=request)
+    invocation = (await session.scalars(select(DirectorInvocation))).one()
+    identity = invocation.id
+    assert invocation.status == "unknown_submission" and len(calls) == 1
+    with pytest.raises(ValidationAppError) as unknown:
+        await service.suggest(project_id=project.id, actor=user, request=request)
+    assert unknown.value.details["code"] == "DIRECTOR_TEXT_CALL_UNKNOWN"
+    saved = (await session.scalars(select(DirectorInvocation))).one()
+    assert saved.id == identity and saved.status == "unknown_submission"
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio
