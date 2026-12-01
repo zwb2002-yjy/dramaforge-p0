@@ -14,9 +14,10 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings, get_settings
+from app.providers.contracts.text import TextContextBudgetReceipt
 from app.providers.errors import ProviderError, SubmissionOutcomeUnknownError
 from app.providers.litellm_gateway.errors import (
     classify_http,
@@ -25,6 +26,7 @@ from app.providers.litellm_gateway.errors import (
 from app.providers.litellm_gateway.metadata import (
     parse_allowlisted_headers,
 )
+from app.shared.errors import ValidationAppError
 
 # Proxy retries/fallbacks are disabled. Only DF→Proxy proven pre-send failures
 # may be retried once; a response never proves that upstream did not execute.
@@ -145,6 +147,36 @@ class LiteLLMGatewayClient:
     # ------------------------------------------------------------------
     # read-only surfaces
     # ------------------------------------------------------------------
+
+    async def check_context(
+        self, *, model: str, payload: dict[str, Any],
+    ) -> TextContextBudgetReceipt:
+        """A single read-only preflight; failure never implies generation submission."""
+        root = self._base_url()
+        root = root[:-3] if root.endswith("/v1") else root
+        known = {
+            "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "DIRECTOR_MODEL_CONTEXT_UNKNOWN",
+            "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "DIRECTOR_CONTEXT_CONTRACT_STALE",
+            "DIRECTOR_TOKEN_CONTEXT_LIMIT", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
+        }
+        code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
+        try:
+            async with self._client(60) as client:
+                response = await client.post(
+                    root + "/utils/dramaforge/context-check", headers=self._headers(),
+                    json={**payload, "model": model},
+                )
+            data = response.json()
+            if response.status_code == 200:
+                return TextContextBudgetReceipt.model_validate(data)
+            detail = data.get("detail") if isinstance(data, dict) else None
+            if isinstance(detail, dict) and detail.get("code") in known:
+                code = detail["code"]
+        except (httpx.HTTPError, ValueError, ValidationError):
+            pass
+        raise ValidationAppError(
+            "模型窗口预检未通过，尚未提交生成", details={"code": code, "generation_submitted": False},
+        )
 
     async def readiness(self) -> bool:
         """Liveliness probe. Never raises — callers surface ``unavailable``."""

@@ -7,11 +7,14 @@ import hashlib
 import json
 from uuid import UUID
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 from fastapi.dependencies.utils import get_dependant
 from litellm.integrations.custom_logger import CustomLogger
 from starlette.requests import Request
 from transport_policy import install_no_redirects
+from context_budget import (
+    PROOF_KEY, ROUTE, check_request, consume_proof, contract, digest, validate_contract,
+)
 
 RESERVED = {
     "api_base", "base_url", "api_key", "custom_llm_provider", "client", "model_list",
@@ -103,6 +106,7 @@ def _validate_managed_create(body):
         valid = False
     if not valid:
         raise HTTPException(400, "Invalid managed deployment identity or unsupported protocol options")
+    validate_contract(contract({"model_info": info}))
 
 
 def _install_creation_boundary():
@@ -148,6 +152,12 @@ def _install_creation_boundary():
                          and _physical_hash(entry["litellm_params"]) == info.get("df_config_hash"))
                 if not valid:
                     raise HTTPException(409, "Frozen deployment reference no longer matches")
+                budget = contract(entry)
+                if budget.get("mode") == "strict":
+                    if expected.get("context_budget_hash") != digest(budget):
+                        raise HTTPException(409, "Frozen context contract no longer matches")
+                    if request.url.path != ROUTE:
+                        await consume_proof(body, entry)
             # Keep the chosen credential/config stable through the whole HTTP
             # response, including streaming. Key rotation acquires this lock.
             yield
@@ -206,6 +216,13 @@ def _install_creation_boundary():
                 raise HTTPException(409, "Model alias already exists")
             yield
 
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+
+    @app.post(ROUTE, dependencies=[Depends(user_api_key_auth), Depends(chat_boundary)])
+    async def context_check(request: Request):
+        body = await request.json()
+        return await check_request(body, _deployment(body.get("model")))
+
     # The dependency runs after the endpoint's existing authorization. Its
     # generator holds the lock through DB write/router reload/response. This
     # pinned single-worker Proxy is the only model writer; no check/write race.
@@ -258,6 +275,8 @@ class GatewayPolicy(CustomLogger):
         data["context_window_fallbacks"] = []
         data["content_policy_fallbacks"] = []
         data["model_group_retry_policy"] = {}
+        if isinstance(data.get("metadata"), dict):
+            data["metadata"].pop(PROOF_KEY, None)
         return data
 
 

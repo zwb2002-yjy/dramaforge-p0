@@ -131,6 +131,7 @@ from app.director.runtime.control import DirectorRuntimeControlService, RuntimeL
 from app.director.runtime.heartbeat import LeaseHeartbeat
 from app.director.runtime.versions import AGENT_V1, AGENT_V2, bound_state, engine_version
 from app.director.text_transport import (
+    PreparedAgentTextRequest,
     ResolvedAgentTextModel,
     director_egress_decision,
     resolve_agent_text_model,
@@ -2276,7 +2277,9 @@ class DirectorAgentService:
         context_evidence: AgentContext | None = None,
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None = None,
         initial_sources: AgentSourceBasis,
+        _context_checked_request: PreparedAgentTextRequest | None = None,
     ) -> AgentModelResponse:
+        original_messages = messages
         async with self._db() as session:
             turn = await self._guard(session, turn_id, lease)
             if (
@@ -2397,6 +2400,46 @@ class DirectorAgentService:
                 raise AgentHalt("context_stale") from exc
             if not admission.allowed:
                 raise AgentHalt(admission.reason_code)
+            prepared_request = None
+            budget_evidence = None
+            if isinstance(model, ResolvedAgentTextModel):
+                prepared_request = model.prepare_request(
+                    messages=messages, tools=tools,
+                    images=tuple(frame.png for _, frame in prepared) if prepared else (),
+                )
+                if model.context_budget.mode == "strict":
+                    previous_call = await session.scalar(select(DirectorInvocation).where(
+                        DirectorInvocation.project_id == self.project_id,
+                        DirectorInvocation.turn_id == turn_id,
+                        DirectorInvocation.invocation_key == f"agent:model:{step}",
+                    ))
+                    if previous_call is not None and previous_call.status != "prepared":
+                        # Keep the original identity/receipt path; an unknown or completed
+                        # generation is never re-counted into permission for another call.
+                        budget_evidence = previous_call.request_snapshot.get("context_budget")
+                    elif _context_checked_request is None:
+                        # The read-only external preflight has just passed the same source
+                        # and destination checks. Release locks before HTTP, then repeat all
+                        # checks below before making the generation submission durable.
+                        await session.commit()
+                        try:
+                            prepared_request.context_budget_receipt = await model.preflight_context(
+                                prepared_request,
+                            )
+                        except ValidationAppError as exc:
+                            code = str(exc.details.get("code", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"))
+                            raise AgentHalt("context_limit" if code == "DIRECTOR_TOKEN_CONTEXT_LIMIT" else code) from exc
+                        return await self._model_step(
+                            turn_id, lease, model, original_messages, tools, step,
+                            context_evidence=context_evidence, prepared=prepared, initial_sources=initial_sources,
+                            _context_checked_request=prepared_request,
+                        )
+                    else:
+                        if prepared_request.model_dump() != _context_checked_request.model_dump():
+                            raise AgentHalt("context_stale")
+                        prepared_request = _context_checked_request
+                        assert prepared_request.context_budget_receipt is not None
+                        budget_evidence = prepared_request.context_budget_receipt.model_dump(mode="json")
             context_summary = {
                 "request_bytes": projected.request_bytes,
                 "context_hash": projected.context_hash,
@@ -2418,6 +2461,7 @@ class DirectorAgentService:
                     "egress_admission": admission.evidence(),
                     "source_basis": sources.model_dump(mode="json"),
                     "source_admissions": source_admissions,
+                    **({"context_budget": budget_evidence} if budget_evidence is not None else {}),
                     **attachment_evidence,
                 },
                 output_schema=AgentModelResponse.model_json_schema(),
@@ -2451,10 +2495,14 @@ class DirectorAgentService:
                 turn_id=turn_id,
                 invocation_id=invocation_id,
                 **({"images": tuple(frame.png for _, frame in prepared)} if prepared else {}),
+                **({"prepared_request": prepared_request} if prepared_request is not None else {}),
             )
         except (Exception, asyncio.CancelledError) as exc:
             code = exc.details.get("code") if isinstance(exc, ValidationAppError) else None
-            known = code == "DIRECTOR_AGENT_MODEL_FAILED" or isinstance(exc, ValidationError)
+            known = (
+                code == "DIRECTOR_AGENT_MODEL_FAILED" or isinstance(exc, ValidationError)
+                or isinstance(exc, ValidationAppError) and exc.details.get("generation_submitted") is False
+            )
             async with self._db() as session:
                 failed_turn = await self._turn(session, turn_id)
                 journal = InvocationService(session)

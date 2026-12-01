@@ -27,7 +27,9 @@ from app.director.turn_models import DirectorTurn
 from app.director.turn_service import ACTIVE_TURN_STATUSES, DirectorTurnService
 from app.providers.capabilities import Capability
 from app.providers.contracts.common import ExecutionContext, GenerationStatus, ProviderCreateResult
-from app.providers.contracts.text import TextGenerateRequest, TextMessage
+from app.providers.contracts.text import (
+    TextContextBudgetReceipt, TextContextContract, TextGenerateRequest, TextMessage,
+)
 from app.providers.model_profiles.resolver import (
     ModelBindingResolver,
     lock_text_profile,
@@ -64,6 +66,35 @@ async def director_egress_decision(
     )
 
 
+async def preflight_text_context(
+    text_model: TextModelPort, *, request: TextGenerateRequest, model_id: str,
+) -> TextContextBudgetReceipt:
+    check = getattr(text_model, "preflight_context", None)
+    if not callable(check):
+        raise ValidationAppError("模型未提供可核验的窗口预检", details={
+            "code": "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "generation_submitted": False,
+        })
+    return TextContextBudgetReceipt.model_validate(await check(request=request, model_id=model_id))
+
+
+@dataclass
+class PreparedAgentTextRequest:
+    """Director-owned handle to the one provider request prepared by this bridge."""
+
+    payload: TextGenerateRequest
+
+    @property
+    def context_budget_receipt(self) -> TextContextBudgetReceipt | None:
+        return self.payload.context_budget_receipt
+
+    @context_budget_receipt.setter
+    def context_budget_receipt(self, receipt: TextContextBudgetReceipt) -> None:
+        self.payload.context_budget_receipt = receipt
+
+    def model_dump(self) -> dict[str, object]:
+        return self.payload.model_dump()
+
+
 @dataclass(frozen=True)
 class ResolvedAgentTextModel:
     """A frozen, session-free text binding; no media dispatch surface."""
@@ -73,6 +104,10 @@ class ResolvedAgentTextModel:
     text_model: TextModelPort
     native_options: dict[str, object]
 
+    @property
+    def context_budget(self) -> TextContextContract:
+        return TextContextContract.model_validate(self.resolution.get("text_context_budget") or {})
+
     async def validate_current(self, session: AsyncSession, *, project: Project) -> None:
         current = await resolve_agent_text_model(session, project=project)
         if current.resolution != self.resolution:
@@ -81,12 +116,10 @@ class ResolvedAgentTextModel:
                 details={"code": "DIRECTOR_AGENT_MODEL_STALE"},
             )
 
-    async def generate(
+    def prepare_request(
         self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
-        project_id: UUID, workspace_id: UUID, actor_id: UUID,
-        turn_id: UUID, invocation_id: UUID,
         images: tuple[bytes, ...] = (),
-    ) -> AgentModelResponse:
+    ) -> PreparedAgentTextRequest:
         wire = []
         for message in messages:
             value = message.model_dump(exclude={"tool_calls"}, exclude_none=True)
@@ -101,12 +134,23 @@ class ResolvedAgentTextModel:
             if current is None:
                 raise ValidationAppError("缺少本轮用户消息")
             current.media_parts = [SecretBytes(png) for png in images]
+        return PreparedAgentTextRequest(TextGenerateRequest(
+            messages=wire, tools=tools, tool_choice="auto" if tools else None,
+            parallel_tool_calls=False if tools else None,
+            max_tokens=self.context_budget.reserved_output_tokens, native_options=self.native_options,
+        ))
+
+    async def preflight_context(self, request: PreparedAgentTextRequest) -> TextContextBudgetReceipt:
+        return await preflight_text_context(self.text_model, request=request.payload, model_id=self.model_id)
+
+    async def generate(
+        self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
+        project_id: UUID, workspace_id: UUID, actor_id: UUID,
+        turn_id: UUID, invocation_id: UUID, images: tuple[bytes, ...] = (),
+        prepared_request: PreparedAgentTextRequest | None = None,
+    ) -> AgentModelResponse:
         result = await self.text_model.generate(
-            request=TextGenerateRequest(
-                messages=wire, tools=tools, tool_choice="auto" if tools else None,
-                parallel_tool_calls=False if tools else None,
-                max_tokens=4096, native_options=self.native_options,
-            ),
+            request=(prepared_request or self.prepare_request(messages=messages, tools=tools, images=images)).payload,
             model_id=self.model_id,
             context=ExecutionContext(
                 trace_id=str(turn_id), operation_id=f"director-invocation:{invocation_id}",
@@ -164,6 +208,8 @@ async def resolve_agent_text_model(
         "connection_revision_id": registered.manifest.metadata.get("connection_revision_id"),
         "credential_revision_id": registered.manifest.metadata.get("credential_revision_id"),
         "text_capabilities": capabilities,
+        **({"text_context_budget": registered.manifest.metadata["text_context_budget"]}
+           if "text_context_budget" in registered.manifest.metadata else {}),
         "native_options": dict(resolved.native_options),
     }
     return ResolvedAgentTextModel(
@@ -325,6 +371,8 @@ def _structured_text_resolution(
         "manifest_version": registered.manifest.manifest_version,
         "backend": _safe_json(backend) if isinstance(backend, dict) else {},
         "gateway_reference": _safe_json(metadata.get("gateway_reference", {})),
+        **({"text_context_budget": _safe_json(metadata["text_context_budget"])}
+           if "text_context_budget" in metadata else {}),
         "native_options": _safe_json(resolved.native_options),
     }
 
@@ -605,7 +653,9 @@ class DirectorTextRuntimeAdapter:
                 ],
             ],
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=TextContextContract.model_validate(
+                model_resolution.get("text_context_budget") or {}
+            ).reserved_output_tokens,
             response_format=_response_format(output_type, task_name),
             native_options=dict(resolved.native_options),
         )
@@ -661,7 +711,9 @@ class DirectorTextRuntimeAdapter:
                         ],
                     ],
                     temperature=0,
-                    max_tokens=4096,
+                    max_tokens=TextContextContract.model_validate(
+                        model_resolution.get("text_context_budget") or {}
+                    ).reserved_output_tokens,
                     response_format=_response_format(output_type, f"{task_name}_repair"),
                     native_options=dict(resolved.native_options),
                 )
@@ -993,6 +1045,36 @@ class DirectorTextRuntimeAdapter:
                 "source_admissions": proof.admissions,
                 "formal_source_reads": proof.formal_reads,
             })
+        budget = TextContextContract.model_validate(turn.model_resolution.get("text_context_budget") or {})
+        if budget.mode == "strict":
+            previous = await self._session.scalar(select(DirectorInvocation).where(
+                DirectorInvocation.project_id == project.id,
+                DirectorInvocation.turn_id == turn.id,
+                DirectorInvocation.invocation_key == f"text:{purpose}:1",
+            ))
+            if previous is not None and previous.status != "prepared":
+                if "context_budget" in previous.request_snapshot:
+                    snapshot["context_budget"] = previous.request_snapshot["context_budget"]
+            elif request.context_budget_receipt is None:
+                # Source/destination admission above covers this read-only external
+                # render too. Repeat it after counting, before generation start.
+                await self._session.commit()
+                try:
+                    request.context_budget_receipt = await preflight_text_context(
+                        text_model, request=request, model_id=model_id,
+                    )
+                finally:
+                    await set_rls_context(
+                        self._session, user_id=actor.id, workspace_id=project.workspace_id,
+                        project_id=turn.project_id,
+                    )
+                return await self._dispatch(
+                    request=request, project=project, actor=actor, turn=turn, slot=slot,
+                    model_id=model_id, text_model=text_model, purpose=purpose,
+                    output_type=output_type, check_sources=check_sources,
+                )
+            else:
+                snapshot["context_budget"] = request.context_budget_receipt.model_dump(mode="json")
         invocation = await journal.prepare(
             project_id=project.id,
             turn_id=turn.id,

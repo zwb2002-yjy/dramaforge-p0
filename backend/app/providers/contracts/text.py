@@ -3,11 +3,80 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretBytes, field_validator, model_validator
 
 from app.shared.vision import MAX_VISION_PARTS
+
+
+class TextContextContract(BaseModel):
+    """Explicit per-connection input-window contract; missing facts stay unknown."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: Literal["unverified", "strict"] = "unverified"
+    counter_profile: Literal["vllm_chat_render_text_v1"] | None = None
+    counter_version: Literal[
+        "vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389"
+    ] | None = None
+    context_window_tokens: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+    max_input_tokens: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+    max_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+    reserved_output_tokens: int = Field(default=4096, strict=True, ge=1, le=2147483647)
+    tokenizer_config_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    deployment_evidence_ref: str | None = Field(default=None, min_length=1, max_length=240)
+
+    @model_validator(mode="after")
+    def complete_strict_contract(self) -> Self:
+        if self.mode == "strict":
+            if (
+                self.counter_profile is None or self.counter_version is None
+                or self.context_window_tokens is None or self.max_output_tokens is None
+                or self.tokenizer_config_hash is None or not self.deployment_evidence_ref
+            ):
+                raise ValueError("Strict checking requires a verified controlled-deployment contract")
+            if not self.reserved_output_tokens <= self.max_output_tokens <= self.context_window_tokens:
+                raise ValueError("Output reservation and limit must fit the model window")
+            if self.max_input_tokens is not None and self.max_input_tokens > self.context_window_tokens:
+                raise ValueError("Input limit cannot exceed the model window")
+        return self
+
+    def fingerprint(self) -> str:
+        return sha256(json.dumps(
+            self.model_dump(mode="json"), sort_keys=True, ensure_ascii=False,
+            separators=(",", ":"), allow_nan=False,
+        ).encode()).hexdigest()
+
+
+class TextContextBudgetReceipt(BaseModel):
+    """Non-content proof for the exact outgoing request, not generation authorization."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    counting_mode: Literal["exact", "proven_upper_bound", "estimated", "unknown"]
+    contract_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_tokens: int | None = Field(default=None, strict=True, ge=0)
+    reserved_output_tokens: int = Field(strict=True, ge=1)
+    context_window_tokens: int | None = Field(default=None, strict=True, ge=1)
+    counter_version: str | None = None
+    # The Proxy holds this non-replayable proof only until the matching generation request.
+    proof: str | None = Field(default=None, max_length=128, exclude=True, repr=False)
+
+
+def text_request_hash(model: str, payload: dict[str, Any]) -> str:
+    wire = {**payload, "model": model}
+    metadata = dict(wire.get("metadata") or {})
+    metadata.pop("dramaforge_context_budget", None)
+    if metadata:
+        wire["metadata"] = metadata
+    else:
+        wire.pop("metadata", None)
+    return sha256(json.dumps(
+        wire, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
 
 
 class TextToolFunction(BaseModel):
@@ -91,3 +160,6 @@ class TextGenerateRequest(BaseModel):
     parallel_tool_calls: bool | None = None
     response_format: dict[str, Any] | None = None
     native_options: dict[str, Any] = Field(default_factory=dict)
+    context_budget_receipt: TextContextBudgetReceipt | None = Field(
+        default=None, exclude=True, repr=False,
+    )
