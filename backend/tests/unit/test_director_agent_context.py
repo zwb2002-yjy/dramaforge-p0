@@ -162,6 +162,52 @@ def test_projection_is_stable_detached_and_can_shed_more_history_as_current_turn
     assert first.tools[0]["function"]["description"] == "Read current project"
 
 
+def test_token_refit_uses_original_groups_and_preserves_required_memory_and_tool_pairs() -> None:
+    prefix = [
+        _message("system", "Safety and saved facts"),
+        _message("system", '{"conversation_memory":{"items":["explicit preference"]}}'),
+    ]
+    current = [_message("user", "Current requirement"), *_tool_pair("current-read")]
+    messages = [
+        *prefix, _message("user", "discarded-first-sentinel"), *_tool_pair("old-read"),
+        _message("assistant", "Old conclusion"), _message("user", "Second old question"),
+        _message("assistant", "Second old answer"), *current,
+    ]
+    first = fit_agent_context(messages=messages, tools=_tools(), max_bytes=10000)
+    second = fit_agent_context(
+        messages=first.original_messages, tools=first.tools, max_bytes=10000,
+        minimum_omitted_history_groups=1,
+    )
+    final = fit_agent_context(
+        messages=second.original_messages, tools=second.tools, max_bytes=10000,
+        minimum_omitted_history_groups=2,
+    )
+    assert first.omitted_history_groups == 0 and second.omitted_history_groups == 1
+    assert final.omitted_history_groups == 2 and final.retained_history_groups == 0
+    assert final.messages[:2] == tuple(prefix)
+    assert final.messages[-len(current):] == tuple(current)
+    assert final.tools == tuple(_tools())
+    notice = json.loads(final.messages[2].content)
+    assert notice["history_compaction"]["omitted_groups"] == 2
+    assert len(final.messages) == len(prefix) + 1 + len(current)
+    assert (
+        first.original_request_json == second.original_request_json == final.original_request_json
+    )
+    assert "discarded-first-sentinel" not in final.request_json
+    assert "discarded-first-sentinel" not in repr(final)
+    final.original_messages[0].content = "mutated accessor"
+    assert final.original_messages[0].content == "Safety and saved facts"
+
+
+@pytest.mark.parametrize("minimum", [-1, True, 1.5, "1", 2])
+def test_token_refit_rejects_invalid_or_out_of_range_omission(minimum) -> None:
+    with pytest.raises(AgentContextInvalid):
+        fit_agent_context(
+            messages=[_message("user", "Old"), _message("user", "Current")],
+            tools=_tools(), max_bytes=10000, minimum_omitted_history_groups=minimum,
+        )
+
+
 @pytest.mark.parametrize(
     "messages",
     [

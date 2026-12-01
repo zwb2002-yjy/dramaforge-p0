@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import ValidationError
@@ -57,10 +57,18 @@ class AgentContext:
     omitted_history_groups: int
     retained_history_groups: int
     context_hash: str
+    # Transient fitter input only. Never persist this in a tool receipt, public
+    # diagnostic, or Invocation: only request_json is the actual model input.
+    original_request_json: str = field(repr=False)
 
     @property
     def messages(self) -> tuple[AgentMessage, ...]:
         payload = json.loads(self.request_json)
+        return tuple(AgentMessage.model_validate(row) for row in payload["messages"])
+
+    @property
+    def original_messages(self) -> tuple[AgentMessage, ...]:
+        payload = json.loads(self.original_request_json)
         return tuple(AgentMessage.model_validate(row) for row in payload["messages"])
 
     @property
@@ -123,6 +131,7 @@ def fit_agent_context(
     messages: Sequence[AgentMessage],
     tools: Sequence[dict[str, Any]],
     max_bytes: int,
+    minimum_omitted_history_groups: int = 0,
 ) -> AgentContext:
     """Drop oldest complete historical user groups until the request fits.
 
@@ -134,9 +143,13 @@ def fit_agent_context(
     Pass the original full transcript on every invocation, rather than feeding
     a prior projection back in. This keeps omission counts deterministic and
     lets later calls shed more history as current tool evidence grows.
+    A known token-window rejection may raise minimum_omitted_history_groups
+    against this same original input; required content is never shortened.
     """
     if type(max_bytes) is not int or max_bytes <= 0:
         raise AgentContextInvalid("Agent context byte limit must be a positive integer")
+    if type(minimum_omitted_history_groups) is not int or minimum_omitted_history_groups < 0:
+        raise AgentContextInvalid("Minimum history omission must be a nonnegative integer")
     try:
         frozen_messages = [
             AgentMessage.model_validate(row.model_dump(mode="json")) for row in messages
@@ -164,7 +177,13 @@ def fit_agent_context(
     for group in groups:
         _validate_turn(group)
     history, current = groups[:-1], groups[-1]
-    for omitted in range(len(history) + 1):
+    if minimum_omitted_history_groups > len(history):
+        raise AgentContextInvalid("Minimum history omission exceeds the available history")
+    original_request_json = _canonical_json({
+        "messages": [message.model_dump(mode="json") for message in frozen_messages],
+        "tools": frozen_tools,
+    })
+    for omitted in range(minimum_omitted_history_groups, len(history) + 1):
         projected = [
             *prefix,
             *([_compaction_notice(omitted)] if omitted else []),
@@ -185,6 +204,7 @@ def fit_agent_context(
                 omitted_history_groups=omitted,
                 retained_history_groups=len(history) - omitted,
                 context_hash=hashlib.sha256(encoded).hexdigest(),
+                original_request_json=original_request_json,
             )
     raise AgentContextOverflow(
         required_bytes=len(encoded),
