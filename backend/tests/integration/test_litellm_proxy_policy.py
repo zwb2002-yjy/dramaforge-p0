@@ -96,11 +96,14 @@ def _managed_payload(contract_profile: object, *, scenario: str = "tools") -> tu
     return body, frozen
 
 
-def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(proxy):
+@pytest.mark.parametrize("served_model", [None, "o1", "gpt-5"])
+def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(proxy, served_model):
     from app.providers.contracts.text import TextContextContract
     from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
 
     body, frozen = _managed_payload("chat_tools_v1")
+    if served_model is not None:
+        body["litellm_params"]["model"] = "openai/" + served_model
     upstream = body["litellm_params"]["model"].removeprefix("openai/")
     body["litellm_params"]["api_base"] = f"http://litellm-mock-quality:9000/context-budget/{upstream}/v1"
     config_hash = hashlib.sha256(json.dumps({
@@ -121,12 +124,17 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
     assert created.status_code == 200, created.text
     data_key = "sk-context-data-" + uuid.uuid4().hex
     chat_only_key = "sk-context-chat-only-" + uuid.uuid4().hex
-    for key, routes in (
-        (data_key, ["/utils/dramaforge/context-check", "/v1/chat/completions"]),
-        (chat_only_key, ["/v1/chat/completions"]),
+    other_model_key = "sk-context-other-model-" + uuid.uuid4().hex
+    other_body, _ = _managed_payload("chat_tools_v1")
+    other_created = proxy.post("/model/new", json=other_body)
+    assert other_created.status_code == 200, other_created.text
+    for key, routes, allowed_model in (
+        (data_key, ["/utils/dramaforge/context-check", "/v1/chat/completions"], body["model_name"]),
+        (chat_only_key, ["/v1/chat/completions"], body["model_name"]),
+        (other_model_key, ["/utils/dramaforge/context-check"], other_body["model_name"]),
     ):
         issued = proxy.post("/key/generate", json={
-            "key": key, "models": [body["model_name"]], "allowed_routes": routes,
+            "key": key, "models": [allowed_model], "allowed_routes": routes,
         })
         assert issued.status_code == 200, issued.text
     headers = {"Authorization": "Bearer " + data_key}
@@ -159,6 +167,10 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
         "/utils/dramaforge/context-check", json=wire,
         headers={"Authorization": "Bearer " + chat_only_key},
     ).status_code == 403
+    assert proxy.post(
+        "/utils/dramaforge/context-check", json=wire,
+        headers={"Authorization": "Bearer " + other_model_key},
+    ).status_code == 403
     wrong_identity = {**wire, "metadata": {"dramaforge_execution": {
         **frozen, "connection_id": str(uuid.uuid4()),
     }}}
@@ -168,6 +180,11 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
     assert event_count(upstream) == 0
     assert proxy.post("/v1/chat/completions", json=wire, headers=headers).status_code == 409
     counted = proxy.post("/utils/dramaforge/context-check", json=wire, headers=headers)
+    if served_model is not None:
+        assert counted.status_code == 422, counted.text
+        assert counted.json()["detail"]["code"] == "DIRECTOR_TOKEN_COUNTER_UNVERIFIED"
+        assert event_count(upstream) == 0
+        return
     assert counted.status_code == 200, counted.text
     receipt = counted.json()
     assert receipt["counting_mode"] == "exact" and receipt["input_tokens"] == 100
@@ -181,6 +198,8 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
     assert calls[0]["input_hash"] == calls[1]["input_hash"], {
         "render": calls[0]["input_summary"], "generation": calls[1]["input_summary"],
     }
+    for call in calls:
+        assert call["input_summary"]["message_shapes"][2]["keys"] == ["role", "tool_calls"]
 
 
 @pytest.mark.parametrize("contract_profile", ["chat_tools_v2", "", None, ["chat_tools_v1"]])

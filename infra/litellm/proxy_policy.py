@@ -109,6 +109,44 @@ def _validate_managed_create(body):
     validate_contract(contract({"model_info": info}))
 
 
+def _context_wire_request(wire, entry):
+    """Reuse pinned LiteLLM preparation; no HTTP or hand-written message normalization."""
+    from litellm import LlmProviders
+    from litellm.llms.openai.chat.gpt_transformation import OpenAIGPTConfig
+    from litellm.utils import (
+        ProviderConfigManager, get_optional_params, validate_and_fix_openai_messages,
+    )
+
+    model = wire["model"]
+    config = ProviderConfigManager.get_provider_chat_config(
+        model=model, provider=LlmProviders.OPENAI,
+    )
+    # Served IDs can select O-series/GPT-5 transforms. Those contracts are not
+    # this profile, irrespective of which tokenizer/model is deployed behind the ID.
+    if type(config) is not OpenAIGPTConfig:
+        raise HTTPException(422, {
+            "code": "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "generation_submitted": False,
+        })
+    messages = validate_and_fix_openai_messages(wire["messages"])
+    optional = get_optional_params(
+        model=model, custom_llm_provider="openai", messages=messages, drop_params=False,
+        **{key: value for key, value in wire.items() if key not in {"model", "messages"}},
+    )
+    # In this pinned path get_optional_params supplies an empty SDK extra_body.
+    # OpenAI's make_request_options merges it as extra_json; it is not a JSON
+    # field. Nonempty overrides are outside this verified request contract.
+    if optional.pop("extra_body", {}) != {}:
+        raise HTTPException(422, {
+            "code": "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "generation_submitted": False,
+        })
+    return config.transform_request(
+        model=model, messages=messages, optional_params=optional,
+        litellm_params={"api_base": entry["litellm_params"]["api_base"],
+                        "custom_llm_provider": "openai"},
+        headers={},
+    )
+
+
 def _install_creation_boundary():
     from litellm.proxy.proxy_server import app
 
@@ -216,12 +254,23 @@ def _install_creation_boundary():
                 raise HTTPException(409, "Model alias already exists")
             yield
 
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.auth.auth_checks import can_key_call_model
     from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 
     @app.post(ROUTE, dependencies=[Depends(user_api_key_auth), Depends(chat_boundary)])
-    async def context_check(request: Request):
+    async def context_check(
+        request: Request, authenticated: UserAPIKeyAuth = Depends(user_api_key_auth),
+    ):
+        from litellm.proxy.proxy_server import llm_router
+
         body = await request.json()
-        return await check_request(body, _deployment(body.get("model")))
+        entry = _deployment(body.get("model"))
+        await can_key_call_model(
+            model=entry["model_name"], llm_model_list=llm_router.model_list,
+            valid_token=authenticated, llm_router=llm_router,
+        )
+        return await check_request(body, entry, request_transform=_context_wire_request)
 
     # The dependency runs after the endpoint's existing authorization. Its
     # generator holds the lock through DB write/router reload/response. This
