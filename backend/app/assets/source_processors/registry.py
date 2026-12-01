@@ -229,6 +229,7 @@ def _profile_payload() -> dict[str, object]:
             "ocr": ocr.PROCESSOR_REF,
             "asr": asr.PROCESSOR_REF,
         },
+        "ocr_language_preference": list(ocr.LANGUAGE_PREFERENCE),
     }
 
 

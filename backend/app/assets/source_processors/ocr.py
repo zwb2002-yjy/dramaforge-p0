@@ -22,7 +22,17 @@ from app.assets.source_processors.contracts import (
 )
 
 PROCESSOR_REF = "tesseract"
-_LANGUAGE_PREFERENCE = ("chi_sim+eng", "chi_sim", "eng")
+# Prefer the installed Chinese scripts together; never normalize traditional
+# source text into simplified text or download a missing language pack.
+LANGUAGE_PREFERENCE = (
+    "chi_sim+chi_tra+eng",
+    "chi_sim+chi_tra",
+    "chi_sim+eng",
+    "chi_tra+eng",
+    "chi_sim",
+    "chi_tra",
+    "eng",
+)
 
 
 def processor_use(language: str) -> ProcessorUse:
@@ -87,7 +97,7 @@ def available_languages() -> set[str]:
 
 def selected_language() -> str:
     installed = available_languages()
-    for candidate in _LANGUAGE_PREFERENCE:
+    for candidate in LANGUAGE_PREFERENCE:
         parts = candidate.split("+")
         if all(part in installed for part in parts):
             return candidate
@@ -170,6 +180,7 @@ def executable() -> str | None:
 
 
 __all__ = [
+    "LANGUAGE_PREFERENCE",
     "OcrLine",
     "PROCESSOR_REF",
     "available_languages",
