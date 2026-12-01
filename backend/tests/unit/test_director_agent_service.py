@@ -131,7 +131,9 @@ async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
         assert result.status == "completed" and len(generated) == 1
 
 
-@pytest.mark.parametrize("outcome", ["fits_after_omission", "required", "exhausted", "unavailable"])
+@pytest.mark.parametrize("outcome", [
+    "fits_after_omission", "unknown_after_omission", "required", "exhausted", "unavailable",
+])
 async def test_token_window_refits_only_complete_history_and_records_the_actual_input(
     agent_world, monkeypatch, outcome,
 ):
@@ -139,6 +141,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
 
     import httpx
     from app.config import Settings
+    from app.director.agent_harness import AgentHalt
     from app.director.text_model import CapabilityTextModel
     from app.providers.contracts.text import text_request_hash
     from app.providers.litellm_adapter import LiteLLMModelAdapter
@@ -161,6 +164,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     generated = []
     receipts = []
     current_turn_id = None
+    fits_after_omission = outcome in {"fits_after_omission", "unknown_after_omission"}
 
     async def handler(request):
         body = json.loads(request.content)
@@ -174,7 +178,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             counted.append(body)
             if outcome == "unavailable":
                 code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
-            elif len(counted) == 1 or outcome != "fits_after_omission":
+            elif len(counted) == 1 or not fits_after_omission:
                 code = "DIRECTOR_TOKEN_CONTEXT_LIMIT"
             else:
                 receipt = {
@@ -191,6 +195,8 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
         assert request.url.path.endswith("/chat/completions")
         generated.append(body)
         assert text_request_hash(body["model"], body) == receipts[-1]["request_hash"]
+        if outcome == "unknown_after_omission":
+            raise httpx.ReadTimeout("synthetic lost generation response", request=request)
         return httpx.Response(200, json={
             "choices": [{"finish_reason": "stop", "message": {
                 "role": "assistant", "content": _memory_reply("按已知偏好继续。", [
@@ -219,13 +225,22 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
         return binding
 
     monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    initial_step = []
+    model_step = world.service._model_step
+
+    async def capture_initial_step(*args, **kwargs):
+        if not initial_step:
+            initial_step.append((args, kwargs))
+        return await model_step(*args, **kwargs)
+
+    monkeypatch.setattr(world.service, "_model_step", capture_initial_step)
     accepted = await accept_turn(world, thread.id, AgentRequest(
         content="本轮只讨论现在的要求", request_key="token-fit",
         limits={"context_bytes": 128000},
     ), model=binding)
     current_turn_id = accepted.turn_id
     result = await execute(world, accepted, model=binding)
-    assert len(counted) == (2 if outcome in {"fits_after_omission", "exhausted"} else 1)
+    assert len(counted) == (2 if fits_after_omission or outcome == "exhausted" else 1)
     if len(counted) == 2:
         assert counted[0]["tools"] == counted[1]["tools"]
         assert "discarded-original-sentinel" in json.dumps(counted[0], ensure_ascii=False)
@@ -240,8 +255,11 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             DirectorInvocation.turn_id == current_turn_id,
         )))
         turn = await session.get(DirectorTurn, current_turn_id)
-        if outcome == "fits_after_omission":
-            assert result.status == "completed" and result.memory_status == "updated"
+        if fits_after_omission:
+            if outcome == "fits_after_omission":
+                assert result.status == "completed" and result.memory_status == "updated"
+            else:
+                assert result.transport_status == "unknown_submission"
             assert len(generated) == len(calls) == 1
             snapshot = calls[0].request_snapshot
             actual = json.dumps({
@@ -257,11 +275,36 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             assert "original_request_json" not in snapshot
             assert "discarded-original-sentinel" not in json.dumps(snapshot, ensure_ascii=False)
             assert turn.response_summary["context"] == snapshot["context_projection"]
+            original_input_hash = calls[0].input_hash
+            original_snapshot = json.dumps(snapshot, sort_keys=True)
         else:
             assert not generated and not calls and result.transport_status != "unknown_submission"
             assert result.stop_reason == (
                 "DIRECTOR_TOKEN_COUNT_UNAVAILABLE" if outcome == "unavailable" else "context_limit"
             )
+    if fits_after_omission:
+        # Exercise the invocation read path with a recovered lease, before a
+        # worker would finish its turn. Source/model checks and fingerprint
+        # comparison remain real; no new preflight may be used for this call.
+        async def recovered_guard(session, turn_id, _lease):
+            return await world.service._turn(session, turn_id)
+
+        monkeypatch.setattr(world.service, "_guard", recovered_guard)
+        args, kwargs = initial_step[0]
+        if outcome == "unknown_after_omission":
+            with pytest.raises(AgentHalt) as pending:
+                await model_step(*args, **kwargs)
+            assert pending.value.reason == "unknown_submission"
+        else:
+            restored = await model_step(*args, **kwargs)
+            assert json.loads(restored.text)["answer"] == "按已知偏好继续。"
+        assert len(counted) == 2 and len(generated) == 1
+        async with world.factory() as session:
+            [saved] = list(await session.scalars(select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == current_turn_id,
+            )))
+            assert saved.input_hash == original_input_hash
+            assert json.dumps(saved.request_snapshot, sort_keys=True) == original_snapshot
 
 
 async def test_plain_conversation_discovers_and_reads_original_confirmed_plan(agent_world):
