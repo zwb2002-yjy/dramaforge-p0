@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from math import gcd
@@ -20,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, User
+from app.access.models import Project, User, Workspace
 from app.assets.script_import import parse_script_markdown, parse_serial_draft
 from app.contracts.delivered_film import (
     DELIVERED_FILM_INPUT,
@@ -55,7 +56,9 @@ from app.director.agent_sources import (
     freeze_media_context_sources,
     merge_source_bases,
     read_source_basis,
+    require_plan_sources,
 )
+from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import (
     FLOW_TERMINAL_STATUSES,
     DirectorBusinessFlowInstance,
@@ -124,11 +127,14 @@ from app.director.delivered_film import (
     retained_film_deliveries,
 )
 from app.director.film_revision import (
+    FilmPlanSectionInput,
+    FilmPlanSectionRead,
     FilmRevisionBase,
     FilmRevisionDiff,
     FilmRevisionInput,
     FilmRevisionProviderCalls,
     describe_formal_revision,
+    read_film_plan_section,
     revise_film_plan,
 )
 from app.director.goal_limits import reserved_production_calls
@@ -208,6 +214,19 @@ class PlanConfirmation(BaseModel):
     plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     expected_run_revision: int = Field(strict=True, ge=1)
     expected_control_epoch: int = Field(strict=True, ge=0)
+
+
+@dataclass(frozen=True)
+class ConfirmedFilmPlanRead:
+    """A bounded read plus private provenance for rechecking later model submissions.
+
+    Only ``master_run_id`` and ``page`` belong in a tool response. ``source_basis``
+    stays with the caller's internal tool receipt and submission checks.
+    """
+
+    master_run_id: UUID
+    page: FilmPlanSectionRead
+    source_basis: AgentSourceBasis
 
 
 def _canonical(value: object) -> str:
@@ -464,6 +483,100 @@ class MasterRunService:
                     DirectorMasterRunPlan.project_id == self._project.id,
                 )
             ),
+        )
+
+    async def read_confirmed_film_plan(
+        self, run_id: UUID, *, thread_id: UUID, model_resolution: dict[str, object],
+        content_bytes: int = 4096,
+    ) -> ConfirmedFilmPlanRead:
+        """Read the bounded directory of this goal's current confirmed plan.
+
+        This does not bind the conversation to a goal or grant revision authority.
+        The returned base identifies the immutable plan for subsequent page reads.
+        """
+        run = await self._session.scalar(select(DirectorMasterRun).where(
+            DirectorMasterRun.id == run_id,
+            DirectorMasterRun.project_id == self._project.id,
+            DirectorMasterRun.workspace_id == self._project.workspace_id,
+            DirectorMasterRun.actor_id == self._actor.id,
+            DirectorMasterRun.source_thread_id == thread_id,
+        ).execution_options(populate_existing=True))
+        if run is None or run.current_plan_id is None:
+            raise NotFoundError("confirmed film plan not found")
+        plan = await self._session.scalar(select(DirectorMasterRunPlan).where(
+            DirectorMasterRunPlan.id == run.current_plan_id,
+            DirectorMasterRunPlan.master_run_id == run.id,
+            DirectorMasterRunPlan.project_id == self._project.id,
+        ).execution_options(populate_existing=True))
+        if plan is None:
+            raise NotFoundError("confirmed film plan not found")
+        return await self.read_confirmed_film_plan_section(
+            run_id, thread_id=thread_id, model_resolution=model_resolution,
+            content_bytes=content_bytes,
+            request=FilmPlanSectionInput(
+                base=FilmRevisionBase(
+                    kind="accepted", plan_id=plan.id, plan_revision=plan.revision,
+                    plan_hash=plan.plan_hash, run_revision=run.revision,
+                ),
+                section="index",
+            ),
+        )
+
+    async def read_confirmed_film_plan_section(
+        self, run_id: UUID, *, thread_id: UUID, request: FilmPlanSectionInput,
+        model_resolution: dict[str, object], content_bytes: int = 4096,
+    ) -> ConfirmedFilmPlanRead:
+        """Read an exact previously confirmed plan, never substitute the latest one.
+
+        ``base.run_revision`` records the directory read, not a control precondition:
+        progress, pause or replacement cannot change the immutable page being read.
+        Revision commands retain their separate, stricter admission path.
+        """
+        if request.base.kind != "accepted":
+            raise ValidationAppError("只读入口仅接受已确认方案的精确引用。")
+        plan = await self._session.scalar(
+            select(DirectorMasterRunPlan)
+            .join(DirectorMasterRun, DirectorMasterRun.id == DirectorMasterRunPlan.master_run_id)
+            .join(Workspace, Workspace.id == DirectorMasterRun.workspace_id)
+            .join(DirectorThread, DirectorThread.id == DirectorMasterRun.source_thread_id)
+            .join(DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref)
+            .join(DirectorProposal, DirectorProposal.id == DirectorProposalItem.proposal_id)
+            .where(
+                DirectorMasterRun.id == run_id,
+                DirectorMasterRun.project_id == self._project.id,
+                DirectorMasterRun.workspace_id == self._project.workspace_id,
+                DirectorMasterRun.actor_id == self._actor.id,
+                DirectorMasterRun.source_thread_id == thread_id,
+                Workspace.owner_user_id == self._actor.id,
+                DirectorThread.project_id == self._project.id,
+                DirectorThread.created_by == self._actor.id,
+                DirectorThread.scope_type == "project",
+                DirectorThread.scope_entity_id == self._project.id,
+                DirectorMasterRunPlan.id == request.base.plan_id,
+                DirectorMasterRunPlan.project_id == self._project.id,
+                DirectorMasterRunPlan.created_by_actor_id == self._actor.id,
+                DirectorMasterRunPlan.schema_version == COMPLETE_FILM_SCHEMA,
+                DirectorProposalItem.project_id == self._project.id,
+                DirectorProposal.project_id == self._project.id,
+                DirectorProposal.thread_id == thread_id,
+                DirectorProposal.created_by == self._actor.id,
+            ).execution_options(populate_existing=True)
+        )
+        if plan is None:
+            raise NotFoundError("confirmed film plan not found")
+        if (
+            plan.revision != request.base.plan_revision or plan.plan_hash != request.base.plan_hash
+            or not await self._plan_confirmed(plan, lock=False)
+        ):
+            raise _state_conflict("MASTER_RUN_PLAN_STALE", "已确认方案引用不匹配或确认依据已失效。")
+        basis = await require_plan_sources(
+            self._session, plan=plan, project=self._project, actor_id=self._actor.id,
+            thread_id=thread_id, model_resolution=model_resolution,
+        )
+        film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
+        return ConfirmedFilmPlanRead(
+            master_run_id=run_id, source_basis=basis,
+            page=read_film_plan_section(film, request=request, content_bytes=content_bytes),
         )
 
     # ----- goal creation ---------------------------------------------------
