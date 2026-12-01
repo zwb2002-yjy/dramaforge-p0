@@ -131,8 +131,10 @@ ToolCall 校验 name/version/schema/args 完整身份，重复读取原回执；
 只增加摘要，不覆盖已确认取消或失败。参数审计脱敏，公开活动只有 hash、版本、状态、耗时。
 Agent 提案通过专用的读取/Apply HTTP 接线进入现有 ProposalService；Apply 仍为显式用户
 操作，重复采用不二次改写，目标版本已变则拒绝覆盖，不创建 NodeRun 或 ProviderOperation。
-更多类型提案、自动 Workflow 交接、ThreadSummary 与 MCP
-仍按后续合同扩展，不因基础循环接通而宣称全部完成。依赖顺序见
+当前工具已覆盖单镜提示词及完整成片计划提案、计划分段读取与局部改稿。完整方案经明确
+确认后由现有 MasterRun / BusinessFlow 和领域服务持续执行；这不表示任意提案都会自动
+交接，也不表示现用工作台或真实模型已验收。ThreadSummary、按具体模型窗口计算的输入
+token 预算与可选 MCP 尚未实现；当前使用完整轮次裁剪、受控历史回读和字节上限。扩展合同见
 [ARCHITECTURE_MAPPING §5](ARCHITECTURE_MAPPING.md#director-agent-sequence)。
 
 ## 状态权威

@@ -146,18 +146,20 @@ fast jobs。专项 Agent只执行本切片聚焦回归，主 Agent按 DEVELOPMEN
 <a id="director-agent-sequence"></a>
 ## 5. Director Agent 的依赖顺序与当前范围
 
-当前已在 LangGraph 上增加 API 同步 Agent 工具循环：消息工具协议、七个领域读取、
-单镜头提示词待采纳提案、Skills 冻结上下文、独立控制与调用审计已接入。
-P2b 当前媒体能力检查和纯编译预览通过中立端口接线；上下文完整组压缩及工具中断审计已接入。
-任意文本模型目录工具、其余提案类型、P4 自动交接、ThreadSummary 与 MCP 尚未实现；
-下表是完整扩展合同，不能整体标记完成。现状与目标合同统一见
+当前 Agent 由 HTTP 持久受理后交 Director Worker 领取，在 LangGraph 中运行有界工具循环。
+项目、场镜、素材、目标、执行回执、历史、创作方法和模型合同读取，以及单镜提示词、完整
+成片计划提案、方案分段读取和局部改稿已接入。媒体能力检查和纯编译预览通过中立端口接线；
+上下文完整组压缩、独立控制与调用审计继续保留。完整方案经用户明确确认后进入现有
+MasterRun / BusinessFlow 持续执行，不把所有提案概括为尚无交接，也不扩展成任意提案自动执行。
+ThreadSummary、按具体模型窗口计算的输入 token 预算与可选 MCP 尚未实现。
+下表保留扩展能力的合同索引，不是当前缺失清单或完成记录。现状与目标合同统一见
 [DIRECTOR_RUNTIME](DIRECTOR_RUNTIME.md#director-agent-target)；模型能力查询、无副作用
 编译预览与生成快照已有授权 service/API，可复用，不重建同名能力。
 
 | 顺序 | 交付范围 | 独立验收与退出边界 |
 |---|---|---|
 | P1 类型合同 | 既有 TextModelPort 增补 generate_turn；中立消息/工具/结果 DTO、ToolRegistry/Executor、LiteLLM 归一化；无迁移与 loop | call_id/usage/stop_reason 往返、非法 JSON/extra/工具名/version/scope/超大结果拒绝，旧 structured 调用回归；新接口未注册生产 |
-| P2a 只读循环 | API 同步 message + GET/stop、Turn/thread 关联、lease/control、工具审计与 RLS；复用 Project、Scene/Shot、Asset 读取 | 不同模型工具序列、错误反馈后纠正、上限/取消/重启/未知提交/压缩；零生产事实写入；停新受理仍保留审计读取 |
+| P2a 只读循环 | HTTP 持久受理与 Worker 领取、GET/stop、Turn/thread 关联、lease/control、工具审计与 RLS；复用 Project、Scene/Shot、Asset 读取 | 不同模型工具序列、错误反馈后纠正、上限/取消/重启/未知提交/压缩；零生产事实写入；停新受理仍保留审计读取 |
 | P2b 模型工具 | 对现有 ModelInspectionService、compile_preview、冻结快照增加工具接线 | 精确 revision、ordered references、native 参数正负测、语义 hash；零 Provider HTTP/NodeRun/Operation/token 写入；合同通过不等于账号/传输就绪 |
 | P3 提案 | 复用 proposal_creation/service/typed commands，仅创建 Proposal | 真实 ID、幂等、stale/跨项目/非法 operation 拒绝；超时查 receipt；Apply/部分接受/拒绝仍归用户，撤下工具后提案仍可处理 |
 | P4 Workflow 交接 | 接受后独立委托，创建关联的 Workflow Turn，复用现有授权/稳定 command_key/事件与 LangGraph | 一次授权最多受理原命令；乱序/重复事件、stop race、fencing、Worker 重启与未知提交无额外 Create；Manual 不依赖导演运行 |
@@ -332,6 +334,9 @@ AC-14 的视觉预览与导出允许编码压缩、浏览器字体栅格化差�
 | 工作台 | frontend/src/features/script/CreativeDirectionPanel.tsx、features/director/、components/workstation/ | 同一对话中的方案、修改、进度和交付；界面只投影真实状态，保留草稿与项目隔离 |
 | 部署与验证 | Compose、maintenance、scripts/run_quality_in_docker.ps1 | 同候选构建/运行身份，真实低权 PG、Windows 与恢复证据；定向结果不冒充 Full 或发布 |
 
-N13 的持续成片源码尚未在现用工作台验收。当前剩余差距包括长方案的有界读取和无损局部修改、计划派生内容的来源许可闭包、真实跨集异步交付，以及最终性能与目标机验收。精确状态仅在 EXECUTION_STATUS 更新。
+N13 的持续成片源码尚未在现用工作台验收。有界方案读取、typed 局部修改、来源许可桥和
+跨集交付已有源码及分组证据；仍须在同一候选上收口完整旅程、在制及交付后改稿、来源撤权
+与恢复验证。真实模型效果、最终性能与目标机验收不能由这些局部结果代替。精确状态仅在
+EXECUTION_STATUS 更新。
 
 来源复核须覆盖内联内容、分页工具、工具回执重放、普通历史和实际模型提交，不能只给当前轮研究附件加检查。未知来源拒绝正文送模，真实外发恢复另行复核。新付费媒体、正式部署和发布仍沿当前具体授权范围。

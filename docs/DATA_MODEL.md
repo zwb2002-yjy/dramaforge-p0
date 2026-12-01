@@ -1097,16 +1097,20 @@ NodeRun与Attempt图示表达引用：一个attempt至多关联一个NodeRun；�
 以下定义存储形状，解析算法/分块/质量在D4，HTTP响应模型在D7；不能因API未冻结而在数据库写无版本对象。
 正文与定位hash采用schema_version+完整规范化payload（含引用身份），禁止NaN、无效Unicode和未经解释的时间值。
 
-SourceFragment.locator判别联合（所有序号从0开始，区间end不包含；页码page_index从0开始）：
+SourceFragment.locator 的 schema 2 定位（序号从 0 开始，区间 end 不包含；历史版本按原身份读取）：
 - paragraph：{kind,paragraph_start:int>=0,paragraph_end:int>start,char_start:int>=0,char_end:int>=start}；
-- page_region：{kind,page_index:int>=0,bbox:[x0,y0,x1,y1]}，坐标归一化0..1且x0<x1/y0<y1；
-- image_region：{kind,bbox:[x0,y0,x1,y1]}，同归一化规则；
+- page_region：{kind,page_start:int>=0,page_end:int>start,char_start:int>=0,char_end:int>=start}；
+  原生 PDF 文本按页定位，不虚构 bbox。OCR 另含 bbox:{x,y,width,height} 与 raster_dpi，
+  bbox 使用该 DPI 栅格化页面的左上角像素坐标；
+- image_region：{kind,frame:int>=0,bbox:{x,y,width,height},image_width,image_height,char_start,char_end}；
+  bbox 使用已应用方向变换的图像左上角像素坐标，尺寸与变换证据随原片段保留；
 - time_range：{kind,start_ms:int>=0,end_ms:int>start,track:string,frame_time_ms?:int}，
   frame时间在区间内，不以ASR文本的字符位置冒充视频位置；
 - table_cells：{kind,sheet:string,row_start:int>=0,row_end:int>start,column_start:int>=0,column_end:int>start}。
 
-DOCX段落/表格各自使用对应locator；一个Fragment不混两种坐标。PDF无区域定位时允许明确整页bbox，
-不能编造精确词框。legacy旧excerpts无法可靠定位时在Extraction.coverage标location_unverified，
+DOCX段落/表格各自使用对应locator；一个Fragment不混两种坐标。PDF原生文本与OCR均保留真实页码，
+不能把缺失区域框补造成精确词框，也不能将像素框解释成0..1归一化坐标。
+legacy旧excerpts无法可靠定位时在Extraction.coverage标location_unverified，
 不能声称“引用精确页码通过”；保持原locators供人工复核，迁移遇未知种类中止转换而不丢原值。
 
 ResearchRevision.body必含schema_version=1、claim_type=fact|interpretation|creative_suggestion，
