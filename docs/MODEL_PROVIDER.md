@@ -34,12 +34,15 @@ Director 送入文本模型的上下文快照最多 512 KiB（UTF-8 字节）。
 用户明确配置 `strict` 时，当前唯一计数 profile 为 `vllm_chat_render_text_v1`，
 限定同一受控 vLLM 0.24.0 文本 Chat 部署。版本依据固定为
 [`ee0da84` 的 render 实现](https://github.com/vllm-project/vllm/blob/ee0da84ab9e04ac7610e28580af62c365e898389/vllm/entrypoints/serve/render/serving.py)。
+计数复用固定 Proxy 实际的纯消息、参数和请求转换，只支持其选中的 generic OpenAI handler；
+特殊 handler 在 render 前明确拒绝，不按模型名猜测窗口或把不同转换视为等价。
 配置保存窗口、输出能力、tokenizer 配置 hash、计数方法版本与不含秘密的部署证据引用；
 实际使用时核对同一上游的版本、模型卡窗口及 tokenizer 配置。元数据不可读或不匹配时拒绝。
 这些检查依赖运营者管理的固定部署，不把任意服务自报版本当作全部部署参数或账户验证。
 
 计数通过既有内部 Proxy 的受限预检入口进行，只访问已保存基地址的固定 render 路径，
 沿用原来源、目的地、连接和凭据权限；不接受另填计数 URL、不跟随重定向。完整实际消息、
+预检路由与所选模型均须在已认证数据密钥的权限内；冻结身份正确不替代密钥模型范围。
 工具调用/结果、工具定义和输出 schema 参与计数；当前 profile 不接受媒体、模板覆盖或截断。
 render 返回的 token IDs 只用于计算数量，不作为新日志保存。输入量及原输出预留须同时满足
 共享窗口和声明的独立上限；上游自动缩小输出预留不能让超限请求变成通过。
