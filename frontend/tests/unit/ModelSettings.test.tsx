@@ -132,6 +132,18 @@ function gatewayConnection(
   };
 }
 
+const STRICT_CONTEXT_BUDGET: NonNullable<GatewayModelWrite["context_budget"]> = {
+  mode: "strict",
+  counter_profile: "vllm_chat_render_text_v1",
+  counter_version: "vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
+  context_window_tokens: 32768,
+  max_input_tokens: 24576,
+  max_output_tokens: 8192,
+  reserved_output_tokens: 4096,
+  tokenizer_config_hash: "c".repeat(64),
+  deployment_evidence_ref: "受控部署版本 deployment-20261202",
+};
+
 function probe(status: "passed" | "failed", ids: string[], http_status = 200) {
   return {
     probe_id: "p1",
@@ -530,6 +542,11 @@ describe("GatewayModelEditor", () => {
         expect(within(panel).getByLabelText("服务地址")).toHaveValue("https://my-text.test/v1"),
       );
       expectSelectValue(within(panel).getByLabelText("协作方式"), contractProfile);
+      expectSelectValue(within(panel).getByLabelText("模型窗口检查"), "unverified");
+      expect(within(panel).getByText(/模型窗口未核验/)).toHaveTextContent(
+        "不提供严格 token 窗口保证",
+      );
+      expect(within(panel).queryByLabelText("上下文窗口（tokens）")).not.toBeInTheDocument();
       expect(calls.every((call) => call.method === "GET")).toBe(true);
       fireEvent.change(within(panel).getByLabelText("连接名称"), {
         target: { value: "地方文化文本服务" },
@@ -604,6 +621,108 @@ describe("GatewayModelEditor", () => {
     expect(within(panel).getByLabelText("API Key")).toHaveValue("");
     expect(calls.some((call) => call.url.endsWith("/gateway/credential"))).toBe(false);
     expect(calls.some((call) => call.url.endsWith("/probes"))).toBe(false);
+  });
+
+  it("saves an explicit strict budget as a new configuration and preserves a failed request", async () => {
+    const saved = gatewayConnection("chat_tools_v1");
+    let attempts = 0;
+    let configured = false;
+    const strictSaved = {
+      ...saved,
+      connection_revision_id: "revision-2",
+      gateway_ref: { ...saved.gateway_ref!, context_budget: STRICT_CONTEXT_BUDGET },
+    };
+    const calls = mockApi(({ method, url }) => {
+      if (url.endsWith("/gateway/configuration"))
+        return json({
+          base_url: "https://controlled-vllm.test/v1",
+          contract_profile: "chat_tools_v1",
+          ...(configured && { context_budget: STRICT_CONTEXT_BUDGET }),
+        });
+      if (method === "PUT" && url.endsWith(`/provider-connections/${CONN}/gateway`)) {
+        attempts += 1;
+        if (attempts === 1)
+          return json({ code: "VALIDATION_ERROR", detail: "配置未保存" }, 422);
+        configured = true;
+        return json(strictSaved);
+      }
+      if (method === "PATCH" && url.endsWith(`/provider-connections/${CONN}`))
+        return json({ ...strictSaved, display_name: "已登记的文本服务" });
+      return undefined;
+    });
+    wrap(<GatewayModelEditor workspaceId={WS} connection={saved} />);
+    const panel = screen.getByRole("region", { name: "LLM 配置" });
+    await waitFor(() =>
+      expect(within(panel).getByLabelText("服务地址")).toHaveValue(
+        "https://controlled-vllm.test/v1",
+      ),
+    );
+    await selectValue(within(panel).getByLabelText("模型窗口检查"), "strict");
+    expect(within(panel).getByLabelText("输出预留（tokens）")).toHaveValue(4096);
+    expect(within(panel).getByText(/暂不接受图片/)).toHaveTextContent(
+      "填写或保存此配置不表示已通过运行核验",
+    );
+    fireEvent.click(within(panel).getByRole("button", { name: "保存 LLM 配置" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("正整数 token 上限");
+    expect(attempts).toBe(0);
+    for (const [label, value] of [
+      ["上下文窗口（tokens）", "32768"],
+      ["输入上限（tokens，可选）", "24576"],
+      ["最大输出（tokens）", "8192"],
+      ["分词器配置 SHA-256", "c".repeat(64)],
+      ["受控部署核验依据", "受控部署版本 deployment-20261202"],
+    ])
+      fireEvent.change(within(panel).getByLabelText(label), { target: { value } });
+    fireEvent.click(within(panel).getByRole("button", { name: "保存 LLM 配置" }));
+    await waitFor(() =>
+      expect(within(panel).getByRole("alert")).toHaveTextContent("需重新填写 Key"),
+    );
+    expect(attempts).toBe(0);
+    fireEvent.change(within(panel).getByLabelText("API Key"), {
+      target: { value: "fixture-key" },
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "保存 LLM 配置" }));
+    await waitFor(() => expect(within(panel).getByRole("alert")).toHaveTextContent("配置未保存"));
+    expectSelectValue(within(panel).getByLabelText("模型窗口检查"), "strict");
+    expect(within(panel).getByLabelText("上下文窗口（tokens）")).toHaveValue(32768);
+    expect(within(panel).getByLabelText("API Key")).toHaveValue("fixture-key");
+    fireEvent.click(within(panel).getByRole("button", { name: "保存 LLM 配置" }));
+    await within(panel).findByText("配置已核验，上游生成尚未验证。");
+    const writes = calls.filter((call) => call.method === "PUT" && call.url.endsWith("/gateway"));
+    expect(writes).toHaveLength(2);
+    expect(writes[0].body).toEqual(writes[1].body);
+    expect(writes[1].body).toMatchObject({
+      context_budget: STRICT_CONTEXT_BUDGET,
+      contract_profile: "chat_tools_v1",
+      base_url: "https://controlled-vllm.test/v1",
+      api_key: "fixture-key",
+    });
+    expect(within(panel).getByLabelText("API Key")).toHaveValue("");
+    fireEvent.change(within(panel).getByLabelText("连接名称"), {
+      target: { value: "已登记的文本服务" },
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "保存 LLM 配置" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "PATCH")).toBe(true));
+    expect(attempts).toBe(2);
+    expect(calls.some((call) => /probes|completions|tokenize/.test(call.url))).toBe(false);
+  });
+
+  it("keeps an uncertain strict configuration frozen until its original request is reconciled", async () => {
+    const saved = gatewayConnection("chat_tools_v1");
+    saved.gateway_ref = {
+      ...saved.gateway_ref!,
+      state: "unknown",
+      context_budget: STRICT_CONTEXT_BUDGET,
+    };
+    const calls = mockApi(() => undefined);
+    wrap(<GatewayModelEditor workspaceId={WS} connection={saved} />);
+    const panel = screen.getByRole("region", { name: "LLM 配置" });
+    expectSelectValue(within(panel).getByLabelText("模型窗口检查"), "strict");
+    expect(within(panel).getByLabelText("模型窗口检查")).toBeDisabled();
+    expect(within(panel).getByLabelText("上下文窗口（tokens）")).toBeDisabled();
+    expect(within(panel).getByLabelText("分词器配置 SHA-256")).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: "保存 LLM 配置" })).toBeDisabled();
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
   });
 });
 

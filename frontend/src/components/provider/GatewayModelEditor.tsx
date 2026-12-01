@@ -15,6 +15,78 @@ import { Button, Dialog, Field, Input, Select } from "../ui";
 import { probeErrorText } from "./providerSetup";
 import { useWorkspaceTextModel } from "./useWorkspaceTextModel";
 
+type TextContextContract = NonNullable<GatewayModelWrite["context_budget"]>;
+const UNVERIFIED_BUDGET: TextContextContract = {
+  mode: "unverified",
+  counter_profile: null,
+  counter_version: null,
+  context_window_tokens: null,
+  max_input_tokens: null,
+  max_output_tokens: null,
+  reserved_output_tokens: 4096,
+  tokenizer_config_hash: null,
+  deployment_evidence_ref: null,
+};
+const TOKEN_FIELDS = [
+  ["context_window_tokens", "上下文窗口（tokens）"],
+  ["max_input_tokens", "输入上限（tokens，可选）"],
+  ["max_output_tokens", "最大输出（tokens）"],
+  ["reserved_output_tokens", "输出预留（tokens）"],
+] as const;
+type TokenField = (typeof TOKEN_FIELDS)[number][0];
+type ContextBudgetDraft = Record<TokenField, string> & {
+  mode: NonNullable<TextContextContract["mode"]>;
+  tokenizer_config_hash: string;
+  deployment_evidence_ref: string;
+};
+
+function budgetDraft(value: TextContextContract): ContextBudgetDraft {
+  return {
+    mode: value.mode ?? "unverified",
+    context_window_tokens: String(value.context_window_tokens ?? ""),
+    max_input_tokens: String(value.max_input_tokens ?? ""),
+    max_output_tokens: String(value.max_output_tokens ?? ""),
+    reserved_output_tokens: String(value.reserved_output_tokens ?? 4096),
+    tokenizer_config_hash: value.tokenizer_config_hash ?? "",
+    deployment_evidence_ref: value.deployment_evidence_ref ?? "",
+  };
+}
+
+function contextBudgetFromDraft(draft: ContextBudgetDraft): TextContextContract {
+  if (draft.mode === "unverified") return { ...UNVERIFIED_BUDGET };
+  const tokens = (field: TokenField, optional = false) => {
+    const raw = draft[field].trim();
+    if (!raw && optional) return null;
+    const value = Number(raw);
+    if (!raw || !Number.isSafeInteger(value) || value <= 0 || value > 2147483647)
+      throw new Error("请填写不超过 2147483647 的正整数 token 上限；输入上限可留空。");
+    return value;
+  };
+  const contextWindow = tokens("context_window_tokens")!;
+  const maxInput = tokens("max_input_tokens", true);
+  const maxOutput = tokens("max_output_tokens")!;
+  const reserved = tokens("reserved_output_tokens")!;
+  if (reserved > maxOutput || maxOutput > contextWindow || (maxInput ?? 0) > contextWindow)
+    throw new Error("输出预留不得超过最大输出，最大输出和输入上限不得超过上下文窗口。");
+  const tokenizerHash = draft.tokenizer_config_hash.trim();
+  if (!/^[0-9a-f]{64}$/.test(tokenizerHash))
+    throw new Error("请填写该受控部署的分词器配置 SHA-256（64 位小写十六进制）。");
+  const evidence = draft.deployment_evidence_ref.trim();
+  if (!evidence || evidence.length > 240)
+    throw new Error("请填写受控部署的核验依据，最多 240 个字符。");
+  return {
+    mode: "strict",
+    counter_profile: "vllm_chat_render_text_v1",
+    counter_version: "vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
+    context_window_tokens: contextWindow,
+    max_input_tokens: maxInput,
+    max_output_tokens: maxOutput,
+    reserved_output_tokens: reserved,
+    tokenizer_config_hash: tokenizerHash,
+    deployment_evidence_ref: evidence,
+  };
+}
+
 /** The same form creates and edits LLM references; upstream secrets never read back. */
 export function GatewayModelEditor({
   workspaceId,
@@ -42,6 +114,7 @@ export function GatewayModelEditor({
   const [contractProfile, setContractProfile] = useState<
     GatewayModelWrite["contract_profile"] | null
   >(null);
+  const [editedBudget, setEditedBudget] = useState<ContextBudgetDraft | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [requestId, setRequestId] = useState(() => globalThis.crypto.randomUUID());
   const [message, setMessage] = useState<string | null>(null);
@@ -61,6 +134,11 @@ export function GatewayModelEditor({
   const savedContract =
     row?.gateway_ref?.contract_profile ?? config.data?.contract_profile ?? "chat_text_v1";
   const contractValue = contractProfile ?? savedContract;
+  const savedBudget = {
+    ...UNVERIFIED_BUDGET,
+    ...(row?.gateway_ref?.context_budget ?? config.data?.context_budget),
+  };
+  const budgetValue = editedBudget ?? budgetDraft(savedBudget);
   const pending = row?.gateway_ref?.state !== "ready" && Boolean(row);
   const uncertain = pending && row?.gateway_ref?.state !== "reserved";
   const refresh = async () => {
@@ -79,6 +157,7 @@ export function GatewayModelEditor({
       setUrl(null);
       setModelId(null);
       setContractProfile(null);
+      setEditedBudget(null);
       setRequestId(globalThis.crypto.randomUUID());
       setMessage("配置已核验，上游生成尚未验证。");
       onConnectionCreated?.(saved);
@@ -91,16 +170,18 @@ export function GatewayModelEditor({
     retry: false,
     mutationFn: async () => {
       if (!nameValue.trim()) throw new Error("请填写连接名称");
+      const contextBudget = editedBudget ? contextBudgetFromDraft(editedBudget) : savedBudget;
       const targetChanged =
         !row ||
         pending ||
         urlValue.trim() !== config.data?.base_url ||
         modelValue.trim() !== row.gateway_ref?.remote_model_id ||
-        contractValue !== savedContract;
+        contractValue !== savedContract ||
+        JSON.stringify(contextBudget) !== JSON.stringify(savedBudget);
       if (targetChanged) {
         if (!urlValue.trim() || !modelValue.trim() || !apiKey.trim())
           throw new Error(
-            "请填写服务地址、真实模型 ID 和 Key；更换地址、模型或协作方式时需重新填写 Key。",
+            "请填写服务地址、真实模型 ID 和 Key；更换地址、模型、协作方式或窗口检查配置时需重新填写 Key。",
           );
         return saveGatewayModel(
           workspaceId,
@@ -111,6 +192,7 @@ export function GatewayModelEditor({
             model_id: modelValue.trim(),
             api_key: apiKey,
             contract_profile: contractValue,
+            context_budget: contextBudget,
           },
           row?.id,
         );
@@ -245,6 +327,78 @@ export function GatewayModelEditor({
         工具协作需要兼容文本服务支持工具调用与结果回传。此选择声明服务能力，不代表已通过真实调用验证。
       </p>
       <Field>
+        模型窗口检查
+        <Select
+          aria-label="模型窗口检查"
+          value={budgetValue.mode}
+          disabled={busy || uncertain}
+          onChange={(value) => {
+            if (value === "unverified" || value === "strict")
+              setEditedBudget({ ...budgetValue, mode: value });
+          }}
+          options={[
+            { value: "unverified", label: "未核验" },
+            { value: "strict", label: "严格检查（受控 vLLM 0.24.0）" },
+          ]}
+        />
+      </Field>
+      {budgetValue.mode === "strict" ? (
+        <>
+          <p className="muted">
+            仅适用于同一受控 vLLM 0.24.0 部署的文本、工具和结构化输出请求，暂不接受图片。
+            每次生成前核对计数与部署配置；填写或保存此配置不表示已通过运行核验。
+          </p>
+          {TOKEN_FIELDS.map(([field, label]) => (
+            <Field key={field}>
+              {label}
+              <Input
+                aria-label={label}
+                type="number"
+                min={1}
+                max={2147483647}
+                step={1}
+                value={budgetValue[field]}
+                disabled={busy || uncertain}
+                onChange={(event) =>
+                  setEditedBudget({ ...budgetValue, [field]: event.target.value })
+                }
+              />
+            </Field>
+          ))}
+          <Field>
+            分词器配置 SHA-256
+            <Input
+              aria-label="分词器配置 SHA-256"
+              value={budgetValue.tokenizer_config_hash}
+              maxLength={64}
+              disabled={busy || uncertain}
+              onChange={(event) =>
+                setEditedBudget({ ...budgetValue, tokenizer_config_hash: event.target.value })
+              }
+            />
+          </Field>
+          <Field>
+            受控部署核验依据
+            <Input
+              aria-label="受控部署核验依据"
+              value={budgetValue.deployment_evidence_ref}
+              maxLength={240}
+              disabled={busy || uncertain}
+              onChange={(event) =>
+                setEditedBudget({ ...budgetValue, deployment_evidence_ref: event.target.value })
+              }
+            />
+          </Field>
+          <p className="muted">
+            计数会向该连接原目的地发送请求内容，仍须满足项目的来源与外发许可。
+          </p>
+        </>
+      ) : (
+        <p role="status">
+          模型窗口未核验。此连接沿用现有字节限制，不提供严格 token 窗口保证。
+        </p>
+      )}
+      <Field>
         API Key
         <Input
           aria-label="API Key"
@@ -257,7 +411,7 @@ export function GatewayModelEditor({
         />
       </Field>
       <p className="muted">
-        保存和核验配置不会生成内容。更换地址、模型或协作方式会创建新版本，保留旧执行记录。
+        保存和核验配置不会生成内容。更换地址、模型、协作方式或窗口检查配置会创建新版本，保留旧执行记录。
       </p>
       {row?.gateway_ref && <code>{row.gateway_ref.remote_model_id}</code>}
       {config.isError && <p role="alert">配置读取失败，请核验连接。</p>}
