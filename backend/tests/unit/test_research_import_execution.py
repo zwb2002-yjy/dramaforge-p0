@@ -25,7 +25,7 @@ from app.storage.minio_store import InMemoryObjectStore
 
 
 @pytest.fixture
-async def execution(session):
+async def execution(session, request):
     actor = User(email=f"exec-{uuid4()}@example.com", display_name="E", password_hash="x")
     session.add(actor)
     await session.flush()
@@ -41,7 +41,7 @@ async def execution(session):
     )
     revision = await files.upload(
         filename="地方志.txt",
-        data="古桥始建于明代。\n桥体为石拱结构。".encode(),
+        data=request.param.encode(),
         mime_type="text/plain",
         request_key="exec-upload",
     )
@@ -67,7 +67,16 @@ async def execution(session):
     }
 
 
-async def test_execute_publishes_typed_findings_and_candidates(execution, monkeypatch):
+@pytest.mark.parametrize(
+    ("execution", "complete"),
+    [
+        ("古桥始建于明代。\n桥体为石拱结构。", True),
+        ("古桥始建于明代。" + "志" * 2000 + "\n桥体为石拱结构。", False),
+    ],
+    indirect=["execution"],
+    ids=["complete", "truncated-fragment"],
+)
+async def test_execute_publishes_typed_findings_and_candidates(execution, complete, monkeypatch):
     world = execution
     session = world["session"]
     preview = await ResearchAnalysisService(
@@ -157,7 +166,10 @@ async def test_execute_publishes_typed_findings_and_candidates(execution, monkey
         schema_repair_count=0,
     )
 
+    model_contexts = []
+
     async def fake_generate(self, **kwargs):
+        model_contexts.append(kwargs["context_payload"])
         return text_transport.StructuredDirectorTextResult(
             value=output, turn=claimed, evidence=evidence, turn_created=False
         )
@@ -175,7 +187,18 @@ async def test_execute_publishes_typed_findings_and_candidates(execution, monkey
     analysis = await service.read_analysis(publication.analysis_id)
     assert analysis.category_outcomes["summary"]["output_count"] == 1
     assert analysis.category_outcomes["timeline"]["outcome"] == "none"
-    assert analysis.coverage["units_total"] == 2 and analysis.coverage["complete"] is True
+    assert len(model_contexts) == 1
+    assert model_contexts[0]["coverage"] == analysis.coverage
+    assert analysis.coverage["units_total"] == 2 and analysis.coverage["complete"] is complete
+    if complete:
+        assert analysis.coverage["units_processed"] == 2
+        assert analysis.coverage["omitted_reasons"] == []
+    else:
+        assert analysis.coverage["units_processed"] == 1
+        assert analysis.coverage["omitted_units"] == 1
+        assert analysis.coverage["omitted_reasons"] == ["fragment_text_limit"]
+        assert model_contexts[0]["fragments"][0]["text_truncated"] is True
+        assert len(model_contexts[0]["fragments"][0]["text"]) == 2000
     rows, total = await service.list_analysis_results(publication.analysis_id)
     assert total == 2
     assert {row[0].category for row in rows} == {"summary", "person"}

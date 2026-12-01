@@ -32,7 +32,7 @@ from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
 from app.providers.model_profiles.slots import ModelSlot
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, ValidationAppError
 
 MAX_CONTEXT_FRAGMENTS = 200
 MAX_FRAGMENT_CHARS = 2_000
@@ -49,6 +49,7 @@ class ResearchRequestPayload:
     input_versions: dict[str, object]
     intent_snapshot: dict[str, object]
     context_payload: dict[str, object]
+    coverage: dict[str, object]
 
 
 @dataclass(frozen=True)
@@ -74,13 +75,84 @@ async def build_request_payload(
             .limit(MAX_CONTEXT_FRAGMENTS)
         )
     )
+    total = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(SourceFragment)
+            .where(
+                SourceFragment.project_id == project.id,
+                SourceFragment.extraction_id == request.source_extraction_id,
+                SourceFragment.file_revision_id == request.file_revision_id,
+            )
+        )
+        or 0
+    )
+    payload = _request_payload(request, fragments, total=total)
+    try:
+        context_snapshot(project=project, request=request, payload=payload)
+    except ValidationAppError as exc:
+        if exc.details.get("code") != "DIRECTOR_CONTEXT_TOO_LARGE":
+            raise
+        # Fit the whole snapshot, including locators, model identity and coverage.
+        # Keep an ordered prefix; never accept an empty model request just to fit.
+        lower, upper = 1, len(fragments) - 1
+        fitted: ResearchRequestPayload | None = None
+        while lower <= upper:
+            count = (lower + upper) // 2
+            candidate = _request_payload(request, fragments[:count], total=total)
+            try:
+                context_snapshot(project=project, request=request, payload=candidate)
+            except ValidationAppError as candidate_error:
+                if candidate_error.details.get("code") != "DIRECTOR_CONTEXT_TOO_LARGE":
+                    raise
+                upper = count - 1
+            else:
+                fitted = candidate
+                lower = count + 1
+        if fitted is None:
+            raise
+        return fitted
+    return payload
+
+
+def _request_payload(
+    request: ResearchRequest, fragments: list[SourceFragment], *, total: int
+) -> ResearchRequestPayload:
+    truncated = sum(len(fragment.text_content) > MAX_FRAGMENT_CHARS for fragment in fragments)
+    visual_only = any(fragment.extraction_method == "visual_input" for fragment in fragments)
+    processed = sum(
+        len(fragment.text_content) <= MAX_FRAGMENT_CHARS
+        and fragment.extraction_method != "visual_input"
+        for fragment in fragments
+    )
+    reasons = []
+    if total > MAX_CONTEXT_FRAGMENTS:
+        reasons.append("fragment_budget")
+    if len(fragments) < min(total, MAX_CONTEXT_FRAGMENTS):
+        reasons.append("context_budget")
+    if truncated:
+        reasons.append("fragment_text_limit")
+    if visual_only:
+        reasons.append("visual_input_only")
+    coverage: dict[str, object] = {
+        "schema_version": 1,
+        "units_total": total,
+        # Unsent text tails and image bytes were not inspected by this text call.
+        "units_processed": processed,
+        "omitted_units": total - processed,
+        "omitted_reasons": reasons,
+        "complete": processed == total,
+        "categories": request.categories,
+    }
     context_fragments = [
         {
             "fragment_id": str(fragment.id),
             "file_revision_id": str(fragment.file_revision_id),
             "locator_kind": fragment.locator_kind,
             "locator": fragment.locator,
+            "extraction_method": fragment.extraction_method,
             "text": fragment.text_content[:MAX_FRAGMENT_CHARS],
+            "text_truncated": len(fragment.text_content) > MAX_FRAGMENT_CHARS,
         }
         for fragment in fragments
     ]
@@ -103,6 +175,7 @@ async def build_request_payload(
     }
     context_payload: dict[str, object] = {
         "fragments": context_fragments,
+        "coverage": coverage,
         "categories": request.categories,
         "targets": request.targets,
         "model": request.model_identity,
@@ -111,6 +184,7 @@ async def build_request_payload(
         input_versions=input_versions,
         intent_snapshot=intent_snapshot,
         context_payload=context_payload,
+        coverage=coverage,
     )
 
 
@@ -192,7 +266,7 @@ class ResearchImportService:
         """Run one claimed research Turn through the single text transport, then publish."""
         request = ResearchRequest.from_turn(turn)
         revision_id, extraction_id = request.file_revision_id, request.source_extraction_id
-        targets, categories = request.targets, request.categories
+        targets = request.targets
         await request.authorize(self._session, project, actor)
         payload = await build_request_payload(
             self._session, project=project, request=request
@@ -220,7 +294,6 @@ class ResearchImportService:
         findings = self._findings(output, targets, fragment_revisions)
         outcomes = self._outcomes(output, findings)
         invocation_id = await self._invocation_id(turn)
-        coverage = await self._coverage(project, extraction_id, categories)
         return await ResearchAnalysisService(
             self._session, actor=actor, project_id=project.id
         ).publish(
@@ -231,7 +304,7 @@ class ResearchImportService:
             category_outcomes=outcomes,
             findings=findings,
             invocation_ids=[invocation_id],
-            coverage=coverage,
+            coverage=payload.coverage,
         )
 
     @staticmethod
@@ -308,31 +381,6 @@ class ResearchImportService:
             raise ValueError("analysis invocation was not recorded")
         return invocation_id
 
-    async def _coverage(
-        self, project: Project, extraction_id: UUID, categories: list[str]
-    ) -> dict[str, object]:
-        total = int(
-            await self._session.scalar(
-                select(func.count())
-                .select_from(SourceFragment)
-                .where(
-                    SourceFragment.project_id == project.id,
-                    SourceFragment.extraction_id == extraction_id,
-                )
-            )
-            or 0
-        )
-        processed = min(total, MAX_CONTEXT_FRAGMENTS)
-        omitted = total - processed
-        return {
-            "schema_version": 1,
-            "units_total": total,
-            "units_processed": processed,
-            "omitted_units": omitted,
-            "omitted_reasons": ["fragment_budget"] if omitted else [],
-            "complete": omitted == 0,
-            "categories": categories,
-        }
     async def read_turn(self, *, project_id: UUID, turn_id: UUID) -> DirectorTurn:
         return await DirectorTurnService(self._session).get(
             project_id=project_id, turn_id=turn_id
