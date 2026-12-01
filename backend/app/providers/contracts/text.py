@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, SecretBytes, field_validator,
 
 from app.shared.vision import MAX_VISION_PARTS
 
-
 TEXT_CONTEXT_BUDGET_ERRORS = frozenset({
     "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "DIRECTOR_MODEL_CONTEXT_UNKNOWN",
     "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "DIRECTOR_CONTEXT_CONTRACT_STALE",
@@ -43,10 +42,17 @@ class TextContextContract(BaseModel):
                 or self.context_window_tokens is None or self.max_output_tokens is None
                 or self.tokenizer_config_hash is None or not self.deployment_evidence_ref
             ):
-                raise ValueError("Strict checking requires a verified controlled-deployment contract")
-            if not self.reserved_output_tokens <= self.max_output_tokens <= self.context_window_tokens:
+                raise ValueError(
+                    "Strict checking requires a verified controlled-deployment contract",
+                )
+            if not (
+                self.reserved_output_tokens <= self.max_output_tokens <= self.context_window_tokens
+            ):
                 raise ValueError("Output reservation and limit must fit the model window")
-            if self.max_input_tokens is not None and self.max_input_tokens > self.context_window_tokens:
+            if (
+                self.max_input_tokens is not None
+                and self.max_input_tokens > self.context_window_tokens
+            ):
                 raise ValueError("Input limit cannot exceed the model window")
         return self
 

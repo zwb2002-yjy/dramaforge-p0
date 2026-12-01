@@ -35,20 +35,23 @@ from app.providers.contracts.common import (
     ProviderPollResult,
 )
 from app.providers.contracts.text import (
-    TextContextBudgetReceipt, TextContextContract, TextGenerateRequest, TextToolCall,
+    TextContextBudgetReceipt,
+    TextContextContract,
+    TextGenerateRequest,
+    TextToolCall,
     text_request_hash,
 )
 from app.providers.errors import ProviderError
 from app.providers.litellm_gateway.client import LiteLLMGatewayClient
 from app.providers.manifest import ModelManifest
 from app.providers.model_profiles.models import ModelBackendBinding
-from app.shared.errors import ValidationAppError
 from app.providers.runtime import ResolvedReference
 from app.providers.translation import (
     EffectiveRequest,
     TranslationReport,
     TranslationResult,
 )
+from app.shared.errors import ValidationAppError
 from app.shared.vision import MAX_VISION_BYTES, MAX_VISION_PARTS
 
 
@@ -138,24 +141,33 @@ class LiteLLMModelAdapter:
     # ------------------------------------------------------------------
 
     async def preflight_context(self, request: TextGenerateRequest) -> TextContextBudgetReceipt:
-        budget = TextContextContract.model_validate(self.manifest.metadata.get("text_context_budget") or {})
+        budget = TextContextContract.model_validate(
+            self.manifest.metadata.get("text_context_budget") or {},
+        )
         payload, _ = self._build_payload(Capability.TEXT_GENERATE, request)
         expected_hash = text_request_hash(self._backend.gateway_model, payload)
         if budget.mode != "strict":
             return TextContextBudgetReceipt(
-                counting_mode="unknown", contract_hash=budget.fingerprint(), request_hash=expected_hash,
+                counting_mode="unknown", contract_hash=budget.fingerprint(),
+                request_hash=expected_hash,
                 reserved_output_tokens=request.max_tokens or budget.reserved_output_tokens,
             )
-        receipt = await self._client.check_context(model=self._backend.gateway_model, payload=payload)
+        receipt = await self._client.check_context(
+            model=self._backend.gateway_model, payload=payload,
+        )
         if (
             receipt.counting_mode != "exact" or not receipt.proof
-            or receipt.contract_hash != budget.fingerprint() or receipt.request_hash != expected_hash
+            or receipt.contract_hash != budget.fingerprint()
+            or receipt.request_hash != expected_hash
             or receipt.reserved_output_tokens != budget.reserved_output_tokens
             or receipt.context_window_tokens != budget.context_window_tokens
             or receipt.counter_version != budget.counter_version or receipt.input_tokens is None
             or budget.context_window_tokens is None
             or receipt.input_tokens + receipt.reserved_output_tokens > budget.context_window_tokens
-            or (budget.max_input_tokens is not None and receipt.input_tokens > budget.max_input_tokens)
+            or (
+                budget.max_input_tokens is not None
+                and receipt.input_tokens > budget.max_input_tokens
+            )
         ):
             raise ValidationAppError("计数回执与本次请求不匹配", details={
                 "code": "DIRECTOR_CONTEXT_CONTRACT_STALE", "generation_submitted": False,
@@ -188,11 +200,15 @@ class LiteLLMModelAdapter:
                 "text execution workspace does not own the model reference"
             )
         payload, _ = self._build_payload(capability, request)
-        budget = TextContextContract.model_validate(self.manifest.metadata.get("text_context_budget") or {})
+        budget = TextContextContract.model_validate(
+            self.manifest.metadata.get("text_context_budget") or {},
+        )
         if budget.mode == "strict":
             receipt = request.context_budget_receipt
             if (receipt is None or receipt.counting_mode != "exact" or not receipt.proof
-                    or receipt.request_hash != text_request_hash(self._backend.gateway_model, payload)
+                    or receipt.request_hash != text_request_hash(
+                        self._backend.gateway_model, payload,
+                    )
                     or receipt.contract_hash != budget.fingerprint()):
                 raise ValidationAppError("严格窗口检查缺少本次请求的有效回执", details={
                     "code": "DIRECTOR_CONTEXT_CONTRACT_STALE", "generation_submitted": False,

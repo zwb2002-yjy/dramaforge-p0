@@ -172,7 +172,9 @@ def _registry(handler: Handler, *, configured: bool = True) -> ModelRegistry:
     "DIRECTOR_MODEL_CONTEXT_UNKNOWN", "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED",
     "DIRECTOR_CONTEXT_CONTRACT_STALE", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
 ])
-async def test_structured_window_preflight_counts_each_actual_request_before_submission(session, monkeypatch, outcome):
+async def test_structured_window_preflight_counts_each_actual_request_before_submission(
+    session, monkeypatch, outcome,
+):
     from app.director import text_transport as transport_module
     from app.providers.contracts.text import text_request_hash
     from tests.unit.test_litellm_text_bridge import strict_text_budget
@@ -183,7 +185,9 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
 
     async def restore_scope(scoped_session, **scope):
         scopes.append(scope)
-        assert scope == {"user_id": user.id, "workspace_id": project.workspace_id, "project_id": project.id}
+        assert scope == {
+            "user_id": user.id, "workspace_id": project.workspace_id, "project_id": project.id,
+        }
         return await restore(scoped_session, **scope)
 
     monkeypatch.setattr(transport_module, "set_rls_context", restore_scope)
@@ -215,8 +219,13 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
             })
         generated.append(body)
         assert body["metadata"]["dramaforge_context_budget"] == f"proof-{len(counted)}"
-        assert text_request_hash(body["model"], body) == text_request_hash(counted[-1]["model"], counted[-1])
-        text = "not json" if outcome == "repair" and len(generated) == 1 else json.dumps(_valid_candidate(request))
+        assert text_request_hash(body["model"], body) == text_request_hash(
+            counted[-1]["model"], counted[-1],
+        )
+        text = (
+            "not json" if outcome == "repair" and len(generated) == 1
+            else json.dumps(_valid_candidate(request))
+        )
         return httpx.Response(200, json={
             "choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 200},
         })

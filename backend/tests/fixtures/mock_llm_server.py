@@ -112,7 +112,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/context-budget/"):
             # This response is a deterministic protocol fixture, not tokenizer evidence.
             is_render = self.path.endswith("/chat/completions/render")
-            fields = ("model", "messages", "tools", "tool_choice", "parallel_tool_calls", "response_format", "max_tokens", "temperature")
+            fields = (
+                "model", "messages", "tools", "tool_choice", "parallel_tool_calls",
+                "response_format", "max_tokens", "temperature",
+            )
             with LOCK:
                 EVENTS.append({
                     "model": body.get("model"), "path": self.path,
@@ -128,7 +131,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, {
                     "id": "chatcmpl-context-fixture", "object": "chat.completion",
                     "created": 0, "model": body["model"],
-                    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}],
+                    "choices": [{
+                        "index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "{}"},
+                    }],
                     "usage": {"prompt_tokens": 100, "completion_tokens": 2, "total_tokens": 102},
                 })
             return

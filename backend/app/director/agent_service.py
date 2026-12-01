@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from time import perf_counter
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TypedDict
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -159,6 +159,11 @@ from app.shared.vision import (
     SourceMediaInput,
 )
 from app.storage.minio_store import get_object_store
+
+
+class _AgentModelKwargs(TypedDict, total=False):
+    images: tuple[bytes, ...]
+    prepared_request: PreparedAgentTextRequest
 
 
 @dataclass(frozen=True)
@@ -2474,11 +2479,18 @@ class DirectorAgentService:
                                 prepared_request,
                             )
                         except ValidationAppError as exc:
-                            code = str(exc.details.get("code", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"))
-                            raise AgentHalt("context_limit" if code == "DIRECTOR_TOKEN_CONTEXT_LIMIT" else code) from exc
+                            preflight_code = str(
+                                exc.details.get("code", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"),
+                            )
+                            raise AgentHalt(
+                                "context_limit"
+                                if preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+                                else preflight_code
+                            ) from exc
                         return await self._model_step(
                             turn_id, lease, model, original_messages, tools, step,
-                            context_evidence=context_evidence, prepared=prepared, initial_sources=initial_sources,
+                            context_evidence=context_evidence, prepared=prepared,
+                            initial_sources=initial_sources,
                             _context_checked_request=prepared_request,
                         )
                     else:
@@ -2486,7 +2498,9 @@ class DirectorAgentService:
                             raise AgentHalt("context_stale")
                         prepared_request = _context_checked_request
                         assert prepared_request.context_budget_receipt is not None
-                        budget_evidence = prepared_request.context_budget_receipt.model_dump(mode="json")
+                        budget_evidence = prepared_request.context_budget_receipt.model_dump(
+                            mode="json",
+                        )
             context_summary = {
                 "request_bytes": projected.request_bytes,
                 "context_hash": projected.context_hash,
@@ -2533,6 +2547,11 @@ class DirectorAgentService:
         # There is no open application transaction while awaiting the network.
         try:
             lease.check_heartbeat()
+            model_kwargs: _AgentModelKwargs = {}
+            if prepared:
+                model_kwargs["images"] = tuple(frame.png for _, frame in prepared)
+            if prepared_request is not None:
+                model_kwargs["prepared_request"] = prepared_request
             response = await model.generate(
                 messages=messages,
                 tools=tools,
@@ -2541,14 +2560,16 @@ class DirectorAgentService:
                 actor_id=self.actor_id,
                 turn_id=turn_id,
                 invocation_id=invocation_id,
-                **({"images": tuple(frame.png for _, frame in prepared)} if prepared else {}),
-                **({"prepared_request": prepared_request} if prepared_request is not None else {}),
+                **model_kwargs,
             )
         except (Exception, asyncio.CancelledError) as exc:
             code = exc.details.get("code") if isinstance(exc, ValidationAppError) else None
             known = (
                 code == "DIRECTOR_AGENT_MODEL_FAILED" or isinstance(exc, ValidationError)
-                or isinstance(exc, ValidationAppError) and exc.details.get("generation_submitted") is False
+                or (
+                    isinstance(exc, ValidationAppError)
+                    and exc.details.get("generation_submitted") is False
+                )
             )
             async with self._db() as session:
                 failed_turn = await self._turn(session, turn_id)

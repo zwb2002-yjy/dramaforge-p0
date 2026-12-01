@@ -6,8 +6,8 @@ the canonical LiteLLM capability and resolver path.
 
 from __future__ import annotations
 
-import json
 import importlib.util
+import json
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -22,7 +22,10 @@ from app.providers.contracts.common import (
     GenerationStatus,
 )
 from app.providers.contracts.text import (
-    TextContextContract, TextGenerateRequest, TextMessage, text_request_hash,
+    TextContextContract,
+    TextGenerateRequest,
+    TextMessage,
+    text_request_hash,
 )
 from app.providers.litellm_adapter import LiteLLMModelAdapter
 from app.providers.model_profiles.resolver import ModelBindingResolver
@@ -83,7 +86,9 @@ def context_proxy(monkeypatch):
         if request.url.path == "/prefix/version":
             return httpx.Response(200, json={"version": state["version"]})
         if request.url.path == "/prefix/v1/models":
-            return httpx.Response(200, json={"data": [{"id": "exact-model", "max_model_len": 16384}]})
+            return httpx.Response(
+                200, json={"data": [{"id": "exact-model", "max_model_len": 16384}]},
+            )
         if request.url.path == "/prefix/tokenizer_info":
             return httpx.Response(200, json=tokenizer)
         assert request.url.path == "/prefix/v1/chat/completions/render"
@@ -106,26 +111,37 @@ def context_proxy(monkeypatch):
 def test_context_contract_keeps_unknown_models_unknown_and_validates_output_reservation():
     assert TextContextContract().mode == "unverified"
     assert TextContextContract().context_window_tokens is None
-    for fields in ({"reserved_output_tokens": 4097}, {"max_input_tokens": 16385}, {"tokenizer_config_hash": None}):
+    for fields in (
+        {"reserved_output_tokens": 4097}, {"max_input_tokens": 16385},
+        {"tokenizer_config_hash": None},
+    ):
         with pytest.raises(ValidationError):
             strict_text_budget(**fields)
 
 
-async def test_strict_context_counts_complete_wire_and_consumes_only_its_matching_proof(context_proxy):
+async def test_strict_context_counts_complete_wire_and_consumes_only_its_matching_proof(
+    context_proxy,
+):
     module, entry, state = context_proxy
     body = {
         "model": "managed-alias", "max_tokens": 4096,
         "messages": [{"role": "system", "content": "中文🏮"}, {"role": "user", "content": "Read"}],
-        "tools": [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}],
+        "tools": [{"type": "function", "function": {
+            "name": "read", "parameters": {"type": "object"},
+        }}],
         "tool_choice": "auto", "parallel_tool_calls": False,
-        "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}},
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "answer", "schema": {"type": "object"},
+        }},
         "metadata": {"dramaforge_execution": {"deployment_id": "frozen"}},
     }
     receipt = await module.check_request(body, entry)
     assert receipt["counting_mode"] == "exact" and receipt["input_tokens"] == 100
     assert receipt["request_hash"] == text_request_hash(body["model"], body)
     rendered = json.loads(state["calls"][-1].content)
-    assert rendered == {**{key: value for key, value in body.items() if key != "metadata"}, "model": "exact-model"}
+    assert rendered == {
+        **{key: value for key, value in body.items() if key != "metadata"}, "model": "exact-model",
+    }
     sent = {**body, "metadata": {**body["metadata"], module.PROOF_KEY: receipt["proof"]}}
     await module.consume_proof(sent, entry)
     with pytest.raises(HTTPException) as duplicate:
@@ -137,11 +153,16 @@ async def test_strict_context_counts_complete_wire_and_consumes_only_its_matchin
 @pytest.mark.parametrize("failure", ["overflow", "media", "drift", "timeout", "expired", "changed"])
 async def test_strict_context_failure_never_generates_or_falls_back(context_proxy, failure):
     module, entry, state = context_proxy
-    body = {"model": "managed-alias", "messages": [{"role": "user", "content": "unchanged"}], "max_tokens": 4096}
+    body = {
+        "model": "managed-alias", "messages": [{"role": "user", "content": "unchanged"}],
+        "max_tokens": 4096,
+    }
     if failure == "overflow":
         state["tokens"] = 13000
     elif failure == "media":
-        body["messages"][0]["content"] = [{"type": "image_url", "image_url": {"url": "https://forbidden.example/picture"}}]
+        body["messages"][0]["content"] = [{
+            "type": "image_url", "image_url": {"url": "https://forbidden.example/picture"},
+        }]
     elif failure == "drift":
         state["version"] = "changed"
     elif failure == "timeout":
@@ -182,8 +203,12 @@ async def test_adapter_requires_matching_strict_proof_for_the_final_request():
         assert payload["metadata"]["dramaforge_context_budget"] == "one-time-fixture-proof"
         return _text_result(payload)
 
-    adapter = LiteLLMModelAdapter(manifest, settings=_gateway_settings(), transport=httpx.MockTransport(handle))
-    request = TextGenerateRequest(messages=[TextMessage(role="user", content="Original")], max_tokens=4096)
+    adapter = LiteLLMModelAdapter(
+        manifest, settings=_gateway_settings(), transport=httpx.MockTransport(handle),
+    )
+    request = TextGenerateRequest(
+        messages=[TextMessage(role="user", content="Original")], max_tokens=4096,
+    )
     with pytest.raises(ValidationAppError):
         await adapter.create(Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"))
     assert not calls
@@ -194,7 +219,9 @@ async def test_adapter_requires_matching_strict_proof_for_the_final_request():
         await adapter.create(Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"))
     assert calls == ["/utils/dramaforge/context-check"]
     request.messages[0].content = "Original"
-    assert (await adapter.create(Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"))).status == GenerationStatus.SUCCEEDED
+    assert (await adapter.create(
+        Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"),
+    )).status == GenerationStatus.SUCCEEDED
 
 
 def _text_result(payload: dict[str, Any]) -> httpx.Response:
