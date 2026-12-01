@@ -84,6 +84,9 @@ from app.director.agent_sources import (
 )
 from app.director.agent_tools import (
     FORMAL_STORY_READ_TOOLS,
+    GoalDirectoryEntry,
+    GoalFilmPlanInput,
+    GoalFilmPlanRead,
     ToolContext,
     ToolError,
     ToolExecutor,
@@ -2840,6 +2843,41 @@ class DirectorAgentService:
                 request=request,
             )
 
+        async def read_goal_film_plan(
+            session: AsyncSession, scope: ToolContext, request: GoalFilmPlanInput,
+        ) -> GoalFilmPlanRead:
+            nonlocal read_sources
+            turn = await self._turn(session, scope.turn_id)
+            project = await self._reader(session).project()
+            planner = await self._film_planner(session, project)
+            if request.master_run_id is None:
+                rows = await planner.list_readable_goals(
+                    thread_id=scope.thread_id, limit=request.limit + 1, offset=request.offset,
+                )
+                return GoalFilmPlanRead(
+                    goals=[GoalDirectoryEntry(
+                        master_run_id=row.id, current_plan_id=row.current_plan_id,
+                        revision=row.revision, status=row.status, desired_state=row.desired_state,
+                    ) for row in rows[:request.limit]],
+                    next_offset=(request.offset + request.limit)
+                    if len(rows) > request.limit else None,
+                )
+            limit = AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes
+            if request.request is None:
+                result = await planner.read_confirmed_film_plan(
+                    request.master_run_id, thread_id=scope.thread_id,
+                    model_resolution=dict(turn.model_resolution),
+                    content_bytes=min(4096, limit // 8),
+                )
+            else:
+                result = await planner.read_confirmed_film_plan_section(
+                    request.master_run_id, thread_id=scope.thread_id, request=request.request,
+                    model_resolution=dict(turn.model_resolution),
+                    content_bytes=min(4096, limit // 8),
+                )
+            read_sources = result.source_basis
+            return GoalFilmPlanRead(master_run_id=result.master_run_id, page=result.page)
+
         read_result = await ToolExecutor(
             self.factory,
             self.registry,
@@ -2848,6 +2886,7 @@ class DirectorAgentService:
             history_reader=read_history,
             formal_story_reader=read_story,
             execution_diagnostics_reader=read_execution_diagnostics,
+            goal_film_plan_reader=read_goal_film_plan,
             skill_snapshot=skill_snapshot,
             allowed_tools=frozenset(item.name for item in specs),
         ).execute(

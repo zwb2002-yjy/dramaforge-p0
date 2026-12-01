@@ -58,6 +58,84 @@ class ScriptedModel:
         return response
 
 
+async def test_plain_conversation_discovers_and_reads_original_confirmed_plan(agent_world):
+    from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
+    from app.director.master_runs import MasterRunService
+    from tests.unit.test_master_runs import _confirmed_plan_for_read, _turn
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        origin = await _turn(session, project, actor, thread)
+        planner = MasterRunService(session, actor=actor, project=project)
+        run = await planner.create_for_origin_turn(turn_id=origin.id, goal="PRIVATE goal text")
+        original, _, _ = await _confirmed_plan_for_read(
+            session, project=project, user=actor, thread=thread, run=run,
+        )
+        origin.status = "completed"
+        await session.commit()
+        run_id, original_id = run.id, original.id
+
+    class PlanReaderModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            arguments = {}
+            if len(self.calls) == 2:
+                directory = json.loads(kwargs["messages"][-1].content)
+                assert directory["ok"], directory
+                assert directory["data"]["goals"][0]["master_run_id"] == str(run_id)
+                assert "PRIVATE goal text" not in str(directory)
+                arguments = {"master_run_id": str(run_id)}
+            elif len(self.calls) == 3:
+                index = json.loads(kwargs["messages"][-1].content)
+                assert index["ok"], index
+                base = index["data"]["page"]["base"]
+                assert base["plan_id"] == str(original_id)
+                async with world.factory() as session:
+                    current = await session.get(DirectorMasterRun, run_id)
+                    project = await session.get(Project, world.service.project_id)
+                    actor = await session.get(User, world.service.actor_id)
+                    await _confirmed_plan_for_read(
+                        session, project=project, user=actor, thread=thread, run=current,
+                        revision=2, title="Replacement plan",
+                    )
+                    current.revision += 1
+                    await session.commit()
+                arguments = {"master_run_id": str(run_id), "request": {
+                    "base": base, "section": "story", "episode_number": 1,
+                }}
+            elif len(self.calls) == 4:
+                page = json.loads(kwargs["messages"][-1].content)
+                assert page["ok"], page
+                assert page["data"]["page"]["base"]["plan_id"] == str(original_id)
+                assert page["data"]["page"]["items"][0]["fragment"]
+                assert "source_basis" not in page["data"]
+                return AgentModelResponse(text="这里引用的是原已确认方案。")
+            elif len(self.calls) != 1:
+                raise AssertionError("Unexpected model call")
+            return AgentModelResponse(tool_calls=[AgentToolCall(
+                call_id=f"read-plan-{len(self.calls)}", name="goal_film_plan_get",
+                arguments=arguments,
+            )])
+
+    model = PlanReaderModel()
+    result = await submit(world, thread.id, AgentRequest(
+        request_key="plain-plan-read", content="查看方案第一集", intent="conversation",
+    ), model=model)
+    assert result.status == "completed" and len(model.calls) == 4
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        current = await session.get(DirectorMasterRun, run_id)
+        assert turn.master_run_id is None and turn.plan_revision is None
+        assert current.current_plan_id != original_id
+        assert current.status == "waiting" and current.desired_state == "run"
+        assert current.control_epoch == 0
+        for entity in (NodeRun, ProviderOperation, DirectorMasterRunControlReceipt):
+            assert await session.scalar(select(func.count()).select_from(entity)) == 0
+
+
 @dataclass
 class AgentWorld:
     service: DirectorAgentService

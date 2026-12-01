@@ -485,6 +485,27 @@ class MasterRunService:
             ),
         )
 
+    async def list_readable_goals(
+        self, *, thread_id: UUID, limit: int = 6, offset: int = 0,
+    ) -> list[DirectorMasterRun]:
+        """Discover same-thread goal identities without creative text or control actions."""
+        if not 1 <= limit <= 11 or not 0 <= offset <= 100_000:
+            raise ValidationAppError("Invalid Director goal directory page")
+        query = select(DirectorMasterRun).join(
+            DirectorThread, DirectorThread.id == DirectorMasterRun.source_thread_id,
+        ).join(Workspace, Workspace.id == DirectorMasterRun.workspace_id).where(
+            DirectorMasterRun.project_id == self._project.id,
+            DirectorMasterRun.workspace_id == self._project.workspace_id,
+            DirectorMasterRun.actor_id == self._actor.id,
+            DirectorMasterRun.source_thread_id == thread_id,
+            Workspace.owner_user_id == self._actor.id,
+            DirectorThread.project_id == self._project.id,
+            DirectorThread.created_by == self._actor.id,
+            DirectorThread.scope_type == "project",
+            DirectorThread.scope_entity_id == self._project.id,
+        ).order_by(DirectorMasterRun.created_at.desc(), DirectorMasterRun.id.desc())
+        return list(await self._session.scalars(query.offset(offset).limit(limit)))
+
     async def read_confirmed_film_plan(
         self, run_id: UUID, *, thread_id: UUID, model_resolution: dict[str, object],
         content_bytes: int = 4096,
