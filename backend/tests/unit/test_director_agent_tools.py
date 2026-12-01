@@ -12,6 +12,7 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Episode, Scene, Shot
+from app.contracts.production_facts import DiagnosticScope
 from app.director.agent_facts import has_execution_artifact_receipt
 from app.director.agent_proposals import ShotPromptProposalInput, create_agent_shot_proposal
 from app.director.agent_tools import (
@@ -25,6 +26,7 @@ from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.production.application.run_facts import ProductionRunFacts
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationAppError
 from pydantic import ValidationError
@@ -427,6 +429,53 @@ async def test_goal_execution_reads_original_scoped_receipts_without_side_effect
     assert not inaccessible.ok and inaccessible.data is None
     too_large = await observe(limit=11)
     assert too_large.error is not None and too_large.error.code == "ToolInputInvalid"
+
+
+async def test_execution_diagnostics_reuse_production_port_and_enforce_scope(world: World):
+    async def read(session, context, request):
+        return await ProductionRunFacts(session).diagnostics(
+            scope=DiagnosticScope(
+                actor_id=context.actor_id, workspace_id=context.workspace_id,
+                project_id=context.project_id, scope_type=context.scope_type,
+                scope_entity_id=context.scope_entity_id,
+                expected_versions=context.expected_versions,
+            ),
+            request=request,
+        )
+
+    executor = ToolExecutor(world.factory, execution_diagnostics_reader=read)
+
+    async def query(context=world.context, **arguments):
+        return await executor.execute(
+            name="shot_execution_diagnostics", call_id="diagnostic", context=context,
+            arguments={"shot_id": str(world.shot_ids[0]), **arguments},
+        )
+
+    world.statements.clear()
+    observed = await query()
+    assert observed.ok and observed.data and observed.data["items"] == []
+    assert f"shot:{world.shot_ids[0]}" in observed.observed_versions
+    assert not any(
+        sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")) for sql in world.statements
+    )
+    contexts = [
+        world.context.model_copy(update={
+            "scope_type": "shot", "scope_entity_id": world.shot_ids[1],
+        }),
+        world.context.model_copy(update={"actor_id": uuid4()}),
+        world.context.model_copy(update={"workspace_id": uuid4()}),
+    ]
+    for context in contexts:
+        denied = await query(context)
+        assert not denied.ok and denied.data is None
+    foreign = await query(shot_id=str(world.other_shot_id))
+    assert not foreign.ok and foreign.data is None
+    invalid = await query(limit=11)
+    assert invalid.error and invalid.error.code == "ToolInputInvalid"
+    stale = await query(world.context.model_copy(update={
+        "expected_versions": {f"shot:{world.shot_ids[0]}": 999},
+    }))
+    assert stale.error and stale.error.code == "ContextStale"
 
 
 async def test_skill_product_limit_is_actionable_before_tool_receipt_truncation(world: World):

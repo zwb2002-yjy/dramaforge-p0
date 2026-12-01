@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
+from app.assets.models import Episode, Scene, Shot
+from app.contracts.production_facts import DiagnosticScope, ExecutionDiagnosticsInput
 from app.execution.models import Artifact, NodeRun, ProviderOperation
+from app.production.application.run_facts import ProductionRunFacts
 from app.production.trace import build_execution_trace
 from app.shared.errors import NotFoundError
 from app.shared.security import hash_password
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -261,3 +266,148 @@ async def test_trace_without_plan_snapshot_is_graceful(session: AsyncSession) ->
     assert trace.prompt is None
     assert trace.resolved_asset_versions == []
     assert trace.actual_provider == "agnes"  # still from ProviderOperation
+
+
+async def _diagnostic_fixture(session: AsyncSession):
+    project, run, actor = await _seed_run_with_trace(session)
+    episode = Episode(project_id=project.id, episode_number=1)
+    session.add(episode)
+    await session.flush()
+    scene = Scene(episode_id=episode.id, scene_number=1, location_name="Bridge", time_of_day="day")
+    session.add(scene)
+    await session.flush()
+    shot = Shot(project_id=project.id, scene_id=scene.id, shot_number=1)
+    session.add(shot)
+    await session.flush()
+    run.input_snapshot = {**run.input_snapshot, "shot_id": str(shot.id)}
+    await session.flush()
+    scope = DiagnosticScope(
+        actor_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        scope_type="shot", scope_entity_id=shot.id,
+    )
+    return run, shot, scope
+
+
+async def test_diagnostics_are_frozen_bounded_metadata_and_never_write(session: AsyncSession):
+    run, shot, scope = await _diagnostic_fixture(session)
+    operation = (await session.scalars(select(ProviderOperation).where(
+        ProviderOperation.node_run_id == run.id,
+    ))).one()
+    operation.status = "unknown_submission"
+    operation.error_code = "PROVIDER_RATE_LIMITED"
+    operation.error_summary = "PRIVATE provider message Bearer secret"
+    operation.request_summary = {
+        "prompt": "PRIVATE request", "url": "https://private/?token=secret",
+    }
+    operation.capability_manifest_hash = "f" * 64
+    run.error_summary = "PRIVATE run error"
+    run.status = "failed"
+    await session.flush()
+    statements = []
+    connection = await session.connection()
+
+    def record(_connection, _cursor, statement, *_args):
+        statements.append(statement.lstrip().split()[0].upper())
+
+    event.listen(connection.sync_connection, "before_cursor_execute", record)
+    try:
+        result = await ProductionRunFacts(session).diagnostics(
+            scope=scope, request=ExecutionDiagnosticsInput(shot_id=shot.id, node_run_id=run.id),
+        )
+    finally:
+        event.remove(connection.sync_connection, "before_cursor_execute", record)
+    item = result.items[0]
+    assert item.node_run_id == run.id and item.operation_id == operation.id
+    assert item.operation_outcome_unknown and item.error_category == "rate_limited"
+    assert item.model and item.model.source == "provider_operation"
+    assert item.model.model == "agnes-video-v2.0" and item.model.manifest_hash == "f" * 64
+    assert "PRIVATE" not in result.model_dump_json() and "secret" not in result.model_dump_json()
+    assert not {"INSERT", "UPDATE", "DELETE"}.intersection(statements)
+    assert operation.error_summary == "PRIVATE provider message Bearer secret"
+    await session.delete(operation)
+    await session.flush()
+    planned = (await ProductionRunFacts(session).diagnostics(
+        scope=scope, request=ExecutionDiagnosticsInput(shot_id=shot.id, node_run_id=run.id),
+    )).items[0]
+    assert planned.operation_id is None and planned.operation_status is None
+    assert planned.model and planned.model.source == "frozen_plan"
+    assert planned.model.manifest_hash == "c" * 64
+
+
+async def test_diagnostics_filter_shot_before_limiting_and_bind_page_cursor(session: AsyncSession):
+    run, shot, scope = await _diagnostic_fixture(session)
+    now = datetime.now(UTC)
+    run.created_at = now - timedelta(days=2)
+    second = NodeRun(
+        project_id=run.project_id, graph_version_id=run.graph_version_id,
+        graph_node_id=run.graph_node_id, attempt_no=2, idempotency_key=f"diagnostic:{uuid4()}",
+        input_hash="b" * 64, status="queued", created_by=scope.actor_id,
+        input_snapshot={"shot_id": str(shot.id), "node_key": "video"},
+        created_at=now - timedelta(days=1),
+    )
+    noise = [NodeRun(
+        project_id=run.project_id, graph_version_id=run.graph_version_id,
+        graph_node_id=run.graph_node_id, attempt_no=index + 3,
+        idempotency_key=f"diagnostic:{uuid4()}", input_hash="c" * 64, status="queued",
+        created_by=scope.actor_id, input_snapshot={"shot_id": str(uuid4()), "node_key": "video"},
+        created_at=now,
+    ) for index in range(2001)]
+    session.add_all([second, *noise])
+    await session.flush()
+    port = ProductionRunFacts(session)
+    first = await port.diagnostics(
+        scope=scope, request=ExecutionDiagnosticsInput(shot_id=shot.id, limit=1),
+    )
+    assert [item.node_run_id for item in first.items] == [second.id]
+    assert first.next_before_run_id == second.id
+    last = await port.diagnostics(scope=scope, request=ExecutionDiagnosticsInput(
+        shot_id=shot.id, limit=1, before_run_id=first.next_before_run_id,
+    ))
+    assert [item.node_run_id for item in last.items] == [run.id] and last.next_before_run_id is None
+    for arguments in ({"before_run_id": noise[0].id}, {"node_run_id": noise[0].id}):
+        with pytest.raises(NotFoundError):
+            await port.diagnostics(
+                scope=scope, request=ExecutionDiagnosticsInput(shot_id=shot.id, **arguments),
+            )
+
+
+async def test_diagnostics_report_review_gate_without_inventing_visual_quality(
+    session: AsyncSession,
+):
+    from app.execution.models import GraphNode
+
+    run, shot, scope = await _diagnostic_fixture(session)
+    port = ProductionRunFacts(session)
+    request = ExecutionDiagnosticsInput(shot_id=shot.id, node_run_id=run.id)
+    absent = (await port.diagnostics(scope=scope, request=request)).items[0].review
+    assert absent and absent.blocked_reason == "REVIEW_DECISION_MISSING"
+    evidence = Artifact(
+        project_id=run.project_id, artifact_type="document", storage_state="available",
+        object_key=f"review/{uuid4()}", content_hash="a" * 64,
+        mime_type="application/json", byte_size=2,
+    )
+    node = GraphNode(
+        graph_version_id=run.graph_version_id, node_key="video_drift_review",
+        node_type="video_review", display_name="Review", cacheable=False,
+    )
+    session.add_all([evidence, node])
+    await session.flush()
+    review = NodeRun(
+        project_id=run.project_id, graph_version_id=run.graph_version_id, graph_node_id=node.id,
+        idempotency_key=f"review:{uuid4()}", input_hash="d" * 64, status="completed",
+        created_by=scope.actor_id, result_artifact_id=evidence.id,
+        input_snapshot={
+            "shot_id": str(shot.id), "upstream_artifact_id": str(run.result_artifact_id),
+        },
+        output_summary={
+            "status": "needs_human", "samples": ["PRIVATE frame"], "reason": "PRIVATE reason",
+        },
+    )
+    session.add(review)
+    await session.flush()
+    result = (await port.diagnostics(scope=scope, request=request)).items[0].review
+    assert result and result.review_node_run_id == review.id
+    assert result.machine_status == "needs_human"
+    assert result.blocked_reason == "REVIEW_AWAITING_HUMAN"
+    assert not result.visual_quality_evaluated and not result.applies
+    assert "PRIVATE" not in result.model_dump_json()
