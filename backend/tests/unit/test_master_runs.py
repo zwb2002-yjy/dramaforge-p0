@@ -305,7 +305,13 @@ async def test_confirmed_film_plan_read_refuses_wrong_identity(session, mismatch
     directory = await service.read_confirmed_film_plan(
         run.id, thread_id=thread.id, model_resolution={},
     )
-    other_project, other_user, _ = await _seed(session)
+    # Seed another owner outside the first request's selected workspace, then
+    # restore that original request scope before exercising its denial paths.
+    selected_workspace = session.info.pop("selected_workspace_id")
+    try:
+        other_project, other_user, _ = await _seed(session)
+    finally:
+        session.info["selected_workspace_id"] = selected_workspace
     read_thread = thread.id
     base = directory.page.base
     if mismatch == "owner":

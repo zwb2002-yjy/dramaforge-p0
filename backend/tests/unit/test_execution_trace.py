@@ -276,7 +276,10 @@ async def _diagnostic_fixture(session: AsyncSession):
     scene = Scene(episode_id=episode.id, scene_number=1, location_name="Bridge", time_of_day="day")
     session.add(scene)
     await session.flush()
-    shot = Shot(project_id=project.id, scene_id=scene.id, shot_number=1)
+    shot = Shot(
+        project_id=project.id, scene_id=scene.id, shot_number=1,
+        visual_description="Stone bridge",
+    )
     session.add(shot)
     await session.flush()
     run.input_snapshot = {**run.input_snapshot, "shot_id": str(shot.id)}
