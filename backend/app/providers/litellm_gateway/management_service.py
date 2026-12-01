@@ -311,7 +311,10 @@ class GatewayModelService:
             and info.get("df_contract_profile") == reference.contract_profile
             and (
                 info.get("df_context_budget") == reference.context_budget.model_dump(mode="json")
-                or (info.get("df_context_budget") is None and reference.context_budget == TextContextContract())
+                or (
+                    info.get("df_context_budget") is None
+                    and reference.context_budget == TextContextContract()
+                )
             )
             and params.get("model") == f"openai/{reference.remote_model_id}"
             and isinstance(params.get("api_base"), str)

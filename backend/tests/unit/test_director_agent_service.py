@@ -76,7 +76,10 @@ async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
     )
 
     async def resolve(_session, *, project):
-        return replace(binding, resolution={**binding.resolution, "connection_revision_id": "r2"}) if outcome == "drift" and checked else binding
+        return (
+            replace(binding, resolution={**binding.resolution, "connection_revision_id": "r2"})
+            if outcome == "drift" and checked else binding
+        )
 
     async def preflight(self, request):
         async with world.factory() as session:
@@ -102,7 +105,9 @@ async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
         assert kwargs["prepared_request"] is checked[0]
         generated.append(kwargs)
         if outcome == "unknown":
-            raise ValidationAppError("response lost", details={"code": "DIRECTOR_AGENT_MODEL_UNKNOWN"})
+            raise ValidationAppError(
+                "response lost", details={"code": "DIRECTOR_AGENT_MODEL_UNKNOWN"},
+            )
         return AgentModelResponse(text="Checked reply")
 
     monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)

@@ -29,7 +29,10 @@ from app.providers.capabilities import Capability
 from app.providers.contracts.common import ExecutionContext, GenerationStatus, ProviderCreateResult
 from app.providers.contracts.text import (
     TEXT_CONTEXT_BUDGET_ERRORS,
-    TextContextBudgetReceipt, TextContextContract, TextGenerateRequest, TextMessage,
+    TextContextBudgetReceipt,
+    TextContextContract,
+    TextGenerateRequest,
+    TextMessage,
 )
 from app.providers.model_profiles.resolver import (
     ModelBindingResolver,
@@ -138,11 +141,16 @@ class ResolvedAgentTextModel:
         return PreparedAgentTextRequest(TextGenerateRequest(
             messages=wire, tools=tools, tool_choice="auto" if tools else None,
             parallel_tool_calls=False if tools else None,
-            max_tokens=self.context_budget.reserved_output_tokens, native_options=self.native_options,
+            max_tokens=self.context_budget.reserved_output_tokens,
+            native_options=self.native_options,
         ))
 
-    async def preflight_context(self, request: PreparedAgentTextRequest) -> TextContextBudgetReceipt:
-        return await preflight_text_context(self.text_model, request=request.payload, model_id=self.model_id)
+    async def preflight_context(
+        self, request: PreparedAgentTextRequest,
+    ) -> TextContextBudgetReceipt:
+        return await preflight_text_context(
+            self.text_model, request=request.payload, model_id=self.model_id,
+        )
 
     async def generate(
         self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
@@ -151,7 +159,9 @@ class ResolvedAgentTextModel:
         prepared_request: PreparedAgentTextRequest | None = None,
     ) -> AgentModelResponse:
         result = await self.text_model.generate(
-            request=(prepared_request or self.prepare_request(messages=messages, tools=tools, images=images)).payload,
+            request=(prepared_request or self.prepare_request(
+                messages=messages, tools=tools, images=images,
+            )).payload,
             model_id=self.model_id,
             context=ExecutionContext(
                 trace_id=str(turn_id), operation_id=f"director-invocation:{invocation_id}",
@@ -756,7 +766,10 @@ class DirectorTextRuntimeAdapter:
                     "INVALID_DIRECTOR_TEXT_OUTPUT",
                     "CONTEXT_SOURCE_UNPROVEN",
                 }
-                or (code in TEXT_CONTEXT_BUDGET_ERRORS and exc.details.get("generation_submitted") is False)
+                or (
+                    code in TEXT_CONTEXT_BUDGET_ERRORS
+                    and exc.details.get("generation_submitted") is False
+                )
                 or code.startswith(("EGRESS_", "SOURCE_USE_"))
             ):
                 exc.details.setdefault("turn_id", str(turn.id))
@@ -1047,7 +1060,9 @@ class DirectorTextRuntimeAdapter:
                 "source_admissions": proof.admissions,
                 "formal_source_reads": proof.formal_reads,
             })
-        budget = TextContextContract.model_validate(turn.model_resolution.get("text_context_budget") or {})
+        budget = TextContextContract.model_validate(
+            turn.model_resolution.get("text_context_budget") or {},
+        )
         if budget.mode == "strict":
             previous = await self._session.scalar(select(DirectorInvocation).where(
                 DirectorInvocation.project_id == project.id,

@@ -57,10 +57,15 @@ def validate_contract(value):
     integers = ("context_window_tokens", "max_output_tokens", "reserved_output_tokens")
     if any(type(value.get(key)) is not int or value[key] <= 0 for key in integers):
         fail("DIRECTOR_MODEL_CONTEXT_UNKNOWN")
-    if not value["reserved_output_tokens"] <= value["max_output_tokens"] <= value["context_window_tokens"]:
+    if not (
+        value["reserved_output_tokens"] <= value["max_output_tokens"]
+        <= value["context_window_tokens"]
+    ):
         fail("DIRECTOR_MODEL_CONTEXT_UNKNOWN")
     maximum = value.get("max_input_tokens")
-    if maximum is not None and (type(maximum) is not int or not 0 < maximum <= value["context_window_tokens"]):
+    if maximum is not None and (
+        type(maximum) is not int or not 0 < maximum <= value["context_window_tokens"]
+    ):
         fail("DIRECTOR_MODEL_CONTEXT_UNKNOWN")
     expected = value.get("tokenizer_config_hash")
     if (not isinstance(expected, str) or len(expected) != 64
@@ -123,7 +128,10 @@ async def _verify_deployment(client, base, wire, headers, value):
     models = await _json(client, "GET", base + "/models", headers=headers)
     tokenizer = await _json(client, "GET", root + "/tokenizer_info", headers=headers)
     rows = models.get("data")
-    matching = [row for row in rows if isinstance(row, dict) and row.get("id") == wire["model"]] if isinstance(rows, list) else []
+    matching = (
+        [row for row in rows if isinstance(row, dict) and row.get("id") == wire["model"]]
+        if isinstance(rows, list) else []
+    )
     if (version.get("version") != "0.24.0" or len(matching) != 1
             or matching[0].get("max_model_len") != value["context_window_tokens"]
             or digest(tokenizer) != value["tokenizer_config_hash"]):
@@ -138,7 +146,9 @@ async def check_request(body, entry):
     headers = {"Authorization": "Bearer " + entry["litellm_params"]["api_key"]}
     async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client:
         await _verify_deployment(client, base, wire, headers, value)
-        result = await _json(client, "POST", base + "/chat/completions/render", headers=headers, body=wire)
+        result = await _json(
+            client, "POST", base + "/chat/completions/render", headers=headers, body=wire,
+        )
     tokens = result.get("token_ids")
     params = result.get("sampling_params")
     if (result.get("model") != wire["model"] or result.get("features") is not None

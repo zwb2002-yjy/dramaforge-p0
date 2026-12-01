@@ -170,7 +170,8 @@ class LiteLLMGatewayClient:
         except (httpx.HTTPError, ValueError, ValidationError):
             pass
         raise ValidationAppError(
-            "模型窗口预检未通过，尚未提交生成", details={"code": code, "generation_submitted": False},
+            "模型窗口预检未通过，尚未提交生成",
+            details={"code": code, "generation_submitted": False},
         )
 
     async def readiness(self) -> bool:

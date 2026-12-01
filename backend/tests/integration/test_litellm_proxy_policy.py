@@ -110,9 +110,12 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
         mode="strict", counter_profile="vllm_chat_render_text_v1",
         counter_version="vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
         context_window_tokens=16384, max_output_tokens=4096, reserved_output_tokens=4096,
-        tokenizer_config_hash=json_hash(CONTEXT_TOKENIZER), deployment_evidence_ref="isolated-quality-deployment",
+        tokenizer_config_hash=json_hash(CONTEXT_TOKENIZER),
+        deployment_evidence_ref="isolated-quality-deployment",
     )
-    body["model_info"].update({"df_config_hash": config_hash, "df_context_budget": budget.model_dump(mode="json")})
+    body["model_info"].update({
+        "df_config_hash": config_hash, "df_context_budget": budget.model_dump(mode="json"),
+    })
     frozen.update({"config_hash": config_hash, "context_budget_hash": budget.fingerprint()})
     created = proxy.post("/model/new", json=body)
     assert created.status_code == 200, created.text
@@ -139,15 +142,29 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
             {"role": "tool", "tool_call_id": "exact-read", "content": "{}"},
             {"role": "user", "content": "Return the inspected result as JSON"},
         ],
-        "tools": [{"type": "function", "function": {"name": "inspect", "parameters": {"type": "object", "properties": {}}}}],
+        "tools": [{"type": "function", "function": {
+            "name": "inspect", "parameters": {"type": "object", "properties": {}},
+        }}],
         "tool_choice": "auto", "parallel_tool_calls": False,
-        "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": {"type": "object", "properties": {}, "additionalProperties": False}}},
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "answer", "strict": True,
+            "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        }},
         "metadata": {"dramaforge_execution": frozen},
     }
-    assert proxy.post("/utils/dramaforge/context-check", json=wire, headers={"Authorization": ""}).status_code in {401, 403}
-    assert proxy.post("/utils/dramaforge/context-check", json=wire, headers={"Authorization": "Bearer " + chat_only_key}).status_code == 403
-    wrong_identity = {**wire, "metadata": {"dramaforge_execution": {**frozen, "connection_id": str(uuid.uuid4())}}}
-    assert proxy.post("/utils/dramaforge/context-check", json=wrong_identity, headers=headers).status_code == 409
+    assert proxy.post(
+        "/utils/dramaforge/context-check", json=wire, headers={"Authorization": ""},
+    ).status_code in {401, 403}
+    assert proxy.post(
+        "/utils/dramaforge/context-check", json=wire,
+        headers={"Authorization": "Bearer " + chat_only_key},
+    ).status_code == 403
+    wrong_identity = {**wire, "metadata": {"dramaforge_execution": {
+        **frozen, "connection_id": str(uuid.uuid4()),
+    }}}
+    assert proxy.post(
+        "/utils/dramaforge/context-check", json=wrong_identity, headers=headers,
+    ).status_code == 409
     assert event_count(upstream) == 0
     assert proxy.post("/v1/chat/completions", json=wire, headers=headers).status_code == 409
     counted = proxy.post("/utils/dramaforge/context-check", json=wire, headers=headers)
