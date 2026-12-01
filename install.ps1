@@ -33,7 +33,7 @@ foreach ($entry in [IO.File]::ReadLines($inventory)) {
 }
 $requiredFiles = @('release.env', 'release-manifest.json', '.env.example', 'docker-compose.yml',
     'scripts/release_contract.py', 'scripts/maintenance_cold_backup.py', 'scripts/upgrade_release.py', 'scripts/p0_backup_restore.py', 'scripts/evidence_context.py',
-    'infra/litellm/config.yaml','infra/litellm/proxy_policy.py','infra/litellm/transport_policy.py','infra/litellm/bootstrap_keys.py')
+    'infra/litellm/config.yaml','infra/litellm/proxy_policy.py','infra/litellm/context_budget.py','infra/litellm/transport_policy.py','infra/litellm/bootstrap_keys.py')
 if ($Offline) { $requiredFiles += @('images.tar.gz', 'docker-compose.offline.yml') }
 foreach ($file in $requiredFiles) {
     if (!$verified.ContainsKey($file)) { throw "Missing release checksum: $file" }

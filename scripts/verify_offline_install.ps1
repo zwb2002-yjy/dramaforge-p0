@@ -22,7 +22,7 @@ $sha = (git -C $repo rev-parse HEAD).Trim()
 $bundleCommon = @('docker-compose.yml', 'docker-compose.offline.yml', '.env.example',
     'install.ps1', 'install.sh', 'LICENSE', 'NOTICE')
 $bundleScripts = @('release_contract.py', 'maintenance_cold_backup.py', 'upgrade_release.py', 'p0_backup_restore.py', 'evidence_context.py')
-$litellmFiles = @('config.yaml', 'proxy_policy.py', 'transport_policy.py', 'bootstrap_keys.py')
+$litellmFiles = @('config.yaml', 'proxy_policy.py', 'context_budget.py', 'transport_policy.py', 'bootstrap_keys.py')
 $sourceInputs = @('backend', 'frontend', 'infra',
     'scripts/quality_output.ps1', 'scripts/verify_offline_install.ps1') + $bundleCommon +
     @($bundleScripts | ForEach-Object { "scripts/$_" })

@@ -24,7 +24,7 @@ LC_ALL=C awk '
     length($1)!=64 || $1 ~ /[^0-9a-f]/ || NF!=2 || $2 !~ /^\.\/[A-Za-z0-9_.\/-]+$/ ||
     $2 ~ /\/\.\.(\/|$)/ || seen[$2]++ {exit 1}
 ' BUNDLE_SHA256SUMS || { echo "Invalid release bundle checksum entries." >&2; exit 2; }
-required='release.env release-manifest.json .env.example docker-compose.yml scripts/release_contract.py scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py infra/litellm/config.yaml infra/litellm/proxy_policy.py infra/litellm/transport_policy.py infra/litellm/bootstrap_keys.py'
+required='release.env release-manifest.json .env.example docker-compose.yml scripts/release_contract.py scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py infra/litellm/config.yaml infra/litellm/proxy_policy.py infra/litellm/context_budget.py infra/litellm/transport_policy.py infra/litellm/bootstrap_keys.py'
 if [ "$offline" = true ]; then required="$required images.tar.gz docker-compose.offline.yml"; fi
 for file in $required; do
     awk -v member="./$file" '$2==member {found=1} END {exit !found}' BUNDLE_SHA256SUMS ||

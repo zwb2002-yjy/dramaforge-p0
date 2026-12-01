@@ -477,7 +477,7 @@ try {
     Set-Content -LiteralPath (Join-Path $installRoot 'docker-compose.yml') -Value 'name: fixture'
     foreach ($member in @('release-manifest.json', '.env.example', 'docker-compose.offline.yml', 'images.tar.gz',
         'scripts/release_contract.py', 'scripts/maintenance_cold_backup.py', 'scripts/upgrade_release.py', 'scripts/p0_backup_restore.py', 'scripts/evidence_context.py',
-        'infra/litellm/config.yaml', 'infra/litellm/proxy_policy.py', 'infra/litellm/transport_policy.py', 'infra/litellm/bootstrap_keys.py')) {
+        'infra/litellm/config.yaml', 'infra/litellm/proxy_policy.py', 'infra/litellm/context_budget.py', 'infra/litellm/transport_policy.py', 'infra/litellm/bootstrap_keys.py')) {
         Set-Content -LiteralPath (Join-Path $installRoot $member) -Value 'fixture'
     }
     $checksums = Get-ChildItem -LiteralPath $installRoot -Recurse -File -Force | ForEach-Object {

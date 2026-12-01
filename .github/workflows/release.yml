@@ -343,6 +343,8 @@ jobs:
           cp infra/litellm/config.yaml "$offline_dir/infra/litellm/config.yaml"
           cp infra/litellm/proxy_policy.py "$online_dir/infra/litellm/proxy_policy.py"
           cp infra/litellm/proxy_policy.py "$offline_dir/infra/litellm/proxy_policy.py"
+          cp infra/litellm/context_budget.py "$online_dir/infra/litellm/context_budget.py"
+          cp infra/litellm/context_budget.py "$offline_dir/infra/litellm/context_budget.py"
           cp infra/litellm/transport_policy.py "$online_dir/infra/litellm/transport_policy.py"
           cp infra/litellm/transport_policy.py "$offline_dir/infra/litellm/transport_policy.py"
           cp infra/litellm/bootstrap_keys.py "$online_dir/infra/litellm/bootstrap_keys.py"

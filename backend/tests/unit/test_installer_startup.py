@@ -48,6 +48,7 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         "scripts/evidence_context.py",
         "infra/litellm/config.yaml",
         "infra/litellm/proxy_policy.py",
+        "infra/litellm/context_budget.py",
         "infra/litellm/transport_policy.py",
         "infra/litellm/bootstrap_keys.py",
     ):
