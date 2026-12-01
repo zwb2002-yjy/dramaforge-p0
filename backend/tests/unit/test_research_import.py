@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -10,11 +12,20 @@ from app.access.models import Project, User, Workspace
 from app.api.v1 import research as research_api
 from app.assets.project_files import ProjectFileService
 from app.assets.research_analysis import ResearchAnalysisService
+from app.assets.source_models import SourceFragment
 from app.assets.source_use import SourceUseService
 from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.master_run_models import DirectorMasterRun
-from app.director.research_import import ResearchImportService, ResearchRequest
+from app.director.context_builder import MAX_CONTEXT_BYTES
+from app.director.research_import import (
+    ResearchImportService,
+    ResearchRequest,
+    _request_payload,
+    build_request_payload,
+    context_snapshot,
+)
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.shared.errors import AppError
 from app.shared.security import CSRF_HEADER
 from app.storage.minio_store import InMemoryObjectStore
@@ -23,7 +34,7 @@ from test_director_turn_api import api as api
 
 
 @pytest.fixture
-async def import_world(session):
+async def import_world(session, request):
     actor = User(email=f"accept-{uuid4()}@example.com", display_name="A", password_hash="x")
     session.add(actor)
     await session.flush()
@@ -39,7 +50,7 @@ async def import_world(session):
     )
     revision = await files.upload(
         filename="地方志.txt",
-        data="古桥始建于明代。\n桥体为石拱结构。".encode(),
+        data=getattr(request, "param", "古桥始建于明代。\n桥体为石拱结构。").encode(),
         mime_type="text/plain",
         request_key="accept-upload",
     )
@@ -109,6 +120,152 @@ async def test_accept_creates_one_queued_research_turn(import_world):
             actor=world["actor"],
             request=_request(world, fingerprint="b" * 64),
         )
+
+
+@pytest.mark.parametrize("import_world", ["\n".join(["志" * 2000] * 200)], indirect=True)
+async def test_large_research_input_fits_full_snapshot_and_freezes_same_prefix(import_world):
+    world = import_world
+    request = _request(world)
+    acceptance = await world["service"].accept(
+        project=world["project"], actor=world["actor"], request=request
+    )
+    turn = await world["session"].get(DirectorTurn, acceptance.turn_id)
+    assert turn is not None
+    payload = await build_request_payload(
+        world["session"], project=world["project"], request=ResearchRequest.from_turn(turn)
+    )
+    snapshot = context_snapshot(project=world["project"], request=request, payload=payload)
+    assert len(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode()) <= (
+        MAX_CONTEXT_BYTES
+    )
+    supplied = payload.context_payload["fragments"]
+    assert 0 < len(supplied) < 200
+    assert all(item["text"] == "志" * 2000 for item in supplied)
+    assert payload.input_versions == turn.input_versions
+    assert payload.intent_snapshot["max_model_calls"] == 1
+    assert payload.coverage == {
+        "schema_version": 1,
+        "units_total": 200,
+        "units_processed": len(supplied),
+        "omitted_units": 200 - len(supplied),
+        "omitted_reasons": ["context_budget"],
+        "complete": False,
+        "categories": ["summary", "person"],
+    }
+    replay = await world["service"].accept(
+        project=world["project"], actor=world["actor"], request=request
+    )
+    assert replay.turn_id == turn.id and replay.created is False
+
+
+@pytest.mark.parametrize("import_world", ["\n".join(["古桥"] * 201)], indirect=True)
+async def test_research_fragment_limit_records_omitted_units(import_world):
+    world = import_world
+    payload = await build_request_payload(
+        world["session"], project=world["project"], request=_request(world)
+    )
+    assert len(payload.context_payload["fragments"]) == 200
+    assert payload.coverage["units_total"] == 201
+    assert payload.coverage["units_processed"] == 200
+    assert payload.coverage["omitted_units"] == 1
+    assert payload.coverage["omitted_reasons"] == ["fragment_budget"]
+    assert payload.coverage["complete"] is False
+
+
+async def test_research_metadata_that_cannot_fit_is_rejected_without_a_turn(import_world):
+    world = import_world
+    request = _request(world)
+    request.model_identity["description"] = "志" * MAX_CONTEXT_BYTES
+    preview = await ResearchAnalysisService(
+        world["session"], actor=world["actor"], project_id=world["project"].id
+    ).preview(
+        request.file_revision_id,
+        source_extraction_id=request.source_extraction_id,
+        expected_file_version=1,
+        category_set=request.categories,
+        target_results=request.targets,
+        model_identity=request.model_identity,
+    )
+    request = replace(request, preview_fingerprint=preview.preview_fingerprint)
+    with pytest.raises(AppError) as error:
+        await world["service"].accept(
+            project=world["project"], actor=world["actor"], request=request
+        )
+    assert error.value.details["code"] == "DIRECTOR_CONTEXT_TOO_LARGE"
+    assert await world["service"].receipt_for_decision(
+        project_id=world["project"].id,
+        revision_id=world["revision"].id,
+        request_key=request.request_key,
+        decision_hash="unused",
+    ) is None
+
+
+async def test_old_research_turn_is_not_resubmitted_with_new_context(import_world):
+    world = import_world
+    request = _request(world)
+    payload = await build_request_payload(
+        world["session"], project=world["project"], request=request
+    )
+    old_snapshot = context_snapshot(project=world["project"], request=request, payload=payload)
+    old_snapshot["context"].pop("coverage")
+    for fragment in old_snapshot["context"]["fragments"]:
+        fragment.pop("text_truncated")
+        fragment.pop("extraction_method")
+    turns = DirectorTurnService(world["session"])
+    turn, _created = await turns.create_or_get(
+        project=world["project"],
+        actor=world["actor"],
+        scope_type="research_analysis",
+        scope_entity_id=request.file_revision_id,
+        request_key=request.request_key,
+        context_snapshot=old_snapshot,
+        input_versions=payload.input_versions,
+        intent_snapshot=payload.intent_snapshot,
+    )
+    claimed = await turns.claim(
+        project_id=world["project"].id, turn_id=turn.id, expected_revision=turn.revision
+    )
+    original_hash = claimed.context_hash
+    with pytest.raises(AppError) as error:
+        await world["service"].execute(
+            project=world["project"], actor=world["actor"], turn=claimed
+        )
+    assert error.value.details["code"] == "DIRECTOR_REQUEST_KEY_REUSED"
+    assert claimed.context_hash == original_hash
+    assert claimed.transport_status == "created"
+
+
+@pytest.mark.parametrize("ocr_text", [None, "古桥"], ids=["image-only", "image-with-ocr"])
+def test_text_research_does_not_claim_image_semantics_were_inspected(ocr_text):
+    revision_id = uuid4()
+    fragments = [
+        SourceFragment(
+            id=uuid4(), file_revision_id=revision_id, locator_kind="image_region",
+            locator={"kind": "image_region", "frame": 0},
+            text_content="", extraction_method="visual_input",
+        )
+    ]
+    if ocr_text is not None:
+        fragments.append(SourceFragment(
+            id=uuid4(), file_revision_id=revision_id, locator_kind="image_region",
+            locator={"kind": "image_region", "frame": 0},
+            text_content=ocr_text, extraction_method="ocr",
+        ))
+    payload = _request_payload(
+        ResearchRequest(
+            file_revision_id=revision_id, source_extraction_id=uuid4(),
+            categories=["summary"], targets=[], model_identity={"model_id": "text-model-1"},
+            preview_fingerprint="a" * 64, request_key="image-text-analysis",
+        ),
+        fragments,
+        total=len(fragments),
+    )
+    assert payload.coverage["complete"] is False
+    assert payload.coverage["units_processed"] == (0 if ocr_text is None else 1)
+    assert payload.coverage["omitted_units"] == 1
+    assert payload.coverage["omitted_reasons"] == ["visual_input_only"]
+    assert payload.context_payload["fragments"][0]["extraction_method"] == "visual_input"
+    assert payload.intent_snapshot["max_model_calls"] == 1
 
 
 class _FakeResolved:
