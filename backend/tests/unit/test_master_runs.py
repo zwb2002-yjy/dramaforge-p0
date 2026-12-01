@@ -31,6 +31,9 @@ from app.director.business_flow_worker import _advance_complete_film
 from app.director.business_flows import DomainFlowObservation
 from app.director.complete_film_inputs import require_open_film_generation_slot
 from app.director.complete_film_plan import (
+    SCHEMA_VERSION as COMPLETE_FILM_SCHEMA,
+)
+from app.director.complete_film_plan import (
     STORY_FLOW_KEY,
     CompleteFilmPlanInput,
     FilmStoryUpdatePreview,
@@ -39,12 +42,13 @@ from app.director.complete_film_plan import (
     film_media_key,
     read_film_story_members,
 )
+from app.director.film_revision import FilmPlanSectionInput
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
     DirectorMasterRunPlan,
 )
-from app.director.master_runs import MasterRunService, plan_hash
+from app.director.master_runs import PLAN_COMMAND, MasterRunService, plan_hash
 from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
@@ -126,6 +130,238 @@ async def _plan_proposal(
     session.add(proposal)
     await session.flush()
     return proposal
+
+
+async def _confirmed_plan_for_read(
+    session, *, project, user, thread, run, revision=1, title="已确认的灯会",
+):
+    """Persist the immutable plan and its accepted decision, without running production."""
+    film = CompleteFilmPlanInput.model_validate({
+        "title": title,
+        "episodes": [{
+            "episode_number": number, "title": f"{title} {number}",
+            "story_markdown": f"# 第{number}集：灯会\n## 场景1：水巷 / 夜\n"
+                              "### 镜头1：全景\n画面：" + "河灯亮起🏮。" * 100,
+            "clips": [{
+                "source": {"kind": "public_material", "publication_id": str(uuid4()),
+                           "publication_item_id": str(uuid4()),
+                           "public_asset_link_id": str(uuid4())},
+                "duration_seconds": 2, "subtitle": "灯亮了。",
+            }],
+        } for number in range(1, 13)],
+    })
+    data = {
+        "complete_film": film.model_dump(mode="json"),
+        "source_basis": AgentSourceBasis().model_dump(mode="json"),
+    }
+    digest = plan_hash(COMPLETE_FILM_SCHEMA, data)
+    identifier = uuid4()
+    proposal = await _plan_proposal(session, project, user, thread)
+    decision = DirectorProposalItem(
+        id=uuid4(), proposal_id=proposal.id, project_id=project.id, command=PLAN_COMMAND,
+        status="accepted",
+        payload={"plan_id": str(identifier), "master_run_id": str(run.id), "plan_hash": digest},
+    )
+    session.add(decision)
+    await session.flush()
+    plan = DirectorMasterRunPlan(
+        id=identifier, project_id=project.id, master_run_id=run.id, revision=revision,
+        schema_version=COMPLETE_FILM_SCHEMA, plan_hash=digest, plan_data=data,
+        decision_ref=decision.id, created_by_actor_id=user.id, created_by_turn_id=run.origin_turn_id,
+    )
+    session.add(plan)
+    await session.flush()
+    run.current_plan_id = plan.id
+    run.status = "waiting"
+    await session.flush()
+    return plan, film, decision
+
+
+async def test_confirmed_film_plan_reads_are_bounded_and_do_not_bind_or_execute(session):
+    project, user, thread = await _seed(session)
+    origin = await _turn(session, project, user, thread)
+    service = MasterRunService(session, actor=user, project=project)
+    run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
+    plan, film, _ = await _confirmed_plan_for_read(
+        session, project=project, user=user, thread=thread, run=run,
+    )
+    conversation = await _turn(session, project, user, thread)
+    conversation.intent_snapshot = {"intent": "conversation"}
+    await session.flush()
+    watched = (
+        DirectorMasterRun, DirectorMasterRunPlan, DirectorMasterRunControlReceipt,
+        DirectorTurn, DirectorProposal, DirectorProposalItem, DirectorBusinessFlowInstance,
+        NodeRun, ProviderOperation, EventLog,
+    )
+    before = [await session.scalar(select(func.count()).select_from(model)) for model in watched]
+    controls = (run.revision, run.control_epoch, run.status, run.desired_state)
+    directory = await service.read_confirmed_film_plan(
+        run.id, thread_id=thread.id, model_resolution={}, content_bytes=512,
+    )
+    assert directory.master_run_id == run.id
+    assert directory.page.base.plan_id == plan.id
+    assert directory.page.base.plan_revision == plan.revision
+    assert directory.page.base.plan_hash == plan.plan_hash
+    assert directory.page.base.kind == "accepted"
+    assert directory.page.total_items == 12 and directory.page.next_cursor
+    assert len(directory.page.items) <= 8
+    assert directory.source_basis == AgentSourceBasis()
+    request = FilmPlanSectionInput(base=directory.page.base, section="story", episode_number=1)
+    fragments = []
+    while True:
+        result = await service.read_confirmed_film_plan_section(
+            run.id, thread_id=thread.id, request=request, model_resolution={}, content_bytes=512,
+        )
+        assert len(result.page.items) == 1
+        assert len(result.page.items[0].fragment.encode()) <= 512
+        fragments.append(result.page.items[0].fragment)
+        if result.page.next_cursor is None:
+            break
+        request = request.model_copy(update={"cursor": result.page.next_cursor})
+    assert "".join(fragments) == film.episodes[0].story_markdown
+    assert conversation.master_run_id is None and conversation.plan_revision is None
+    assert (run.revision, run.control_epoch, run.status, run.desired_state) == controls
+    assert before == [
+        await session.scalar(select(func.count()).select_from(model)) for model in watched
+    ]
+    assert not session.new and not session.dirty and not session.deleted
+
+
+async def test_confirmed_film_plan_old_reference_never_switches_to_replacement(session):
+    project, user, thread = await _seed(session)
+    origin = await _turn(session, project, user, thread)
+    service = MasterRunService(session, actor=user, project=project)
+    run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
+    old, _, _ = await _confirmed_plan_for_read(
+        session, project=project, user=user, thread=thread, run=run,
+    )
+    directory = await service.read_confirmed_film_plan(
+        run.id, thread_id=thread.id, model_resolution={}, content_bytes=512,
+    )
+    new, _, _ = await _confirmed_plan_for_read(
+        session, project=project, user=user, thread=thread, run=run, revision=2, title="新方案",
+    )
+    run.revision += 1
+    await session.flush()
+    original = await service.read_confirmed_film_plan_section(
+        run.id, thread_id=thread.id, model_resolution={},
+        request=FilmPlanSectionInput(
+            base=directory.page.base, section="index", cursor=directory.page.next_cursor,
+        ),
+    )
+    assert original.page.base.plan_id == old.id
+    directory_text = "".join(
+        item.fragment for item in [*directory.page.items, *original.page.items]
+    )
+    assert "已确认的灯会" in directory_text and "新方案" not in directory_text
+    current = await service.read_confirmed_film_plan(
+        run.id, thread_id=thread.id, model_resolution={},
+    )
+    assert current.page.base.plan_id == new.id and run.current_plan_id == new.id
+    with pytest.raises(ConflictError):
+        await service.read_confirmed_film_plan_section(
+            run.id, thread_id=thread.id, model_resolution={},
+            request=FilmPlanSectionInput(
+                base=current.page.base, section="index", cursor=directory.page.next_cursor,
+            ),
+        )
+
+
+@pytest.mark.parametrize("mismatch", [
+    "owner", "project", "thread", "plan", "hash", "revision", "pending", "body",
+])
+async def test_confirmed_film_plan_read_refuses_wrong_identity(session, mismatch):
+    project, user, thread = await _seed(session)
+    origin = await _turn(session, project, user, thread)
+    service = MasterRunService(session, actor=user, project=project)
+    run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
+    plan, _, decision = await _confirmed_plan_for_read(
+        session, project=project, user=user, thread=thread, run=run,
+    )
+    directory = await service.read_confirmed_film_plan(
+        run.id, thread_id=thread.id, model_resolution={},
+    )
+    other_project, other_user, _ = await _seed(session)
+    read_thread = thread.id
+    base = directory.page.base
+    if mismatch == "owner":
+        service = MasterRunService(session, actor=other_user, project=project)
+    elif mismatch == "project":
+        service = MasterRunService(session, actor=user, project=other_project)
+    elif mismatch == "thread":
+        read_thread = uuid4()
+    elif mismatch == "plan":
+        base = base.model_copy(update={"plan_id": uuid4()})
+    elif mismatch == "hash":
+        base = base.model_copy(update={"plan_hash": "0" * 64})
+    elif mismatch == "revision":
+        base = base.model_copy(update={"plan_revision": plan.revision + 1})
+    elif mismatch == "body":
+        plan.plan_data = {**plan.plan_data, "unconfirmed_change": True}
+        await session.flush()
+    else:
+        decision.status = "pending"
+        await session.flush()
+    with pytest.raises((NotFoundError, ConflictError)):
+        await service.read_confirmed_film_plan_section(
+            run.id, thread_id=read_thread, model_resolution={},
+            request=FilmPlanSectionInput(base=base, section="story", episode_number=1),
+        )
+
+
+async def test_confirmed_film_plan_checks_source_permission_before_every_page(session, monkeypatch):
+    project, user, thread = await _seed(session)
+    origin = await _turn(session, project, user, thread)
+    service = MasterRunService(session, actor=user, project=project)
+    run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
+    await _confirmed_plan_for_read(
+        session, project=project, user=user, thread=thread, run=run,
+    )
+    resolution = {"model_id": "exact-text-model", "connection_revision_id": str(uuid4())}
+    revoked = False
+    checks = []
+
+    async def require_current_sources(_session, **kwargs):
+        assert kwargs["project"] is project and kwargs["actor_id"] == user.id
+        assert kwargs["thread_id"] == thread.id and kwargs["model_resolution"] == resolution
+        checks.append(kwargs["basis"])
+        if revoked:
+            raise ValidationAppError("source revoked", details={"code": "SOURCE_USE_BLOCKED"})
+        return []
+
+    monkeypatch.setattr("app.director.agent_sources.require_source_basis", require_current_sources)
+    directory = await service.read_confirmed_film_plan(
+        run.id, thread_id=thread.id, model_resolution=resolution,
+    )
+    assert checks == [AgentSourceBasis()]
+    revoked = True
+    for request in (
+        FilmPlanSectionInput(base=directory.page.base, section="story", episode_number=1),
+        FilmPlanSectionInput(base=directory.page.base, section="index"),
+    ):
+        with pytest.raises(ValidationAppError) as rejected:
+            await service.read_confirmed_film_plan_section(
+                run.id, thread_id=thread.id, model_resolution=resolution, request=request,
+            )
+        assert rejected.value.details["code"] == "SOURCE_USE_BLOCKED"
+    assert len(checks) == 3
+
+
+async def test_confirmed_film_plan_does_not_infer_missing_historical_sources(session):
+    project, user, thread = await _seed(session)
+    origin = await _turn(session, project, user, thread)
+    service = MasterRunService(session, actor=user, project=project)
+    run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
+    plan, _, decision = await _confirmed_plan_for_read(
+        session, project=project, user=user, thread=thread, run=run,
+    )
+    plan.plan_data = {key: value for key, value in plan.plan_data.items() if key != "source_basis"}
+    plan.plan_hash = plan_hash(plan.schema_version, plan.plan_data)
+    decision.payload = {**decision.payload, "plan_hash": plan.plan_hash}
+    await session.flush()
+    with pytest.raises(ValidationAppError) as rejected:
+        await service.read_confirmed_film_plan(run.id, thread_id=thread.id, model_resolution={})
+    assert rejected.value.details["code"] == "CONTEXT_SOURCE_UNPROVEN"
 
 
 async def test_complete_film_requires_exact_source_confirmation_and_preserves_pause(
