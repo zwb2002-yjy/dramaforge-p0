@@ -177,6 +177,30 @@ async def _confirmed_plan_for_read(
     return plan, film, decision
 
 
+async def test_goal_read_directory_filters_thread_before_paging(session):
+    project, user, thread = await _seed(session)
+    service = MasterRunService(session, actor=user, project=project)
+    expected = set()
+    for _ in range(2):
+        origin = await _turn(session, project, user, thread)
+        run = await service.create_for_origin_turn(turn_id=origin.id, goal="private goal text")
+        expected.add(run.id)
+    other = DirectorThread(
+        project_id=project.id, scope_type="shot", scope_entity_id=uuid4(), created_by=user.id,
+    )
+    session.add(other)
+    await session.flush()
+    for _ in range(5):
+        origin = await _turn(session, project, user, other)
+        await service.create_for_origin_turn(turn_id=origin.id, goal="other conversation")
+    await session.flush()
+    first = await service.list_readable_goals(thread_id=thread.id, limit=1)
+    second = await service.list_readable_goals(thread_id=thread.id, limit=1, offset=1)
+    assert {row.id for row in [*first, *second]} == expected
+    assert await service.list_readable_goals(thread_id=thread.id, limit=1, offset=2) == []
+    assert await service.list_readable_goals(thread_id=other.id) == []
+
+
 async def test_confirmed_film_plan_reads_are_bounded_and_do_not_bind_or_execute(session):
     project, user, thread = await _seed(session)
     origin = await _turn(session, project, user, thread)

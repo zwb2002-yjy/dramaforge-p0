@@ -12,10 +12,10 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,8 +99,41 @@ class ToolContext(_Strict):
     goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
 
+class GoalFilmPlanInput(_Strict):
+    master_run_id: UUID | None = None
+    request: FilmPlanSectionInput | None = None
+    limit: int = Field(default=5, ge=1, le=10, strict=True)
+    offset: int = Field(default=0, ge=0, le=100_000, strict=True)
+
+    @model_validator(mode="after")
+    def directory_or_plan(self) -> Self:
+        if self.master_run_id is None and self.request is not None:
+            raise ValueError("A plan page requires the exact goal identity")
+        if self.master_run_id is not None and self.offset:
+            raise ValueError("Offset applies only to the goal directory")
+        return self
+
+
+class GoalDirectoryEntry(_Strict):
+    master_run_id: UUID
+    current_plan_id: UUID | None
+    revision: int
+    status: str
+    desired_state: str
+
+
+class GoalFilmPlanRead(_Strict):
+    goals: list[GoalDirectoryEntry] = Field(default_factory=list)
+    next_offset: int | None = None
+    master_run_id: UUID | None = None
+    page: FilmPlanSectionRead | None = None
+
+
 FilmPlanReader = Callable[
     [AsyncSession, ToolContext, FilmPlanSectionInput], Awaitable[FilmPlanSectionRead]
+]
+GoalFilmPlanReader = Callable[
+    [AsyncSession, ToolContext, GoalFilmPlanInput], Awaitable[GoalFilmPlanRead]
 ]
 ExecutionDiagnosticsReader = Callable[
     [AsyncSession, ToolContext, ExecutionDiagnosticsInput], Awaitable[ExecutionDiagnosticsRead]
@@ -381,6 +414,16 @@ _DEFINITIONS = (
         ("project",),
     ),
     _Definition(
+        "goal_film_plan_get",
+        "Read confirmed film plans without revising or executing them. With no master_run_id, "
+        "page through this exact thread's goal identities; never assume the first is the user's "
+        "chosen goal. With master_run_id only, read the current confirmed plan's bounded index. "
+        "To read its content, pass request with the exact returned base and section, and follow "
+        "next_cursor. Later pages retain that original plan even if a replacement was confirmed. "
+        "No request grants Apply, Save, generation, selection, Export or goal-control actions.",
+        GoalFilmPlanInput, GoalFilmPlanRead, ("project",),
+    ),
+    _Definition(
         "director_ledger_get",
         "Read bounded proposal, decision and execution receipt metadata in this thread. "
         "Receipt status, IDs and omission counts are authoritative; this does not grant actions.",
@@ -632,6 +675,7 @@ class ToolExecutor:
         history_reader: AgentHistoryReader | None = None,
         formal_story_reader: FormalStoryReader | None = None,
         execution_diagnostics_reader: ExecutionDiagnosticsReader | None = None,
+        goal_film_plan_reader: GoalFilmPlanReader | None = None,
     ) -> None:
         self._factory = factory
         self._model_tools = model_tools
@@ -642,6 +686,7 @@ class ToolExecutor:
         self._history_reader = history_reader
         self._formal_story_reader = formal_story_reader
         self._execution_diagnostics_reader = execution_diagnostics_reader
+        self._goal_film_plan_reader = goal_film_plan_reader
 
     async def execute(
         self,
@@ -894,6 +939,12 @@ class ToolExecutor:
                 diagnostic = await self._execution_diagnostics_reader(session, context, inputs)
                 observed.update(diagnostic.observed_versions)
                 return diagnostic
+            if isinstance(inputs, GoalFilmPlanInput):
+                if self._goal_film_plan_reader is None:
+                    raise _failure(
+                        "ToolPermissionDenied", "Confirmed film plan reads are unavailable.",
+                    )
+                return await self._goal_film_plan_reader(session, context, inputs)
             if isinstance(inputs, FilmPlanSectionInput):
                 if self._film_plan_reader is None:
                     raise _failure("ToolPermissionDenied", "Frozen film reads are unavailable.")
