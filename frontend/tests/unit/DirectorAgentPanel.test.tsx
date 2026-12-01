@@ -340,7 +340,12 @@ describe("DirectorAgentPanel", () => {
 
   it("explains the scoped historical failure when there is no stored request", async () => {
     const world = setup({ restored: true });
-    world.setOutcome({ ...result, status: "failed", proposal_ids: [], stop_reason: "context_limit" });
+    world.setOutcome({
+      ...result,
+      status: "failed",
+      proposal_ids: [],
+      stop_reason: "context_limit",
+    });
     render(world.view());
     expect(await screen.findByRole("alert")).toHaveTextContent("请聚焦一个场景或镜头");
     expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(false);

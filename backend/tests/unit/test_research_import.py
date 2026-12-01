@@ -15,8 +15,8 @@ from app.assets.research_analysis import ResearchAnalysisService
 from app.assets.source_models import SourceFragment
 from app.assets.source_use import SourceUseService
 from app.director.business_flow_models import DirectorBusinessFlowInstance
-from app.director.master_run_models import DirectorMasterRun
 from app.director.context_builder import MAX_CONTEXT_BYTES
+from app.director.master_run_models import DirectorMasterRun
 from app.director.research_import import (
     ResearchImportService,
     ResearchRequest,

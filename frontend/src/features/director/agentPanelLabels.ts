@@ -22,8 +22,7 @@ const errors: Record<string, string> = {
   DIRECTOR_CONTEXT_TOO_LARGE: contextLimitMessage,
   DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: contextLimitMessage,
   model_call_limit: "本轮已达到模型调用次数上限。请把要求拆成较小步骤，先发送其中一项。",
-  tool_call_limit:
-    "本轮已达到工具调用次数上限。请指定要查看的场景、镜头或制作问题后再发送。",
+  tool_call_limit: "本轮已达到工具调用次数上限。请指定要查看的场景、镜头或制作问题后再发送。",
   model_output_truncated:
     "导演回复超过本轮输出上限，未完整返回。请要求缩短回复或分步生成方案后再发送。",
   DIRECTOR_AGENT_TOOLS_UNAVAILABLE: "当前文本模型未启用工具协作，请到模型设置选择工具协作连接。",
