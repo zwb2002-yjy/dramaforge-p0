@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DirectorAgentPanel } from "../../src/features/director/DirectorAgentPanel";
-import { getDirectorAgentRequest } from "../../src/features/director/api";
+import { getDirectorAgentRequest, type AgentTurnResult } from "../../src/features/director/api";
 import { agentPanelStorageKey } from "../../src/features/director/agentPanelStorage";
 import type { ShotLite } from "../../src/features/shots/api";
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
@@ -30,12 +30,13 @@ const shot: ShotLite = {
   formal_composite_artifact_id: null,
 };
 const user = { id: "user-1", email: "owner@example.com", display_name: "Owner" };
-const result = {
+const result: AgentTurnResult = {
   turn_id: "turn-1",
   thread_id: "thread-1",
   status: "completed",
   assistant_message_id: "answer-1",
   transport_status: "succeeded",
+  retry_candidate: false,
   proposal_ids: ["proposal-1"],
   stop_reason: "completed",
   usage: {},
@@ -358,7 +359,7 @@ describe("DirectorAgentPanel", () => {
     expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
   });
 
-  it.each([
+  it.each<[NonNullable<AgentTurnResult["memory_status"]>, string]>([
     ["updated", "讨论记录已更新"],
     ["invalid", "本轮讨论记录未能更新；先前有效记录保留"],
     ["missing", "本轮未更新讨论记录，可从对话历史回读"],
