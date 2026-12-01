@@ -117,6 +117,8 @@ RUN ffmpeg -version >/dev/null \
     && command -v pdftotext >/dev/null \
     && command -v tesseract >/dev/null \
     && tesseract --list-langs 2>/dev/null | grep -qx chi_sim \
+    && tesseract --list-langs 2>/dev/null | grep -qx chi_tra \
+    && tesseract --list-langs 2>/dev/null | grep -qx eng \
     && whisper-cli --help 2>&1 | grep -q 'usage: whisper-cli' \
     && test -s /opt/whisper/ggml-base.bin
 

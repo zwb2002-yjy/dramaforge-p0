@@ -18,7 +18,7 @@ from uuid import uuid4
 import pytest
 from app.assets.source_blocks import BlockSource, parse_media_with_blocks
 from app.assets.source_parser import SourceParseError, parse_source
-from app.assets.source_processors import asr, media
+from app.assets.source_processors import asr, media, ocr
 from app.storage.minio_store import InMemoryObjectStore
 from PIL import Image, ImageDraw, ImageFont
 
@@ -44,9 +44,9 @@ def _text_image(text: str = CHINESE_SAMPLE, size: tuple[int, int] = (720, 180)) 
     return image
 
 
-def _png_bytes() -> bytes:
+def _png_bytes(text: str = CHINESE_SAMPLE) -> bytes:
     buffer = io.BytesIO()
-    _text_image().save(buffer, format="PNG")
+    _text_image(text).save(buffer, format="PNG")
     return buffer.getvalue()
 
 
@@ -97,8 +97,14 @@ def _video(tmp_path: Path) -> Path:
     return path
 
 
-def test_image_ocr_keeps_visual_input_and_positioned_lines():
-    parsed = parse_source(filename="碑文.png", data=_png_bytes())
+@pytest.mark.parametrize("text", [
+    CHINESE_SAMPLE,
+    "鄉誌與古橋",
+    "古橋 Bridge 1644",
+], ids=["simplified", "traditional", "mixed-chinese-english"])
+def test_image_ocr_keeps_visual_input_and_positioned_lines(text):
+    assert ocr.selected_language() == "chi_sim+chi_tra+eng"
+    parsed = parse_source(filename="碑文.png", data=_png_bytes(text))
     assert parsed.format == "png"
     assert parsed.extraction_schema_version == 2
     visual = [item for item in parsed.fragments if item.extraction_method == "visual_input"]
@@ -108,10 +114,13 @@ def test_image_ocr_keeps_visual_input_and_positioned_lines():
     ocr_lines = [item for item in parsed.fragments if item.extraction_method == "ocr"]
     assert ocr_lines, "local Tesseract must read the rendered Chinese text"
     recognized = "".join(item.text for item in ocr_lines)
-    assert any(character in recognized for character in "古桥明代"), recognized
+    # These clean, horizontal synthetic samples verify script preservation, not
+    # recognition quality for damaged archives, vertical text or complex layouts.
+    assert "".join(text.split()) in "".join(recognized.split()), recognized
     for line in ocr_lines:
         assert line.locator["bbox"]["width"] > 0
         assert line.evidence_meta["confidence"] >= 0
+        assert line.evidence_meta["ocr_language"] == "chi_sim+chi_tra+eng"
     processors = {item["ref"] for item in parsed.processor_evidence["processors"]}
     assert processors == {"pillow", "tesseract"}
 

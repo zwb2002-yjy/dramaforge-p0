@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 from app.assets.source_parser import SourceParseError, parse_source
-from app.assets.source_processors import contracts, registry
+from app.assets.source_processors import contracts, ocr, registry
 
 
 def docx(body: str) -> bytes:
@@ -355,6 +355,33 @@ def test_processor_profile_revision_tracks_contract_limits(monkeypatch):
     first = registry.processor_profile_revision()
     monkeypatch.setattr(contracts, "MAX_SOURCE_BYTES", contracts.MAX_SOURCE_BYTES + 1)
     assert registry.processor_profile_revision() != first
+
+
+@pytest.mark.parametrize(("installed", "expected"), [
+    ({"chi_sim", "chi_tra", "eng", "osd"}, "chi_sim+chi_tra+eng"),
+    ({"chi_sim", "chi_tra"}, "chi_sim+chi_tra"),
+    ({"chi_sim", "eng"}, "chi_sim+eng"),
+    ({"chi_tra", "eng"}, "chi_tra+eng"),
+    ({"chi_sim"}, "chi_sim"),
+    ({"chi_tra"}, "chi_tra"),
+    ({"eng"}, "eng"),
+])
+def test_ocr_selects_the_available_chinese_scripts_and_english(monkeypatch, installed, expected):
+    monkeypatch.setattr(ocr, "available_languages", lambda: installed)
+    assert ocr.selected_language() == expected
+
+
+@pytest.mark.parametrize("installed", [set(), {"osd"}, {"fra"}])
+def test_ocr_requires_a_supported_installed_language(monkeypatch, installed):
+    monkeypatch.setattr(ocr, "available_languages", lambda: installed)
+    with pytest.raises(SourceParseError, match="source_processor_unavailable"):
+        ocr.selected_language()
+
+
+def test_processor_profile_revision_tracks_ocr_language_policy(monkeypatch):
+    current = registry.processor_profile_revision()
+    monkeypatch.setattr(ocr, "LANGUAGE_PREFERENCE", ("chi_sim+eng", "chi_sim", "eng"))
+    assert registry.processor_profile_revision() != current
 
 
 def test_media_requires_a_real_decodable_stream(monkeypatch, tmp_path):
