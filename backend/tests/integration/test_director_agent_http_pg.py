@@ -1330,6 +1330,7 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
             session, project=project, user=actor, thread=thread, run=run,
         )
         await session.commit()
+        await _agent_scope(agent, session)
         directory = await service.read_confirmed_film_plan(
             run.id, thread_id=thread_id, model_resolution={}, content_bytes=512,
         )
@@ -1339,6 +1340,7 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
             revision=2, title="后来的方案",
         )
         await session.commit()
+        await _agent_scope(agent, session)
         controls = (run.revision, run.control_epoch, run.status, run.current_plan_id)
         request = FilmPlanSectionInput(
             base=directory.page.base, section="story", episode_number=1,
@@ -1354,7 +1356,7 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
                 run.id, thread_id=uuid4(), request=request, model_resolution={},
             )
         await set_rls_context(
-            session, workspace_id=agent.other_workspace_id, actor_id=actor.id,
+            session, workspace_id=agent.other_workspace_id, user_id=actor.id,
         )
         with pytest.raises(AppError):
             await service.read_confirmed_film_plan_section(
