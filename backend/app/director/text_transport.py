@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -1111,8 +1112,13 @@ class DirectorTextRuntimeAdapter:
                 PLAN_SOURCE_BASIS: proof.basis,
                 "source_admissions": source_history,
             }
-        await self._commit_and_restore_scope(turn)
+        # Persist the submission marker and release admission locks before network I/O.
+        await self._session.commit()
         if not started:
+            await set_rls_context(
+                self._session, user_id=turn.actor_id, workspace_id=turn.workspace_id,
+                project_id=turn.project_id,
+            )
             saved = await journal.get(project_id=project.id, invocation_id=invocation_id)
             if saved.status == "completed":
                 metadata = dict(saved.response_summary)
@@ -1135,18 +1141,32 @@ class DirectorTextRuntimeAdapter:
                 provider_metadata={"error_code": saved.error_code},
             )
         try:
-            result = await text_model.generate(
-                request=request,
-                model_id=model_id,
-                context=ExecutionContext(
-                    trace_id=str(turn.id),
-                    operation_id=f"director-invocation:{invocation_id}",
-                    project_id=str(project.id),
-                    workspace_id=str(project.workspace_id),
-                    user_id=str(actor.id),
-                    idempotency_key=f"director-invocation:{invocation_id}",
-                ),
-            )
+            try:
+                result = await text_model.generate(
+                    request=request,
+                    model_id=model_id,
+                    context=ExecutionContext(
+                        trace_id=str(turn.id),
+                        operation_id=f"director-invocation:{invocation_id}",
+                        project_id=str(project.id),
+                        workspace_id=str(project.workspace_id),
+                        user_id=str(actor.id),
+                        idempotency_key=f"director-invocation:{invocation_id}",
+                    ),
+                )
+            finally:
+                # If restoration itself fails, the committed start marker remains
+                # recoverable; it must never be turned into permission to resend.
+                await set_rls_context(
+                    self._session, user_id=turn.actor_id, workspace_id=turn.workspace_id,
+                    project_id=turn.project_id,
+                )
+        except asyncio.CancelledError:
+            # The durable start marker predates the network call. Cancellation
+            # cannot establish non-submission and must not make it replayable.
+            await journal.mark_unknown(project_id=project.id, invocation_id=invocation_id)
+            await self._session.commit()
+            raise
         except ValidationAppError as exc:
             # Typed validation/configuration failures happen before a Provider
             # submission and are therefore safe, known failures.
