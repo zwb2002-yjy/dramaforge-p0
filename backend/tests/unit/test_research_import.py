@@ -13,6 +13,7 @@ from app.api.v1 import research as research_api
 from app.assets.project_files import ProjectFileService
 from app.assets.research_analysis import ResearchAnalysisService
 from app.assets.source_models import SourceFragment
+from app.assets.source_parser import parse_source
 from app.assets.source_use import SourceUseService
 from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.context_builder import MAX_CONTEXT_BYTES
@@ -21,6 +22,7 @@ from app.director.research_import import (
     ResearchImportService,
     ResearchRequest,
     _request_payload,
+    _source_coverage,
     build_request_payload,
     context_snapshot,
 )
@@ -34,7 +36,7 @@ from test_director_turn_api import api as api
 
 
 @pytest.fixture
-async def import_world(session, request):
+async def import_world(session, request, monkeypatch):
     actor = User(email=f"accept-{uuid4()}@example.com", display_name="A", password_hash="x")
     session.add(actor)
     await session.flush()
@@ -48,9 +50,23 @@ async def import_world(session, request):
     files = ProjectFileService(
         session, store=InMemoryObjectStore(), actor=actor, project_id=project.id
     )
+    content = getattr(request, "param", "古桥始建于明代。\n桥体为石拱结构。")
+    if isinstance(content, dict):
+        # Research consumes an immutable parser receipt, including page omissions;
+        # this fixture tests that boundary rather than the PDF decoder itself.
+        parsed = replace(
+            parse_source(filename="地方志.txt", data=content["text"].encode()),
+            coverage=content["source_coverage"],
+        )
+
+        async def parse_with_coverage(*_args, **_kwargs):
+            return parsed
+
+        monkeypatch.setattr(files, "_parse", parse_with_coverage)
+        content = content["text"]
     revision = await files.upload(
         filename="地方志.txt",
-        data=getattr(request, "param", "古桥始建于明代。\n桥体为石拱结构。").encode(),
+        data=content.encode(),
         mime_type="text/plain",
         request_key="accept-upload",
     )
@@ -172,6 +188,82 @@ async def test_research_fragment_limit_records_omitted_units(import_world):
     assert payload.coverage["complete"] is False
 
 
+@pytest.mark.parametrize(("import_world", "expected_reason"), [
+    ({"text": "古桥", "source_coverage": {
+        "units_total": 2, "units_processed": 1, "omitted_units": 1,
+        "complete": False, "omitted_reasons": ["page_without_text_layer"],
+    }}, "source_extraction_incomplete"),
+    ({"text": "古桥", "source_coverage": {
+        "units_total": 1, "units_processed": 1, "omitted_units": 0,
+    }}, "source_coverage_unknown"),
+    ({"text": "古桥", "source_coverage": {
+        "units_total": 2, "units_processed": 1, "omitted_units": 1, "complete": True,
+    }}, "source_extraction_incomplete"),
+], indirect=["import_world"], ids=["partial-pdf-pages", "unknown", "contradictory"])
+async def test_source_coverage_is_frozen_without_turning_pages_into_fragments(
+    import_world, expected_reason,
+):
+    world = import_world
+    request = _request(world)
+    payload = await build_request_payload(
+        world["session"], project=world["project"], request=request
+    )
+    assert payload.coverage["units_total"] == payload.coverage["units_processed"] == 1
+    assert payload.coverage["omitted_units"] == 0
+    assert payload.coverage["complete"] is False
+    assert payload.coverage["omitted_reasons"] == [expected_reason]
+    if expected_reason == "source_coverage_unknown":
+        assert "complete" not in payload.context_payload["source_coverage"]
+    else:
+        assert payload.context_payload["source_coverage"]["omitted_units"] == 1
+    receipt = await world["service"].accept(
+        project=world["project"], actor=world["actor"], request=request
+    )
+    turn = await world["session"].get(DirectorTurn, receipt.turn_id)
+    rebuilt = await build_request_payload(
+        world["session"], project=world["project"], request=ResearchRequest.from_turn(turn)
+    )
+    assert rebuilt == payload
+    replay = await world["service"].accept(
+        project=world["project"], actor=world["actor"], request=request
+    )
+    assert replay.turn_id == turn.id and replay.created is False
+
+
+@pytest.mark.parametrize("identity", ["source_extraction_id", "file_revision_id", "project_id"])
+async def test_research_source_coverage_requires_the_exact_extraction_scope(import_world, identity):
+    world = import_world
+    project = world["project"]
+    request = _request(world)
+    if identity == "project_id":
+        project = Project(id=uuid4(), workspace_id=project.workspace_id, name="other")
+    else:
+        request = replace(request, **{identity: uuid4()})
+    with pytest.raises(AppError) as error:
+        await build_request_payload(
+            world["session"], project=project, request=request
+        )
+    assert error.value.details["code"] == "RESEARCH_SEND_BASIS_CHANGED"
+
+
+def test_source_coverage_projection_is_bounded_and_does_not_forward_arbitrary_metadata():
+    source = {
+        "complete": "true",
+        "units_total": 2**100,
+        "units_processed": True,
+        "omitted_units": 0,
+        "omitted_reasons": ["page_without_text_layer"] * 100,
+        "private_note": "not part of the model input",
+        "nested_metadata": {"unbounded": "x" * 10000},
+    }
+    projected = _source_coverage(source)
+    assert set(projected) == {"omitted_units", "omitted_reasons"}
+    assert len(projected["omitted_reasons"]) == 16
+    assert _source_coverage({"omitted_reasons": ["x" * 81, "not a reason code", "ocr_failed"]}) == {
+        "omitted_reasons": ["ocr_failed"],
+    }
+
+
 async def test_research_metadata_that_cannot_fit_is_rejected_without_a_turn(import_world):
     world = import_world
     request = _request(world)
@@ -208,6 +300,7 @@ async def test_old_research_turn_is_not_resubmitted_with_new_context(import_worl
     )
     old_snapshot = context_snapshot(project=world["project"], request=request, payload=payload)
     old_snapshot["context"].pop("coverage")
+    old_snapshot["context"].pop("source_coverage")
     for fragment in old_snapshot["context"]["fragments"]:
         fragment.pop("text_truncated")
         fragment.pop("extraction_method")
@@ -259,6 +352,9 @@ def test_text_research_does_not_claim_image_semantics_were_inspected(ocr_text):
         ),
         fragments,
         total=len(fragments),
+        source_coverage={
+            "complete": True, "units_total": 1, "units_processed": 1, "omitted_units": 0,
+        },
     )
     assert payload.coverage["complete"] is False
     assert payload.coverage["units_processed"] == (0 if ocr_text is None else 1)
