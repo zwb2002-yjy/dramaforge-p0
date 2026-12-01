@@ -1311,6 +1311,63 @@ async def test_real_auth_csrf_and_selected_workspace_block_agent_before_transpor
     assert agent.chat.requests == []
 
 
+async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_agent):
+    from app.director.assistant_models import DirectorThread
+    from app.director.film_revision import FilmPlanSectionInput
+    from tests.unit.test_master_runs import _confirmed_plan_for_read, _turn
+
+    agent = http_agent
+    thread_id = UUID(await _open_thread(agent, project_scope=True))
+    async with agent.factory() as session:
+        actor, project = await _agent_scope(agent, session)
+        assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
+        thread = await session.get(DirectorThread, thread_id)
+        assert thread is not None
+        origin = await _turn(session, project, actor, thread)
+        service = MasterRunService(session, actor=actor, project=project)
+        run = await service.create_for_origin_turn(turn_id=origin.id, goal="查看已确认方案")
+        original, film, _ = await _confirmed_plan_for_read(
+            session, project=project, user=actor, thread=thread, run=run,
+        )
+        await session.commit()
+        directory = await service.read_confirmed_film_plan(
+            run.id, thread_id=thread_id, model_resolution={}, content_bytes=512,
+        )
+        assert directory.page.base.plan_id == original.id
+        await _confirmed_plan_for_read(
+            session, project=project, user=actor, thread=thread, run=run,
+            revision=2, title="后来的方案",
+        )
+        await session.commit()
+        controls = (run.revision, run.control_epoch, run.status, run.current_plan_id)
+        request = FilmPlanSectionInput(
+            base=directory.page.base, section="story", episode_number=1,
+        )
+        result = await service.read_confirmed_film_plan_section(
+            run.id, thread_id=thread_id, request=request, model_resolution={}, content_bytes=512,
+        )
+        assert result.page.base.plan_id == original.id
+        assert film.episodes[0].story_markdown.startswith(result.page.items[0].fragment)
+        assert len(result.page.items[0].fragment.encode()) <= 512
+        with pytest.raises(AppError):
+            await service.read_confirmed_film_plan_section(
+                run.id, thread_id=uuid4(), request=request, model_resolution={},
+            )
+        await set_rls_context(
+            session, workspace_id=agent.other_workspace_id, actor_id=actor.id,
+        )
+        with pytest.raises(AppError):
+            await service.read_confirmed_film_plan_section(
+                run.id, thread_id=thread_id, request=request, model_resolution={},
+            )
+        await _agent_scope(agent, session)
+        await session.refresh(run)
+        assert (run.revision, run.control_epoch, run.status, run.current_plan_id) == controls
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+    assert agent.chat.requests == []
+
+
 async def test_director_reads_original_execution_diagnostics_under_pg_rls(http_agent, monkeypatch):
     from app.contracts.production_facts import DiagnosticScope, ExecutionDiagnosticsInput
     from app.production.application.run_facts import ProductionRunFacts
