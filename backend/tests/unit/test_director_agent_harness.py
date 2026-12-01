@@ -6,7 +6,12 @@ import json
 from typing import Any
 
 import pytest
-from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
+from app.contracts.agent import (
+    AgentMessage,
+    AgentModelResponse,
+    AgentToolCall,
+    parse_director_reply,
+)
 from app.director.agent_harness import AgentHalt, AgentLimits, DirectorAgentHarness
 from langgraph.checkpoint.memory import MemorySaver
 
@@ -67,6 +72,39 @@ def _inputs(content: str = "读取当前项目后回答。") -> list[AgentMessag
         AgentMessage(role="system", content="Tools are read-only; retain user gates."),
         AgentMessage(role="user", content=content),
     ]
+
+
+def test_only_versioned_reply_envelopes_extract_memory_and_bad_updates_keep_the_answer():
+    ordinary = '{"answer":"a user-requested JSON answer","memory_update":{}}'
+    assert parse_director_reply(ordinary).answer == ordinary
+    invalid = parse_director_reply(json.dumps({
+        "protocol": "dramaforge_reply_v1", "answer": "The valid answer", "extra": "unexpected",
+        "memory_update": {"version": 1},
+    }))
+    assert invalid.answer == "The valid answer" and invalid.memory_status == "invalid"
+
+
+@pytest.mark.parametrize("proposal", [False, True])
+async def test_reply_memory_uses_the_same_final_or_proposal_model_response(proposal):
+    memory = {"version": 1, "items": [], "forget": []}
+    response = AgentModelResponse(
+        text=json.dumps({
+            "protocol": "dramaforge_reply_v1", "answer": "Answer", "memory_update": memory,
+        }),
+        tool_calls=[_call("shot_prompt_propose", "propose")] if proposal else [],
+    )
+    model = FakeModel([response])
+
+    async def tool(call, step):
+        return {"call_id": call.call_id, "ok": True, "data": {"proposal_ids": ["pending"]}}
+
+    harness = DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+    )
+    state = await harness.run(messages=_inputs(), checkpoint_key="memory-envelope")
+    assert state["stop_reason"] == "completed" and len(model.inputs) == 1
+    assert state["memory_update"] == memory and state["memory_model_step"] == 1
+    assert "memory_update" not in state["answer"]
 
 
 @pytest.mark.parametrize(

@@ -3,12 +3,71 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 MAX_AGENT_DEADLINE_SECONDS = 120
+
+
+class MemoryQuoteInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: str = Field(pattern=r"^(current_user|current_answer|h[0-9]{1,3}|r[0-9]{1,3})$")
+    quote: str = Field(min_length=1, max_length=1200)
+
+
+class MemoryItemInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal[
+        "preference", "constraint", "rejection", "accepted_discussion",
+        "suggestion", "open_question",
+    ]
+    evidence: list[MemoryQuoteInput] = Field(min_length=1, max_length=4)
+    replaces: list[str] = Field(default_factory=list, max_length=8)
+
+
+class MemoryForgetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    item_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    evidence: MemoryQuoteInput
+
+
+class ConversationMemoryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: Literal[1]
+    items: list[MemoryItemInput] = Field(default_factory=list, max_length=16)
+    forget: list[MemoryForgetInput] = Field(default_factory=list, max_length=32)
+
+
+@dataclass(frozen=True)
+class DirectorReply:
+    answer: str
+    memory: object | None = None
+    memory_status: str = "missing"
+
+
+def parse_director_reply(text: str) -> DirectorReply:
+    """Decode only the versioned internal envelope; ordinary JSON stays ordinary text."""
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return DirectorReply(text)
+    if not isinstance(value, dict) or value.get("protocol") != "dramaforge_reply_v1":
+        return DirectorReply(text)
+    answer = value.get("answer")
+    if not isinstance(answer, str):
+        return DirectorReply(text, memory_status="invalid")
+    if set(value) - {"protocol", "answer", "memory_update"}:
+        return DirectorReply(answer, memory_status="invalid")
+    if "memory_update" not in value:
+        return DirectorReply(answer)
+    return DirectorReply(answer, value["memory_update"], "candidate")
 
 
 class AgentToolCall(BaseModel):

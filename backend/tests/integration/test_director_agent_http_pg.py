@@ -160,6 +160,68 @@ class SyntheticChat:
         )
 
 
+async def test_same_response_memory_persists_message_roots_under_pg_rls(http_agent, monkeypatch):
+    agent = http_agent
+    preference = "偏好安静的叙事节奏"
+
+    async def memory_response(request):
+        body = json.loads(request.content)
+        agent.chat.requests.append(body)
+        if len(agent.chat.requests) == 1:
+            content = json.dumps({
+                "protocol": "dramaforge_reply_v1", "answer": "记下这个讨论偏好。",
+                "memory_update": {"version": 1, "items": [{
+                    "kind": "preference", "evidence": [{
+                        "source": "current_user", "quote": preference,
+                    }],
+                }]},
+            }, ensure_ascii=False)
+        else:
+            contexts = [json.loads(message["content"]) for message in body["messages"]
+                        if message["role"] == "system" and message["content"].startswith("{")]
+            memory = next(
+                row["conversation_memory"] for row in contexts if "conversation_memory" in row
+            )
+            assert memory["items"][0]["quotes"] == [preference]
+            content = "仍会参考你的讨论偏好。"
+        return httpx.Response(200, json={
+            "model": body["model"], "choices": [{
+                "finish_reason": "stop", "message": {"role": "assistant", "content": content},
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        })
+
+    monkeypatch.setattr(agent.chat, "handle", memory_response)
+    thread_id = await _open_thread(agent, project_scope=True)
+    accepted = await _accept(agent, thread_id, {"content": preference, "request_key": "pg-memory"})
+    completed = await _settle(agent, thread_id, accepted)
+    assert completed["turn"]["status"] == "completed", (completed, agent.chat.fixture_errors)
+    assert len(agent.chat.requests) == 1
+    second = await _accept(agent, thread_id, {"content": "继续讨论", "request_key": "pg-memory-read"})
+    assert (await _settle(agent, thread_id, second))["turn"]["status"] == "completed"
+    assert len(agent.chat.requests) == 2
+    async with agent.factory() as session:
+        await _agent_scope(agent, session)
+        messages = list(await session.scalars(select(DirectorMessage).where(
+            DirectorMessage.project_id == agent.project_id,
+            DirectorMessage.metadata_json["conversation_memory"].as_string().is_not(None),
+        )))
+        assert len(messages) == 1
+        record = messages[0].metadata_json["conversation_memory"]
+        entry = record["entries"][0]
+        root = await session.get(DirectorMessage, UUID(entry["roots"][0]["message_id"]))
+        invocation = await session.get(DirectorInvocation, UUID(entry["producer_invocation_id"]))
+        assert root.role == "user" and root.content == preference
+        assert root.turn_id == UUID(accepted["turn_id"]) == invocation.turn_id
+        assert invocation.status == "completed"
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+    visible = await agent.client.get(f"{agent.threads_path}/{thread_id}")
+    assert visible.status_code == 200
+    assert "记下这个讨论偏好。" in visible.text
+    assert "producer_invocation_id" not in visible.text
+
+
 @dataclass
 class HttpAgent:
     database: HttpDatabase

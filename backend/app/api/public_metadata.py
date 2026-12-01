@@ -13,7 +13,7 @@ from app.shared.production_source_evidence import INTERNAL_PRODUCTION_SOURCE_FIE
 
 _SOURCE_FIELDS = INTERNAL_PRODUCTION_SOURCE_FIELDS | {
     "private_source_grants", "public_source_grants", "source_grants", "source_revisions",
-    "source_admissions", "tool_source_bases",
+    "source_admissions", "tool_source_bases", "conversation_memory",
     DELIVERED_FILM_INPUT, DELIVERED_RENDER_MEDIA, DELIVERED_TECHNICAL_SELECTIONS,
 }
 _TIMELINE_OBSERVATIONS = (
