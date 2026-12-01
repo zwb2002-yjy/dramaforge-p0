@@ -44,7 +44,11 @@ import {
   type GoalDeliveryRevision,
   type GoalDiscussion,
 } from "../director/DeliveryGoals";
-import { agentErrorCode, agentErrorMessage } from "../director/agentPanelLabels";
+import {
+  agentErrorCode,
+  agentErrorMessage,
+  agentTurnFailureMessage,
+} from "../director/agentPanelLabels";
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
@@ -545,7 +549,7 @@ export function CreativeDirectionPanel({
           )?.content;
         if (original) setQuestion((current) => (current.trim() === original.trim() ? "" : current));
       } else if (state === "failed") {
-        setError(`导演未能完成本轮：${receipt.data?.turn.stop_reason || "请检查文本模型连接"}。`);
+        setError(agentTurnFailureMessage(receipt.data?.turn.stop_reason));
       } else if (state === "stale" || state === "cancelled" || state === "rejected") {
         setError(
           state === "stale"

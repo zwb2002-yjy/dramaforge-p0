@@ -39,6 +39,66 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it.each([false, true])(
+    "preserves the input after a context failure and prioritizes unknown submission=%s",
+    async (unknownSubmission) => {
+      const messages: Array<Record<string, unknown>> = [];
+      const writes: string[] = [];
+      const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input), "http://local.test");
+          if (init?.method === "POST") writes.push(url.pathname);
+          if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+          if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+          if (url.pathname.endsWith("/threads"))
+            return json(init?.method === "POST" ? thread : null);
+          if (url.pathname.endsWith("/threads/thread/messages")) {
+            const body = JSON.parse(String(init?.body));
+            messages.push(body);
+            return json(
+              {
+                thread_id: thread.id,
+                turn_id: "turn",
+                request_key: body.request_key,
+                status: "queued",
+              },
+              202,
+            );
+          }
+          if (url.pathname.endsWith("/requests"))
+            return json({
+              acceptance: { request_key: messages.at(-1)?.request_key },
+              turn: {
+                status: "failed",
+                stop_reason: "context_limit",
+                transport_status: unknownSubmission ? "unknown_submission" : "succeeded",
+              },
+            });
+          return json({ ...thread, messages: [] });
+        }),
+      );
+      renderPanel();
+      const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+      fireEvent.change(composer, { target: { value: "保留古桥的完整历史依据" } });
+      fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+      await screen.findByText(unknownSubmission ? /模型提交结果未知/ : /请聚焦一个场景或镜头/);
+      expect(composer).toHaveValue("保留古桥的完整历史依据");
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        content: "保留古桥的完整历史依据",
+        intent: "conversation",
+      });
+      expect(writes).toEqual([
+        `/api/v1/projects/${PROJECT}/director/threads`,
+        `/api/v1/projects/${PROJECT}/director/threads/thread/messages`,
+      ]);
+      if (unknownSubmission)
+        expect(screen.queryByText(/请聚焦一个场景或镜头/)).not.toBeInTheDocument();
+    },
+  );
+
   it("continues an unfinished plan in the same goal without confirming or creating another goal", async () => {
     const messages: Array<Record<string, unknown>> = [];
     const writes: string[] = [];

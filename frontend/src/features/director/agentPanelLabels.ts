@@ -15,7 +15,17 @@ const labels: Record<string, string> = {
 export function agentStatusLabel(value?: string | null): string {
   return value ? (labels[value] ?? "状态待核对") : "尚未开始";
 }
+const contextLimitMessage =
+  "本轮内容超过导演上下文上限。请聚焦一个场景或镜头，减少附加资料后再发送。";
 const errors: Record<string, string> = {
+  context_limit: contextLimitMessage,
+  DIRECTOR_CONTEXT_TOO_LARGE: contextLimitMessage,
+  DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: contextLimitMessage,
+  model_call_limit: "本轮已达到模型调用次数上限。请把要求拆成较小步骤，先发送其中一项。",
+  tool_call_limit:
+    "本轮已达到工具调用次数上限。请指定要查看的场景、镜头或制作问题后再发送。",
+  model_output_truncated:
+    "导演回复超过本轮输出上限，未完整返回。请要求缩短回复或分步生成方案后再发送。",
   DIRECTOR_AGENT_TOOLS_UNAVAILABLE: "当前文本模型未启用工具协作，请到模型设置选择工具协作连接。",
   DIRECTOR_CHECKPOINT_NOT_CONFIGURED: "导演服务尚未就绪，请检查服务配置后再发送。",
   DIRECTOR_AGENT_THREAD_BUSY: "此会话已有正在处理的请求，请先核对状态或停止该轮。",
@@ -43,6 +53,10 @@ export function agentErrorMessage(error: unknown): string {
     return errors[agentErrorCode(error) ?? ""] ?? "操作未完成，请重新读取状态。";
   }
   return "连接或操作未完成，请核对状态；诊断中可查看错误详情。";
+}
+
+export function agentTurnFailureMessage(reason?: string | null): string {
+  return errors[reason ?? ""] ?? `导演未能完成本轮：${reason || "请检查文本模型连接"}。`;
 }
 
 export function agentProposalResultLabel(status: string, items: string[]): string {

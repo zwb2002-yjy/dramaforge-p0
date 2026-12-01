@@ -18,7 +18,12 @@ import {
   readDirectorAgentThread,
   stopDirectorAgentTurn,
 } from "./api";
-import { agentErrorMessage, agentProposalResultLabel, agentStatusLabel } from "./agentPanelLabels";
+import {
+  agentErrorMessage,
+  agentProposalResultLabel,
+  agentStatusLabel,
+  agentTurnFailureMessage,
+} from "./agentPanelLabels";
 import {
   agentPanelStorageKey,
   readAgentPanelRecovery,
@@ -171,9 +176,10 @@ function AgentPanelScope({
   const status = receiptTurn?.status ?? scopedTurn?.status;
   const turnId = receiptTurn?.turn_id ?? scopedTurn?.id;
   const revision = receiptTurn?.version ?? scopedTurn?.revision;
+  const stopReason = receiptTurn?.stop_reason ?? scopedTurn?.wait_reason;
+  const transportStatus = receiptTurn?.transport_status ?? scopedTurn?.transport_status;
   const submissionUnknown =
-    receiptTurn?.transport_status === "unknown_submission" ||
-    receiptTurn?.stop_reason === "unknown_submission";
+    transportStatus === "unknown_submission" || stopReason === "unknown_submission";
   const active = Boolean(status && ACTIVE.has(status));
   const activity = useQuery({
     queryKey: [...base, "activity", turnId, activityOffset],
@@ -323,6 +329,9 @@ function AgentPanelScope({
             : agentStatusLabel(status)}
         {submissionUnknown && " 提交状态待核实，请勿重复发送。"}
       </p>
+      {status === "failed" && !submissionUnknown && (
+        <p role="alert">{agentTurnFailureMessage(stopReason)}</p>
+      )}
       {Boolean(error || receipt.isError || turns.isError) && (
         <p role="alert">{agentErrorMessage(error ?? receipt.error ?? turns.error)}</p>
       )}
