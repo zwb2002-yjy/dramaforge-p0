@@ -131,6 +131,139 @@ async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
         assert result.status == "completed" and len(generated) == 1
 
 
+@pytest.mark.parametrize("outcome", ["fits_after_omission", "required", "exhausted", "unavailable"])
+async def test_token_window_refits_only_complete_history_and_records_the_actual_input(
+    agent_world, monkeypatch, outcome,
+):
+    import hashlib
+
+    import httpx
+    from app.config import Settings
+    from app.director.text_model import CapabilityTextModel
+    from app.providers.contracts.text import text_request_hash
+    from app.providers.litellm_adapter import LiteLLMModelAdapter
+    from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
+    from app.providers.registry import ModelRegistry
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    has_history = outcome != "required"
+    if has_history:
+        remembered = await submit(world, thread.id, AgentRequest(
+            content="discarded-original-sentinel；我偏好素雅画风", request_key="fit-memory",
+        ), model=ScriptedModel(_memory_reply("discarded-answer-sentinel", [
+            _note("preference", "current_user", "我偏好素雅画风"),
+        ])))
+        assert remembered.memory_status == "updated"
+    budget = strict_text_budget()
+    counted = []
+    generated = []
+    receipts = []
+    current_turn_id = None
+
+    async def handler(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("context-check"):
+            async with world.factory() as session:
+                assert await session.scalar(
+                    select(func.count()).select_from(DirectorInvocation).where(
+                        DirectorInvocation.turn_id == current_turn_id,
+                    ),
+                ) == 0
+            counted.append(body)
+            if outcome == "unavailable":
+                code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
+            elif len(counted) == 1 or outcome != "fits_after_omission":
+                code = "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+            else:
+                receipt = {
+                    "counting_mode": "exact", "contract_hash": budget.fingerprint(),
+                    "request_hash": text_request_hash(body["model"], body), "input_tokens": 100,
+                    "reserved_output_tokens": 4096, "context_window_tokens": 16384,
+                    "counter_version": budget.counter_version, "proof": "fitted-request-proof",
+                }
+                receipts.append(receipt)
+                return httpx.Response(200, json=receipt)
+            return httpx.Response(422, json={"detail": {
+                "code": code, "generation_submitted": False,
+            }})
+        assert request.url.path.endswith("/chat/completions")
+        generated.append(body)
+        assert text_request_hash(body["model"], body) == receipts[-1]["request_hash"]
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {
+                "role": "assistant", "content": _memory_reply("按已知偏好继续。", [
+                    _note("preference", "r0", "我偏好素雅画风"),
+                ]).text,
+            }}], "usage": {"prompt_tokens": 100, "completion_tokens": 30},
+        })
+
+    manifest = litellm_logical_manifest("token-window-fixture")
+    manifest.metadata["text_context_budget"] = budget.model_dump(mode="json")
+    manifest.metadata["contract_profile"] = "chat_tools_v1"
+    registry = ModelRegistry()
+    registry.register(manifest, LiteLLMModelAdapter(
+        manifest, settings=Settings(
+            app_env="test", litellm_gateway_url="https://synthetic.invalid",
+            litellm_api_key="synthetic-data-key",
+        ), transport=httpx.MockTransport(handler),
+    ))
+    binding = text_transport.ResolvedAgentTextModel(
+        model_id=manifest.id, resolution={
+            "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
+        }, text_model=CapabilityTextModel(registry), native_options={},
+    )
+
+    async def resolve(_session, *, project):
+        return binding
+
+    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="本轮只讨论现在的要求", request_key="token-fit",
+        limits={"context_bytes": 128000},
+    ), model=binding)
+    current_turn_id = accepted.turn_id
+    result = await execute(world, accepted, model=binding)
+    assert len(counted) == (2 if outcome in {"fits_after_omission", "exhausted"} else 1)
+    if len(counted) == 2:
+        assert counted[0]["tools"] == counted[1]["tools"]
+        assert "discarded-original-sentinel" in json.dumps(counted[0], ensure_ascii=False)
+        assert "discarded-original-sentinel" not in json.dumps(counted[1], ensure_ascii=False)
+        required_prefix = [
+            message for message in counted[0]["messages"] if message["role"] == "system"
+        ]
+        assert counted[1]["messages"][:len(required_prefix)] == required_prefix
+        assert any("我偏好素雅画风" in message["content"] for message in required_prefix)
+    async with world.factory() as session:
+        calls = list(await session.scalars(select(DirectorInvocation).where(
+            DirectorInvocation.turn_id == current_turn_id,
+        )))
+        turn = await session.get(DirectorTurn, current_turn_id)
+        if outcome == "fits_after_omission":
+            assert result.status == "completed" and result.memory_status == "updated"
+            assert len(generated) == len(calls) == 1
+            snapshot = calls[0].request_snapshot
+            actual = json.dumps({
+                "messages": snapshot["messages"], "tools": snapshot["tools"],
+            }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+            assert (
+                snapshot["context_projection"]["context_hash"] == hashlib.sha256(actual).hexdigest()
+            )
+            assert snapshot["context_projection"]["request_bytes"] == len(actual)
+            assert snapshot["context_projection"]["omitted_history_groups"] == 1
+            assert snapshot["context_projection"]["retained_history_groups"] == 0
+            assert snapshot["context_budget"]["request_hash"] == receipts[0]["request_hash"]
+            assert "original_request_json" not in snapshot
+            assert "discarded-original-sentinel" not in json.dumps(snapshot, ensure_ascii=False)
+            assert turn.response_summary["context"] == snapshot["context_projection"]
+        else:
+            assert not generated and not calls and result.transport_status != "unknown_submission"
+            assert result.stop_reason == (
+                "DIRECTOR_TOKEN_COUNT_UNAVAILABLE" if outcome == "unavailable" else "context_limit"
+            )
+
+
 async def test_plain_conversation_discovers_and_reads_original_confirmed_plan(agent_world):
     from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
     from app.director.master_runs import MasterRunService

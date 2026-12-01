@@ -2330,8 +2330,11 @@ class DirectorAgentService:
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None = None,
         initial_sources: AgentSourceBasis,
         _context_checked_request: PreparedAgentTextRequest | None = None,
+        _minimum_omitted_history_groups: int = 0,
     ) -> AgentModelResponse:
-        original_messages = messages
+        original_messages = (
+            list(context_evidence.original_messages) if context_evidence else messages
+        )
         async with self._db() as session:
             turn = await self._guard(session, turn_id, lease)
             if (
@@ -2346,11 +2349,19 @@ class DirectorAgentService:
                     await require_agent_goal_capacity(session, turn, category="model")
                 except ConflictError as exc:
                     raise AgentHalt("master_run_call_limit") from exc
-            projected = context_evidence or fit_agent_context(
-                messages=messages,
-                tools=tools,
-                max_bytes=AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes,
+            projected = (
+                context_evidence
+                if context_evidence is not None
+                and _minimum_omitted_history_groups <= context_evidence.omitted_history_groups
+                else fit_agent_context(
+                    messages=original_messages, tools=tools,
+                    max_bytes=AgentLimits.model_validate(
+                        turn.request_summary["limits"],
+                    ).context_bytes,
+                    minimum_omitted_history_groups=_minimum_omitted_history_groups,
+                )
             )
+            messages = list(projected.messages)
             project = await self._reader(session).project()
             if isinstance(model, ResolvedAgentTextModel):
                 try:
@@ -2397,11 +2408,12 @@ class DirectorAgentService:
                     if not evidence:
                         raise AgentHalt("research_permission_changed")
                     projected = fit_agent_context(
-                        messages=[*messages, *discussion_messages(turn.id, ref, evidence)],
+                        messages=[*original_messages, *discussion_messages(turn.id, ref, evidence)],
                         tools=tools,
                         max_bytes=AgentLimits.model_validate(
                             turn.request_summary["limits"]
                         ).context_bytes,
+                        minimum_omitted_history_groups=_minimum_omitted_history_groups,
                     )
                     messages = list(projected.messages)
                     attachment_evidence[
@@ -2482,6 +2494,19 @@ class DirectorAgentService:
                             preflight_code = str(
                                 exc.details.get("code", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"),
                             )
+                            if (
+                                preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+                                and exc.details.get("generation_submitted") is False
+                                and projected.retained_history_groups > 0
+                            ):
+                                return await self._model_step(
+                                    turn_id, lease, model, original_messages, tools, step,
+                                    context_evidence=context_evidence, prepared=prepared,
+                                    initial_sources=initial_sources,
+                                    _minimum_omitted_history_groups=(
+                                        projected.omitted_history_groups + 1
+                                    ),
+                                )
                             raise AgentHalt(
                                 "context_limit"
                                 if preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
@@ -2492,6 +2517,7 @@ class DirectorAgentService:
                             context_evidence=context_evidence, prepared=prepared,
                             initial_sources=initial_sources,
                             _context_checked_request=prepared_request,
+                            _minimum_omitted_history_groups=_minimum_omitted_history_groups,
                         )
                     else:
                         if prepared_request.model_dump() != _context_checked_request.model_dump():
