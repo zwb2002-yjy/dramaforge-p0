@@ -29,7 +29,7 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 <a id="institution-scope"></a>
 ## 机构版适用范围与合同裁决
 
-当前机构版交付范围由 PRODUCT、CREATION_FLOW 与 Owner 确认的 N13 连续制作、N14 旧方案退役决定共同确定。单一 Director 与 Production Runtime、真实用户授权、权限隔离及唯一生产事实链继续适用。历史设计冻结与已替代的执行计划通过 Git 历史追溯。现行能力按下表落实业务职责。
+当前机构版交付范围由 PRODUCT、CREATION_FLOW 与 Owner 确认的 N13 连续制作、N14 旧方案退役与 N15 机构版全面适用决定共同确定。单一 Director 与 Production Runtime、真实用户授权、权限隔离及唯一生产事实链继续适用。历史设计冻结与已替代的执行计划通过 Git 历史追溯。现行能力按下表落实业务职责。
 
 | 业务问题 | 现行规则 | 约束与领域权威 |
 |---|---|---|

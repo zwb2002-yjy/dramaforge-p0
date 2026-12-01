@@ -29,8 +29,8 @@ Compiler / Runtime 与冻结 Binding。通用 Images 合同支持配置不同服
 
 ## 当前产品
 
-DramaForge 已启动机构版转型，目标用户是地方文化研究机构工作人员；专业版与主动
-开源生态建设暂缓，既有授权不变。机构版目标、实现边界与交付顺序见
+DramaForge 的目标用户是地方文化研究机构工作人员，当前实现全面适用于机构版；专业版与
+主动开源生态不属当前产品范围。机构版目标、实现边界与交付顺序见
 [PRODUCT](PRODUCT.md#institution-product)。机构版复用已有镜头、素材与生产能力，
 不能把目标用户定位等同于机构能力已验收。既有主链为
 （**摘要**；canonical 定义见 [CREATION_FLOW.md](CREATION_FLOW.md)）：
@@ -44,7 +44,7 @@ Director Runtime 负责提案和编排；Production Runtime 负责真实生产�
 用户通过显式 Apply / Save / Formal / Export 门决定哪些内容进入正式生产事实。
 Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动作的具体范围，并由同一持续目标受控执行。普通对话与历史计划不因此获得额外权限；当前实现状态见 EXECUTION_STATUS。
 
-机构版按当前 [PRODUCT](PRODUCT.md)、Owner 已批准的 N13/N14 决定和[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)推进。原设计输入与已替代方案通过 Git 历史追溯。产品与旅程合同分别回填
+机构版按当前 [PRODUCT](PRODUCT.md)、Owner 已批准的 N13–N15 决定和[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)推进。原设计输入与已替代方案通过 Git 历史追溯。产品与旅程合同分别回填
 [PRODUCT](PRODUCT.md) 和 [CREATION_FLOW](CREATION_FLOW.md)，不另建机构版架构宪法。
 当前阶段、未完成工作及实际证据的唯一执行入口为
 [implementation/EXECUTION_STATUS.md](implementation/EXECUTION_STATUS.md)。该目录是本次长期任务
