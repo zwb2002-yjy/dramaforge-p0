@@ -1376,7 +1376,9 @@ async def test_director_reads_original_execution_diagnostics_under_pg_rls(http_a
             assert item["model"]["model"] == "frozen-model-v1"
             assert item["error_category"] == "rate_limited" and item["operation_outcome_unknown"]
             assert "PRIVATE" not in json.dumps(receipt)
-            message = {"role": "assistant", "content": "原调用结果未知，需要核对原任务，不能直接重发。"}
+            message = {
+                "role": "assistant", "content": "原调用结果未知，需要核对原任务，不能直接重发。",
+            }
             reason = "stop"
         return httpx.Response(200, json={
             "model": body["model"], "choices": [{"finish_reason": reason, "message": message}],
@@ -1386,7 +1388,8 @@ async def test_director_reads_original_execution_diagnostics_under_pg_rls(http_a
     monkeypatch.setattr(agent.chat, "handle", diagnose)
     thread_id = await _open_thread(agent)
     accepted = await _accept(agent, thread_id, {
-        "content": "这个镜头哪次失败，模型是什么，现在能不能重试？", "request_key": "read-diagnostic",
+        "content": "这个镜头哪次失败，模型是什么，现在能不能重试？",
+        "request_key": "read-diagnostic",
     })
     state = await _settle(agent, thread_id, accepted)
     assert state["turn"]["status"] == "completed", (state, agent.chat.fixture_errors)

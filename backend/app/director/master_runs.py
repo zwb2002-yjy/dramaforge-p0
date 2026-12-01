@@ -560,7 +560,9 @@ class MasterRunService:
             .join(DirectorMasterRun, DirectorMasterRun.id == DirectorMasterRunPlan.master_run_id)
             .join(Workspace, Workspace.id == DirectorMasterRun.workspace_id)
             .join(DirectorThread, DirectorThread.id == DirectorMasterRun.source_thread_id)
-            .join(DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref)
+            .join(
+                DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref,
+            )
             .join(DirectorProposal, DirectorProposal.id == DirectorProposalItem.proposal_id)
             .where(
                 DirectorMasterRun.id == run_id,

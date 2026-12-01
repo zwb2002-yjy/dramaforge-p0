@@ -167,7 +167,8 @@ async def _confirmed_plan_for_read(
     plan = DirectorMasterRunPlan(
         id=identifier, project_id=project.id, master_run_id=run.id, revision=revision,
         schema_version=COMPLETE_FILM_SCHEMA, plan_hash=digest, plan_data=data,
-        decision_ref=decision.id, created_by_actor_id=user.id, created_by_turn_id=run.origin_turn_id,
+        decision_ref=decision.id, created_by_actor_id=user.id,
+        created_by_turn_id=run.origin_turn_id,
     )
     session.add(plan)
     await session.flush()
