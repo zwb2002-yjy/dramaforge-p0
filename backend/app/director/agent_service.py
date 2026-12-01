@@ -41,7 +41,12 @@ from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.delivered_film import DELIVERED_FILM_INPUT, DeliveredFilmBase
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.director_runtime import RuntimeScope
-from app.contracts.production_facts import ProductionRunPort
+from app.contracts.production_facts import (
+    DiagnosticScope,
+    ExecutionDiagnosticsInput,
+    ExecutionDiagnosticsRead,
+    ProductionRunPort,
+)
 from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_audit import AgentToolAudit, public_summary, result_fingerprint
 from app.director.agent_context import AgentContext, fit_agent_context
@@ -2817,6 +2822,24 @@ class DirectorAgentService:
             read_sources = history.source_basis
             return history
 
+        async def read_execution_diagnostics(
+            session: AsyncSession, scope: ToolContext, request: ExecutionDiagnosticsInput,
+        ) -> ExecutionDiagnosticsRead:
+            if self.run_production_factory is None:
+                raise ValidationAppError(
+                    "Execution diagnostics are unavailable",
+                    details={"code": "ToolPermissionDenied"},
+                )
+            return await self.run_production_factory(session).diagnostics(
+                scope=DiagnosticScope(
+                    actor_id=scope.actor_id, workspace_id=scope.workspace_id,
+                    project_id=scope.project_id, scope_type=scope.scope_type,
+                    scope_entity_id=scope.scope_entity_id,
+                    expected_versions=scope.expected_versions,
+                ),
+                request=request,
+            )
+
         read_result = await ToolExecutor(
             self.factory,
             self.registry,
@@ -2824,6 +2847,7 @@ class DirectorAgentService:
             film_plan_reader=read_film,
             history_reader=read_history,
             formal_story_reader=read_story,
+            execution_diagnostics_reader=read_execution_diagnostics,
             skill_snapshot=skill_snapshot,
             allowed_tools=frozenset(item.name for item in specs),
         ).execute(

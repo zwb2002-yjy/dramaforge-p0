@@ -1311,6 +1311,114 @@ async def test_real_auth_csrf_and_selected_workspace_block_agent_before_transpor
     assert agent.chat.requests == []
 
 
+async def test_director_reads_original_execution_diagnostics_under_pg_rls(http_agent, monkeypatch):
+    from app.contracts.production_facts import DiagnosticScope, ExecutionDiagnosticsInput
+    from app.production.application.run_facts import ProductionRunFacts
+    from app.production.service import GraphService
+
+    agent = http_agent
+    async with agent.factory() as session:
+        await _agent_scope(agent, session)
+        graphs = GraphService(session)
+        graph = await graphs.create_graph(
+            project_id=agent.project_id, scope_type="shot", scope_entity_id=agent.shot_id,
+            template_key="diagnostic-fixture", created_by=agent.actor_id,
+            definition={"nodes": [{"key": "video", "type": "video"}], "edges": []},
+        )
+        materialized = await graphs.materialize_definition(version_id=graph.current_version_id)
+        version = await graphs.publish(
+            version_id=materialized.version.id, published_by=agent.actor_id,
+        )
+        run = NodeRun(
+            project_id=agent.project_id, graph_version_id=version.id,
+            graph_node_id=materialized.nodes["video"].id,
+            idempotency_key=f"diagnostic:{uuid4()}", input_hash="a" * 64, status="failed",
+            created_by=agent.actor_id,
+            input_snapshot={
+                "shot_id": str(agent.shot_id), "node_key": "video", "prompt": "PRIVATE",
+            },
+            error_code="PROVIDER_RATE_LIMITED", error_summary="PRIVATE response with credential",
+        )
+        session.add(run)
+        await session.flush()
+        operation = ProviderOperation(
+            node_run_id=run.id, operation_kind="video.generate", actual_provider="synthetic",
+            actual_model="frozen-model-v1", request_fingerprint="b" * 64,
+            status="unknown_submission", capability_manifest_hash="c" * 64,
+            request_summary={"prompt": "PRIVATE prompt", "api_key": "PRIVATE key"},
+        )
+        session.add(operation)
+        await session.commit()
+        run_id, operation_id = run.id, operation.id
+
+    async def diagnose(request):
+        body = json.loads(request.content)
+        agent.chat.requests.append(body)
+        if len(agent.chat.requests) == 1:
+            assert "shot_execution_diagnostics" in {
+                item["function"]["name"] for item in body["tools"]
+            }
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "read-diagnostic", "type": "function", "function": {
+                    "name": "shot_execution_diagnostics",
+                    "arguments": json.dumps({
+                        "shot_id": str(agent.shot_id), "node_run_id": str(run_id),
+                    }),
+                },
+            }]}
+            reason = "tool_calls"
+        else:
+            assert len(agent.chat.requests) == 2
+            receipt = json.loads(body["messages"][-1]["content"])
+            assert receipt["ok"] is True, receipt
+            item = receipt["data"]["items"][0]
+            assert item["node_run_id"] == str(run_id) and item["operation_id"] == str(operation_id)
+            assert item["model"]["model"] == "frozen-model-v1"
+            assert item["error_category"] == "rate_limited" and item["operation_outcome_unknown"]
+            assert "PRIVATE" not in json.dumps(receipt)
+            message = {"role": "assistant", "content": "原调用结果未知，需要核对原任务，不能直接重发。"}
+            reason = "stop"
+        return httpx.Response(200, json={
+            "model": body["model"], "choices": [{"finish_reason": reason, "message": message}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        })
+
+    monkeypatch.setattr(agent.chat, "handle", diagnose)
+    thread_id = await _open_thread(agent)
+    accepted = await _accept(agent, thread_id, {
+        "content": "这个镜头哪次失败，模型是什么，现在能不能重试？", "request_key": "read-diagnostic",
+    })
+    state = await _settle(agent, thread_id, accepted)
+    assert state["turn"]["status"] == "completed", (state, agent.chat.fixture_errors)
+    assert len(agent.chat.requests) == 2 and not state["turn"]["proposal_ids"]
+    scope = DiagnosticScope(
+        actor_id=agent.actor_id, workspace_id=agent.workspace_id, project_id=agent.project_id,
+        scope_type="shot", scope_entity_id=agent.shot_id,
+    )
+    cases = [
+        (scope, ExecutionDiagnosticsInput(shot_id=agent.other_shot_id, node_run_id=run_id)),
+        (scope.model_copy(update={"actor_id": uuid4()}),
+         ExecutionDiagnosticsInput(shot_id=agent.shot_id)),
+        (scope.model_copy(update={"workspace_id": agent.other_workspace_id}),
+         ExecutionDiagnosticsInput(shot_id=agent.shot_id)),
+    ]
+    for denied_scope, request in cases:
+        async with agent.factory() as session:
+            assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
+            with pytest.raises(AppError):
+                await ProductionRunFacts(session).diagnostics(scope=denied_scope, request=request)
+    with Session(agent.database.engine) as session:
+        assert session.scalar(select(func.count(NodeRun.id)).where(
+            NodeRun.project_id == agent.project_id,
+        )) == 1
+        persisted = session.get(ProviderOperation, operation_id)
+        assert persisted.status == "unknown_submission"
+        assert persisted.request_summary["api_key"] == "PRIVATE key"
+        assert session.scalar(select(func.count(DirectorProposal.id)).where(
+            DirectorProposal.project_id == agent.project_id,
+        )) == 0
+
+
 async def _public_vision_fixture(agent, store, png, case, tmp_path):
     import io
     import subprocess

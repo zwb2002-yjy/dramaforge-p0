@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from datetime import datetime
+from typing import Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ACTIVE_NODE_RUN_STATUSES = frozenset({"queued", "running", "cancel_requested"})
 IN_FLIGHT_PROVIDER_STATUSES = frozenset({
@@ -104,7 +105,95 @@ class RunProductionStop:
     unresolved_external_count: int = 0
 
 
+class DiagnosticScope(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    actor_id: UUID
+    workspace_id: UUID
+    project_id: UUID
+    scope_type: Literal["project", "story", "scene", "shot"]
+    scope_entity_id: UUID
+    expected_versions: dict[str, int] = Field(default_factory=dict)
+
+
+class ExecutionDiagnosticsInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    shot_id: UUID
+    node_run_id: UUID | None = None
+    limit: int = Field(default=5, ge=1, le=10, strict=True)
+    before_run_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def exact_or_page(self) -> Self:
+        if self.node_run_id is not None and self.before_run_id is not None:
+            raise ValueError("An exact run read cannot also use a page cursor")
+        return self
+
+
+class DiagnosticModel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: Literal["provider_operation", "frozen_plan"]
+    provider: str | None = None
+    model: str | None = None
+    binding_id: UUID | None = None
+    connection_revision_id: UUID | None = None
+    manifest_hash: str | None = None
+
+
+class DiagnosticReview(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["identity", "video_drift", "continuity"]
+    artifact_id: UUID
+    review_node_run_id: UUID | None
+    review_artifact_id: UUID | None
+    machine_status: Literal["passed", "warning", "blocked", "failed", "needs_human"] | None
+    decision: Literal["approved", "rejected"] | None
+    applies: bool
+    blocked_reason: str | None
+    visual_quality_evaluated: Literal[False] = False
+
+
+class ExecutionDiagnostic(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    node_run_id: UUID
+    node_key: str | None
+    status: str
+    created_at: datetime
+    finished_at: datetime | None
+    result_artifact_id: UUID | None
+    operation_id: UUID | None
+    operation_attempt: int | None
+    operation_status: str | None
+    operation_outcome_unknown: bool
+    error_code: str | None
+    error_category: Literal[
+        "authentication", "permission", "payment_required", "rate_limited",
+        "provider_unavailable", "invalid_input", "submission_unknown", "input_changed",
+        "unclassified",
+    ] | None
+    details_omitted: Literal[True] = True
+    model: DiagnosticModel | None
+    review: DiagnosticReview | None
+
+
+class ExecutionDiagnosticsRead(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    shot_id: UUID
+    items: list[ExecutionDiagnostic]
+    next_before_run_id: UUID | None
+    observed_versions: dict[str, int] = Field(default_factory=dict)
+
+
 class ProductionRunPort(Protocol):
+    async def diagnostics(
+        self, *, scope: DiagnosticScope, request: ExecutionDiagnosticsInput,
+    ) -> ExecutionDiagnosticsRead: ...
+
     async def activity(
         self, project_id: UUID, node_run_ids: tuple[UUID, ...],
     ) -> tuple[FlowNodeActivity, ...]: ...

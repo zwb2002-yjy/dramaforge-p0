@@ -38,6 +38,7 @@ from app.contracts.film_story_updates import (
     ShotStoryText,
     film_story_text_hash,
 )
+from app.contracts.production_facts import ExecutionDiagnosticsInput, ExecutionDiagnosticsRead
 from app.director.agent_facts import (
     DirectorLedgerRead,
     FilmMaterialsRead,
@@ -100,6 +101,9 @@ class ToolContext(_Strict):
 
 FilmPlanReader = Callable[
     [AsyncSession, ToolContext, FilmPlanSectionInput], Awaitable[FilmPlanSectionRead]
+]
+ExecutionDiagnosticsReader = Callable[
+    [AsyncSession, ToolContext, ExecutionDiagnosticsInput], Awaitable[ExecutionDiagnosticsRead]
 ]
 FormalStoryReader = Callable[
     [AsyncSession, ToolContext, Project, tuple[StorySourceReadRef, ...]], Awaitable[None]
@@ -336,6 +340,15 @@ _DEFINITIONS = (
         ("project", "story", "scene"),
     ),
     _Definition("shot_get", "Read one shot within the authorized scope.", ShotInput, ShotRead),
+    _Definition(
+        "shot_execution_diagnostics",
+        "Read recorded execution and review status for an exact shot. Use node_run_id for one "
+        "original run or next_before_run_id to page older runs. Model identity is frozen at that "
+        "run, not today's configuration. Unknown submissions require reconciliation, never "
+        "automatic retry. Review status is not a visual-quality assessment. No media or private "
+        "request/error text is returned; this tool cannot create, retry, review or select media.",
+        ExecutionDiagnosticsInput, ExecutionDiagnosticsRead,
+    ),
     _Definition(
         "assets_list", "List available project assets without adopting them.", PageInput, AssetPage
     ),
@@ -618,6 +631,7 @@ class ToolExecutor:
         film_plan_reader: FilmPlanReader | None = None,
         history_reader: AgentHistoryReader | None = None,
         formal_story_reader: FormalStoryReader | None = None,
+        execution_diagnostics_reader: ExecutionDiagnosticsReader | None = None,
     ) -> None:
         self._factory = factory
         self._model_tools = model_tools
@@ -627,6 +641,7 @@ class ToolExecutor:
         self._film_plan_reader = film_plan_reader
         self._history_reader = history_reader
         self._formal_story_reader = formal_story_reader
+        self._execution_diagnostics_reader = execution_diagnostics_reader
 
     async def execute(
         self,
@@ -873,6 +888,12 @@ class ToolExecutor:
                     limit=inputs.limit,
                     offset=inputs.offset,
                 )
+            if isinstance(inputs, ExecutionDiagnosticsInput):
+                if self._execution_diagnostics_reader is None:
+                    raise _failure("ToolPermissionDenied", "Execution diagnostics are unavailable.")
+                diagnostic = await self._execution_diagnostics_reader(session, context, inputs)
+                observed.update(diagnostic.observed_versions)
+                return diagnostic
             if isinstance(inputs, FilmPlanSectionInput):
                 if self._film_plan_reader is None:
                     raise _failure("ToolPermissionDenied", "Frozen film reads are unavailable.")
