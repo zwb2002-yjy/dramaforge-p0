@@ -8,6 +8,7 @@ durable work item; no analysis job table or second runtime is introduced.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -24,7 +25,7 @@ from app.assets.research_analysis import (
     ResearchAnalysisService,
 )
 from app.assets.research_models import RESEARCH_KINDS
-from app.assets.source_models import SourceFragment
+from app.assets.source_models import SourceExtraction, SourceFragment
 from app.director.context_builder import DirectorContextBuilder
 from app.director.invocation_models import DirectorInvocation
 from app.director.research_request import RESEARCH_SCOPE, RESEARCH_TASK, ResearchRequest
@@ -63,6 +64,18 @@ async def build_request_payload(
     session: AsyncSession, *, project: Project, request: ResearchRequest
 ) -> ResearchRequestPayload:
     """Deterministic input identity; the worker rebuilds exactly this payload."""
+    extraction = await session.scalar(
+        select(SourceExtraction).where(
+            SourceExtraction.id == request.source_extraction_id,
+            SourceExtraction.project_id == project.id,
+            SourceExtraction.file_revision_id == request.file_revision_id,
+        )
+    )
+    if extraction is None:
+        raise ValidationAppError(
+            "研究来源缺少冻结解析依据", details={"code": "RESEARCH_SEND_BASIS_CHANGED"}
+        )
+    source_coverage = _source_coverage(extraction.coverage)
     fragments = list(
         await session.scalars(
             select(SourceFragment)
@@ -87,7 +100,7 @@ async def build_request_payload(
         )
         or 0
     )
-    payload = _request_payload(request, fragments, total=total)
+    payload = _request_payload(request, fragments, total=total, source_coverage=source_coverage)
     try:
         context_snapshot(project=project, request=request, payload=payload)
     except ValidationAppError as exc:
@@ -99,7 +112,9 @@ async def build_request_payload(
         fitted: ResearchRequestPayload | None = None
         while lower <= upper:
             count = (lower + upper) // 2
-            candidate = _request_payload(request, fragments[:count], total=total)
+            candidate = _request_payload(
+                request, fragments[:count], total=total, source_coverage=source_coverage
+            )
             try:
                 context_snapshot(project=project, request=request, payload=candidate)
             except ValidationAppError as candidate_error:
@@ -115,8 +130,31 @@ async def build_request_payload(
     return payload
 
 
+def _source_coverage(coverage: dict[str, object]) -> dict[str, object]:
+    """Bounded source facts only; original page/frame units never become fragments."""
+    projected: dict[str, object] = {}
+    complete = coverage.get("complete")
+    if isinstance(complete, bool):
+        projected["complete"] = complete
+    for key in ("units_total", "units_processed", "omitted_units"):
+        value = coverage.get(key)
+        if type(value) is int and 0 <= value <= 2**63 - 1:
+            projected[key] = value
+    reasons = coverage.get("omitted_reasons")
+    if isinstance(reasons, list):
+        projected["omitted_reasons"] = [
+            reason for reason in reasons[:16]
+            if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason)
+        ]
+    return projected
+
+
 def _request_payload(
-    request: ResearchRequest, fragments: list[SourceFragment], *, total: int
+    request: ResearchRequest,
+    fragments: list[SourceFragment],
+    *,
+    total: int,
+    source_coverage: dict[str, object],
 ) -> ResearchRequestPayload:
     truncated = sum(len(fragment.text_content) > MAX_FRAGMENT_CHARS for fragment in fragments)
     visual_only = any(fragment.extraction_method == "visual_input" for fragment in fragments)
@@ -134,6 +172,19 @@ def _request_payload(
         reasons.append("fragment_text_limit")
     if visual_only:
         reasons.append("visual_input_only")
+    source_complete = source_coverage.get("complete")
+    source_counts_known = all(
+        key in source_coverage for key in ("units_total", "units_processed", "omitted_units")
+    )
+    if source_complete is False:
+        reasons.append("source_extraction_incomplete")
+    elif source_complete is not True or not source_counts_known:
+        reasons.append("source_coverage_unknown")
+    elif (
+        source_coverage["omitted_units"] != 0
+        or source_coverage["units_total"] != source_coverage["units_processed"]
+    ):
+        reasons.append("source_extraction_incomplete")
     coverage: dict[str, object] = {
         "schema_version": 1,
         "units_total": total,
@@ -141,7 +192,7 @@ def _request_payload(
         "units_processed": processed,
         "omitted_units": total - processed,
         "omitted_reasons": reasons,
-        "complete": processed == total,
+        "complete": processed == total and not reasons,
         "categories": request.categories,
     }
     context_fragments = [
@@ -176,6 +227,7 @@ def _request_payload(
     context_payload: dict[str, object] = {
         "fragments": context_fragments,
         "coverage": coverage,
+        "source_coverage": source_coverage,
         "categories": request.categories,
         "targets": request.targets,
         "model": request.model_identity,

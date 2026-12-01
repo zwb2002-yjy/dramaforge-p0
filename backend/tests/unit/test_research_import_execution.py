@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -9,6 +10,7 @@ from app.access.models import Project, User, Workspace
 from app.assets.project_files import ProjectFileService
 from app.assets.research_analysis import ResearchAnalysisService
 from app.assets.research_models import RESEARCH_KINDS
+from app.assets.source_parser import parse_source
 from app.assets.source_use import SourceUseService
 from app.director import text_transport
 from app.director.invocation_models import DirectorInvocation
@@ -25,7 +27,7 @@ from app.storage.minio_store import InMemoryObjectStore
 
 
 @pytest.fixture
-async def execution(session, request):
+async def execution(session, request, monkeypatch):
     actor = User(email=f"exec-{uuid4()}@example.com", display_name="E", password_hash="x")
     session.add(actor)
     await session.flush()
@@ -39,9 +41,21 @@ async def execution(session, request):
     files = ProjectFileService(
         session, store=InMemoryObjectStore(), actor=actor, project_id=project.id
     )
+    content = request.param
+    if isinstance(content, dict):
+        parsed = replace(
+            parse_source(filename="地方志.txt", data=content["text"].encode()),
+            coverage=content["source_coverage"],
+        )
+
+        async def parse_with_coverage(*_args, **_kwargs):
+            return parsed
+
+        monkeypatch.setattr(files, "_parse", parse_with_coverage)
+        content = content["text"]
     revision = await files.upload(
         filename="地方志.txt",
-        data=request.param.encode(),
+        data=content.encode(),
         mime_type="text/plain",
         request_key="exec-upload",
     )
@@ -68,15 +82,24 @@ async def execution(session, request):
 
 
 @pytest.mark.parametrize(
-    ("execution", "complete"),
+    ("execution", "complete", "incomplete_reason"),
     [
-        ("古桥始建于明代。\n桥体为石拱结构。", True),
-        ("古桥始建于明代。" + "志" * 2000 + "\n桥体为石拱结构。", False),
+        ("古桥始建于明代。\n桥体为石拱结构。", True, None),
+        ("古桥始建于明代。" + "志" * 2000 + "\n桥体为石拱结构。", False, "fragment_text_limit"),
+        ({"text": "古桥始建于明代。\n桥体为石拱结构。", "source_coverage": {
+            "units_total": 3, "units_processed": 2, "omitted_units": 1,
+            "complete": False, "omitted_reasons": ["page_without_text_layer"],
+        }}, False, "source_extraction_incomplete"),
+        ({"text": "古桥始建于明代。\n桥体为石拱结构。", "source_coverage": {
+            "units_total": 2, "units_processed": 2, "omitted_units": 0,
+        }}, False, "source_coverage_unknown"),
     ],
     indirect=["execution"],
-    ids=["complete", "truncated-fragment"],
+    ids=["complete", "truncated-fragment", "source-incomplete", "source-unknown"],
 )
-async def test_execute_publishes_typed_findings_and_candidates(execution, complete, monkeypatch):
+async def test_execute_publishes_typed_findings_and_candidates(
+    execution, complete, incomplete_reason, monkeypatch,
+):
     world = execution
     session = world["session"]
     preview = await ResearchAnalysisService(
@@ -193,12 +216,18 @@ async def test_execute_publishes_typed_findings_and_candidates(execution, comple
     if complete:
         assert analysis.coverage["units_processed"] == 2
         assert analysis.coverage["omitted_reasons"] == []
-    else:
+        assert model_contexts[0]["source_coverage"]["complete"] is True
+    elif incomplete_reason == "fragment_text_limit":
         assert analysis.coverage["units_processed"] == 1
         assert analysis.coverage["omitted_units"] == 1
         assert analysis.coverage["omitted_reasons"] == ["fragment_text_limit"]
         assert model_contexts[0]["fragments"][0]["text_truncated"] is True
         assert len(model_contexts[0]["fragments"][0]["text"]) == 2000
+    else:
+        assert analysis.coverage["units_processed"] == 2
+        assert analysis.coverage["omitted_units"] == 0
+        assert analysis.coverage["omitted_reasons"] == [incomplete_reason]
+        assert model_contexts[0]["source_coverage"].get("complete") is not True
     rows, total = await service.list_analysis_results(publication.analysis_id)
     assert total == 2
     assert {row[0].category for row in rows} == {"summary", "person"}
