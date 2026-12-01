@@ -151,7 +151,8 @@ fast jobs。专项 Agent只执行本切片聚焦回归，主 Agent按 DEVELOPMEN
 成片计划提案、方案分段读取和局部改稿已接入。媒体能力检查和纯编译预览通过中立端口接线；
 上下文完整组压缩、独立控制与调用审计继续保留。完整方案经用户明确确认后进入现有
 MasterRun / BusinessFlow 持续执行，不把所有提案概括为尚无交接，也不扩展成任意提案自动执行。
-ThreadSummary、按具体模型窗口计算的输入 token 预算与可选 MCP 尚未实现。
+有来源软共识记录及具体模型窗口预算的接线待收口；旧 ThreadSummary 阶段不恢复。
+可选 MCP 尚未实现且不属首版阻塞项。
 下表保留扩展能力的合同索引，不是当前缺失清单或完成记录。现状与目标合同统一见
 [DIRECTOR_RUNTIME](DIRECTOR_RUNTIME.md#director-agent-target)；模型能力查询、无副作用
 编译预览与生成快照已有授权 service/API，可复用，不重建同名能力。
@@ -163,7 +164,7 @@ ThreadSummary、按具体模型窗口计算的输入 token 预算与可选 MCP �
 | P2b 模型工具 | 对现有 ModelInspectionService、compile_preview、冻结快照增加工具接线 | 精确 revision、ordered references、native 参数正负测、语义 hash；零 Provider HTTP/NodeRun/Operation/token 写入；合同通过不等于账号/传输就绪 |
 | P3 提案 | 复用 proposal_creation/service/typed commands，仅创建 Proposal | 真实 ID、幂等、stale/跨项目/非法 operation 拒绝；超时查 receipt；Apply/部分接受/拒绝仍归用户，撤下工具后提案仍可处理 |
 | P4 Workflow 交接 | 接受后独立委托，创建关联的 Workflow Turn，复用现有授权/稳定 command_key/事件与 LangGraph | 一次授权最多受理原命令；乱序/重复事件、stop race、fencing、Worker 重启与未知提交无额外 Create；Manual 不依赖导演运行 |
-| P5 摘要与创意指导 | 有来源/版本的 ThreadSummary，复用 Skill/Style/Creative 编译体系 | 过期/权限变化、token 上限、工具对齐、用户优先级；关闭摘要仍可实时读 Formal/模型，不撤已保存事实 |
+| 长对话延续与创意指导 | 同次响应的有来源软共识复用 Message/Turn，复用 Skill/Style/Creative 编译体系；不恢复旧摘要阶段 | 根来源与覆盖、修正/撤权/失效、预算、工具对齐、用户优先级；不增摘要调用、不替代实时 Formal/模型、不撤已保存事实 |
 | P6 可选 MCP | 确有外部需求时加入 client/adapter、显式 server allowlist、namespace/version | 恶意 schema/提示注入、工具变化、超时/断连/重复调用、路径和出网限制、脱敏；禁用外部服务不影响内部读链 |
 
 不提前创建表、API、目录、wrapper 或第二套模型日志；不把规划中的文件清单当成已存在接口。

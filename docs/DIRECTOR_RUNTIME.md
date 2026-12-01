@@ -133,8 +133,9 @@ Agent 提案通过专用的读取/Apply HTTP 接线进入现有 ProposalService�
 操作，重复采用不二次改写，目标版本已变则拒绝覆盖，不创建 NodeRun 或 ProviderOperation。
 当前工具已覆盖单镜提示词及完整成片计划提案、计划分段读取与局部改稿。完整方案经明确
 确认后由现有 MasterRun / BusinessFlow 和领域服务持续执行；这不表示任意提案都会自动
-交接，也不表示现用工作台或真实模型已验收。ThreadSummary、按具体模型窗口计算的输入
-token 预算与可选 MCP 尚未实现；当前使用完整轮次裁剪、受控历史回读和字节上限。扩展合同见
+交接，也不表示现用工作台或真实模型已验收。软共识记录与模型窗口预算的接线仍待收口；
+当前使用完整轮次裁剪、受控历史回读和字节上限。旧 ThreadSummary 阶段保持退役，
+可选 MCP 仍非首版阻塞项。扩展合同见
 [ARCHITECTURE_MAPPING §5](ARCHITECTURE_MAPPING.md#director-agent-sequence)。
 
 ## 状态权威
@@ -293,11 +294,20 @@ failed + stop_reason，用户 stop 用 cancelled，版本冲突用 stale；block
 只保留业务所需 transcript、动作和结果摘要，不保存隐藏思维链；公开事件不含 Key、
 Authorization、签名 URL、完整敏感 payload 或原始素材。
 
-复用 Thread/Message、ProjectCreativeProfile 和可失效的 ThreadSummary，不引入向量库。
+复用 Thread/Message 和 ProjectCreativeProfile，不引入向量库或独立 ThreadSummary 阶段。
 Formal、模型 Binding、生产状态实时读取，不由 Memory 认定。Skill 是方法，Style 是表达；
 复用 CreativeSkillSpec/Stack、StylePack、ShotLanguageCompiler 与已有编译快照。
 优先级仍为显式用户 > 已接受提案 > project override > pack default；未采纳推荐保持 pending。
 人物一致性仍依赖参考素材、模型、冻结参数和审核，不能承诺开启 Skill 就能保证一致。
+
+软共识只延续讨论：区分用户偏好、约束和否决、有依据的已接受讨论结论、未确认建议与开放
+问题。服务端给实际可见消息生成来源标签，模型引用须映射回原 Message/Turn、内容 hash
+和实际 Invocation；保留根来源、真实覆盖与省略，不能用摘要证明摘要或把沉默当接受。
+条目仅在同次有效响应完成事务中写入 assistant Message 元数据，Turn 只记录引用及覆盖审计。
+不额外调用模型总结或修复记忆；非法或缺失更新明确未更新，原会话和有效旧记录仍可回读。
+研究、视觉与正式内容的来源依赖须继承并在实际发送前重验；用户修正、来源撤回、版本或
+作用范围变化使相关旧条目停止使用，不能回退旧快照复活已忘记的内容。取消、stale、
+unknown、截断或不合格结果不激活新记录；软共识不授权写入，也不改正式业务事实。
 
 MCP 延后且不是首版阻塞项：受控 connect → tools/list → schema/大小/风险校验 →
 带 server 身份的 namespace registry → tools/call → ToolResult。schema 变化生成新版本/hash，
