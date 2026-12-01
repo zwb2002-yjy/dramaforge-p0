@@ -14,7 +14,8 @@
 和有界新增场镜。相关能力已有分候选单元、PG 或页面证据，不能合并为当前候选验收。
 
 当前上下文使用已确认事实、完整历史组裁剪、受控历史回读和字节上限。同轮软共识记录与
-模型窗口预算正在接线；旧 ThreadSummary 阶段及平行事实表保持退役。
+显式模型窗口检查已有源码，仍在完成整合验证；严格计数适用范围见 MODEL_PROVIDER。
+旧 ThreadSummary 阶段及平行事实表保持退役。
 可选 MCP 不是首版阻塞项。能力合同和结构差距见
 [DIRECTOR_RUNTIME](../DIRECTOR_RUNTIME.md) 与 [ARCHITECTURE_MAPPING](../ARCHITECTURE_MAPPING.md)。
 

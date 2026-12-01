@@ -151,7 +151,8 @@ fast jobs。专项 Agent只执行本切片聚焦回归，主 Agent按 DEVELOPMEN
 成片计划提案、方案分段读取和局部改稿已接入。媒体能力检查和纯编译预览通过中立端口接线；
 上下文完整组压缩、独立控制与调用审计继续保留。完整方案经用户明确确认后进入现有
 MasterRun / BusinessFlow 持续执行，不把所有提案概括为尚无交接，也不扩展成任意提案自动执行。
-有来源软共识记录及具体模型窗口预算的接线待收口；旧 ThreadSummary 阶段不恢复。
+有来源软共识记录及显式模型窗口检查已接入；严格计数只覆盖 MODEL_PROVIDER 声明的 profile，
+未核验连接不报告窗口保证。旧 ThreadSummary 阶段不恢复。
 可选 MCP 尚未实现且不属首版阻塞项。
 下表保留扩展能力的合同索引，不是当前缺失清单或完成记录。现状与目标合同统一见
 [DIRECTOR_RUNTIME](DIRECTOR_RUNTIME.md#director-agent-target)；模型能力查询、无副作用

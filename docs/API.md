@@ -615,7 +615,7 @@ repair cannot be abandoned to unlock another submission before reconciliation.
 |---|---|
 | `POST /projects/{project_id}/director/threads` | project/scene/shot scope；同一项目同 scope 复用既有 Thread |
 | `POST /projects/{project_id}/director/threads/{thread_id}/messages` | content、request_key、intent、观察版本和限额；scope 来自 Thread，actor 来自认证。**202** 返回 `AgentAcceptance`；同 key 同输入重放 **200** 原受理，同键异输入 409 |
-| `GET /projects/{project_id}/director/threads/{thread_id}/requests?request_key=…` | 返回 `AgentRequestState={acceptance,turn}`：原受理事实与当前 Turn 摘要；不依赖模型/checkpoint 可用性，404 只表示当前权限下未找到 |
+| `GET /projects/{project_id}/director/threads/{thread_id}/requests?request_key=…` | 返回 `AgentRequestState={acceptance,turn}`：原受理事实与当前 Turn 摘要；完成轮次的 `memory_status` 明示讨论记录 updated/invalid/missing，旧或未完成记录为 null；不依赖模型/checkpoint 可用性，404 只表示当前权限下未找到 |
 | `GET /projects/{project_id}/director/threads/{thread_id}` | limit/offset 分页 user/assistant 消息和关联 Turn；内部记忆元数据与来源证明不原样公开 |
 | `GET /projects/{project_id}/director/turns/{turn_id}` | 扩展既有读取，展示消息、工具活动、提案及等待/完成/失败状态 |
 | `POST /projects/{project_id}/director/agent/turns/{turn_id}/stop` | expected_revision + request_key；仅 Agent，Workflow 使用原 runtime stop；已退役通用 stop 路径保持 404 |

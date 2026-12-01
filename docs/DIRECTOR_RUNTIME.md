@@ -139,8 +139,9 @@ Agent 提案通过专用的读取/Apply HTTP 接线进入现有 ProposalService�
 操作，重复采用不二次改写，目标版本已变则拒绝覆盖，不创建 NodeRun 或 ProviderOperation。
 当前工具已覆盖单镜提示词及完整成片计划提案、计划分段读取与局部改稿。完整方案经明确
 确认后由现有 MasterRun / BusinessFlow 和领域服务持续执行；这不表示任意提案都会自动
-交接，也不表示现用工作台或真实模型已验收。软共识记录与模型窗口预算的接线仍待收口；
-当前使用完整轮次裁剪、受控历史回读和字节上限。旧 ThreadSummary 阶段保持退役，
+交接，也不表示现用工作台或真实模型已验收。软共识记录与显式模型窗口检查已接入，
+完整轮次裁剪、受控历史回读和字节上限继续保留；窗口核验范围见 MODEL_PROVIDER。
+旧 ThreadSummary 阶段保持退役，
 可选 MCP 仍非首版阻塞项。扩展合同见
 [ARCHITECTURE_MAPPING §5](ARCHITECTURE_MAPPING.md#director-agent-sequence)。
 
@@ -311,6 +312,10 @@ Formal、模型 Binding、生产状态实时读取，不由 Memory 认定。Skil
 和实际 Invocation；保留根来源、真实覆盖与省略，不能用摘要证明摘要或把沉默当接受。
 条目仅在同次有效响应完成事务中写入 assistant Message 元数据，Turn 只记录引用及覆盖审计。
 不额外调用模型总结或修复记忆；非法或缺失更新明确未更新，原会话和有效旧记录仍可回读。
+当前终结内容使用带 `dramaforge_reply_v1` 判别标记的同次响应封套；普通回答和 PROPOSE
+终结都沿同一解析与完成事务。无标记的普通文本/JSON 不被误认成内部协议。公开回执只给出
+`memory_status=updated/invalid/missing`，未完成或无旧审计记录时为 null，不公开原句根或来源证明。
+可见记录和持久记录分别有 8 KiB 与 64 KiB 上限，遗漏与失效可解释，不声称覆盖整个线程。
 研究、视觉与正式内容的来源依赖须继承并在实际发送前重验；用户修正、来源撤回、版本或
 作用范围变化使相关旧条目停止使用，不能回退旧快照复活已忘记的内容。取消、stale、
 unknown、截断或不合格结果不激活新记录；软共识不授权写入，也不改正式业务事实。
