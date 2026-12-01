@@ -1186,7 +1186,10 @@ async def test_answer_is_rechecked_after_checkpoint_before_final_commit(
     thread = await world.service.open_thread(AgentThreadCreate())
     finish = world.service._finish
 
-    async def changed_after_graph(turn_id, lease, reason, answer, *, checkpoint_ref=None):
+    async def changed_after_graph(
+        turn_id, lease, reason, answer, *, checkpoint_ref=None,
+        memory_update=None, memory_status="missing", memory_step=0,
+    ):
         if reason == "completed":
             async with world.factory() as session:
                 shot = await session.get(Shot, world.shot_id)
@@ -1194,7 +1197,10 @@ async def test_answer_is_rechecked_after_checkpoint_before_final_commit(
                 shot.version += 1
                 shot.visual_description = "A user changed the source after the graph completed."
                 await session.commit()
-        return await finish(turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref)
+        return await finish(
+            turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
+            memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
+        )
 
     monkeypatch.setattr(world.service, "_finish", changed_after_graph)
     model = ScriptedModel(read_shot(world.shot_id), AgentModelResponse(text="Old source answer."))
