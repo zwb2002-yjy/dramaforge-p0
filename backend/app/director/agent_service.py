@@ -388,6 +388,7 @@ class AgentTurnResult(BaseModel):
     model_call_limit: int | None = None
     tool_call_limit: int | None = None
     context_usage: AgentContextUsage | None = None
+    memory_status: Literal["updated", "invalid", "missing"] | None = None
     version: int
 
 
@@ -3120,6 +3121,10 @@ class DirectorAgentService:
         usage = _context_usage(turn.response_summary)
         limits = turn.request_summary.get("limits")
         bounds = limits if isinstance(limits, dict) else {}
+        memory = turn.response_summary.get("memory_update")
+        memory_status = memory.get("status") if isinstance(memory, dict) else None
+        if turn.status != "completed" or memory_status not in {"updated", "invalid", "missing"}:
+            memory_status = None
         return AgentTurnResult.model_validate(
             {
                 "turn_id": turn.id,
@@ -3142,6 +3147,7 @@ class DirectorAgentService:
                 "model_call_limit": _count(bounds, "model_calls"),
                 "tool_call_limit": _count(bounds, "tool_calls"),
                 "context_usage": usage,
+                "memory_status": memory_status,
                 "version": turn.revision,
             }
         )
