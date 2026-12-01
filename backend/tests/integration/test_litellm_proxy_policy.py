@@ -178,7 +178,9 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
     events = httpx.get(os.environ["LITELLM_MOCK_URL"] + "/events", trust_env=False).json()
     calls = [event for event in events if event["model"] == upstream]
     assert [event["kind"] for event in calls] == ["context_render", "generation"]
-    assert calls[0]["input_hash"] == calls[1]["input_hash"]
+    assert calls[0]["input_hash"] == calls[1]["input_hash"], {
+        "render": calls[0]["input_summary"], "generation": calls[1]["input_summary"],
+    }
 
 
 @pytest.mark.parametrize("contract_profile", ["chat_tools_v2", "", None, ["chat_tools_v1"]])
