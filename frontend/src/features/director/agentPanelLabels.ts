@@ -21,6 +21,18 @@ const errors: Record<string, string> = {
   context_limit: contextLimitMessage,
   DIRECTOR_CONTEXT_TOO_LARGE: contextLimitMessage,
   DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: contextLimitMessage,
+  DIRECTOR_TOKEN_CONTEXT_LIMIT:
+    "本轮输入与预留回复超过模型窗口。请聚焦一个场景或镜头，减少资料或拆分要求后再发送。",
+  DIRECTOR_MODEL_CONTEXT_UNKNOWN:
+    "严格窗口检查缺少模型的窗口或输出上限。请在模型设置补齐并核验该连接的上下文配置。",
+  DIRECTOR_TOKEN_COUNTER_UNVERIFIED:
+    "此连接的严格窗口计数尚未核验。请在模型设置核对计数服务与部署信息后再发送。",
+  DIRECTOR_TOKEN_CONTENT_UNSUPPORTED:
+    "此连接的严格窗口检查目前只支持文本。请移除图片等媒体输入后再发送。",
+  DIRECTOR_CONTEXT_CONTRACT_STALE:
+    "模型的窗口配置或部署已变化。请重新核验模型设置，再提交本次要求。",
+  DIRECTOR_TOKEN_COUNT_UNAVAILABLE:
+    "模型窗口检查未完成，本轮尚未提交生成。请核对计数服务后再发送。",
   model_call_limit: "本轮已达到模型调用次数上限。请把要求拆成较小步骤，先发送其中一项。",
   tool_call_limit: "本轮已达到工具调用次数上限。请指定要查看的场景、镜头或制作问题后再发送。",
   model_output_truncated:

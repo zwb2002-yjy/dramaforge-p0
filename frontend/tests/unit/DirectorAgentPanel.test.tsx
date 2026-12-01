@@ -328,6 +328,12 @@ describe("DirectorAgentPanel", () => {
     ["model_call_limit", "请把要求拆成较小步骤"],
     ["tool_call_limit", "请指定要查看的场景、镜头或制作问题"],
     ["model_output_truncated", "请要求缩短回复或分步生成方案"],
+    ["DIRECTOR_TOKEN_CONTEXT_LIMIT", "输入与预留回复超过模型窗口"],
+    ["DIRECTOR_MODEL_CONTEXT_UNKNOWN", "缺少模型的窗口或输出上限"],
+    ["DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "严格窗口计数尚未核验"],
+    ["DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "目前只支持文本"],
+    ["DIRECTOR_CONTEXT_CONTRACT_STALE", "窗口配置或部署已变化"],
+    ["DIRECTOR_TOKEN_COUNT_UNAVAILABLE", "本轮尚未提交生成"],
   ])("explains %s without replaying the request or clearing its draft", async (reason, advice) => {
     const world = setup({ restored: true });
     const key = seedPending();
