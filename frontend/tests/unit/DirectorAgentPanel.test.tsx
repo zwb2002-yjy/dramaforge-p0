@@ -130,6 +130,8 @@ function setup({
                 ...turn,
                 request_key: requestKey,
                 status: outcome?.status ?? "thinking",
+                wait_reason: outcome?.stop_reason ?? null,
+                transport_status: outcome?.transport_status ?? "submission_started",
                 output_snapshot: { proposal_ids: outcome?.proposal_ids ?? [] },
               },
             ]
@@ -319,6 +321,49 @@ describe("DirectorAgentPanel", () => {
     );
     expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
     expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it.each([
+    ["context_limit", "请聚焦一个场景或镜头"],
+    ["model_call_limit", "请把要求拆成较小步骤"],
+    ["tool_call_limit", "请指定要查看的场景、镜头或制作问题"],
+    ["model_output_truncated", "请要求缩短回复或分步生成方案"],
+  ])("explains %s without replaying the request or clearing its draft", async (reason, advice) => {
+    const world = setup({ restored: true });
+    const key = seedPending();
+    world.setOutcome({ ...result, status: "failed", proposal_ids: [], stop_reason: reason });
+    render(world.view());
+    expect(await screen.findByRole("alert")).toHaveTextContent(advice);
+    expect(JSON.parse(sessionStorage.getItem(key)!).draft).toBe("Historical instruction");
+    expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
+  });
+
+  it("explains the scoped historical failure when there is no stored request", async () => {
+    const world = setup({ restored: true });
+    world.setOutcome({ ...result, status: "failed", proposal_ids: [], stop_reason: "context_limit" });
+    render(world.view());
+    expect(await screen.findByRole("alert")).toHaveTextContent("请聚焦一个场景或镜头");
+    expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(false);
+    expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
+  });
+
+  it("prioritizes an unknown submission over advice to send a smaller request", async () => {
+    const world = setup({ restored: true });
+    const key = seedPending();
+    world.setOutcome({
+      ...result,
+      status: "failed",
+      proposal_ids: [],
+      stop_reason: "context_limit",
+      transport_status: "unknown_submission",
+    });
+    render(world.view());
+    await waitFor(() =>
+      expect(screen.getByTestId("director-agent-status")).toHaveTextContent("请勿重复发送"),
+    );
+    expect(screen.queryByText(/请聚焦一个场景或镜头/)).not.toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
+    expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
   });
 
   it("blocks Apply on a dirty shot and supports explicit rejection", async () => {
