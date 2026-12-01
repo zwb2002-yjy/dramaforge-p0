@@ -154,6 +154,13 @@ async def test_older_serialized_reference_stays_identical_when_context_budget_is
     connection = await manager.register(workspace_id=workspace.id, actor=user, body=body)
     reference = GatewayReference.model_validate(connection.gateway_ref)
     original = dict(connection.gateway_ref)
+    revision_query = select(ProviderConnectionRevision).where(
+        ProviderConnectionRevision.connection_id == connection.id,
+    ).order_by(ProviderConnectionRevision.revision_no)
+    before_revisions = {
+        row.id: (row.revision_no, json.dumps(row.gateway_ref, sort_keys=True))
+        for row in await session.scalars(revision_query)
+    }
     assert "context_budget" not in original
     # Older deployments do not have the new metadata at all.
     proxy.rows[str(reference.deployment_id)]["model_info"].pop("df_context_budget")
@@ -164,10 +171,11 @@ async def test_older_serialized_reference_stays_identical_when_context_budget_is
     assert "context_budget_hash" not in reference.execution_reference()
     replayed = await manager.register(workspace_id=workspace.id, actor=user, body=body)
     assert replayed.gateway_ref == original and proxy.creates == 1
-    revisions = list(await session.scalars(select(ProviderConnectionRevision).where(
-        ProviderConnectionRevision.connection_id == connection.id,
-    )))
-    assert len(revisions) == 1 and revisions[0].gateway_ref == original
+    revisions = list(await session.scalars(revision_query))
+    assert {
+        row.id: (row.revision_no, json.dumps(row.gateway_ref, sort_keys=True)) for row in revisions
+    } == before_revisions
+    assert revisions[-1].gateway_ref == original
 
 
 async def test_upstream_secret_and_url_never_become_drama_configuration(

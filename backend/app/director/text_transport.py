@@ -28,6 +28,7 @@ from app.director.turn_service import ACTIVE_TURN_STATUSES, DirectorTurnService
 from app.providers.capabilities import Capability
 from app.providers.contracts.common import ExecutionContext, GenerationStatus, ProviderCreateResult
 from app.providers.contracts.text import (
+    TEXT_CONTEXT_BUDGET_ERRORS,
     TextContextBudgetReceipt, TextContextContract, TextGenerateRequest, TextMessage,
 )
 from app.providers.model_profiles.resolver import (
@@ -755,6 +756,7 @@ class DirectorTextRuntimeAdapter:
                     "INVALID_DIRECTOR_TEXT_OUTPUT",
                     "CONTEXT_SOURCE_UNPROVEN",
                 }
+                or (code in TEXT_CONTEXT_BUDGET_ERRORS and exc.details.get("generation_submitted") is False)
                 or code.startswith(("EGRESS_", "SOURCE_USE_"))
             ):
                 exc.details.setdefault("turn_id", str(turn.id))
