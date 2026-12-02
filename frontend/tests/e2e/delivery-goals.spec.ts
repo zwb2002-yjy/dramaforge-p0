@@ -1124,6 +1124,8 @@ test("窄屏能键盘查看授权，返回时保留草稿且没有发起制作",
 });
 
 test("较早对话以当前项目线程分页且不重复最新一页", async ({ page }) => {
+  // Both pages must scroll: returning from the shorter page queues a real scroll event.
+  await page.setViewportSize({ width: 1440, height: 580 });
   const state = await installFilmConversation(page, "single_comic", "水巷灯影");
   const messages: Schema["DirectorAgentMessageRead"][] = Array.from({ length: 27 }, (_, index) => ({
     id: `message-${index}`,
@@ -1152,11 +1154,23 @@ test("较早对话以当前项目线程分页且不重复最新一页", async ({
   await page.goto(`/projects/${PROJECT_ID}`);
   const log = composer(page).getByRole("log", { name: "项目对话记录" });
   await expect(log.getByText("剧情讨论第 27 条", { exact: true })).toBeVisible();
+  const latestHeight = await log.evaluate((element) => element.scrollHeight);
   await log.getByRole("button", { name: "查看更早的对话" }).click();
   await expect(log.getByText("剧情讨论第 1 条", { exact: true })).toBeVisible();
   await expect(log.getByText("剧情讨论第 8 条", { exact: true })).toHaveCount(0);
+  const olderSize = await log.evaluate((element) => ({
+    content: element.scrollHeight,
+    viewport: element.clientHeight,
+  }));
+  expect(olderSize.content).toBeGreaterThan(olderSize.viewport);
+  expect(latestHeight).toBeGreaterThan(olderSize.content);
   await log.getByRole("button", { name: "返回最新对话" }).click();
   await expect(log.getByText("剧情讨论第 8 条", { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      log.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop),
+    )
+    .toBeLessThan(2);
   expect(state.writes).toEqual([]);
 });
 
