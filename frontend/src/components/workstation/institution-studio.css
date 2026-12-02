@@ -15,6 +15,11 @@
   display: contents;
 }
 
+.institution-stage > .institution-director-drawer {
+  top: var(--df-workstation-top);
+  height: var(--df-workstation-height);
+}
+
 .institution-director-drawer .institution-director-slot,
 .institution-director-drawer .institution-director {
   height: 100%;
