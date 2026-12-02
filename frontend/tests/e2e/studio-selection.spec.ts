@@ -172,9 +172,8 @@ for (const mode of ["reference", "image", "video"] as const) {
       await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
       await transcript.focus();
       await page.keyboard.press("End");
-      const distanceFromLatest = () => transcript.evaluate(
-        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
-      );
+      const distanceFromLatest = () =>
+        transcript.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
       await expect.poll(distanceFromLatest).toBeLessThan(2);
       await page.setViewportSize({ width: 1440, height: 900 });
       await expect.poll(distanceFromLatest).toBeLessThan(2);

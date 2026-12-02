@@ -91,7 +91,12 @@ describe("CreativeDirectionPanel", () => {
           <StudioSelection.Provider
             value={{
               media: {
-                id, shotId: id, url: `/fixture/${id}`, video, player, contentHash: "a".repeat(64),
+                id,
+                shotId: id,
+                url: `/fixture/${id}`,
+                video,
+                player,
+                contentHash: "a".repeat(64),
               },
               attachment: null,
               showAttachment: show,
@@ -133,16 +138,26 @@ describe("CreativeDirectionPanel", () => {
       const entries = [
         { target: log, height: viewportHeight },
         { target: body, height: bodyHeight },
-      ].map(({ target, height }) => ({
-        target,
-        contentRect: {
-          x: 0, y: 0, top: 0, left: 0, right: 300, bottom: height, width: 300, height,
-          toJSON: () => ({ width: 300, height }),
-        },
-        borderBoxSize: [{ inlineSize: 300, blockSize: height }],
-        contentBoxSize: [{ inlineSize: 300, blockSize: height }],
-        devicePixelContentBoxSize: [{ inlineSize: 300, blockSize: height }],
-      } satisfies ResizeObserverEntry));
+      ].map(
+        ({ target, height }) =>
+          ({
+            target,
+            contentRect: {
+              x: 0,
+              y: 0,
+              top: 0,
+              left: 0,
+              right: 300,
+              bottom: height,
+              width: 300,
+              height,
+              toJSON: () => ({ width: 300, height }),
+            },
+            borderBoxSize: [{ inlineSize: 300, blockSize: height }],
+            contentBoxSize: [{ inlineSize: 300, blockSize: height }],
+            devicePixelContentBoxSize: [{ inlineSize: 300, blockSize: height }],
+          }) satisfies ResizeObserverEntry,
+      );
       act(() => observer.callback(entries, observer));
     };
     resize(600);
