@@ -1158,6 +1158,7 @@ test("较早对话以当前项目线程分页且不重复最新一页", async ({
   await log.getByRole("button", { name: "查看更早的对话" }).click();
   await expect(log.getByText("剧情讨论第 1 条", { exact: true })).toBeVisible();
   await expect(log.getByText("剧情讨论第 8 条", { exact: true })).toHaveCount(0);
+  await expect.poll(() => log.evaluate((element) => element.scrollTop)).toBe(0);
   const olderSize = await log.evaluate((element) => ({
     content: element.scrollHeight,
     viewport: element.clientHeight,

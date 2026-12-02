@@ -163,12 +163,14 @@ function DirectorTranscript({
   projectId,
   transcript,
   followLatest,
+  latest,
   busy,
   children,
 }: {
   projectId: string;
   transcript: RefObject<HTMLDivElement>;
   followLatest: MutableRefObject<boolean>;
+  latest: boolean;
   busy: boolean;
   children: ReactNode;
 }) {
@@ -190,7 +192,7 @@ function DirectorTranscript({
       }
       const viewport = sizes.get(list);
       const contents = sizes.get(body);
-      if (changed && followLatest.current && viewport && contents && viewport.height > 0) {
+      if (changed && latest && followLatest.current && viewport && contents && viewport.height > 0) {
         // ResizeObserver supplies the completed layout: no scrollHeight read on selection renders.
         list.scrollTop = Math.max(0, contents.height - viewport.height);
       }
@@ -198,7 +200,7 @@ function DirectorTranscript({
     observer.observe(list);
     observer.observe(body);
     return () => observer.disconnect();
-  }, [projectId, transcript, followLatest]);
+  }, [projectId, transcript, followLatest, latest]);
   return (
     <div
       className="institution-conversation"
@@ -220,7 +222,7 @@ function DirectorTranscript({
       }}
       onScroll={(event) => {
         const el = event.currentTarget;
-        followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+        followLatest.current = latest && el.scrollHeight - el.scrollTop - el.clientHeight < 32;
       }}
     >
       <div className="institution-conversation-content" ref={content}>
@@ -587,13 +589,19 @@ export function CreativeDirectionPanel({
       });
     }
   }, [observed, projectId, queryClient]);
+  const previousHistoryOffset = useRef(historyOffset);
+  useLayoutEffect(() => {
+    if (previousHistoryOffset.current === historyOffset) return;
+    previousHistoryOffset.current = historyOffset;
+    followLatest.current = historyOffset === null;
+    const list = transcript.current;
+    if (!list) return;
+    // Explicit navigation positions the newly committed page, never the old page's DOM.
+    list.scrollTop = historyOffset === null ? list.scrollHeight : 0;
+    list.focus();
+  }, [historyOffset]);
   function changeHistory(offset: number | null) {
-    followLatest.current = offset === null;
     setHistoryOffset(offset);
-    if (transcript.current) {
-      transcript.current.scrollTop = offset === null ? transcript.current.scrollHeight : 0;
-      transcript.current.focus();
-    }
   }
   const receipt = useQuery({
     queryKey: ["project-director-receipt", projectId, threadId, pendingRequest],
@@ -1223,6 +1231,7 @@ export function CreativeDirectionPanel({
         projectId={projectId}
         transcript={transcript}
         followLatest={followLatest}
+        latest={historyOffset === null}
         busy={
           historyOffset !== null ? olderThread.isFetching : Boolean(threadId && thread.isPending)
         }
