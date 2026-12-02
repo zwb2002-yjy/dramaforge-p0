@@ -167,6 +167,17 @@ for (const mode of ["reference", "image", "video"] as const) {
       await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
       await expect(page.getByText("先看看两个画面。", { exact: true })).toBeInViewport();
       await page.setViewportSize({ width: 1440, height: 900 });
+      await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
+      await page.setViewportSize({ width: 1440, height: 580 });
+      await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
+      await transcript.focus();
+      await page.keyboard.press("End");
+      const distanceFromLatest = () => transcript.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      );
+      await expect.poll(distanceFromLatest).toBeLessThan(2);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await expect.poll(distanceFromLatest).toBeLessThan(2);
 
       const input = page.getByRole("textbox", { name: "给导演的想法" });
       await input.fill("先保留这个动作");
