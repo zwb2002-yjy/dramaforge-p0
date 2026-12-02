@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import re
-from uuid import uuid4
+from dataclasses import dataclass
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -58,7 +59,16 @@ WAKEUPS_COMPLETED = 20_000
 NODE_RUNS_HISTORY = 20_000
 
 
-async def _seed(engine) -> None:
+@dataclass(frozen=True)
+class DispatchSeed:
+    project_id: UUID
+    workspace_id: UUID
+    owner_id: UUID
+    eligible: tuple[UUID, UUID]
+    excluded: tuple[UUID, ...]
+
+
+async def _seed(engine) -> DispatchSeed:
     user_id = uuid4()
     workspace_id = uuid4()
     project_id = uuid4()
@@ -188,8 +198,43 @@ async def _seed(engine) -> None:
                 "per_node": NODE_RUNS_HISTORY // 500 + 1,
             },
         )
+        queued_recovery, cancel_unstarted = uuid4(), uuid4()
+        queued_future, cancel_future, cancel_started = uuid4(), uuid4(), uuid4()
+        # Keep every original historical row. These additional rows exercise
+        # both eligibility branches and make wrongly included rows sort first.
+        for index, (identity, status, age, started, due_seconds) in enumerate((
+            (queued_recovery, "queued", 3, True, None),
+            (cancel_unstarted, "cancel_requested", 3, False, -1),
+            (queued_future, "queued", 6, False, 3600),
+            (cancel_future, "cancel_requested", 5, False, 3600),
+            (cancel_started, "cancel_requested", 4, True, -1),
+        ), start=NODE_RUNS_HISTORY // 500 + 2):
+            await conn.execute(text("""
+                INSERT INTO node_runs (
+                    id, project_id, graph_version_id, graph_node_id, attempt_no,
+                    idempotency_key, input_hash, status, input_snapshot, created_by,
+                    created_at, started_at, next_attempt_at, cancellation_requested_at
+                )
+                SELECT :id, :project, :version, n.id, :attempt,
+                    :command_key, 'h', CAST(:status AS node_run_status),
+                    '{"source_commit":"dispatch-index-fixture"}'::jsonb, :user,
+                    now() - CAST(:age AS integer) * interval '1 hour',
+                    CASE WHEN :started THEN now() - interval '1 minute' ELSE NULL END,
+                    now() + CAST(:due_seconds AS integer) * interval '1 second',
+                    CASE WHEN :status = 'cancel_requested' THEN now() ELSE NULL END
+                FROM graph_nodes n WHERE n.graph_version_id = :version AND n.node_key = 'n1'
+            """), {
+                "id": identity, "project": project_id, "version": version_id,
+                "attempt": index, "command_key": f"dispatch-index-{identity}",
+                "status": status, "user": user_id, "age": age, "started": started,
+                "due_seconds": due_seconds,
+            })
         for table in ("outbox_events", "director_wakeups", "node_runs"):
             await conn.execute(text(f"ANALYZE {table}"))
+    return DispatchSeed(
+        project_id, workspace_id, user_id, (queued_recovery, cancel_unstarted),
+        (queued_future, cancel_future, cancel_started),
+    )
 
 
 async def _explain(engine, query: str) -> str:
@@ -219,7 +264,7 @@ async def test_scheduler_hot_paths_use_partial_indexes(record_property):
     engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
-        await _seed(engine)
+        seeded = await _seed(engine)
 
         claim = await _explain(engine, CLAIM_SQL)
         assert "Seq Scan on outbox_events" not in claim, claim
@@ -244,6 +289,34 @@ async def test_scheduler_hot_paths_use_partial_indexes(record_property):
             json.dumps({"outbox": claim, "metrics": metrics, "wakeup": wakeup, "node": node_run}),
         )
         assert "Seq Scan on node_runs" not in dispatch, dispatch
+        assert "idx_node_runs_queued_order" in dispatch, dispatch
+        async with engine.connect() as conn:
+            query = text("""
+                SELECT * FROM app.queued_node_run_contexts(:limit, :project_id, :source_commit)
+            """)
+            rows = (await conn.execute(query, {
+                "limit": 20, "project_id": None, "source_commit": None,
+            })).all()
+            identities = [row.node_run_id for row in rows]
+            # Equal arrival times retain the UUID tie-breaker. A queued retry
+            # remains eligible even with a prior started_at; a started cancel does not.
+            assert len(rows) == 20
+            assert identities[:2] == sorted(seeded.eligible)
+            assert set(identities).isdisjoint(seeded.excluded)
+            assert all((row.owner_user_id, row.workspace_id, row.project_id) == (
+                seeded.owner_id, seeded.workspace_id, seeded.project_id,
+            ) for row in rows)
+            scoped = (await conn.execute(query, {
+                "limit": 20, "project_id": seeded.project_id,
+                "source_commit": "dispatch-index-fixture",
+            })).all()
+            assert [row.node_run_id for row in scoped] == sorted(seeded.eligible)
+            assert (await conn.execute(query, {
+                "limit": 20, "project_id": uuid4(), "source_commit": None,
+            })).all() == []
+            assert (await conn.execute(query, {
+                "limit": 0, "project_id": seeded.project_id, "source_commit": None,
+            })).all() == []
     finally:
         await engine.dispose()
         await _drop_database(dbname)

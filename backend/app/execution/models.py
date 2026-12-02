@@ -482,15 +482,18 @@ Index(
     NodeRun.__table__.c.reused_from_run_id,
     postgresql_where=text("reused_from_run_id IS NOT NULL"),
 )
-# Scheduler claim runs every second: status='queued' ORDER BY created_at, id.
-# The partial index serves the ordering directly and stays proportional to
-# queued rows instead of the whole table (backend-review 1.2).
+# Match queued_node_run_contexts/due_node_runs, including cancellation before start.
+# Due-time filtering remains in the query; the ordered index excludes terminal history.
 Index(
     "idx_node_runs_queued_order",
     NodeRun.__table__.c.created_at,
     NodeRun.__table__.c.id,
-    postgresql_where=text("status = 'queued'"),
-    sqlite_where=text("status = 'queued'"),
+    postgresql_where=text(
+        "status = 'queued' OR (status = 'cancel_requested' AND started_at IS NULL)"
+    ),
+    sqlite_where=text(
+        "status = 'queued' OR (status = 'cancel_requested' AND started_at IS NULL)"
+    ),
 )
 Index("ix_provider_operations_connection_id", ProviderOperation.__table__.c.connection_id)
 Index(
