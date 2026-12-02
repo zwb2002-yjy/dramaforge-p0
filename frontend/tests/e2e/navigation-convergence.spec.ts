@@ -635,7 +635,23 @@ test("A16-A19: navigation, focus and layout across breakpoints", async ({ browse
         await expect(toggle).toBeFocused();
         await toggle.click();
       }
-      await expect(drawer.locator('nav a.active[aria-current="page"]')).toHaveCount(1);
+      const creationNavigation = drawer.getByRole("navigation", { name: "创作导航" });
+      await expect(creationNavigation).toHaveCount(1);
+      const activeLinks = creationNavigation.locator('a.active[aria-current="page"]');
+      // N10 keeps the main content entry and its material-category shortcut
+      // current together. Each logical navigation set still has one selection.
+      const mainLinks = creationNavigation.getByRole("link", {
+        name: /^(项目概览|资料|研究|内容|素材|交付)$/,
+      });
+      await expect(mainLinks).toHaveCount(6);
+      await expect(mainLinks.and(activeLinks)).toHaveCount(1);
+      await expect(mainLinks.and(activeLinks)).toHaveAccessibleName("内容");
+      const materialLinks = creationNavigation.getByRole("link", {
+        name: /^(故事内容|人物形象|场景环境|图片素材|视频素材|公共资产)$/,
+      });
+      await expect(materialLinks).toHaveCount(6);
+      await expect(materialLinks.and(activeLinks)).toHaveCount(1);
+      await expect(materialLinks.and(activeLinks)).toHaveAccessibleName("故事内容");
       await drawer.getByRole("link", { name: "素材", exact: true }).click();
       await expect(page).toHaveURL(`${ROOT}/assets`);
       if (width < 800) {
