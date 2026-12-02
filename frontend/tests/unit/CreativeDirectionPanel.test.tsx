@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
 import { UiProvider } from "../../src/components/ui";
+import { StudioSelection } from "../../src/components/workstation/StudioSelection";
 import { CreativeDirectionPanel } from "../../src/features/script/CreativeDirectionPanel";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
@@ -39,6 +40,150 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("follows real transcript geometry without measuring same-size media selection renders", async () => {
+    const observers: ManualResizeObserver[] = [];
+    class ManualResizeObserver implements ResizeObserver {
+      readonly targets = new Set<Element>();
+      readonly callback: ResizeObserverCallback;
+      disconnected = false;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.disconnected = true;
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", ManualResizeObserver);
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const messages = [{ id: "first", role: "assistant", content: "已有对话", turn_id: null }];
+    const page = {
+      ...thread,
+      messages,
+      offset: 0,
+      limit: 20,
+      total: 1,
+      has_more: false,
+      has_previous: false,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/threads")) return json(thread);
+        return json(page);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const player: { current: HTMLVideoElement | null } = { current: null };
+    const show = vi.fn();
+    const view = (id: string, video = false) => (
+      <UiProvider>
+        <QueryClientProvider client={client}>
+          <StudioSelection.Provider
+            value={{
+              media: {
+                id, shotId: id, url: `/fixture/${id}`, video, player, contentHash: "a".repeat(64),
+              },
+              attachment: null,
+              showAttachment: show,
+              show,
+            }}
+          >
+            <CreativeDirectionPanel projectId={PROJECT} />
+          </StudioSelection.Provider>
+        </QueryClientProvider>
+      </UiProvider>
+    );
+    const rendered = render(view("image-one"));
+    await screen.findByText("已有对话");
+    const log = screen.getByRole("log", { name: "项目对话记录" });
+    let bodyHeight = 600;
+    let viewportHeight = 200;
+    let scrollTop = 0;
+    const readHeight = vi.fn(() => bodyHeight);
+    const writeScroll = vi.fn((value: number) => {
+      scrollTop = value;
+    });
+    Object.defineProperties(log, {
+      scrollHeight: { configurable: true, get: readHeight },
+      clientHeight: { configurable: true, get: () => viewportHeight },
+      scrollTop: { configurable: true, get: () => scrollTop, set: writeScroll },
+    });
+    rendered.rerender(view("image-two"));
+    expect(screen.getByRole("img", { name: "当前选中的画面" })).toHaveAttribute(
+      "src",
+      "/fixture/image-two",
+    );
+    expect(readHeight).not.toHaveBeenCalled();
+    expect(writeScroll).not.toHaveBeenCalled();
+    const body = log.querySelector(".institution-conversation-content")!;
+    const observer = observers.find((item) => item.targets.has(log) && item.targets.has(body))!;
+    const resize = (nextBody: number, nextViewport = viewportHeight) => {
+      bodyHeight = nextBody;
+      viewportHeight = nextViewport;
+      const entries = [
+        { target: log, height: viewportHeight },
+        { target: body, height: bodyHeight },
+      ].map(({ target, height }) => ({
+        target,
+        contentRect: {
+          x: 0, y: 0, top: 0, left: 0, right: 300, bottom: height, width: 300, height,
+          toJSON: () => ({ width: 300, height }),
+        },
+        borderBoxSize: [{ inlineSize: 300, blockSize: height }],
+        contentBoxSize: [{ inlineSize: 300, blockSize: height }],
+        devicePixelContentBoxSize: [{ inlineSize: 300, blockSize: height }],
+      } satisfies ResizeObserverEntry));
+      act(() => observer.callback(entries, observer));
+    };
+    resize(600);
+    expect(log.scrollTop).toBe(400);
+    writeScroll.mockClear();
+    rendered.rerender(view("video-three", true));
+    resize(600);
+    expect(writeScroll).not.toHaveBeenCalled();
+    resize(800); // A loaded media/context block genuinely changes the content's height.
+    expect(log.scrollTop).toBe(600);
+    expect(readHeight).not.toHaveBeenCalled();
+    fireEvent.wheel(log, { deltaY: -100 });
+    log.scrollTop = 120;
+    fireEvent.scroll(log);
+    writeScroll.mockClear();
+    readHeight.mockClear();
+    act(() => {
+      client.setQueryData(["direction-thread", PROJECT, thread.id], {
+        ...page,
+        messages: [...messages, { id: "late", role: "assistant", content: "晚到的回复" }],
+        total: 2,
+      });
+    });
+    await screen.findByText("晚到的回复");
+    resize(1000);
+    resize(1000, 150);
+    expect(log.scrollTop).toBe(120);
+    expect(writeScroll).not.toHaveBeenCalled();
+    expect(readHeight).not.toHaveBeenCalled();
+    log.scrollTop = 850;
+    fireEvent.scroll(log); // Returning to the bottom resumes following real size changes.
+    readHeight.mockClear();
+    resize(1200);
+    expect(log.scrollTop).toBe(1050);
+    resize(1200, 250);
+    expect(log.scrollTop).toBe(950);
+    expect(readHeight).not.toHaveBeenCalled();
+    rendered.unmount();
+    expect(observer.disconnected).toBe(true);
+  });
+
   it.each([false, true])(
     "preserves the input after a context failure and prioritizes unknown submission=%s",
     async (unknownSubmission) => {

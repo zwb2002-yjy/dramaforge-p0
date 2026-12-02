@@ -79,7 +79,12 @@
   outline-offset: -2px;
 }
 
-.institution-conversation > :first-child {
+.institution-conversation-content {
+  display: flow-root;
+  min-width: 0;
+}
+
+.institution-conversation-content > :first-child {
   margin-block-start: 0;
 }
 

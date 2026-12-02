@@ -8,6 +8,9 @@ import {
   useMemo,
   useCallback,
   useSyncExternalStore,
+  type MutableRefObject,
+  type ReactNode,
+  type RefObject,
   type SetStateAction,
 } from "react";
 
@@ -154,6 +157,77 @@ function DirectionReplyActions({
       比较这组方向
     </Button>
   ) : null;
+}
+
+function DirectorTranscript({
+  projectId,
+  transcript,
+  followLatest,
+  busy,
+  children,
+}: {
+  projectId: string;
+  transcript: RefObject<HTMLDivElement>;
+  followLatest: MutableRefObject<boolean>;
+  busy: boolean;
+  children: ReactNode;
+}) {
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const list = transcript.current;
+    const body = content.current;
+    if (!list || !body || typeof ResizeObserver === "undefined") return;
+    const sizes = new Map<Element, { width: number; height: number }>();
+    const observer = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        const previous = sizes.get(entry.target);
+        if (previous?.width !== width || previous?.height !== height) {
+          sizes.set(entry.target, { width, height });
+          changed = true;
+        }
+      }
+      const viewport = sizes.get(list);
+      const contents = sizes.get(body);
+      if (changed && followLatest.current && viewport && contents && viewport.height > 0) {
+        // ResizeObserver supplies the completed layout: no scrollHeight read on selection renders.
+        list.scrollTop = Math.max(0, contents.height - viewport.height);
+      }
+    });
+    observer.observe(list);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [projectId, transcript, followLatest]);
+  return (
+    <div
+      className="institution-conversation"
+      aria-label="项目对话记录"
+      role="log"
+      aria-busy={busy}
+      tabIndex={0}
+      ref={transcript}
+      onWheel={(event) => {
+        if (event.deltaY < 0) followLatest.current = false;
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          ["ArrowUp", "PageUp", "Home"].includes(event.key)
+        ) {
+          followLatest.current = false;
+        }
+      }}
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+      }}
+    >
+      <div className="institution-conversation-content" ref={content}>
+        {children}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -445,7 +519,6 @@ export function CreativeDirectionPanel({
         references.some((ref) => ref.kind === "artifact" && ref.id === preview.id)
       );
     });
-  const lastMessageId = last?.id;
   const lastTurnId = last?.turn_id;
   const previous = useQuery({
     queryKey: ["project-conversation-last-turn", projectId, threadId, lastTurnId],
@@ -514,10 +587,6 @@ export function CreativeDirectionPanel({
       });
     }
   }, [observed, projectId, queryClient]);
-  useLayoutEffect(() => {
-    const list = transcript.current;
-    if (list && followLatest.current) list.scrollTop = list.scrollHeight;
-  }, [lastMessageId, awaitingReply, preview?.id, previewUrl, selection, historyOffset]);
   function changeHistory(offset: number | null) {
     followLatest.current = offset === null;
     setHistoryOffset(offset);
@@ -1150,30 +1219,13 @@ export function CreativeDirectionPanel({
         )}
         {message && <p role="status">{message}</p>}
       </div>
-      <div
-        className="institution-conversation"
-        aria-label="项目对话记录"
-        role="log"
-        aria-busy={
+      <DirectorTranscript
+        projectId={projectId}
+        transcript={transcript}
+        followLatest={followLatest}
+        busy={
           historyOffset !== null ? olderThread.isFetching : Boolean(threadId && thread.isPending)
         }
-        tabIndex={0}
-        ref={transcript}
-        onWheel={(event) => {
-          if (event.deltaY < 0) followLatest.current = false;
-        }}
-        onKeyDown={(event) => {
-          if (
-            event.target === event.currentTarget &&
-            ["ArrowUp", "PageUp", "Home"].includes(event.key)
-          ) {
-            followLatest.current = false;
-          }
-        }}
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
-        }}
       >
         {threadPage?.has_previous && (
           <Button onClick={() => changeHistory(Math.max(0, threadPage.offset - threadPage.limit))}>
@@ -1458,7 +1510,7 @@ export function CreativeDirectionPanel({
               }}
             />
           ))}
-      </div>
+      </DirectorTranscript>
       <div className="studio-chat-composer">
         {compactMediaContext && currentMediaCard}
         <div className="studio-chat-feedback">
