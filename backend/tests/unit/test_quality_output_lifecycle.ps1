@@ -49,6 +49,11 @@ if ($Scenario) {
         param([string[]]$LiteralPath, [switch]$Raw)
         if ($LiteralPath -ceq '/proc/meminfo') {
             $sample = Read-FixtureAvailableMemory
+            if ($global:QualityLifecycleScenario -eq 'smoke-probe-failed') {
+                # A missing reading must not reuse an earlier, sufficient-memory capture.
+                $null = 'MemAvailable: 4194304 kB' -match '^MemAvailable:\s+([0-9]+)\s+kB$'
+                Set-Variable -Name Matches -Scope 1 -Value $Matches
+            }
             if ($null -ne $sample) { "MemAvailable: $($sample * 1024) kB" }
             return
         }
@@ -750,8 +755,11 @@ try {
                 if ($name -in @('smoke-memory-low', 'smoke-memory-depleted', 'smoke-probe-failed')) {
                     $why = if ($name -eq 'smoke-probe-failed') { 'memory_probe_failed' } else { 'memory_below_minimum' }
                     if ($calls -match ' run .*--name .* institution-browser-quality' -or $attempts[0].browser_started -or
-                        $attempts[1].browser_started -or $why -notin $attempts[0].environment_reasons -or
-                        $why -notin $attempts[1].environment_reasons) { throw "${name}: memory preflight admitted a browser." }
+                        $attempts[1].browser_started) { throw "${name}: memory preflight admitted a browser." }
+                    if ($why -notin $attempts[0].environment_reasons -or $why -notin $attempts[1].environment_reasons) {
+                        $actualReasons = @($attempts | ForEach-Object { @($_.environment_reasons) -join ', ' }) -join '; '
+                        throw "${name}: expected '$why' in both refusal reasons, got [$actualReasons]."
+                    }
                     if ($name -eq 'smoke-memory-depleted' -and ($attempts[0].memory_checks.Count -ne 2 -or
                         $attempts[0].memory_checks[0].available_mib -ne 2048 -or $attempts[0].memory_checks[1].available_mib -ne 2047)) {
                         throw 'Institution did not recheck memory after dependencies and role were ready.'

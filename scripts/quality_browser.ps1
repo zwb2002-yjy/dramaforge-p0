@@ -6,7 +6,8 @@ function Get-QualityAvailableMemory {
         return @{ available_mib = [long]$value; source = 'Windows AvailableMBytes' }
     }
     $line = Get-Content -LiteralPath '/proc/meminfo' -ErrorAction Stop | Where-Object { $_ -match '^MemAvailable:' } | Select-Object -First 1
-    if ($line -notmatch '^MemAvailable:\s+([0-9]+)\s+kB$') { throw 'Linux MemAvailable could not be read.' }
+    # Empty pipeline output does not refresh $Matches; never reuse an earlier capture.
+    if ($null -eq $line -or $line -notmatch '^MemAvailable:\s+([0-9]+)\s+kB$') { throw 'Linux MemAvailable could not be read.' }
     return @{ available_mib = [long][Math]::Floor([long]$Matches[1] / 1024); source = 'Linux MemAvailable' }
 }
 
