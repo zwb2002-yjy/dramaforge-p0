@@ -21,6 +21,7 @@ const errors: Record<string, string> = {
   context_limit: contextLimitMessage,
   DIRECTOR_CONTEXT_TOO_LARGE: contextLimitMessage,
   DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: contextLimitMessage,
+  RESEARCH_CONTEXT_SOURCE_RESTRICTED: "研究来源未允许本次导演解读",
   DIRECTOR_TOKEN_CONTEXT_LIMIT:
     "本轮输入与预留回复超过模型窗口。请聚焦一个场景或镜头，减少资料或拆分要求后再发送。",
   DIRECTOR_MODEL_CONTEXT_UNKNOWN:
