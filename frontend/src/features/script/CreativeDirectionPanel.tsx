@@ -1031,7 +1031,6 @@ export function CreativeDirectionPanel({
       {workspaceMatches && (
         <div className="df-section-actions">
           <Button
-            size="small"
             aria-expanded={goalsOpen}
             aria-controls="studio-delivery-goals"
             onClick={() => setGoalsOpen(!goalsOpen)}

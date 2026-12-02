@@ -107,6 +107,7 @@ export function ProjectWorkspaceShell({
         </main>
         {chat?.narrow ? (
           <Drawer
+            inline
             open={chat.open}
             onClose={chat.close}
             onOpenComplete={() => {
