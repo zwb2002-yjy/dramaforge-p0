@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,22 +16,29 @@ from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Episode, Scene, Shot
 from app.contracts.production_facts import DiagnosticScope
 from app.director.agent_facts import has_execution_artifact_receipt
-from app.director.agent_proposals import ShotPromptProposalInput, create_agent_shot_proposal
+from app.director.agent_proposals import (
+    DeliveryPlanProposalInput,
+    ShotPromptProposalInput,
+    create_agent_shot_proposal,
+)
 from app.director.agent_tools import (
     ToolContext,
     ToolExecutor,
     ToolRegistry,
+    _Definition,
+    _compact_input_schema,
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
+from app.director.film_revision import FilmRevisionBase
 from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.production.application.run_facts import ProductionRunFacts
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationAppError
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import event, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -313,6 +322,82 @@ async def test_registry_specs_are_detached_and_deny_execution(world: World) -> N
     assert registry.fingerprint(world.context) == fingerprint
     assert registry.resolve("video_generate", world.context) is None
     assert all(tool["type"] == "function" for tool in registry.openai_tools())
+
+
+def test_compact_input_schema_preserves_title_fields_literals_and_validation():
+    class TitledInput(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        title: str = Field(min_length=1, max_length=100, description="The work's title")
+        base: FilmRevisionBase
+        kind: Literal["title", "story"] = "title"
+        metadata: dict[str, str] = Field(default={"title": "literal default"})
+
+    original = TitledInput.model_json_schema()
+    spec = _Definition("titled_input", "Read the supplied title", TitledInput, TitledInput).spec()
+    compact = spec.input_schema
+    assert compact["properties"]["title"] == {
+        "type": "string", "minLength": 1, "maxLength": 100, "description": "The work's title",
+    }
+    assert compact["required"] == original["required"] == ["title", "base"]
+    assert compact["additionalProperties"] is False
+    assert compact["properties"]["kind"]["enum"] == ["title", "story"]
+    assert compact["properties"]["kind"]["default"] == "title"
+    assert compact["properties"]["metadata"]["default"] == {"title": "literal default"}
+    assert compact["properties"]["base"]["$ref"] == "#/$defs/FilmRevisionBase"
+    base = compact["$defs"]["FilmRevisionBase"]
+    assert base["required"] == original["$defs"]["FilmRevisionBase"]["required"]
+    assert base["properties"]["plan_id"]["format"] == "uuid"
+    assert base["properties"]["plan_hash"]["pattern"] == "^[0-9a-f]{64}$"
+    assert spec.output_schema == original and TitledInput.model_json_schema() == original
+    valid = {
+        "title": "Bridge", "base": {"kind": "accepted", "plan_id": str(uuid4()),
+                                    "plan_revision": 1, "plan_hash": "a" * 64, "run_revision": 2},
+    }
+    assert TitledInput.model_validate(valid).title == "Bridge"
+    for changes in ({"title": ""}, {"kind": "unknown"}, {"execute": True}):
+        with pytest.raises(ValidationError):
+            TitledInput.model_validate({**valid, **changes})
+
+    literal = {"title": "literal", "properties": {"title": {"title": "also literal"}}}
+    schema = {
+        "title": "Annotation", "$defs": {"title": {"title": "Annotation", "type": "string"}},
+        "properties": {"title": {"$ref": "#/$defs/title"}}, "required": ["title"],
+        "default": literal, "enum": [literal], "const": literal, "examples": [literal],
+        "discriminator": {"propertyName": "title", "mapping": {"title": "#/$defs/title"}},
+        "oneOf": [{"required": ["title"], "not": {"title": "Annotation", "type": "null"}}],
+    }
+    before = deepcopy(schema)
+    cleaned = _compact_input_schema(schema)
+    assert schema == before and _compact_input_schema(cleaned) == cleaned
+    for key in ("default", "enum", "const", "examples", "discriminator", "properties", "required"):
+        assert cleaned[key] == before[key]
+    assert cleaned["$defs"]["title"] == {"type": "string"}
+    assert cleaned["oneOf"] == [{"required": ["title"], "not": {"type": "null"}}]
+
+
+async def test_revision_tools_freeze_and_send_the_same_compact_contract(world: World):
+    registry = ToolRegistry(include_model_tools=True)
+    context = world.context.model_copy(update={"goal_planning": True, "goal_revision": True})
+    snapshot = [spec.model_dump(mode="json") for spec in registry.specs(context)]
+    frozen = registry.frozen_specs(context, snapshot)
+    wire = openai_tools_from_specs(frozen)
+    assert {tool["function"]["name"] for tool in wire} == {spec.name for spec in frozen}
+    assert {"goal_film_plan_get", "shot_execution_diagnostics", "project_film_plan_section_get",
+            "project_delivery_plan_propose", "model_capabilities"} <= {spec.name for spec in frozen}
+    for spec, tool in zip(frozen, wire, strict=True):
+        assert tool["function"]["parameters"] == spec.input_schema
+        assert "title" not in spec.input_schema
+    plan = next(spec for spec in frozen if spec.name == "project_delivery_plan_propose")
+    original = DeliveryPlanProposalInput.model_json_schema()
+    assert plan.input_schema["oneOf"] == original["oneOf"]
+    for name in ("CompleteFilmPlanInput", "CompleteFilmEpisodeInput", "EpisodeStoryText"):
+        schema = plan.input_schema["$defs"][name]
+        assert schema["required"] == original["$defs"][name]["required"]
+        assert "title" in schema["properties"]
+    snapshot[0]["input_schema"]["title"] = "A different frozen schema"
+    with pytest.raises(ValueError, match="no longer matches"):
+        registry.frozen_specs(context, snapshot)
 
 
 async def test_frozen_scope_does_not_expand_when_registry_has_extra_tools(world: World) -> None:
