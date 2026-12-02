@@ -263,6 +263,10 @@ export async function exerciseContextualDirector(
       image_prompt: suggestion.suggested_image_prompt,
       video_prompt: suggestion.suggested_video_prompt,
       director_state: suggestion.suggested_director_state,
+      suggestion: {
+        turn_id: suggestion.director_evidence.turn_id,
+        output_hash: suggestion.director_evidence.output_hash,
+      },
     },
   });
   expect(state.shotVersion).toBe(before.version + 1);
