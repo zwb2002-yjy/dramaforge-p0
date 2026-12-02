@@ -25,8 +25,8 @@ from app.director.agent_tools import (
     ToolContext,
     ToolExecutor,
     ToolRegistry,
-    _Definition,
     _compact_input_schema,
+    _Definition,
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorThread
