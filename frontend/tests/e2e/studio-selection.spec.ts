@@ -1,6 +1,7 @@
 import { servePlaybackFixture } from "./playback-fixture";
 import { expect, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import type { components } from "../../src/shared/api/generated";
 import { installProfessionalMock, PROJECT_ID, SHOT_ID } from "./professional-mocks";
 
 for (const mode of ["reference", "image", "video"] as const) {
@@ -8,7 +9,7 @@ for (const mode of ["reference", "image", "video"] as const) {
   const video = mode === "video";
   const candidateLabel = video ? "预览第 2 个视频" : "预览第 2 个关键帧";
   test(`project chat keeps the selected candidate across reload (${mode})`, async ({ page }) => {
-    await installProfessionalMock(page);
+    const state = await installProfessionalMock(page);
     if (video) await page.setViewportSize({ width: 1440, height: 900 });
     const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
       second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
@@ -26,20 +27,25 @@ for (const mode of ["reference", "image", "video"] as const) {
       complete = false,
       replyArrived = false;
     await page.route("**/opencut-manifest", (route) => route.fulfill({ json: { tracks: [] } }));
-    await page.route(`**/shots/${SHOT_ID}/workbench`, (route) =>
-      route.fulfill({
-        json: {
-          shot: { id: SHOT_ID },
-          candidates: [first, second, third].map((id) => ({
-            stage: video ? "video" : "image_keyframe",
-            artifact_id: id,
-            artifact_type: video ? "video" : "image",
-            content_hash: "a".repeat(64),
-            status: "completed",
-            storage_state: "available",
-          })),
-        },
-      }),
+    state.candidates = [first, second, third].map((artifact_id, index) => ({
+      node_run_id: `dddddddd-dddd-4ddd-8ddd-00000000000${index + 1}`,
+      node_key: video ? "video" : "keyframe",
+      stage: video ? "video" : "image_keyframe",
+      artifact_id,
+      artifact_type: video ? "video" : "image",
+      mime_type: video ? "video/mp4" : "image/png",
+      content_hash: "a".repeat(64),
+      status: "completed",
+      storage_state: "available",
+    }));
+    // An existing project thread also exposes its goal directory to the overview.
+    const goals = { items: [], next_offset: null } satisfies components["schemas"]["RunPage"];
+    await page.route(
+      (url) => url.pathname === `/api/v1/projects/${PROJECT_ID}/director/master-runs`,
+      (route) => {
+        expect(route.request().method()).toBe("GET");
+        return route.fulfill({ json: goals });
+      },
     );
     const parts = [
       {
