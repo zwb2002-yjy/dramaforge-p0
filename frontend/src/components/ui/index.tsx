@@ -45,6 +45,13 @@ const classes = (...values: Array<string | false | null | undefined>) =>
   values.filter(Boolean).join(" ");
 const FieldsetDisabled = createContext(false);
 const useDisabled = (disabled?: boolean) => useContext(FieldsetDisabled) || disabled;
+const disabledClickWave = { disabled: true };
+
+/** Scope only decorative click waves; normal control state and motion remain inherited. */
+export function NoClickWave({ children }: { children: ReactNode }) {
+  return <ConfigProvider wave={disabledClickWave}>{children}</ConfigProvider>;
+}
+
 type ButtonTone = "default" | "primary" | "accent" | "ghost" | "danger";
 type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "color"> &
   Pick<AntButtonProps, "block" | "size"> & { tone?: ButtonTone };

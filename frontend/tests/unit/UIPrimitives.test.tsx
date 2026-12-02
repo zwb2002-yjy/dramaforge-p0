@@ -1,10 +1,11 @@
 import { createRef, useState } from "react";
-import type { GetRef } from "antd";
+import { ConfigProvider, type GetRef } from "antd";
 import { selectValue } from "./selectValue";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   Button,
+  NoClickWave,
   Checkbox,
   Drawer,
   Field,
@@ -21,6 +22,43 @@ import {
 } from "../../src/components/ui";
 
 describe("shared UI contract", () => {
+  it("disables only scoped click waves and preserves button behavior", async () => {
+    const showEffect = vi.fn();
+    const navigate = vi.fn();
+    const visible = vi
+      .spyOn(HTMLElement.prototype, "offsetParent", "get")
+      .mockReturnValue(document.body);
+    try {
+      render(
+        <ConfigProvider wave={{ showEffect }}>
+          <Button>默认操作</Button>
+          <NoClickWave>
+            <Button onClick={navigate} aria-current="true">
+              切换镜头
+            </Button>
+          </NoClickWave>
+          <Button>另一个默认操作</Button>
+        </ConfigProvider>,
+      );
+      const navigation = screen.getByRole("button", { name: "切换镜头" });
+      const first = screen.getByRole("button", { name: "默认操作", exact: true });
+      const second = screen.getByRole("button", { name: "另一个默认操作" });
+      navigation.focus();
+      fireEvent.click(navigation);
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigation).toHaveFocus();
+      expect(navigation).toHaveAttribute("aria-current", "true");
+      fireEvent.click(first);
+      await waitFor(() => expect(showEffect).toHaveBeenCalledTimes(1));
+      expect(showEffect.mock.calls[0][0]).toBe(first);
+      fireEvent.click(second);
+      await waitFor(() => expect(showEffect).toHaveBeenCalledTimes(2));
+      expect(showEffect.mock.calls[1][0]).toBe(second);
+    } finally {
+      visible.mockRestore();
+    }
+  });
+
   it("keeps native labels, refs, validation and form values without accidental submission", async () => {
     const submit = vi.fn();
     const inputRef = createRef<HTMLInputElement>();
