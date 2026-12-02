@@ -192,7 +192,14 @@ function DirectorTranscript({
       }
       const viewport = sizes.get(list);
       const contents = sizes.get(body);
-      if (changed && latest && followLatest.current && viewport && contents && viewport.height > 0) {
+      if (
+        changed &&
+        latest &&
+        followLatest.current &&
+        viewport &&
+        contents &&
+        viewport.height > 0
+      ) {
         // ResizeObserver supplies the completed layout: no scrollHeight read on selection renders.
         list.scrollTop = Math.max(0, contents.height - viewport.height);
       }
