@@ -1,6 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useRef } from "react";
 
-import { Button } from "../../components/ui";
+import { Button, NoClickWave } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
 import { nodeRunStatusKind } from "../../lib/runLabels";
 import { shotTypeLabel } from "../../lib/shotLabels";
@@ -133,25 +133,27 @@ export function ShotStrip({
           </Button>
         )}
       </header>
-      <ol
-        className="qc-shot-strip"
-        data-testid="shot-strip"
-        data-layout="bottom-horizontal"
-        data-selected-shot-id={selectedShotId ?? undefined}
-        aria-label="镜头序列"
-      >
-        {shots.map((shot) => (
-          <ShotStripCard
-            key={shot.id}
-            projectId={projectId}
-            shot={shot}
-            selected={shot.id === selectedShotId}
-            risk={hasTraceRisk(traceByShot[shot.id] ?? [])}
-            expanded={expanded}
-            onSelectShot={selectShot}
-          />
-        ))}
-      </ol>
+      <NoClickWave>
+        <ol
+          className="qc-shot-strip"
+          data-testid="shot-strip"
+          data-layout="bottom-horizontal"
+          data-selected-shot-id={selectedShotId ?? undefined}
+          aria-label="镜头序列"
+        >
+          {shots.map((shot) => (
+            <ShotStripCard
+              key={shot.id}
+              projectId={projectId}
+              shot={shot}
+              selected={shot.id === selectedShotId}
+              risk={hasTraceRisk(traceByShot[shot.id] ?? [])}
+              expanded={expanded}
+              onSelectShot={selectShot}
+            />
+          ))}
+        </ol>
+      </NoClickWave>
     </section>
   );
 }
