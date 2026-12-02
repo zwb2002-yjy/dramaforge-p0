@@ -19,8 +19,7 @@ function changeName(change: Change) {
   if (change.kind === "remove_clip")
     return `${episode} · 从本版成片移除原第 ${(change.clip_ordinal ?? 0) + 1} 个片段`;
   if (change.kind === "reorder_clips") return `${episode} · 调整播放顺序`;
-  if (change.kind === "update_formal_story")
-    return `${episode} · 已采用内容修改`;
+  if (change.kind === "update_formal_story") return `${episode} · 已采用内容修改`;
   if (change.kind === "add_formal_story") {
     return change.story_shot_number == null
       ? `${episode} · 新增场景 ${change.story_scene_number}`
@@ -60,10 +59,7 @@ export function FilmPlanRevision({
       {revision.preserved_episode_numbers.length > 0 && (
         <p>
           未改动：
-          {revision.preserved_episode_numbers
-            .map((n) => `第 ${n} 集`)
-            .join("、")}
-          。
+          {revision.preserved_episode_numbers.map((n) => `第 ${n} 集`).join("、")}。
         </p>
       )}
       <ul>
@@ -72,12 +68,10 @@ export function FilmPlanRevision({
             {change.clip_impact && (
               <>
                 <p>
-                  第 {change.episode_number} 集片段{" "}
-                  {change.clip_impact.before_count} →{" "}
-                  {change.clip_impact.after_count}，新增{" "}
-                  {change.clip_impact.added_count}，移除{" "}
-                  {change.clip_impact.removed_count}，调整顺序{" "}
-                  {change.clip_impact.reordered_count}。
+                  第 {change.episode_number} 集片段 {change.clip_impact.before_count} →{" "}
+                  {change.clip_impact.after_count}，新增 {change.clip_impact.added_count}，移除{" "}
+                  {change.clip_impact.removed_count}，调整顺序 {change.clip_impact.reordered_count}
+                  。
                 </p>
                 {change.clip_impact.removed_generation_keys.length > 0 && (
                   <p>
@@ -91,14 +85,10 @@ export function FilmPlanRevision({
             <Disclosure title={changeName(change)} compact>
               <p>修改前</p>
               <p className="pre-wrap">{change.before.summary}</p>
-              {change.before.truncated && (
-                <p>原内容这里只显示摘要，可展开原方案核对全文。</p>
-              )}
+              {change.before.truncated && <p>原内容这里只显示摘要，可展开原方案核对全文。</p>}
               <p>修改后</p>
               <p className="pre-wrap">{change.after.summary}</p>
-              {change.after.truncated && (
-                <p>新内容这里只显示摘要，全文见下方完整方案。</p>
-              )}
+              {change.after.truncated && <p>新内容这里只显示摘要，全文见下方完整方案。</p>}
             </Disclosure>
           </li>
         ))}
@@ -107,22 +97,16 @@ export function FilmPlanRevision({
         ([episode, keys]) =>
           keys.length > 0 && (
             <p key={episode}>
-              第 {episode} 集：影响 {keys.length}{" "}
-              个生成项，包含依赖这些修改的后续项。
+              第 {episode} 集：影响 {keys.length} 个生成项，包含依赖这些修改的后续项。
             </p>
           ),
       )}
       <p>
-        预计新增生成：{revision.provider_calls.before_new} →{" "}
-        {revision.provider_calls.after_new} 次。 目标累计上限：
-        {revision.provider_calls.before_total} →{" "}
-        {revision.provider_calls.after_total} 次。
+        预计新增生成：{revision.provider_calls.before_new} → {revision.provider_calls.after_new}{" "}
+        次。 目标累计上限：
+        {revision.provider_calls.before_total} → {revision.provider_calls.after_total} 次。
       </p>
-      <OriginalFilmPlan
-        projectId={projectId}
-        runId={originalRunId}
-        identity={revision.base}
-      />
+      <OriginalFilmPlan projectId={projectId} runId={originalRunId} identity={revision.base} />
     </section>
   );
 }
@@ -138,12 +122,7 @@ export function OriginalFilmPlan({
 }) {
   const [open, setOpen] = useState(false);
   const original = useQuery({
-    queryKey: [
-      ...queryKeys.director.goals(projectId),
-      runId,
-      "plan",
-      identity.plan_id,
-    ],
+    queryKey: [...queryKeys.director.goals(projectId), runId, "plan", identity.plan_id],
     queryFn: ({ signal }) =>
       apiGet<components["schemas"]["PlanRead"]>(
         `/api/v1/projects/${projectId}/director/master-runs/${runId}/plans/${identity.plan_id}`,
@@ -161,32 +140,20 @@ export function OriginalFilmPlan({
     original.data.plan_hash === identity.plan_hash;
   return (
     <Disclosure title="查看原方案" open={open} onOpenChange={setOpen} lazy>
-      {runId === null && (
-        <Alert type="error" description="原交付版本身份不完整。" />
-      )}
-      {runId !== null && original.isPending && (
-        <p role="status">正在读取原方案…</p>
-      )}
+      {runId === null && <Alert type="error" description="原交付版本身份不完整。" />}
+      {runId !== null && original.isPending && <p role="status">正在读取原方案…</p>}
       {original.isError && (
         <Alert
           type="error"
           description="暂时无法读取原方案。"
-          action={
-            <Button onClick={() => void original.refetch()}>重新读取</Button>
-          }
+          action={<Button onClick={() => void original.refetch()}>重新读取</Button>}
         />
       )}
       {original.data && !exactOriginal && (
-        <Alert
-          type="error"
-          description="原方案身份不匹配，请重新读取当前方案。"
-        />
+        <Alert type="error" description="原方案身份不匹配，请重新读取当前方案。" />
       )}
       {exactOriginal && original.data?.complete_film && (
-        <CompleteFilmPlanCard
-          projectId={projectId}
-          plan={original.data.complete_film}
-        />
+        <CompleteFilmPlanCard projectId={projectId} plan={original.data.complete_film} />
       )}
     </Disclosure>
   );
