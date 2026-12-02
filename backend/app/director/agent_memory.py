@@ -116,6 +116,40 @@ class SourceLabel:
     message: DirectorMessage
     # A root carried by a note may expose only its original quoted interval.
     permitted: tuple[int, int] | None = None
+    memory_entry: MemoryEntry | None = None
+
+
+def _merge_versions(target: dict[str, int], observed: Mapping[str, object]) -> None:
+    for key, value in observed.items():
+        if type(value) is not int or value < 1:
+            raise ValueError("invalid observed version")
+        if key in target and target[key] != value:
+            raise ValueError("conflicting observed versions")
+        target[key] = value
+
+
+async def _turn_versions(session: AsyncSession, turn: DirectorTurn) -> dict[str, int]:
+    """Use the original admission and successful tool receipts, never today's row versions."""
+    versions: dict[str, int] = {}
+    _merge_versions(versions, turn.input_versions)
+    creative = turn.intent_snapshot.get("creative_state")
+    observed = creative.get("observed_versions") if isinstance(creative, dict) else None
+    if isinstance(observed, dict):
+        _merge_versions(versions, observed)
+    project_fact = turn.intent_snapshot.get("project_intent")
+    project_version = project_fact.get("version") if isinstance(project_fact, dict) else None
+    _merge_versions(versions, {f"project:{turn.project_id}": project_version})
+    tools = list(await session.scalars(select(DirectorToolCall).where(
+        DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == turn.project_id,
+        DirectorToolCall.status == "completed",
+    ).limit(13)))
+    if len(tools) > 12:
+        raise ValueError("unexpected tool history")
+    for tool in tools:
+        observed = tool.result.get("observed_versions")
+        if tool.result.get("ok") is True and isinstance(observed, dict):
+            _merge_versions(versions, observed)
+    return versions
 
 
 async def _versions_match(
@@ -291,7 +325,7 @@ async def memory_labels(
             row = await session.get(DirectorMessage, root.message_id)
             if row is not None:
                 labels[f"r{sum(key.startswith('r') for key in labels)}"] = SourceLabel(
-                    row, (root.start, root.start + len(root.quote)),
+                    row, (root.start, root.start + len(root.quote)), memory_entry=item,
                 )
     return labels
 
@@ -440,28 +474,9 @@ async def complete_memory(
         suppressed = {key: list(value) for key, value in selected.suppressed.items()}
         restricted = selected.historical_update_restricted
         sources = read_source_basis(turn.response_summary.get("source_basis"))
-        versions = dict(turn.input_versions)
-        creative = turn.intent_snapshot.get("creative_state")
-        if isinstance(creative, dict) and isinstance(creative.get("observed_versions"), dict):
-            versions.update(creative["observed_versions"])
-        project_fact = turn.intent_snapshot.get("project_intent")
-        project_version = project_fact.get("version") if isinstance(project_fact, dict) else None
-        if type(project_version) is not int or project_version != project.version:
+        versions = await _turn_versions(session, turn)
+        if versions[f"project:{project.id}"] != project.version:
             raise ConflictError("Project changed", details={"code": "CONTEXT_STALE"})
-        versions[f"project:{project.id}"] = project_version
-        tool_rows = list(await session.scalars(select(DirectorToolCall).where(
-            DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
-            DirectorToolCall.status == "completed",
-        ).limit(13)))
-        if len(tool_rows) > 12:
-            raise ValueError("unexpected tool history")
-        for tool in tool_rows:
-            observed = tool.result.get("observed_versions")
-            if tool.result.get("ok") is True and isinstance(observed, dict):
-                for key, value in observed.items():
-                    if type(value) is not int or (key in versions and versions[key] != value):
-                        raise ValueError("conflicting observed versions")
-                    versions[key] = value
         skills = turn.intent_snapshot.get("skills")
         profile_version = skills.get("profile_version") if isinstance(skills, dict) else None
         for forgotten in update.forget:
@@ -475,10 +490,16 @@ async def complete_memory(
             _suppress(suppressed, entries[forgotten.item_id])
             del entries[forgotten.item_id]
         for item in update.items:
+            entry_versions = dict(versions)
+            entry_sources = sources
             roots = tuple(
                 _root_for_quote(e.source, e.quote, labels=labels, sent=sent) for e in item.evidence
             )
             for source, root in zip(item.evidence, roots, strict=True):
+                prior = labels[source.source].memory_entry
+                if prior is not None:
+                    _merge_versions(entry_versions, prior.observed_versions)
+                    entry_sources = merge_source_bases(entry_sources, prior.sources)
                 if restricted and source.source.startswith("h"):
                     raise ValueError("historical updates are restricted after bounded forgetting")
                 if any(start < root.start + len(root.quote) and end > root.start
@@ -492,18 +513,7 @@ async def complete_memory(
                     ))
                     if origin is None:
                         raise ValueError("root turn is unavailable")
-                    observed = dict(origin.input_versions)
-                    original_creative = origin.intent_snapshot.get("creative_state")
-                    if isinstance(original_creative, dict) and isinstance(
-                        original_creative.get("observed_versions"), dict,
-                    ):
-                        observed.update(original_creative["observed_versions"])
-                    original_project = origin.intent_snapshot.get("project_intent")
-                    version = (original_project.get("version")
-                               if isinstance(original_project, dict) else None)
-                    if type(version) is not int:
-                        raise ValueError("root has no frozen project version")
-                    observed[f"project:{project.id}"] = version
+                    observed = await _turn_versions(session, origin)
                     original_skills = origin.intent_snapshot.get("skills")
                     original_profile = (original_skills.get("profile_version")
                                         if isinstance(original_skills, dict) else None)
@@ -516,6 +526,11 @@ async def complete_memory(
                         profile_version=original_profile,
                     ):
                         raise ValueError("historical wording cannot override changed saved facts")
+                    _merge_versions(entry_versions, observed)
+                    entry_sources = merge_source_bases(
+                        entry_sources,
+                        read_source_basis(origin.response_summary.get("source_basis")),
+                    )
             if any(_forbidden(root.quote) for root in roots):
                 raise ValueError("production facts and permissions are not discussion memory")
             user_roots = [root for root in roots if root.role == "user"]
@@ -541,8 +556,8 @@ async def complete_memory(
             raw = {
                 "kind": item.kind, "roots": [root.model_dump(mode="json") for root in roots],
                 "producer_invocation_id": str(invocation.id), "producer_turn_id": str(turn.id),
-                "observed_versions": versions, "profile_version": profile_version,
-                "sources": sources.model_dump(mode="json"),
+                "observed_versions": entry_versions, "profile_version": profile_version,
+                "sources": entry_sources.model_dump(mode="json"),
             }
             entry = MemoryEntry.model_validate({"id": _hash(raw), **raw})
             entries[entry.id] = entry
@@ -565,7 +580,8 @@ async def complete_memory(
         return MemoryUpdateResult(None, {**audit, "status": "invalid"})
     # Permission changes are not malformed notes: they fence the entire response.
     await require_source_basis(
-        session, basis=sources, project=project, actor_id=turn.actor_id,
+        session, basis=merge_source_bases(sources, *(item.sources for item in record.entries)),
+        project=project, actor_id=turn.actor_id,
         thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
     )
     raw_record = record.model_dump(mode="json")

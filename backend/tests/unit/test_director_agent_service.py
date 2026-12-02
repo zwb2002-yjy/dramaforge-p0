@@ -669,6 +669,87 @@ async def test_soft_memory_version_change_fences_accepted_turn_before_model_call
     assert stale.status == "stale" and next_model.calls == []
 
 
+@pytest.mark.parametrize("remembered", [False, True], ids=["history-root", "replaced-memory-root"])
+async def test_accepted_memory_inherits_original_tool_versions_across_turns(
+    agent_world, remembered,
+):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    suggestion = "这个镜头可以采用克制的构图。"
+    first = await submit(world, thread.id, AgentRequest(
+        content="先查看镜头再提出建议", request_key="version-root-suggestion",
+    ), model=ScriptedModel(
+        read_shot(world.shot_id),
+        _memory_reply(suggestion, [_note("suggestion", "current_answer", suggestion)])
+        if remembered else AgentModelResponse(text=suggestion),
+    ))
+    assert first.status == "completed"
+    replaces = []
+    if remembered:
+        async with world.factory() as session:
+            message = await session.get(DirectorMessage, first.assistant_message_id)
+            replaces = [message.metadata_json["conversation_memory"]["entries"][0]["id"]]
+    accepted = await submit(world, thread.id, AgentRequest(
+        content="同意这个建议", request_key="version-root-accept",
+    ), model=ScriptedModel(_memory_reply("记下讨论结论。", [{
+        "kind": "accepted_discussion", "replaces": replaces, "evidence": [
+            {"source": "r0" if remembered else "h1", "quote": suggestion},
+            {"source": "current_user", "quote": "同意这个建议"},
+        ],
+    }])))
+    assert accepted.memory_status == "updated"
+    async with world.factory() as session:
+        message = await session.get(DirectorMessage, accepted.assistant_message_id)
+        [entry] = message.metadata_json["conversation_memory"]["entries"]
+        assert entry["observed_versions"][f"shot:{world.shot_id}"] == 1
+        assert entry["roots"][0]["turn_id"] == str(first.turn_id)
+        assert entry["producer_turn_id"] == str(accepted.turn_id)
+        assert await session.scalar(select(func.count(DirectorToolCall.id)).where(
+            DirectorToolCall.turn_id == accepted.turn_id,
+        )) == 0
+    waiting_model = ScriptedModel(AgentModelResponse(text="不得发送旧结论。"))
+    waiting = await accept_turn(world, thread.id, AgentRequest(
+        content="继续讨论", request_key="version-root-waiting",
+    ), model=waiting_model)
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        shot.version += 1
+        await session.commit()
+    stale = await execute(world, waiting, model=waiting_model)
+    assert stale.status == "stale" and waiting_model.calls == []
+    fresh_model = ScriptedModel(AgentModelResponse(text="应重新核对镜头。"))
+    await submit(world, thread.id, AgentRequest(
+        content="检查讨论记录", request_key="version-root-fresh",
+    ), model=fresh_model)
+    assert _visible_memory(fresh_model)["items"] == []
+    assert _visible_memory(fresh_model)["invalidated_items"] == 1
+
+
+async def test_historical_tool_version_cannot_be_rebased_by_a_new_read(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    suggestion = "按先前镜头设计保留构图。"
+    await submit(world, thread.id, AgentRequest(
+        content="查看原镜头设计", request_key="conflicting-root-original",
+    ), model=ScriptedModel(read_shot(world.shot_id), AgentModelResponse(text=suggestion)))
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        shot.version += 1
+        await session.commit()
+    updated = await submit(world, thread.id, AgentRequest(
+        content="同意这个建议，也查看现在的镜头", request_key="conflicting-root-current",
+    ), model=ScriptedModel(read_shot(world.shot_id), _memory_reply("本轮正常回答。", [{
+        "kind": "accepted_discussion", "evidence": [
+            {"source": "h1", "quote": suggestion},
+            {"source": "current_user", "quote": "同意这个建议，也查看现在的镜头"},
+        ],
+    }])))
+    assert updated.status == "completed" and updated.memory_status == "invalid"
+    async with world.factory() as session:
+        message = await session.get(DirectorMessage, updated.assistant_message_id)
+        assert message.content == "本轮正常回答。" and not message.metadata_json
+
+
 async def test_old_acceptance_cannot_approve_a_new_assistant_memory_suggestion(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -754,6 +835,42 @@ async def test_soft_memory_inherits_research_permission_and_revocation_blocks_ne
     assert _visible_memory(fresh)["items"] == []
     assert _visible_memory(fresh)["invalidated_items"] == 1
     assert "ORIGINAL-ATTACHMENT-BODY" not in str(fresh.calls)
+
+
+async def test_history_root_memory_keeps_original_research_dependencies(agent_world, monkeypatch):
+    world = agent_world
+    permissions = _selected_research_fixture(monkeypatch)
+    thread = await world.service.open_thread(AgentThreadCreate())
+    suggestion = "资料讨论可采用克制的叙事。"
+    original = await submit(world, thread.id, AgentRequest(
+        content="讨论资料的叙事方式", request_key="history-source-original",
+        research_ref=ResearchDiscussionRef(
+            result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+        ),
+    ), model=ScriptedModel(AgentModelResponse(text=suggestion)))
+    assert original.memory_status == "missing"
+    accepted = await submit(world, thread.id, AgentRequest(
+        content="同意这个建议", request_key="history-source-accepted",
+    ), model=ScriptedModel(_memory_reply("保留这次讨论结论。", [{
+        "kind": "accepted_discussion", "evidence": [
+            {"source": "h1", "quote": suggestion},
+            {"source": "current_user", "quote": "同意这个建议"},
+        ],
+    }])))
+    assert accepted.memory_status == "updated"
+    async with world.factory() as session:
+        origin = await session.get(DirectorTurn, original.turn_id)
+        message = await session.get(DirectorMessage, accepted.assistant_message_id)
+        [entry] = message.metadata_json["conversation_memory"]["entries"]
+        assert entry["sources"] == origin.response_summary["source_basis"]
+        assert entry["sources"]["origins"][0]["turn_id"] == str(original.turn_id)
+    model = ScriptedModel(AgentModelResponse(text="不得发送撤权资料派生结论。"))
+    queued = await accept_turn(world, thread.id, AgentRequest(
+        content="继续讨论", request_key="history-source-revoked",
+    ), model=model)
+    permissions.allowed = False
+    rejected = await execute(world, queued, model=model)
+    assert rejected.status == "stale" and model.calls == []
 
 
 async def test_proposal_response_can_record_memory_without_an_extra_model_call(agent_world):
