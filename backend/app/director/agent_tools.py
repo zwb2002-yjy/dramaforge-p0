@@ -12,7 +12,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal, Protocol, Self
+from typing import Any, Literal, Protocol, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -79,6 +79,38 @@ def _hash(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
+
+
+def _compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Omit schema-title annotations before freezing, without touching instance data.
+
+    Property/definition names and values under default/enum/const/examples are
+    not schema annotations. Only schema-valued keywords recurse into this rule.
+    """
+    result = {key: value for key, value in schema.items() if key != "title"}
+    for key in (
+        "properties", "patternProperties", "$defs", "definitions", "dependentSchemas",
+        "dependencies",
+    ):
+        values = result.get(key)
+        if isinstance(values, dict):
+            result[key] = {
+                name: _compact_input_schema(value) if isinstance(value, dict) else value
+                for name, value in values.items()
+            }
+    for key in (
+        "items", "additionalItems", "additionalProperties", "unevaluatedItems",
+        "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else",
+        "contentSchema", "allOf", "anyOf", "oneOf", "prefixItems",
+    ):
+        value = result.get(key)
+        if isinstance(value, dict):
+            result[key] = _compact_input_schema(value)
+        elif isinstance(value, list):
+            result[key] = [
+                _compact_input_schema(item) if isinstance(item, dict) else item for item in value
+            ]
+    return result
 
 
 class _Strict(BaseModel):
@@ -340,7 +372,7 @@ class _Definition:
     risk: Literal["READ", "PROPOSE"] = "READ"
 
     def spec(self) -> ToolSpec:
-        input_schema = self.inputs.model_json_schema()
+        input_schema = _compact_input_schema(self.inputs.model_json_schema())
         output_schema = self.outputs.model_json_schema()
         return ToolSpec(
             name=self.name,
