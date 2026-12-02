@@ -41,7 +41,7 @@ describe("shared UI contract", () => {
         </ConfigProvider>,
       );
       const navigation = screen.getByRole("button", { name: "切换镜头" });
-      const first = screen.getByRole("button", { name: "默认操作", exact: true });
+      const first = screen.getByRole("button", { name: /^默认操作$/ });
       const second = screen.getByRole("button", { name: "另一个默认操作" });
       navigation.focus();
       fireEvent.click(navigation);
