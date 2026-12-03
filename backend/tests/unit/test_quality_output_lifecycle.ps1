@@ -155,6 +155,10 @@ if ($Scenario) {
                 $args[-2] -cne ('d' * 40) -or $args[-1] -cne '^/workspace/frontend/tests/institution/journey\.spec\.ts$')) {
                 throw 'Smoke failed to anchor the spec selection and image blob.'
             }
+            $browserMount = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results'
+            if (-not (Test-Path -LiteralPath $browserMount -PathType Container)) {
+                throw 'Browser bind source must be created by the caller before Docker runs.'
+            }
             $testOutput = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results/institution/journey'
             New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
             foreach ($name in 'test-failed-1.png', 'episode-1.mp4', 'episode-1.srt', 'poster.png', 'error-context.md') {
