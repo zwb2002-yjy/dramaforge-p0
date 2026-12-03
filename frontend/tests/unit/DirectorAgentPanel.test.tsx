@@ -92,6 +92,15 @@ const acceptance = (requestKey: string) => ({
   request_key: requestKey,
 });
 
+type ProposalItemInput = {
+  id: string;
+  command: string;
+  payload: Record<string, unknown>;
+  expected_target_version: number | null;
+  rationale?: string;
+  impact?: string;
+};
+
 function setup({
   restored = false,
   receiptErrorStatus,
@@ -99,6 +108,8 @@ function setup({
   running = false,
   applyStale = false,
   applyLost = false,
+  items,
+  applyFailure,
 }: {
   restored?: boolean;
   receiptErrorStatus?: number;
@@ -106,6 +117,8 @@ function setup({
   running?: boolean;
   applyStale?: boolean;
   applyLost?: boolean;
+  items?: ProposalItemInput[];
+  applyFailure?: string;
 } = {}) {
   const calls: { path: string; method: string; body: Record<string, unknown> }[] = [];
   const known = restored || running;
@@ -114,7 +127,18 @@ function setup({
     : restored
       ? { ...result }
       : null;
-  let currentProposal = structuredClone(proposal);
+  let currentProposal = {
+    ...structuredClone(proposal),
+    items: (items ?? structuredClone(proposal).items).map((item) => ({
+      rationale: "Keep the documented arches.",
+      benefit: "",
+      cost: "",
+      risk: "",
+      impact: "",
+      status: "pending",
+      ...item,
+    })),
+  };
   const requestKey = "saved-request";
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
@@ -190,6 +214,12 @@ function setup({
         });
       }
       const decisions = body.decisions as { item_id: string; decision: string }[];
+      if (applyFailure)
+        return json({
+          accepted: [],
+          rejected: [],
+          failed: [{ item_id: decisions[0].item_id, error: applyFailure }],
+        });
       const accepted = decisions[0].decision === "accepted";
       currentProposal = {
         ...currentProposal,
@@ -406,6 +436,187 @@ describe("DirectorAgentPanel", () => {
       decisions: [{ item_id: "item-1", decision: "accepted" }],
       continue_after_apply: false,
     });
+  });
+
+  it("renders a story command with a Chinese label, bounded parameters and an enabled accept", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "story.upsert_shot",
+          expected_target_version: 5,
+          payload: {
+            episode_number: 1,
+            scene_number: 2,
+            shot_number: 3,
+            visual_description: "New bridge over the canal",
+            duration_seconds: 4,
+            director_state: { private_note: "never rendered" },
+            _film_story_update: { raw_text: "private source" },
+          },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByText("新建或更新镜头")).toBeInTheDocument();
+    const summary = screen.getByTestId("director-agent-payload");
+    expect(summary).toHaveTextContent("镜头序号");
+    expect(summary).toHaveTextContent("New bridge over the canal");
+    expect(summary).not.toHaveTextContent("never rendered");
+    expect(summary).not.toHaveTextContent("private source");
+    const apply = screen.getByTestId("director-agent-apply");
+    expect(apply).not.toBeDisabled();
+    fireEvent.click(apply);
+    await waitFor(() =>
+      expect(world.calls.some((call) => call.path.endsWith("/apply"))).toBe(true),
+    );
+    expect(world.calls.find((call) => call.path.endsWith("/apply"))?.body).toEqual({
+      decisions: [{ item_id: "item-1", decision: "accepted" }],
+      continue_after_apply: false,
+    });
+  });
+
+  it("renders a shot_reference command with an enabled accept path", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "shot_reference.add",
+          expected_target_version: null,
+          payload: {
+            shot_id: "shot-1",
+            asset_id: "11111111-2222-3333-4444-555555555555",
+            purpose: "character_reference",
+          },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByText("添加镜头参考")).toBeInTheDocument();
+    const summary = screen.getByTestId("director-agent-payload");
+    expect(summary).toHaveTextContent("character_reference");
+    expect(summary).toHaveTextContent("11111111…");
+    const apply = screen.getByTestId("director-agent-apply");
+    expect(apply).not.toBeDisabled();
+    fireEvent.click(apply);
+    await waitFor(() =>
+      expect(world.calls.some((call) => call.path.endsWith("/apply"))).toBe(true),
+    );
+    expect(world.calls.find((call) => call.path.endsWith("/apply"))?.body).toEqual({
+      decisions: [{ item_id: "item-1", decision: "accepted" }],
+      continue_after_apply: false,
+    });
+  });
+
+  it("keeps a stale shot-targeted item blocked until the shot is re-read", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "shot.update_director_state",
+          expected_target_version: 4,
+          payload: { shot_id: "shot-1", director_state: { mood: "calm" } },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByTestId("director-agent-apply")).toBeDisabled();
+    expect(screen.getByTestId("director-agent-stale")).toHaveTextContent("镜头版本已变化");
+    expect(screen.getByTestId("director-agent-reject")).not.toBeDisabled();
+    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it("blocks a shot-targeted story command while the shot editor is dirty", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "story.delete_shot",
+          expected_target_version: 5,
+          payload: { episode_number: 1, scene_number: 2, shot_number: 1 },
+        },
+      ],
+    });
+    render(world.view(true));
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByTestId("director-agent-apply")).toBeDisabled();
+    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it("relies on backend version revalidation for another entity and shows its reason", async () => {
+    const world = setup({
+      restored: true,
+      applyFailure: "scene version mismatch: proposal is stale",
+      items: [
+        {
+          id: "item-1",
+          command: "scene.update_design",
+          expected_target_version: 7,
+          payload: { scene_id: "scene-9", design_state: { palette: "dusk" } },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByTestId("director-agent-unverified")).toHaveTextContent("后端核对");
+    const apply = screen.getByTestId("director-agent-apply");
+    expect(apply).not.toBeDisabled();
+    fireEvent.click(apply);
+    expect(await screen.findByRole("alert")).toHaveTextContent("scene version mismatch");
+    expect(world.applied).not.toHaveBeenCalled();
+  });
+
+  it("bounds a large source payload instead of dumping it into the preview", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "story.set_script_document",
+          expected_target_version: null,
+          payload: {
+            filename: "draft.md",
+            format: "md",
+            raw_text: "SCENE 1. ".repeat(400),
+            content_hash: "a".repeat(64),
+          },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    const summary = screen.getByTestId("director-agent-payload");
+    expect(summary).toHaveTextContent("文件名");
+    expect(summary).not.toHaveTextContent("SCENE 1.");
+    expect(summary.textContent ?? "").not.toContain("a".repeat(64));
+    expect((summary.textContent ?? "").length).toBeLessThan(200);
+  });
+
+  it("falls back to the raw command and only allows rejecting an unknown command", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "shot.rotate_camera",
+          expected_target_version: null,
+          payload: { shot_id: "shot-1" },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByText("shot.rotate_camera")).toBeInTheDocument();
+    expect(screen.getByText("当前界面不支持此建议")).toBeInTheDocument();
+    expect(screen.getByTestId("director-agent-apply")).toBeDisabled();
+    expect(screen.getByTestId("director-agent-reject")).not.toBeDisabled();
   });
 
   it.each(["accepted", "rejected"])("uses the explicit %s proposal decision", async (decision) => {

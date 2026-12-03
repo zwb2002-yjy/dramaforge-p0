@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { Button, Disclosure, RecordItem, RecordList, SectionHeader } from "../../components/ui";
+import {
+  Button,
+  Disclosure,
+  MetadataList,
+  RecordItem,
+  RecordList,
+  SectionHeader,
+} from "../../components/ui";
 import {
   getSelectedWorkspaceId,
   subscribeSelectedWorkspaceId,
@@ -10,6 +17,7 @@ import { queryKeys } from "../../lib/queryKeys";
 import { fetchCurrentUser, type UserRead } from "../access/api";
 import type { ShotLite } from "../shots/api";
 import {
+  type AgentProposalRead,
   applyDirectorAgentProposal,
   getDirectorAgentProposal,
   getDirectorAgentRequest,
@@ -53,6 +61,129 @@ const record = (value: unknown): Record<string, unknown> | null =>
     : null;
 const ids = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+
+type ProposalItem = AgentProposalRead["items"][number];
+
+/** Every command the backend proposal whitelist accepts, labelled for the card title. */
+const COMMAND_LABELS = new Map<string, string>([
+  ["story.set_script_document", "设定当前剧本"],
+  ["story.upsert_episode", "新建或更新分集"],
+  ["story.upsert_scene", "新建或更新场景"],
+  ["story.upsert_shot", "新建或更新镜头"],
+  ["story.delete_shot", "删除镜头"],
+  ["story.delete_scene", "删除场景"],
+  ["story.delete_episode", "删除分集"],
+  ["shot.update_director_state", "更新镜头导演状态"],
+  ["shot.update_image_prompt", "更新画面提示词"],
+  ["shot.update_video_prompt", "更新视频提示词"],
+  ["shot_reference.add", "添加镜头参考"],
+  ["shot_reference.remove", "移除镜头参考"],
+  ["asset_version.promote", "提升素材版本"],
+  ["scene.update_design", "更新场景设计"],
+  ["edit_session.apply_timeline_plan", "应用剪辑时间线方案"],
+  ["editing.repair_proposal", "采纳剪辑修复建议"],
+  ["director.master_run_plan_apply", "应用导演主运行方案"],
+]);
+/** Prompt commands keep their before/after rendering instead of the generic summary. */
+const PROMPT_FIELDS = new Map<string, "image_prompt" | "video_prompt">([
+  ["shot.update_image_prompt", "image_prompt"],
+  ["shot.update_video_prompt", "video_prompt"],
+]);
+/** Commands that mutate this shot, so the local dirty and shot-version guard applies. */
+const SHOT_TARGETED_COMMANDS = new Set([
+  "shot.update_director_state",
+  "shot.update_image_prompt",
+  "shot.update_video_prompt",
+  "shot_reference.add",
+  "shot_reference.remove",
+  "story.upsert_shot",
+  "story.delete_shot",
+]);
+const PAYLOAD_FIELD_LABELS = new Map<string, string>([
+  ["episode_number", "分集序号"],
+  ["scene_number", "场景序号"],
+  ["shot_number", "镜头序号"],
+  ["title", "标题"],
+  ["synopsis", "梗概"],
+  ["location_name", "地点"],
+  ["time_of_day", "时段"],
+  ["shot_type", "景别"],
+  ["camera_move", "运镜"],
+  ["duration_seconds", "时长（秒）"],
+  ["dialogue", "台词"],
+  ["visual_description", "画面描述"],
+  ["purpose", "用途"],
+  ["resolution_mode", "解析方式"],
+  ["sort_order", "排序"],
+  ["format", "格式"],
+  ["filename", "文件名"],
+  ["action", "动作"],
+  ["asset_id", "素材"],
+  ["asset_version_id", "素材版本"],
+  ["binding_id", "参考绑定"],
+  ["shot_id", "镜头"],
+  ["scene_id", "场景"],
+  ["episode_id", "分集"],
+]);
+/** Blobs and internal bookkeeping never enter the preview, even when they are scalars. */
+const SKIPPED_PAYLOAD_KEYS = new Set([
+  "raw_text",
+  "content_hash",
+  "image_prompt",
+  "video_prompt",
+  "idempotency_key",
+  "key",
+]);
+const PREVIEW_FIELD_LIMIT = 6;
+const PREVIEW_VALUE_LIMIT = 60;
+const PREVIEW_TEXT_LIMIT = 300;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function boundedText(value: string, limit = PREVIEW_TEXT_LIMIT): string {
+  const text = value.trim();
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+function previewValue(value: unknown): string | null {
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
+  if (typeof value === "boolean") return value ? "是" : "否";
+  // Nested objects, arrays and other structures are never dumped into the card.
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text) return null;
+  if (UUID.test(text)) return `${text.slice(0, 8)}…`;
+  return text.length > PREVIEW_VALUE_LIMIT ? `${text.slice(0, PREVIEW_VALUE_LIMIT)}…` : text;
+}
+
+/** A handful of scalar payload fields, so any command stays previewable and bounded. */
+function payloadPreview(payload: Record<string, unknown>): { label: string; value: string }[] {
+  const rows: { label: string; value: string }[] = [];
+  for (const [key, raw] of Object.entries(payload)) {
+    if (rows.length >= PREVIEW_FIELD_LIMIT) break;
+    if (key.startsWith("_") || SKIPPED_PAYLOAD_KEYS.has(key)) continue;
+    const value = previewValue(raw);
+    if (value) rows.push({ label: PAYLOAD_FIELD_LABELS.get(key) ?? key, value });
+  }
+  return rows;
+}
+
+function impactPreview(item: ProposalItem): string {
+  const parts = [
+    item.impact.trim(),
+    item.benefit.trim() && `收益：${item.benefit.trim()}`,
+    item.cost.trim() && `代价：${item.cost.trim()}`,
+    item.risk.trim() && `风险：${item.risk.trim()}`,
+  ].filter((part) => part !== "");
+  return parts.length ? boundedText(parts.join("；")) : "";
+}
+
+/** The backend revalidates target versions; its per-item reason is what the user needs. */
+function failureNotice(failed: Record<string, unknown>[] | undefined): string | null {
+  const reasons = (failed ?? [])
+    .map((entry) => (typeof entry.error === "string" ? boundedText(entry.error, 120) : ""))
+    .filter((text) => text !== "");
+  return reasons.length ? `部分建议未能处理：${reasons.join("；")}` : null;
+}
 
 function subscribeVisibility(listener: () => void) {
   document.addEventListener("visibilitychange", listener);
@@ -469,23 +600,34 @@ export function AgentProposalCard({
     value.thread_id === threadId &&
     value.scope_type === "shot" &&
     value.scope_entity_id === shot.id;
-  const pending = owned ? value.items.filter((item) => item.status === "pending") : [];
-  const isSupported = (item: (typeof pending)[number]) =>
-    ["shot.update_image_prompt", "shot.update_video_prompt"].includes(item.command) &&
-    item.payload.shot_id === shot.id &&
-    typeof item.payload[item.command.endsWith("image_prompt") ? "image_prompt" : "video_prompt"] ===
-      "string";
-  const stale = pending.some((item) => item.expected_target_version !== shot.version);
+  const pending: ProposalItem[] = owned
+    ? value.items.filter((item) => item.status === "pending")
+    : [];
+  const targetsCurrentShot = (item: ProposalItem) =>
+    SHOT_TARGETED_COMMANDS.has(item.command) || item.payload.shot_id === shot.id;
+  // Prompt commands keep their payload-shape guard; every other whitelisted command is applyable.
+  const isSupported = (item: ProposalItem) => {
+    const promptField = PROMPT_FIELDS.get(item.command);
+    if (!COMMAND_LABELS.has(item.command)) return false;
+    if (!promptField) return true;
+    return item.payload.shot_id === shot.id && typeof item.payload[promptField] === "string";
+  };
+  // Only a version this shot owns can be compared locally; other targets rely on the backend.
+  const staleForShot = (item: ProposalItem) =>
+    targetsCurrentShot(item) &&
+    typeof item.expected_target_version === "number" &&
+    item.expected_target_version !== shot.version;
+  const acceptBlocked = (item: ProposalItem) =>
+    !isSupported(item) || (targetsCurrentShot(item) && dirty) || staleForShot(item);
+  const stale = pending.some(staleForShot);
+  const unverified = pending.filter(
+    (item) => typeof item.expected_target_version === "number" && !targetsCurrentShot(item),
+  );
   const decide = useMutation({
     retry: false,
     mutationFn: async ({ id, decision }: { id: string; decision: "accepted" | "rejected" }) => {
       const item = pending.find((candidate) => candidate.id === id);
-      if (
-        !owned ||
-        !item ||
-        (decision === "accepted" &&
-          (dirty || item.expected_target_version !== shot.version || !isSupported(item)))
-      )
+      if (!owned || !item || (decision === "accepted" && acceptBlocked(item)))
         throw new Error("请先保存镜头并重新核对提案。");
       return applyDirectorAgentProposal(projectId, proposalId, {
         decisions: [{ item_id: item.id, decision }],
@@ -494,7 +636,7 @@ export function AgentProposalCard({
     },
     onSuccess: async (result) => {
       if ((result.accepted?.length ?? 0) > 0) onApplied();
-      setError((result.failed?.length ?? 0) > 0 ? "部分建议未能处理，请核对版本后再操作。" : null);
+      setError(failureNotice(result.failed));
       await client.invalidateQueries({ queryKey: [...queryPrefix, "proposal", proposalId] });
     },
     onError: (failure) => {
@@ -522,36 +664,49 @@ export function AgentProposalCard({
       </section>
     );
   return (
-    <section data-testid="director-agent-proposal" aria-label="待采纳提示词建议">
+    <section data-testid="director-agent-proposal" aria-label="待采纳建议">
       <SectionHeader title="待采纳建议" />
       <RecordList>
         {pending.map((item) => {
-          const image = item.command === "shot.update_image_prompt";
-          const label = image ? "画面提示词" : "视频提示词";
+          const label = COMMAND_LABELS.get(item.command) ?? item.command;
+          const promptField = PROMPT_FIELDS.get(item.command);
+          const preview = promptField ? [] : payloadPreview(item.payload);
+          const impact = impactPreview(item);
           return (
-            <RecordItem key={item.id} title={label}>
-              <p>{item.rationale}</p>
-              <p>当前内容</p>
-              <p data-testid="director-agent-before" style={{ overflowWrap: "anywhere" }}>
-                {image ? shot.image_prompt : shot.video_prompt}
-              </p>
-              <p>建议内容</p>
-              <p data-testid="director-agent-after" style={{ overflowWrap: "anywhere" }}>
-                {String(
-                  item.payload[image ? "image_prompt" : "video_prompt"] ?? "当前界面不支持此建议",
-                )}
-              </p>
+            <RecordItem
+              key={item.id}
+              title={label}
+              data-testid="director-agent-proposal-item"
+              status={!isSupported(item) && <span>当前界面不支持此建议</span>}
+            >
+              <p data-testid="director-agent-rationale">{boundedText(item.rationale)}</p>
+              {impact && <p data-testid="director-agent-impact">{impact}</p>}
+              {promptField ? (
+                <>
+                  <p>当前内容</p>
+                  <p data-testid="director-agent-before" style={{ overflowWrap: "anywhere" }}>
+                    {promptField === "image_prompt" ? shot.image_prompt : shot.video_prompt}
+                  </p>
+                  <p>建议内容</p>
+                  <p data-testid="director-agent-after" style={{ overflowWrap: "anywhere" }}>
+                    {typeof item.payload[promptField] === "string"
+                      ? item.payload[promptField]
+                      : "建议内容待核对"}
+                  </p>
+                </>
+              ) : (
+                preview.length > 0 && (
+                  <div data-testid="director-agent-payload">
+                    <p>建议参数</p>
+                    <MetadataList items={preview} />
+                  </div>
+                )
+              )}
               <div className="df-section-actions">
                 <Button
                   tone="accent"
                   data-testid="director-agent-apply"
-                  disabled={
-                    dirty ||
-                    item.expected_target_version !== shot.version ||
-                    !isSupported(item) ||
-                    decide.isPending ||
-                    !enabled
-                  }
+                  disabled={acceptBlocked(item) || decide.isPending || !enabled}
                   onClick={() => decide.mutate({ id: item.id, decision: "accepted" })}
                 >
                   {pending.length > 1 ? `采纳${label}` : "采纳建议"}
@@ -568,7 +723,16 @@ export function AgentProposalCard({
           );
         })}
       </RecordList>
-      {stale && <p role="status">镜头版本已变化，请重新核对建议。</p>}
+      {stale && (
+        <p role="status" data-testid="director-agent-stale">
+          镜头版本已变化，请重新核对建议。
+        </p>
+      )}
+      {unverified.length > 0 && (
+        <p role="status" data-testid="director-agent-unverified">
+          部分建议的目标不在本镜头，目标版本由后端核对；采纳失败时会显示原因。
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
     </section>
   );
