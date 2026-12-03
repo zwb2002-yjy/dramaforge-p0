@@ -33,7 +33,9 @@ from app.assets.source_processors.contracts import (
     SourceParseError,
 )
 
-PROFILE_SCHEMA_VERSION = 2
+# 3 adds the OCR language preference to the processor profile payload, so the
+# contract identity changes even where no OCR language is installed.
+PROFILE_SCHEMA_VERSION = 3
 
 TEXT_EXTENSIONS = (".txt",)
 DELIMITED_EXTENSIONS = (".csv", ".tsv")
