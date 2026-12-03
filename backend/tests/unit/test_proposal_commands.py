@@ -140,6 +140,7 @@ async def test_apply_reference_add(session: AsyncSession) -> None:
         project_id=project.id,
         command="shot_reference.add",
         payload={"shot_id": str(shot.id), "purpose": "identity", "asset_id": str(asset.id)},
+        expected_target_version=shot.version,
     )
     rows = (
         await session.execute(
@@ -240,6 +241,7 @@ async def test_reference_command_rejects_foreign_asset(session):
         await ProposalCommandRegistry(session, actor_id=user.id).apply(
             project_id=project.id, command="shot_reference.add",
             payload={"shot_id": str(shot.id), "asset_id": str(foreign.id)},
+            expected_target_version=shot.version,
         )
 
 
@@ -256,4 +258,6 @@ async def test_reference_remove_rechecks_shot_scope(session):
         await ProposalCommandRegistry(session, actor_id=user.id).apply(
             project_id=project.id, command="shot_reference.remove",
             payload={"shot_id": str(other.id), "binding_id": str(binding.id)},
+            expected_target_version=other.version,
         )
+

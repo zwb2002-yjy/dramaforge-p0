@@ -77,6 +77,18 @@ _SHOT_VERSIONED = frozenset(
 )
 
 _EDIT_SESSION_VERSIONED = frozenset({"edit_session.apply_timeline_plan"})
+# Commands whose target can change without the command itself being safe to
+# replay: they must name the revision the model observed. A proposal that omits
+# it is rejected instead of silently skipping the staleness check.
+VERSION_REQUIRED_COMMANDS = frozenset(
+    {
+        # Destructive or global-effect commands must name the revision the model
+        # observed. Adding a reference is additive and reversible, and a batch
+        # that also updates the same Shot would otherwise invalidate itself.
+        "shot_reference.remove",
+        "asset_version.promote",
+    }
+)
 FORMAL_STORY_TEXT_COMMANDS = frozenset({
     "story.upsert_episode", "story.upsert_scene", "story.upsert_shot",
     "shot.update_image_prompt", "shot.update_video_prompt",
@@ -933,12 +945,26 @@ async def _apply_reference(
     command: str,
     payload: dict[str, Any],
     actor_id: UUID,
+    expected_target_version: int | None,
 ) -> None:
     shot_id = payload.get("shot_id")
     if shot_id is None:
         raise ProposalCommandError("payload requires shot_id")
-    shot = await _require_shot(session, project_id=project_id, payload=payload,
-                               expected_target_version=None)
+    # Removing a binding is destructive, so it must match the Shot version the
+    # model observed. Adding one is additive and reversible, and a batch that
+    # also updates the same Shot would otherwise invalidate itself; it stays
+    # version-free like the other additive commands.
+    if command == "shot_reference.remove":
+        if expected_target_version is None:
+            raise ProposalCommandError(
+                "shot reference removal requires the observed shot version",
+                details={"code": "PROPOSAL_VERSION_REQUIRED"},
+            )
+        shot = await _require_shot(session, project_id=project_id, payload=payload,
+                                   expected_target_version=expected_target_version)
+    else:
+        shot = await _require_shot(session, project_id=project_id, payload=payload,
+                                   expected_target_version=None)
     purpose = str(payload.get("purpose", "generic_reference"))
     if command == "shot_reference.add":
         asset_id = payload.get("asset_id")
@@ -1006,11 +1032,33 @@ async def _apply_asset_promote(
     project_id: UUID,
     payload: dict[str, Any],
     actor_id: UUID,
+    expected_target_version: int | None,
 ) -> None:
     version_id = payload.get("asset_version_id")
     asset_id = payload.get("asset_id")
     if version_id is None or asset_id is None:
         raise ProposalCommandError("payload requires asset_version_id and asset_id")
+    asset = await session.scalar(
+        select(Asset).where(Asset.id == UUID(str(asset_id)), Asset.project_id == project_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if asset is None:
+        raise ProposalCommandError("asset not found")
+    # Apply already holds the Project lock, so the Asset lock taken here keeps
+    # the same Project -> target order the adoption service uses.
+    # Promoting changes which version is formal for every later consumer, so the
+    # proposal must name the asset revision the model observed.
+    if expected_target_version is None:
+        raise ProposalCommandError(
+            "asset promotion requires the observed asset version",
+            details={"code": "PROPOSAL_VERSION_REQUIRED"},
+        )
+    if asset.version != expected_target_version:
+        raise ProposalCommandError(
+            "asset version mismatch: proposal is stale",
+            details={"code": "PROPOSAL_STALE", "expected_version": expected_target_version,
+                     "actual_version": asset.version},
+        )
     actor = await session.get(User, actor_id)
     if actor is None:
         raise ProposalCommandError("actor not found")
@@ -1249,6 +1297,7 @@ class ProposalCommandRegistry:
                 command=command,
                 payload=payload,
                 actor_id=self._actor_id,
+                expected_target_version=expected_target_version,
             )
         elif command == "scene.update_design":
             await _apply_scene_update(
@@ -1263,6 +1312,7 @@ class ProposalCommandRegistry:
                 project_id=project_id,
                 payload=payload,
                 actor_id=self._actor_id,
+                expected_target_version=expected_target_version,
             )
         elif command in _EDIT_SESSION_VERSIONED:
             await _apply_edit_session_timeline_plan(

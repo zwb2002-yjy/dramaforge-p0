@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.director.assistant_models import DirectorThread
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.shared.errors import ValidationAppError
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -23,6 +24,25 @@ class ProposalItemDraft:
     cost: str = ""
     risk: str = ""
     impact: str = ""
+
+
+def require_observed_versions(items: Sequence[ProposalItemDraft]) -> None:
+    """Reject a versioned command that does not name the observed revision.
+
+    A missing version must fail here, as a typed validation error, instead of
+    persisting ``None`` and skipping the staleness check at Apply time.
+    """
+    from app.director.proposal_commands import VERSION_REQUIRED_COMMANDS
+
+    missing = sorted({
+        item.command for item in items
+        if item.command in VERSION_REQUIRED_COMMANDS and item.expected_target_version is None
+    })
+    if missing:
+        raise ValidationAppError(
+            "proposal command requires the observed target version",
+            details={"code": "PROPOSAL_VERSION_REQUIRED", "commands": missing},
+        )
 
 
 async def create_proposal(
@@ -43,6 +63,7 @@ async def create_proposal(
     applied_at only records an already-authorized delegation: applied proposal,
     accepted items. It does not authorize or execute anything.
     """
+    require_observed_versions(items)
     proposal = DirectorProposal(
         project_id=thread.project_id,
         thread_id=thread.id,

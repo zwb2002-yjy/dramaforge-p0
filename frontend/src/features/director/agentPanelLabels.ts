@@ -45,6 +45,7 @@ const errors: Record<string, string> = {
   DIRECTOR_AGENT_THREAD_BUSY: "此会话已有正在处理的请求，请先核对状态或停止该轮。",
   DIRECTOR_AGENT_CSRF_UNAVAILABLE: "无法确认请求身份，尚未发送。请检查连接后再次发送。",
   PROPOSAL_STALE: "镜头版本已变化，请重新核对建议。",
+  PROPOSAL_VERSION_REQUIRED: "这条建议没有记录核对版本，已拒绝；请让导演重新读取后再提议。",
   MASTER_RUN_VERSION_CONFLICT: "目标已变化。请按最新状态重新制定方案。",
   MASTER_RUN_EPOCH_CONFLICT: "目标的控制状态已变化。请重新核对方案。",
   MASTER_RUN_STATE_CONFLICT: "当前目标状态已变化。请核对最新进度和可用操作。",

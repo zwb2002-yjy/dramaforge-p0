@@ -201,6 +201,10 @@ thread/project 归属、先父后子的 flush、输入项顺序、默认状态�
 Story、Editing suggestion / repair、已授权 delegation 共用此处；领域 payload 和
 Story 的 `sort_order` 仍由 feature 构造，创建层不 commit、不执行 command。
 delegation 的 applied/accepted 记录必须在原有显式授权校验之后创建。
+`shot_reference.remove` 与 `asset_version.promote` 必须携带模型观察到的版本：
+创建层缺少版本即以 `PROPOSAL_VERSION_REQUIRED` 拒绝，Apply 时在项目锁内重验，
+不一致记 `PROPOSAL_STALE` 且不改动原绑定或正式版本。`shot_reference.add` 属可逆的
+追加操作，不要求版本，以免同批更新同一 Shot 的提案自我失效。
 
 这不是统一所有叫 Proposal 的实体：资产域 `ShotChangeProposal` 保留独立语义。
 Apply 的部分成功、幂等持久 item identity、Save/Formal/Export 用户门均未迁入创建层。
