@@ -2,7 +2,7 @@
 
 Status: current
 Date: 2026-12-03
-Alembic head: 20261203_0144（源码头；0144让既有调度部分索引覆盖排队任务和未启动的取消请求，保持原排序与权限。实际升级/回退验证见EXECUTION_STATUS，不表示运行实例已升级。）
+Alembic head: 20261203_0145（源码头；0145为导演诊断读路径增加按 Shot 过滤并按创建时间倒序的 node_runs 索引，0144让既有调度部分索引覆盖排队任务和未启动的取消请求，保持原排序与权限。实际升级/回退验证见EXECUTION_STATUS，不表示运行实例已升级。）
 
 当前 Alembic 入口跨越 0084 前强制检查已存在的两张实验表和十张旧模型保障表，锁表后
 非空即阻断升级；事务回滚保留原数据和迁移版本。空库初始化中历史迁移生成的静态目录副本
@@ -204,6 +204,7 @@ Migration 20260902_0051 removes:
 | 20261117_0104 | Source-use subjects, immutable declarations/revocations and artifact provenance (M03 part 2). Verified on isolated quality databases (I3-02): project RLS on all three tables, append-only declaration/provenance grants, subject pointer advancing while history stays readable, refused populated downgrade, alembic check clean. Admission enforcement itself lives in the access egress_admission port, not in this schema row. |
 | 20261117_0105 | `artifact_reference_tokens.egress_admission` (nullable JSONB): new reference grants freeze the admission decision that allowed them; existing grants stay NULL and are never rewritten. Verified through the reference-issuance refusal tests and alembic check (I3-02). |
 | 20261203_0144 | Replace `idx_node_runs_queued_order` in place with the existing dispatcher eligibility predicate: queued or cancellation requested before start, ordered by `(created_at, id)`. Due time remains a query filter; no function, RLS, role, row or execution identity changes. Downgrade restores the former queued-only predicate. |
+| 20261203_0145 | Add `idx_node_runs_shot_created` on `node_runs (project_id, (input_snapshot->>'shot_id'), created_at DESC, id DESC)`: the Director diagnostic page filters one Shot through the JSON snapshot and orders newest-first, which previously scanned the project's whole run history. Plain transactional index build, no row or execution-identity rewrite; downgrade drops it. |
 
 No canonical Project, Shot, Artifact, ProviderOperation, or EditSession is
 deleted by these revisions. Revision 0070 backfills legacy Asset lifecycle and
@@ -211,7 +212,7 @@ tag data before enforcing the canonical constraints.
 
 ## Schema invariants
 
-- Alembic has one source head: 20261203_0144 (verify with `alembic heads`); deployed
+- Alembic has one source head: 20261203_0145 (verify with `alembic heads`); deployed
   instances follow [EXECUTION_STATUS](implementation/EXECUTION_STATUS.md) instead of this
   page (the 8080 workbench currently runs 20261125_0140).
 - Metadata registration is centralized in app/shared/model_registry.py.

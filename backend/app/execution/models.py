@@ -495,6 +495,15 @@ Index(
         "status = 'queued' OR (status = 'cancel_requested' AND started_at IS NULL)"
     ),
 )
+# Director diagnostics read one Shot's runs newest-first. Without this index the
+# JSON filter and the ordered page load scan the project's whole run history.
+Index(
+    "idx_node_runs_shot_created",
+    NodeRun.__table__.c.project_id,
+    NodeRun.__table__.c.input_snapshot.op("->>")("shot_id"),
+    NodeRun.__table__.c.created_at.desc(),
+    NodeRun.__table__.c.id.desc(),
+)
 Index("ix_provider_operations_connection_id", ProviderOperation.__table__.c.connection_id)
 Index(
     "ix_provider_operations_connection_revision_id",

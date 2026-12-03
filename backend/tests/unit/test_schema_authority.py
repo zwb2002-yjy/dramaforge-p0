@@ -175,6 +175,7 @@ def test_canonical_foreign_keys_and_indexes_remain_named() -> None:
         "idx_graph_edges_downstream",
         "idx_node_runs_cache_lookup",
         "idx_node_runs_reused_from",
+        "idx_node_runs_shot_created",
         "ix_provider_operations_connection_revision_id",
         "uq_provider_operations_node_run",
         "uq_provider_operations_remote",
@@ -183,3 +184,24 @@ def test_canonical_foreign_keys_and_indexes_remain_named() -> None:
         index.name for table in Base.metadata.tables.values() for index in table.indexes
     }
     assert expected_indexes <= actual_indexes
+
+
+def test_node_run_shot_trace_index_covers_the_diagnostic_page() -> None:
+    """The Director diagnostic page filters one Shot and pages newest-first."""
+    _metadata()
+    index = next(
+        (
+            candidate
+            for candidate in Base.metadata.tables["node_runs"].indexes
+            if candidate.name == "idx_node_runs_shot_created"
+        ),
+        None,
+    )
+    assert index is not None
+    project_scope, shot_scope, *ordering = index.expressions
+    assert project_scope.name == "project_id"
+    assert getattr(shot_scope.right, "value", None) == "shot_id"
+    assert [str(expression) for expression in ordering] == [
+        "node_runs.created_at DESC",
+        "node_runs.id DESC",
+    ]

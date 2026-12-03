@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
@@ -414,3 +414,64 @@ async def test_diagnostics_report_review_gate_without_inventing_visual_quality(
     assert result.blocked_reason == "REVIEW_AWAITING_HUMAN"
     assert not result.visual_quality_evaluated and not result.applies
     assert "PRIVATE" not in result.model_dump_json()
+
+
+async def _completed_run_with_artifact(
+    session: AsyncSession, *, run: NodeRun, shot_id: UUID, scope: DiagnosticScope,
+    created_at: datetime, attempt_no: int,
+) -> NodeRun:
+    artifact = Artifact(
+        project_id=run.project_id, artifact_type="video", storage_state="stored",
+        object_key=f"trace-batch/{uuid4()}", content_hash=f"{attempt_no:x}" * 64,
+        mime_type="video/mp4", byte_size=2,
+    )
+    session.add(artifact)
+    await session.flush()
+    completed = NodeRun(
+        project_id=run.project_id, graph_version_id=run.graph_version_id,
+        graph_node_id=run.graph_node_id, attempt_no=attempt_no,
+        idempotency_key=f"trace-batch:{uuid4()}", input_hash=f"{attempt_no:x}" * 64,
+        status="completed", created_by=scope.actor_id, created_at=created_at,
+        input_snapshot={"shot_id": str(shot_id), "node_key": "video"},
+        result_artifact_id=artifact.id,
+    )
+    session.add(completed)
+    await session.flush()
+    artifact.produced_by_run_id = completed.id
+    await session.flush()
+    return completed
+
+
+async def test_diagnostics_read_a_page_of_reviews_through_one_batch_admission(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every run on the page must share one admission read, not one query each."""
+    from app.production import trace_query
+
+    run, shot, scope = await _diagnostic_fixture(session)
+    now = datetime.now(UTC)
+    page = [run, *[
+        await _completed_run_with_artifact(
+            session, run=run, shot_id=shot.id, scope=scope,
+            created_at=now + timedelta(minutes=offset), attempt_no=offset + 1,
+        )
+        for offset in (1, 2)
+    ]]
+    batch_calls: list[list[tuple]] = []
+    real_batch = trace_query.evaluate_artifact_admissions
+
+    async def counting_batch(session, *, project_id, targets):
+        batch_calls.append(list(targets))
+        return await real_batch(session, project_id=project_id, targets=targets)
+
+    monkeypatch.setattr(trace_query, "evaluate_artifact_admissions", counting_batch)
+    result = await ProductionRunFacts(session).diagnostics(
+        scope=scope, request=ExecutionDiagnosticsInput(shot_id=shot.id),
+    )
+    assert len(batch_calls) == 1
+    assert len(batch_calls[0]) == len(page)
+    reviews = {item.node_run_id: item.review for item in result.items}
+    assert set(reviews) == {item.id for item in page}
+    for review in reviews.values():
+        assert review is not None and review.kind == "video_drift"
+        assert review.blocked_reason == "REVIEW_DECISION_MISSING" and not review.applies

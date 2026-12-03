@@ -13,6 +13,7 @@ The flag comes from stored facts: a ProviderOperation whose latest attempt is
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from uuid import UUID
 
@@ -28,9 +29,9 @@ from app.contracts.production_facts import (
     ExecutionDiagnosticsRead,
 )
 from app.execution.models import Artifact, NodeRun, ProviderOperation
-from app.production.review_gate import evaluate_artifact_admission
+from app.production.review_gate import StageAdmission, evaluate_artifact_admissions
 from app.providers.transport_errors import public_error_summary
-from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.errors import NotFoundError
 
 UNKNOWN_SUBMISSION_STATUS = "unknown_submission"
 DEFAULT_PER_SHOT_LIMIT = 20
@@ -64,6 +65,12 @@ _NODE_KEYS = frozenset({
     "video_drift_review", "voice", "voice_concat", "subtitle", "composite",
     "continuity_review", "export",
 })
+# The production stage a diagnostic node key admits into; other keys carry no review.
+_DIAGNOSTIC_STAGE = {
+    "keyframe": "formal_keyframe",
+    "video": "formal_video",
+    "composite": "delivery",
+}
 
 
 def _identifier(value: object) -> str | None:
@@ -98,32 +105,16 @@ def _diagnostic_model(run: NodeRun, operation: ProviderOperation | None) -> Diag
     )
 
 
-async def _diagnostic_review(
-    session: AsyncSession, *, run: NodeRun, shot_id: UUID, node_key: str | None,
-) -> DiagnosticReview | None:
-    stage = {"keyframe": "formal_keyframe", "video": "formal_video", "composite": "delivery"}.get(
-        node_key or "",
-    )
-    if stage is None or run.result_artifact_id is None:
-        return None
-    artifact = await session.scalar(select(Artifact).where(
-        Artifact.id == run.result_artifact_id, Artifact.project_id == run.project_id,
-        Artifact.produced_by_run_id == run.id,
-    ))
-    if artifact is None:
-        return None
-    try:
-        admission = await evaluate_artifact_admission(
-            session, project_id=run.project_id, shot_id=shot_id,
-            artifact_id=artifact.id, stage=stage,
-        )
-    except ValidationAppError as exc:
-        if exc.details.get("code") != "ARTIFACT_DELETED":
-            raise
-        return None
+def _diagnostic_node_key(run: NodeRun) -> str | None:
+    raw = (run.input_snapshot or {}).get("node_key")
+    return raw if isinstance(raw, str) and raw in _NODE_KEYS else None
+
+
+def _diagnostic_review(admission: StageAdmission, *, artifact_id: UUID) -> DiagnosticReview:
+    """Project one stored admission answer onto the Director-facing review facts."""
     requirement = admission.requirements[0]
     return DiagnosticReview.model_validate({
-        "kind": requirement.review_kind, "artifact_id": artifact.id,
+        "kind": requirement.review_kind, "artifact_id": artifact_id,
         "review_node_run_id": requirement.review_node_run_id,
         "review_artifact_id": requirement.review_artifact_id,
         "machine_status": requirement.machine_status if requirement.machine_status in {
@@ -133,6 +124,64 @@ async def _diagnostic_review(
         else None,
         "applies": requirement.applies, "blocked_reason": requirement.blocked_reason,
     })
+
+
+async def _diagnostic_reviews(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    shot_id: UUID,
+    runs: Sequence[NodeRun],
+    node_keys: Mapping[UUID, str | None],
+) -> dict[UUID, DiagnosticReview]:
+    """Admission facts for a whole page of runs from one batched read.
+
+    Reading the page one run at a time re-ran the same artifact and review
+    queries for every row; the batch admission API answers them together while
+    keeping the exact same admission rule and redaction.
+    """
+    stages = {
+        run.id: stage
+        for run in runs
+        if run.result_artifact_id is not None
+        and (stage := _DIAGNOSTIC_STAGE.get(node_keys.get(run.id) or "")) is not None
+    }
+    if not stages:
+        return {}
+    run_by_id = {run.id: run for run in runs if run.id in stages}
+    artifact_ids = {
+        run.result_artifact_id
+        for run in run_by_id.values()
+        if run.result_artifact_id is not None
+    }
+    artifacts = {
+        artifact.id: artifact
+        for artifact in (
+            await session.scalars(
+                select(Artifact).where(
+                    Artifact.project_id == project_id, Artifact.id.in_(artifact_ids),
+                )
+            )
+        ).all()
+    }
+    # A review belongs only to the Artifact this exact run produced; a deleted
+    # Artifact has no review to report.
+    targets: dict[tuple[UUID, UUID, str], UUID] = {}
+    for run_id, stage in stages.items():
+        artifact_id = run_by_id[run_id].result_artifact_id
+        artifact = artifacts.get(artifact_id) if artifact_id is not None else None
+        if artifact is None or artifact.produced_by_run_id != run_id or artifact.deleted_at:
+            continue
+        targets[(shot_id, artifact.id, stage)] = run_id
+    if not targets:
+        return {}
+    admissions = await evaluate_artifact_admissions(
+        session, project_id=project_id, targets=list(targets),
+    )
+    return {
+        run_id: _diagnostic_review(admissions[target], artifact_id=target[1])
+        for target, run_id in targets.items()
+    }
 
 
 async def load_execution_diagnostics(
@@ -166,11 +215,15 @@ async def load_execution_diagnostics(
         select(ProviderOperation).where(ProviderOperation.node_run_id.in_(ids)),
     )} if ids else {}
     unknown = {identity for identity, op in operations.items() if op.status == "unknown_submission"}
+    node_keys = {run.id: _diagnostic_node_key(run) for run in selected}
+    reviews = await _diagnostic_reviews(
+        session, project_id=project_id, shot_id=request.shot_id, runs=selected,
+        node_keys=node_keys,
+    )
     items = []
     for run in selected:
         operation = operations.get(run.id)
-        raw_key = (run.input_snapshot or {}).get("node_key")
-        node_key = raw_key if isinstance(raw_key, str) and raw_key in _NODE_KEYS else None
+        node_key = node_keys[run.id]
         raw_error = run.error_code or (operation.error_code if operation else None)
         code = raw_error if raw_error in _DIAGNOSTIC_ERRORS else None
         items.append(ExecutionDiagnostic.model_validate({
@@ -188,9 +241,7 @@ async def load_execution_diagnostics(
             "error_category": _DIAGNOSTIC_ERRORS.get(code or "", "unclassified") if raw_error
             else None,
             "model": _diagnostic_model(run, operation),
-            "review": await _diagnostic_review(
-                session, run=run, shot_id=request.shot_id, node_key=node_key,
-            ),
+            "review": reviews.get(run.id),
         }))
     return ExecutionDiagnosticsRead(
         shot_id=request.shot_id, items=items,
