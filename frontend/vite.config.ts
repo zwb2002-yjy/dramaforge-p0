@@ -1,4 +1,6 @@
-/// <reference types="vitest/config" />
+// This file is loaded by the production image build (`npm run build`), whose
+// Docker context excludes `tests/` (see frontend/.dockerignore). Keep every
+// test-only import in vitest.config.ts; scripts/check-build-context.mjs enforces it.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -6,12 +8,9 @@ import react from "@vitejs/plugin-react";
 import { compression } from "vite-plugin-compression2";
 import { defineConfig } from "vite";
 
-import { createKnownConsoleLogDedupe } from "./tests/knownConsoleLogDedupe";
-
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const apiTarget = process.env.DRAMAFORGE_API_URL ?? "http://127.0.0.1:8080";
 const usePolling = process.env.DRAMAFORGE_VITE_POLLING === "true";
-const consoleLogs = createKnownConsoleLogDedupe();
 
 export default defineConfig({
   cacheDir: "./tmp/vite-cache",
@@ -69,16 +68,5 @@ export default defineConfig({
         },
       },
     },
-  },
-  test: {
-    environment: "jsdom",
-    reporters: ["default", consoleLogs.reporter],
-    onConsoleLog: consoleLogs.onConsoleLog,
-    globals: true,
-    setupFiles: ["./tests/unit/setup.ts"],
-    include: ["tests/unit/**/*.{test,spec}.{ts,tsx}"],
-    // Whole-test budget for the same reason; the per-query margin lives in
-    // tests/unit/setup.ts.
-    testTimeout: 15_000,
   },
 });
