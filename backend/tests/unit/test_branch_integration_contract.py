@@ -32,7 +32,12 @@ def test_native_typescript_7_is_explicit_and_api_peers_remain_supported() -> Non
     assert package["scripts"]["typecheck"] == (
         "node ./node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json"
     )
-    assert package["scripts"]["build"] == "npm run typecheck && vite build"
+    # The production image builds without `tests/`, so the build step must first
+    # reject a vite.config.ts that reaches into an excluded path.
+    assert package["scripts"]["build"] == (
+        "npm run typecheck && node scripts/check-build-context.mjs && vite build"
+    )
+    assert (ROOT / "frontend/scripts/check-build-context.mjs").is_file()
     compiler = lock["packages"]["node_modules/@typescript/native"]
     api = lock["packages"]["node_modules/typescript"]
     assert compiler["name"] == "typescript"
