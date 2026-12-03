@@ -21,8 +21,13 @@ from app.contracts.production_facts import (
 )
 from app.execution.models import NodeRun, ProviderOperation
 from app.production.run_control import ProductionRunControl
+from app.production.scope_versions import (
+    require_expected_versions,
+    require_shot_in_scope,
+    resolve_scope_versions,
+)
 from app.production.trace_query import load_execution_diagnostics
-from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError
 
 _COMPLETE = {"completed", "cached", "completed_after_cancel"}
 
@@ -67,26 +72,20 @@ class ProductionRunFacts:
             self._session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
             project_id=scope.project_id,
         )
-        project = await reader.project()
+        versions = await resolve_scope_versions(
+            reader, scope_type=scope.scope_type, scope_entity_id=scope.scope_entity_id,
+            expected_versions=scope.expected_versions,
+        )
         shot = await reader.shot(request.shot_id)
-        observed = {f"project:{project.id}": project.version, f"shot:{shot.id}": shot.version}
-        permitted = scope.scope_entity_id == project.id
-        if scope.scope_type == "scene":
-            scene = await reader.scene(scope.scope_entity_id)
-            observed[f"scene:{scene.id}"] = scene.version
-            permitted = shot.scene_id == scene.id
-        elif scope.scope_type == "shot":
-            permitted = shot.id == scope.scope_entity_id
-        if not permitted:
-            raise ValidationAppError(
-                "Execution is outside the Director scope", details={"code": "ToolPermissionDenied"},
-            )
-        if any(key in scope.expected_versions and scope.expected_versions[key] != version
-               for key, version in observed.items()):
-            raise ConflictError("Observed shot changed", details={"code": "CONTEXT_STALE"})
+        require_shot_in_scope(shot, versions)
+        observed = dict(versions.observed)
+        # Diagnostics always read their request shot; the shared helper only names
+        # the rows of the scope itself.
+        observed[f"shot:{shot.id}"] = shot.version
+        require_expected_versions(scope.expected_versions, observed)
         with self._session.no_autoflush:
             result = await load_execution_diagnostics(
-                self._session, project_id=project.id, request=request,
+                self._session, project_id=versions.project.id, request=request,
             )
         return result.model_copy(update={"observed_versions": observed})
 

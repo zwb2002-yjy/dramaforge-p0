@@ -16,17 +16,16 @@ from app.contracts.director_model_tools import (
     ModelToolScope,
 )
 from app.production.model_inspection import ModelInspectionService, ModelQueryRead
+from app.production.scope_versions import (
+    require_expected_versions,
+    require_shot_in_scope,
+    resolve_scope_versions,
+    stale_context,
+)
 from app.production.workbench_execution import WorkbenchExecutionInput
 from app.providers.catalog_loader import hash_manifest
 from app.providers.connection_service import ProviderConnectionService
-from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
-
-
-def _stale() -> ConflictError:
-    return ConflictError(
-        "Model, binding or observed version changed; inspect current facts again.",
-        details={"code": "CONTEXT_STALE"},
-    )
+from app.shared.errors import NotFoundError, ValidationAppError
 
 
 class DirectorModelTools:
@@ -47,36 +46,22 @@ class DirectorModelTools:
             workspace_id=scope.workspace_id,
             project_id=scope.project_id,
         )
-        project = await reader.project()
-        observed = {f"project:{project.id}": project.version}
-        if scope.scope_type in {"project", "story"}:
-            if scope.scope_entity_id != scope.project_id:
-                raise ValidationAppError(
-                    "Project scope mismatch", details={"code": "ToolPermissionDenied"}
-                )
-        elif scope.scope_type == "scene":
-            scene = await reader.scene(scope.scope_entity_id)
-            observed[f"scene:{scene.id}"] = scene.version
-        else:
-            shot = await reader.shot(scope.scope_entity_id)
-            observed[f"shot:{shot.id}"] = shot.version
+        versions = await resolve_scope_versions(
+            reader,
+            scope_type=scope.scope_type,
+            scope_entity_id=scope.scope_entity_id,
+            expected_versions=scope.expected_versions,
+        )
+        observed = dict(versions.observed)
         if request is not None:
             shot = await reader.shot(request.shot_id)
-            if (
-                scope.scope_type == "scene"
-                and shot.scene_id != scope.scope_entity_id
-                or scope.scope_type == "shot"
-                and shot.id != scope.scope_entity_id
-            ):
-                raise ValidationAppError(
-                    "Shot outside Director scope", details={"code": "ToolPermissionDenied"}
-                )
+            require_shot_in_scope(shot, versions)
             if shot.version != request.expected_shot_version:
-                raise _stale()
+                raise stale_context()
+            # The request shot is a row this call observed on its own; the shared
+            # helper only names the rows of the scope itself.
             observed[f"shot:{shot.id}"] = shot.version
-        for key, actual in observed.items():
-            if key in scope.expected_versions and scope.expected_versions[key] != actual:
-                raise _stale()
+            require_expected_versions(scope.expected_versions, observed)
         actor = await session.get(User, scope.actor_id)
         if actor is None:
             raise NotFoundError("actor not found")
@@ -109,7 +94,7 @@ class DirectorModelTools:
             or revision.protocol_profile != connection.protocol_profile
             or revision.credential_revision_id != connection.credential_id
         ):
-            raise _stale()
+            raise stale_context()
         return {
             "binding_id": result.binding_id,
             "connection_revision_id": revision.id,
@@ -187,7 +172,7 @@ class DirectorModelTools:
                     or identity["identity_hash"] != request.expected_identity_hash
                     or before.report.manifest_hash != request.expected_manifest_hash
                 ):
-                    raise _stale()
+                    raise stale_context()
                 result = await service.preview_generation_compile(
                     project_id=scope.project_id,
                     request=WorkbenchExecutionInput(
@@ -209,9 +194,9 @@ class DirectorModelTools:
                     mode_id=request.mode_id,
                 )
                 if await self._identity(session, scope, after) != identity:
-                    raise _stale()
+                    raise stale_context()
             if result.model.manifest_hash != request.expected_manifest_hash:
-                raise _stale()
+                raise stale_context()
             compilation = result.compilation
             return ModelCompilePreviewRead.model_validate(
                 {
