@@ -63,6 +63,15 @@ test("project history recovers an expired cancellation without replay and reads 
   await page.getByRole("button", { name: "取消任务" }).click();
   await page.getByRole("button", { name: "返回", exact: true }).click();
   expect(attempts).toBe(0);
+  // A project portal opened before expiry must stay mounted but hidden during login.
+  await page.evaluate(() => {
+    const portal = document.createElement("aside");
+    portal.dataset.testid = "existing-project-portal";
+    portal.textContent = "既有项目预览";
+    document.body.append(portal);
+  });
+  const existingPortal = page.getByTestId("existing-project-portal");
+  await expect(existingPortal).toBeVisible();
   authenticated = false;
   await page.getByRole("button", { name: "取消任务" }).click();
   await page.getByRole("button", { name: "确认取消" }).click();
@@ -70,9 +79,12 @@ test("project history recovers an expired cancellation without replay and reads 
   await expect(recovery).toBeVisible();
   await expect(recovery.getByLabel("邮箱")).toHaveValue(owner.email);
   await expect(page.getByTestId("production-history")).toBeHidden();
+  await expect(existingPortal).toHaveCount(1);
+  await expect(existingPortal).toBeHidden();
   await recovery.getByLabel("密码").fill("test-password");
   await recovery.getByRole("button", { name: "重新登录" }).click();
   await expect(page.getByRole("button", { name: "取消任务" })).toBeVisible();
+  await expect(existingPortal).toBeVisible();
   expect(attempts).toBe(1);
   await page.getByRole("button", { name: "取消任务" }).click();
   await page.getByRole("button", { name: "确认取消" }).click();
