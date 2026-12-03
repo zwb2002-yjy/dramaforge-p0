@@ -374,6 +374,45 @@ async def test_diagnostics_filter_shot_before_limiting_and_bind_page_cursor(sess
             )
 
 
+async def test_trace_scene_trace_and_diagnostics_publish_the_same_run_fact(
+    session: AsyncSession,
+) -> None:
+    """One stored run must look identical on all three read surfaces.
+
+    They are projections of ``trace_query.node_run_fact``; this test fails if one
+    of them starts deriving a status, an outcome flag or an error fact on its own.
+    """
+    from app.production.trace_query import load_shot_execution_traces
+
+    run, shot, scope = await _diagnostic_fixture(session)
+    operation = (await session.scalars(select(ProviderOperation).where(
+        ProviderOperation.node_run_id == run.id,
+    ))).one()
+    operation.status = "unknown_submission"
+    operation.error_code = "PROVIDER_SUBMISSION_UNKNOWN"
+    run.status = "failed"
+    run.error_code = "PROVIDER_SUBMISSION_UNKNOWN"
+    run.error_summary = "PRIVATE provider prose"
+    await session.flush()
+
+    trace = await build_execution_trace(session, project_id=run.project_id, run_id=run.id)
+    diagnostic = (await ProductionRunFacts(session).diagnostics(
+        scope=scope, request=ExecutionDiagnosticsInput(shot_id=shot.id, node_run_id=run.id),
+    )).items[0]
+    scene_trace = (await load_shot_execution_traces(
+        session, project_id=run.project_id, shot_id=shot.id,
+    ))[0]
+
+    assert trace.status == diagnostic.status == scene_trace.status == "failed"
+    assert trace.operation_status == diagnostic.operation_status == "unknown_submission"
+    assert trace.operation_outcome_unknown and diagnostic.operation_outcome_unknown
+    assert scene_trace.operation_outcome_unknown
+    assert trace.error_code == diagnostic.error_code == scene_trace.error_code
+    assert scene_trace.error_summary == trace.error_summary
+    assert diagnostic.result_artifact_id == scene_trace.result_artifact_id
+    assert "PRIVATE" not in diagnostic.model_dump_json()
+
+
 async def test_diagnostics_report_review_gate_without_inventing_visual_quality(
     session: AsyncSession,
 ):

@@ -6,6 +6,12 @@ independently, which let the Scene view and Shot details drift apart. This
 module owns that query: both callers now read one ``ShotExecutionTrace`` per
 NodeRun.
 
+The same module owns ``node_run_fact``, the one projection of a stored NodeRun
+and its latest ProviderOperation.  The Scene/Shot trace, the single-run
+execution trace and the Director execution diagnostic are projections of that
+fact, so they cannot disagree about a run's status or operation outcome, and the
+status vocabulary comes from ``app.contracts.production_facts`` only.
+
 The flag comes from stored facts: a ProviderOperation whose latest attempt is
 ``unknown_submission`` needs manual reconciliation, never a blind retry.
 """
@@ -15,10 +21,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from typing import cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.production_facts import (
@@ -27,6 +34,9 @@ from app.contracts.production_facts import (
     ExecutionDiagnostic,
     ExecutionDiagnosticsInput,
     ExecutionDiagnosticsRead,
+    NodeRunFact,
+    NodeRunStatus,
+    ProviderOperationStatus,
 )
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.review_gate import StageAdmission, evaluate_artifact_admissions
@@ -52,14 +62,6 @@ _DIAGNOSTIC_ERRORS = {
     "PROVIDER_CREATE_FAILED": "unclassified",
     "PROVIDER_REQUEST_FAILED": "unclassified",
 }
-_NODE_STATUSES = frozenset({
-    "queued", "running", "cancel_requested", "cached", "completed",
-    "completed_after_cancel", "failed", "cancelled", "unknown_submission",
-})
-_OPERATION_STATUSES = frozenset({
-    "created", "submission_started", "submitted", "running", "cancel_requested", "cancelled",
-    "succeeded", "failed", "timed_out", "unknown_submission", "rejected",
-})
 _NODE_KEYS = frozenset({
     "prompt_compose", "keyframe", "identity_review", "video", "video_review",
     "video_drift_review", "voice", "voice_concat", "subtitle", "composite",
@@ -71,6 +73,58 @@ _DIAGNOSTIC_STAGE = {
     "video": "formal_video",
     "composite": "delivery",
 }
+
+
+def node_run_fact(run: NodeRun, operation: ProviderOperation | None) -> NodeRunFact:
+    """Project one stored NodeRun and its latest ProviderOperation, once.
+
+    ``ExecutionTraceRead``, ``ShotExecutionTrace`` and ``ExecutionDiagnostic``
+    are projections of this fact (see ``NodeRunFact``); none of them reads a
+    status, an operation outcome or an error summary from the row directly, so
+    the three surfaces cannot disagree about the same run.
+
+    The ``cast`` calls keep mypy honest; pydantic still validates the stored
+    value against the declared vocabulary at runtime.  A status the database
+    cannot store therefore fails loudly here instead of being published as an
+    invented value such as ``unrecognized``.
+    """
+    snapshot = run.input_snapshot or {}
+    node_key = snapshot.get("node_key")
+    return NodeRunFact(
+        node_run_id=run.id,
+        node_key=node_key if isinstance(node_key, str) else None,
+        status=cast(NodeRunStatus, run.status),
+        created_at=run.created_at,
+        finished_at=run.finished_at,
+        result_artifact_id=run.result_artifact_id,
+        operation_id=operation.id if operation is not None else None,
+        operation_attempt=operation.attempt_no if operation is not None else None,
+        operation_status=(
+            cast(ProviderOperationStatus, operation.status) if operation is not None else None
+        ),
+        operation_outcome_unknown=(
+            operation is not None and operation.status == UNKNOWN_SUBMISSION_STATUS
+        ),
+        error_code=run.error_code,
+        error_summary=public_error_summary(run.error_summary),
+    )
+
+
+async def latest_operations(
+    session: AsyncSession, *, run_ids: Sequence[UUID],
+) -> dict[UUID, ProviderOperation]:
+    """Latest attempt of every run, from one read; the canonical one per run."""
+    if not run_ids:
+        return {}
+    latest: dict[UUID, ProviderOperation] = {}
+    for operation in await session.scalars(
+        select(ProviderOperation)
+        .where(ProviderOperation.node_run_id.in_(list(run_ids)))
+        .order_by(ProviderOperation.node_run_id, ProviderOperation.attempt_no)
+    ):
+        if operation.node_run_id is not None:
+            latest[operation.node_run_id] = operation
+    return latest
 
 
 def _identifier(value: object) -> str | None:
@@ -209,12 +263,7 @@ async def load_execution_diagnostics(
     if request.node_run_id is not None and not rows:
         raise NotFoundError("execution not found in shot")
     selected = rows[:request.limit]
-    ids = [run.id for run in selected]
-    # The canonical schema permits one ProviderOperation per NodeRun.
-    operations = {op.node_run_id: op for op in await session.scalars(
-        select(ProviderOperation).where(ProviderOperation.node_run_id.in_(ids)),
-    )} if ids else {}
-    unknown = {identity for identity, op in operations.items() if op.status == "unknown_submission"}
+    operations = await latest_operations(session, run_ids=[run.id for run in selected])
     node_keys = {run.id: _diagnostic_node_key(run) for run in selected}
     reviews = await _diagnostic_reviews(
         session, project_id=project_id, shot_id=request.shot_id, runs=selected,
@@ -223,20 +272,20 @@ async def load_execution_diagnostics(
     items = []
     for run in selected:
         operation = operations.get(run.id)
-        node_key = node_keys[run.id]
-        raw_error = run.error_code or (operation.error_code if operation else None)
+        fact = node_run_fact(run, operation)
+        # The Director additionally accepts the operation's error code; the
+        # category whitelist below is what keeps prose out of this projection.
+        raw_error = fact.error_code or (operation.error_code if operation else None)
         code = raw_error if raw_error in _DIAGNOSTIC_ERRORS else None
         items.append(ExecutionDiagnostic.model_validate({
-            "node_run_id": run.id, "node_key": node_key,
-            "status": run.status if run.status in _NODE_STATUSES else "unrecognized",
-            "created_at": run.created_at, "finished_at": run.finished_at,
-            "result_artifact_id": run.result_artifact_id,
-            "operation_id": operation.id if operation else None,
-            "operation_attempt": operation.attempt_no if operation else None,
-            "operation_status": (
-                operation.status if operation.status in _OPERATION_STATUSES else "unrecognized"
-            ) if operation else None,
-            "operation_outcome_unknown": run.id in unknown or run.status == "unknown_submission",
+            "node_run_id": fact.node_run_id, "node_key": node_keys[run.id],
+            "status": fact.status,
+            "created_at": fact.created_at, "finished_at": fact.finished_at,
+            "result_artifact_id": fact.result_artifact_id,
+            "operation_id": fact.operation_id,
+            "operation_attempt": fact.operation_attempt,
+            "operation_status": fact.operation_status,
+            "operation_outcome_unknown": fact.operation_outcome_unknown,
             "error_code": code,
             "error_category": _DIAGNOSTIC_ERRORS.get(code or "", "unclassified") if raw_error
             else None,
@@ -250,7 +299,12 @@ async def load_execution_diagnostics(
 
 
 class ShotExecutionTrace(BaseModel):
-    """One NodeRun exactly as the Scene view and Shot details must show it."""
+    """Scene/Shot projection of one ``NodeRunFact`` plus its queue position.
+
+    Field names are the Scene workbench contract; the run facts come from
+    ``node_run_fact`` so they always match the single-run trace and the Director
+    diagnostic.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -271,38 +325,11 @@ async def load_unknown_submission_run_ids(
     session: AsyncSession, *, run_ids: list[UUID]
 ) -> set[UUID]:
     """Run ids whose latest ProviderOperation outcome is unknown."""
-    if not run_ids:
-        return set()
-    latest_attempts = (
-        await session.execute(
-            select(
-                ProviderOperation.node_run_id,
-                func.max(ProviderOperation.attempt_no).label("attempt_no"),
-            )
-            .where(ProviderOperation.node_run_id.in_(run_ids))
-            .group_by(ProviderOperation.node_run_id)
-        )
-    ).all()
-    if not latest_attempts:
-        return set()
-    pairs = {(row.node_run_id, row.attempt_no) for row in latest_attempts}
-    latest = (
-        (
-            await session.execute(
-                select(ProviderOperation).where(
-                    ProviderOperation.node_run_id.in_([pair[0] for pair in pairs])
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
+    latest = await latest_operations(session, run_ids=run_ids)
     return {
-        operation.node_run_id
-        for operation in latest
-        if operation.node_run_id is not None
-        and (operation.node_run_id, operation.attempt_no) in pairs
-        and operation.status == UNKNOWN_SUBMISSION_STATUS
+        run_id
+        for run_id, operation in latest.items()
+        if operation.status == UNKNOWN_SUBMISSION_STATUS
     }
 
 
@@ -315,9 +342,31 @@ def _shot_uuid(value: object) -> UUID | None:
         return None
 
 
-def _node_key(raw: dict[str, object]) -> str | None:
-    value = raw.get("node_key")
-    return value if isinstance(value, str) else None
+def _shot_trace(
+    fact: NodeRunFact,
+    *,
+    queue_position: int | None,
+    running_count: int,
+    average_duration: float | None,
+) -> ShotExecutionTrace:
+    """Publish the shared run fact with the Scene/Shot queue estimate."""
+    return ShotExecutionTrace(
+        node_run_id=fact.node_run_id,
+        node_key=fact.node_key,
+        status=fact.status,
+        error_code=fact.error_code,
+        error_summary=fact.error_summary,
+        finished_at=fact.finished_at,
+        result_artifact_id=fact.result_artifact_id,
+        operation_outcome_unknown=fact.operation_outcome_unknown,
+        queue_position=queue_position,
+        queued_ahead=(queue_position - 1) if queue_position is not None else None,
+        estimated_wait_seconds=(
+            max(0, round(((queue_position - 1) + running_count) * average_duration))
+            if queue_position is not None and average_duration is not None
+            else None
+        ),
+    )
 
 
 async def _load_traces(
@@ -363,45 +412,27 @@ async def _load_traces(
         if completed_durations
         else None
     )
-    selected: dict[UUID, list[tuple[NodeRun, dict[str, object]]]] = {
-        shot_id: [] for shot_id in shot_ids
-    }
+    selected: dict[UUID, list[NodeRun]] = {shot_id: [] for shot_id in shot_ids}
     for run in rows:
         # Extract in Python from the JSON snapshot for portability.
-        raw = dict(run.input_snapshot or {})
-        shot_id = _shot_uuid(raw.get("shot_id"))
+        shot_id = _shot_uuid((run.input_snapshot or {}).get("shot_id"))
         if shot_id is None or shot_id not in selected:
             continue
         if len(selected[shot_id]) >= per_shot_limit:
             continue
-        selected[shot_id].append((run, raw))
-    unknown_outcomes = await load_unknown_submission_run_ids(
-        session,
-        run_ids=[run.id for entries in selected.values() for run, _raw in entries],
+        selected[shot_id].append(run)
+    operations = await latest_operations(
+        session, run_ids=[run.id for entries in selected.values() for run in entries],
     )
     return {
         shot_id: [
-            ShotExecutionTrace(
-                node_run_id=run.id,
-                node_key=_node_key(raw),
-                status=run.status,
-                error_code=run.error_code,
-                error_summary=public_error_summary(run.error_summary),
-                finished_at=run.finished_at,
-                result_artifact_id=run.result_artifact_id,
-                operation_outcome_unknown=run.id in unknown_outcomes,
+            _shot_trace(
+                node_run_fact(run, operations.get(run.id)),
                 queue_position=queue_position.get(run.id),
-                queued_ahead=(queue_position[run.id] - 1) if run.id in queue_position else None,
-                estimated_wait_seconds=(
-                    max(
-                        0,
-                        round(((queue_position[run.id] - 1) + running_count) * average_duration),
-                    )
-                    if run.id in queue_position and average_duration is not None
-                    else None
-                ),
+                running_count=running_count,
+                average_duration=average_duration,
             )
-            for run, raw in entries
+            for run in entries
         ]
         for shot_id, entries in selected.items()
     }

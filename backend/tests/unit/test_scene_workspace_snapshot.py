@@ -86,7 +86,8 @@ async def _add_node_run(
     project_id,
     shot_id,
     user,
-    status: str = "succeeded",
+    # ``node_runs.status`` is a database enum: seed only a value it can store.
+    status: str = "completed",
     attempt_no: int = 1,
 ) -> NodeRun:
     existing_graph = (

@@ -359,6 +359,10 @@ timeline schema 校验，预览/导出消费同一值。不得复用背景音乐
 工具审计受项目 RLS 和复合 FK 约束；唯一 (turn_id, call_id) 保存回执，
 PROPOSE 的回执与 Proposal 同事务提交。输入版本保持冻结，后续从成功工具回执
 合并 observed_versions，任何已观察对象版本改变均要求重新读取并另起轮次。
+执行状态词表只在 `contracts/production_facts.py` 声明一次（`NodeRunStatus` /
+`ProviderOperationStatus`），所有 NodeRun 读投影共用同一 `NodeRunFact` 与同一词表，
+不再各自复制状态集合，也不返回数据库不可能存储的占位状态；单元测试钉住声明与
+数据库枚举，迁移测试钉住元数据与 PG 类型。
 
 - Turn 已增加 thread_id、turn_kind(agent/workflow)、origin_agent_turn_id；Message 增加
   nullable turn_id 与 ordinal/idempotency linkage。历史关系不补造，原引擎绑定与

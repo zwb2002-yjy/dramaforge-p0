@@ -1,17 +1,58 @@
-"""Committed production projections; no ORM or director engine types."""
+"""Committed production projections; no ORM or director engine types.
+
+``NODE_RUN_STATUSES``/``PROVIDER_OPERATION_STATUSES`` are the single declaration
+of the execution status vocabulary.  Every read projection of a ``NodeRun`` or
+``ProviderOperation`` validates against them instead of re-declaring a list, and
+no projection may invent a status the database cannot store.
+``tests/unit/test_execution_fact_vocabulary.py`` pins the declared values to the
+database enums, and ``tests/integration/test_alembic_metadata_pg.py`` pins the
+metadata to the migrated PostgreSQL types, so the two ends cannot drift apart.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol, Self
+from typing import Literal, Protocol, Self, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ACTIVE_NODE_RUN_STATUSES = frozenset({"queued", "running", "cancel_requested"})
-IN_FLIGHT_PROVIDER_STATUSES = frozenset({
+NodeRunStatus = Literal[
+    "queued",
+    "running",
+    "cancel_requested",
+    "cached",
+    "completed",
+    "completed_after_cancel",
+    "failed",
+    "cancelled",
+]
+ProviderOperationStatus = Literal[
+    "created",
+    "submission_started",
+    "submitted",
+    "running",
+    "cancel_requested",
+    "cancelled",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "unknown_submission",
+    "rejected",
+]
+NODE_RUN_STATUSES: tuple[NodeRunStatus, ...] = get_args(NodeRunStatus)
+PROVIDER_OPERATION_STATUSES: tuple[ProviderOperationStatus, ...] = get_args(
+    ProviderOperationStatus
+)
+
+# Decision subsets, never a second copy of the vocabulary: the annotation makes a
+# misspelled or retired status a type error instead of a silently dead branch.
+ACTIVE_NODE_RUN_STATUSES: frozenset[NodeRunStatus] = frozenset({
+    "queued", "running", "cancel_requested",
+})
+IN_FLIGHT_PROVIDER_STATUSES: frozenset[ProviderOperationStatus] = frozenset({
     "submission_started", "submitted", "running", "timed_out", "cancel_requested",
 })
 
@@ -156,7 +197,38 @@ class DiagnosticReview(BaseModel):
     visual_quality_evaluated: Literal[False] = False
 
 
+class NodeRunFact(BaseModel):
+    """The one projection of a stored NodeRun and its latest ProviderOperation.
+
+    Every execution read surface publishes these facts and only renames them for
+    its own public contract: ``ExecutionTraceRead`` (single-run trace),
+    ``ShotExecutionTrace`` (Scene/Shot workbench) and ``ExecutionDiagnostic``
+    (Director diagnostics).  Status, operation status, the outcome-unknown flag
+    and the already-redacted error facts therefore come from one place, so two
+    surfaces cannot disagree about the same run.  ``status``/``operation_status``
+    are the declared vocabulary: a stored value outside it is a data-integrity
+    error, never a status this layer invents.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    node_run_id: UUID
+    node_key: str | None
+    status: NodeRunStatus
+    created_at: datetime
+    finished_at: datetime | None
+    result_artifact_id: UUID | None
+    operation_id: UUID | None
+    operation_attempt: int | None
+    operation_status: ProviderOperationStatus | None
+    operation_outcome_unknown: bool
+    error_code: str | None
+    error_summary: str | None
+
+
 class ExecutionDiagnostic(BaseModel):
+    """Director-facing projection of one ``NodeRunFact`` (see that model)."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     node_run_id: UUID
