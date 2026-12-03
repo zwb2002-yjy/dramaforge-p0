@@ -52,6 +52,7 @@ const errors: Record<string, string> = {
   DELIVERY_OUTPUT_SLOT_UNAVAILABLE: "当前分集还有交付任务，请先核对制作进度。",
   PLAN_CONFIRMATION_UNAVAILABLE: "原方案确认已失效，请核对最新方案。",
   PLAN_APPLY_CHOICE_CONFLICT: "此方案已处理，请查看最新状态。",
+  DIRECTOR_AGENT_UNKNOWN_ACK_UNAVAILABLE: "这一轮没有可核对为结果未知的提交，请重新读取当前状态。",
 };
 
 export function agentErrorCode(error: unknown): string | undefined {

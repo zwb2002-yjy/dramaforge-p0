@@ -1449,6 +1449,53 @@ async def test_unknown_submission_is_journaled_and_never_replayed(agent_world: A
         invocation = await session.scalar(select(DirectorInvocation))
         assert invocation and invocation.status == "unknown_submission"
         assert "possibly billed" not in (await world.service.read_thread(thread.id)).__repr__()
+    assert result.unknown_acknowledged is False and result.retry_candidate is False
+    acknowledged = await world.service.acknowledge_unknown(
+        result.turn_id,
+        expected_revision=result.version,
+        request_key="unknown-ack",
+    )
+    assert acknowledged.unknown_acknowledged is True
+    assert acknowledged.status == "failed"
+    assert acknowledged.transport_status == "unknown_submission"
+    assert acknowledged.version == result.version + 1
+    again = await world.service.acknowledge_unknown(
+        result.turn_id,
+        expected_revision=result.version,
+        request_key="unknown-ack",
+    )
+    assert again.version == acknowledged.version
+    with pytest.raises(ConflictError) as unavailable:
+        await world.service.retry_failed(
+            result.turn_id,
+            expected_revision=acknowledged.version,
+            request_key="retry-after-ack",
+        )
+    assert unavailable.value.details.get("code") == "DIRECTOR_AGENT_RETRY_UNAVAILABLE"
+    async with world.factory() as session:
+        invocation = await session.scalar(select(DirectorInvocation))
+        assert invocation and invocation.status == "unknown_submission"
+    assert len(model.calls) == 1
+
+
+async def test_unknown_acknowledgement_requires_an_indeterminate_submission(
+    agent_world: AgentWorld,
+) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(read_shot(world.shot_id), _memory_reply("Shot read."))
+    result = await submit(
+        world,
+        thread.id,
+        AgentRequest(content="Read shot", request_key="ack-not-needed"),
+        model=model,
+    )
+    assert result.status == "completed"
+    with pytest.raises(ConflictError) as unavailable:
+        await world.service.acknowledge_unknown(
+            result.turn_id, expected_revision=result.version, request_key="ack",
+        )
+    assert unavailable.value.details.get("code") == "DIRECTOR_AGENT_UNKNOWN_ACK_UNAVAILABLE"
 
 
 async def test_stop_during_network_preserves_receipt_without_more_tools(
@@ -1498,6 +1545,16 @@ async def test_stale_version_stops_instead_of_using_new_facts(agent_world: Agent
     )
     assert result.status == "stale" and len(model.calls) <= 1
     assert result.proposal_ids == []
+    # A pre-submission context change never reached the provider, so the same
+    # intent may be accepted again under a new key.
+    assert result.retry_candidate is True
+    acceptance, created = await world.service.retry_failed(
+        result.turn_id,
+        expected_revision=result.version,
+        request_key="stale-retry",
+        model=ScriptedModel(read_shot(world.shot_id), _memory_reply("Shot read.")),
+    )
+    assert created is True and acceptance.turn_id != result.turn_id
 
 
 async def test_actual_read_versions_guard_answer_after_concurrent_edit(

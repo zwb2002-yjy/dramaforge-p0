@@ -16,6 +16,8 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   runtimeTurnDecision: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/decision",
   runtimeTurnStop: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/stop",
   agentTurnStop: "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/stop",
+  agentTurnAcknowledgeUnknown:
+    "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown",
   runtimeTurnResume: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/resume",
   capabilities: "/api/v1/projects/{project_id}/director/capabilities",
   agentThreads: "/api/v1/projects/{project_id}/director/threads",
@@ -370,6 +372,20 @@ export async function stopDirectorAgentTurn(
   return apiSend(
     "POST",
     directorPath(projectId, "agentTurnStop", { turn_id: turnId }),
+    input,
+    csrf,
+  );
+}
+
+export async function acknowledgeUnknownDirectorAgentTurn(
+  projectId: string,
+  turnId: string,
+  input: components["schemas"]["DirectorAgentStopBody"],
+): Promise<AgentTurnResult> {
+  const csrf = await fetchCsrf();
+  return apiSend(
+    "POST",
+    directorPath(projectId, "agentTurnAcknowledgeUnknown", { turn_id: turnId }),
     input,
     csrf,
   );

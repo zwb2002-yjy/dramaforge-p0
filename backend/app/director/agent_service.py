@@ -392,6 +392,7 @@ class AgentTurnResult(BaseModel):
     queued_reason: str | None = None
     retry_of_turn_id: UUID | None = None
     retry_candidate: bool = False
+    unknown_acknowledged: bool = False
     stop_reason: str | None = None
     usage: dict[str, Any] = Field(default_factory=dict)
     model_calls: int = 0
@@ -3238,6 +3239,43 @@ class DirectorAgentService:
                 await release_agent_successor(session, turn)
             return self.result(turn)
 
+    async def acknowledge_unknown(
+        self, turn_id: UUID, *, expected_revision: int, request_key: str
+    ) -> AgentTurnResult:
+        """End a turn whose model submission outcome cannot be determined.
+
+        The provider may have received and billed the call, so this records the
+        user's manual review and closes the turn without resubmitting anything.
+        The Invocation keeps its ``unknown_submission`` identity for audit.
+        """
+        async with self._db() as session:
+            await self._lock_project(session)
+            turn = await self._turn(session, turn_id)
+            recorded = turn.response_summary.get("unknown_ack")
+            if isinstance(recorded, dict) and recorded.get("request_key") == request_key:
+                return self.result(turn)
+            if turn.revision != expected_revision:
+                raise ConflictError("Director turn revision changed")
+            if (
+                turn.status not in TERMINAL_TURN_STATUSES
+                or turn.actor_id != self.actor_id
+                or turn.workspace_id != self.workspace_id
+                or turn.transport_status not in {"unknown_submission", "submission_started"}
+            ):
+                raise ConflictError(
+                    "This turn has no indeterminate submission to acknowledge",
+                    details={"code": "DIRECTOR_AGENT_UNKNOWN_ACK_UNAVAILABLE"},
+                )
+            turn.response_summary = {
+                **turn.response_summary,
+                "unknown_ack": {
+                    "request_key": request_key,
+                    "acknowledged_at": (await database_time(session)).isoformat(),
+                },
+            }
+            turn.revision += 1
+            return self.result(turn)
+
     @staticmethod
     def result(turn: DirectorTurn) -> AgentTurnResult:
         assert turn.thread_id is not None
@@ -3263,6 +3301,7 @@ class DirectorAgentService:
                 "queued_reason": turn.wait_reason if turn.status == "queued" else None,
                 "retry_of_turn_id": turn.intent_snapshot.get("retry_of_turn_id"),
                 "retry_candidate": _retry_candidate(turn),
+                "unknown_acknowledged": isinstance(turn.response_summary.get("unknown_ack"), dict),
                 "stop_reason": turn.wait_reason,
                 "usage": turn.token_usage,
                 "model_calls": turn.response_summary.get("model_calls", 0),
@@ -3284,7 +3323,9 @@ def _goal_allows_text(run: DirectorMasterRun, *, discussion: bool) -> bool:
 
 def _retry_candidate(turn: DirectorTurn) -> bool:
     return (
-        turn.status == "failed"
+        # ``stale`` is a pre-submission context change: nothing was sent to the
+        # provider, so the same intent may be accepted again under a new key.
+        turn.status in {"failed", "stale"}
         and turn.transport_status not in {"unknown_submission", "submission_started"}
         and turn.wait_reason not in {"unknown_submission", "PROVIDER_SUBMISSION_UNKNOWN"}
         and turn.proposal_id is None

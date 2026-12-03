@@ -108,6 +108,11 @@ Agent 默认上限为 6 次模型调用、12 次工具调用、120 秒；可以�
 过期或重启遗留提交保留 unknown_submission，不重放模型请求。stop 不能撤销在途调用。
 stop 同事务保存未完成工具的取消回执，并把在途文本标为结果未知；迟到文本可以补全
 原 Invocation，迟到工具只补摘要，均不能复活轮次。终态读取也收敛遗留未完成记录。
+- 终态轮次有两种收口。发送前上下文变化得到的 `stale` 没有向 Provider 发送任何内容，
+  可按原意图以新 request_key 重新受理，原 Turn 保留为审计，`retry_candidate` 据此为真。
+  `unknown_submission` 的轮次永不重试：用户在人工核对原任务后通过
+  `POST …/agent/turns/{turn_id}/acknowledge-unknown` 结束该轮，只记录核对事实与时间，
+  Invocation 保持 `unknown_submission`，不重发、不改写原提交身份。
 Skill 上下文复用 CreativeSkillSpec/Compiler，冻结 profile/version/hash；不赋予执行权限。
 内置工作方法包含分集节拍规划、分镜覆盖规划及成片文件核对。方法按阶段和已验证的上下文准备，
 产出回执带方法合同、输入和输出哈希以及观察版本。组合草稿过大时返回可纠正的工具错误，

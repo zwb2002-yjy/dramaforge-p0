@@ -37,6 +37,7 @@ const result: AgentTurnResult = {
   assistant_message_id: "answer-1",
   transport_status: "succeeded",
   retry_candidate: false,
+  unknown_acknowledged: false,
   proposal_ids: ["proposal-1"],
   stop_reason: "completed",
   usage: {},

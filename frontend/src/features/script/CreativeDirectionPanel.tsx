@@ -65,6 +65,7 @@ import {
   sendDirectorAgentMessage,
   stopDirectorAgentTurn,
   retryDirectorAgentTurn,
+  acknowledgeUnknownDirectorAgentTurn,
 } from "../director/api";
 import { fetchCurrentUser } from "../access/api";
 import {
@@ -878,6 +879,27 @@ export function CreativeDirectionPanel({
       });
     },
   });
+  const acknowledgeUnknown = useMutation({
+    retry: false,
+    mutationFn: async () => {
+      if (!observed) throw new Error("请先核对当前轮次状态。");
+      return acknowledgeUnknownDirectorAgentTurn(projectId, observed.id, {
+        expected_revision: observed.revision,
+        request_key: `ack-unknown:${observed.id}:${observed.revision}`,
+      });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["project-conversation-last-turn", projectId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-director-receipt", projectId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["direction-thread", projectId],
+      });
+    },
+  });
 
   function submitMessage(
     reuseKey?: string,
@@ -1464,6 +1486,24 @@ export function CreativeDirectionPanel({
           </Button>
         )}
         {retryTurn.isError && <p role="alert">{retryTurn.error.message}</p>}
+        {!awaitingReply &&
+          observed?.status === "failed" &&
+          observed.transport_status === "unknown_submission" &&
+          !observedReceipt.data?.turn?.unknown_acknowledged && (
+            <Button
+              data-testid="director-acknowledge-unknown"
+              disabled={acknowledgeUnknown.isPending}
+              onClick={() => acknowledgeUnknown.mutate()}
+            >
+              我已人工核对，结束这一轮（不会重发）
+            </Button>
+          )}
+        {observedReceipt.data?.turn?.unknown_acknowledged && (
+          <p role="status">这一轮已按人工核对结束；原始提交仍记为结果未知，不会重发或重试。</p>
+        )}
+        {acknowledgeUnknown.isError && (
+          <p role="alert">{agentErrorMessage(acknowledgeUnknown.error)}</p>
+        )}
         {turnSummary && (
           <Disclosure title="本轮上下文与用量">
             <p>

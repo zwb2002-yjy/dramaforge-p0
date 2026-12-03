@@ -466,6 +466,7 @@ async function installFilmConversation(
             proposal_ids: changesPlan ? [receivedPlan.proposal_id] : [],
             proposal_item_ids: changesPlan ? [receivedPlan.decision_ref] : [],
             retry_candidate: false,
+            unknown_acknowledged: false,
             model_calls: 1,
             tool_calls: changesPlan ? 1 : 0,
             version: 2,
