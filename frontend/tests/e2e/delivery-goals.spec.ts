@@ -1178,9 +1178,13 @@ test("较早对话以当前项目线程分页且不重复最新一页", async ({
 test("授权确认前重新读取计划并阻止已经失效的版本", async ({ page }) => {
   const title = "两集水巷灯会";
   const state = await installFilmConversation(page, "serial_comic", title);
+  // Start from an existing pending plan; creation's completion refresh is a separate flow.
+  state.created = true;
+  state.run.wait_reason = "user_decision";
   await page.goto(`/projects/${PROJECT_ID}`);
-  const conversation = await startFilm(page, title);
+  const conversation = await openGoals(page);
   const open = conversation.getByRole("button", { name: "确认方案并持续制作", exact: true });
+  await expect(open).toBeEnabled();
   state.plan.complete_film!.input_stale_reasons = ["story_changed"];
   await open.click();
   const dialog = page.getByRole("dialog", { name: "核对制作授权" });
@@ -1188,6 +1192,7 @@ test("授权确认前重新读取计划并阻止已经失效的版本", async ({
   await expect(dialog.getByRole("button", { name: "确认方案并持续制作" })).toBeDisabled();
   await dialog.getByRole("button", { name: "返回核对方案" }).click();
   await expect(conversation.getByRole("button", { name: "按最新状态重新拟定方案" })).toBeVisible();
+  expect(state.writes).toEqual([]);
   expect(state.confirmations).toEqual([]);
   expect(state.productionWrites).toEqual([]);
 });
