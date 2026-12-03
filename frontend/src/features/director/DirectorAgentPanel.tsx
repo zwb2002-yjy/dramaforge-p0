@@ -49,6 +49,8 @@ type Props = {
 
 const ACTIVE = new Set(["queued", "thinking", "awaiting_user", "awaiting_execution"]);
 const TERMINAL = new Set(["completed", "failed", "cancelled", "stale"]);
+/** A submission whose outcome the transport cannot resolve may still have been billed. */
+const INDETERMINATE_TRANSPORT = new Set(["unknown_submission", "submission_started"]);
 const message = (error: unknown) =>
   error instanceof Error
     ? error.message
@@ -311,7 +313,8 @@ function AgentPanelScope({
   const stopReason = receiptTurn?.stop_reason ?? scopedTurn?.wait_reason;
   const transportStatus = receiptTurn?.transport_status ?? scopedTurn?.transport_status;
   const submissionUnknown =
-    transportStatus === "unknown_submission" || stopReason === "unknown_submission";
+    (typeof transportStatus === "string" && INDETERMINATE_TRANSPORT.has(transportStatus)) ||
+    stopReason === "unknown_submission";
   const active = Boolean(status && ACTIVE.has(status));
   const activity = useQuery({
     queryKey: [...base, "activity", turnId, activityOffset],
@@ -459,7 +462,8 @@ function AgentPanelScope({
           : recovery.pending && !scopedReceipt
             ? "提交结果待核对；只查询已有回执，不会重新发送。"
             : agentStatusLabel(status)}
-        {submissionUnknown && " 提交状态待核实，请勿重复发送。"}
+        {Boolean(status && TERMINAL.has(status) && submissionUnknown) &&
+          " 提交状态待核实，请勿重复发送。"}
       </p>
       {status === "completed" &&
         !submissionUnknown &&

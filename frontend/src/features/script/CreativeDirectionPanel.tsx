@@ -145,6 +145,11 @@ const STORY_PROMPTS = [
   { label: "完善故事", text: "请帮我完善故事，重点是" },
 ];
 
+/** A submission whose outcome the transport cannot resolve may still have been billed. */
+const INDETERMINATE_TRANSPORT = new Set(["unknown_submission", "submission_started"]);
+const indeterminateTransport = (status: unknown) =>
+  typeof status === "string" && INDETERMINATE_TRANSPORT.has(status);
+
 function DirectionReplyActions({
   text,
   onCompare,
@@ -625,7 +630,7 @@ export function CreativeDirectionPanel({
       state &&
       ["failed", "cancelled", "completed", "awaiting_user", "stale", "rejected"].includes(state)
     ) {
-      if (receipt.data?.turn.transport_status === "unknown_submission") {
+      if (indeterminateTransport(receipt.data?.turn.transport_status)) {
         setError("模型提交结果未知。请核对原任务的回执后再决定下一步。");
       } else if (state === "completed" || state === "awaiting_user") {
         const original =
@@ -1475,11 +1480,17 @@ export function CreativeDirectionPanel({
         {!compactMediaContext && currentMediaCard}
         {!pendingRequest && !error && observed?.status === "failed" && (
           <p role="alert">
-            {observed.transport_status === "unknown_submission"
+            {indeterminateTransport(observed.transport_status)
               ? "上次模型提交结果未知，请核对原任务回执。"
               : `上次对话未完成：${observed.last_error || "请检查项目文本模型"}。`}
           </p>
         )}
+        {!pendingRequest &&
+          !error &&
+          observed?.status === "cancelled" &&
+          indeterminateTransport(observed.transport_status) && (
+            <p role="alert">这一轮停止时模型提交结果未知，请核对原任务回执。</p>
+          )}
         {!awaitingReply && observedReceipt.data?.turn?.retry_candidate && (
           <Button disabled={retryTurn.isPending} onClick={() => retryTurn.mutate()}>
             按原要求重试这一轮
@@ -1487,8 +1498,8 @@ export function CreativeDirectionPanel({
         )}
         {retryTurn.isError && <p role="alert">{retryTurn.error.message}</p>}
         {!awaitingReply &&
-          observed?.status === "failed" &&
-          observed.transport_status === "unknown_submission" &&
+          (observed?.status === "failed" || observed?.status === "cancelled") &&
+          indeterminateTransport(observed.transport_status) &&
           !observedReceipt.data?.turn?.unknown_acknowledged && (
             <Button
               data-testid="director-acknowledge-unknown"
@@ -1519,7 +1530,7 @@ export function CreativeDirectionPanel({
           </Disclosure>
         )}
         {turnSummary?.status === "completed" &&
-          turnSummary.transport_status !== "unknown_submission" &&
+          !indeterminateTransport(turnSummary.transport_status) &&
           agentMemoryStatusLabel(turnSummary.memory_status) && (
             <p role={turnSummary.memory_status === "invalid" ? "alert" : "status"}>
               {agentMemoryStatusLabel(turnSummary.memory_status)}

@@ -383,6 +383,33 @@ describe("DirectorAgentPanel", () => {
     expect(posts(world)).toHaveLength(0);
   });
 
+  it("marks a cancelled turn that still shows an in-flight submission for review", async () => {
+    const world = setup();
+    seedPending();
+    world.setOutcome({
+      ...result,
+      status: "cancelled",
+      proposal_ids: [],
+      stop_reason: "user_stop",
+      transport_status: "submission_started",
+    });
+    render(world.view());
+    await waitFor(() =>
+      expect(screen.getByTestId("director-agent-status")).toHaveTextContent("提交状态待核实"),
+    );
+    expect(posts(world)).toHaveLength(0);
+  });
+
+  it("does not call an active in-flight submission indeterminate", async () => {
+    const world = setup({ running: true });
+    seedPending();
+    render(world.view());
+    await waitFor(() =>
+      expect(screen.getByTestId("director-agent-status")).toHaveTextContent("导演分析中"),
+    );
+    expect(screen.getByTestId("director-agent-status")).not.toHaveTextContent("提交状态待核实");
+  });
+
   it.each([
     ["context_limit", "请聚焦一个场景或镜头"],
     ["model_call_limit", "请把要求拆成较小步骤"],

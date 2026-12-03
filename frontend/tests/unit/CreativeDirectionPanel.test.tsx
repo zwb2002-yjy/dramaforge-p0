@@ -732,4 +732,63 @@ describe("CreativeDirectionPanel", () => {
     await screen.findByText(/这一轮已按人工核对结束/);
     expect(screen.queryByTestId("director-acknowledge-unknown")).not.toBeInTheDocument();
   });
+
+  it("keeps the manual review exit for a turn stopped while the submission was in flight", async () => {
+    const writes: string[] = [];
+    let acknowledged = false;
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const turnRead = {
+      id: "turn",
+      thread_id: "thread",
+      request_key: "request-key",
+      status: "cancelled",
+      transport_status: "submission_started",
+      revision: 3,
+      output_snapshot: {},
+    };
+    const receipt = () => ({
+      acceptance: { request_key: "request-key" },
+      turn: {
+        turn_id: "turn",
+        thread_id: "thread",
+        status: "cancelled",
+        transport_status: "submission_started",
+        unknown_acknowledged: acknowledged,
+        retry_candidate: false,
+        version: acknowledged ? 4 : 3,
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        const method = init?.method ?? "GET";
+        if (method !== "GET") writes.push(`${method} ${url.pathname}`);
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (url.pathname.endsWith("/threads")) return json(thread);
+        if (url.pathname.endsWith("/director/turns/turn")) return json(turnRead);
+        if (url.pathname.endsWith("/acknowledge-unknown")) {
+          acknowledged = true;
+          return json(receipt().turn);
+        }
+        if (url.pathname.endsWith("/requests")) return json(receipt());
+        return json({
+          ...thread,
+          messages: [{ id: "message", role: "user", turn_id: "turn", content: "查一下拍摄进度" }],
+        });
+      }),
+    );
+    renderPanel();
+    await screen.findByText(/这一轮停止时模型提交结果未知/);
+    const button = screen.getByTestId("director-acknowledge-unknown");
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(writes).toEqual([
+        `POST /api/v1/projects/${PROJECT}/director/agent/turns/turn/acknowledge-unknown`,
+      ]),
+    );
+    await screen.findByText(/这一轮已按人工核对结束/);
+    expect(screen.queryByTestId("director-acknowledge-unknown")).not.toBeInTheDocument();
+  });
 });
