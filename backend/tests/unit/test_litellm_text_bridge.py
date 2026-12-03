@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,8 @@ from app.providers.contracts.common import (
     GenerationStatus,
 )
 from app.providers.contracts.text import (
+    TEXT_CONTEXT_BUDGET_ERRORS,
+    TEXT_STRICT_WIRE_KEYS,
     TextContextContract,
     TextGenerateRequest,
     TextMessage,
@@ -216,6 +219,146 @@ async def test_strict_context_failure_never_generates_or_falls_back(context_prox
         assert not state["calls"]
 
 
+def _static_reads(state) -> list[str]:
+    return [request.url.path for request in state["calls"] if request.method == "GET"]
+
+
+def _counting_body() -> dict[str, Any]:
+    return {
+        "model": "managed-alias", "max_tokens": 4096,
+        "messages": [{"role": "user", "content": "Read"}],
+    }
+
+
+async def test_strict_context_verifies_static_deployment_facts_once_per_contract(context_proxy):
+    module, entry, state = context_proxy
+    body = _counting_body()
+    receipt = await module.check_request(body, entry)
+    body["metadata"] = {module.PROOF_KEY: receipt["proof"]}
+    await module.consume_proof(body, entry)
+    # The one-use proof is still consumed, but the static deployment facts are
+    # read once for the whole check/generate exchange instead of six times.
+    assert _static_reads(state) == [
+        "/prefix/version", "/prefix/v1/models", "/prefix/tokenizer_info",
+    ]
+    assert [request.url.path for request in state["calls"]].count(
+        "/prefix/v1/chat/completions/render"
+    ) == 1
+
+
+async def test_changed_contract_hash_is_never_served_from_the_verification_cache(context_proxy):
+    module, entry, state = context_proxy
+    body = _counting_body()
+    await module.check_request(body, entry)
+    budget = entry["model_info"]["df_context_budget"]
+    entry["model_info"]["df_context_budget"] = {
+        **budget, "tokenizer_config_hash": "b" * 64,
+    }
+    with pytest.raises(HTTPException) as stale:
+        await module.check_request(body, entry)
+    assert stale.value.status_code == 409
+    assert stale.value.detail["code"] == "DIRECTOR_CONTEXT_CONTRACT_STALE"
+    # The new contract hash is verified from scratch and fails closed; a cached
+    # success for the previous hash can never authorize it.
+    assert _static_reads(state).count("/prefix/version") == 2
+
+
+async def test_verification_cache_reuses_facts_only_inside_its_short_ttl(
+    context_proxy, monkeypatch,
+):
+    module, entry, state = context_proxy
+    monkeypatch.setattr(module, "VERIFY_TTL_SECONDS", 0.0)
+    body = _counting_body()
+    receipt = await module.check_request(body, entry)
+    body["metadata"] = {module.PROOF_KEY: receipt["proof"]}
+    await module.consume_proof(body, entry)
+    # An expired entry is re-read; the cache never outlives its TTL.
+    assert _static_reads(state).count("/prefix/version") == 2
+
+
+def test_verification_cache_is_bounded_and_evicts_the_oldest_contract(context_proxy, monkeypatch):
+    module, _entry, _state = context_proxy
+    monkeypatch.setattr(module, "MAX_VERIFIED_DEPLOYMENTS", 2)
+    now = time.monotonic()
+
+    def key(index: int) -> tuple[str, str, str]:
+        return ("https://controlled.example/prefix/v1", "exact-model", f"{index:064x}")
+
+    for index in range(5):
+        module._remember_verification(key(index), now)
+    assert set(module._verified) == {key(3), key(4)}
+    assert not module._is_verified(key(0), now)
+    assert module._is_verified(key(4), now)
+
+
+def test_proxy_request_whitelist_cannot_drift_from_the_backend_text_contract(context_proxy):
+    module, _entry, _state = context_proxy
+    # The Proxy hand-copies the bounded request surface. Both sides are read
+    # here so a new request field cannot silently diverge from the counting
+    # profile that must render it.
+    request_fields = set(TextGenerateRequest.model_fields) - {
+        "native_options", "context_budget_receipt",
+    }
+    assert request_fields | {"model", "metadata"} == set(TEXT_STRICT_WIRE_KEYS)
+    assert set(module.REQUEST_KEYS) == set(TEXT_STRICT_WIRE_KEYS)
+
+
+async def test_strict_deployment_rejects_unverifiable_native_options_before_submission():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _chat_response()
+
+    manifest = default_text_manifest()
+    manifest.metadata["text_context_budget"] = strict_text_budget().model_dump(mode="json")
+    adapter = LiteLLMModelAdapter(
+        manifest, settings=_gateway_settings(), transport=httpx.MockTransport(handler),
+    )
+    request = TextGenerateRequest(
+        messages=[TextMessage(role="user", content="hi")],
+        native_options={"top_p": 0.9, "seed": 7, "stop": ["\n"]},
+    )
+    assert "DIRECTOR_TOKEN_OPTION_UNSUPPORTED" in TEXT_CONTEXT_BUDGET_ERRORS
+    with pytest.raises(ValidationAppError) as preflight:
+        await adapter.preflight_context(request)
+    with pytest.raises(ValidationAppError) as submission:
+        await adapter.create(
+            Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="t"),
+        )
+    for refused in (preflight, submission):
+        assert refused.value.details["code"] == "DIRECTOR_TOKEN_OPTION_UNSUPPORTED"
+        assert refused.value.details["generation_submitted"] is False
+        assert refused.value.details["unsupported_options"] == ["seed", "stop", "top_p"]
+    # Nothing reached the Proxy: no preflight read and no generation attempt.
+    assert calls == []
+
+
+async def test_unverified_deployment_still_forwards_declared_native_options():
+    requests_seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append(request)
+        return _chat_response()
+
+    manifest = default_text_manifest()
+    assert TextContextContract.model_validate(
+        manifest.metadata.get("text_context_budget") or {},
+    ).mode == "unverified"
+    adapter = LiteLLMModelAdapter(
+        manifest, settings=_gateway_settings(), transport=httpx.MockTransport(handler),
+    )
+    result = await adapter.create(
+        Capability.TEXT_GENERATE,
+        TextGenerateRequest(
+            messages=[TextMessage(role="user", content="hi")], native_options={"top_p": 0.9},
+        ),
+        ExecutionContext(trace_id="t"),
+    )
+    assert result.status == GenerationStatus.SUCCEEDED
+    assert json.loads(requests_seen[0].content)["top_p"] == 0.9
+
+
 async def test_adapter_requires_matching_strict_proof_for_the_final_request():
     calls = []
     manifest = default_text_manifest()
@@ -255,6 +398,16 @@ async def test_adapter_requires_matching_strict_proof_for_the_final_request():
     assert (await adapter.create(
         Capability.TEXT_GENERATE, request, ExecutionContext(trace_id="test"),
     )).status == GenerationStatus.SUCCEEDED
+
+
+def _chat_response() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "choices": [{"message": {"content": "generated text"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        },
+    )
 
 
 def _text_result(payload: dict[str, Any]) -> httpx.Response:

@@ -30,6 +30,8 @@ const errors: Record<string, string> = {
     "此连接的严格窗口计数尚未核验。请在模型设置核对计数服务与部署信息后再发送。",
   DIRECTOR_TOKEN_CONTENT_UNSUPPORTED:
     "此连接的严格窗口检查目前只支持文本。请移除图片等媒体输入后再发送。",
+  DIRECTOR_TOKEN_OPTION_UNSUPPORTED:
+    "此连接有生成选项不属于严格窗口核验范围。请移除该选项或在模型设置中改用已核验的连接。",
   DIRECTOR_CONTEXT_CONTRACT_STALE:
     "模型的窗口配置或部署已变化。请重新核验模型设置，再提交本次要求。",
   DIRECTOR_TOKEN_COUNT_UNAVAILABLE:

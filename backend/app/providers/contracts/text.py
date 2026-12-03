@@ -14,6 +14,17 @@ TEXT_CONTEXT_BUDGET_ERRORS = frozenset({
     "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "DIRECTOR_MODEL_CONTEXT_UNKNOWN",
     "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "DIRECTOR_CONTEXT_CONTRACT_STALE",
     "DIRECTOR_TOKEN_CONTEXT_LIMIT", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
+    "DIRECTOR_TOKEN_OPTION_UNSUPPORTED",
+})
+
+# Exact request fields the strict counting profile can verify. The Proxy keeps
+# its own copy (``REQUEST_KEYS`` in infra/litellm/context_budget.py); a
+# cross-check test fails when the two sides drift. Native options outside this
+# set are rejected before submission instead of failing the Proxy render
+# preflight with a content error that names no option.
+TEXT_STRICT_WIRE_KEYS = frozenset({
+    "model", "messages", "tools", "tool_choice", "parallel_tool_calls",
+    "response_format", "max_tokens", "temperature", "metadata",
 })
 
 

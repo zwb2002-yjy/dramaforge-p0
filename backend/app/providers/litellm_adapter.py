@@ -35,6 +35,7 @@ from app.providers.contracts.common import (
     ProviderPollResult,
 )
 from app.providers.contracts.text import (
+    TEXT_STRICT_WIRE_KEYS,
     TextContextBudgetReceipt,
     TextContextContract,
     TextGenerateRequest,
@@ -335,6 +336,32 @@ class LiteLLMModelAdapter:
     # payload building
     # ------------------------------------------------------------------
 
+    def _require_verifiable_options(self, options: dict[str, Any]) -> None:
+        """Reject native options the strict counting contract cannot verify.
+
+        The Proxy counts exactly the bounded strict request surface. Any other
+        native option used to fail its render preflight after a round trip with
+        a content error that names no option; fail here instead, before anything
+        is submitted, with a code that says which option is the problem.
+        """
+        if not options:
+            return
+        budget = TextContextContract.model_validate(
+            self.manifest.metadata.get("text_context_budget") or {},
+        )
+        if budget.mode != "strict":
+            return
+        unsupported = sorted(set(options) - TEXT_STRICT_WIRE_KEYS)
+        if unsupported:
+            raise ValidationAppError(
+                "严格窗口检查无法验证这些模型参数，尚未提交生成",
+                details={
+                    "code": "DIRECTOR_TOKEN_OPTION_UNSUPPORTED",
+                    "generation_submitted": False,
+                    "unsupported_options": unsupported,
+                },
+            )
+
     def _build_payload(
         self, capability: Capability, request: Any, *, preview: bool = False
     ) -> tuple[dict[str, Any], str]:
@@ -405,7 +432,7 @@ class LiteLLMModelAdapter:
             payload["parallel_tool_calls"] = request.parallel_tool_calls
         if request.response_format:
             payload["response_format"] = request.response_format
-        payload.update(request.native_options)
+        options = dict(request.native_options or {})
         forbidden = {
             "api_base",
             "base_url",
@@ -427,12 +454,15 @@ class LiteLLMModelAdapter:
             "parallel_tool_calls",
             "response_format",
         }
-        if forbidden.intersection(request.native_options):
+        if forbidden.intersection(options):
             from app.providers.errors import InvalidOptionCombinationError
 
             raise InvalidOptionCombinationError(
                 "text options cannot override transport or execution identity"
             )
+        if not preview:
+            self._require_verifiable_options(options)
+        payload.update(options)
         reference = self.manifest.metadata.get("gateway_reference")
         if isinstance(reference, dict):
             payload["metadata"] = {"dramaforge_execution": dict(reference)}

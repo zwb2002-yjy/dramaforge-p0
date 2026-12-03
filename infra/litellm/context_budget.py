@@ -19,6 +19,22 @@ VERSION = "vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389"
 ROUTE = "/utils/dramaforge/context-check"
 PROOF_KEY = "dramaforge_context_budget"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+# The bounded strict profile accepts exactly these request fields. This set is a
+# copy of the backend text contract (`TEXT_STRICT_WIRE_KEYS` in
+# backend/app/providers/contracts/text.py); a cross-check test fails when the two
+# sides drift, so the copy can never silently diverge.
+REQUEST_KEYS = frozenset({
+    "model", "messages", "tools", "tool_choice", "parallel_tool_calls",
+    "response_format", "max_tokens", "temperature", "metadata",
+})
+# Deployment facts are static for one frozen contract: the served version, the
+# model-list row and the tokenizer config only change with a new deployment. The
+# key below binds them to the contract hash, so a changed contract is always
+# re-verified; the TTL only bounds reuse of one successful verification inside a
+# single check/generate exchange and after an unexpected in-place tokenizer swap.
+VERIFY_TTL_SECONDS = 30.0
+MAX_VERIFIED_DEPLOYMENTS = 64
+_verified = {}
 _proofs = {}
 
 
@@ -80,11 +96,7 @@ def upstream_request(body, entry, value):
     validate_contract(value)
     # This bounded profile has no user-supplied template, truncation, multimodal
     # processor options or inference-time hooks that could change the prompt.
-    allowed = {
-        "model", "messages", "tools", "tool_choice", "parallel_tool_calls",
-        "response_format", "max_tokens", "temperature", "metadata",
-    }
-    if set(body) - allowed:
+    if set(body) - REQUEST_KEYS:
         fail("DIRECTOR_TOKEN_CONTENT_UNSUPPORTED")
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
@@ -123,7 +135,35 @@ async def _json(client, method, url, *, headers, body=None):
         fail("DIRECTOR_TOKEN_COUNT_UNAVAILABLE", 503)
 
 
+def _verification_key(base, wire, value):
+    return (base, wire["model"], digest(value))
+
+
+def _is_verified(key, now):
+    expiry = _verified.get(key)
+    if expiry is None:
+        return False
+    if expiry <= now:
+        del _verified[key]
+        return False
+    return True
+
+
+def _remember_verification(key, now):
+    for stale in [item for item, expiry in _verified.items() if expiry <= now]:
+        del _verified[stale]
+    # Insertion order equals expiry order for a uniform TTL, so the oldest entry
+    # is also the least useful one. Capacity pressure never skips a verification.
+    while len(_verified) >= MAX_VERIFIED_DEPLOYMENTS and _verified:
+        del _verified[next(iter(_verified))]
+    _verified[key] = now + VERIFY_TTL_SECONDS
+
+
 async def _verify_deployment(client, base, wire, headers, value):
+    key = _verification_key(base, wire, value)
+    now = time.monotonic()
+    if _is_verified(key, now):
+        return
     root = base[:-3]
     version = await _json(client, "GET", root + "/version", headers=headers)
     models = await _json(client, "GET", base + "/models", headers=headers)
@@ -137,6 +177,9 @@ async def _verify_deployment(client, base, wire, headers, value):
             or matching[0].get("max_model_len") != value["context_window_tokens"]
             or digest(tokenizer) != value["tokenizer_config_hash"]):
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
+    # Only a complete match is remembered; every failure stays uncached so the
+    # next attempt re-verifies the same deployment from scratch.
+    _remember_verification(key, time.monotonic())
 
 
 async def check_request(body, entry, *, request_transform):

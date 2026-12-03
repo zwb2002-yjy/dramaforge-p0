@@ -202,6 +202,171 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
         assert call["input_summary"]["message_shapes"][2]["keys"] == ["role", "tool_calls"]
 
 
+def _strict_managed_payload(
+    budget: dict, budget_hash: str, *, upstream: str, base: str,
+) -> tuple[dict, dict]:
+    identifier, workspace, connection = (str(uuid.uuid4()) for _ in range(3))
+    params = {
+        "model": f"openai/{upstream}",
+        "api_base": base,
+        "api_key": "synthetic-upstream-context-secret",
+        "max_retries": 0,
+    }
+    config_hash = hashlib.sha256(json.dumps(
+        {"model": params["model"], "api_base": params["api_base"]},
+        sort_keys=True, separators=(",", ":"),
+    ).encode()).hexdigest()
+    frozen = {
+        "deployment_id": identifier, "workspace_id": workspace,
+        "connection_id": connection, "config_hash": config_hash, "key_revision": 1,
+        "context_budget_hash": budget_hash,
+    }
+    body = {
+        "model_name": "df-" + uuid.UUID(identifier).hex,
+        "litellm_params": params,
+        "model_info": {
+            "id": identifier, "df_managed": True,
+            "df_workspace_id": workspace, "df_connection_id": connection,
+            "df_config_hash": config_hash, "df_key_revision": 1,
+            "df_request_id": str(uuid.uuid4()), "df_contract_profile": "chat_tools_v1",
+            "df_context_budget": budget,
+        },
+    }
+    return body, frozen
+
+
+def test_context_verification_cache_never_authorizes_a_different_frozen_contract(
+    proxy: httpx.Client,
+) -> None:
+    """The static deployment read is cached per contract, never per base URL."""
+    from app.providers.contracts.text import TextContextContract
+    from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
+
+    upstream = "contract-" + uuid.uuid4().hex
+    base = f"http://litellm-mock-quality:9000/context-budget/{upstream}/v1"
+    verified = TextContextContract(
+        mode="strict", counter_profile="vllm_chat_render_text_v1",
+        counter_version="vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
+        context_window_tokens=16384, max_output_tokens=4096, reserved_output_tokens=4096,
+        tokenizer_config_hash=json_hash(CONTEXT_TOKENIZER),
+        deployment_evidence_ref="isolated-quality-deployment",
+    )
+    # Same physical deployment and base URL, different frozen tokenizer hash.
+    rejected = verified.model_copy(update={"tokenizer_config_hash": "b" * 64})
+    accepted_body, accepted_frozen = _strict_managed_payload(
+        verified.model_dump(mode="json"), verified.fingerprint(),
+        upstream=upstream, base=base,
+    )
+    rejected_body, rejected_frozen = _strict_managed_payload(
+        rejected.model_dump(mode="json"), rejected.fingerprint(),
+        upstream=upstream, base=base,
+    )
+    assert proxy.post("/model/new", json=accepted_body).status_code == 200
+    assert proxy.post("/model/new", json=rejected_body).status_code == 200
+    wire = {
+        "model": accepted_body["model_name"], "max_tokens": 4096,
+        "messages": [{"role": "user", "content": "synthetic"}],
+        "metadata": {"dramaforge_execution": accepted_frozen},
+    }
+    accepted = proxy.post("/utils/dramaforge/context-check", json=wire)
+    assert accepted.status_code == 200, accepted.text
+    assert event_count(upstream) == 1
+    stale = proxy.post("/utils/dramaforge/context-check", json={
+        **wire, "model": rejected_body["model_name"],
+        "metadata": {"dramaforge_execution": rejected_frozen},
+    })
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"]["code"] == "DIRECTOR_CONTEXT_CONTRACT_STALE"
+    # The second contract was re-verified and refused before any render call.
+    assert event_count(upstream) == 1
+
+
+def test_strict_proxy_rejects_request_fields_outside_the_counted_contract(
+    proxy: httpx.Client,
+) -> None:
+    from app.providers.contracts.text import TEXT_STRICT_WIRE_KEYS, TextContextContract
+    from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
+
+    upstream = "whitelist-" + uuid.uuid4().hex
+    budget = TextContextContract(
+        mode="strict", counter_profile="vllm_chat_render_text_v1",
+        counter_version="vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
+        context_window_tokens=16384, max_output_tokens=4096, reserved_output_tokens=4096,
+        tokenizer_config_hash=json_hash(CONTEXT_TOKENIZER),
+        deployment_evidence_ref="isolated-quality-deployment",
+    )
+    body, frozen = _strict_managed_payload(
+        budget.model_dump(mode="json"), budget.fingerprint(),
+        upstream=upstream, base=f"http://litellm-mock-quality:9000/context-budget/{upstream}/v1",
+    )
+    assert proxy.post("/model/new", json=body).status_code == 200
+    wire = {
+        "model": body["model_name"], "max_tokens": 4096,
+        "messages": [{"role": "user", "content": "synthetic"}],
+        "metadata": {"dramaforge_execution": frozen},
+    }
+    assert set(wire) <= TEXT_STRICT_WIRE_KEYS
+    # A native option the exact renderer cannot account for never reaches it.
+    refused = proxy.post("/utils/dramaforge/context-check", json={**wire, "top_p": 0.5})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["code"] == "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED"
+    assert event_count(upstream) == 0
+
+
+async def test_strict_adapter_rejects_unverifiable_native_options_without_proxy_call(
+    proxy: httpx.Client,
+) -> None:
+    from app.config import Settings
+    from app.providers.contracts.text import TextContextContract, TextGenerateRequest, TextMessage
+    from app.providers.litellm_adapter import LiteLLMModelAdapter
+    from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
+    from app.shared.errors import ValidationAppError
+    from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
+
+    upstream = "options-" + uuid.uuid4().hex
+    budget = TextContextContract(
+        mode="strict", counter_profile="vllm_chat_render_text_v1",
+        counter_version="vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389",
+        context_window_tokens=16384, max_output_tokens=4096, reserved_output_tokens=4096,
+        tokenizer_config_hash=json_hash(CONTEXT_TOKENIZER),
+        deployment_evidence_ref="isolated-quality-deployment",
+    )
+    body, frozen = _strict_managed_payload(
+        budget.model_dump(mode="json"), budget.fingerprint(),
+        upstream=upstream, base=f"http://litellm-mock-quality:9000/context-budget/{upstream}/v1",
+    )
+    assert proxy.post("/model/new", json=body).status_code == 200
+    key = proxy.post("/key/generate", json={"models": [body["model_name"]], "key_type": "llm_api"})
+    assert key.status_code == 200, key.text
+    manifest = litellm_logical_manifest(body["model_name"])
+    manifest.metadata.update({
+        "gateway_reference": frozen, "contract_profile": "chat_tools_v1",
+        "text_context_budget": budget.model_dump(mode="json"),
+    })
+    adapter = LiteLLMModelAdapter(
+        manifest,
+        settings=Settings(
+            _env_file=None, litellm_gateway_url=str(proxy.base_url),
+            litellm_api_key=key.json()["key"],
+        ),
+    )
+    request = TextGenerateRequest(
+        messages=[TextMessage(role="user", content="synthetic")], max_tokens=4096,
+        native_options={"top_p": 0.5},
+    )
+    with pytest.raises(ValidationAppError) as refused:
+        await adapter.preflight_context(request)
+    assert refused.value.details["code"] == "DIRECTOR_TOKEN_OPTION_UNSUPPORTED"
+    assert refused.value.details["unsupported_options"] == ["top_p"]
+    assert event_count(upstream) == 0
+    # The same strict deployment still counts exactly once the option is gone.
+    allowed = await adapter.preflight_context(
+        request.model_copy(update={"native_options": {}}),
+    )
+    assert allowed.counting_mode == "exact" and allowed.proof
+    assert event_count(upstream) == 1
+
+
 @pytest.mark.parametrize("contract_profile", ["chat_tools_v2", "", None, ["chat_tools_v1"]])
 def test_managed_create_rejects_unknown_protocol_contracts_without_upstream(
     proxy: httpx.Client, contract_profile: object,
