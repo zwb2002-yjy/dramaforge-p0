@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.from_artifact_service import historical_promotion_runs, matches_historical_promotion
 from app.assets.models import Shot
+from app.contracts.production_facts import SUCCESSFUL_NODE_RUN_STATUSES
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.models import GraphVersion, ProductionGraph
 from app.shared.errors import ValidationAppError
@@ -31,16 +32,10 @@ _NO_FORMAL_KEYFRAME = (
     "and must not fall back to the latest image"
 )
 
-# ``NodeRun`` is the durable execution status.  Cached output and a completed
-# run that observed cancellation are still successful immutable outputs.  The
-# legacy ``succeeded`` spelling is retained for historical/manual fixtures;
-# production Worker runs use the enum values above.
-_SUCCESSFUL_RUN_STATUSES = {
-    "completed",
-    "cached",
-    "completed_after_cancel",
-    "succeeded",
-}
+# ``NodeRun`` is the durable execution status. Cached output and a run that
+# observed cancellation after finishing are still successful immutable outputs;
+# the declaration lives with the status vocabulary so no spelling can drift in.
+_SUCCESSFUL_RUN_STATUSES = SUCCESSFUL_NODE_RUN_STATUSES
 _AVAILABLE_ARTIFACT_STATES = {"available", "stored"}
 
 

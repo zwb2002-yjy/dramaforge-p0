@@ -66,7 +66,7 @@ async def observe_production_flow(
             await _make_adoption_ready(session, attempt=attempt)
         if (attempt.receipt_ref or {}).get("retained") is True:
             continue
-        unknown = node.status == "unknown_submission" or any(
+        unknown = any(
             status == "unknown_submission" for _, status in node.operations
         )
         evidence = dict(attempt.receipt_ref or {})

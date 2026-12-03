@@ -11,6 +11,7 @@ from app.assets.agent_read_service import AgentReadService
 from app.contracts.production_facts import (
     ACTIVE_NODE_RUN_STATUSES,
     IN_FLIGHT_PROVIDER_STATUSES,
+    SUCCESSFUL_NODE_RUN_STATUSES,
     DiagnosticScope,
     ExecutionDiagnosticsInput,
     ExecutionDiagnosticsRead,
@@ -29,8 +30,6 @@ from app.production.scope_versions import (
 from app.production.trace_query import load_execution_diagnostics
 from app.shared.errors import ConflictError, NotFoundError
 
-_COMPLETE = {"completed", "cached", "completed_after_cancel"}
-
 
 @dataclass(frozen=True)
 class _RunExecution:
@@ -40,11 +39,7 @@ class _RunExecution:
 
     @property
     def unknown(self) -> bool:
-        return (
-            self.unresolved_receipt
-            or "unknown_submission" in self.operations
-            or self.node.status == "unknown_submission"
-        )
+        return self.unresolved_receipt or "unknown_submission" in self.operations
 
     @property
     def in_flight(self) -> bool:
@@ -202,7 +197,8 @@ class ProductionRunFacts:
                 row.in_flight and row.node.status == "cancel_requested" for row in executions
             ),
             completed_count=sum(
-                row.node.status in _COMPLETE and row.node.result_artifact_id is not None
+                row.node.status in SUCCESSFUL_NODE_RUN_STATUSES
+                and row.node.result_artifact_id is not None
                 for row in executions
             ),
             completed_after_cancel_count=sum(

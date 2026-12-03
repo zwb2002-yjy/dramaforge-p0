@@ -52,6 +52,11 @@ PROVIDER_OPERATION_STATUSES: tuple[ProviderOperationStatus, ...] = get_args(
 ACTIVE_NODE_RUN_STATUSES: frozenset[NodeRunStatus] = frozenset({
     "queued", "running", "cancel_requested",
 })
+# A NodeRun that produced its immutable output, including one that observed a
+# cancellation request after finishing. Nothing else counts as a usable result.
+SUCCESSFUL_NODE_RUN_STATUSES: frozenset[NodeRunStatus] = frozenset({
+    "completed", "cached", "completed_after_cancel",
+})
 IN_FLIGHT_PROVIDER_STATUSES: frozenset[ProviderOperationStatus] = frozenset({
     "submission_started", "submitted", "running", "timed_out", "cancel_requested",
 })
