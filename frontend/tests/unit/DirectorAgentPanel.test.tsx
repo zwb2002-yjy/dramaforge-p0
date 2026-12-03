@@ -296,6 +296,19 @@ function seedPending() {
   );
   return key;
 }
+
+/** Receipt reads for a stored request identity; a replay would be a POST instead. */
+function receiptReads(world: ReturnType<typeof setup>, requestKey = "saved-request") {
+  return world.calls.filter(
+    (call) =>
+      call.method === "GET" &&
+      call.path.includes("/requests?") &&
+      new URL(call.path, "https://test.invalid").searchParams.get("request_key") === requestKey,
+  );
+}
+const posts = (world: ReturnType<typeof setup>) =>
+  world.calls.filter((call) => call.method === "POST");
+
 describe("DirectorAgentPanel", () => {
   it("reads an existing discussion and loads diagnostics only when opened", async () => {
     const world = setup({ restored: true });
@@ -315,44 +328,59 @@ describe("DirectorAgentPanel", () => {
 
   it("reads a stored request across remount without sending it again", async () => {
     const world = setup();
-    const key = seedPending();
+    seedPending();
     const first = render(world.view());
     await screen.findByTestId("director-agent-refresh");
-    await waitFor(() =>
-      expect(world.calls.some((call) => call.path.includes("/requests?"))).toBe(true),
-    );
+    await waitFor(() => expect(receiptReads(world).length).toBeGreaterThan(0));
     expect(screen.queryByRole("region", { name: "旧镜头未发草稿" })).not.toBeInTheDocument();
     first.unmount();
+    world.calls.length = 0;
     render(world.view());
-    expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
+    // A reloaded panel keeps observing the stored receipt instead of sending the request again.
+    await waitFor(() => expect(receiptReads(world).length).toBeGreaterThan(0));
+    expect(screen.queryByRole("region", { name: "旧镜头未发草稿" })).not.toBeInTheDocument();
+    expect(posts(world)).toHaveLength(0);
     world.complete();
     fireEvent.click(await screen.findByTestId("director-agent-refresh"));
     await screen.findByTestId("director-agent-proposal");
-    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+    expect(posts(world)).toHaveLength(0);
   });
 
   it.each([400, 401, 403, 409, 422])(
     "preserves a historic pending identity when the receipt read returns HTTP %s",
     async (status) => {
       const world = setup({ receiptErrorStatus: status });
-      const key = seedPending();
+      seedPending();
+      const first = render(world.view());
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(screen.getByTestId("director-agent-status")).toHaveTextContent("提交结果待核对");
+      expect(posts(world)).toHaveLength(0);
+      first.unmount();
+      world.calls.length = 0;
       render(world.view());
-      await screen.findByRole("alert");
-      expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
-      expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+      // The failed read does not drop the pending identity: the reload reads it again.
+      await waitFor(() => expect(receiptReads(world).length).toBeGreaterThan(0));
+      expect(screen.queryByRole("region", { name: "旧镜头未发草稿" })).not.toBeInTheDocument();
+      expect(posts(world)).toHaveLength(0);
     },
   );
 
   it("keeps a historic unknown-submission receipt without replaying its POST", async () => {
     const world = setup();
-    const key = seedPending();
+    seedPending();
     world.unknown();
     render(world.view());
     await waitFor(() =>
       expect(screen.getByTestId("director-agent-status")).toHaveTextContent("提交状态待核实"),
     );
-    expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
-    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+    expect(posts(world)).toHaveLength(0);
+    // An unresolved submission stays pending: the draft is not offered as a new send,
+    expect(screen.queryByRole("region", { name: "旧镜头未发草稿" })).not.toBeInTheDocument();
+    world.calls.length = 0;
+    fireEvent.click(screen.getByTestId("director-agent-refresh"));
+    // and a manual status check only re-reads the same receipt.
+    await waitFor(() => expect(receiptReads(world).length).toBeGreaterThan(0));
+    expect(posts(world)).toHaveLength(0);
   });
 
   it.each([
@@ -368,11 +396,14 @@ describe("DirectorAgentPanel", () => {
     ["DIRECTOR_TOKEN_COUNT_UNAVAILABLE", "本轮尚未提交生成"],
   ])("explains %s without replaying the request or clearing its draft", async (reason, advice) => {
     const world = setup({ restored: true });
-    const key = seedPending();
+    seedPending();
     world.setOutcome({ ...result, status: "failed", proposal_ids: [], stop_reason: reason });
     render(world.view());
     expect(await screen.findByRole("alert")).toHaveTextContent(advice);
-    expect(JSON.parse(sessionStorage.getItem(key)!).draft).toBe("Historical instruction");
+    // Settling the failed turn keeps the stored draft offered as an unsent draft.
+    expect(await screen.findByRole("region", { name: "旧镜头未发草稿" })).toHaveTextContent(
+      "Historical instruction",
+    );
     expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
   });
 
@@ -405,7 +436,7 @@ describe("DirectorAgentPanel", () => {
 
   it("prioritizes an unknown submission over advice to send a smaller request", async () => {
     const world = setup({ restored: true });
-    const key = seedPending();
+    seedPending();
     world.setOutcome({
       ...result,
       status: "failed",
@@ -418,8 +449,13 @@ describe("DirectorAgentPanel", () => {
       expect(screen.getByTestId("director-agent-status")).toHaveTextContent("请勿重复发送"),
     );
     expect(screen.queryByText(/请聚焦一个场景或镜头/)).not.toBeInTheDocument();
-    expect(JSON.parse(sessionStorage.getItem(key)!).pending.requestKey).toBe("saved-request");
-    expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
+    // The submission stays unresolved: the draft is not offered as a new send,
+    expect(screen.queryByRole("region", { name: "旧镜头未发草稿" })).not.toBeInTheDocument();
+    world.calls.length = 0;
+    fireEvent.click(screen.getByTestId("director-agent-refresh"));
+    // and a status check only re-reads the same receipt.
+    await waitFor(() => expect(receiptReads(world).length).toBeGreaterThan(0));
+    expect(posts(world)).toHaveLength(0);
   });
 
   it("blocks Apply on a dirty shot and supports explicit rejection", async () => {

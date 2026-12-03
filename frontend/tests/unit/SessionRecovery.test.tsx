@@ -43,7 +43,7 @@ it("renews the same Owner session, retains the mounted draft and never replays t
     return Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
   });
   const { client } = mount(true);
-  expect(document.body).not.toHaveClass("df-session-recovery-active");
+  expect(screen.queryByRole("main", { name: "恢复登录" })).not.toBeInTheDocument();
   const reads = vi.spyOn(client, "invalidateQueries");
   const draft = screen.getByRole("textbox", { name: "工作区草稿" });
   fireEvent.change(draft, { target: { value: "尚未保存的场景" } });
@@ -52,18 +52,26 @@ it("renews the same Owner session, retains the mounted draft and never replays t
       status: 401,
     });
   });
-  expect(document.body).toHaveClass("df-session-recovery-active");
+  expect(screen.getByRole("main", { name: "恢复登录" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "登录已过期" })).toBeVisible();
   expect(draft).not.toBeVisible();
   expect(screen.queryByText("状态订阅")).not.toBeInTheDocument();
-  expect(screen.getByLabelText("邮箱")).toHaveValue(owner.email);
-  fireEvent.change(screen.getByLabelText("密码"), { target: { value: "test-password" } });
-  fireEvent.click(screen.getByRole("button", { name: "重新登录" }));
-  await screen.findByRole("alert");
+  // styles/index.css hides body-level portals only through this class, and jsdom
+  // applies no stylesheets: the class is the smallest checkable part of that contract.
   expect(document.body).toHaveClass("df-session-recovery-active");
+  expect(screen.getByLabelText("邮箱")).toHaveValue(owner.email);
+  const submit = screen.getByRole("button", { name: "重新登录" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("密码"), { target: { value: "test-password" } });
+  expect(submit).toBeEnabled();
+  fireEvent.click(submit);
+  expect(await screen.findByRole("alert")).toHaveTextContent("登录失败");
+  expect(screen.getByRole("heading", { name: "登录已过期" })).toBeVisible();
   expect(draft).not.toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "重新登录" }));
   await waitFor(() => expect(draft).toBeVisible());
-  expect(document.body).not.toHaveClass("df-session-recovery-active");
+  expect(screen.queryByRole("main", { name: "恢复登录" })).not.toBeInTheDocument();
+  expect(screen.getByText("状态订阅")).toBeVisible();
   expect(draft).toHaveValue("尚未保存的场景");
   expect(reads).toHaveBeenCalledWith({ type: "active" });
   expect(writes).toBe(1);
@@ -73,7 +81,7 @@ it("renews the same Owner session, retains the mounted draft and never replays t
 it("keeps the first-use lobby available and treats a forbidden project separately", async () => {
   const fetcher = vi.spyOn(globalThis, "fetch");
   const { unmount } = mount(false);
-  expect(document.body).not.toHaveClass("df-session-recovery-active");
+  expect(screen.queryByRole("main", { name: "恢复登录" })).not.toBeInTheDocument();
   await act(async () => {
     fetcher.mockResolvedValueOnce(Response.json({ code: "UNAUTHORIZED" }, { status: 401 }));
     await expect(apiGet("/api/v1/auth/me")).rejects.toMatchObject({ status: 401 });
@@ -81,15 +89,17 @@ it("keeps the first-use lobby available and treats a forbidden project separatel
     fetcher.mockResolvedValueOnce(Response.json({ code: "FORBIDDEN" }, { status: 403 }));
     await expect(apiGet("/api/v1/projects/p1")).rejects.toMatchObject({ status: 403 });
   });
-  expect(document.body).not.toHaveClass("df-session-recovery-active");
+  expect(screen.queryByRole("main", { name: "恢复登录" })).not.toBeInTheDocument();
   expect(screen.queryByText("登录已过期")).not.toBeInTheDocument();
   await act(async () => {
     fetcher.mockResolvedValueOnce(Response.json({ code: "UNAUTHORIZED" }, { status: 401 }));
     await expect(apiGet("/api/v1/projects/p1")).rejects.toMatchObject({ status: 401 });
   });
+  expect(screen.getByRole("main", { name: "恢复登录" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "请登录工作台" })).toBeVisible();
   expect(screen.getByRole("link", { name: "前往首页" })).toHaveAttribute("href", "/");
-  expect(document.body).toHaveClass("df-session-recovery-active");
   unmount();
+  // Leaving the gate while recovering must release the body-portal hiding class,
+  // otherwise every body-level portal stays hidden for the rest of the session.
   expect(document.body).not.toHaveClass("df-session-recovery-active");
 });

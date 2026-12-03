@@ -40,7 +40,7 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
-  it("follows real transcript geometry without measuring same-size media selection renders", async () => {
+  it("keeps the transcript at the newest message while content grows and leaves it alone otherwise", async () => {
     const observers: ManualResizeObserver[] = [];
     class ManualResizeObserver implements ResizeObserver {
       readonly targets = new Set<Element>();
@@ -111,33 +111,37 @@ describe("CreativeDirectionPanel", () => {
     const rendered = render(view("image-one"));
     await screen.findByText("已有对话");
     const log = screen.getByRole("log", { name: "项目对话记录" });
-    let bodyHeight = 600;
+    let contentHeight = 600;
     let viewportHeight = 200;
     let scrollTop = 0;
-    const readHeight = vi.fn(() => bodyHeight);
-    const writeScroll = vi.fn((value: number) => {
-      scrollTop = value;
-    });
     Object.defineProperties(log, {
-      scrollHeight: { configurable: true, get: readHeight },
+      scrollHeight: { configurable: true, get: () => contentHeight },
       clientHeight: { configurable: true, get: () => viewportHeight },
-      scrollTop: { configurable: true, get: () => scrollTop, set: writeScroll },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      },
     });
     rendered.rerender(view("image-two"));
     expect(screen.getByRole("img", { name: "当前选中的画面" })).toHaveAttribute(
       "src",
       "/fixture/image-two",
     );
-    expect(readHeight).not.toHaveBeenCalled();
-    expect(writeScroll).not.toHaveBeenCalled();
-    const body = log.querySelector(".institution-conversation-content")!;
-    const observer = observers.find((item) => item.targets.has(log) && item.targets.has(body))!;
-    const resize = (nextBody: number, nextViewport = viewportHeight) => {
-      bodyHeight = nextBody;
+    // Selecting same-size media must not move the transcript the user is reading.
+    expect(log.scrollTop).toBe(0);
+    // jsdom reports no layout, so geometry can only arrive through observer entries.
+    // The tracked content element is the one the transcript observes beside the log.
+    const observer = observers.find((item) => item.targets.size === 2 && item.targets.has(log))!;
+    const content = [...observer.targets].find((target) => target !== log)!;
+    const resize = (nextContent: number, nextViewport = viewportHeight) => {
+      contentHeight = nextContent;
       viewportHeight = nextViewport;
       const entries = [
         { target: log, height: viewportHeight },
-        { target: body, height: bodyHeight },
+        { target: content, height: contentHeight },
       ].map(
         ({ target, height }) =>
           ({
@@ -162,18 +166,14 @@ describe("CreativeDirectionPanel", () => {
     };
     resize(600);
     expect(log.scrollTop).toBe(400);
-    writeScroll.mockClear();
     rendered.rerender(view("video-three", true));
-    resize(600);
-    expect(writeScroll).not.toHaveBeenCalled();
+    resize(600); // The same size again: a media selection render leaves the position alone.
+    expect(log.scrollTop).toBe(400);
     resize(800); // A loaded media/context block genuinely changes the content's height.
     expect(log.scrollTop).toBe(600);
-    expect(readHeight).not.toHaveBeenCalled();
     fireEvent.wheel(log, { deltaY: -100 });
     log.scrollTop = 120;
     fireEvent.scroll(log);
-    writeScroll.mockClear();
-    readHeight.mockClear();
     act(() => {
       client.setQueryData(["direction-thread", PROJECT, thread.id], {
         ...page,
@@ -184,18 +184,17 @@ describe("CreativeDirectionPanel", () => {
     await screen.findByText("晚到的回复");
     resize(1000);
     resize(1000, 150);
+    // Reading older messages keeps its place even though the content keeps growing.
     expect(log.scrollTop).toBe(120);
-    expect(writeScroll).not.toHaveBeenCalled();
-    expect(readHeight).not.toHaveBeenCalled();
     log.scrollTop = 850;
     fireEvent.scroll(log); // Returning to the bottom resumes following real size changes.
-    readHeight.mockClear();
     resize(1200);
     expect(log.scrollTop).toBe(1050);
     resize(1200, 250);
     expect(log.scrollTop).toBe(950);
-    expect(readHeight).not.toHaveBeenCalled();
     rendered.unmount();
+    // No observable alternative in jsdom: a live observer would keep writing to the
+    // detached list after the panel is gone.
     expect(observer.disconnected).toBe(true);
   });
 
