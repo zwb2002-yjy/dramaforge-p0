@@ -475,6 +475,37 @@ Respond in the user's language.
 """
 
 
+# One guarded pass decides whether a strict window may be submitted. Counting runs
+# between passes, so a turn costs at most this many rebuilds; the fitter's omittable
+# history groups bound the real number well below it.
+_MAX_CONTEXT_PREFLIGHTS = 16
+
+
+@dataclass(frozen=True)
+class _PreflightRequested:
+    """The exact request a strict window count must approve before submission."""
+
+    prepared_request: PreparedAgentTextRequest
+    omitted_history_groups: int
+    retained_history_groups: int
+
+
+@dataclass(frozen=True)
+class _Replay:
+    """A pass found the invocation already completed, so the stored answer stands."""
+
+    response: AgentModelResponse
+
+
+@dataclass(frozen=True)
+class _Submission:
+    """A durable invocation that may now call the provider outside any transaction."""
+
+    invocation_id: UUID
+    messages: list[AgentMessage]
+    prepared_request: PreparedAgentTextRequest | None
+
+
 class DirectorAgentService:
     def __init__(
         self,
@@ -2340,12 +2371,76 @@ class DirectorAgentService:
         context_evidence: AgentContext | None = None,
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None = None,
         initial_sources: AgentSourceBasis,
-        _context_checked_request: PreparedAgentTextRequest | None = None,
-        _minimum_omitted_history_groups: int = 0,
     ) -> AgentModelResponse:
         original_messages = (
             list(context_evidence.original_messages) if context_evidence else messages
         )
+        # Counting a strict window goes through the external proxy, which must not
+        # run inside the guarded transaction. Each pass therefore rebuilds every
+        # pre-submission check from durable facts, and the counted request has to
+        # equal the rebuilt one before it is submitted. This bounded loop replaces
+        # a self-recursive retry that carried its state in private keywords.
+        checked: PreparedAgentTextRequest | None = None
+        minimum_omitted_history_groups = 0
+        for _attempt in range(_MAX_CONTEXT_PREFLIGHTS):
+            outcome = await self._model_call_pass(
+                turn_id, lease, model, original_messages, tools, step,
+                context_evidence=context_evidence, prepared=prepared,
+                initial_sources=initial_sources, checked=checked,
+                minimum_omitted_history_groups=minimum_omitted_history_groups,
+            )
+            if isinstance(outcome, _Replay):
+                return outcome.response
+            if isinstance(outcome, _Submission):
+                return await self._generate(
+                    outcome, model=model, prepared=prepared, lease=lease,
+                    turn_id=turn_id, tools=tools,
+                )
+            try:
+                outcome.prepared_request.context_budget_receipt = (
+                    await model.preflight_context(outcome.prepared_request)
+                )
+            except ValidationAppError as exc:
+                preflight_code = str(
+                    exc.details.get("code", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"),
+                )
+                if (
+                    preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+                    and exc.details.get("generation_submitted") is False
+                    and outcome.retained_history_groups > 0
+                ):
+                    # Drop one more complete history group and count again.
+                    minimum_omitted_history_groups = outcome.omitted_history_groups + 1
+                    checked = None
+                    continue
+                raise AgentHalt(
+                    "context_limit"
+                    if preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+                    else preflight_code
+                ) from exc
+            checked = outcome.prepared_request
+        raise AgentHalt("context_limit")
+
+    async def _model_call_pass(
+        self,
+        turn_id: UUID,
+        lease: AgentLease,
+        model: ResolvedAgentTextModel,
+        original_messages: list[AgentMessage],
+        tools: list[dict[str, object]],
+        step: int,
+        *,
+        context_evidence: AgentContext | None,
+        prepared: list[tuple[SourceMediaInput, VisionFrame]] | None,
+        initial_sources: AgentSourceBasis,
+        checked: PreparedAgentTextRequest | None,
+        minimum_omitted_history_groups: int,
+    ) -> _PreflightRequested | _Replay | _Submission:
+        """Rebuild every pre-submission check and either submit or ask for counting.
+
+        The checked argument carries the request whose window was already counted:
+        this pass must then reproduce the identical request and reuse that receipt.
+        """
         async with self._db() as session:
             turn = await self._guard(session, turn_id, lease)
             if (
@@ -2363,13 +2458,13 @@ class DirectorAgentService:
             projected = (
                 context_evidence
                 if context_evidence is not None
-                and _minimum_omitted_history_groups <= context_evidence.omitted_history_groups
+                and minimum_omitted_history_groups <= context_evidence.omitted_history_groups
                 else fit_agent_context(
                     messages=original_messages, tools=tools,
                     max_bytes=AgentLimits.model_validate(
                         turn.request_summary["limits"],
                     ).context_bytes,
-                    minimum_omitted_history_groups=_minimum_omitted_history_groups,
+                    minimum_omitted_history_groups=minimum_omitted_history_groups,
                 )
             )
             messages = list(projected.messages)
@@ -2424,7 +2519,7 @@ class DirectorAgentService:
                         max_bytes=AgentLimits.model_validate(
                             turn.request_summary["limits"]
                         ).context_bytes,
-                        minimum_omitted_history_groups=_minimum_omitted_history_groups,
+                        minimum_omitted_history_groups=minimum_omitted_history_groups,
                     )
                     messages = list(projected.messages)
                     attachment_evidence[
@@ -2515,52 +2610,22 @@ class DirectorAgentService:
                             messages=messages, tools=tools,
                             images=tuple(frame.png for _, frame in prepared) if prepared else (),
                         )
-                    elif _context_checked_request is None:
-                        # The read-only external preflight has just passed the same source
-                        # and destination checks. Release locks before HTTP, then repeat all
-                        # checks below before making the generation submission durable.
-                        await session.commit()
-                        try:
-                            prepared_request.context_budget_receipt = await model.preflight_context(
-                                prepared_request,
-                            )
-                        except ValidationAppError as exc:
-                            preflight_code = str(
-                                exc.details.get("code", "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"),
-                            )
-                            if (
-                                preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
-                                and exc.details.get("generation_submitted") is False
-                                and projected.retained_history_groups > 0
-                            ):
-                                return await self._model_step(
-                                    turn_id, lease, model, original_messages, tools, step,
-                                    context_evidence=context_evidence, prepared=prepared,
-                                    initial_sources=initial_sources,
-                                    _minimum_omitted_history_groups=(
-                                        projected.omitted_history_groups + 1
-                                    ),
-                                )
-                            raise AgentHalt(
-                                "context_limit"
-                                if preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
-                                else preflight_code
-                            ) from exc
-                        return await self._model_step(
-                            turn_id, lease, model, original_messages, tools, step,
-                            context_evidence=context_evidence, prepared=prepared,
-                            initial_sources=initial_sources,
-                            _context_checked_request=prepared_request,
-                            _minimum_omitted_history_groups=_minimum_omitted_history_groups,
+                    elif checked is None:
+                        # Hand the exact request to the caller for counting; nothing
+                        # is persisted and no generation is submitted from here.
+                        return _PreflightRequested(
+                            prepared_request=prepared_request,
+                            omitted_history_groups=projected.omitted_history_groups,
+                            retained_history_groups=projected.retained_history_groups,
                         )
                     else:
-                        if prepared_request.model_dump() != _context_checked_request.model_dump():
+                        if prepared_request.model_dump() != checked.model_dump():
                             raise AgentHalt("context_stale")
-                        prepared_request = _context_checked_request
-                        assert prepared_request.context_budget_receipt is not None
-                        budget_evidence = prepared_request.context_budget_receipt.model_dump(
-                            mode="json",
-                        )
+                        prepared_request = checked
+                        receipt = prepared_request.context_budget_receipt
+                        if receipt is None:
+                            raise AgentHalt("context_stale")
+                        budget_evidence = receipt.model_dump(mode="json")
             context_summary = {
                 "request_bytes": projected.request_bytes,
                 "context_hash": projected.context_hash,
@@ -2589,7 +2654,9 @@ class DirectorAgentService:
                 intent_version=turn.context_hash,
             )
             if invocation.status == "completed":
-                return AgentModelResponse.model_validate(invocation.validated_output)
+                return _Replay(response=AgentModelResponse.model_validate(
+                    invocation.validated_output,
+                ))
             if not await journal.start(project_id=self.project_id, invocation_id=invocation.id):
                 raise AgentHalt("unknown_submission")
             invocation_id = invocation.id
@@ -2604,6 +2671,26 @@ class DirectorAgentService:
                 "source_basis": sources.model_dump(mode="json"),
             }
             turn.revision += 1
+            return _Submission(
+                invocation_id=invocation_id,
+                messages=messages,
+                prepared_request=prepared_request,
+            )
+
+    async def _generate(
+        self,
+        submission: _Submission,
+        *,
+        model: ResolvedAgentTextModel,
+        prepared: list[tuple[SourceMediaInput, VisionFrame]] | None,
+        lease: AgentLease,
+        turn_id: UUID,
+        tools: list[dict[str, object]],
+    ) -> AgentModelResponse:
+        """Call the provider for an already durable invocation; no open transaction."""
+        invocation_id = submission.invocation_id
+        messages = submission.messages
+        prepared_request = submission.prepared_request
         # There is no open application transaction while awaiting the network.
         try:
             lease.check_heartbeat()

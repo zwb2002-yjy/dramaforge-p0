@@ -133,6 +133,77 @@ async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
         assert result.status == "completed" and len(generated) == 1
 
 
+async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monkeypatch):
+    """A limited strict count retries inside one pass loop, never by re-entering.
+
+    The retry must drop exactly one more complete history group per count and must
+    submit the request that was actually counted last.
+    """
+    from app.providers.contracts.text import TextContextBudgetReceipt
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    remembered = await submit(world, thread.id, AgentRequest(
+        content="我偏好素雅画风", request_key="loop-history",
+    ), model=ScriptedModel(_memory_reply("记下了。", [
+        _note("preference", "current_user", "我偏好素雅画风"),
+    ])))
+    assert remembered.memory_status == "updated"
+    budget = strict_text_budget()
+    counted: list[object] = []
+    generated: list[dict[str, object]] = []
+    binding = text_transport.ResolvedAgentTextModel(
+        model_id="frozen", resolution={
+            "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
+        }, text_model=None, native_options={},
+    )
+
+    async def preflight(self, request):
+        counted.append(request)
+        if len(counted) == 1:
+            raise ValidationAppError("context limit", details={
+                "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT", "generation_submitted": False,
+            })
+        return TextContextBudgetReceipt(
+            counting_mode="exact", contract_hash=budget.fingerprint(), request_hash="c" * 64,
+            input_tokens=100, reserved_output_tokens=4096, context_window_tokens=16384,
+            counter_version=budget.counter_version, proof="loop-proof",
+        )
+
+    async def generate(self, **kwargs):
+        generated.append(kwargs)
+        return AgentModelResponse(text="Checked reply")
+
+    async def resolve(_session, *, project):
+        return binding
+
+    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    entries = 0
+    inner = world.service._model_step
+
+    async def counted_entry(*args, **kwargs):
+        nonlocal entries
+        entries += 1
+        return await inner(*args, **kwargs)
+
+    monkeypatch.setattr(world.service, "_model_step", counted_entry)
+    accepted = await accept_turn(
+        world, thread.id, AgentRequest(content="继续当前方案", request_key="pass-loop"),
+        model=binding,
+    )
+    result = await execute(world, accepted, model=binding)
+    assert result.status == "completed"
+    # One entry: the retry is a loop, not a recursive call to itself.
+    assert entries == 1
+    assert len(counted) == 2 and len(generated) == 1
+    # The second count dropped one complete history group and is the submitted one.
+    assert len(counted[1].payload.messages) < len(counted[0].payload.messages)
+    assert generated[0]["prepared_request"] is counted[1]
+
+
 @pytest.mark.parametrize("outcome", [
     "fits_after_omission", "unknown_after_omission", "required", "exhausted", "unavailable",
 ])
