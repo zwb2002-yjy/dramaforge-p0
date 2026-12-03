@@ -155,6 +155,7 @@ class LiteLLMGatewayClient:
         root = self._base_url()
         root = root[:-3] if root.endswith("/v1") else root
         code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
+        measured: dict[str, int] = {}
         try:
             async with self._client(60) as client:
                 response = await client.post(
@@ -167,11 +168,15 @@ class LiteLLMGatewayClient:
             detail = data.get("detail") if isinstance(data, dict) else None
             if isinstance(detail, dict) and detail.get("code") in TEXT_CONTEXT_BUDGET_ERRORS:
                 code = detail["code"]
+                # A counted window rejection reports how large the request was;
+                # keep that measurement so the caller can shed context in one step.
+                if type(detail.get("input_tokens")) is int:
+                    measured["input_tokens"] = detail["input_tokens"]
         except (httpx.HTTPError, ValueError, ValidationError):
             pass
         raise ValidationAppError(
             "模型窗口预检未通过，尚未提交生成",
-            details={"code": code, "generation_submitted": False},
+            details={"code": code, "generation_submitted": False, **measured},
         )
 
     async def readiness(self) -> bool:

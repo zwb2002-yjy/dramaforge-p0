@@ -44,8 +44,10 @@ def digest(value):
     ).encode()).hexdigest()
 
 
-def fail(code, status=422):
-    raise HTTPException(status, {"code": code, "generation_submitted": False})
+def fail(code, status=422, **details):
+    body = {"code": code, "generation_submitted": False}
+    body.update(details)
+    raise HTTPException(status, body)
 
 
 def contract(entry):
@@ -182,14 +184,18 @@ async def _verify_deployment(client, base, wire, headers, value):
     _remember_verification(key, time.monotonic())
 
 
+def _prepare_request(body, entry, value, request_transform):
+    base, wire = upstream_request(body, entry, value)
+    # The pinned Proxy supplies the same pure OpenAI preparation path that it
+    # uses for generation. Keep the original body intact for the one-use proof.
+    return base, request_transform(deepcopy(wire), entry)
+
+
 async def check_request(body, entry, *, request_transform):
     value = contract(entry)
     if value.get("mode") != "strict":
         fail("DIRECTOR_TOKEN_COUNTER_UNVERIFIED")
-    base, wire = upstream_request(body, entry, value)
-    # The pinned Proxy supplies the same pure OpenAI preparation path that it
-    # uses for generation. Keep the original body intact for the one-use proof.
-    wire = request_transform(deepcopy(wire), entry)
+    base, wire = _prepare_request(body, entry, value, request_transform)
     headers = {"Authorization": "Bearer " + entry["litellm_params"]["api_key"]}
     async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client:
         await _verify_deployment(client, base, wire, headers, value)
@@ -209,7 +215,9 @@ async def check_request(body, entry, *, request_transform):
     count = len(tokens)
     if (count + reserve > value["context_window_tokens"]
             or (value.get("max_input_tokens") is not None and count > value["max_input_tokens"])):
-        fail("DIRECTOR_TOKEN_CONTEXT_LIMIT")
+        # The measured count lets the caller derive how much context to shed
+        # instead of probing one history group per counting round.
+        fail("DIRECTOR_TOKEN_CONTEXT_LIMIT", input_tokens=count)
     if params["max_tokens"] != reserve:
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     receipt = {
@@ -242,5 +250,26 @@ async def consume_proof(body, entry):
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     base, wire = upstream_request(body, entry, value)
     headers = {"Authorization": "Bearer " + entry["litellm_params"]["api_key"]}
+    async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client:
+        await _verify_deployment(client, base, wire, headers, value)
+
+
+async def prewarm_verification(body, entry, *, request_transform):
+    """Warm static facts for an authorized counting request before acquiring its lock."""
+    value = contract(entry)
+    if value.get("mode") != "strict":
+        return
+    params = entry["litellm_params"]
+    base = str(params.get("api_base", "")).rstrip("/")
+    served = str(params.get("model", ""))
+    if not base.endswith("/v1") or not served.startswith("openai/"):
+        # Malformed deployments keep their canonical failure from the locked path.
+        return
+    wire = {"model": served.removeprefix("openai/")}
+    key = _verification_key(base, wire, value)
+    if _is_verified(key, time.monotonic()):
+        return
+    base, wire = _prepare_request(body, entry, value, request_transform)
+    headers = {"Authorization": "Bearer " + params["api_key"]}
     async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client:
         await _verify_deployment(client, base, wire, headers, value)

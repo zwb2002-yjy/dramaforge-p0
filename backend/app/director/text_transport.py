@@ -99,6 +99,20 @@ class PreparedAgentTextRequest:
     def model_dump(self) -> dict[str, object]:
         return self.payload.model_dump()
 
+    def wire_identity(self) -> str:
+        """Canonical digest of the outgoing wire content; the receipt is excluded.
+
+        A strict window counts one exact request, so a pass that rebuilds the
+        request from durable facts must prove it rebuilt the *same* wire before
+        reusing that counted receipt. This declared identity — not an ad-hoc
+        whole-object comparison — is what equals, and it can be recorded in
+        durable facts alongside the projection hash.
+        """
+        return hashlib.sha256(json.dumps(
+            self.payload.model_dump(), sort_keys=True, ensure_ascii=False,
+            separators=(",", ":"), allow_nan=False,
+        ).encode()).hexdigest()
+
 
 @dataclass(frozen=True)
 class ResolvedAgentTextModel:

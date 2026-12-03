@@ -77,6 +77,9 @@ def context_proxy(monkeypatch):
     monkeypatch.setattr(module, "check_request", partial(
         module.check_request, request_transform=lambda wire, _entry: wire,
     ))
+    monkeypatch.setattr(module, "prewarm_verification", partial(
+        module.prewarm_verification, request_transform=lambda wire, _entry: wire,
+    ))
     state = {"tokens": 100, "version": "0.24.0", "render_status": 200, "calls": []}
     tokenizer = {"tokenizer_class": "synthetic", "chat_template": "synthetic renderer contract"}
     budget = strict_text_budget(tokenizer_config_hash=module.digest(tokenizer))
@@ -214,6 +217,8 @@ async def test_strict_context_failure_never_generates_or_falls_back(context_prox
     assert refused.value.detail["generation_submitted"] is False
     if failure == "overflow":
         assert refused.value.detail["code"] == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+        # The measured count lets the caller derive the context to shed.
+        assert refused.value.detail["input_tokens"] == 13000
     assert all(not request.url.path.endswith("/chat/completions") for request in state["calls"])
     if failure == "media":
         assert not state["calls"]
@@ -289,6 +294,57 @@ def test_verification_cache_is_bounded_and_evicts_the_oldest_contract(context_pr
     assert set(module._verified) == {key(3), key(4)}
     assert not module._is_verified(key(0), now)
     assert module._is_verified(key(4), now)
+
+
+async def test_prewarm_verification_warms_the_cache_used_by_the_locked_path(context_proxy):
+    module, entry, state = context_proxy
+    body = _counting_body()
+    await module.prewarm_verification(body, entry)
+    assert _static_reads(state) == [
+        "/prefix/version", "/prefix/v1/models", "/prefix/tokenizer_info",
+    ]
+    receipt = await module.check_request(body, entry)
+    # The locked path reuses the prewarmed facts and performs no static reads,
+    # so a slow deployment endpoint cannot serialize same-model requests.
+    assert _static_reads(state) == [
+        "/prefix/version", "/prefix/v1/models", "/prefix/tokenizer_info",
+    ]
+    assert [request.url.path for request in state["calls"]].count(
+        "/prefix/v1/chat/completions/render"
+    ) == 1
+    assert receipt["input_tokens"] == 100
+
+
+async def test_prewarm_verification_fails_closed_and_never_caches_a_failure(context_proxy):
+    module, entry, state = context_proxy
+    state["version"] = "changed"
+    with pytest.raises(HTTPException) as refused:
+        await module.prewarm_verification(_counting_body(), entry)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "DIRECTOR_CONTEXT_CONTRACT_STALE"
+    assert refused.value.detail["generation_submitted"] is False
+    assert not module._verified
+
+
+async def test_prewarm_verification_skips_unverified_and_malformed_deployments(context_proxy):
+    module, entry, state = context_proxy
+    body = _counting_body()
+    entry["model_info"]["df_context_budget"] = {"mode": "unverified"}
+    await module.prewarm_verification(body, entry)
+    entry["model_info"]["df_context_budget"] = strict_text_budget().model_dump(mode="json")
+    entry["litellm_params"]["model"] = "not-openai-prefixed"
+    await module.prewarm_verification(body, entry)
+    assert not state["calls"]
+
+
+async def test_prewarm_verification_rejects_unsupported_requests_before_upstream_reads(
+    context_proxy,
+):
+    module, entry, state = context_proxy
+    with pytest.raises(HTTPException) as refused:
+        await module.prewarm_verification({**_counting_body(), "top_p": 0.5}, entry)
+    assert refused.value.detail["code"] == "DIRECTOR_TOKEN_CONTENT_UNSUPPORTED"
+    assert not state["calls"]
 
 
 def test_proxy_request_whitelist_cannot_drift_from_the_backend_text_contract(context_proxy):

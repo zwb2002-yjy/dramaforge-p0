@@ -481,13 +481,55 @@ Respond in the user's language.
 _MAX_CONTEXT_PREFLIGHTS = 16
 
 
+def _next_omission_after_limit(
+    projected: AgentContext,
+    *,
+    counted_tokens: int | None,
+    allowed_input_tokens: int | None,
+    fallback: int,
+) -> int:
+    """Pick the next history omission after an exact token-window rejection.
+
+    ``fit_agent_context`` budgets bytes while the pinned proxy counts tokens,
+    so the number of groups to drop cannot be computed exactly. A counted
+    rejection measures the whole request, though: scaling the byte target by
+    the allowed-token fraction and re-fitting once lands directly near the
+    fitting omission instead of spending one full re-count per dropped
+    group. Without a measured count the single-group step remains, and the
+    bounded pass loop still re-counts and corrects any estimate error.
+    """
+    if counted_tokens is None or counted_tokens <= 0:
+        return fallback
+    if (
+        allowed_input_tokens is None
+        or allowed_input_tokens <= 0
+        or counted_tokens <= allowed_input_tokens
+    ):
+        return fallback
+    target_bytes = max(1, projected.request_bytes * allowed_input_tokens // counted_tokens)
+    try:
+        refit = fit_agent_context(
+            messages=projected.original_messages,
+            tools=projected.tools,
+            max_bytes=target_bytes,
+        )
+    except AgentContextOverflow as exc:
+        # Even dropping every history group cannot reach the target; the next
+        # exact count decides, and the loop halts when nothing is retained.
+        return exc.omitted_history_groups
+    except AgentContextInvalid:
+        return fallback
+    return max(fallback, refit.omitted_history_groups)
+
+
 @dataclass(frozen=True)
 class _PreflightRequested:
     """The exact request a strict window count must approve before submission."""
 
     prepared_request: PreparedAgentTextRequest
-    omitted_history_groups: int
-    retained_history_groups: int
+    # The projection the request was built from: byte cost, omission counts and
+    # the original transcript needed to re-fit after a counted rejection.
+    projected: AgentContext
 
 
 @dataclass(frozen=True)
@@ -2407,10 +2449,32 @@ class DirectorAgentService:
                 if (
                     preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
                     and exc.details.get("generation_submitted") is False
-                    and outcome.retained_history_groups > 0
+                    and outcome.projected.retained_history_groups > 0
                 ):
-                    # Drop one more complete history group and count again.
-                    minimum_omitted_history_groups = outcome.omitted_history_groups + 1
+                    # The rejection measures the over-budget request; use that
+                    # measurement to jump near a fitting omission instead of
+                    # stepping one group per full re-count.
+                    counted = exc.details.get("input_tokens")
+                    budget = (
+                        model.context_budget
+                        if isinstance(model, ResolvedAgentTextModel)
+                        else None
+                    )
+                    allowed: int | None = None
+                    if (
+                        budget is not None
+                        and budget.mode == "strict"
+                        and budget.context_window_tokens is not None
+                    ):
+                        allowed = budget.context_window_tokens - budget.reserved_output_tokens
+                        if budget.max_input_tokens is not None:
+                            allowed = min(allowed, budget.max_input_tokens)
+                    minimum_omitted_history_groups = _next_omission_after_limit(
+                        outcome.projected,
+                        counted_tokens=counted if type(counted) is int else None,
+                        allowed_input_tokens=allowed,
+                        fallback=outcome.projected.omitted_history_groups + 1,
+                    )
                     checked = None
                     continue
                 raise AgentHalt(
@@ -2615,11 +2679,10 @@ class DirectorAgentService:
                         # is persisted and no generation is submitted from here.
                         return _PreflightRequested(
                             prepared_request=prepared_request,
-                            omitted_history_groups=projected.omitted_history_groups,
-                            retained_history_groups=projected.retained_history_groups,
+                            projected=projected,
                         )
                     else:
-                        if prepared_request.model_dump() != checked.model_dump():
+                        if prepared_request.wire_identity() != checked.wire_identity():
                             raise AgentHalt("context_stale")
                         prepared_request = checked
                         receipt = prepared_request.context_budget_receipt
@@ -2631,6 +2694,14 @@ class DirectorAgentService:
                 "context_hash": projected.context_hash,
                 "omitted_history_groups": projected.omitted_history_groups,
                 "retained_history_groups": projected.retained_history_groups,
+                # The declared identity of the wire request that was counted
+                # and submitted, so the invariant is observable in durable
+                # facts rather than only inside one turn's memory.
+                **(
+                    {"wire_request_identity": prepared_request.wire_identity()}
+                    if prepared_request is not None
+                    else {}
+                ),
             }
             journal = InvocationService(session)
             invocation = await journal.prepare(

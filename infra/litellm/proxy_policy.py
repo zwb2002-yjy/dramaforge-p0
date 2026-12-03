@@ -4,7 +4,9 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import hmac
 import json
+import os
 from uuid import UUID
 
 from fastapi import Depends, HTTPException
@@ -13,7 +15,8 @@ from litellm.integrations.custom_logger import CustomLogger
 from starlette.requests import Request
 from transport_policy import install_no_redirects
 from context_budget import (
-    PROOF_KEY, ROUTE, check_request, consume_proof, contract, digest, validate_contract,
+    PROOF_KEY, ROUTE, check_request, consume_proof, contract, digest,
+    prewarm_verification, validate_contract,
 )
 
 RESERVED = {
@@ -80,6 +83,35 @@ def _deployment(model):
     if len(entries) != 1:
         raise HTTPException(409, "A model reference must identify exactly one deployment")
     return entries[0]
+
+
+def _validate_chat_request(body, entry, identifier, authorization):
+    info = entry.get("model_info", {})
+    _check_visual_parts(body.get("messages", []), info)
+    if not info.get("df_managed"):
+        # Retained aliases require a separately held trusted recovery context.
+        bearer = authorization.removeprefix("Bearer ")
+        if not hmac.compare_digest(bearer, os.environ.get("LITELLM_MASTER_KEY", "")):
+            raise HTTPException(409, "Legacy model requires an explicit managed migration")
+        return False
+
+    metadata = body.get("metadata", {})
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("dramaforge_execution", {}), dict):
+        raise HTTPException(400, "Execution metadata must be an object")
+    expected = metadata.get("dramaforge_execution", {})
+    valid = (expected.get("deployment_id") == identifier
+             and expected.get("workspace_id") == info.get("df_workspace_id")
+             and expected.get("connection_id") == info.get("df_connection_id")
+             and expected.get("config_hash") == info.get("df_config_hash")
+             and expected.get("key_revision") == info.get("df_key_revision")
+             and _physical_hash(entry["litellm_params"]) == info.get("df_config_hash"))
+    if not valid:
+        raise HTTPException(409, "Frozen deployment reference no longer matches")
+    budget = contract(entry)
+    strict = budget.get("mode") == "strict"
+    if strict and expected.get("context_budget_hash") != digest(budget):
+        raise HTTPException(409, "Frozen context contract no longer matches")
+    return strict
 
 
 def _validate_managed_create(body):
@@ -167,35 +199,8 @@ def _install_creation_boundary():
         identifier = entry.get("model_info", {}).get("id")
         async with model_lock(identifier):
             entry = _deployment(identifier)
-            info = entry.get("model_info", {})
-            _check_visual_parts(body.get("messages", []), info)
-            if not info.get("df_managed"):
-                import hmac
-                import os
-                # Retained aliases require a separately held trusted recovery
-                # context. Ordinary generation keys only execute managed refs.
-                bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
-                if not hmac.compare_digest(bearer, os.environ.get("LITELLM_MASTER_KEY", "")):
-                    raise HTTPException(409, "Legacy model requires an explicit managed migration")
-            if info.get("df_managed"):
-                metadata = body.get("metadata", {})
-                if not isinstance(metadata, dict) or not isinstance(metadata.get("dramaforge_execution", {}), dict):
-                    raise HTTPException(400, "Execution metadata must be an object")
-                expected = metadata.get("dramaforge_execution", {})
-                valid = (expected.get("deployment_id") == identifier
-                         and expected.get("workspace_id") == info.get("df_workspace_id")
-                         and expected.get("connection_id") == info.get("df_connection_id")
-                         and expected.get("config_hash") == info.get("df_config_hash")
-                         and expected.get("key_revision") == info.get("df_key_revision")
-                         and _physical_hash(entry["litellm_params"]) == info.get("df_config_hash"))
-                if not valid:
-                    raise HTTPException(409, "Frozen deployment reference no longer matches")
-                budget = contract(entry)
-                if budget.get("mode") == "strict":
-                    if expected.get("context_budget_hash") != digest(budget):
-                        raise HTTPException(409, "Frozen context contract no longer matches")
-                    if request.url.path != ROUTE:
-                        await consume_proof(body, entry)
+            if _validate_chat_request(body, entry, identifier, request.headers.get("authorization", "")):
+                await consume_proof(body, entry)
             # Keep the chosen credential/config stable through the whole HTTP
             # response, including streaming. Key rotation acquires this lock.
             yield
@@ -258,19 +263,28 @@ def _install_creation_boundary():
     from litellm.proxy.auth.auth_checks import can_key_call_model
     from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 
-    @app.post(ROUTE, dependencies=[Depends(user_api_key_auth), Depends(chat_boundary)])
+    @app.post(ROUTE)
     async def context_check(
         request: Request, authenticated: UserAPIKeyAuth = Depends(user_api_key_auth),
     ):
         from litellm.proxy.proxy_server import llm_router
 
         body = await request.json()
+        reject_transport_overrides(body)
         entry = _deployment(body.get("model"))
+        identifier = entry.get("model_info", {}).get("id")
+        authorization = request.headers.get("authorization", "")
         await can_key_call_model(
             model=entry["model_name"], llm_model_list=llm_router.model_list,
             valid_token=authenticated, llm_router=llm_router,
         )
-        return await check_request(body, entry, request_transform=_context_wire_request)
+        if _validate_chat_request(body, entry, identifier, authorization):
+            await prewarm_verification(body, entry, request_transform=_context_wire_request)
+        async with model_lock(identifier):
+            # Key rotation may have completed while the static reads were in progress.
+            entry = _deployment(identifier)
+            _validate_chat_request(body, entry, identifier, authorization)
+            return await check_request(body, entry, request_transform=_context_wire_request)
 
     # The dependency runs after the endpoint's existing authorization. Its
     # generator holds the lock through DB write/router reload/response. This
@@ -290,8 +304,6 @@ def _install_creation_boundary():
 
 
 def _pin_prisma_control_port():
-    import os
-
     from prisma.engine import query
 
     # prisma-client-py 0.11 otherwise allocates a random localhost HTTP port.

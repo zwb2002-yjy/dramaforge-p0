@@ -166,6 +166,41 @@ class TestListModels:
         assert await client.readiness() is False
 
 
+class TestContextPreflight:
+    async def test_counted_limit_rejection_carries_the_measured_tokens(self) -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/utils/dramaforge/context-check"
+            return httpx.Response(422, json={"detail": {
+                "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT",
+                "generation_submitted": False,
+                "input_tokens": 20455,
+            }})
+
+        client = _client(handler)
+        with pytest.raises(ValidationAppError) as refused:
+            await client.check_context(
+                model="script-quality", payload={"messages": [{"role": "user", "content": "hi"}]},
+            )
+        assert refused.value.details["code"] == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+        assert refused.value.details["generation_submitted"] is False
+        # The measured count survives the hop so the caller can shed context in one step.
+        assert refused.value.details["input_tokens"] == 20455
+
+    async def test_unmeasured_and_foreign_failures_keep_the_plain_code(self) -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(422, json={"detail": {
+                "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT",
+                "generation_submitted": False,
+                "input_tokens": "not-an-int",
+            }})
+
+        client = _client(handler)
+        with pytest.raises(ValidationAppError) as refused:
+            await client.check_context(model="script-quality", payload={"messages": []})
+        assert refused.value.details["code"] == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
+        assert "input_tokens" not in refused.value.details
+
+
 class TestLogicalAliases:
     def test_logical_manifest_maps_alias_to_gateway_model(self) -> None:
         manifest = litellm_logical_manifest("script-quality")

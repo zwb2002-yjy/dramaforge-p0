@@ -204,6 +204,136 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     assert generated[0]["prepared_request"] is counted[1]
 
 
+async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, monkeypatch):
+    """A counted rejection carries its measurement and jumps near a fitting omission.
+
+    The gateway reports how large the over-budget request was; the retry scales
+    the byte target by the allowed-token fraction and re-fits once, so both
+    history groups are shed after a single counting round instead of one group
+    per counting round. The submitted request stays the last counted one, and
+    its declared wire identity is recorded in durable facts.
+    """
+    import httpx
+    from app.config import Settings
+    from app.director.text_model import CapabilityTextModel
+    from app.providers.contracts.text import text_request_hash
+    from app.providers.litellm_adapter import LiteLLMModelAdapter
+    from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
+    from app.providers.registry import ModelRegistry
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    for index in range(2):
+        remembered = await submit(world, thread.id, AgentRequest(
+            content=f"第{index}条偏好原文：素雅画风", request_key=f"jump-memory-{index}",
+        ), model=ScriptedModel(_memory_reply(f"已记下第{index}条。", [
+            _note("preference", "current_user", f"第{index}条偏好原文"),
+        ])))
+        assert remembered.memory_status == "updated"
+    budget = strict_text_budget()
+    counted = []
+    receipts = []
+    submitted = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("context-check"):
+            counted.append(body)
+            if len(counted) == 1:
+                # The measured count is far over the window, so one local
+                # re-fit sheds every history group before the second count.
+                return httpx.Response(422, json={"detail": {
+                    "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT",
+                    "generation_submitted": False,
+                    "input_tokens": 1_000_000,
+                }})
+            receipt = {
+                "counting_mode": "exact", "contract_hash": budget.fingerprint(),
+                "request_hash": text_request_hash(body["model"], body), "input_tokens": 100,
+                "reserved_output_tokens": 4096, "context_window_tokens": 16384,
+                "counter_version": budget.counter_version, "proof": "jump-request-proof",
+            }
+            receipts.append(receipt)
+            return httpx.Response(200, json=receipt)
+        assert request.url.path.endswith("/chat/completions")
+        assert text_request_hash(body["model"], body) == receipts[-1]["request_hash"]
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {
+                "role": "assistant",
+                "content": _memory_reply("按已知偏好继续。", [
+                    _note("preference", "r0", "第0条偏好原文"),
+                ]).text,
+            }}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 30},
+        })
+
+    manifest = litellm_logical_manifest("jump-window-fixture")
+    manifest.metadata["text_context_budget"] = budget.model_dump(mode="json")
+    manifest.metadata["contract_profile"] = "chat_tools_v1"
+    registry = ModelRegistry()
+    registry.register(manifest, LiteLLMModelAdapter(
+        manifest, settings=Settings(
+            litellm_gateway_url="http://controlled.invalid/v1",
+            litellm_api_key="synthetic-data-key",
+        ), transport=httpx.MockTransport(handler),
+    ))
+    binding = text_transport.ResolvedAgentTextModel(
+        model_id=manifest.id, resolution={
+            "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
+        }, text_model=CapabilityTextModel(registry), native_options={},
+    )
+
+    async def resolve(_session, *, project):
+        return binding
+
+    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    inner_generate = text_transport.ResolvedAgentTextModel.generate
+
+    async def capture_generate(self, **kwargs):
+        submitted.append(kwargs.get("prepared_request"))
+        return await inner_generate(self, **kwargs)
+
+    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", capture_generate)
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="继续当前方案", request_key="jump-count", limits={"context_bytes": 128000},
+    ), model=binding)
+    current_turn_id = accepted.turn_id
+    result = await execute(world, accepted, model=binding)
+    assert result.status == "completed" and result.memory_status == "updated"
+    # One measured rejection: the second count already omits both complete
+    # history groups; linear probing would need one round per group.
+    assert len(counted) == 2
+    assert _history_notice(counted[0])["omitted_groups"] == 0
+    assert _history_notice(counted[1])["omitted_groups"] == 2
+    # The history conversations are gone; only quoted memory notes remain.
+    assert all(
+        "素雅画风" not in (message.get("content") or "")
+        for message in counted[1]["messages"]
+        if message.get("role") != "system"
+    )
+    async with world.factory() as session:
+        [call] = list(await session.scalars(select(DirectorInvocation).where(
+            DirectorInvocation.turn_id == current_turn_id,
+        )))
+        turn = await session.get(DirectorTurn, current_turn_id)
+        snapshot = call.request_snapshot
+        assert snapshot["context_projection"]["omitted_history_groups"] == 2
+        assert snapshot["context_projection"]["retained_history_groups"] == 0
+        # The submitted request is the last counted one, and its declared wire
+        # identity is exactly what the durable facts record.
+        assert submitted and submitted[0].context_budget_receipt is not None
+        assert (
+            snapshot["context_budget"]["request_hash"]
+            == submitted[0].context_budget_receipt.request_hash
+            == receipts[0]["request_hash"]
+        )
+        identity = snapshot["context_projection"]["wire_request_identity"]
+        assert identity == submitted[0].wire_identity()
+        assert len(identity) == 64 and all(c in "0123456789abcdef" for c in identity)
+        assert turn.response_summary["context"] == snapshot["context_projection"]
+
+
 @pytest.mark.parametrize("outcome", [
     "fits_after_omission", "unknown_after_omission", "required", "exhausted", "unavailable",
 ])
@@ -583,6 +713,20 @@ def _visible_memory(model):
             if isinstance(value, dict) and "conversation_memory" in value:
                 return value["conversation_memory"]
     raise AssertionError("memory context was not prepared")
+
+
+def _history_notice(body: dict) -> dict:
+    """The compaction notice a projected request carries, or a zero omission."""
+    for message in body.get("messages", []):
+        if message.get("role") != "system":
+            continue
+        try:
+            value = json.loads(message.get("content") or "")
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "history_compaction" in value:
+            return value["history_compaction"]
+    return {"omitted_groups": 0}
 
 
 async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps_root_identity(

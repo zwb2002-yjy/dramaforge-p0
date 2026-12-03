@@ -271,10 +271,26 @@ def test_context_verification_cache_never_authorizes_a_different_frozen_contract
     accepted = proxy.post("/utils/dramaforge/context-check", json=wire)
     assert accepted.status_code == 200, accepted.text
     assert event_count(upstream) == 1
-    stale = proxy.post("/utils/dramaforge/context-check", json={
+    rejected_wire = {
         **wire, "model": rejected_body["model_name"],
         "metadata": {"dramaforge_execution": rejected_frozen},
+    }
+    wrong_identity = proxy.post("/utils/dramaforge/context-check", json={
+        **rejected_wire, "metadata": {"dramaforge_execution": accepted_frozen},
     })
+    assert wrong_identity.status_code == 409, wrong_identity.text
+    assert wrong_identity.json()["detail"] == "Frozen deployment reference no longer matches"
+    issued = proxy.post("/key/generate", json={
+        "models": [accepted_body["model_name"]],
+        "allowed_routes": ["/utils/dramaforge/context-check"],
+    })
+    assert issued.status_code == 200, issued.text
+    forbidden = proxy.post(
+        "/utils/dramaforge/context-check", json=rejected_wire,
+        headers={"Authorization": f'Bearer {issued.json()["key"]}'},
+    )
+    assert forbidden.status_code == 403, forbidden.text
+    stale = proxy.post("/utils/dramaforge/context-check", json=rejected_wire)
     assert stale.status_code == 409, stale.text
     assert stale.json()["detail"]["code"] == "DIRECTOR_CONTEXT_CONTRACT_STALE"
     # The second contract was re-verified and refused before any render call.
@@ -336,7 +352,10 @@ async def test_strict_adapter_rejects_unverifiable_native_options_without_proxy_
         upstream=upstream, base=f"http://litellm-mock-quality:9000/context-budget/{upstream}/v1",
     )
     assert proxy.post("/model/new", json=body).status_code == 200
-    key = proxy.post("/key/generate", json={"models": [body["model_name"]], "key_type": "llm_api"})
+    key = proxy.post("/key/generate", json={
+        "models": [body["model_name"]],
+        "allowed_routes": ["/utils/dramaforge/context-check"],
+    })
     assert key.status_code == 200, key.text
     manifest = litellm_logical_manifest(body["model_name"])
     manifest.metadata.update({
