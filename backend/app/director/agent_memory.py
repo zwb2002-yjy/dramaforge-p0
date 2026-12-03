@@ -615,6 +615,10 @@ async def complete_memory(
                         entry_sources,
                         read_source_basis(origin.response_summary.get("source_basis")),
                     )
+            # Production state (Formal, binding, generated, exported) never becomes
+            # consensus, whoever's wording names it: a note that mentions it either
+            # asserts a fact memory may not decide or repeats an instruction the
+            # answer already carries. Rejection fails closed and keeps the answer.
             if any(_forbidden(root.quote) for root in roots):
                 raise MemoryRejection("production_fact_not_memory")
             user_roots = [root for root in roots if root.role == "user"]
