@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Button, Field, Input } from "./ui";
 import { SESSION_EXPIRED_EVENT } from "../lib/api";
 import { loginUser, type UserRead } from "../features/access/api";
@@ -12,6 +12,12 @@ export function SessionRecovery({ children, live }: { children: ReactNode; live:
   const [gate, setGate] = useState<{ previousId: string | null } | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const recovering = gate !== null;
+  useLayoutEffect(() => {
+    // Hide existing body portals before paint without inspecting the workspace DOM.
+    document.body.classList.toggle("df-session-recovery-active", recovering);
+    return () => document.body.classList.remove("df-session-recovery-active");
+  }, [recovering]);
   useEffect(() => {
     function expire(event: Event) {
       const old = client.getQueryData<UserRead>(queryKeys.auth.currentUser());

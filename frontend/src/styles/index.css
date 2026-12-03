@@ -13,7 +13,7 @@
 /* ----- Shell ----- */
 /* A portal may hold a project preview or an unfinished confirmation. Keep
    these out of the login screen while preserving the editor's mounted state. */
-body:has(#root .df-session-recovery) > :not(#root) {
+body.df-session-recovery-active > :not(#root) {
   display: none !important;
 }
 

@@ -10,14 +10,14 @@ const owner = { id: "owner-1", email: "owner@example.test" };
 function mount(signedIn: boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (signedIn) client.setQueryData(queryKeys.auth.currentUser(), owner);
-  render(
+  const view = render(
     <QueryClientProvider client={client}>
       <SessionRecovery live={<span>状态订阅</span>}>
         <textarea aria-label="工作区草稿" />
       </SessionRecovery>
     </QueryClientProvider>,
   );
-  return client;
+  return { client, unmount: view.unmount };
 }
 
 afterEach(() => {
@@ -42,7 +42,8 @@ it("renews the same Owner session, retains the mounted draft and never replays t
     writes++;
     return Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
   });
-  const client = mount(true);
+  const { client } = mount(true);
+  expect(document.body).not.toHaveClass("df-session-recovery-active");
   const reads = vi.spyOn(client, "invalidateQueries");
   const draft = screen.getByRole("textbox", { name: "工作区草稿" });
   fireEvent.change(draft, { target: { value: "尚未保存的场景" } });
@@ -51,15 +52,18 @@ it("renews the same Owner session, retains the mounted draft and never replays t
       status: 401,
     });
   });
+  expect(document.body).toHaveClass("df-session-recovery-active");
   expect(draft).not.toBeVisible();
   expect(screen.queryByText("状态订阅")).not.toBeInTheDocument();
   expect(screen.getByLabelText("邮箱")).toHaveValue(owner.email);
   fireEvent.change(screen.getByLabelText("密码"), { target: { value: "test-password" } });
   fireEvent.click(screen.getByRole("button", { name: "重新登录" }));
   await screen.findByRole("alert");
+  expect(document.body).toHaveClass("df-session-recovery-active");
   expect(draft).not.toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "重新登录" }));
   await waitFor(() => expect(draft).toBeVisible());
+  expect(document.body).not.toHaveClass("df-session-recovery-active");
   expect(draft).toHaveValue("尚未保存的场景");
   expect(reads).toHaveBeenCalledWith({ type: "active" });
   expect(writes).toBe(1);
@@ -68,7 +72,8 @@ it("renews the same Owner session, retains the mounted draft and never replays t
 
 it("keeps the first-use lobby available and treats a forbidden project separately", async () => {
   const fetcher = vi.spyOn(globalThis, "fetch");
-  mount(false);
+  const { unmount } = mount(false);
+  expect(document.body).not.toHaveClass("df-session-recovery-active");
   await act(async () => {
     fetcher.mockResolvedValueOnce(Response.json({ code: "UNAUTHORIZED" }, { status: 401 }));
     await expect(apiGet("/api/v1/auth/me")).rejects.toMatchObject({ status: 401 });
@@ -76,6 +81,7 @@ it("keeps the first-use lobby available and treats a forbidden project separatel
     fetcher.mockResolvedValueOnce(Response.json({ code: "FORBIDDEN" }, { status: 403 }));
     await expect(apiGet("/api/v1/projects/p1")).rejects.toMatchObject({ status: 403 });
   });
+  expect(document.body).not.toHaveClass("df-session-recovery-active");
   expect(screen.queryByText("登录已过期")).not.toBeInTheDocument();
   await act(async () => {
     fetcher.mockResolvedValueOnce(Response.json({ code: "UNAUTHORIZED" }, { status: 401 }));
@@ -83,4 +89,7 @@ it("keeps the first-use lobby available and treats a forbidden project separatel
   });
   expect(screen.getByRole("heading", { name: "请登录工作台" })).toBeVisible();
   expect(screen.getByRole("link", { name: "前往首页" })).toHaveAttribute("href", "/");
+  expect(document.body).toHaveClass("df-session-recovery-active");
+  unmount();
+  expect(document.body).not.toHaveClass("df-session-recovery-active");
 });
