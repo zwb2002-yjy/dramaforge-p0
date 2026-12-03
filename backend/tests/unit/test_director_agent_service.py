@@ -19,6 +19,8 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director import text_transport
+from app.director.agent_history import AgentHistoryInvalid
+from app.director.agent_memory import select_memory as real_select_memory
 from app.director.agent_service import (
     AgentAcceptance,
     AgentRequest,
@@ -917,6 +919,162 @@ async def test_incomplete_responses_never_activate_conversation_memory(agent_wor
         assert await session.scalar(select(func.count(DirectorMessage.id)).where(
             DirectorMessage.metadata_json["conversation_memory"].as_string().is_not(None),
         )) == 0
+
+
+async def test_memory_selection_is_validated_once_per_turn_across_repeated_guards(
+    agent_world, monkeypatch,
+):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    await submit(world, thread.id, AgentRequest(
+        content="我偏好素雅画风", request_key="memory-cache-first",
+    ), model=ScriptedModel(_memory_reply("已记下这个偏好。", [
+        _note("preference", "current_user", "我偏好素雅画风"),
+    ])))
+    validations: list[int] = []
+    guards: list[int] = []
+    original_guard = world.service._guard
+
+    async def counted_select(*args, **kwargs):
+        validations.append(1)
+        return await real_select_memory(*args, **kwargs)
+
+    async def counted_guard(*args, **kwargs):
+        guards.append(1)
+        return await original_guard(*args, **kwargs)
+
+    model = ScriptedModel(read_shot(world.shot_id), _memory_reply("按你的偏好继续。", []))
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="查看镜头", request_key="memory-cache-second",
+    ), model=model)
+    with monkeypatch.context() as scoped:
+        scoped.setattr("app.director.agent_memory.select_memory", counted_select)
+        scoped.setattr(world.service, "_guard", counted_guard)
+        result = await execute(world, accepted, model=model)
+    assert result.status == "completed" and len(model.calls) == 2
+    # Two model steps, one tool step and the completion each re-guard the turn.
+    assert len(guards) >= 4
+    assert len(validations) == 1
+    assert [item["quotes"] for item in _visible_memory(model)["items"]] == [["我偏好素雅画风"]]
+    third = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="继续", request_key="memory-cache-third",
+    ), model=third)
+    with monkeypatch.context() as scoped:
+        scoped.setattr("app.director.agent_memory.select_memory", counted_select)
+        await execute(world, accepted, model=third)
+    assert len(validations) == 2
+
+
+@pytest.mark.parametrize(
+    ("content", "items", "expected"),
+    [
+        ("画风素雅", [_note("preference", "current_answer", "正常回答仍然保留。")],
+         "preference_without_user_wording"),
+        ("这个镜头已生成", [_note("preference", "current_user", "这个镜头已生成")],
+         "production_fact_not_memory"),
+        ("画风素雅", [_note("preference", "h9", "画风素雅")], "evidence_quote_invalid"),
+        ("画风素雅", [_note("preference", "current_user", "画风素雅", replaces=["missing"])],
+         "replacement_unavailable"),
+        ("画风素雅", [_note("mystery", "current_user", "画风素雅")], "malformed_update"),
+    ],
+    ids=[
+        "assistant-only-preference", "production-fact", "unknown-source",
+        "missing-replacement", "malformed-kind",
+    ],
+)
+async def test_rejected_note_updates_record_one_bounded_reason(
+    agent_world, content, items, expected,
+):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    answer = "正常回答仍然保留。"
+    model = ScriptedModel(_memory_reply(answer, items))
+    result = await submit(world, thread.id, AgentRequest(
+        content=content, request_key=f"memory-reason-{expected}",
+    ), model=model)
+    assert result.status == "completed" and result.memory_status == "invalid"
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        audit = turn.response_summary["memory_update"]
+        assert audit["status"] == "invalid"
+        assert audit["reasons"] == [expected]
+        assert content not in json.dumps(audit, ensure_ascii=False)
+        response = await session.get(DirectorMessage, result.assistant_message_id)
+        assert response.content == answer and not response.metadata_json
+
+
+async def test_forget_without_user_wording_records_its_reason(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    await submit(world, thread.id, AgentRequest(
+        content="画风素雅", request_key="memory-forget-reason-first",
+    ), model=ScriptedModel(_memory_reply("记下画风偏好。", [
+        _note("preference", "current_user", "画风素雅"),
+    ])))
+    inspect = ScriptedModel(AgentModelResponse(text="查看讨论记录。"))
+    await submit(world, thread.id, AgentRequest(
+        content="查看讨论记录", request_key="memory-forget-reason-inspect",
+    ), model=inspect)
+    [entry] = _visible_memory(inspect)["items"]
+    result = await submit(world, thread.id, AgentRequest(
+        content="继续", request_key="memory-forget-reason-second",
+    ), model=ScriptedModel(_memory_reply("回答仍然保留。", forget=[{
+        "item_id": entry["id"],
+        "evidence": {"source": "current_user", "quote": "继续"},
+    }])))
+    assert result.status == "completed" and result.memory_status == "invalid"
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn.response_summary["memory_update"]["reasons"] == [
+            "forget_without_user_wording",
+        ]
+
+
+async def test_unavailable_note_history_keeps_the_produced_answer(agent_world, monkeypatch):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    await submit(world, thread.id, AgentRequest(
+        content="我偏好素雅画风", request_key="memory-advisory-first",
+    ), model=ScriptedModel(_memory_reply("已记下这个偏好。", [
+        _note("preference", "current_user", "我偏好素雅画风"),
+    ])))
+    answer = "正常回答仍然保留。"
+    answered = {"value": False}
+    original_step = world.service._model_step
+    original_history = world.service._model_history
+
+    async def mark_answered(*args, **kwargs):
+        response = await original_step(*args, **kwargs)
+        answered["value"] = True
+        return response
+
+    async def unavailable_history(*args, **kwargs):
+        if answered["value"]:
+            raise AgentHistoryInvalid("historical window is no longer readable")
+        return await original_history(*args, **kwargs)
+
+    monkeypatch.setattr(world.service, "_model_step", mark_answered)
+    monkeypatch.setattr(world.service, "_model_history", unavailable_history)
+    model = ScriptedModel(_memory_reply(answer, [
+        _note("preference", "current_user", "画风改成明快"),
+    ]))
+    result = await submit(world, thread.id, AgentRequest(
+        content="画风改成明快", request_key="memory-advisory-second",
+    ), model=model)
+    # The advisory note still reached the model; only its finalization failed.
+    assert [item["quotes"] for item in _visible_memory(model)["items"]] == [["我偏好素雅画风"]]
+    assert result.status == "completed" and result.memory_status == "invalid"
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        audit = turn.response_summary["memory_update"]
+        assert audit["status"] == "invalid"
+        assert audit["reasons"] == ["history_unavailable"]
+        response = await session.get(DirectorMessage, result.assistant_message_id)
+        assert response.content == answer and not response.metadata_json
+        assert await session.scalar(select(func.count(DirectorMessage.id)).where(
+            DirectorMessage.metadata_json["conversation_memory"].as_string().is_not(None),
+        )) == 1
 
 
 async def test_formal_story_read_reuses_original_apply_sources_across_threads(

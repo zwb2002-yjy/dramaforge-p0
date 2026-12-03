@@ -320,6 +320,11 @@ Formal、模型 Binding、生产状态实时读取，不由 Memory 认定。Skil
 当前终结内容使用带 `dramaforge_reply_v1` 判别标记的同次响应封套；普通回答和 PROPOSE
 终结都沿同一解析与完成事务。无标记的普通文本/JSON 不被误认成内部协议。公开回执只给出
 `memory_status=updated/invalid/missing`，未完成或无旧审计记录时为 null，不公开原句根或来源证明。
+同一 Turn 在每次模型/工具步骤前和收口时都会重新守卫，但软共识校验只做一次并复用结果；
+被拒绝的更新只给出固定原因码（如 `forget_without_user_wording`、`memory_budget_exceeded`），
+不包含原句。软共识是建议性数据：笔记无法写入或无法重建标签时保留已生成的回答，
+只把 `memory_status` 记为 invalid；只有冻结选择不再匹配、项目版本变化或来源许可撤回
+才把整轮判为 `context_stale`。
 记录正文和完整持久记录分别有 8 KiB 与 64 KiB 上限；消息封套与来源标签仍计入统一请求预算。
 遗漏与失效可解释，不声称覆盖整个线程。
 研究、视觉与正式内容的来源依赖须继承并在实际发送前重验；用户修正、来源撤回、版本或

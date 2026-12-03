@@ -71,8 +71,10 @@ from app.director.agent_history import AgentHistory, AgentHistoryInvalid, load_a
 from app.director.agent_memory import (
     MEMORY_KEY,
     MemorySelection,
+    MemorySelectionCache,
     MemoryUpdateResult,
     complete_memory,
+    invalid_memory_audit,
     memory_labels,
     memory_message,
     require_same_selection,
@@ -493,6 +495,8 @@ class DirectorAgentService:
         self.film_production_factory = film_production_factory
         self.run_production_factory = run_production_factory
         self.registry = ToolRegistry(include_model_tools=model_tools is not None)
+        # One Turn guards itself many times; validate its advisory notes once.
+        self._memory_cache = MemorySelectionCache()
 
     def _reader(self, session: AsyncSession) -> AgentReadService:
         return AgentReadService(
@@ -1902,9 +1906,10 @@ class DirectorAgentService:
     ) -> MemorySelection:
         if "conversation_memory_selection" not in turn.intent_snapshot or turn.thread_id is None:
             return MemorySelection(None, None, ())
-        selected = await select_memory(
-            session, project=project, actor_id=self.actor_id, thread_id=turn.thread_id,
-            scope_type=turn.scope_type, scope_entity_id=turn.scope_entity_id,
+        selected = await self._memory_cache.select(
+            session, turn_id=turn.id, project=project, actor_id=self.actor_id,
+            thread_id=turn.thread_id, scope_type=turn.scope_type,
+            scope_entity_id=turn.scope_entity_id,
             model_resolution=dict(turn.model_resolution),
         )
         try:
@@ -3113,6 +3118,64 @@ class DirectorAgentService:
             )
             return dict(receipt)
 
+    async def _finalize_memory(
+        self,
+        session: AsyncSession,
+        *,
+        turn: DirectorTurn,
+        message: DirectorMessage,
+        reason: str,
+        memory_update: object | None,
+        memory_status: str,
+        memory_step: int,
+    ) -> tuple[MemoryUpdateResult, str]:
+        """Attach advisory notes without letting them veto the produced answer.
+
+        Only a genuine context change withholds the answer: the frozen note or
+        history selection no longer matches, the Project changed, or a source
+        permission was withdrawn. A note update that cannot be validated keeps
+        the answer and records ``invalid`` with a bounded reason.
+        """
+        assert turn.thread_id is not None
+        try:
+            project = await self._reader(session).project()
+        except AppError:
+            return MemoryUpdateResult(None, {"status": "not_completed"}), "context_stale"
+        try:
+            selected = await self._selected_memory(session, turn=turn, project=project)
+        except AgentHalt:
+            return MemoryUpdateResult(None, {"status": "not_completed"}), "context_stale"
+        except AppError:
+            # Advisory notes are unavailable; the already-produced answer stands.
+            return invalid_memory_audit("selection_unavailable"), reason
+        if memory_status == "invalid":
+            return invalid_memory_audit("update_not_parsed", previous=selected.audit), reason
+        if memory_status != "candidate":
+            return MemoryUpdateResult(None, {
+                "status": memory_status, "previous": selected.audit,
+            }), reason
+        try:
+            history = await self._model_history(
+                session, project=project, thread_id=turn.thread_id,
+                model_resolution=dict(turn.model_resolution),
+            )
+        except AgentHistoryInvalid:
+            # Note labels cannot be rebuilt; that is advisory, not a context change.
+            return invalid_memory_audit("history_unavailable", previous=selected.audit), reason
+        if turn.intent_snapshot.get("history_selection") != history.audit:
+            return MemoryUpdateResult(None, {"status": "not_completed"}), "context_stale"
+        try:
+            result = await complete_memory(
+                session, project=project, turn=turn, message=message, history=history,
+                selected=selected, raw_update=memory_update,
+                update_status=memory_status, model_step=memory_step,
+            )
+        except AppError:
+            # complete_memory fences a withdrawn source permission or a changed
+            # Project version; both are genuine context changes, not bad notes.
+            return MemoryUpdateResult(None, {"status": "not_completed"}), "context_stale"
+        return result, reason
+
     async def _finish(
         self,
         turn_id: UUID,
@@ -3152,29 +3215,11 @@ class DirectorAgentService:
                     turn_id=turn.id, ordinal=1, role="assistant", content=answer,
                     created_at=datetime.now(UTC),
                 )
-                try:
-                    assert turn.thread_id is not None
-                    project = await self._reader(session).project()
-                    selected = await self._selected_memory(session, turn=turn, project=project)
-                    if memory_status == "candidate":
-                        history = await self._model_history(
-                            session, project=project, thread_id=turn.thread_id,
-                            model_resolution=dict(turn.model_resolution),
-                        )
-                        if turn.intent_snapshot.get("history_selection") != history.audit:
-                            raise AgentHalt("context_stale")
-                        memory_result = await complete_memory(
-                            session, project=project, turn=turn, message=message, history=history,
-                            selected=selected, raw_update=memory_update,
-                            update_status=memory_status,
-                            model_step=memory_step,
-                        )
-                    else:
-                        memory_result = MemoryUpdateResult(None, {
-                            "status": memory_status, "previous": selected.audit,
-                        })
-                except (AppError, AgentHalt, AgentHistoryInvalid):
-                    reason = "context_stale"
+                memory_result, reason = await self._finalize_memory(
+                    session, turn=turn, message=message, reason=reason,
+                    memory_update=memory_update, memory_status=memory_status,
+                    memory_step=memory_step,
+                )
             turn.status = (
                 "completed"
                 if reason == "completed"

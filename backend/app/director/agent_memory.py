@@ -39,6 +39,42 @@ MEMORY_KEY = "conversation_memory"
 MAX_MEMORY_BYTES = 8192
 MAX_RECORD_BYTES = 65536
 
+# Bounded, content-free diagnosis codes. A rejected update keeps the public
+# ``invalid`` status; operators read the code instead of the rejected wording.
+MemoryAuditReason = Literal[
+    # The note update itself was rejected.
+    "thread_unavailable",
+    "invocation_unavailable",
+    "update_not_parsed",
+    "malformed_update",
+    "observed_versions_invalid",
+    "evidence_quote_invalid",
+    "forget_target_unavailable",
+    "forget_without_user_wording",
+    "historical_update_restricted",
+    "forgotten_source_reactivated",
+    "root_turn_unavailable",
+    "historical_facts_changed",
+    "production_fact_not_memory",
+    "preference_without_user_wording",
+    "acceptance_not_prior_suggestion",
+    "acceptance_not_explicit",
+    "replacement_without_current_user",
+    "replacement_unavailable",
+    "memory_budget_exceeded",
+    # Advisory bookkeeping could not run at all; the produced answer is unaffected.
+    "selection_unavailable",
+    "history_unavailable",
+]
+
+
+class MemoryRejection(ValueError):
+    """A note update that must not be stored, carrying only a bounded code."""
+
+    def __init__(self, code: MemoryAuditReason) -> None:
+        super().__init__(code)
+        self.code = code
+
 
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -122,9 +158,9 @@ class SourceLabel:
 def _merge_versions(target: dict[str, int], observed: Mapping[str, object]) -> None:
     for key, value in observed.items():
         if type(value) is not int or value < 1:
-            raise ValueError("invalid observed version")
+            raise MemoryRejection("observed_versions_invalid")
         if key in target and target[key] != value:
-            raise ValueError("conflicting observed versions")
+            raise MemoryRejection("observed_versions_invalid")
         target[key] = value
 
 
@@ -297,6 +333,44 @@ async def select_memory(
     )
 
 
+@dataclass
+class MemorySelectionCache:
+    """Validate the newest note record once per Turn.
+
+    ``select_memory`` re-checks every live note against its producer Invocation,
+    observed versions, quoted roots and source permissions. A Turn re-guards
+    before each model and tool step and once more at completion, so that N+1 scan
+    repeats identical work. Threads execute one Turn at a time and only that Turn
+    writes a new record, at completion, so the first validation of a Turn is
+    authoritative for it. Only one Turn's result is retained.
+    """
+
+    turn_id: UUID | None = None
+    selection: MemorySelection | None = None
+
+    async def select(
+        self,
+        session: AsyncSession,
+        *,
+        turn_id: UUID,
+        project: Project,
+        actor_id: UUID,
+        thread_id: UUID,
+        scope_type: str,
+        scope_entity_id: UUID,
+        model_resolution: dict[str, object],
+    ) -> MemorySelection:
+        if self.turn_id == turn_id and self.selection is not None:
+            return self.selection
+        selection = await select_memory(
+            session, project=project, actor_id=actor_id, thread_id=thread_id,
+            scope_type=scope_type, scope_entity_id=scope_entity_id,
+            model_resolution=model_resolution,
+        )
+        self.turn_id, self.selection = turn_id, selection
+        return selection
+
+
 async def memory_labels(
     session: AsyncSession, *, turn: DirectorTurn, history: AgentHistory, selected: MemorySelection,
 ) -> dict[str, SourceLabel]:
@@ -414,20 +488,20 @@ def _root_for_quote(
 ) -> MemoryRoot:
     source = labels.get(label)
     if source is None or source.message.turn_id is None:
-        raise ValueError("unknown source label")
+        raise MemoryRejection("evidence_quote_invalid")
     row = source.message
     visible = row.content[slice(*source.permitted)] if source.permitted is not None else row.content
     if row.role not in {"user", "assistant"} or visible.count(quote) != 1:
-        raise ValueError("quote must identify one original span")
+        raise MemoryRejection("evidence_quote_invalid")
     start = visible.index(quote) + (source.permitted[0] if source.permitted else 0)
     if source.permitted is not None:
         if start < source.permitted[0] or start + len(quote) > source.permitted[1]:
-            raise ValueError("quote is outside the visible root excerpt")
+            raise MemoryRejection("evidence_quote_invalid")
     elif label != "current_answer" and not any(
         message.get("role") == row.role and message.get("content") == row.content
         for message in sent
     ):
-        raise ValueError("source message was not sent in the producing invocation")
+        raise MemoryRejection("evidence_quote_invalid")
     return MemoryRoot.model_validate({
         "message_id": row.id, "turn_id": row.turn_id, "content_hash": _hash(row.content),
         "role": row.role, "start": start, "quote": quote,
@@ -440,6 +514,16 @@ class MemoryUpdateResult:
     audit: dict[str, object]
 
 
+def invalid_memory_audit(
+    reason: MemoryAuditReason, *, previous: dict[str, object] | None = None,
+) -> MemoryUpdateResult:
+    """Audit for a rejected or unavailable note update: no record, no private text."""
+    audit: dict[str, object] = {"status": "invalid", "reasons": [reason]}
+    if previous is not None:
+        audit["previous"] = previous
+    return MemoryUpdateResult(None, audit)
+
+
 async def complete_memory(
     session: AsyncSession, *, project: Project, turn: DirectorTurn, message: DirectorMessage,
     history: AgentHistory, selected: MemorySelection, raw_update: object | None,
@@ -448,7 +532,7 @@ async def complete_memory(
     """Validate a same-response update; the caller owns the completion transaction."""
     audit: dict[str, object] = {"status": update_status, "previous": selected.audit}
     if turn.thread_id is None:
-        return MemoryUpdateResult(None, {**audit, "status": "invalid"})
+        return invalid_memory_audit("thread_unavailable", previous=selected.audit)
     if update_status != "candidate":
         return MemoryUpdateResult(None, audit)
     invocation = await session.scalar(select(DirectorInvocation).where(
@@ -457,11 +541,11 @@ async def complete_memory(
         DirectorInvocation.status == "completed",
     ))
     if invocation is None or invocation.validated_output is None:
-        return MemoryUpdateResult(None, {**audit, "status": "invalid"})
+        return invalid_memory_audit("invocation_unavailable", previous=selected.audit)
     response = invocation.validated_output
     reply = parse_director_reply(str(response.get("text", "")))
     if reply.memory_status != "candidate" or reply.memory != raw_update:
-        return MemoryUpdateResult(None, {**audit, "status": "invalid"})
+        return invalid_memory_audit("update_not_parsed", previous=selected.audit)
     labels = await memory_labels(session, turn=turn, history=history, selected=selected)
     if reply.answer == message.content and not response.get("tool_calls"):
         labels["current_answer"] = SourceLabel(message)
@@ -481,9 +565,9 @@ async def complete_memory(
         profile_version = skills.get("profile_version") if isinstance(skills, dict) else None
         for forgotten in update.forget:
             if forgotten.item_id not in entries or forgotten.evidence.source != "current_user":
-                raise ValueError("forget needs a current user source and an existing item")
+                raise MemoryRejection("forget_target_unavailable")
             if current is None or not _explicit_forget(current.message.content):
-                raise ValueError("forget requires explicit user wording")
+                raise MemoryRejection("forget_without_user_wording")
             _root_for_quote(
                 forgotten.evidence.source, forgotten.evidence.quote, labels=labels, sent=sent,
             )
@@ -501,10 +585,10 @@ async def complete_memory(
                     _merge_versions(entry_versions, prior.observed_versions)
                     entry_sources = merge_source_bases(entry_sources, prior.sources)
                 if restricted and source.source.startswith("h"):
-                    raise ValueError("historical updates are restricted after bounded forgetting")
+                    raise MemoryRejection("historical_update_restricted")
                 if any(start < root.start + len(root.quote) and end > root.start
                        for start, end in suppressed.get(_root_key(root), [])):
-                    raise ValueError("forgotten source wording cannot reactivate a note")
+                    raise MemoryRejection("forgotten_source_reactivated")
                 if root.turn_id != turn.id:
                     origin = await session.scalar(select(DirectorTurn).where(
                         DirectorTurn.id == root.turn_id, DirectorTurn.project_id == project.id,
@@ -512,7 +596,7 @@ async def complete_memory(
                         DirectorTurn.thread_id == turn.thread_id,
                     ))
                     if origin is None:
-                        raise ValueError("root turn is unavailable")
+                        raise MemoryRejection("root_turn_unavailable")
                     observed = await _turn_versions(session, origin)
                     original_skills = origin.intent_snapshot.get("skills")
                     original_profile = (original_skills.get("profile_version")
@@ -525,30 +609,30 @@ async def complete_memory(
                         session, reader=reader, versions=observed, project_id=project.id,
                         profile_version=original_profile,
                     ):
-                        raise ValueError("historical wording cannot override changed saved facts")
+                        raise MemoryRejection("historical_facts_changed")
                     _merge_versions(entry_versions, observed)
                     entry_sources = merge_source_bases(
                         entry_sources,
                         read_source_basis(origin.response_summary.get("source_basis")),
                     )
             if any(_forbidden(root.quote) for root in roots):
-                raise ValueError("production facts and permissions are not discussion memory")
+                raise MemoryRejection("production_fact_not_memory")
             user_roots = [root for root in roots if root.role == "user"]
             if item.kind in {"preference", "constraint", "rejection"} and not user_roots:
-                raise ValueError("user preferences need original user wording")
+                raise MemoryRejection("preference_without_user_wording")
             if item.kind == "accepted_discussion":
                 current_accepts = any(e.source == "current_user" for e in item.evidence)
                 suggestions = [root for root in roots if root.role == "assistant"]
                 if (not current_accepts or not suggestions
                     or any(root.turn_id == turn.id for root in suggestions)):
-                    raise ValueError("current user must accept a previously completed suggestion")
+                    raise MemoryRejection("acceptance_not_prior_suggestion")
                 if current is None or not _explicit_acceptance(current.message.content):
-                    raise ValueError("acceptance must be explicit")
+                    raise MemoryRejection("acceptance_not_explicit")
             if item.replaces and not any(e.source == "current_user" for e in item.evidence):
-                raise ValueError("only current user wording can replace an earlier note")
+                raise MemoryRejection("replacement_without_current_user")
             for replaced in item.replaces:
                 if replaced not in entries:
-                    raise ValueError("replacement refers to an unavailable note")
+                    raise MemoryRejection("replacement_unavailable")
                 _suppress(suppressed, entries[replaced])
                 del entries[replaced]
             if any(old.kind == item.kind and old.roots == roots for old in entries.values()):
@@ -575,9 +659,11 @@ async def complete_memory(
                    for item in record.entries]
         if (len(_json(visible).encode()) > MAX_MEMORY_BYTES
             or len(record.model_dump_json().encode()) > MAX_RECORD_BYTES):
-            raise ValueError("memory budget exceeded")
+            raise MemoryRejection("memory_budget_exceeded")
+    except MemoryRejection as exc:
+        return invalid_memory_audit(exc.code, previous=selected.audit)
     except (ValidationError, ValueError, TypeError, KeyError):
-        return MemoryUpdateResult(None, {**audit, "status": "invalid"})
+        return invalid_memory_audit("malformed_update", previous=selected.audit)
     # Permission changes are not malformed notes: they fence the entire response.
     await require_source_basis(
         session, basis=merge_source_bases(sources, *(item.sources for item in record.entries)),
