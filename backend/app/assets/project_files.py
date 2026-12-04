@@ -385,8 +385,8 @@ class ProjectFileService:
 
         await SourceUseService(self.session, actor=self.actor, project=project).declare(
             file_revision_id=revision.id, request_key=f"upload-ai:{revision.id}",
-            allowed_uses=["research", "creation", "external_processing"],
-            statement="项目资料默认用途。AI 引用仍按资料当前授权和项目外发设置执行。",
+            allowed_uses=["research", "creation", "external_processing", "export"],
+            statement="项目资料可用于 AI 和经用户确认的作品交付，仍遵循项目外发设置。",
         )
         event = await self._enqueue(
             revision,

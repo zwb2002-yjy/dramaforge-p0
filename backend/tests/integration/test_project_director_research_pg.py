@@ -483,12 +483,6 @@ async def formal_story_world(http_agent, agent_destinations, formal_checkpoint, 
     file, _, research = await _seed_research(
         agent, store, key="formal-primary", result_text="FORMAL-PG-ORIGINAL-RESEARCH"
     )
-    await _set_file_use(
-        agent,
-        file.id,
-        allowed_uses=["research", "external_processing", "creation", "export"],
-        key="formal-primary-grant",
-    )
     thread = await _open_thread(agent, project_scope=True)
     story = (
         "# Episode 1 — FORMAL-PG-EPISODE\nFORMAL-PG-EPISODE-BODY\n"
