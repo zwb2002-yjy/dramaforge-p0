@@ -31,18 +31,18 @@ async def read_turn_stream_snapshot(
     text = None
     citations = []
     if turn.status == "completed":
-        message = await session.scalar(select(DirectorMessage).where(
+        assistant = await session.scalar(select(DirectorMessage).where(
             DirectorMessage.project_id == scope.project_id,
             DirectorMessage.turn_id == scope.turn_id,
             DirectorMessage.thread_id == turn.thread_id,
             DirectorMessage.role == "assistant",
             DirectorMessage.ordinal == 1,
         ))
-        if message is not None:
-            text = public_answer(message.content)
+        if assistant is not None:
+            text = public_answer(assistant.content)
             citations = await visible_citations(
                 session, actor_id=actor_id, workspace_id=workspace_id, project_id=scope.project_id,
-                stored=(message.metadata_json or {}).get("citations"),
+                stored=(assistant.metadata_json or {}).get("citations"),
             )
 
     raw_ids = turn.output_snapshot.get("proposal_ids")

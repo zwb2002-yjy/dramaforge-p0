@@ -464,8 +464,7 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
             title = "老桥修缮纪要" if allowed else "只供本地查看的老桥档案"
             receipt = await knowledge.create_entry(
                 workspace_id=runtime.workspace_id, kind="summary", title=title,
-                body={"text": text},
-                allowed_uses=["research", "creation", "external_processing", "export"],
+                body={"text": text}, allowed_uses=None,
                 public_source_notes=[], source_links=[], operation="publish",
                 request_key=f"director-library-{'public' if allowed else 'private'}",
                 allow_ai=allowed,
@@ -476,19 +475,24 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
         resolution = BarrierModel.resolution
         calls = 0
         passage = None
+        tool_result = None
+        instructed = False
 
         async def generate(self, *, messages, tools, **_kwargs):
             self.calls += 1
             assert any(tool["function"]["name"] == "knowledge_search" for tool in tools)
             assert all(private_text not in message.content for message in messages)
             if self.calls == 1:
-                assert any("first call knowledge_search" in message.content for message in messages)
+                self.instructed = any(
+                    "first call knowledge_search" in message.content for message in messages
+                )
                 return AgentModelResponse(tool_calls=[AgentToolCall(
                     call_id="find-bridge", name="knowledge_search",
                     arguments={"query": "老桥", "scope": "institution", "top_k": 4},
                 )])
             assert messages[-1].role == "tool"
-            [item] = json.loads(messages[-1].content)["data"]["items"]
+            self.tool_result = json.loads(messages[-1].content)
+            [item] = self.tool_result["data"]["items"]
             assert item["text"] == public_text
             self.passage = item["citation"]
             return AgentModelResponse(text=json.dumps({
@@ -503,7 +507,8 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
         content="查查资料，老桥是什么时候修缮的？",
         request_key="director-library-search",
     ), model=model)
-    assert result.status == "completed" and model.calls == 2
+    assert result.status == "completed", (result.stop_reason, model.calls, model.tool_result)
+    assert model.calls == 2 and model.instructed
     assert model.passage["doc_id"] == str(entries[0])
     assert model.passage["locator"] == "第 1 段"
     thread = await service.read_thread(runtime.thread_id)
