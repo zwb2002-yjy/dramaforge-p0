@@ -1,9 +1,8 @@
 """Verify a restored instance against its backup manifest (I10-01).
 
-Restoring bytes is not recovery: the restored instance must still have the schema
-the manifest recorded, an application role that cannot bypass row security and
-does not own the tables, every object with its recorded hash, and the same count
-of unresolved remote operations. Anything else is reported, never assumed.
+The restored instance must have the recorded schema, an application role that
+owns its database without cluster administration privileges, the recorded
+object hashes, and the same count of unresolved remote operations.
 
 This module reads only; it never repairs a restored instance in place.
 """
@@ -28,9 +27,8 @@ class RolePosture:
     """What a database says about the runtime role it would be used with."""
 
     role: str
-    is_superuser: bool
-    bypass_rls: bool
-    owns_tables: bool
+    cluster_admin: bool
+    database_owner: bool
 
 
 @dataclass
@@ -100,21 +98,21 @@ async def verify_restore(
     elif not heads:
         report.fail("RESTORE_MANIFEST_INCOMPLETE", "manifest records no schema revision")
 
-    # 2. Runtime role posture: never owner, never BYPASSRLS, never superuser.
-    report.checked.append("role_posture")
+    # The application owns its database and cannot administer the cluster.
+    report.checked.append("runtime_db_access")
     if role is None:
         report.fail("RESTORE_ROLE_UNKNOWN", "restored runtime role was not reported")
     else:
-        if role.is_superuser or role.bypass_rls:
+        if role.cluster_admin:
             report.fail(
                 "RESTORE_ROLE_UNSAFE",
-                "runtime role can bypass row security",
+                "runtime role can administer the database cluster",
                 role=role.role,
             )
-        if role.owns_tables:
+        if not role.database_owner:
             report.fail(
-                "RESTORE_ROLE_OWNS_TABLES",
-                "pg_restore left the runtime role owning tables",
+                "RESTORE_RUNTIME_NOT_DB_OWNER",
+                "runtime role does not own its application database",
                 role=role.role,
             )
 

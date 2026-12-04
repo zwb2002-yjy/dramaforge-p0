@@ -9,22 +9,72 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
+x-runtime-env: &runtime-env
+  APP_ENV: ${APP_ENV:-development}
+  RUNTIME_ADMISSION_MODE: ${RUNTIME_ADMISSION_MODE:-normal}
+  DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-dramaforge_app}:${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
+  DATABASE_SSL: ${DATABASE_SSL:-false}
+  PROVIDER_BASE_URL_ALLOW_PRIVATE: ${PROVIDER_BASE_URL_ALLOW_PRIVATE:-false}
+  PROVIDER_TRUSTED_HTTP_NETWORKS: ${PROVIDER_TRUSTED_HTTP_NETWORKS:-}
+  DIRECTOR_RUNTIME_ENGINE: langgraph
+  DIRECTOR_RUNTIME_LEASE_SECONDS: ${DIRECTOR_RUNTIME_LEASE_SECONDS:-300}
+  DIRECTOR_RUNTIME_HEARTBEAT_SECONDS: ${DIRECTOR_RUNTIME_HEARTBEAT_SECONDS:-30}
+  REDIS_URL: redis://redis:6379/0
+  MINIO_ENDPOINT: http://minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-dramaforge}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Run python scripts/init_env.py first}
+  MINIO_BUCKET: dramaforge
+  SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
+  WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
+  BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
+  BYOK_PRIMARY_KEY_VERSION: ${BYOK_PRIMARY_KEY_VERSION:-local-v1}
+  BYOK_KEYRING: ${BYOK_KEYRING:-}
+  AGNES_ENABLED: ${AGNES_ENABLED:-false}
+  AGNES_API_KEY: ${AGNES_API_KEY:-}
+  AGNES_BASE_URL: ${AGNES_BASE_URL:-https://api.agnes-ai.cn/v1}
+  AGNES_IMAGE_MODEL: ${AGNES_IMAGE_MODEL:-agnes-image-2.1-flash}
+  AGNES_VIDEO_MODEL: ${AGNES_VIDEO_MODEL:-agnes-video-v2.0}
+  AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS: ${AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS:-300}
+  AGNES_MAX_CONCURRENT_SUBMISSIONS: ${AGNES_MAX_CONCURRENT_SUBMISSIONS:-1}
+  MINIMAX_ENABLED: ${MINIMAX_ENABLED:-false}
+  MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+  MINIMAX_BASE_URL: ${MINIMAX_BASE_URL:-https://api.minimaxi.com}
+  MINIMAX_IMAGE_MODEL: ${MINIMAX_IMAGE_MODEL:-image-01}
+  MINIMAX_VIDEO_MODEL: ${MINIMAX_VIDEO_MODEL:-MiniMax-H3}
+  VOLCENGINE_ENABLED: ${VOLCENGINE_ENABLED:-false}
+  VOLCENGINE_API_KEY: ${VOLCENGINE_API_KEY:-}
+  VOLCENGINE_BASE_URL: ${VOLCENGINE_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+  VOLCENGINE_IMAGE_MODEL: ${VOLCENGINE_IMAGE_MODEL:-doubao-seedream-4-0-250828}
+  VOLCENGINE_VIDEO_MODEL: ${VOLCENGINE_VIDEO_MODEL:-doubao-seedance-2-0-260128}
+  REFERENCE_PUBLIC_BASE_URL: ${REFERENCE_PUBLIC_BASE_URL:-}
+  REFERENCE_TOKEN_TTL_SECONDS: ${REFERENCE_TOKEN_TTL_SECONDS:-3600}
+  HTTP_PROXY: ${HTTP_PROXY:-}
+  HTTPS_PROXY: ${HTTPS_PROXY:-}
+  NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1},postgres,redis,minio,litellm,api,worker,frontend
+  LITELLM_GATEWAY_URL: ${LITELLM_GATEWAY_URL:-http://litellm:4000}
+  LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+  LITELLM_LOGICAL_MODELS: ${LITELLM_LOGICAL_MODELS:-script-quality,script-fast}
+  DIRECTOR_QUEUE_NAME: ${DIRECTOR_QUEUE_NAME:-dramaforge:director}
+
 services:
   postgres:
     logging: *default-logging
     image: postgres:15-alpine
-    # Six DramaForge processes plus the director checkpoint pools share this
-    # instance; per-role pool ceilings (DB_POOL_SIZE/DB_MAX_OVERFLOW below)
-    # stay well under this budget (backend-review 1.4).
+    # The API, proxy and four worker processes share this connection budget.
     command: ["postgres", "-c", "max_connections=160"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-dramaforge}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python scripts/init_env.py first}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-dramaforge_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}
+      LITELLM_DB_PASSWORD: ${LITELLM_DB_PASSWORD:?Run python scripts/init_env.py first}
       POSTGRES_DB: ${POSTGRES_DB:-dramaforge}
     volumes:
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-databases.sql:ro
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -61,62 +111,20 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  # LiteLLM Proxy (fix spec §4.1/§6/§11). Official BerriAI image, pinned. The
-  # Fixed LLM deployments, no automatic replay or cross-model fallback.
-  # DramaForge uses HTTP, never the LiteLLM SDK. Proxy failure does not gate
-  # API/media startup; only Proxy shares the isolated egress namespace.
-  litellm-db:
-    logging: *default-logging
-    image: postgres:15-alpine
-    environment:
-      POSTGRES_USER: litellm
-      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?Run python scripts/init_env.py first}
-      POSTGRES_DB: litellm
-    volumes:
-      - litellm_db_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    restart: unless-stopped
-
-  litellm-network:
-    logging: *default-logging
-    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
-    user: "0:0"
-    entrypoint: ["python", "-m", "app.providers.litellm_gateway.network_guard"]
-    environment:
-      LITELLM_EGRESS_ALLOWED_ORIGINS: ${LITELLM_EGRESS_ALLOWED_ORIGINS:-[]}
-      LITELLM_EGRESS_TRUSTED_NETWORKS: ${LITELLM_EGRESS_TRUSTED_NETWORKS:-[]}
-      LITELLM_DB_HOST: litellm-db
-      LITELLM_PINNED_HOSTS_FILE: /run/litellm-pins/hosts
-    volumes:
-      - litellm_pinned_hosts:/run/litellm-pins
-    cap_drop: [ALL]
-    cap_add: [NET_ADMIN]
-    security_opt: ["no-new-privileges:true"]
-    read_only: true
-    tmpfs: ["/tmp"]
-    healthcheck:
-      test: ["CMD", "python", "-c", "from pathlib import Path; assert Path('/tmp/egress-ready').exists()"]
-      interval: 3s
-      timeout: 3s
-      retries: 10
-    networks:
-      default:
-        aliases: [litellm]
-    restart: unless-stopped
 
   litellm:
     logging: *default-logging
-    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.96.0@sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672}
-    network_mode: service:litellm-network
+    image: ${DRAMAFORGE_PROXY_IMAGE:-dramaforge-proxy:dev}
+    init: true
     cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETPCAP, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     environment:
-      DATABASE_URL: postgresql://litellm:${LITELLM_DB_PASSWORD:?Run python scripts/init_env.py first}@litellm-db:5432/litellm
+      LITELLM_EGRESS_ALLOWED_ORIGINS: ${LITELLM_EGRESS_ALLOWED_ORIGINS:-[]}
+      LITELLM_EGRESS_TRUSTED_NETWORKS: ${LITELLM_EGRESS_TRUSTED_NETWORKS:-[]}
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+      LITELLM_MODEL_ADMIN_KEY: ${LITELLM_MODEL_ADMIN_KEY:-}
+      DATABASE_URL: postgresql://litellm:${LITELLM_DB_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/litellm
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Run python scripts/init_env.py first}
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?Set and preserve a stable LiteLLM salt before DB model writes}
       STORE_MODEL_IN_DB: "True"
@@ -135,125 +143,32 @@ services:
       LITELLM_SCRIPT_FAST_API_KEY: ${LITELLM_SCRIPT_FAST_API_KEY:-}
       LITELLM_SCRIPT_FAST_MOCK_RESPONSE: ${LITELLM_SCRIPT_FAST_MOCK_RESPONSE:-}
     volumes:
-      - type: volume
-        source: litellm_pinned_hosts
-        target: /etc/hosts
-        read_only: true
-        volume:
-          subpath: hosts
       - ./infra/litellm/config.yaml:/app/config.yaml:ro
       - ./infra/litellm:/etc/dramaforge-litellm:ro
     command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
     depends_on:
-      litellm-network:
-        condition: service_healthy
-      litellm-db:
+      postgres:
         condition: service_healthy
     healthcheck:
       # liveliness only — never probe /health (may hit models + cost, §12).
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:4000/health/liveliness')"]
+      test: ["CMD", "python", "-c", "from pathlib import Path; assert Path('/tmp/dramaforge-proxy-ready').is_file(); import urllib.request;urllib.request.urlopen('http://localhost:4000/health/liveliness')"]
       interval: 10s
       timeout: 5s
       retries: 10
     restart: unless-stopped
 
-  litellm-bootstrap:
-    logging: *default-logging
-    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.96.0@sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672}
-    network_mode: service:litellm-network
-    entrypoint: ["python", "/etc/dramaforge-litellm/bootstrap_keys.py"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Run python scripts/init_env.py first}
-      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
-      LITELLM_MODEL_ADMIN_KEY: ${LITELLM_MODEL_ADMIN_KEY:-}
-    volumes:
-      - ./infra/litellm:/etc/dramaforge-litellm:ro
-    depends_on:
-      litellm:
-        condition: service_healthy
-
-  migrate:
-    logging: *default-logging
-    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
-    environment:
-      APP_ENV: ${APP_ENV:-development}
-      DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dramaforge}:${POSTGRES_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
-      WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
-      BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
-      BYOK_PRIMARY_KEY_VERSION: ${BYOK_PRIMARY_KEY_VERSION:-local-v1}
-      BYOK_KEYRING: ${BYOK_KEYRING:-}
-    command: ["alembic", "upgrade", "head"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-
   api:
     logging: *default-logging
     image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
     environment:
-      APP_ENV: ${APP_ENV:-development}
-      RUNTIME_ADMISSION_MODE: ${RUNTIME_ADMISSION_MODE:-normal}
-      DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-dramaforge_app}:${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      DATABASE_SSL: ${DATABASE_SSL:-false}
+      <<: *runtime-env
       DB_POOL_SIZE: ${API_DB_POOL_SIZE:-20}
-      PROVIDER_BASE_URL_ALLOW_PRIVATE: ${PROVIDER_BASE_URL_ALLOW_PRIVATE:-false}
-      PROVIDER_TRUSTED_HTTP_NETWORKS: ${PROVIDER_TRUSTED_HTTP_NETWORKS:-}
       DB_MAX_OVERFLOW: ${API_DB_MAX_OVERFLOW:-10}
-      DIRECTOR_RUNTIME_ENGINE: langgraph
-      DIRECTOR_RUNTIME_LEASE_SECONDS: ${DIRECTOR_RUNTIME_LEASE_SECONDS:-300}
-      DIRECTOR_RUNTIME_HEARTBEAT_SECONDS: ${DIRECTOR_RUNTIME_HEARTBEAT_SECONDS:-30}
-      DIRECTOR_CHECKPOINT_DATABASE_URL: postgresql://${DIRECTOR_CHECKPOINT_USER:-dramaforge_director_checkpoint}:${DIRECTOR_CHECKPOINT_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      REDIS_URL: redis://redis:6379/0
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-dramaforge}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Run python scripts/init_env.py first}
-      MINIO_BUCKET: dramaforge
-      SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
-      WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
-      BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
-      BYOK_PRIMARY_KEY_VERSION: ${BYOK_PRIMARY_KEY_VERSION:-local-v1}
-      BYOK_KEYRING: ${BYOK_KEYRING:-}
       PUBLIC_REGISTRATION_ENABLED: ${PUBLIC_REGISTRATION_ENABLED:-false}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       CORS_ORIGINS: ${DRAMAFORGE_PUBLIC_ORIGIN:-http://localhost:8080}
-      AGNES_ENABLED: ${AGNES_ENABLED:-false}
-      AGNES_API_KEY: ${AGNES_API_KEY:-}
-      AGNES_BASE_URL: ${AGNES_BASE_URL:-https://api.agnes-ai.cn/v1}
-      AGNES_IMAGE_MODEL: ${AGNES_IMAGE_MODEL:-agnes-image-2.1-flash}
-      AGNES_VIDEO_MODEL: ${AGNES_VIDEO_MODEL:-agnes-video-v2.0}
-      AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS: ${AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS:-300}
-      AGNES_MAX_CONCURRENT_SUBMISSIONS: ${AGNES_MAX_CONCURRENT_SUBMISSIONS:-1}
-      MINIMAX_ENABLED: ${MINIMAX_ENABLED:-false}
-      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
-      MINIMAX_BASE_URL: ${MINIMAX_BASE_URL:-https://api.minimaxi.com}
-      MINIMAX_IMAGE_MODEL: ${MINIMAX_IMAGE_MODEL:-image-01}
-      MINIMAX_VIDEO_MODEL: ${MINIMAX_VIDEO_MODEL:-MiniMax-H3}
-      VOLCENGINE_ENABLED: ${VOLCENGINE_ENABLED:-false}
-      VOLCENGINE_API_KEY: ${VOLCENGINE_API_KEY:-}
-      VOLCENGINE_BASE_URL: ${VOLCENGINE_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-      VOLCENGINE_IMAGE_MODEL: ${VOLCENGINE_IMAGE_MODEL:-doubao-seedream-4-0-250828}
-      VOLCENGINE_VIDEO_MODEL: ${VOLCENGINE_VIDEO_MODEL:-doubao-seedance-2-0-260128}
-      REFERENCE_PUBLIC_BASE_URL: ${REFERENCE_PUBLIC_BASE_URL:-}
-      REFERENCE_TOKEN_TTL_SECONDS: ${REFERENCE_TOKEN_TTL_SECONDS:-3600}
-      HTTP_PROXY: ${HTTP_PROXY:-}
-      HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1},postgres,redis,minio,litellm,litellm-db,api,dispatcher,worker-default,worker-heavy,frontend
-      LITELLM_GATEWAY_URL: ${LITELLM_GATEWAY_URL:-http://litellm:4000}
-      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
       LITELLM_MODEL_ADMIN_KEY: ${LITELLM_MODEL_ADMIN_KEY:-}
-      LITELLM_LOGICAL_MODELS: ${LITELLM_LOGICAL_MODELS:-script-quality,script-fast}
     depends_on:
-      database-bootstrap:
-        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -270,7 +185,33 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]
+    command: ["sh", "-ec", "python -m app.prepare_database && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log --no-proxy-headers"]
+
+  worker:
+    logging: *default-logging
+    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
+    init: true
+    environment:
+      <<: *runtime-env
+      ARQ_DEFAULT_QUEUE_NAME: ${ARQ_DEFAULT_QUEUE_NAME:-dramaforge:default}
+      ARQ_HEAVY_QUEUE_NAME: ${ARQ_HEAVY_QUEUE_NAME:-dramaforge:heavy}
+      ARQ_HEAVY_MAX_JOBS: ${ARQ_HEAVY_MAX_JOBS:-4}
+      DB_POOL_SIZE: ${WORKER_DB_POOL_SIZE:-4}
+      DB_MAX_OVERFLOW: ${WORKER_DB_MAX_OVERFLOW:-2}
+      OUTBOX_DISPATCH_INTERVAL_SECONDS: ${OUTBOX_DISPATCH_INTERVAL_SECONDS:-1}
+    depends_on:
+      api:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["python", "-m", "app.workers.supervisor"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    stop_grace_period: 60s
+    restart: unless-stopped
 
   frontend:
     logging: *default-logging
@@ -296,304 +237,6 @@ services:
       retries: 10
     restart: unless-stopped
 
-  database-bootstrap:
-    logging: *default-logging
-    image: postgres:15-alpine
-    environment:
-      PGHOST: postgres
-      PGPORT: 5432
-      PGDATABASE: ${POSTGRES_DB:-dramaforge}
-      PGUSER: ${POSTGRES_USER:-dramaforge}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?Run python scripts/init_env.py first}
-      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-dramaforge_app}
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}
-      DIRECTOR_CHECKPOINT_USER: ${DIRECTOR_CHECKPOINT_USER:-dramaforge_director_checkpoint}
-      DIRECTOR_CHECKPOINT_PASSWORD: ${DIRECTOR_CHECKPOINT_PASSWORD:?Run python scripts/init_env.py first}
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-    command:
-      - sh
-      - -ec
-      - |
-        psql --set=ON_ERROR_STOP=1 --set=app_user="$$POSTGRES_APP_USER" --set=app_password="$$POSTGRES_APP_PASSWORD" --set=checkpoint_user="$$DIRECTOR_CHECKPOINT_USER" --set=checkpoint_password="$$DIRECTOR_CHECKPOINT_PASSWORD" <<'SQL'
-        SELECT format('ALTER ROLE %I LOGIN NOINHERIT NOBYPASSRLS PASSWORD %L', :'app_user', :'app_password') \gexec
-        SELECT format('ALTER ROLE %I LOGIN NOINHERIT NOBYPASSRLS PASSWORD %L', :'checkpoint_user', :'checkpoint_password') WHERE :'checkpoint_password' <> '' \gexec
-        SQL
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-
-  maintenance:
-    logging: *default-logging
-    profiles: ["maintenance"]
-    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
-    working_dir: /workspace
-    volumes:
-      - ./:/workspace:ro
-      - ./tmp:/workspace/tmp
-    environment:
-      APP_ENV: ${APP_ENV:-development}
-      DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dramaforge}:${POSTGRES_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-dramaforge}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Run python scripts/init_env.py first}
-      MINIO_BUCKET: dramaforge
-      SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
-      WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
-      BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
-      P0_BACKUP_FERNET_KEY: ${P0_BACKUP_FERNET_KEY:-}
-      MAINTENANCE_CHECKPOINT_DATABASE_URL: ${MAINTENANCE_CHECKPOINT_DATABASE_URL:-postgresql://${POSTGRES_USER:-dramaforge}:${POSTGRES_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}}
-      MAINTENANCE_PROXY_DATABASE_URL: postgresql://litellm:${LITELLM_DB_PASSWORD:?Run python scripts/init_env.py first}@litellm-db:5432/litellm
-    depends_on:
-      postgres:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    entrypoint: ["python", "/workspace/scripts/p0_backup_restore.py"]
-
-  dispatcher:
-    logging: *default-logging
-    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
-    environment:
-      APP_ENV: ${APP_ENV:-development}
-      RUNTIME_ADMISSION_MODE: ${RUNTIME_ADMISSION_MODE:-normal}
-      DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-dramaforge_app}:${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      DATABASE_SSL: ${DATABASE_SSL:-false}
-      DB_POOL_SIZE: ${DISPATCHER_DB_POOL_SIZE:-3}
-      PROVIDER_BASE_URL_ALLOW_PRIVATE: ${PROVIDER_BASE_URL_ALLOW_PRIVATE:-false}
-      PROVIDER_TRUSTED_HTTP_NETWORKS: ${PROVIDER_TRUSTED_HTTP_NETWORKS:-}
-      DB_MAX_OVERFLOW: ${DISPATCHER_DB_MAX_OVERFLOW:-2}
-      REDIS_URL: redis://redis:6379/0
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-dramaforge}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Run python scripts/init_env.py first}
-      MINIO_BUCKET: dramaforge
-      SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
-      WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
-      BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
-      BYOK_PRIMARY_KEY_VERSION: ${BYOK_PRIMARY_KEY_VERSION:-local-v1}
-      BYOK_KEYRING: ${BYOK_KEYRING:-}
-      OUTBOX_DISPATCH_INTERVAL_SECONDS: ${OUTBOX_DISPATCH_INTERVAL_SECONDS:-1}
-    depends_on:
-      database-bootstrap:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    healthcheck:
-      test: ["CMD", "python", "-c", "from app.shared.runtime_admission import read_ready;read_ready('dispatcher');import socket;s=socket.create_connection(('redis',6379),3);s.sendall(b'*1\\r\\n$4\\r\\nPING\\r\\n');assert b'PONG' in s.recv(64)"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-    command: ["python", "-m", "app.workers.dispatcher"]
-
-  worker-default:
-    logging: *default-logging
-    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
-    environment:
-      APP_ENV: ${APP_ENV:-development}
-      RUNTIME_ADMISSION_MODE: ${RUNTIME_ADMISSION_MODE:-normal}
-      DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-dramaforge_app}:${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      DATABASE_SSL: ${DATABASE_SSL:-false}
-      DB_POOL_SIZE: ${WORKER_DB_POOL_SIZE:-10}
-      PROVIDER_BASE_URL_ALLOW_PRIVATE: ${PROVIDER_BASE_URL_ALLOW_PRIVATE:-false}
-      PROVIDER_TRUSTED_HTTP_NETWORKS: ${PROVIDER_TRUSTED_HTTP_NETWORKS:-}
-      DB_MAX_OVERFLOW: ${WORKER_DB_MAX_OVERFLOW:-5}
-      REDIS_URL: redis://redis:6379/0
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-dramaforge}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Run python scripts/init_env.py first}
-      SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
-      WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
-      BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
-      BYOK_PRIMARY_KEY_VERSION: ${BYOK_PRIMARY_KEY_VERSION:-local-v1}
-      BYOK_KEYRING: ${BYOK_KEYRING:-}
-      AGNES_ENABLED: ${AGNES_ENABLED:-false}
-      AGNES_API_KEY: ${AGNES_API_KEY:-}
-      AGNES_BASE_URL: ${AGNES_BASE_URL:-https://api.agnes-ai.cn/v1}
-      AGNES_IMAGE_MODEL: ${AGNES_IMAGE_MODEL:-agnes-image-2.1-flash}
-      AGNES_VIDEO_MODEL: ${AGNES_VIDEO_MODEL:-agnes-video-v2.0}
-      AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS: ${AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS:-300}
-      AGNES_MAX_CONCURRENT_SUBMISSIONS: ${AGNES_MAX_CONCURRENT_SUBMISSIONS:-1}
-      MINIMAX_ENABLED: ${MINIMAX_ENABLED:-false}
-      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
-      MINIMAX_BASE_URL: ${MINIMAX_BASE_URL:-https://api.minimaxi.com}
-      MINIMAX_IMAGE_MODEL: ${MINIMAX_IMAGE_MODEL:-image-01}
-      MINIMAX_VIDEO_MODEL: ${MINIMAX_VIDEO_MODEL:-MiniMax-H3}
-      VOLCENGINE_ENABLED: ${VOLCENGINE_ENABLED:-false}
-      VOLCENGINE_API_KEY: ${VOLCENGINE_API_KEY:-}
-      VOLCENGINE_BASE_URL: ${VOLCENGINE_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-      VOLCENGINE_IMAGE_MODEL: ${VOLCENGINE_IMAGE_MODEL:-doubao-seedream-4-0-250828}
-      VOLCENGINE_VIDEO_MODEL: ${VOLCENGINE_VIDEO_MODEL:-doubao-seedance-2-0-260128}
-      REFERENCE_PUBLIC_BASE_URL: ${REFERENCE_PUBLIC_BASE_URL:-}
-      REFERENCE_TOKEN_TTL_SECONDS: ${REFERENCE_TOKEN_TTL_SECONDS:-3600}
-      HTTP_PROXY: ${HTTP_PROXY:-}
-      HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1},postgres,redis,minio,litellm,litellm-db,api,dispatcher,worker-default,worker-heavy,frontend
-      LITELLM_GATEWAY_URL: ${LITELLM_GATEWAY_URL:-http://litellm:4000}
-      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
-      LITELLM_LOGICAL_MODELS: ${LITELLM_LOGICAL_MODELS:-script-quality,script-fast}
-    depends_on:
-      database-bootstrap:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    healthcheck:
-      test: ["CMD", "python", "-c", "from app.shared.runtime_admission import read_ready;read_ready('worker-default');import socket;s=socket.create_connection(('redis',6379),3);s.sendall(b'*1\\r\\n$4\\r\\nPING\\r\\n');assert b'PONG' in s.recv(64)"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-    command:
-      [
-        "sh",
-        "-c",
-        "python -m app.workers.main default && exec arq app.workers.default.WorkerSettings",
-      ]
-    restart: unless-stopped
-
-  worker-director:
-    logging: *default-logging
-    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
-    environment:
-      APP_ENV: ${APP_ENV:-development}
-      RUNTIME_ADMISSION_MODE: ${RUNTIME_ADMISSION_MODE:-normal}
-      DRAMAFORGE_READY_ROLE: worker-director
-      DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-dramaforge_app}:${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      DATABASE_SSL: ${DATABASE_SSL:-false}
-      DB_POOL_SIZE: ${DIRECTOR_WORKER_DB_POOL_SIZE:-4}
-      PROVIDER_BASE_URL_ALLOW_PRIVATE: ${PROVIDER_BASE_URL_ALLOW_PRIVATE:-false}
-      PROVIDER_TRUSTED_HTTP_NETWORKS: ${PROVIDER_TRUSTED_HTTP_NETWORKS:-}
-      DB_MAX_OVERFLOW: ${DIRECTOR_WORKER_DB_MAX_OVERFLOW:-2}
-      DIRECTOR_RUNTIME_ENGINE: langgraph
-      DIRECTOR_RUNTIME_LEASE_SECONDS: ${DIRECTOR_RUNTIME_LEASE_SECONDS:-300}
-      DIRECTOR_RUNTIME_HEARTBEAT_SECONDS: ${DIRECTOR_RUNTIME_HEARTBEAT_SECONDS:-30}
-      DIRECTOR_CHECKPOINT_DATABASE_URL: postgresql://${DIRECTOR_CHECKPOINT_USER:-dramaforge_director_checkpoint}:${DIRECTOR_CHECKPOINT_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      REDIS_URL: redis://redis:6379/0
-      DIRECTOR_QUEUE_NAME: ${DIRECTOR_QUEUE_NAME:-dramaforge:director}
-      SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
-      WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
-      BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
-      BYOK_PRIMARY_KEY_VERSION: ${BYOK_PRIMARY_KEY_VERSION:-local-v1}
-      BYOK_KEYRING: ${BYOK_KEYRING:-}
-      AGNES_ENABLED: "false"
-      # The director submits authorised text via the internal Proxy with a data-plane key.
-      LITELLM_GATEWAY_URL: ${LITELLM_GATEWAY_URL:-http://litellm:4000}
-      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
-    depends_on:
-      database-bootstrap:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    command: ["arq", "app.workers.director.WorkerSettings"]
-    healthcheck:
-      test: ["CMD", "python", "-m", "app.workers.healthcheck"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  worker-heavy:
-    logging: *default-logging
-    image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
-    environment:
-      APP_ENV: ${APP_ENV:-development}
-      RUNTIME_ADMISSION_MODE: ${RUNTIME_ADMISSION_MODE:-normal}
-      DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-dramaforge_app}:${POSTGRES_APP_PASSWORD:?Run python scripts/init_env.py first}@postgres:5432/${POSTGRES_DB:-dramaforge}
-      DATABASE_SSL: ${DATABASE_SSL:-false}
-      DB_POOL_SIZE: ${HEAVY_DB_POOL_SIZE:-5}
-      PROVIDER_BASE_URL_ALLOW_PRIVATE: ${PROVIDER_BASE_URL_ALLOW_PRIVATE:-false}
-      PROVIDER_TRUSTED_HTTP_NETWORKS: ${PROVIDER_TRUSTED_HTTP_NETWORKS:-}
-      DB_MAX_OVERFLOW: ${HEAVY_DB_MAX_OVERFLOW:-5}
-      REDIS_URL: redis://redis:6379/0
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-dramaforge}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Run python scripts/init_env.py first}
-      SESSION_SECRET: ${SESSION_SECRET:?Run python scripts/init_env.py first}
-      WORKER_TOKEN: ${WORKER_TOKEN:?Run python scripts/init_env.py first}
-      BYOK_FERNET_KEY: ${BYOK_FERNET_KEY:?Run python scripts/init_env.py first}
-      BYOK_PRIMARY_KEY_VERSION: ${BYOK_PRIMARY_KEY_VERSION:-local-v1}
-      BYOK_KEYRING: ${BYOK_KEYRING:-}
-      ARQ_HEAVY_MAX_JOBS: ${ARQ_HEAVY_MAX_JOBS:-4}
-      AGNES_ENABLED: ${AGNES_ENABLED:-false}
-      AGNES_API_KEY: ${AGNES_API_KEY:-}
-      AGNES_BASE_URL: ${AGNES_BASE_URL:-https://api.agnes-ai.cn/v1}
-      AGNES_IMAGE_MODEL: ${AGNES_IMAGE_MODEL:-agnes-image-2.1-flash}
-      AGNES_VIDEO_MODEL: ${AGNES_VIDEO_MODEL:-agnes-video-v2.0}
-      AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS: ${AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS:-300}
-      AGNES_MAX_CONCURRENT_SUBMISSIONS: ${AGNES_MAX_CONCURRENT_SUBMISSIONS:-1}
-      MINIMAX_ENABLED: ${MINIMAX_ENABLED:-false}
-      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
-      MINIMAX_BASE_URL: ${MINIMAX_BASE_URL:-https://api.minimaxi.com}
-      MINIMAX_IMAGE_MODEL: ${MINIMAX_IMAGE_MODEL:-image-01}
-      MINIMAX_VIDEO_MODEL: ${MINIMAX_VIDEO_MODEL:-MiniMax-H3}
-      VOLCENGINE_ENABLED: ${VOLCENGINE_ENABLED:-false}
-      VOLCENGINE_API_KEY: ${VOLCENGINE_API_KEY:-}
-      VOLCENGINE_BASE_URL: ${VOLCENGINE_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-      VOLCENGINE_IMAGE_MODEL: ${VOLCENGINE_IMAGE_MODEL:-doubao-seedream-4-0-250828}
-      VOLCENGINE_VIDEO_MODEL: ${VOLCENGINE_VIDEO_MODEL:-doubao-seedance-2-0-260128}
-      REFERENCE_PUBLIC_BASE_URL: ${REFERENCE_PUBLIC_BASE_URL:-}
-      REFERENCE_TOKEN_TTL_SECONDS: ${REFERENCE_TOKEN_TTL_SECONDS:-3600}
-      HTTP_PROXY: ${HTTP_PROXY:-}
-      HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1},postgres,redis,minio,litellm,litellm-db,api,dispatcher,worker-default,worker-heavy,frontend
-      LITELLM_GATEWAY_URL: ${LITELLM_GATEWAY_URL:-http://litellm:4000}
-      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
-      LITELLM_LOGICAL_MODELS: ${LITELLM_LOGICAL_MODELS:-script-quality,script-fast}
-    depends_on:
-      database-bootstrap:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    healthcheck:
-      test: ["CMD", "python", "-c", "from app.shared.runtime_admission import read_ready;read_ready('worker-heavy');import socket;s=socket.create_connection(('redis',6379),3);s.sendall(b'*1\\r\\n$4\\r\\nPING\\r\\n');assert b'PONG' in s.recv(64)"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-    command:
-      [
-        "sh",
-        "-c",
-        "python -m app.workers.main heavy && exec arq app.workers.heavy.WorkerSettings",
-      ]
-    restart: unless-stopped
-
 volumes:
   postgres_data:
   minio_data:
-  litellm_db_data:
-  litellm_pinned_hosts:

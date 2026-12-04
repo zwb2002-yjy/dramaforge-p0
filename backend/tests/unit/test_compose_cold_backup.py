@@ -62,7 +62,7 @@ def test_capture_must_match_the_running_backend_before_stopping_writers(
     monkeypatch, tmp_path, capture
 ):
     app_image = "sha256:" + "a" * 64
-    services = ("api", "postgres", "litellm-db", "minio")
+    services = ("api", "postgres", "minio")
     rows = {
         role: {"id": role, "service": role, "project": "demo", "image": app_image}
         for role in services
@@ -74,8 +74,8 @@ def test_capture_must_match_the_running_backend_before_stopping_writers(
 
     def docker(*args):
         if args[0] == "compose":
-            assert args[-5:] == ("--profile", "maintenance", "config", "--format", "json")
-            return json.dumps({"services": {"maintenance": {"image": capture}}})
+            assert args[-3:] == ("config", "--format", "json")
+            return json.dumps({"services": {"api": {"image": capture}}})
         assert args == ("image", "inspect", "--format", "{{.Id}}", capture)
         return capture
 
@@ -86,11 +86,11 @@ def test_capture_must_match_the_running_backend_before_stopping_writers(
                 project="demo",
                 compose_file=[base],
                 postgres="postgres",
-                proxy_db="litellm-db",
+                proxy_db="postgres",
                 minio="minio",
                 checkpoint_db=None,
                 api="api",
-                maintenance="maintenance",
+                maintenance="api",
             ),
             expected_app_image=app_image,
         )

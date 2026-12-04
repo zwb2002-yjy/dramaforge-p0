@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
 
@@ -39,9 +39,10 @@ def _pinned_images(images: Mapping[str, str], directory: Path | None = None) -> 
         yield pin
 
 
-def _docker(*args: str, data: str | None = None) -> str:
+def _docker(*args: str, data: str | None = None, environment: dict[str, str] | None = None) -> str:
     result = subprocess.run(
         ["docker", *args],
+        env=environment,
         input=data,
         stdin=subprocess.DEVNULL if data is None else None,
         capture_output=True,
@@ -81,6 +82,7 @@ def _containers() -> dict[str, dict[str, Any]]:
             "{{.Image}}",
             '{{index .Config.Labels "com.docker.compose.project"}}',
             '{{index .Config.Labels "com.docker.compose.service"}}',
+            '{{index .Config.Labels "com.docker.compose.oneoff"}}',
             "{{.State.Status}}",
             "{{.HostConfig.NetworkMode}}",
             "{{json .Mounts}}",
@@ -112,6 +114,7 @@ def _containers() -> dict[str, dict[str, Any]]:
             image,
             project,
             service,
+            oneoff,
             state,
             mode,
             mounts,
@@ -127,6 +130,7 @@ def _containers() -> dict[str, dict[str, Any]]:
             image=image,
             project=project,
             service=service,
+            oneoff=oneoff.lower() == "true",
             state=state,
             mode=mode,
             mounts=json.loads(mounts),
@@ -215,7 +219,9 @@ def _scope(
 
 def _service(rows: dict[str, dict[str, Any]], project: str, service: str) -> dict[str, Any]:
     matched = [
-        row for row in rows.values() if row["project"] == project and row["service"] == service
+        row
+        for row in rows.values()
+        if row["project"] == project and row["service"] == service and not row.get("oneoff")
     ]
     if len(matched) != 1:
         raise ColdBackupError(f"expected one project container for {service}")
@@ -223,11 +229,6 @@ def _service(rows: dict[str, dict[str, Any]], project: str, service: str) -> dic
 
 
 def _stop_writer(row: dict[str, Any]) -> set[int]:
-    # These two Python PID 1 implementations handle SIGINT (asyncio.run unwinds
-    # tasks; signal.pause is interrupted). Their defaults do not handle SIGTERM.
-    if row["service"] in {"dispatcher", "litellm-network"}:
-        _docker("stop", "--signal", "SIGINT", "--time", "75", row["id"])
-        return {0, 130}
     _docker("stop", "--time", "75", row["id"])
     return {0, 143}
 
@@ -478,15 +479,11 @@ def backup(
     }
     if storage["minio"] in (storage["primary"], storage["proxy"]):
         raise ColdBackupError("object storage must refer to its own service")
-    storage["checkpoint"] = (
-        _service(rows, project, args.checkpoint_db)["id"]
-        if args.checkpoint_db
-        else storage["primary"]
-    )
+    storage["checkpoint"] = storage["primary"]
     app = _service(rows, project, args.api)
     if expected_app_image is not None and app["image"] != expected_app_image:
         raise ColdBackupError("cold backup source application image changed")
-    services = json.loads(_docker(*compose, "--profile", "maintenance", "config", "--format", "json"))[
+    services = json.loads(_docker(*compose, "config", "--format", "json"))[
         "services"
     ]
     capture_image = services.get(args.maintenance, {}).get("image")
@@ -498,10 +495,21 @@ def backup(
     proxy = _service(rows, project, args.proxy)
     expected_sources = {
         "primary": _configured_source(app, "DATABASE_URL"),
-        "checkpoint": _configured_source(app, "DIRECTOR_CHECKPOINT_DATABASE_URL"),
+        "checkpoint": _configured_source(app, "DATABASE_URL"),
         "proxy": _configured_source(proxy, "DATABASE_URL"),
         "minio": _configured_source(app, "MINIO_ENDPOINT", object_store=True),
     }
+    # pg_control_system() identifies the cluster. Only the temporary capture
+    # process receives the admin connection for the two independently dumped databases.
+    pg = services[args.postgres]["environment"]
+    user = quote(pg["POSTGRES_USER"], safe="")
+    password = quote(pg["POSTGRES_PASSWORD"], safe="")
+
+    def capture_dsn(role: str) -> str:
+        source = expected_sources[role]
+        database = quote(source["database"], safe="")
+        return f"postgresql://{user}:{password}@{source['host']}:{source['port']}/{database}"
+
     _, _, protected_paths = _scope(rows, project, storage, stopped=False)
     repo = args.repository.resolve(strict=True)
     staging = args.staging_parent.resolve(strict=True)
@@ -528,21 +536,14 @@ def backup(
         for r in rows.values()
         if r["project"] == project and r["id"] not in storage.values() and r["state"] == "running"
     ]
-    if any(
-        rows[i]["service"] in {"migrate", "database-bootstrap", "litellm-bootstrap", "maintenance"}
-        for i in writer_ids
-    ):
+    if any(rows[i]["oneoff"] for i in writer_ids):
         raise ColdBackupError("another maintenance or migration action is running")
     # Front door first, durable storage last; restart only the same originally running containers.
     priority = [
         "frontend",
         "api",
-        "dispatcher",
-        "worker-default",
-        "worker-director",
-        "worker-heavy",
+        "worker",
         "litellm",
-        "litellm-network",
         "redis",
     ]
     writer_ids.sort(
@@ -602,11 +603,20 @@ def backup(
                     f"{staging}:/capture-staging",
                     "-v",
                     f"{key}:/capture-password:ro",
+                    "-e",
+                    "DATABASE_URL",
+                    "-e",
+                    "MAINTENANCE_PROXY_DATABASE_URL",
                     "--entrypoint",
                     "python",
                     args.maintenance,
                     "-m",
                     "app.maintenance.cold_capture",
+                    environment={
+                        **os.environ,
+                        "DATABASE_URL": capture_dsn("primary"),
+                        "MAINTENANCE_PROXY_DATABASE_URL": capture_dsn("proxy"),
+                    },
                     data=json.dumps(
                         {
                             "storage_ips": ips,
@@ -649,16 +659,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
     parser.add_argument("--compose-file", type=Path, action="append", required=True)
-    parser.add_argument("--checkpoint-db", help="Compose storage service, if separate from primary")
+    parser.add_argument("--env-file", type=Path)
     for field in ("repository", "staging-parent", "password-file", "report"):
         parser.add_argument("--" + field, type=Path, required=True)
     for field, default in (
         ("postgres", "postgres"),
-        ("proxy-db", "litellm-db"),
+        ("proxy-db", "postgres"),
         ("minio", "minio"),
         ("api", "api"),
         ("proxy", "litellm"),
-        ("maintenance", "maintenance"),
+        ("maintenance", "api"),
     ):
         parser.add_argument("--" + field, default=default)
     try:

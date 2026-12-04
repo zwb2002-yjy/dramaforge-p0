@@ -12,6 +12,7 @@ Chat HTTP 合同访问部署指定的内部 Proxy。新文本执行只接受工�
 | 文件 | 作用 |
 |---|---|
 | `config.yaml` | 历史引用/受控恢复使用的 `script-quality` / `script-fast` 别名、DB 与禁止自动重放的策略；旧别名不参与新文本生产 |
+| `Dockerfile` | 在按摘要锁定的 LiteLLM 基础镜像中安装出站规则与启动入口 |
 | `proxy_policy.py` | 在锁定 Proxy 内执行的单部署、零自动重试及 HTTPX 禁止重定向策略 |
 | `quality-config.yaml` | 隔离集成测试的确定性 `mock_response`，不调用外部 Provider |
 | [compatibility.md](compatibility.md) | 当前项目采用的 HTTP 合同、验证入口与限制 |
@@ -26,17 +27,18 @@ Proxy 管理 Key 为 `LITELLM_MASTER_KEY`，后者不透传到 API / Worker。
 
 ## Proxy 出站边界
 
-`litellm-network` 复用后端镜像，只负责自己的 Linux 网络 namespace 防火墙，不持有
-上游凭据或 Master。Proxy 共享该 namespace，移除所有 capabilities；只有 guard 有
-NET_ADMIN，不能修改宿主机或业务 Worker 的防火墙。
+派生镜像在 Proxy 容器自己的 Linux 网络命名空间内设置防火墙。启动入口短暂持有配置
+防火墙及切换身份所需的能力，配置完成后清空 capability bounding set，再以非特权
+用户启动 Proxy。工作台与 Proxy 在同一个 PostgreSQL 实例中使用各自的数据库和登录账号。
 
 `LITELLM_EGRESS_ALLOWED_ORIGINS` 是网络授权的 JSON origin 列表；私网及明文 HTTP
 另须 `LITELLM_EGRESS_TRUSTED_NETWORKS` 的精确 CIDR 授权。它们不登记模型、协议或 Key，
 不替代 Proxy DB 的模型配置。默认无上游出站授权；元数据、回环和共享保留地址不能被授权。
-DNS 的全部答案在启动时检查，规则固定 IP/端口；DNS 改变后失败关闭，须重建 guard 与
-Proxy namespace 来核验新地址。仅数据库、Docker DNS、存活检查有必要的控制面例外。
-
-启动时 guard 将同一批已核准的 IPv4/IPv6 答案用于防火墙及 Proxy 的只读 `/etc/hosts`。该挂载仅含本机名、控制面数据库名和获准的上游名；TLS 仍校验配置中的原主机名。Docker 需要支持 named volume 的文件子路径。标准安装使用 Compose 的健康依赖，先生成映射再启动 Proxy。更新 origin 或 DNS 后，在数据库已就绪时执行 `docker compose up -d --no-deps --force-recreate --wait litellm-network litellm`，让两项服务按依赖顺序重建。仅重启 Proxy 可复用现行映射。映射卷只存已校验的名称和地址，可由 guard 重建。
+启动时核验全部 DNS 答案，用同一批 IPv4 和 IPv6 地址生成防火墙 IP/端口规则与
+`/etc/hosts`。映射仅含本机、数据库及获准上游，TLS 仍校验配置中的原主机名。
+本地 Proxy、Prisma、Docker DNS 和数据库使用必要的控制面规则。更新 origin 或
+DNS 后，在数据库已就绪时执行 `docker compose up -d --no-deps --force-recreate --wait litellm`
+重新核验地址并创建网络命名空间。
 
 Proxy 的 HTTPX/requests/aiohttp 发送禁止跟随重定向，回调强制当前请求 retries=0、无 fallback，并拒绝
 同一 alias 下的多个部署。SDK/Router 自动重试保持关闭；DramaForge 客户端只在明确
@@ -48,13 +50,13 @@ Proxy 固定单 worker；创建模型在原授权依赖之后串行检查 YAML/D
 silent_model 和用户请求级目标/凭据覆盖。G2 管理入口复用现有工作空间连接 API，
 旧历史继续按原修订读取。
 
-`litellm-bootstrap` 是一次性可信运维上下文，仅向本地 Proxy 注册独立的数据与模型管理
-服务 Key，不调用上游、不输出 Key。普通 API 只拿 `LITELLM_MODEL_ADMIN_KEY`，限定模型
+Proxy 启动时经回环地址注册或核验独立的数据与模型管理服务 Key。健康检查要等该步骤完成。
+普通 API 只拿 `LITELLM_MODEL_ADMIN_KEY`，限定模型
 增/查/PATCH/删路径，不能创建 Key 或生成；Worker/浏览器不拿该 Key 或 Master。
 数据 Key 仅有 Chat 与模型列表路由，不开放图片/视频等其他 Proxy 生产入口。
 
 管理逻辑与普通 API 共驻，持有的是受限模型管理 Key，**不是完全进程隔离**；该进程
-被攻破仍会影响其可管理模型，因此继续依赖现有工作空间 owner/RLS、CSRF、受管写入边界
+被攻破仍会影响其可管理模型，因此继续依赖现有工作空间所有者校验、CSRF、受管写入边界
 和网络授权。完整团队管理/独立权限后台不属于此阶段。缺少服务 Key 时明确不可配置，
 不回退 Master。新安装初始化器生成三种不同 Key；既有 Key 权限不匹配时 bootstrap 拒绝
 自动改权，要求受控处理。
@@ -68,8 +70,8 @@ silent_model 和用户请求级目标/凭据覆盖。G2 管理入口复用现有
 从仓库根执行；必须先按部署文档配置已有实例和凭据：
 
 ```bash
-docker compose up -d litellm-db litellm
-docker compose ps litellm-db litellm
+docker compose up -d --wait litellm
+docker compose ps postgres litellm
 docker compose logs --tail 100 litellm
 ```
 

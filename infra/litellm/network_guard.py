@@ -1,19 +1,15 @@
-"""Network-namespace ACL for the separate LiteLLM process, never a model router.
-
-The Proxy shares this container's network namespace without NET_ADMIN. Rules
-pin approved DNS answers and ports before Proxy startup; a new DNS answer is
-denied until this guard is deliberately recreated. No Provider HTTP is sent.
-"""
+"""Install approved destinations before starting the unprivileged LiteLLM proxy."""
 
 from __future__ import annotations
 
+import ctypes
 import ipaddress
 import json
 import os
 import re
-import signal
 import socket
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -100,8 +96,7 @@ def _destinations(pins: dict[tuple[str, int], tuple[str, ...]]) -> list[tuple[st
 
 
 def write_pinned_hosts(path: Path, pins: dict[tuple[str, int], tuple[str, ...]]) -> None:
-    # The Proxy's read-only volume subpath binds this inode. Replacing the file on
-    # restart would leave an already-mounted Proxy reading the old generation.
+    # Docker bind-mounts /etc/hosts. Rewrite its contents in place.
     aliases = {(host, ip) for (host, _), ips in pins.items() for ip in ips}
     lines = ["127.0.0.1 localhost", "::1 localhost ip6-localhost"]
     for host, ip in sorted(aliases):
@@ -158,7 +153,7 @@ def firewall_commands(destinations: list[tuple[str, int]]) -> list[list[str]]:
                         "ACCEPT",
                     ]
                 )
-            # The unauthenticated liveliness check is the only local exception.
+            # The local proxy and Prisma endpoints are used during startup.
             for port in (4000, 4001):
                 commands.append(
                     [
@@ -201,8 +196,6 @@ def firewall_commands(destinations: list[tuple[str, int]]) -> list[list[str]]:
 
 
 def main() -> None:
-    ready = Path("/tmp/egress-ready")
-    ready.unlink(missing_ok=True)
     origins = json.loads(os.environ.get("LITELLM_EGRESS_ALLOWED_ORIGINS", "[]"))
     networks = json.loads(os.environ.get("LITELLM_EGRESS_TRUSTED_NETWORKS", "[]"))
     if not isinstance(origins, list) or not all(isinstance(item, str) for item in origins):
@@ -211,8 +204,11 @@ def main() -> None:
         raise ValueError("LITELLM_EGRESS_TRUSTED_NETWORKS must be a JSON string list")
     pins = approved_origin_pins(origins, networks)
     # Control-plane DB access is separate from upstream model egress grants.
-    database_host = _hostname(os.environ.get("LITELLM_DB_HOST", "litellm-db"))
-    database_port = int(os.environ.get("LITELLM_DB_PORT", "5432"))
+    database = urlsplit(os.environ["DATABASE_URL"])
+    if database.scheme not in {"postgres", "postgresql"} or database.hostname is None:
+        raise ValueError("invalid proxy database endpoint")
+    database_host = _hostname(database.hostname)
+    database_port = database.port if database.port is not None else 5432
     if not 1 <= database_port <= 65535:
         raise ValueError("invalid database port")
     cached = next((ips for (host, _), ips in pins.items() if host == database_host), None)
@@ -229,12 +225,19 @@ def main() -> None:
     pins[database_host, database_port] = database_addresses
     for command in firewall_commands(_destinations(pins)):
         subprocess.run(command, check=True, capture_output=True)
-    hosts_path = os.environ.get("LITELLM_PINNED_HOSTS_FILE")
-    if hosts_path:
-        write_pinned_hosts(Path(hosts_path), pins)
-    ready.write_text("ready\n", encoding="utf-8")
-    print("LiteLLM network namespace policy installed", flush=True)
-    signal.pause()
+    write_pinned_hosts(Path("/etc/hosts"), pins)
+    # The proxy and its subprocesses inherit no capabilities. Only startup can
+    # write the namespace firewall or the pinned host mapping.
+    libc = ctypes.CDLL(None, use_errno=True)
+    for capability in range(int(Path("/proc/sys/kernel/cap_last_cap").read_text()) + 1):
+        if libc.prctl(24, capability, 0, 0, 0) != 0:  # PR_CAPBSET_DROP
+            raise OSError(ctypes.get_errno(), "Cannot drop capability bounding set")
+    if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+        raise OSError(ctypes.get_errno(), "Cannot lock unprivileged execution")
+    os.setgroups([])
+    os.setgid(65532)
+    os.setuid(65532)
+    os.execv(sys.executable, [sys.executable, "/opt/dramaforge/start.py", *sys.argv[1:]])
 
 
 if __name__ == "__main__":
