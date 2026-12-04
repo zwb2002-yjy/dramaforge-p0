@@ -37,7 +37,7 @@ from app.assets.source_processors.contracts import (
 # contract identity changes even where no OCR language is installed.
 PROFILE_SCHEMA_VERSION = 3
 
-TEXT_EXTENSIONS = (".txt",)
+TEXT_EXTENSIONS = (".txt", ".md", ".markdown")
 DELIMITED_EXTENSIONS = (".csv", ".tsv")
 DOCX_EXTENSIONS = (".docx",)
 PDF_EXTENSIONS = (".pdf",)

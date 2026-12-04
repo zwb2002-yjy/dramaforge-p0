@@ -14,12 +14,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import Text, cast, exists, func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.access.projects import ProjectService
 from app.assets.domain_events import emit
+from app.assets.library_index import index_research_revision, lexical_match
+from app.assets.library_models import LibrarySearchChunk
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.research_bodies import claim_keys, content_hash, validate_body
 from app.assets.research_models import (
@@ -391,6 +393,7 @@ class ResearchService:
         result.version += 1
         await self.session.flush()
         await self.session.refresh(result)
+        await index_research_revision(self.session, self.actor.id, result, revision)
         await emit(
             self.session,
             project_id=self.project_id,
@@ -458,6 +461,7 @@ class ResearchService:
         result.version += 1
         await self.session.flush()
         await self.session.refresh(result)
+        await index_research_revision(self.session, self.actor.id, result, revision)
         await emit(
             self.session,
             project_id=self.project_id,
@@ -528,6 +532,7 @@ class ResearchService:
         result.version += 1
         await self.session.flush()
         await self.session.refresh(result)
+        await index_research_revision(self.session, self.actor.id, result, revision)
         await emit(
             self.session,
             project_id=self.project_id,
@@ -593,6 +598,7 @@ class ResearchService:
         result.version += 1
         await self.session.flush()
         await self.session.refresh(result)
+        await index_research_revision(self.session, self.actor.id, result, revision)
         await emit(
             self.session,
             project_id=self.project_id,
@@ -700,16 +706,15 @@ class ResearchService:
         if query:
             if len(query) > 200:
                 raise ValidationAppError("Research query is too long")
-            escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            pattern = f"%{escaped}%"
-            condition.append(
-                exists().where(
-                    ResearchResultRevision.project_id == self.project_id,
-                    ResearchResultRevision.result_id == ResearchResult.id,
-                    ResearchResultRevision.id == ResearchResult.current_revision_id,
-                    cast(ResearchResultRevision.body, Text).ilike(pattern, escape="\\"),
-                )
-            )
+            condition.append(exists().where(
+                LibrarySearchChunk.kind == "research",
+                LibrarySearchChunk.project_id == self.project_id,
+                LibrarySearchChunk.source_id == ResearchResult.id,
+                LibrarySearchChunk.revision_id == ResearchResult.current_revision_id,
+                lexical_match(
+                    query, postgresql=self.session.get_bind().dialect.name == "postgresql",
+                ),
+            ))
         total = int(
             await self.session.scalar(
                 select(func.count()).select_from(ResearchResult).where(*condition)

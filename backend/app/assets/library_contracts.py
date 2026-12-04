@@ -2,10 +2,15 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.access.models import Project
 
 type LibraryScope = Literal["institution", "project"]
 type LibraryKind = Literal["knowledge", "public_asset", "project_file", "research"]
@@ -15,6 +20,7 @@ type LibraryPermission = Literal["ai_reference", "internal_only"]
 
 class SearchHit(BaseModel):
     chunk_id: UUID
+    chunk_index: int = 0
     scope: LibraryScope
     kind: LibraryKind
     source_id: UUID
@@ -41,6 +47,7 @@ class LibraryItem(BaseModel):
     media_type: str | None = None
     preview_item_id: UUID | None = None
     has_original: bool = False
+    can_edit: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,3 +67,8 @@ class EmbeddingPort(Protocol):
     def local_only(self) -> bool: ...
 
     async def embed(self, texts: Sequence[str]) -> Sequence[Sequence[float]]: ...
+
+
+@runtime_checkable
+class ExternalEmbeddingPort(EmbeddingPort, Protocol):
+    async def authorize_destination(self, session: AsyncSession, project: Project) -> bool: ...

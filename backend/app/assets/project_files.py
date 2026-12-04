@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import UUID, uuid4
@@ -18,14 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard
 from app.access.models import Project, User, Workspace
+from app.assets.library_index import IndexedSource, SourcePart, index_source
 from app.assets.models import ProjectFile, ProjectFileRevision
-from app.assets.source_blocks import BlockSource, parse_media_with_blocks, parse_pdf_with_blocks
+from app.assets.source_blocks import BlockSource, parse_original
 from app.assets.source_models import SourceExtraction, SourceFragment
 from app.assets.source_parser import (
     ParsedSource,
     SourceParseError,
-    detect_format,
-    parse_source,
     processor_profile_revision,
     source_upload_limit,
 )
@@ -690,24 +688,10 @@ class ProjectFileService:
         max_new_blocks: int | None,
         on_block: Callable[[dict[str, object]], None] | None,
     ) -> ParsedSource | None:
-        with original.open("rb") as stream:
-            format_kind = detect_format(revision.filename, stream.read(12))
-        if format_kind == "pdf":
-            return await parse_pdf_with_blocks(
-                original, store=self.store, source=source, check_source=check_source,
-                block_deadline=block_deadline, max_new_blocks=max_new_blocks,
-                on_block=on_block,
-            )
-        if format_kind in {"audio", "video"}:
-            return await parse_media_with_blocks(
-                original, extension=PurePosixPath(revision.filename).suffix.lower(),
-                store=self.store, source=source, check_source=check_source,
-                block_deadline=block_deadline, max_new_blocks=max_new_blocks,
-                on_block=on_block,
-            )
-        data = await asyncio.to_thread(original.read_bytes)
-        return await asyncio.to_thread(
-            parse_source, filename=revision.filename, data=data
+        return await parse_original(
+            original, filename=revision.filename, store=self.store, source=source,
+            check_source=check_source, block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+            on_block=on_block,
         )
 
     async def _append_extraction(
@@ -736,8 +720,7 @@ class ProjectFileService:
         )
         self.session.add(extraction)
         await self.session.flush()
-        self.session.add_all(
-            [
+        fragments = [
                 SourceFragment(
                     project_id=self.project_id,
                     extraction_id=extraction.id,
@@ -752,9 +735,23 @@ class ProjectFileService:
                     evidence_meta=fragment.evidence_meta,
                 )
                 for fragment in parsed.fragments
-            ]
-        )
+        ]
+        self.session.add_all(fragments)
         await self.session.flush()
+        await index_source(
+            self.session,
+            IndexedSource(
+                owner_id=self.actor.id, kind="project_file", source_id=item.id,
+                revision_id=revision.id, title=revision.filename, project_id=self.project_id,
+                extraction_id=extraction.id,
+            ),
+            [SourcePart(fragment.text_content, {
+                **fragment.locator, "fragment_id": str(fragment.id),
+                "extraction_id": str(extraction.id), "file_revision_id": str(revision.id),
+                **({"section": fragment.evidence_meta["section"]}
+                   if "section" in fragment.evidence_meta else {}),
+            }) for fragment in fragments],
+        )
         return extraction
 
     async def read_extraction(self, extraction_id: UUID) -> SourceExtraction:

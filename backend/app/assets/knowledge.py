@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import Text, cast, func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User, Workspace
@@ -36,11 +35,21 @@ from app.assets.knowledge_public import (
     shared_revisions,
 )
 from app.assets.knowledge_sources import KnowledgeSources, SourceLinkInput
+from app.assets.library_index import (
+    IndexedSource,
+    SourcePart,
+    index_source,
+    lexical_match,
+    retain_original_index,
+    visible_text,
+)
+from app.assets.library_models import KnowledgeOriginalRecord, LibrarySearchChunk
 from app.assets.research_bodies import content_hash, summary_text
 from app.assets.source_use_models import USE_PURPOSES
 from app.shared.errors import AppError, NotFoundError, ValidationAppError
 
 MAX_SOURCE_LINKS = 20
+DEFAULT_LIBRARY_USES = ["research", "creation", "external_processing", "library_reference"]
 
 
 class KnowledgeConflictError(AppError):
@@ -91,6 +100,16 @@ def _validate_notes(values: list[PublicSourceNote]) -> list[dict[str, object]]:
     if len(values) > 20:
         raise ValidationAppError("Too many public source notes")
     return [canonical_note(asdict(note)) for note in values]
+
+
+def _validate_tags(tags: list[str] | None) -> list[str] | None:
+    if tags is None:
+        return None
+    if len(tags) > 30 or any(
+        not 1 <= len(tag.strip()) <= 60 or not public_text(tag) for tag in tags
+    ):
+        raise ValidationAppError("Invalid library tags")
+    return list(dict.fromkeys(tag.strip() for tag in tags))
 
 
 class KnowledgeService:
@@ -180,11 +199,15 @@ class KnowledgeService:
         kind: str,
         title: str,
         body: object,
-        allowed_uses: list[str],
-        public_source_notes: list[PublicSourceNote],
+        allowed_uses: list[str] | None,
+        public_source_notes: list[PublicSourceNote] | None,
         source_links: list[SourceLinkInput],
         operation: str,
         request_key: str,
+        tags: list[str] | None = None,
+        allow_ai: bool | None = None,
+        original: KnowledgeOriginalRecord | None = None,
+        original_parts: tuple[SourcePart, ...] = (),
     ) -> KnowledgeMutationReceipt:
         if kind not in KNOWLEDGE_KINDS:
             raise ValidationAppError("Unknown knowledge kind")
@@ -196,8 +219,15 @@ class KnowledgeService:
             raise ValidationAppError("Invalid knowledge request key")
         await self._workspace(workspace_id)
         canonical = canonical_body(kind, body)
-        uses = _validate_uses(allowed_uses)
-        notes = _validate_notes(public_source_notes)
+        uses = _validate_uses(
+            allowed_uses if allowed_uses is not None else
+            DEFAULT_LIBRARY_USES if not source_links and allow_ai is not False else [],
+        )
+        notes = _validate_notes(public_source_notes or [])
+        tags = _validate_tags(tags)
+        library_fields = []
+        if tags is not None or allow_ai is not None or original is not None:
+            library_fields.append([tags, allow_ai, original.content_hash if original else None])
         request_hash = _hash(
             [
                 "create",
@@ -208,6 +238,7 @@ class KnowledgeService:
                 notes,
                 operation,
                 [(str(link.project_id), str(link.research_revision_id)) for link in source_links],
+                *library_fields,
             ]
         )
         replay = await self._replay(request_key, request_hash)
@@ -222,6 +253,7 @@ class KnowledgeService:
             kind=kind,
             version=1,
             publication_status="draft",
+            allow_ai=True if allow_ai is None else allow_ai,
         )
         self.session.add(entry)
         await self.session.flush()
@@ -231,6 +263,7 @@ class KnowledgeService:
             entry_id=entry.id,
             number=1,
             title=title,
+            tags=tags or [],
             body=canonical,
             content_hash=content_hash(canonical),
             allowed_uses=uses,
@@ -245,6 +278,10 @@ class KnowledgeService:
         self.session.add(revision)
         await self.session.flush()
         await self.sources.persist(revision.id, links, scopes)
+        if original is not None:
+            original.revision_id = revision.id
+            self.session.add(original)
+        await self._index_saved_entry(entry, revision, original_parts=original_parts)
         entry.current_revision_id = revision.id
         entry.version = 2
         entry.publication_status = status
@@ -260,20 +297,29 @@ class KnowledgeService:
         expected_version: int,
         title: str,
         body: object,
-        allowed_uses: list[str],
-        public_source_notes: list[PublicSourceNote],
+        allowed_uses: list[str] | None,
+        public_source_notes: list[PublicSourceNote] | None,
         source_links: list[SourceLinkInput],
         operation: str,
         request_key: str,
+        tags: list[str] | None = None,
+        allow_ai: bool | None = None,
     ) -> KnowledgeMutationReceipt:
         if operation not in {"save_draft", "publish"}:
             raise ValidationAppError("Invalid knowledge operation")
         if not 1 <= len(title) <= 240 or not 1 <= len(request_key) <= 160 or not public_text(title):
             raise ValidationAppError("Knowledge title or request key is invalid")
         entry = await self._entry(entry_id)
+        selected = self.session.info.get("selected_workspace_id")
+        if selected is not None and selected != entry.workspace_id:
+            raise NotFoundError("knowledge entry not found")
         canonical = canonical_body(entry.kind, body)
-        uses = _validate_uses(allowed_uses)
-        notes = _validate_notes(public_source_notes)
+        requested_uses = _validate_uses(allowed_uses) if allowed_uses is not None else None
+        requested_notes = (
+            _validate_notes(public_source_notes) if public_source_notes is not None else None
+        )
+        tags = _validate_tags(tags)
+        library_fields = [[tags, allow_ai]] if tags is not None or allow_ai is not None else []
         request_hash = _hash(
             [
                 "append",
@@ -281,16 +327,27 @@ class KnowledgeService:
                 expected_version,
                 title,
                 _request_body(entry.kind, canonical),
-                uses,
-                notes,
+                requested_uses,
+                requested_notes,
                 operation,
                 [(str(link.project_id), str(link.research_revision_id)) for link in source_links],
+                *library_fields,
             ]
         )
         replay = await self._replay(request_key, request_hash)
         if replay is not None:
             return self._receipt(entry, replay)
         self._require_decision(entry, expected_version=expected_version)
+        previous = (
+            await self.session.get(KnowledgeRevision, entry.current_revision_id)
+            if entry.current_revision_id is not None else None
+        )
+        uses = requested_uses if requested_uses is not None else [
+            str(value) for value in (previous.allowed_uses if previous else [])
+        ]
+        notes = requested_notes if requested_notes is not None else (
+            list(previous.public_source_notes) if previous else []
+        )
         links, scopes = await self._publication_sources(
             source_links, uses, operation, entry.current_revision_id
         )
@@ -310,6 +367,7 @@ class KnowledgeService:
             entry_id=entry.id,
             number=await self._next_number(entry.id),
             title=title,
+            tags=tags if tags is not None else list(previous.tags if previous else []),
             body=canonical,
             content_hash=content_hash(canonical),
             allowed_uses=uses,
@@ -324,6 +382,9 @@ class KnowledgeService:
         self.session.add(revision)
         await self.session.flush()
         await self.sources.persist(revision.id, links, scopes)
+        await self._index_saved_entry(entry, revision, previous=previous)
+        if allow_ai is not None:
+            entry.allow_ai = allow_ai
         entry.current_revision_id = revision.id
         entry.version = revision.result_entry_version
         entry.publication_status = status
@@ -332,6 +393,32 @@ class KnowledgeService:
         await self.session.refresh(entry)
         await self._emit_decision(entry, revision, operation)
         return self._receipt(entry, revision)
+
+    async def _index_saved_entry(
+        self, entry: KnowledgeEntry, revision: KnowledgeRevision, *,
+        previous: KnowledgeRevision | None = None, original_parts: tuple[SourcePart, ...] = (),
+    ) -> None:
+        (view,) = await shared_revisions(self.session, self.actor.id, entry.kind, [revision])
+        source = IndexedSource(
+            owner_id=self.actor.id, kind="knowledge", source_id=entry.id,
+            revision_id=revision.id, title=view.title, tags=tuple(revision.tags),
+        )
+        original = (
+            await self.session.get(KnowledgeOriginalRecord, previous.id) if previous else None
+        )
+        if original is not None:
+            self.session.add(KnowledgeOriginalRecord(
+                revision_id=revision.id, filename=original.filename, mime_type=original.mime_type,
+                byte_size=original.byte_size, content_hash=original.content_hash,
+                object_key=original.object_key, parser_version=original.parser_version,
+            ))
+            await retain_original_index(
+                self.session, previous_id=original.revision_id, source=source,
+            )
+        else:
+            await index_source(self.session, source, original_parts or (
+                SourcePart(visible_text(view.body), {"kind": "section", "section": "正文"}),
+            ))
 
     async def withdraw(
         self, entry_id: UUID, *, expected_version: int, request_key: str
@@ -498,40 +585,15 @@ class KnowledgeService:
         if query:
             if len(query) > 200:
                 raise ValidationAppError("Knowledge query is too long")
-            escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            pattern = f"%{escaped}%"
-            candidates = (
-                select(KnowledgeEntry, KnowledgeRevision)
-                .join(KnowledgeRevision, KnowledgeRevision.id == KnowledgeEntry.current_revision_id)
-                .where(*condition, KnowledgeRevision.owner_user_id == self.actor.id)
-                .order_by(KnowledgeEntry.created_at.desc(), KnowledgeEntry.id)
-            )
-            if self.session.get_bind().dialect.name == "postgresql":
-                candidates = candidates.where(
-                    cast(KnowledgeRevision.search_text, Text).ilike(pattern, escape="\\"),
-                )
-            # Legacy indexes may contain private text. Only visible projected
-            # matches count, including those before or after the requested page.
-            rows: list[KnowledgeEntry] = []
-            count = 0
-            stream = await self.session.stream(candidates.execution_options(yield_per=64))
-            async for batch in stream.partitions(64):
-                grouped: dict[str, list[KnowledgeRevision]] = defaultdict(list)
-                for entry, revision in batch:
-                    grouped[entry.kind].append(revision)
-                matched: set[UUID] = set()
-                for entry_kind, revisions in grouped.items():
-                    for shared in await shared_revisions(
-                        self.session, self.actor.id, entry_kind, revisions
-                    ):
-                        if shared.matches(query):
-                            matched.add(shared.entry_id)
-                for entry, _ in batch:
-                    if entry.id in matched:
-                        if offset <= count < offset + limit:
-                            rows.append(entry)
-                        count += 1
-            return rows, count
+            condition.append(exists().where(
+                LibrarySearchChunk.kind == "knowledge",
+                LibrarySearchChunk.owner_id == self.actor.id,
+                LibrarySearchChunk.source_id == KnowledgeEntry.id,
+                LibrarySearchChunk.revision_id == KnowledgeEntry.current_revision_id,
+                lexical_match(
+                    query, postgresql=self.session.get_bind().dialect.name == "postgresql",
+                ),
+            ))
         total = int(
             await self.session.scalar(
                 select(func.count()).select_from(KnowledgeEntry).where(*condition)
