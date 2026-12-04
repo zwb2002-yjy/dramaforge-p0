@@ -386,7 +386,7 @@ async def test_phase10_rls_cross_project_negative_pg(pg_session: AsyncSession) -
     project_a = seed["project_a"]
     project_b = seed["project_b"]
 
-    from app.api.v1.editing import list_edit_sessions
+    from app.api.v1.review_editing import list_edit_sessions
 
     owner = seed["user"]
     rows = await list_edit_sessions(project_id=project_a.id, user=owner, session=pg_session)
