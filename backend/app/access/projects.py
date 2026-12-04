@@ -339,14 +339,22 @@ class ProjectService:
     async def get_project_for_owner(self, *, project_id: UUID, actor: User) -> Project:
         return await ProjectAccessGuard(self._session).project(project_id, actor.id)
 
-    async def list_projects_for_owner(self, *, workspace_id: UUID, actor: User) -> list[Project]:
+    async def list_project_profiles(
+        self, *, workspace_id: UUID, actor: User,
+    ) -> list[tuple[Project, ProjectCreativeProfile]]:
         await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id)
-        result = await self._session.execute(
-            select(Project)
+        rows = await self._session.execute(
+            select(Project, ProjectCreativeProfile)
+            .outerjoin(ProjectCreativeProfile, ProjectCreativeProfile.project_id == Project.id)
             .where(Project.workspace_id == workspace_id, Project.deleted_at.is_(None))
             .order_by(Project.created_at.desc(), Project.id)
         )
-        return list(result.scalars().all())
+        projects = []
+        for project, profile in rows.tuples():
+            if profile is None:
+                raise NotFoundError("project creative profile not found")
+            projects.append((project, profile))
+        return projects
 
     async def lock_project_for_deletion(
         self,

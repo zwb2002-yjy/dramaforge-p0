@@ -11,7 +11,6 @@ from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import Field
 from sqlalchemy import func, select
 
-from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
@@ -203,14 +202,6 @@ async def create_project_story_proposal(
         authored_by_owner=True,
     )
     await session.commit()
-    # The request RLS scope is transaction-local.  Re-bind it after commit so
-    # the response can read the proposal items under the application role.
-    await select_access_scope(
-        session,
-        user_id=user.id,
-        workspace_id=project.workspace_id,
-        project_id=project.id,
-    )
     return await _story_proposal_read(session, project_id=project.id, proposal=result.proposal)
 
 
@@ -233,14 +224,6 @@ async def generate_project_story_proposal(
         project=project,
         actor=user,
         request=body,
-    )
-    # Generation commits the turn and proposal. Restore transaction-local RLS
-    # before reading items; otherwise PostgreSQL hides the persisted operations.
-    await select_access_scope(
-        session,
-        user_id=user.id,
-        workspace_id=project.workspace_id,
-        project_id=project.id,
     )
     proposal = await _story_proposal_read(
         session,

@@ -9,7 +9,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 from sqlalchemy import select
 
-from app.access.guard import select_access_scope
 from app.access.models import Project, ProjectCreativeProfile
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact
 from app.access.projects import ProjectService
@@ -161,14 +160,6 @@ async def create_project(
         style_key=body.style_key,
     )
     await session.commit()
-    # ``SET LOCAL`` RLS context is cleared by commit.  Re-apply the new
-    # project's scope before reading the profile for the response.
-    await select_access_scope(
-        session,
-        user_id=user.id,
-        workspace_id=project.workspace_id,
-        project_id=project.id,
-    )
     profile = await _profile_for_project(session, project.id)
     return _project_read(project, profile)
 
@@ -177,24 +168,10 @@ async def create_project(
 async def list_workspace_projects(
     workspace_id: UUID, user: CurrentUser, session: SessionDep
 ) -> list[ProjectRead]:
-    projects = await ProjectService(session).list_projects_for_owner(
-        workspace_id=workspace_id, actor=user
+    projects = await ProjectService(session).list_project_profiles(
+        workspace_id=workspace_id, actor=user,
     )
-    result: list[ProjectRead] = []
-    for project in projects:
-        # Creative profiles are deliberately project-scoped by FORCE RLS.
-        # A workspace-wide profile query therefore sees zero rows. Rebind the
-        # project context for each already-authorized Project before reading
-        # its profile; never weaken the database policy for lobby convenience.
-        await select_access_scope(
-            session,
-            user_id=user.id,
-            workspace_id=workspace_id,
-            project_id=project.id,
-        )
-        profile = await _profile_for_project(session, project.id)
-        result.append(_project_read(project, profile))
-    return result
+    return [_project_read(project, profile) for project, profile in projects]
 
 
 @router.get("/projects/{project_id}", response_model=ProjectRead)
@@ -232,9 +209,6 @@ async def update_project(
             notice=ProjectChanged(project_id=project.id, project_version=project.version),
         )
     await session.commit()
-    await select_access_scope(
-        session, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
-    )
     return _project_read(project, await _profile_for_project(session, project.id))
 
 
