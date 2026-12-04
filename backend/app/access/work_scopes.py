@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
@@ -193,10 +193,12 @@ async def list_resumable_provider_node_run_scopes(
                 )
                 & or_(
                     ProviderOperation.provider_operation_id.is_not(None),
-                    ProviderOperation.response_summary["synchronous_result"][
-                        "schema_version"
-                    ].as_integer()
-                    == 1,
+                    cast(
+                        ProviderOperation.response_summary["synchronous_result"][
+                            "schema_version"
+                        ].as_string(),
+                        String,
+                    ) == "1",
                 ),
                 (ProviderOperation.status == "submission_started")
                 & ProviderOperation.provider_operation_id.is_(None)
