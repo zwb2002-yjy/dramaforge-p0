@@ -25,7 +25,7 @@ from app.api.public_metadata import public_source_metadata
 from app.config import get_settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.production_commands import ExecutionBody
-from app.director.agent_service import (
+from app.director.agent_contracts import (
     AgentAcceptance,
     AgentRequest,
     AgentRequestState,
@@ -33,8 +33,8 @@ from app.director.agent_service import (
     AgentThreadCreate,
     AgentTurnResult,
     AgentUIContext,
-    DirectorAgentService,
 )
+from app.director.agent_service import DirectorAgentService
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import PLAN_COMMAND

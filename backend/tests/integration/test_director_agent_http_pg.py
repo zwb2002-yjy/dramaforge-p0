@@ -1960,9 +1960,9 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
         )
         assert withdrawn.status_code == 200, withdrawn.text
     if case == "public_after_decode":
-        from app.director import agent_service
+        from app.director import turn_lifecycle
 
-        prepare = agent_service.prepare_vision_frame
+        prepare = turn_lifecycle.prepare_vision_frame
 
         async def change_after_decode(source, media_part, store):
             frame = await prepare(source, media_part, store)
@@ -1974,7 +1974,7 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
             assert changed.status_code == 200, changed.text
             return frame
 
-        monkeypatch.setattr(agent_service, "prepare_vision_frame", change_after_decode)
+        monkeypatch.setattr(turn_lifecycle, "prepare_vision_frame", change_after_decode)
     result = await _execute(agent, accepted["turn_id"])
     if case in {
         "withdrawn", "reparsed", "public_revoked", "public_changed", "public_detached",

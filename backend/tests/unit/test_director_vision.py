@@ -14,7 +14,7 @@ from app.access.models import Project, User
 from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.source_use import SourceUseService
 from app.config import Settings
-from app.director.agent_service import AgentRequest, AgentThreadCreate
+from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.invocation_models import DirectorInvocation
 from app.director.text_model import CapabilityTextModel
 from app.director.text_transport import ResolvedAgentTextModel

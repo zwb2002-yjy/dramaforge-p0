@@ -9,8 +9,8 @@ import pytest
 from app.access.models import ProjectCreativeProfile
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
+from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.agent_creative_context import load_agent_creative_context
-from app.director.agent_service import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.creative_compiler import CreativeCapabilityCompiler
