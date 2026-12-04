@@ -676,26 +676,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Acknowledge Unknown Director Agent Turn
-         * @description Close an indeterminate submission after manual review; never resubmits.
-         */
-        post: operations["acknowledge_unknown_director_agent_turn_api_v1_projects__project_id__director_agent_turns__turn_id__acknowledge_unknown_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/retry": {
         parameters: {
             query?: never;
@@ -707,7 +687,7 @@ export interface paths {
         put?: never;
         /**
          * Retry Director Agent Turn
-         * @description Accept one new turn using the persisted intent of a definitively failed turn.
+         * @description Accept a distinct request from the recorded intent and observed turn revision.
          */
         post: operations["retry_director_agent_turn_api_v1_projects__project_id__director_agent_turns__turn_id__retry_post"];
         delete?: never;
@@ -856,6 +836,23 @@ export interface paths {
         };
         /** Get Director Turn */
         get: operations["get_director_turn_api_v1_projects__project_id__director_turns__turn_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/director/turns/{turn_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Director Turn */
+        get: operations["stream_director_turn_api_v1_projects__project_id__director_turns__turn_id__stream_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4323,11 +4320,10 @@ export interface components {
              * @default false
              */
             retry_candidate: boolean;
-            /**
-             * Unknown Acknowledged
-             * @default false
-             */
-            unknown_acknowledged: boolean;
+            /** Submission Check */
+            submission_check?: ("pending" | "unverifiable" | "verified") | null;
+            /** Next Step */
+            next_step?: string | null;
             /** Stop Reason */
             stop_reason?: string | null;
             /** Usage */
@@ -7255,6 +7251,18 @@ export interface components {
             status: string;
             /** Items */
             items: components["schemas"]["DirectorAgentProposalItemRead"][];
+        };
+        /** DirectorAgentRetryBody */
+        DirectorAgentRetryBody: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Request Key */
+            request_key: string;
+            /**
+             * Confirm Unknown Submission
+             * @default false
+             */
+            confirm_unknown_submission: boolean;
         };
         /** DirectorAgentStopBody */
         DirectorAgentStopBody: {
@@ -16715,50 +16723,6 @@ export interface operations {
             };
         };
     };
-    acknowledge_unknown_director_agent_turn_api_v1_projects__project_id__director_agent_turns__turn_id__acknowledge_unknown_post: {
-        parameters: {
-            query?: {
-                workspace_id?: string | null;
-            };
-            header?: {
-                "X-Workspace-Id"?: string | null;
-                "X-CSRF-Token"?: string | null;
-            };
-            path: {
-                project_id: string;
-                turn_id: string;
-            };
-            cookie?: {
-                dramaforge_session?: string | null;
-                dramaforge_csrf?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DirectorAgentStopBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentTurnResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     retry_director_agent_turn_api_v1_projects__project_id__director_agent_turns__turn_id__retry_post: {
         parameters: {
             query?: {
@@ -16779,7 +16743,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DirectorAgentStopBody"];
+                "application/json": components["schemas"]["DirectorAgentRetryBody"];
             };
         };
         responses: {
@@ -17117,6 +17081,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DirectorTurnRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_director_turn_api_v1_projects__project_id__director_turns__turn_id__stream_get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "Last-Event-ID"?: string | null;
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+                turn_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
                 };
             };
             /** @description Validation Error */

@@ -1034,6 +1034,39 @@ export function CreativeDirectionPanel({
     send.mutate({ input });
   }
 
+  function regenerateShotSuggestion() {
+    if (
+      !shotScope ||
+      shotScope.shot.id !== scopedShot ||
+      shotScope.dirty ||
+      submitLock.current ||
+      awaitingReply ||
+      !composerReady ||
+      scopePending
+    )
+      return;
+    const shot = shotScope.shot;
+    const original = [...messages]
+      .reverse()
+      .find((item) => item.turn_id === activityTurnId && item.role === "user")?.content;
+    const prompt = "请根据这条镜头最新保存的内容重新拟定修改建议。";
+    const content =
+      original && prompt.length + original.length + 1 <= 16000
+        ? prompt + "\n" + original
+        : (original ?? prompt);
+    submitLock.current = true;
+    followLatest.current = true;
+    setError(null);
+    send.mutate({
+      input: {
+        intent: "conversation",
+        content,
+        ui_context: { ...subject?.context, selected_refs: [{ kind: "shot", id: shot.id }] },
+        expected_versions: { [`shot:${shot.id}`]: shot.version },
+      },
+    });
+  }
+
   function fillPrompt(prompt: string) {
     setQuestion((current) => {
       const separator = current.endsWith("\n") ? "" : "\n";
@@ -1550,18 +1583,7 @@ export function CreativeDirectionPanel({
         )}
         {retryTurn.isError && <p role="alert">{agentErrorMessage(retryTurn.error)}</p>}
         {!awaitingReply && nextStep && (
-          <Button
-            onClick={() => {
-              setQuestion((value) =>
-                value.trim() && value.trim() !== nextStep
-                  ? value.trimEnd() + "\n" + nextStep
-                  : nextStep,
-              );
-              composerInput.current?.focus();
-            }}
-          >
-            {nextStep}
-          </Button>
+          <Button onClick={() => fillPrompt(nextStep)}>{nextStep}</Button>
         )}
         {turnSummary && (
           <Disclosure title="本轮上下文与用量">
@@ -1616,6 +1638,11 @@ export function CreativeDirectionPanel({
               queryPrefix={["direction-thread", projectId, threadId, "shot-proposal"]}
               enabled
               hideOtherScopes
+              onRegenerate={
+                !awaitingReply && !scopePending && composerReady
+                  ? regenerateShotSuggestion
+                  : undefined
+              }
               onApplied={shotScope.onApplied}
               onReadRefresh={async () => {
                 await queryClient.invalidateQueries({

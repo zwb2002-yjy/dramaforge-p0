@@ -592,6 +592,7 @@ export function AgentProposalCard({
   enabled,
   onApplied,
   onReadRefresh,
+  onRegenerate,
   hideOtherScopes = false,
 }: {
   proposalId: string;
@@ -603,6 +604,7 @@ export function AgentProposalCard({
   enabled: boolean;
   onApplied: () => void;
   onReadRefresh: () => Promise<void>;
+  onRegenerate?: () => void;
   hideOtherScopes?: boolean;
 }) {
   const client = useQueryClient();
@@ -745,6 +747,11 @@ export function AgentProposalCard({
       {stale && (
         <p role="status" data-testid="director-agent-stale">
           镜头版本已变化，请重新核对建议。
+          {onRegenerate && (
+            <Button disabled={!enabled || dirty || decide.isPending} onClick={onRegenerate}>
+              基于最新版本重新生成
+            </Button>
+          )}
         </p>
       )}
       {unverified.length > 0 && (
