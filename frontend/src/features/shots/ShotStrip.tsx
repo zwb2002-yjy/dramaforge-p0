@@ -3,10 +3,13 @@ import { memo, useCallback, useLayoutEffect, useRef } from "react";
 import { Button, NoClickWave } from "../../components/ui";
 import { artifactContentUrl } from "../../lib/api";
 import { nodeRunStatusKind } from "../../lib/runLabels";
-import { shotTypeLabel } from "../../lib/shotLabels";
+import { shotStatusLabel, shotTypeLabel } from "../../lib/shotLabels";
 import type { ShotLite } from "./api";
 
-type TimelineShot = Pick<ShotLite, "id" | "shot_number" | "shot_type" | "duration_seconds"> &
+type TimelineShot = Pick<
+  ShotLite,
+  "id" | "shot_number" | "shot_type" | "duration_seconds" | "status"
+> &
   Partial<Pick<ShotLite, "formal_keyframe_artifact_id" | "formal_video_artifact_id">>;
 
 type ShotStripProps = {
@@ -15,6 +18,7 @@ type ShotStripProps = {
   selectedShotId: string | null;
   onSelectShot: (shotId: string) => void;
   label?: string;
+  showProgress?: boolean;
   traceByShot?: Record<string, unknown[]>;
   /**
    * V2 Canvas-first (UI-1): compact (default) is a navigation strip —
@@ -46,6 +50,7 @@ const ShotStripCard = memo(function ShotStripCard({
   selected,
   risk,
   expanded,
+  showProgress,
   onSelectShot,
 }: {
   projectId?: string;
@@ -53,6 +58,7 @@ const ShotStripCard = memo(function ShotStripCard({
   selected: boolean;
   risk: boolean;
   expanded: boolean;
+  showProgress: boolean;
   onSelectShot: (shotId: string) => void;
 }) {
   return (
@@ -82,6 +88,9 @@ const ShotStripCard = memo(function ShotStripCard({
           <span>{shotTypeLabel(shot.shot_type)}</span>
           {expanded && <small>{durationLabel(shot.duration_seconds)}</small>}
         </span>
+        {showProgress && (
+          <small className="qc-shot-strip-progress">{shotStatusLabel(shot.status)}</small>
+        )}
         {expanded && (
           <span className="qc-shot-strip-status" aria-label="正式状态">
             <em className={shot.formal_keyframe_artifact_id ? "ready" : undefined}>
@@ -98,14 +107,15 @@ const ShotStripCard = memo(function ShotStripCard({
   );
 });
 
-/** Bottom horizontal storyboard strip for one Scene. */
+/** Horizontal storyboard strip for the supplied sequence. */
 export function ShotStrip({
   projectId,
   shots,
   selectedShotId,
   onSelectShot,
   traceByShot = {},
-  label = "镜头时间条",
+  label,
+  showProgress = false,
   expanded = false,
   onToggleExpanded,
 }: ShotStripProps) {
@@ -120,12 +130,12 @@ export function ShotStrip({
       className={`qc-shot-strip-panel${expanded ? " is-expanded" : " is-compact"}`}
       data-testid="shot-strip-panel"
       data-expanded={expanded ? "true" : "false"}
-      aria-label={label}
+      aria-label={label ?? "镜头时间条"}
     >
       <header className="qc-shot-strip-header">
         <div>
           <span className="director-stage-kicker">分镜</span>
-          <strong>场景镜头</strong>
+          <strong>{label ?? "场景镜头"}</strong>
         </div>
         <span>{shots.length} 镜</span>
         {onToggleExpanded && (
@@ -156,6 +166,7 @@ export function ShotStrip({
               selected={shot.id === selectedShotId}
               risk={hasTraceRisk(traceByShot[shot.id] ?? [])}
               expanded={expanded}
+              showProgress={showProgress}
               onSelectShot={selectShot}
             />
           ))}

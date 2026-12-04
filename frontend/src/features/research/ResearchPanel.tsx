@@ -18,8 +18,7 @@ import {
   SectionHeader,
   Textarea,
 } from "../../components/ui";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
-import { focusProjectDirector } from "../../components/workstation/projectNavigation";
+import { AttachToProjectDirector } from "../../components/workstation/StudioSelection";
 import "../../components/workstation/resource-browser.css";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
@@ -125,15 +124,11 @@ export function ResearchPanel({
     enabled: Boolean(selected?.current_revision_id),
     retry: false,
   });
-  const showAttachment = useContext(StudioSelection)?.showAttachment;
-  useEffect(
-    () => () => showAttachment?.(null),
-    [showAttachment, selected?.current_revision_id, selected?.archived_at],
-  );
+  const attachToDirector = useContext(AttachToProjectDirector);
   function attachForDiscussion(prompt: string) {
     const rev = currentRevision.data;
     if (
-      !showAttachment ||
+      !attachToDirector ||
       !selected ||
       selected.archived_at ||
       !rev?.content_hash ||
@@ -141,13 +136,12 @@ export function ResearchPanel({
       rev.result_id !== selected.id
     )
       return;
-    showAttachment({
+    attachToDirector({
       label: `研究版本 ${rev.number} · ${selected.current?.summary || "文化研究"}`,
       research_ref: { result_id: selected.id, revision_id: rev.id, content_hash: rev.content_hash },
       body: rev.body,
       prompt,
     });
-    focusProjectDirector();
   }
   const revisions = useQuery({
     queryKey: queryKeys.research.revisions(projectId, selected?.id),
@@ -449,7 +443,7 @@ export function ResearchPanel({
                 ]}
               />
               <RevisionDetails projectId={projectId} revision={currentRevision.data} />
-              {showAttachment &&
+              {attachToDirector &&
                 selected.current_revision_id === currentRevision.data.id &&
                 currentRevision.data.content_hash &&
                 !selected.archived_at && (

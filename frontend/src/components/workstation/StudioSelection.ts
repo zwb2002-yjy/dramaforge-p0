@@ -40,6 +40,10 @@ export const StudioSelection = createContext<{
   show: (value: StudioMedia | null) => void;
 } | null>(null);
 
+export const AttachToProjectDirector = createContext<((value: StudioAttachment) => void) | null>(
+  null,
+);
+
 export const SetStudioMedia = createContext<((value: StudioMedia | null) => void) | null>(null);
 
 export const StudioSubjectContext = createContext<StudioSubject | null>(null);

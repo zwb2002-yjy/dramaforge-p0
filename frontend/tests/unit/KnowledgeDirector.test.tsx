@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { UiProvider } from "../../src/components/ui";
 import {
+  AttachToProjectDirector,
   StudioSelection,
   type StudioAttachment,
 } from "../../src/components/workstation/StudioSelection";
@@ -26,7 +27,9 @@ function Workspace() {
         show: () => undefined,
       }}
     >
-      <ProjectKnowledgeReferences projectId="p" />
+      <AttachToProjectDirector.Provider value={showAttachment}>
+        <ProjectKnowledgeReferences projectId="p" />
+      </AttachToProjectDirector.Provider>
       <CreativeDirectionPanel projectId="p" />
     </StudioSelection.Provider>
   );
