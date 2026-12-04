@@ -1,8 +1,9 @@
-"""Defensive checks for consuming recorded source facts, using an isolated application role."""
+"""Defensive checks for consuming incomplete source facts in an isolated database."""
 
 import wave
 from uuid import UUID, uuid4
 
+import pytest
 from app.access.models import Project, Workspace
 from app.assets.models import Asset
 from app.assets.public_asset_models import ProjectPublicAssetLink, PublicAssetPublication
@@ -11,7 +12,9 @@ from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.service import GraphService
 from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
-from sqlalchemy import delete, select
+from sqlalchemy import Delete, delete, select, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_asset_adoption_pg import _counts, _display, _eligibility, _from_artifact, _media
 from test_asset_adoption_pg import http_database as http_database
 from test_asset_adoption_pg import pytestmark as pytestmark
@@ -27,6 +30,23 @@ from test_private_asset_edit_pg import (
 from test_private_asset_edit_pg import editor as editor
 from tests.fixtures.private_edit_media import write_private_edit_media
 from tests.fixtures.public_asset_seed import seed_generated_artifact_lineage
+
+
+async def _simulate_missing_receipt(db: AsyncSession, statement: Delete) -> None:
+    """Inject a missing historical fact while preserving the deployed write guard."""
+    async with db.begin():
+        with pytest.raises(DBAPIError) as denied:
+            async with db.begin_nested():
+                await db.execute(statement)
+        assert denied.value.orig.sqlstate == "42501"
+        await db.execute(text(
+            "ALTER TABLE public.artifact_source_uses DISABLE TRIGGER protect_retained_row"
+        ))
+        removed = await db.execute(statement.returning(ArtifactSourceUse.id))
+        assert removed.scalar_one() is not None
+        await db.execute(text(
+            "ALTER TABLE public.artifact_source_uses ENABLE TRIGGER protect_retained_row"
+        ))
 
 
 async def test_adoption_and_editing_allow_new_use_only_while_original_sources_are_complete(world):
@@ -155,11 +175,10 @@ async def test_adoption_and_editing_allow_new_use_only_while_original_sources_ar
     link_id = linked.json()["id"]
     before = await _counts(w)
 
-    # Model a historical migration fixture whose source-revision fact was not carried forward.
-    # No earlier application or media reader is used to create that state.
     async with w.admin() as db:
-        await db.execute(delete(ArtifactSourceUse).where(ArtifactSourceUse.id == edge.id))
-        await db.commit()
+        await _simulate_missing_receipt(
+            db, delete(ArtifactSourceUse).where(ArtifactSourceUse.id == edge.id),
+        )
 
     current = await _eligibility(w, artifact_id=str(result.id))
     assert current["generated_member_count"] == 1 and current["status"] == "restricted"
@@ -344,13 +363,13 @@ async def test_saved_edit_retains_its_identity_but_cannot_use_incomplete_segment
     assert selection["artifact_hash"] == voice.artifact.content_hash
 
     async with w.admin() as db:
-        await db.execute(
+        await _simulate_missing_receipt(
+            db,
             delete(ArtifactSourceUse).where(
                 ArtifactSourceUse.consumer_node_run_id == joined.id,
                 ArtifactSourceUse.input_role == "segment:1",
-            )
+            ),
         )
-        await db.commit()
 
     editor.reads.clear()
     reopened = await w.client.get(session_path)

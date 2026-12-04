@@ -683,6 +683,11 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
     await director.execute_business_flow({}, str(flows[STORY_FLOW_KEY]))
     await director.execute_business_flow({}, media_flow)
 
+    project_operations = (
+        select(ProviderOperation)
+        .join(NodeRun, NodeRun.id == ProviderOperation.node_run_id)
+        .where(NodeRun.project_id == agent.project_id)
+    )
     async with agent.factory() as db:
         await _agent_scope(agent, db)
         nodes = list(
@@ -701,7 +706,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         [generation] = planned_nodes
         assert generation.status == "queued"
         assert generation.input_snapshot["workbench_plan"]["planned_references"] == []
-        assert not list(await db.scalars(select(ProviderOperation)))
+        assert not list(await db.scalars(project_operations))
 
     if outcome in {"withdrawn", "public_withdrawn"}:
         await context.withdraw()
@@ -856,7 +861,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         await jobs.execute_node_run({}, str(generation.id))
         async with agent.factory() as db:
             await _agent_scope(agent, db)
-            current_operations = list(await db.scalars(select(ProviderOperation)))
+            current_operations = list(await db.scalars(project_operations))
             assert [(op.id, op.status) for op in current_operations] == [
                 (original_operation, "unknown_submission")
             ]
