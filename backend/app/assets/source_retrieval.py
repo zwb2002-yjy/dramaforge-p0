@@ -367,8 +367,8 @@ class SourceRetrieval:
             ))
             rows = (await self._session.execute(query.limit(limit).offset(offset))).mappings()
             return [_hit(row) for row in rows], int(total or 0)
-        rows = (await self._session.execute(query)).mappings().all()
-        hits = [_hit(row) for row in rows if await self._director_allows(row)]
+        candidates = (await self._session.execute(query)).mappings().all()
+        hits = [_hit(row) for row in candidates if await self._director_allows(row)]
         return hits[offset:offset + limit], len(hits)
 
 

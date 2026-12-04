@@ -1,5 +1,7 @@
 """Stable, versioned reads shared by the two library views and Director tools."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
