@@ -13,7 +13,7 @@
 
 ## 部署
 
-源码运行需要 Git、Python 3 和 Docker Compose v2。首次安装在新的目录执行，初始化器生成本实例的独立密钥和源码身份。
+源码运行需要 Git、Python 3 和 Docker Compose v2。首次安装在新的目录执行，初始化器生成本实例的独立密钥和源码身份。 安装基线 `0001_initial_schema` 只接收空数据库。迁移历史早于这次重构的实例须先保存原卷和密钥，再在独立目标验证数据转换与恢复，完成切换签收。
 
 ```text
 git clone --branch dev https://github.com/zwb2002-yjy/dramaforge-p0.git
