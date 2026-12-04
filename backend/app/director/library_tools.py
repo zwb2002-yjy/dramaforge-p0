@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Self
+from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -11,7 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.assets.library_contracts import LibraryKind, LibraryScope
 from app.assets.retrieval_embedding import configured_embedding
 from app.config import get_settings
-from app.director.library_citations import LibraryCitation, LibraryReference
+from app.director.library_citations import (
+    LibraryCitation,
+    LibraryReference,
+    validate_library_references,
+)
+from app.shared.errors import AppError
+
+if TYPE_CHECKING:
+    from app.director.agent_sources import AgentSourceBasis
 
 LIBRARY_TOOLS = frozenset({"knowledge_search", "knowledge_read_chunk", "project_reference_list"})
 
@@ -80,15 +88,26 @@ type LibraryRead = LibraryPassages | LibraryReferences
 
 async def read_library(
     session: AsyncSession, *, actor_id: UUID, workspace_id: UUID, project_id: UUID,
-    request: LibraryRequest, allow_external_embedding: bool = False,
+    request: LibraryRequest, query_sources: AgentSourceBasis | None = None,
 ) -> tuple[LibraryRead, list[LibraryReference]]:
     from app.assets.source_retrieval import SourceRetrieval
 
     embedding = (
         configured_embedding(get_settings()) if isinstance(request, KnowledgeSearchInput) else None
     )
-    if embedding is not None and not embedding.local_only and not allow_external_embedding:
-        embedding = None
+    if embedding is not None and not embedding.local_only:
+        # A model may have composed its query from earlier reads. Recheck this
+        # separate outbound use before a query can leave the installation.
+        if query_sources is None or query_sources.origins or query_sources.asset_reads:
+            embedding = None
+        else:
+            try:
+                await validate_library_references(
+                    session, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
+                    refs=query_sources.library_refs, require_egress_declaration=True,
+                )
+            except AppError:
+                embedding = None
     retrieval = SourceRetrieval(
         session, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
         embedding=embedding,

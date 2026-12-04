@@ -80,7 +80,7 @@ async def rank_vectors(
         return []
     external = not embedding.local_only
     if external and (
-        scope.layer != "project" or scope.project_id is None
+        scope.layer == "institution" or scope.project_id is None
         or not isinstance(embedding, ExternalEmbeddingPort)
     ):
         return []
@@ -234,6 +234,7 @@ async def _index_batch(
             progress.after_chunk_id = None
             break
     return batch
+
 
 def _valid_vector(values: Sequence[float]) -> bool:
     return 1 <= len(values) <= 16000 and all(isfinite(value) for value in values) and any(values)

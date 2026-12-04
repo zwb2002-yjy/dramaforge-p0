@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import suppress
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -63,7 +64,7 @@ from app.director.film_revision import (
     FilmRevisionBase,
     read_film_plan_section,
 )
-from app.director.library_citations import select_citations, validate_library_references
+from app.director.library_citations import select_citations
 from app.director.library_tools import (
     KnowledgeSearchInput,
     LibraryRead,
@@ -521,30 +522,18 @@ class ProposalBridge:
             session: AsyncSession, scope: ToolContext, request: LibraryRequest,
         ) -> LibraryRead:
             nonlocal read_sources
-            allow_external_embedding = False
+            query_sources = None
             if (
-                isinstance(request, KnowledgeSearchInput) and request.scope == "project"
+                isinstance(request, KnowledgeSearchInput) and request.scope != "institution"
                 and get_settings().litellm_embedding_location == "external"
             ):
-                # The model may have composed the query from earlier tool output.
-                # A separate outbound destination needs its own source approval.
                 turn = await self._sessions.turn(session, scope.turn_id)
-                basis = read_source_basis(turn.response_summary.get("source_basis"))
-                if not basis.origins and not getattr(basis, "asset_reads", ()):
-                    try:
-                        await validate_library_references(
-                            session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
-                            project_id=scope.project_id, refs=basis.library_refs,
-                            required_uses=frozenset({"research", "external_processing"}),
-                        )
-                    except AppError:
-                        pass
-                    else:
-                        allow_external_embedding = True
+                with suppress(AppError):
+                    query_sources = read_source_basis(turn.response_summary.get("source_basis"))
             result, refs = await read_library(
                 session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
                 project_id=scope.project_id, request=request,
-                allow_external_embedding=allow_external_embedding,
+                query_sources=query_sources,
             )
             read_sources = merge_source_bases(
                 *(AgentSourceBasis(library_refs=(

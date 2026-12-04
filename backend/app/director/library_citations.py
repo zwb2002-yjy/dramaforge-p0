@@ -139,6 +139,7 @@ async def validate_library_references(
     refs: Sequence[LibraryReference],
     required_uses: frozenset[str] = frozenset({"research"}),
     frozen_render: bool = False,
+    require_egress_declaration: bool = False,
 ) -> None:
     from app.assets.source_permissions import require_source_ai
     from app.assets.source_retrieval import SourceRetrieval
@@ -153,6 +154,7 @@ async def validate_library_references(
             await require_source_ai(
                 session, kind=ref.kind, source_id=ref.doc_id, revision_id=ref.revision_id,
                 lock=True, required_uses=required_uses,
+                require_egress_declaration=require_egress_declaration,
             )
             checked.add(doc_revision)
         if (

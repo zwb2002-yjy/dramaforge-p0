@@ -326,10 +326,7 @@ class SourceRetrieval:
                 self._session if session is None else session,
                 kind=row["kind"], source_id=row["source_id"],
                 revision_id=row["revision_id"], lock=lock,
-                required_uses=(
-                    frozenset({"research", "external_processing"}) if external
-                    else frozenset({"research"})
-                ),
+                require_egress_declaration=external,
             )
         except (NotFoundError, ValidationAppError):
             return False

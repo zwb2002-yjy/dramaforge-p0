@@ -130,9 +130,11 @@ class SourcePermissions:
 async def require_source_ai(
     session: AsyncSession, *, kind: SourceKind, source_id: UUID,
     revision_id: UUID | None = None, required_uses: frozenset[str] = frozenset({"research"}),
-    lock: bool = False,
+    lock: bool = False, require_egress_declaration: bool = False,
 ) -> None:
     """Recheck one already-authorized item's exact source before any AI read."""
+    if require_egress_declaration:
+        required_uses = required_uses | {"research", "external_processing"}
     query = _statement(kind, source_id, None)
     if lock and kind != "knowledge":
         query = query.with_for_update(read=True)
@@ -144,6 +146,8 @@ async def require_source_ai(
         if item.detached_at is not None:
             raise ai_disabled()
         if revision_id is None:
+            if require_egress_declaration:
+                raise ai_disabled()
             return
         declaration = await session.scalar(
             select(SourceUseRevision)
@@ -172,9 +176,10 @@ async def require_source_ai(
             )
         ):
             raise ai_disabled()
-        if await research_source_permissions(
+        grants = await research_source_permissions(
             session, item.project_id, {exact}, set(required_uses) | {"research"}, lock=lock,
-        ) is None:
+        )
+        if grants is None or (require_egress_declaration and not grants):
             raise ai_disabled()
     elif isinstance(item, KnowledgeEntry):
         from app.assets.knowledge_sources import KnowledgeSources
@@ -198,7 +203,7 @@ async def require_source_ai(
             stored = await sources.stored({row.id for row in revisions})
             await sources.resolve(
                 {link for links in stored.values() for link in links}, uses=set(required_uses),
-                lock=lock,
+                lock=lock, require_declarations=require_egress_declaration,
             )
         except ValidationAppError as exc:
             raise ai_disabled() from exc
@@ -211,6 +216,9 @@ async def require_source_ai(
             if current.one_or_none() != (item.current_revision_id, item.publication_status, True):
                 raise ai_disabled()
     elif kind == "public_asset":
+        # Publishing a media card grants visibility, not a use for external embedding.
+        if require_egress_declaration:
+            raise ai_disabled()
         publication = await session.get(PublicAssetPublication, source_id, populate_existing=True)
         if (
             publication is None or publication.status != "available"

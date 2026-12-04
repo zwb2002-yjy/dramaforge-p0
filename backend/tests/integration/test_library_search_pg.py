@@ -4,12 +4,24 @@ import json
 from collections.abc import Sequence
 from uuid import uuid4
 
+import httpx
+from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project, User, Workspace
+from app.access.project_data_policy import ProjectDataPolicy
+from app.assets.knowledge import KnowledgeService
 from app.assets.library_models import LibrarySearchChunk, LibrarySearchEmbedding
 from app.assets.library_service import LibraryService
+from app.assets.project_files import ProjectFileService
+from app.assets.research import ResearchService
+from app.assets.retrieval_embedding import GatewayEmbedding
 from app.assets.source_permissions import SourcePermissions
 from app.assets.source_retrieval import SourceRetrieval
+from app.config import Settings
+from app.director.agent_sources import AgentSourceBasis
+from app.director.library_citations import LibraryReference
+from app.director.library_tools import KnowledgeSearchInput, read_library
 from app.shared.production_source_evidence import LibraryContextAccess, MediaContextSourceGrant
+from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -245,6 +257,140 @@ async def test_shared_knowledge_is_rechecked_in_other_owners_production_context(
             assert await lookup.search("石桥", scope="institution", audience="director") == []
             assert not await allowed(live=True)
             assert await allowed(live=False)
+    finally:
+        await engine.dispose()
+        await _drop_database(dbname)
+
+
+async def test_default_director_search_embeds_only_explicitly_permitted_passages(monkeypatch):
+    dbname = f"library_mixed_vector_{uuid4().hex[:12]}"
+    await _create_database(dbname)
+    engine = create_async_engine(_async_url(dbname))
+    try:
+        _alembic(dbname)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        query = "水利记忆检索"
+        institution_text = "碑刻记录旧堤防。"
+        project_text = "义渡闸门详录。"
+        legacy_text = "旧册仅许可馆内阅读。"
+        async with factory.begin() as session:
+            await session.execute(text("CREATE EXTENSION vector WITH SCHEMA public"))
+            owner = User(
+                email=f"mixed-library-{uuid4()}@example.test",
+                display_name="馆员", password_hash="x",
+            )
+            session.add(owner)
+            await session.flush()
+            workspace = Workspace(name="地方馆藏", owner_user_id=owner.id)
+            session.add(workspace)
+            await session.flush()
+            project = Project(
+                workspace_id=workspace.id, name="制作项目", aspect_ratio="16:9",
+                budget_limit=0, allow_external_cloud=True,
+            )
+            destination = ProviderDestinationRevision(
+                workspace_id=workspace.id, binding_ref="test-embedding", revision=1,
+                upstream_origin="https://approved.invalid", processing_location="external",
+                purposes=["research_text"], declaration_hash="a" * 64,
+                configuration_hash="b" * 64, route_manifest={}, created_by=owner.id,
+            )
+            session.add_all([project, destination])
+            await session.flush()
+            await ProjectDataPolicy(session, actor=owner, project=project).put(
+                expected_revision=0, mode="allowlisted",
+                allowed_destination_revision_ids=[str(destination.id)],
+                allowed_purposes=["research_text"],
+            )
+            library = LibraryService(session, actor=owner, workspace_id=workspace.id)
+            institution = await library.save_knowledge(
+                title="馆藏碑刻", text=institution_text, request_key="allowed-institution",
+            )
+            await library.save_knowledge(
+                title="内部档案", text="内部专存原文。", request_key="internal",
+                permission="internal_only",
+            )
+            await KnowledgeService(session, actor=owner).create_entry(
+                workspace_id=workspace.id, kind="summary", title="旧馆藏",
+                body={"text": legacy_text}, allowed_uses=["research"], public_source_notes=None,
+                source_links=[], operation="publish", request_key="legacy",
+            )
+            await ResearchService(session, actor=owner, project_id=project.id).create_result(
+                kind="summary", body={"text": "无来源声明的旧研究。"}, verification="unverified",
+                citations=[], request_key="legacy-research",
+            )
+            files = ProjectFileService(
+                session, store=InMemoryObjectStore(), actor=owner, project_id=project.id,
+            )
+            approved = await files.upload(
+                filename="项目资料.txt", data=project_text.encode(), mime_type="text/plain",
+                request_key="approved-file",
+            )
+            withdrawn = await files.upload(
+                filename="撤权资料.txt", data="后来撤权的原文。".encode(), mime_type="text/plain",
+                request_key="withdrawn-file",
+            )
+            await files.extract(approved.id)
+            await files.extract(withdrawn.id)
+            await SourcePermissions(session, owner).put(
+                "project_file", withdrawn.file_id, allow_ai=False,
+            )
+            actor_id, workspace_id, project_id = owner.id, workspace.id, project.id
+            destination_id = destination.id
+
+        revision = str(uuid4())
+        sent: list[list[str]] = []
+
+        async def simulate(request: httpx.Request) -> httpx.Response:
+            assert request.url.host == "proxy.invalid"
+            if request.method == "GET":
+                return httpx.Response(200, json={
+                    "model": "embedding", "revision": revision, "location": "external",
+                    "origin": "https://approved.invalid", "fingerprint": "a" * 64,
+                })
+            assert request.headers["X-DramaForge-Embedding-Fingerprint"] == "a" * 64
+            inputs = json.loads(request.content)["input"]
+            sent.append(inputs)
+            return httpx.Response(200, json={"data": [
+                {"index": index, "embedding": [1.0, 0.0]} for index, _ in enumerate(inputs)
+            ]})
+
+        settings = Settings(
+            litellm_gateway_url="http://proxy.invalid", litellm_api_key="synthetic",
+            litellm_embedding_model="embedding", litellm_embedding_revision=revision,
+            litellm_embedding_dimensions=2, litellm_embedding_location="external",
+        )
+
+        def embedding(_settings):
+            return GatewayEmbedding(settings, destination_revision_id=destination_id,
+                                    transport=httpx.MockTransport(simulate))
+
+        monkeypatch.setattr("app.director.library_tools.configured_embedding", embedding)
+        request = KnowledgeSearchInput(query=query)
+        async with factory() as reader:
+            lexical = SourceRetrieval(
+                reader, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
+            )
+            assert await lexical.search(query, audience="director") == []
+            result, refs = await read_library(
+                reader, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
+                request=request, query_sources=AgentSourceBasis(),
+            )
+            assert {ref.doc_id for ref in refs} == {institution.source_id, approved.file_id}
+            assert {item.text for item in result.items} == {institution_text, project_text}
+            assert len(sent) == 1 and set(sent[0]) == {query, institution_text, project_text}
+
+            [legacy] = await lexical.search("仅许可馆内阅读", audience="director")
+            blocked, refs = await read_library(
+                reader, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
+                request=request,
+                query_sources=AgentSourceBasis(library_refs=(LibraryReference.passage(legacy),)),
+            )
+            assert blocked.items == [] and refs == [] and len(sent) == 1
+
+            global_page = SourceRetrieval(
+                reader, actor_id=actor_id, workspace_id=workspace_id, embedding=embedding(settings),
+            )
+            assert await global_page.search(query) == [] and len(sent) == 1
     finally:
         await engine.dispose()
         await _drop_database(dbname)
