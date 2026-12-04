@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Badge, Button, Dialog } from "../../components/ui";
@@ -55,7 +56,7 @@ export function SceneMediaGallery({
     shotMatchesFilter(shot, workspace.data?.overview?.[shot.id], filter),
   );
   const shotUrl = (shot: ShotLite) =>
-    "/projects/" + projectId + "/scenes/" + scene.id + "?shotId=" + shot.id;
+    projectWorkspaceHref(projectId, { sceneId: scene.id, shotId: shot.id });
   const open = (shot: ShotLite, kind: Preview["kind"]) => {
     const artifactId =
       kind === "video" ? shot.formal_video_artifact_id : shot.formal_keyframe_artifact_id;
@@ -190,7 +191,12 @@ export function SceneMediaGallery({
                       </a>
                       {(frameId || videoId) && (
                         <a
-                          href={`/projects/${encodeURIComponent(projectId)}/review?shotId=${encodeURIComponent(shot.id)}&from=scenes`}
+                          href={projectWorkspaceHref(projectId, {
+                            tool: "review",
+                            sceneId: scene.id,
+                            shotId: shot.id,
+                            from: "scene",
+                          })}
                           aria-label={`审片镜头 ${shot.shot_number}`}
                         >
                           审片

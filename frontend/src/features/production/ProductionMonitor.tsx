@@ -146,7 +146,12 @@ export function ProductionMonitor({
               <h2>先把故事变成分镜</h2>
               <p>写下想法或导入剧本，确认建议后再制作画面。</p>
             </div>
-            <ActionLink tone="primary" to="/projects/$projectId/script" params={{ projectId }}>
+            <ActionLink
+              tone="primary"
+              to="/projects/$projectId"
+              params={{ projectId }}
+              search={{ tool: "script" }}
+            >
               开始故事剧本
             </ActionLink>
           </section>
@@ -164,18 +169,18 @@ export function ProductionMonitor({
               {nextScene ? (
                 <ActionLink
                   tone="primary"
-                  to="/projects/$projectId/scenes/$sceneId"
-                  params={{ projectId, sceneId: nextScene.id }}
-                  search={{ shotId: nextShot?.id, tool: undefined }}
+                  to="/projects/$projectId"
+                  params={{ projectId }}
+                  search={{ sceneId: nextScene.id, shotId: nextShot?.id, focus: undefined }}
                 >
                   {risky.length > 0 ? "检查风险场景" : "继续制作"}
                 </ActionLink>
               ) : (
                 <ActionLink
                   tone="primary"
-                  to="/projects/$projectId/edit"
+                  to="/projects/$projectId"
                   params={{ projectId }}
-                  search={{ sessionId: undefined }}
+                  search={{ tool: "editing", sessionId: undefined }}
                 >
                   进入剪辑
                 </ActionLink>
@@ -247,7 +252,7 @@ export function ProductionMonitor({
         ) : scenes.length === 0 ? (
           <div className="monitor-empty">
             <p>尚无场景。请在场景工作区创建场景与镜头。</p>
-            <Link to="/projects/$projectId/scenes" params={{ projectId }}>
+            <Link to="/projects/$projectId" search={{}} params={{ projectId }}>
               前往场景工作区
             </Link>
           </div>
@@ -287,9 +292,9 @@ export function ProductionMonitor({
                     <>
                       <Link
                         className="qc-scene-enter monitor-scene-link"
-                        to="/projects/$projectId/scenes/$sceneId"
-                        params={{ projectId, sceneId: scene.id }}
-                        search={{ shotId: undefined, tool: undefined }}
+                        to="/projects/$projectId"
+                        params={{ projectId }}
+                        search={{ sceneId: scene.id, shotId: undefined, focus: undefined }}
                       >
                         <strong>
                           {scene.episode_number}.{scene.scene_number} · {scene.location_name}
@@ -373,9 +378,9 @@ export function ProductionMonitor({
                       </span>
                       {shot && scene ? (
                         <Link
-                          to="/projects/$projectId/scenes/$sceneId"
-                          params={{ projectId, sceneId: scene.id }}
-                          search={{ shotId: shot.id, tool: undefined }}
+                          to="/projects/$projectId"
+                          params={{ projectId }}
+                          search={{ sceneId: scene.id, shotId: shot.id, focus: undefined }}
                         >
                           查看镜头 {shot.shot_number} · {scene.location_name}
                         </Link>

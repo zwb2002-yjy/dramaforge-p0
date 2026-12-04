@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Button, Checkbox, Dialog, Field, ExternalLink } from "../../components/ui";
@@ -149,7 +150,12 @@ export function EditingClipSource({
         {sceneId && shot && (
           <ExternalLink
             type="link"
-            href={`/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}?${new URLSearchParams({ shotId: shot.shotId, editSessionId: sessionId, editClipId: String(clip.id) })}`}
+            href={projectWorkspaceHref(projectId, {
+              sceneId,
+              shotId: shot.shotId,
+              sessionId,
+              clipId: String(clip.id),
+            })}
             onClick={(event) => {
               if (
                 onOpenShot &&

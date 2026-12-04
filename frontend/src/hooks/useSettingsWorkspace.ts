@@ -7,7 +7,10 @@ import {
 import { listWorkspaceProjects, listWorkspaces } from "../features/access/api";
 import { queryKeys } from "../lib/queryKeys";
 
-export function useSettingsWorkspace(onSelect?: (workspaceId: string | null) => void) {
+export function useSettingsWorkspace(
+  onSelect?: (workspaceId: string | null) => void,
+  persistSelection = true,
+) {
   const workspaces = useQuery({
     queryKey: queryKeys.workspace.list(),
     queryFn: listWorkspaces,
@@ -17,11 +20,11 @@ export function useSettingsWorkspace(onSelect?: (workspaceId: string | null) => 
   );
   const selectWorkspace = useCallback(
     (workspaceId: string | null) => {
-      persistSelectedWorkspaceId(workspaceId);
+      if (persistSelection) persistSelectedWorkspaceId(workspaceId);
       setSelectedWorkspaceId(workspaceId);
       onSelect?.(workspaceId);
     },
-    [onSelect],
+    [onSelect, persistSelection],
   );
 
   useEffect(() => {

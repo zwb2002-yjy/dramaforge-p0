@@ -63,9 +63,9 @@ export function SeriesDeliveryPanel({ projectId }: { projectId: string }) {
                     " · 计划外分集"}
                   {episode.edit_session_id && (
                     <ActionLink
-                      to="/projects/$projectId/edit"
+                      to="/projects/$projectId"
                       params={{ projectId }}
-                      search={{ sessionId: episode.edit_session_id }}
+                      search={{ tool: "editing", sessionId: episode.edit_session_id }}
                       tone="ghost"
                     >
                       打开第 {episode.episode_number} 集剪辑

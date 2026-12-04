@@ -1,16 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { UserRound } from "lucide-react";
 import { FormEvent, useState } from "react";
 
-import { Button, Disclosure, Input, MetadataList, PageHeader, Alert } from "../components/ui";
-import { ModelProfileSettings } from "../components/provider/ModelProfileSettings";
-import { ProjectModelSourceSummary } from "../components/provider/ProjectModelSourceSummary";
-import { ModelConnectionSettings } from "../components/provider/ModelConnectionSettings";
-import { useSettingsWorkspace } from "../hooks/useSettingsWorkspace";
-import { AdvancedRecoveryPanel } from "../features/maintenance/AdvancedRecoveryPanel";
-import { ApiError, fetchHealth } from "../lib/api";
-import { setSelectedWorkspaceId as persistSelectedWorkspaceId } from "../lib/navigationPreferences";
+import { Button, Disclosure, Input, MetadataList, PageHeader, Alert } from "../../components/ui";
+import { ModelProfileSettings } from "../../components/provider/ModelProfileSettings";
+import { ProjectModelSourceSummary } from "../../components/provider/ProjectModelSourceSummary";
+import { ModelConnectionSettings } from "../../components/provider/ModelConnectionSettings";
+import { useSettingsWorkspace } from "../../hooks/useSettingsWorkspace";
+import { AdvancedRecoveryPanel } from "../maintenance/AdvancedRecoveryPanel";
+import { ApiError, fetchHealth } from "../../lib/api";
+import { setSelectedWorkspaceId as persistSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import {
   createWorkspace,
   deleteWorkspace,
@@ -18,9 +18,9 @@ import {
   logoutUser,
   renameWorkspace,
   type WorkspaceRead,
-} from "../features/access/api";
-import { fetchProject } from "../features/project/api";
-import { queryKeys } from "../lib/queryKeys";
+} from "../access/api";
+import { fetchProject } from "../project/api";
+import { queryKeys } from "../../lib/queryKeys";
 import "./settings-page.css";
 
 function SettingsHeader({ title }: { title: string }) {
@@ -39,7 +39,7 @@ function environmentLabel(env: string | undefined): string {
   return ENVIRONMENT_LABELS[env] ?? env;
 }
 
-export function AccountSettingsPage() {
+export function AccountSettingsPage({ onLogout }: { onLogout: () => void }) {
   const queryClient = useQueryClient();
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const currentUser = useQuery({
@@ -59,11 +59,10 @@ export function AccountSettingsPage() {
       queryClient.removeQueries({ queryKey: queryKeys.workspace.projectsRoot() });
       await queryClient.invalidateQueries({ queryKey: queryKeys.auth.bootstrap() });
       await queryClient.invalidateQueries({ queryKey: queryKeys.auth.currentUser() });
+      onLogout();
     },
     onError: (cause: Error) => setLogoutError(cause.message),
   });
-  const health = useQuery({ queryKey: queryKeys.health(), queryFn: fetchHealth, retry: 1 });
-  const serviceReady = health.data?.status === "ok" && (!health.data.db || health.data.db === "up");
 
   return (
     <main className="df-page df-settings-page" data-testid="account-settings-page">
@@ -119,31 +118,6 @@ export function AccountSettingsPage() {
             </p>
           )}
         </section>
-        <Disclosure title="实例与维护" testId="account-maintenance-disclosure">
-          <section className="df-settings-card">
-            <h2>实例状态</h2>
-            {health.isLoading ? (
-              <p className="muted" role="status">
-                正在读取实例状态…
-              </p>
-            ) : (
-              <>
-                <p className={serviceReady ? "status-ok" : "status-bad"}>
-                  {serviceReady ? "服务就绪" : "服务未就绪"}
-                </p>
-                {health.data && (
-                  <MetadataList
-                    items={[
-                      { label: "环境", value: environmentLabel(health.data.env) },
-                      { label: "版本", value: health.data.version },
-                    ]}
-                  />
-                )}
-              </>
-            )}
-          </section>
-          <AdvancedRecoveryPanel />
-        </Disclosure>
       </div>
     </main>
   );
@@ -151,12 +125,16 @@ export function AccountSettingsPage() {
 
 export function WorkspaceSettingsPage({
   onWorkspaceChange,
+  preserveProjectScope,
 }: {
   onWorkspaceChange?: (workspaceId: string | null) => void;
+  preserveProjectScope?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const { workspaces, projects, selectedWorkspaceId, selectWorkspace } =
-    useSettingsWorkspace(onWorkspaceChange);
+  const { workspaces, projects, selectedWorkspaceId, selectWorkspace } = useSettingsWorkspace(
+    onWorkspaceChange,
+    !preserveProjectScope,
+  );
   const [workspaceName, setWorkspaceName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -203,7 +181,6 @@ export function WorkspaceSettingsPage({
         <form className="inline-form" onSubmit={submit}>
           <Input
             aria-label="新空间名"
-            autoFocus
             value={workspaceName}
             onChange={(event) => setWorkspaceName(event.target.value)}
             placeholder="新空间名"
@@ -276,18 +253,16 @@ export function WorkspaceSettingsPage({
   );
 }
 
-export function ModelConnectionSettingsPage() {
+export function ModelConnectionSettingsPage({ workspaceId }: { workspaceId?: string }) {
   return (
     <main className="df-page df-settings-page" data-testid="model-settings-page">
       <SettingsHeader title="模型设置" />
-      <ModelConnectionSettings />
+      <ModelConnectionSettings fixedWorkspaceId={workspaceId} />
     </main>
   );
 }
 
-export function ProjectSettingsPage() {
-  const params = useParams({ strict: false }) as { projectId?: string };
-  const projectId = params.projectId ?? "";
+export function ProjectSettingsPage({ projectId, focus }: { projectId: string; focus?: "voice" }) {
   const project = useQuery({
     queryKey: queryKeys.project.detail(projectId),
     queryFn: () => fetchProject(projectId),
@@ -311,7 +286,10 @@ export function ProjectSettingsPage() {
         />
       ) : (
         <>
-          <section className="df-settings-section">
+          <section
+            className="df-settings-section"
+            id={focus === "voice" ? "project-voice-default" : undefined}
+          >
             <ModelProfileSettings projectId={projectId} />
           </section>
           <Disclosure title="模型来源详情" testId="project-model-source-disclosure">
@@ -322,3 +300,68 @@ export function ProjectSettingsPage() {
     </main>
   );
 }
+
+export function OperationsSettingsPage() {
+  const health = useQuery({ queryKey: queryKeys.health(), queryFn: fetchHealth, retry: 1 });
+  const [copyStatus, setCopyStatus] = useState("");
+  const serviceReady = health.data?.status === "ok" && (!health.data.db || health.data.db === "up");
+
+  return (
+    <section className="df-settings-page" aria-label="系统运维">
+      <section className="df-settings-card">
+        <div className="inline-form">
+          <h2>实例状态</h2>
+          <Button onClick={() => void health.refetch()} disabled={health.isFetching}>
+            刷新状态
+          </Button>
+        </div>
+        {health.isLoading ? (
+          <p className="muted" role="status">
+            正在读取实例状态…
+          </p>
+        ) : (
+          <>
+            <p className={serviceReady ? "status-ok" : "status-bad"}>
+              {serviceReady ? "服务就绪" : "服务未就绪"}
+            </p>
+            {health.data && (
+              <MetadataList
+                items={[
+                  { label: "环境", value: environmentLabel(health.data.env) },
+                  { label: "版本", value: health.data.version },
+                ]}
+              />
+            )}
+          </>
+        )}
+      </section>
+      <AdvancedRecoveryPanel />
+
+      <section className="df-settings-card" aria-label="离线备份">
+        <h2>离线备份与恢复</h2>
+        <p>
+          在获准的维护窗口，从部署目录运行冷备命令。按当前实例填写项目名、Compose 文件和受控路径。
+        </p>
+        <pre className="studio-backup-command">
+          <code>{backupCommand}</code>
+        </pre>
+        <Button
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(backupCommand);
+              setCopyStatus("已复制命令。");
+            } catch {
+              setCopyStatus("无法访问剪贴板，请选择上方命令并复制。");
+            }
+          }}
+        >
+          复制冷备命令
+        </Button>
+        {copyStatus && <p role="status">{copyStatus}</p>}
+      </section>
+    </section>
+  );
+}
+
+const backupCommand =
+  "python scripts/maintenance_cold_backup.py --project <project> --compose-file <compose-file> --repository <local-dir> --password-file <secret-file> --staging-parent <staging-dir> --report <new-receipt>";

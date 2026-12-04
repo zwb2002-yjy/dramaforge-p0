@@ -762,7 +762,8 @@ function ShotDesignPanelContent(
         {voiceSettings ? (
           <ShotVoiceSettings
             projectId={projectId}
-            returnTo={`/projects/${projectId}/scenes/${shot.scene_id}?shotId=${shot.id}`}
+            sceneId={shot.scene_id}
+            shotId={shot.id}
             value={voiceSettings}
             onChange={updateVoice}
           />

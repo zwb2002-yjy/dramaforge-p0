@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useQuery } from "@tanstack/react-query";
 import {
   useCallback,
@@ -600,7 +601,7 @@ export function SceneWorkspace({
         <div className="qc-scene-context" data-testid="scene-context">
           <a
             className="qc-scene-back"
-            href={`/projects/${projectId}/scenes`}
+            href={projectWorkspaceHref(projectId, { tool: "production", focus: "structure" })}
             aria-label="返回全片分镜总览"
             onClick={(event) => {
               if (onOpenOverview) {
@@ -638,7 +639,7 @@ export function SceneWorkspace({
           </Button>
           <a
             className="qc-overview-primary"
-            href={editingReturnHref ?? `/projects/${projectId}/edit`}
+            href={editingReturnHref ?? projectWorkspaceHref(projectId, { tool: "editing" })}
             data-testid="scene-edit-entry"
             onClick={(event) => {
               if (onOpenEditing) {

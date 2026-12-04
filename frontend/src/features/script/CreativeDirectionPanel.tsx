@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
@@ -297,7 +298,10 @@ export function CreativeDirectionPanel({
   shotScope,
   onOpenModelSettings,
 }: CreativeDirectionPanelProps) {
-  const modelSettingsHref = `/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`;
+  const modelSettingsHref = projectWorkspaceHref(projectId, {
+    settings: "models",
+    settingsProject: true,
+  });
   const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
   const workspaceMatches = !projectWorkspaceId || workspaceId === projectWorkspaceId;
   const studio = useContext(StudioSelection);
@@ -1551,8 +1555,8 @@ export function CreativeDirectionPanel({
                     to="/projects/$projectId"
                     params={{ projectId }}
                     search={{
-                      previewShot: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
-                      previewArtifact: ref.id,
+                      shotId: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
+                      artifactId: ref.id,
                     }}
                     className={
                       item === inlineMediaMessage && preview?.id === ref.id

@@ -1,20 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { Field, Select, SegmentedControl, Tabs, PageHeader } from "../components/ui";
-import { PROJECT_VIEW_LABELS } from "../components/workstation/projectNavigation";
+import { Field, Select, SegmentedControl, Tabs, PageHeader } from "../../components/ui";
+import { PROJECT_VIEW_LABELS } from "../../components/workstation/projectNavigation";
 import { useState } from "react";
 
-import { fetchProductionSummary } from "../features/production/api";
-import { ProductionHistoryPanel } from "../features/production/ProductionHistoryPanel";
-import { ProductionMonitor } from "../features/production/ProductionMonitor";
-import { BatchFillActions, ProductionTodoQueue } from "../features/production";
-import { ProductionWorkflowNavigator } from "../features/production/ProductionWorkflowNavigator";
-import { CreativeCapabilitiesPanel } from "../features/production/CreativeCapabilitiesPanel";
-import { fetchScenes } from "../features/scenes/api";
-import { fetchProjectShots } from "../features/shots/api";
-import { queryKeys } from "../lib/queryKeys";
-import { productionCopy as copy } from "../features/production/productionCopy";
+import { fetchProductionSummary } from "./api";
+import { ProductionHistoryPanel } from "./ProductionHistoryPanel";
+import { ProductionMonitor } from "./ProductionMonitor";
+import { BatchFillActions, ProductionTodoQueue } from ".";
+import { ProductionWorkflowNavigator } from "./ProductionWorkflowNavigator";
+import { CreativeCapabilitiesPanel } from "./CreativeCapabilitiesPanel";
+import { fetchScenes } from "../scenes/api";
+import { fetchProjectShots } from "../shots/api";
+import { queryKeys } from "../../lib/queryKeys";
+import { productionCopy as copy } from "./productionCopy";
 
-export function ProductionPage({
+export function ProductionWorkspace({
   projectId,
   initialShotId,
 }: {
