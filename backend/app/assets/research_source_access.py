@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.research_analysis_models import ResearchAnalysis, ResearchAnalysisResult
-from app.assets.research_models import ResearchCitation, ResearchResultRevision
+from app.assets.research_models import ResearchCitation, ResearchResult, ResearchResultRevision
 from app.assets.source_use_models import SourceUseRevision, SourceUseSubject
 
 
@@ -30,6 +30,21 @@ async def research_source_permissions(
         .join(origins, revision.id == origins.c.id)
         .where(revision.project_id == project, parent.is_not(None))
     )
+    admitted_research = (
+        select(ResearchResultRevision.id)
+        .join(ResearchResult, ResearchResult.id == ResearchResultRevision.result_id)
+        .where(
+            ResearchResultRevision.id.in_(select(origins.c.id)),
+            ResearchResultRevision.project_id == project,
+            ResearchResult.project_id == project,
+            ResearchResult.archived_at.is_(None), ResearchResult.allow_ai.is_(True),
+        )
+    )
+    if lock:
+        admitted_research = admitted_research.with_for_update(read=True, of=ResearchResult)
+    admitted = set(await session.scalars(admitted_research))
+    if not research <= admitted or admitted != set(await session.scalars(select(origins.c.id))):
+        return None
     files = (
         select(ResearchCitation.file_revision_id)
         .where(
@@ -66,6 +81,7 @@ async def research_source_permissions(
         .where(
             ProjectFileRevision.project_id == project,
             ProjectFile.project_id == project,
+            ProjectFile.allow_ai.is_(True),
             SourceUseSubject.project_id == project,
             SourceUseRevision.project_id == project,
             SourceUseRevision.subject_id == SourceUseSubject.id,

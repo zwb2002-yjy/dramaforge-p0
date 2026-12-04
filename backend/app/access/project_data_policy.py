@@ -28,7 +28,7 @@ from app.access.egress_models import (
 )
 from app.access.guard import ProjectAccessGuard, current_access_scope, require_project_scope
 from app.access.models import Project, User
-from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 _MAX_ITEMS = 100
 
@@ -73,6 +73,35 @@ class ProjectDataPolicy:
     async def head(self) -> ProjectEgressPolicyHead | None:
         await self._authorize("read")
         return await self._head()
+
+    async def get_allow_external_cloud(self) -> bool:
+        await self._authorize("read")
+        value = await self._session.scalar(select(Project.allow_external_cloud).where(
+            Project.id == self._project.id, Project.deleted_at.is_(None),
+        ))
+        if value is None:
+            raise NotFoundError("project not found")
+        return value
+
+    async def set_allow_external_cloud(
+        self, *, allow_external_cloud: bool, expected_allow_external_cloud: bool | None = None,
+    ) -> bool:
+        await self._authorize("write")
+        project = await self._session.scalar(
+            select(Project).where(Project.id == self._project.id, Project.deleted_at.is_(None))
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if project is None:
+            raise NotFoundError("project not found")
+        if (
+            expected_allow_external_cloud is not None
+            and project.allow_external_cloud != expected_allow_external_cloud
+            and project.allow_external_cloud != allow_external_cloud
+        ):
+            raise ConflictError("项目外发设置已变化，请刷新后再修改")
+        project.allow_external_cloud = allow_external_cloud
+        await self._session.flush()
+        return project.allow_external_cloud
 
     async def _head(self) -> ProjectEgressPolicyHead | None:
         return cast(

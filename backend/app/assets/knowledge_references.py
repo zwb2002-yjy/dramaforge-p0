@@ -119,7 +119,7 @@ class KnowledgeReferenceService:
         media_files: dict[UUID, KnowledgeMediaFile] | None = None,
     ) -> bool:
         current = await self._current(entry)
-        if current is None or entry.publication_status != "published":
+        if current is None or entry.publication_status != "published" or not entry.allow_ai:
             return False
         rows = [pinned] if pinned.id == current.id else [pinned, current]
         required_uses = {allowed_use, *additional_uses}
@@ -145,11 +145,14 @@ class KnowledgeReferenceService:
         if lock:
             # Take the entry lock after source locks, matching publication order.
             head = await self.session.execute(
-                select(KnowledgeEntry.current_revision_id, KnowledgeEntry.publication_status)
+                select(
+                    KnowledgeEntry.current_revision_id, KnowledgeEntry.publication_status,
+                    KnowledgeEntry.allow_ai,
+                )
                 .where(KnowledgeEntry.id == entry.id, KnowledgeEntry.owner_user_id == self.actor.id)
                 .with_for_update(read=True)
             )
-            return head.one_or_none() == (current.id, "published")
+            return head.one_or_none() == (current.id, "published", True)
         return True
 
     async def discussion_snapshot(

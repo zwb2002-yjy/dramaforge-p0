@@ -12,6 +12,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKeyConstraint,
@@ -21,6 +22,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -73,6 +75,9 @@ class KnowledgeEntry(Base):
     owner_user_id: Mapped[UUID] = mapped_column(nullable=False)
     workspace_id: Mapped[UUID] = mapped_column(nullable=False)
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    allow_ai: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true(),
+    )
     current_revision_id: Mapped[UUID | None] = mapped_column(nullable=True)
     publication_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="draft", server_default="draft",
