@@ -60,6 +60,16 @@ class ProjectAccessGuard:
         if selected is not None and selected != workspace_id:
             raise NotFoundError("workspace not found")
 
+    async def _require_owner(self, user_id: UUID, owner_id: UUID, resource: str) -> None:
+        if owner_id == user_id:
+            return
+        actor = await self.session.scalar(
+            select(User.id).where(User.id == user_id, User.is_active.is_(True))
+        )
+        if actor is None:
+            raise NotFoundError("actor not found")
+        raise ForbiddenError(f"{resource} belongs to another user")
+
     async def workspace(
         self,
         workspace_id: UUID,
@@ -79,8 +89,7 @@ class ProjectAccessGuard:
         )
         if workspace is None:
             raise NotFoundError("workspace not found")
-        if workspace.owner_user_id != user_id:
-            raise ForbiddenError("workspace belongs to another user")
+        await self._require_owner(user_id, workspace.owner_user_id, "workspace")
         if action == "write":
             require_new_work()
         self.session.info["access_scope"] = AccessScope(user_id, workspace.id)
@@ -115,8 +124,7 @@ class ProjectAccessGuard:
             raise NotFoundError("project not found")
         project, owner_id = row
         self._require_selected_workspace(project.workspace_id)
-        if owner_id != user_id:
-            raise ForbiddenError("project belongs to another user")
+        await self._require_owner(user_id, owner_id, "project")
         if action == "write":
             require_new_work()
         self.session.info["access_scope"] = AccessScope(user_id, project.workspace_id, project.id)

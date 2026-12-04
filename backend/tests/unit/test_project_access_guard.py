@@ -40,6 +40,8 @@ async def test_owner_workspace_and_project_agree_before_read_or_write(session):
         with pytest.raises(ForbiddenError):
             await guard.project(foreign.id, owner.id, action=action)
         with pytest.raises(NotFoundError):
+            await guard.project(project.id, uuid4(), action=action)
+        with pytest.raises(NotFoundError):
             await guard.project(
                 project.id, owner.id, workspace_id=other_workspace.id, action=action
             )
