@@ -120,9 +120,6 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
     first_seed = await seed_reference_delivery(
         session, project=first_project, owner=user, source=first,
     )
-    second_seed = await seed_reference_delivery(
-        session, project=second_project, owner=user, source=second,
-    )
     settings = Settings(
         app_env="test",
         reference_public_base_url="https://references.example",
@@ -136,6 +133,9 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
         authority=first_seed.authority,
         settings=settings,
     )
+    second_seed = await seed_reference_delivery(
+        session, project=second_project, owner=user, source=second,
+    )
     second_grant = await issue_artifact_reference(
         session,
         artifact=second,
@@ -148,6 +148,9 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
     second_token = urlsplit(second_grant.url).path.rsplit("/", 1)[-1]
     assert first_token != second_token
 
+    # Provider requests redeem the token without the issuing project's request scope.
+    session.info.pop("access_scope", None)
+    session.info.pop("selected_workspace_id", None)
     from app.api.v1.models import (
         provider_reference_get,
         provider_reference_head,
