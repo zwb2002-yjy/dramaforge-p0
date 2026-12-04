@@ -1,5 +1,6 @@
 """Current AI permission for source items and their immutable revisions."""
 
+from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
@@ -18,6 +19,12 @@ from app.shared.runtime_admission import require_new_work
 
 SourceKind = Literal["knowledge", "project_file", "research", "public_asset"]
 SourceItem = KnowledgeEntry | ProjectFile | ResearchResult | Asset
+
+
+@dataclass(frozen=True)
+class SourcePermissionState:
+    allow_ai: bool
+    permission_revision: int
 
 
 def ai_disabled() -> ValidationAppError:
@@ -86,19 +93,38 @@ class SourcePermissions:
         return item
 
     async def get(self, kind: SourceKind, source_id: UUID) -> bool:
-        return (await self._item(kind, source_id, lock=False)).allow_ai
+        return (await self.get_state(kind, source_id)).allow_ai
+
+    async def get_state(self, kind: SourceKind, source_id: UUID) -> SourcePermissionState:
+        item = await self._item(kind, source_id, lock=False)
+        return SourcePermissionState(item.allow_ai, item.ai_permission_revision)
 
     async def put(
         self, kind: SourceKind, source_id: UUID, *, allow_ai: bool,
-        expected_allow_ai: bool | None = None,
     ) -> bool:
+        current = await self.get_state(kind, source_id)
+        state = await self.put_state(
+            kind, source_id, allow_ai=allow_ai,
+            expected_permission_revision=current.permission_revision,
+        )
+        return state.allow_ai
+
+    async def put_state(
+        self, kind: SourceKind, source_id: UUID, *, allow_ai: bool,
+        expected_permission_revision: int,
+    ) -> SourcePermissionState:
         require_new_work()
         item = await self._item(kind, source_id, lock=True)
-        if expected_allow_ai is not None and item.allow_ai not in {expected_allow_ai, allow_ai}:
-            raise ConflictError("资料授权已变化，请刷新后再修改")
-        item.allow_ai = allow_ai
-        await self._session.flush()
-        return item.allow_ai
+        if item.allow_ai != allow_ai:
+            if item.ai_permission_revision != expected_permission_revision:
+                raise ConflictError(
+                    "资料授权已变化，请刷新后再修改",
+                    details={"permission_revision": item.ai_permission_revision},
+                )
+            item.allow_ai = allow_ai
+            item.ai_permission_revision += 1
+            await self._session.flush()
+        return SourcePermissionState(item.allow_ai, item.ai_permission_revision)
 
 
 async def require_source_ai(

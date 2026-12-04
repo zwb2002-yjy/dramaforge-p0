@@ -311,7 +311,6 @@ class KnowledgeService:
         operation: str,
         request_key: str,
         tags: list[str] | None = None,
-        allow_ai: bool | None = None,
     ) -> KnowledgeMutationReceipt:
         if operation not in {"save_draft", "publish"}:
             raise ValidationAppError("Invalid knowledge operation")
@@ -325,7 +324,7 @@ class KnowledgeService:
             _validate_notes(public_source_notes) if public_source_notes is not None else None
         )
         tags = _validate_tags(tags)
-        library_fields = [[tags, allow_ai]] if tags is not None or allow_ai is not None else []
+        library_fields = [[tags, None]] if tags is not None else []
         request_hash = _hash(
             [
                 "append",
@@ -389,8 +388,6 @@ class KnowledgeService:
         await self.session.flush()
         await self.sources.persist(revision.id, links, scopes)
         await self._index_saved_entry(entry, revision, previous=previous)
-        if allow_ai is not None:
-            entry.allow_ai = allow_ai
         entry.current_revision_id = revision.id
         entry.version = revision.result_entry_version
         entry.publication_status = status

@@ -255,6 +255,8 @@ class ProjectFileService:
             raise ValidationAppError("Invalid source upload metadata or size")
         if (file_id is None) != (expected_version is None):
             raise ValidationAppError("File updates require an expected version")
+        if file_id is not None and allow_ai is not None:
+            raise ValidationAppError("替换资料只更新内容。请使用资料权限开关修改授权。")
         with TemporaryDirectory(prefix="df-source-") as work:
             try:
                 original = await materialize_stream(
@@ -362,8 +364,6 @@ class ProjectFileService:
             item.content_version += 1
             item.version += 1
             item.filename = filename
-            if allow_ai is not None:
-                item.allow_ai = allow_ai
         revision = ProjectFileRevision(
             id=uuid4(),
             project_id=self.project_id,

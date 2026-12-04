@@ -29,7 +29,11 @@ async def test_current_item_permission_fences_an_exact_original_revision(session
     await require_source_ai(
         session, kind="project_file", source_id=original.file_id, revision_id=original.id,
     )
-    await permissions.put("project_file", original.file_id, allow_ai=False, expected_allow_ai=True)
+    first = await permissions.get_state("project_file", original.file_id)
+    disabled = await permissions.put_state(
+        "project_file", original.file_id, allow_ai=False,
+        expected_permission_revision=first.permission_revision,
+    )
     await session.commit()
 
     with pytest.raises(ValidationAppError) as blocked:
@@ -40,7 +44,10 @@ async def test_current_item_permission_fences_an_exact_original_revision(session
     assert subject.current_revision_id == frozen_revision
     _, readable = await files.read_revision(original.id)
     assert readable.filename == "local-notes.txt"
-    await permissions.put("project_file", original.file_id, allow_ai=True, expected_allow_ai=False)
+    enabled = await permissions.put_state(
+        "project_file", original.file_id, allow_ai=True,
+        expected_permission_revision=disabled.permission_revision,
+    )
     with pytest.raises(ValidationAppError):
         await require_source_ai(
             session, kind="project_file", source_id=original.file_id, revision_id=uuid4(),
@@ -48,6 +55,19 @@ async def test_current_item_permission_fences_an_exact_original_revision(session
     await require_source_ai(
         session, kind="project_file", source_id=original.file_id, revision_id=original.id,
     )
+    latest = await permissions.put_state(
+        "project_file", original.file_id, allow_ai=False,
+        expected_permission_revision=enabled.permission_revision,
+    )
+    with pytest.raises(ConflictError):
+        await permissions.put_state(
+            "project_file", original.file_id, allow_ai=True,
+            expected_permission_revision=disabled.permission_revision,
+        )
+    assert await permissions.put_state(
+        "project_file", original.file_id, allow_ai=False,
+        expected_permission_revision=enabled.permission_revision,
+    ) == latest
 
 
 async def test_project_cloud_switch_is_required_alongside_the_existing_policy(session):
@@ -63,16 +83,13 @@ async def test_project_cloud_switch_is_required_alongside_the_existing_policy(se
         project, purpose="director_text", processing_location="external",
     )
     assert not refused.allowed and refused.reason_code == "EGRESS_EXTERNAL_CLOUD_DISABLED"
-    await policy.set_allow_external_cloud(
-        allow_external_cloud=True, expected_allow_external_cloud=False,
+    disabled = await policy.get_cloud_state()
+    enabled = await policy.set_cloud_state(
+        allow_external_cloud=True, expected_permission_revision=disabled.permission_revision,
     )
     assert (await admission.decide(
         project, purpose="director_text", processing_location="external",
     )).allowed
-    with pytest.raises(ConflictError):
-        await policy.set_allow_external_cloud(
-            allow_external_cloud=False, expected_allow_external_cloud=False,
-        )
     await policy.put(
         expected_revision=0, mode="local_only",
         allowed_destination_revision_ids=[], allowed_purposes=[],
@@ -81,3 +98,13 @@ async def test_project_cloud_switch_is_required_alongside_the_existing_policy(se
         project, purpose="director_text", processing_location="external",
     )
     assert not refused.allowed and refused.reason_code == "EGRESS_LOCAL_ONLY"
+    latest = await policy.set_cloud_state(
+        allow_external_cloud=False, expected_permission_revision=enabled.permission_revision,
+    )
+    with pytest.raises(ConflictError):
+        await policy.set_cloud_state(
+            allow_external_cloud=True, expected_permission_revision=disabled.permission_revision,
+        )
+    assert await policy.set_cloud_state(
+        allow_external_cloud=False, expected_permission_revision=enabled.permission_revision,
+    ) == latest

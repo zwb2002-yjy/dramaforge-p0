@@ -157,6 +157,7 @@ class Project(Base):
     allow_external_cloud: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false(),
     )
+    external_cloud_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

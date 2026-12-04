@@ -437,7 +437,7 @@ $$;
 
 -- next statement
 
-CREATE FUNCTION app.context_logical_knowledge_access(p_artifacts uuid[]) RETURNS TABLE(project_id uuid, access jsonb)
+CREATE FUNCTION app.context_logical_source_access(p_artifacts uuid[]) RETURNS TABLE(project_id uuid, access jsonb)
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -448,8 +448,11 @@ CREATE FUNCTION app.context_logical_knowledge_access(p_artifacts uuid[]) RETURNS
     (run.input_snapshot->'render_context_source_evidence'->'grants')) facts(body)
   CROSS JOIN jsonb_array_elements(CASE WHEN jsonb_typeof(facts.body)='array'
     THEN facts.body ELSE '[]'::jsonb END) s(source)
-  WHERE artifact.id=ANY(p_artifacts) AND s.source->'access'->>'kind'='published_knowledge'
-    AND s.source->'access'->>'source_kind'='knowledge_only'
+  WHERE artifact.id=ANY(p_artifacts) AND (
+    s.source->'access'->>'kind'='library'
+    OR (s.source->'access'->>'kind'='published_knowledge'
+      AND s.source->'access'->>'source_kind'='knowledge_only')
+  )
 $$;
 
 -- next statement
@@ -736,6 +739,22 @@ BEGIN
   artifacts := app.media_context_public_artifacts(p_artifact);
   IF artifacts IS NULL THEN RETURN false; END IF;
 
+  -- A logical library reference has no physical declaration edge to lock.
+  PERFORM project.id FROM public.projects project WHERE EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND logical.project_id=project.id
+  ) OR EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    JOIN public.knowledge_entries entry ON entry.id::text=logical.access->>'doc_id'
+      AND entry.owner_user_id=p_actor
+    JOIN public.knowledge_revisions revision ON revision.entry_id=entry.id
+      AND revision.owner_user_id=entry.owner_user_id
+    JOIN public.knowledge_source_links link ON link.knowledge_revision_id=revision.id
+      AND link.owner_user_id=entry.owner_user_id
+    WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='knowledge'
+      AND link.project_id=project.id
+  ) ORDER BY project.id FOR SHARE;
+
   -- Match the existing public and knowledge writers on the rows they mutate.
   PERFORM link.id FROM public.project_public_asset_links link WHERE EXISTS (
     SELECT 1 FROM public.artifact_source_uses edge
@@ -747,7 +766,24 @@ BEGIN
     JOIN public.project_public_asset_links link ON link.id::text=edge.access_basis->>'public_asset_link_id'
     WHERE edge.artifact_id=ANY(artifacts) AND edge.source_access_kind='public_asset'
       AND publication.id=link.publication_id
+  ) OR EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='public_asset'
+      AND logical.access->>'doc_id'=publication.id::text AND publication.owner_user_id=p_actor
   ) ORDER BY publication.id FOR SHARE;
+  PERFORM item.id FROM public.assets item WHERE EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND (
+      (logical.access->>'source_kind'='asset' AND logical.project_id=item.project_id
+        AND logical.access->>'doc_id'=item.id::text)
+      OR (logical.access->>'source_kind'='public_asset' AND EXISTS (
+        SELECT 1 FROM public.public_asset_publications publication
+        WHERE publication.id::text=logical.access->>'doc_id'
+          AND publication.source_asset_id=item.id AND publication.source_project_id=item.project_id
+          AND publication.owner_user_id=p_actor
+      ))
+    )
+  ) ORDER BY item.id FOR SHARE;
   PERFORM version.id FROM public.asset_versions version WHERE EXISTS (
     SELECT 1 FROM public.artifact_source_uses edge
     JOIN public.project_public_asset_links link ON link.id::text=edge.access_basis->>'public_asset_link_id'
@@ -766,6 +802,10 @@ BEGIN
     JOIN public.project_file_revisions revision ON revision.id=subject.file_revision_id
       AND revision.project_id=subject.project_id
     WHERE subject.id=ANY(subjects) AND revision.file_id=file.id AND revision.project_id=file.project_id
+  ) OR EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='project_file'
+      AND logical.project_id=file.project_id AND logical.access->>'doc_id'=file.id::text
   ) ORDER BY file.id FOR SHARE;
   PERFORM subject.id FROM public.source_use_subjects subject
     WHERE subject.id=ANY(subjects) ORDER BY subject.id FOR SHARE;
@@ -773,8 +813,10 @@ BEGIN
     SELECT 1 FROM public.artifact_source_uses edge
     WHERE edge.artifact_id=ANY(artifacts) AND edge.source_access_kind='published_knowledge'
       AND edge.access_basis->>'knowledge_entry_id'=entry.id::text
-  ) OR EXISTS (SELECT 1 FROM app.context_logical_knowledge_access(artifacts) logical
-    WHERE logical.access->>'knowledge_entry_id'=entry.id::text)
+  ) OR EXISTS (SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'knowledge_entry_id'=entry.id::text
+      OR (logical.access->>'kind'='library' AND logical.access->>'source_kind'='knowledge'
+        AND logical.access->>'doc_id'=entry.id::text AND entry.owner_user_id=p_actor))
   ORDER BY entry.id FOR SHARE;
   PERFORM ref.id FROM public.project_knowledge_references ref WHERE EXISTS (
     SELECT 1 FROM public.artifact_source_uses edge
@@ -786,7 +828,7 @@ BEGIN
         AND ref.knowledge_entry_id::text=edge.access_basis->>'knowledge_entry_id'
         AND ref.knowledge_revision_id::text=edge.access_basis->>'knowledge_revision_id'))
   ) OR EXISTS (
-    SELECT 1 FROM app.context_logical_knowledge_access(artifacts) logical
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
     CROSS JOIN jsonb_each(CASE WHEN jsonb_typeof(logical.access->'pins')='object'
       THEN logical.access->'pins' ELSE '{}'::jsonb END) pin
     WHERE pin.value->>'id'=ref.id::text OR ('export'=ANY(p_purposes)
@@ -2572,6 +2614,7 @@ CREATE TABLE public.asset_versions (
 
 CREATE TABLE public.assets (
     allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     project_id uuid NOT NULL,
     kind character varying(40) NOT NULL,
@@ -3284,6 +3327,7 @@ CREATE TABLE public.key_rotation_audits (
 
 CREATE TABLE public.knowledge_entries (
     allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid NOT NULL,
     owner_user_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
@@ -3556,6 +3600,7 @@ CREATE TABLE public.project_file_revisions (
 
 CREATE TABLE public.project_files (
     allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid NOT NULL,
     project_id uuid NOT NULL,
     filename character varying(260) NOT NULL,
@@ -3619,6 +3664,7 @@ CREATE TABLE public.project_public_asset_links (
 
 CREATE TABLE public.projects (
     allow_external_cloud boolean DEFAULT false NOT NULL,
+    external_cloud_revision integer DEFAULT 1 NOT NULL,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     workspace_id uuid NOT NULL,
     name character varying(160) NOT NULL,
@@ -4036,6 +4082,7 @@ CREATE TABLE public.research_result_revisions (
 
 CREATE TABLE public.research_results (
     allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid NOT NULL,
     project_id uuid NOT NULL,
     kind character varying(24) NOT NULL,

@@ -307,6 +307,7 @@ class Asset(Base):
     allow_ai: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true(),
     )
+    ai_permission_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     metadata_json: Mapped[dict[str, object]] = mapped_column(
         "metadata", JSON_DOCUMENT, nullable=False, default=dict
     )
@@ -563,6 +564,7 @@ class ProjectFile(Base):
     allow_ai: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true(),
     )
+    ai_permission_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     content_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     detached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

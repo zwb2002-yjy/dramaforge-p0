@@ -70,6 +70,7 @@ class ResearchResult(Base):
     allow_ai: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true(),
     )
+    ai_permission_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     current_revision_id: Mapped[UUID | None] = mapped_column(nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

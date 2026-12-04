@@ -78,6 +78,7 @@ class KnowledgeEntry(Base):
     allow_ai: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true(),
     )
+    ai_permission_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     current_revision_id: Mapped[UUID | None] = mapped_column(nullable=True)
     publication_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="draft", server_default="draft",

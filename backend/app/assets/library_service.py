@@ -80,7 +80,7 @@ class LibraryService:
             receipt = await knowledge.append_revision(
                 entry_id, expected_version=expected_version, title=title, body={"text": text},
                 allowed_uses=None, public_source_notes=None, source_links=[],
-                operation="publish", request_key=request_key, tags=tags, allow_ai=flags,
+                operation="publish", request_key=request_key, tags=tags,
             )
         return await self._knowledge_item(receipt.revision_id)
 
