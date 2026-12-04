@@ -1,38 +1,64 @@
 #!/usr/bin/env python3
-"""Check current workflow entrypoints, not a parallel task/approval ledger."""
+"""Reject tracked credential files and recognizable secret material in the Git index."""
 
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+import os
+import subprocess
+from pathlib import Path, PurePosixPath
+
+CREDENTIAL_NAMES = {
+    ".env", "credentials.json", "service-account.json",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+}
+CREDENTIAL_SUFFIXES = {".key", ".p12", ".pem", ".pfx"}
+SECRET_PATTERN = (
+    "-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----"
+    "|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{80,}"
+    "|AKIA[0-9A-Z]{16}"
+)
 
 
-def check_policy(repo_root: Path) -> list[str]:
-    required = (
-        ".github/workflows/ci.yml",
-        ".github/pull_request_template.md",
-        ".github/CODEOWNERS",
-        ".githooks/pre-push",
-        "scripts/install_git_hooks.ps1",
+def check_index(repo_root: Path) -> list[str]:
+    git = ["git", "-C", str(repo_root)]
+    tracked = subprocess.check_output([*git, "ls-files", "--cached", "-z"])
+    errors = []
+    for entry in tracked.split(b"\0"):
+        path = PurePosixPath(os.fsdecode(entry))
+        name = path.name.lower()
+        if (
+            name in CREDENTIAL_NAMES
+            or (name.startswith(".env.") and name != ".env.example")
+            or path.suffix.lower() in CREDENTIAL_SUFFIXES
+        ):
+            errors.append(f"Tracked credential file: {str(path)!r}")
+    # Read staged blobs, even if the working copy was replaced or deleted.
+    # Git reports only paths, so diagnostics cannot leak matching secrets.
+    result = subprocess.run(
+        [*git, "grep", "--cached", "-I", "-l", "-z", "-E", "-e", SECRET_PATTERN],
+        stdout=subprocess.PIPE, check=False,
     )
-    return [
-        f"missing required workflow file: {path}"
-        for path in required
-        if not (repo_root / path).is_file()
-    ]
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    for entry in result.stdout.split(b"\0"):
+        if entry:
+            errors.append(f"Secret material in tracked file: {os.fsdecode(entry)!r}")
+    return errors
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    policy = commands.add_parser("policy")
-    policy.add_argument("--repo-root", type=Path, default=Path.cwd())
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args(argv)
-    errors = check_policy(args.repo_root.resolve())
+    try:
+        errors = check_index(args.repo_root)
+    except (OSError, subprocess.CalledProcessError):
+        parser.exit(2, "Unable to inspect the Git index.\n")
     if errors:
         print("\n".join(errors))
-        return 2
-    print("Repository workflow entrypoints OK")
+        return 1
+    print("Tracked credentials check passed")
     return 0
 
 

@@ -1,7 +1,6 @@
 """Executable boundaries retained from the backend review."""
 
 import ast
-import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -41,13 +40,13 @@ async def test_slow_film_cleanup_cannot_stall_periodic_provider_recovery(monkeyp
     assert calls == 2
 
 
-def test_documented_alembic_head_matches_single_current_head():
+def test_all_migrations_reach_a_single_current_head():
     config = Config()
     config.set_main_option("script_location", str(ROOT / "backend/alembic"))
-    heads = ScriptDirectory.from_config(config).get_heads()
-    documented = re.search(r"^Alembic head: (\w+)", (ROOT / "docs/DATA_MODEL.md").read_text(), re.M)
-    assert documented is not None
-    assert heads == [documented[1]]
+    scripts = ScriptDirectory.from_config(config)
+    (head,) = scripts.get_heads()
+    reachable = {Path(revision.path) for revision in scripts.walk_revisions("base", head)}
+    assert reachable == set((ROOT / "backend/alembic/versions").glob("[0-9]*.py"))
 
 
 def test_provider_http_clients_use_the_guarded_entrypoint():

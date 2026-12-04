@@ -191,7 +191,7 @@ def test_offline_bundle_is_flat_and_carries_one_compressed_image_archive() -> No
     """The offline bundle must be installable exactly as documented.
 
     `install.sh --offline` and `install.ps1 -Offline` read `release.env` and
-    `images.tar.gz` from the directory they are invoked in, and DEPLOYMENT.md
+    `images.tar.gz` from the directory they are invoked in, and the README
     tells the user to extract the archive and run the installer there. So the
     archive root has to hold the installer, `release.env` and the image archive,
     and the image archive has to be written compressed in one pass: saving an
@@ -230,7 +230,7 @@ def test_offline_bundle_is_flat_and_carries_one_compressed_image_archive() -> No
         assert "images.tar'" not in installer_text
         assert "images.tar " not in installer_text
 
-    deployment = (REPO_ROOT / "docs" / "DEPLOYMENT.md").read_text(encoding="utf-8")
+    deployment = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "images.tar.gz" in deployment
     assert "images.tar`" not in deployment
 
