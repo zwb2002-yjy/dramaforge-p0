@@ -65,6 +65,8 @@ export async function uploadSource(
     filename: string;
     data: Blob;
     requestKey: string;
+    allowAi?: boolean;
+    workspaceId?: string;
     fileId?: string;
     expectedVersion?: number;
   },
@@ -73,6 +75,7 @@ export async function uploadSource(
     filename: input.filename,
     request_key: input.requestKey,
   });
+  if (input.allowAi !== undefined) params.set("allow_ai", String(input.allowAi));
   if (input.fileId) params.set("file_id", input.fileId);
   if (input.expectedVersion !== undefined) {
     params.set("expected_version", String(input.expectedVersion));
@@ -83,6 +86,7 @@ export async function uploadSource(
     input.data,
     csrf,
     input.data.type || "application/octet-stream",
+    input.workspaceId,
   );
 }
 

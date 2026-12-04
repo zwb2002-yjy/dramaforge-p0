@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { UiProvider } from "../../src/components/ui";
-import { FileUseEditor } from "../../src/features/project-files/FileUseEditor";
+import { FileUsageHistory } from "../../src/features/project-files/FileUsageHistory";
 
 afterEach(() => vi.unstubAllGlobals());
 it("loads cross-project counts and paged local impacts on demand", async () => {
@@ -35,11 +35,11 @@ it("loads cross-project counts and paged local impacts on demand", async () => {
   render(
     <UiProvider>
       <QueryClientProvider client={new QueryClient()}>
-        <FileUseEditor projectId="p" revisionId="f" />
+        <FileUsageHistory projectId="p" revisionId="f" />
       </QueryClientProvider>
     </UiProvider>,
   );
-  fireEvent.click(await screen.findByText("来源与使用许可"));
+  fireEvent.click(await screen.findByText("来源使用记录"));
   const button = await screen.findByText("查看使用影响");
   expect(requests.some((url) => url.includes("/impact?"))).toBe(false);
   fireEvent.click(button);

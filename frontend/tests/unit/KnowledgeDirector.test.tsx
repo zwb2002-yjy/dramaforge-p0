@@ -94,7 +94,7 @@ it("previews the selected pinned knowledge and sends its immutable reference onl
       </QueryClientProvider>
     </UiProvider>,
   );
-  fireEvent.click(await screen.findByText("知识库引用", { exact: true }));
+  fireEvent.click(await screen.findByText("已固定的资料版本", { exact: true }));
   const attach = await screen.findByRole("button", { name: "附到导演对话" });
   await waitFor(() => expect(attach).toBeEnabled());
   fireEvent.click(attach);

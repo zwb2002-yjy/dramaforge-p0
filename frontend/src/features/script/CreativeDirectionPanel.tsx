@@ -56,6 +56,7 @@ import {
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { useDirectorTurnStream } from "../director/useDirectorTurnStream";
+import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
 import { queryKeys } from "../../lib/queryKeys";
 import {
@@ -1503,6 +1504,9 @@ export function CreativeDirectionPanel({
             <div className="studio-chat-bubble">
               <span className="sr-only">{item.role === "assistant" ? "导演" : "你"}</span>
               <p>{item.content}</p>
+              {item.role === "assistant" && (
+                <CitationLinks citations={item.citations} projectId={projectId} />
+              )}
               {item.role === "user" && "knowledge_ref" in item && !!item.knowledge_ref && (
                 <small>已引用项目固定知识版本</small>
               )}

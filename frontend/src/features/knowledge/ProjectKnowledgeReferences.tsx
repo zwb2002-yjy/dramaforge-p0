@@ -1,20 +1,17 @@
-import { BookOpen, Bookmark, Search } from "lucide-react";
+import { Bookmark } from "lucide-react";
 import "./knowledge-desk.css";
 import { useContext, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Disclosure, Field, Input, Select } from "../../components/ui";
+import { Alert, Button, Disclosure } from "../../components/ui";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { ContentFields } from "../research/ResearchContent";
 import {
-  createKnowledgeReference,
   knowledgeUses,
-  listKnowledgeEntries,
   listProjectKnowledgeReferences,
   readFixedKnowledge,
   setKnowledgeReferenceAttached,
-  type KnowledgeEntryRead,
   type KnowledgeReference,
 } from "../research/api";
 
@@ -115,238 +112,43 @@ function ReferenceRow({
   );
 }
 
-function Selection({
-  entry,
-  onPin,
-  pending,
-}: {
-  entry: KnowledgeEntryRead;
-  onPin: (use: string) => void;
-  pending: boolean;
-}) {
-  const revision = useFixedRevision(entry.id, entry.current_revision_id!);
-  const [use, setUse] = useState(entry.allowed_uses[0] ?? "");
-  return (
-    <section className="knowledge-reference-detail" aria-label="待引用知识">
-      <h4>{entry.title}</h4>
-      {revision.isError && <Alert type="error" description="无法读取此版本，请重新检索。" />}
-      {revision.data && (
-        <>
-          <p>固定版本 {revision.data.number}</p>
-          <ContentFields value={revision.data.body} />
-          <Field>
-            <span>引用用途</span>
-            <Select
-              id="project-knowledge-purpose"
-              value={use}
-              onChange={setUse}
-              options={entry.allowed_uses.map((value) => ({
-                value,
-                label: knowledgeUses[value] ?? value,
-              }))}
-            />
-          </Field>
-          <Button
-            disabled={
-              pending ||
-              !entry.allowed_uses.includes(use) ||
-              revision.data.shared_content_state !== "complete" ||
-              revision.data.publication_status !== "published"
-            }
-            onClick={() => onPin(use)}
-          >
-            固定引用到项目
-          </Button>
-        </>
-      )}
-    </section>
-  );
-}
-
 function ReferenceManager({ projectId }: { projectId: string }) {
-  const client = useQueryClient();
-  const workspace = getSelectedWorkspaceId();
-  const [search, setSearch] = useState("");
-  const [query, setQuery] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
   const [refOffset, setRefOffset] = useState(0);
-  const [entry, setEntry] = useState<KnowledgeEntryRead | null>(null);
-  const [notice, setNotice] = useState("");
-  const [detached, setDetached] = useState<KnowledgeReference | null>(null);
-  const refsKey = ["knowledge", "project-references", projectId];
+  const client = useQueryClient();
+  const key = ["knowledge", "existing-project-references", projectId, refOffset];
   const refs = useQuery({
-    queryKey: [...refsKey, refOffset],
+    queryKey: key,
     queryFn: () => listProjectKnowledgeReferences(projectId, refOffset),
     retry: false,
   });
-  const results = useQuery({
-    queryKey: ["knowledge", "project-search", projectId, query, offset],
-    queryFn: () => listKnowledgeEntries({ status: "published", q: query ?? "", offset, limit: 10 }),
-    enabled: query !== null,
-    retry: false,
+  const change = useMutation({
+    mutationFn: ({ row, attached }: { row: KnowledgeReference; attached: boolean }) =>
+      setKnowledgeReferenceAttached(projectId, row, attached, getSelectedWorkspaceId() ?? ""),
+    onSuccess: () =>
+      client.invalidateQueries({
+        queryKey: ["knowledge", "existing-project-references", projectId],
+      }),
   });
-  const mutation = useMutation({
-    mutationFn: (
-      decision:
-        { entry: KnowledgeEntryRead; use: string } | { row: KnowledgeReference; attached: boolean },
-    ) => {
-      if (!workspace) throw new Error("请先选择工作区。");
-      if ("row" in decision)
-        return setKnowledgeReferenceAttached(projectId, decision.row, decision.attached, workspace);
-      return createKnowledgeReference(
-        projectId,
-        {
-          knowledge_entry_id: decision.entry.id,
-          knowledge_revision_id: decision.entry.current_revision_id!,
-          allowed_use: decision.use,
-        },
-        workspace,
-      );
-    },
-    retry: false,
-    onSuccess: (row, decision) => {
-      const oldDetached = !!row.detached_at && "entry" in decision;
-      setDetached(oldDetached ? row : null);
-      setNotice(
-        oldDetached
-          ? "这个版本的引用已解除，可选择重新引用。"
-          : row.detached_at
-            ? "已解除项目引用。"
-            : "知识版本已固定到项目。",
-      );
-      if (!oldDetached) setEntry(null);
-    },
-    onSettled: () => client.invalidateQueries({ queryKey: refsKey }),
-  });
-  function change(row: KnowledgeReference, attached: boolean) {
-    setNotice("");
-    mutation.mutate({ row, attached });
-  }
   return (
-    <section className="knowledge-reference-manager" aria-label="项目知识引用">
-      <form
-        className="knowledge-search"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setEntry(null);
-          setDetached(null);
-          setOffset(0);
-          setNotice("");
-          mutation.reset();
-          const next = search.trim();
-          if (next === query && offset === 0) void results.refetch();
-          setQuery(next);
-        }}
-      >
-        <Field>
-          <span>已发布知识关键词</span>
-          <Input value={search} maxLength={200} onChange={(e) => setSearch(e.target.value)} />
-        </Field>
-        <Button type="submit" disabled={mutation.isPending}>
-          <Search size={15} aria-hidden="true" />
-          检索已发布知识
-        </Button>
-      </form>
-      {results.isError && <Alert type="error" description="知识检索失败，请重新检索。" />}
-      {query !== null && results.isLoading && <p role="status">正在检索…</p>}
-      {results.data && (
-        <>
-          {results.data.total === 0 && <p>没有找到已发布的知识。</p>}
-          <ul className="knowledge-reference-results" aria-label="知识检索结果">
-            {results.data.items.map((item) => (
-              <li key={item.id}>
-                <Button
-                  tone="ghost"
-                  disabled={
-                    mutation.isPending ||
-                    !item.current_revision_id ||
-                    !item.allowed_uses.length ||
-                    item.shared_content_state !== "complete"
-                  }
-                  onClick={() => {
-                    setEntry(item);
-                    setNotice("");
-                    setDetached(null);
-                    mutation.reset();
-                  }}
-                >
-                  {item.title}
-                </Button>
-                {item.shared_content_state !== "complete" || !item.allowed_uses.length
-                  ? " · 使用受限"
-                  : null}
-              </li>
-            ))}
-          </ul>
-          {(offset > 0 || results.data.next_offset !== null) && (
-            <nav aria-label="检索分页">
-              <Button
-                disabled={!offset}
-                onClick={() => {
-                  setEntry(null);
-                  setOffset(offset - 10);
-                }}
-              >
-                上一页
-              </Button>
-              <Button
-                disabled={results.data.next_offset === null}
-                onClick={() => {
-                  setEntry(null);
-                  setOffset(results.data.next_offset!);
-                }}
-              >
-                下一页
-              </Button>
-            </nav>
-          )}
-        </>
-      )}
-      {entry && (
-        <Selection
-          key={entry.current_revision_id}
-          entry={entry}
-          pending={mutation.isPending || !!detached}
-          onPin={(use) => {
-            setNotice("");
-            mutation.mutate({ entry, use });
-          }}
-        />
-      )}
-      {mutation.isError && <Alert type="error" description={mutation.error.message} />}
-      {notice && <p role="status">{notice}</p>}
-      {detached && (
-        <Button
-          disabled={mutation.isPending || detached.availability !== "published"}
-          onClick={() => change(detached, true)}
-        >
-          重新引用此版本
-        </Button>
-      )}
-      <div className="knowledge-ref-heading">
-        <BookOpen size={17} aria-hidden="true" />
-        <h4>本项目固定引用</h4>
-        {refs.data && <span className="knowledge-ref-state">{refs.data.total} 条</span>}
-      </div>
-      {refs.isError && <Alert type="error" description="项目引用读取失败。" />}
-      {refs.data?.total === 0 && <p>项目尚无固定引用。</p>}
+    <section>
+      {refs.isError && <Alert type="error" description="历史引用读取失败。" />}
+      {change.isError && <p role="alert">{change.error.message}</p>}
+      {refs.data?.total === 0 && <p>这个项目没有固定过资料版本。</p>}
       <ul className="knowledge-reference-rows" aria-label="本项目固定引用">
         {refs.data?.items.map((row) => (
-          <ReferenceRow key={row.id} row={row} change={change} pending={mutation.isPending} />
+          <ReferenceRow
+            key={row.id}
+            row={row}
+            pending={change.isPending}
+            change={(value, attached) => change.mutate({ row: value, attached })}
+          />
         ))}
       </ul>
-      {refs.data && (refOffset > 0 || refs.data.next_offset !== null) && (
-        <nav aria-label="引用分页">
-          <Button disabled={!refOffset} onClick={() => setRefOffset(refOffset - 10)}>
-            上一页
-          </Button>
-          <Button
-            disabled={refs.data.next_offset === null}
-            onClick={() => setRefOffset(refs.data.next_offset!)}
-          >
-            下一页
-          </Button>
-        </nav>
+      {refOffset > 0 && (
+        <Button onClick={() => setRefOffset(Math.max(0, refOffset - 10))}>上一页</Button>
+      )}
+      {refs.data?.next_offset != null && (
+        <Button onClick={() => setRefOffset(refs.data!.next_offset!)}>下一页</Button>
       )}
     </section>
   );
@@ -354,7 +156,7 @@ function ReferenceManager({ projectId }: { projectId: string }) {
 
 export function ProjectKnowledgeReferences({ projectId }: { projectId: string }) {
   return (
-    <Disclosure title="知识库引用" lazy>
+    <Disclosure title="已固定的资料版本" lazy>
       <ReferenceManager key={projectId} projectId={projectId} />
     </Disclosure>
   );

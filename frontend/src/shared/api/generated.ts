@@ -1559,6 +1559,143 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/library/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Library Items */
+        get: operations["list_library_items_api_v1_library_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search Library */
+        get: operations["search_library_api_v1_library_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/items/{source_id}/revisions/{revision_id}/chunks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Library Chunks */
+        get: operations["list_library_chunks_api_v1_library_items__source_id__revisions__revision_id__chunks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/chunks/{chunk_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Library Chunk */
+        get: operations["read_library_chunk_api_v1_library_chunks__chunk_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/originals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Library Original */
+        post: operations["upload_library_original_api_v1_library_originals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/originals/{revision_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Library Original */
+        get: operations["read_library_original_api_v1_library_originals__revision_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/items/{kind}/{source_id}/permission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Library Permission */
+        put: operations["update_library_permission_api_v1_library_items__kind___source_id__permission_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/library/cloud-access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Library Cloud Access */
+        get: operations["read_library_cloud_access_api_v1_projects__project_id__library_cloud_access_get"];
+        /** Change Library Cloud Access */
+        put: operations["change_library_cloud_access_api_v1_projects__project_id__library_cloud_access_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/artifacts/{artifact_id}/content": {
         parameters: {
             query?: never;
@@ -7175,6 +7312,8 @@ export interface components {
             context?: components["schemas"]["AgentUIContext"] | null;
             /** Media Parts */
             media_parts?: (components["schemas"]["ArtifactVisionInput"] | components["schemas"]["FileVisionInput"] | components["schemas"]["PublicVisionInput"])[];
+            /** Citations */
+            citations?: components["schemas"]["LibraryCitation"][];
             /**
              * Id
              * Format: uuid
@@ -7251,6 +7390,8 @@ export interface components {
             status: string;
             /** Items */
             items: components["schemas"]["DirectorAgentProposalItemRead"][];
+            /** Citations */
+            citations?: components["schemas"]["LibraryCitation"][];
         };
         /** DirectorAgentRetryBody */
         DirectorAgentRetryBody: {
@@ -9459,7 +9600,10 @@ export interface components {
             request_key: string;
             /** Expected Version */
             expected_version: number;
-            /** Operation */
+            /**
+             * Operation
+             * @default publish
+             */
             operation: string;
             /** Title */
             title: string;
@@ -9468,9 +9612,13 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Allowed Uses */
-            allowed_uses?: string[];
+            allowed_uses?: string[] | null;
+            /** Allow Ai */
+            allow_ai?: boolean | null;
+            /** Tags */
+            tags?: string[] | null;
             /** Public Source Notes */
-            public_source_notes?: components["schemas"]["SourceNoteInput"][];
+            public_source_notes?: components["schemas"]["SourceNoteInput"][] | null;
             /** Source Links */
             source_links?: components["schemas"]["SourceLinkWrite"][];
         };
@@ -9485,7 +9633,10 @@ export interface components {
             workspace_id: string;
             /** Kind */
             kind: string;
-            /** Operation */
+            /**
+             * Operation
+             * @default publish
+             */
             operation: string;
             /** Title */
             title: string;
@@ -9494,7 +9645,11 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Allowed Uses */
-            allowed_uses?: string[];
+            allowed_uses?: string[] | null;
+            /** Allow Ai */
+            allow_ai?: boolean | null;
+            /** Tags */
+            tags?: string[] | null;
             /** Public Source Notes */
             public_source_notes?: components["schemas"]["SourceNoteInput"][];
             /** Source Links */
@@ -9649,6 +9804,99 @@ export interface components {
             /** Expected Version */
             expected_version: number;
         };
+        /** LibraryChunkPage */
+        LibraryChunkPage: {
+            /** Items */
+            items: components["schemas"]["SearchHit"][];
+            /** Total */
+            total: number;
+            /** Next Offset */
+            next_offset: number | null;
+        };
+        /** LibraryCitation */
+        LibraryCitation: {
+            /**
+             * Doc Id
+             * Format: uuid
+             */
+            doc_id: string;
+            /**
+             * Revision Id
+             * Format: uuid
+             */
+            revision_id: string;
+            scope: components["schemas"]["LibraryScope"];
+            kind: components["schemas"]["LibraryKind"];
+            /**
+             * Chunk Id
+             * Format: uuid
+             */
+            chunk_id: string;
+            /** Content Hash */
+            content_hash: string;
+            /** Title */
+            title: string;
+            /** Locator */
+            locator: string;
+        };
+        /** LibraryItem */
+        LibraryItem: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /**
+             * Revision Id
+             * Format: uuid
+             */
+            revision_id: string;
+            scope: components["schemas"]["LibraryScope"];
+            kind: components["schemas"]["LibraryKind"];
+            /** Title */
+            title: string;
+            /** Tags */
+            tags?: string[];
+            permission: components["schemas"]["LibraryPermission"];
+            /** Status */
+            status: string;
+            /** Version */
+            version: number;
+            /** Media Type */
+            media_type?: string | null;
+            /** Preview Item Id */
+            preview_item_id?: string | null;
+            /**
+             * Has Original
+             * @default false
+             */
+            has_original: boolean;
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+        };
+        /** LibraryItemPage */
+        LibraryItemPage: {
+            /** Items */
+            items: components["schemas"]["LibraryItem"][];
+            /** Total */
+            total: number;
+            /** Next Offset */
+            next_offset: number | null;
+        };
+        /** @enum {string} */
+        LibraryKind: "knowledge" | "public_asset" | "project_file" | "research";
+        /** @enum {string} */
+        LibraryPermission: "ai_reference" | "internal_only";
+        /** LibraryPermissionChange */
+        LibraryPermissionChange: {
+            permission: components["schemas"]["LibraryPermission"];
+            expected_permission: components["schemas"]["LibraryPermission"];
+        };
+        /** @enum {string} */
+        LibraryScope: "institution" | "project";
         /** LifecycleWarning */
         LifecycleWarning: {
             /**
@@ -11060,6 +11308,18 @@ export interface components {
             provider_type?: string | null;
             /** Model Binding Enabled */
             model_binding_enabled?: boolean | null;
+        };
+        /** ProjectCloudAccess */
+        ProjectCloudAccess: {
+            /** Allow External Cloud */
+            allow_external_cloud: boolean;
+        };
+        /** ProjectCloudAccessChange */
+        ProjectCloudAccessChange: {
+            /** Allow External Cloud */
+            allow_external_cloud: boolean;
+            /** Expected Allow External Cloud */
+            expected_allow_external_cloud: boolean;
         };
         /** ProjectCreate */
         ProjectCreate: {
@@ -13071,6 +13331,50 @@ export interface components {
             document: components["schemas"]["ScriptDocumentRead"] | null;
             /** Episodes */
             episodes: components["schemas"]["EpisodeRead"][];
+        };
+        /** SearchHit */
+        SearchHit: {
+            /**
+             * Chunk Id
+             * Format: uuid
+             */
+            chunk_id: string;
+            /**
+             * Chunk Index
+             * @default 0
+             */
+            chunk_index: number;
+            scope: components["schemas"]["LibraryScope"];
+            kind: components["schemas"]["LibraryKind"];
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /**
+             * Revision Id
+             * Format: uuid
+             */
+            revision_id: string;
+            /** Title */
+            title: string;
+            /** Locator */
+            locator: {
+                [key: string]: unknown;
+            };
+            /** Content Hash */
+            content_hash: string;
+            /** Text */
+            text: string;
+            /**
+             * Score
+             * @default 0
+             */
+            score: number;
+            /** Tags */
+            tags?: string[];
+            /** @default ai_reference */
+            permission: components["schemas"]["LibraryPermission"];
         };
         /** SelectedReference */
         SelectedReference: {
@@ -17755,6 +18059,7 @@ export interface operations {
                 filename: string;
                 request_key: string;
                 file_id?: string | null;
+                allow_ai?: boolean | null;
                 expected_version?: number | null;
                 workspace_id?: string | null;
             };
@@ -19411,6 +19716,374 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EgressPolicyRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_library_items_api_v1_library_items_get: {
+        parameters: {
+            query: {
+                scope: "institution" | "project";
+                project_id?: string | null;
+                category?: string | null;
+                limit?: number;
+                offset?: number;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryItemPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_library_api_v1_library_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                scope?: components["schemas"]["LibraryScope"] | null;
+                project_id?: string | null;
+                category?: string | null;
+                limit?: number;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchHit"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_library_chunks_api_v1_library_items__source_id__revisions__revision_id__chunks_get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+                limit?: number;
+                offset?: number;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                source_id: string;
+                revision_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryChunkPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_library_chunk_api_v1_library_chunks__chunk_id__get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+                expected_hash?: string | null;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                chunk_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchHit"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_library_original_api_v1_library_originals_post: {
+        parameters: {
+            query: {
+                filename: string;
+                request_key: string;
+                title?: string | null;
+                tags?: string[];
+                permission?: "ai_reference" | "internal_only";
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_library_original_api_v1_library_originals__revision_id__get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                revision_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_library_permission_api_v1_library_items__kind___source_id__permission_put: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                kind: "knowledge" | "public_asset" | "project_file" | "research";
+                source_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryPermissionChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryPermission"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_library_cloud_access_api_v1_projects__project_id__library_cloud_access_get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectCloudAccess"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_library_cloud_access_api_v1_projects__project_id__library_cloud_access_put: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectCloudAccessChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectCloudAccess"];
                 };
             };
             /** @description Validation Error */

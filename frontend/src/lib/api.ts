@@ -127,6 +127,7 @@ export async function apiSend<T>(
   body?: unknown,
   csrf?: string | null,
   extraHeaders?: Record<string, string>,
+  workspaceIdOverride?: string | null,
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -134,7 +135,7 @@ export async function apiSend<T>(
   };
   if (csrf) headers["X-CSRF-Token"] = csrf;
   if (extraHeaders) Object.assign(headers, extraHeaders);
-  Object.assign(headers, workspaceHeaders());
+  Object.assign(headers, workspaceHeaders(workspaceIdOverride));
   const response = await fetch(apiUrl(path), {
     method,
     credentials: "include",
@@ -152,13 +153,14 @@ export async function apiUpload<T>(
   body: Blob,
   csrf: string | null,
   contentType = "application/octet-stream",
+  workspaceIdOverride?: string | null,
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: "application/json",
     "Content-Type": contentType,
   };
   if (csrf) headers["X-CSRF-Token"] = csrf;
-  Object.assign(headers, workspaceHeaders());
+  Object.assign(headers, workspaceHeaders(workspaceIdOverride));
   const response = await fetch(apiUrl(path), {
     method: "POST",
     credentials: "include",

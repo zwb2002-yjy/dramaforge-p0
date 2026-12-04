@@ -3,7 +3,6 @@ import { indexRoute } from "./routes/index";
 import { projectRoute } from "./routes/projects.$projectId";
 import { projectProductionRoute } from "./routes/projects.$projectId.production";
 import { projectFilesRoute } from "./routes/projects.$projectId.files";
-import { projectResearchRoute } from "./routes/projects.$projectId.research";
 import { projectScriptRoute } from "./routes/projects.$projectId.script";
 import { projectAssetsRoute } from "./routes/projects.$projectId.assets";
 import { projectScenesRoute } from "./routes/projects.$projectId.scenes";
@@ -23,7 +22,6 @@ import {
 const projectRouteWithChildren = projectRoute.addChildren([
   projectProductionRoute,
   projectFilesRoute,
-  projectResearchRoute,
   projectScriptRoute,
   projectAssetsRoute,
   projectScenesRoute,

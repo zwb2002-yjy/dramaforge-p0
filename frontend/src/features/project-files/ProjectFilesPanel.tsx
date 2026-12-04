@@ -1,20 +1,8 @@
+import { FileUsageHistory } from "./FileUsageHistory";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useState } from "react";
 
-import {
-  ActionLink,
-  Alert,
-  Badge,
-  Button,
-  Dialog,
-  EmptyState,
-  MetadataList,
-  PageHeader,
-  RecordList,
-  SectionHeader,
-  Upload,
-} from "../../components/ui";
-import { FileUseEditor } from "./FileUseEditor";
+import { Alert, Badge, Button, Dialog, MetadataList, SectionHeader } from "../../components/ui";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import "../../components/workstation/resource-browser.css";
@@ -23,14 +11,12 @@ import { queryKeys } from "../../lib/queryKeys";
 import {
   acceptExtraction,
   fetchSourceCapabilities,
+  fetchProjectFile,
   fetchSourceRevision,
   listFragments,
-  listProjectFiles,
   sourceOriginalUrl,
   unlinkSource,
-  uploadSource,
   type ProjectFileRead,
-  type SourceCapabilityFormat,
 } from "./api";
 
 import { locatorText } from "./locatorText";
@@ -55,43 +41,32 @@ function requestKey(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;
 }
 
-function formatMiB(bytes: number): string {
-  return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MiB`;
-}
+export type ResearchSource = {
+  revision?: string;
+  extraction?: string;
+  fragment?: string;
+  offset?: number;
+};
 
-function capabilityHint(formats: SourceCapabilityFormat[] | undefined): string {
-  if (!formats || formats.length === 0) {
-    return "支持格式以上传时的服务端能力为准。";
-  }
-  const available = formats.filter((item) => item.available);
-  const formatsByLimit = new Map<number, string[]>();
-  for (const item of available) {
-    const formats = formatsByLimit.get(item.max_bytes) ?? [];
-    formats.push(item.format.toUpperCase());
-    formatsByLimit.set(item.max_bytes, formats);
-  }
-  const limits = Array.from(
-    formatsByLimit,
-    ([bytes, formats]) => `${formats.join("、")} ${formatMiB(bytes)}`,
-  );
-  return `当前单件上限：${limits.join("；")}。`;
-}
-
-export function ProjectFilesPanel({ projectId }: { projectId: string }) {
+export function ProjectFilesPanel({
+  projectId,
+  fileId,
+  onResearch,
+}: {
+  projectId: string;
+  fileId: string;
+  onResearch: (source: ResearchSource) => void;
+}) {
   const queryClient = useQueryClient();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unlinkTarget, setUnlinkTarget] = useState<ProjectFileRead | null>(null);
   const [unlinkOpen, setUnlinkOpen] = useState(false);
 
   const files = useQuery({
-    queryKey: queryKeys.source.files(projectId),
-    queryFn: () => listProjectFiles(projectId),
-    refetchInterval: (query) =>
-      query.state.data?.some((file) => file.status === "pending" && file.source_available)
-        ? 1500
-        : false,
+    queryKey: [...queryKeys.source.files(projectId), fileId],
+    queryFn: () => fetchProjectFile(projectId, fileId),
+    refetchInterval: (q) => (q.state.data?.status === "pending" ? 2000 : false),
     retry: false,
   });
   const capabilities = useQuery({
@@ -99,16 +74,11 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
     queryFn: () => fetchSourceCapabilities(projectId),
     retry: false,
   });
-  const accept = (capabilities.data?.formats ?? [])
-    .filter((item) => item.available)
-    .flatMap((item) => item.extensions)
-    .join(",");
   const missingComponents = Object.entries(capabilities.data?.components ?? {})
     .filter(([key, ready]) => !ready && key in COMPONENT_LABELS)
     .map(([key]) => COMPONENT_LABELS[key]);
 
-  const selected: ProjectFileRead | undefined =
-    files.data?.find((item) => item.id === selectedId) ?? files.data?.[0];
+  const selected = files.data;
   const revision = useQuery({
     queryKey: [
       ...queryKeys.source.revision(projectId, selected?.revision_id),
@@ -136,24 +106,9 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
   });
 
   const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["library"] });
     void queryClient.invalidateQueries({ queryKey: queryKeys.source.root(projectId) });
   };
-
-  const upload = useMutation({
-    mutationFn: (file: File) =>
-      uploadSource(projectId, {
-        filename: file.name,
-        data: file,
-        requestKey: requestKey("upload"),
-      }),
-    onSuccess: (created) => {
-      setError(null);
-      setNotice(`已接收「${created.filename}」，本地解析在后台进行。`);
-      setSelectedId(created.id);
-      refresh();
-    },
-    onError: (caught) => setError(caught instanceof Error ? caught.message : "上传失败"),
-  });
 
   const acceptance = useMutation({
     mutationFn: (input: { item: ProjectFileRead; action: "retry" | "reparse" }) =>
@@ -206,34 +161,11 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
 
   return (
     <section className="df-resource-page" aria-label="项目资料">
-      <PageHeader
-        title="项目资料"
-        description="原件按项目私有保存，识别在本机进行。云端研究须另行预览和确认。"
-        actions={
-          <Upload
-            accept={accept || ".txt,.csv,.tsv,.docx,.pdf,.xlsx"}
-            multiple={false}
-            showUploadList={false}
-            beforeUpload={(file) => {
-              upload.mutate(file as File);
-              return false;
-            }}
-          >
-            <Button tone="primary" disabled={upload.isPending}>
-              上传并在本机识别
-            </Button>
-          </Upload>
-        }
-      />
-      <p className="muted" data-testid="source-capabilities">
-        {capabilityHint(capabilities.data?.formats)}
-      </p>
       {missingComponents.length > 0 && (
         <p className="muted" role="status">
           本机缺少处理组件：{missingComponents.join("、")}。相应格式当前不可识别。
         </p>
       )}
-      {upload.isPending && <p role="status">正在上传…</p>}
 
       {notice && <p role="status">{notice}</p>}
       {(error || files.isError) && (
@@ -248,39 +180,7 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
         />
       )}
 
-      <div className="df-resource-browser">
-        <section className="df-resource-picker" aria-label="项目文件">
-          <SectionHeader title="原件" />
-          {files.isPending && <p role="status">正在读取资料…</p>}
-          {files.isSuccess && files.data.length === 0 && (
-            <EmptyState
-              title="还没有资料"
-              description="上传地方志、访谈记录或表格等原件后开始整理。"
-            />
-          )}
-          <RecordList aria-label="资料列表">
-            {files.data?.map((item) => (
-              <li key={item.id}>
-                <Button
-                  tone="ghost"
-                  block
-                  className="df-resource-select"
-                  aria-pressed={selected?.id === item.id}
-                  onClick={() => setSelectedId(item.id)}
-                >
-                  <strong>{item.filename}</strong>
-                  <span className="muted">
-                    第 {item.content_version} 版 ·{" "}
-                    {item.source_available
-                      ? (STATUS_LABELS[item.status] ?? item.status)
-                      : "已解除关联"}
-                  </span>
-                </Button>
-              </li>
-            ))}
-          </RecordList>
-        </section>
-
+      <div>
         {selected && (
           <section className="df-resource-reader" aria-label="解析结果">
             <SectionHeader title={selected.filename} />
@@ -347,13 +247,7 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
             ) : (
               <p>此原件已解除关联，可继续核对保留的解析记录。</p>
             )}
-            {selected.source_available && (
-              <FileUseEditor
-                key={selected.revision_id}
-                projectId={projectId}
-                revisionId={selected.revision_id}
-              />
-            )}
+            <FileUsageHistory projectId={projectId} revisionId={selected.revision_id} />
             {revision.isLoading && <p role="status">正在读取解析状态…</p>}
             {revision.isError && (
               <Alert role="alert" type="error" showIcon description="无法读取解析结果，请重试。" />
@@ -386,13 +280,13 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
                   capabilities.data?.auto_analysis?.enabled === true &&
                   extractionId &&
                   extractionId === selected.current_extraction_id && (
-                    <ActionLink
-                      to="/projects/$projectId/research"
-                      params={{ projectId }}
-                      search={{ revision: selected.revision_id, extraction: extractionId }}
+                    <Button
+                      onClick={() =>
+                        onResearch({ revision: selected.revision_id, extraction: extractionId })
+                      }
                     >
                       预览该资料的研究分析
-                    </ActionLink>
+                    </Button>
                   )}
                 {fragments.isLoading && <p role="status">正在读取证据片段…</p>}
                 <ol aria-label="证据片段">
@@ -403,19 +297,19 @@ export function ProjectFilesPanel({ projectId }: { projectId: string }) {
                       </strong>
                       <p className="df-resource-prose">{fragment.text_content}</p>
                       {selected.source_available && fragment.source_available && (
-                        <ActionLink
+                        <Button
                           tone="ghost"
-                          to="/projects/$projectId/research"
-                          params={{ projectId }}
-                          search={{
-                            revision: selected.revision_id,
-                            extraction: fragment.extraction_id,
-                            fragment: fragment.id,
-                            offset: offset || undefined,
-                          }}
+                          onClick={() =>
+                            onResearch({
+                              revision: selected.revision_id,
+                              extraction: fragment.extraction_id,
+                              fragment: fragment.id,
+                              offset: offset || undefined,
+                            })
+                          }
                         >
                           引用此段进行研究
-                        </ActionLink>
+                        </Button>
                       )}
                       {showAttachment &&
                         selected.source_available &&

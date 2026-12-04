@@ -1,6 +1,6 @@
 import { createRoute } from "@tanstack/react-router";
 
-import { ProjectFilesPanel } from "../features/project-files/ProjectFilesPanel";
+import { LibraryWorkspace } from "../features/knowledge/LibraryWorkspace";
 import { projectRoute } from "./projects.$projectId";
 
 export const projectFilesRoute = createRoute({
@@ -11,5 +11,5 @@ export const projectFilesRoute = createRoute({
 
 function ProjectFilesRoute() {
   const { projectId } = projectFilesRoute.useParams();
-  return <ProjectFilesPanel key={projectId} projectId={projectId} />;
+  return <LibraryWorkspace scope="project" projectId={projectId} />;
 }

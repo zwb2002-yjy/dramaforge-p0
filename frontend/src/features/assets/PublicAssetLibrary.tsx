@@ -1,17 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useRef, useState } from "react";
 
-import {
-  Alert,
-  Badge,
-  Button,
-  EmptyState,
-  Field,
-  Input,
-  PageHeader,
-  SectionHeader,
-  Select,
-} from "../../components/ui";
+import { Alert, Badge, Button } from "../../components/ui";
 import { apiGet, apiSend, fetchCsrf, publicItemContentUrl, publicItemHash } from "../../lib/api";
 import { StudioSelection } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
@@ -24,8 +14,6 @@ import "./asset-gallery.css";
 
 type Publication = components["schemas"]["PublicAssetReadModel"];
 type Link = components["schemas"]["PublicLinkReadModel"];
-type AssetPage = components["schemas"]["PublicAssetPage"];
-const pageSize = 24;
 const statusLabels: Record<string, string> = {
   available: "可引用",
   restricted: "使用受限",
@@ -125,24 +113,24 @@ function MediaPreview({
   );
 }
 
-export function PublicAssetLibrary({ projectId }: { projectId: string }) {
+export function PublicAssetLibrary({
+  projectId,
+  publicationId,
+}: {
+  projectId: string;
+  publicationId: string;
+}) {
   const client = useQueryClient();
   const showAttachment = useContext(StudioSelection)?.showAttachment;
   useEffect(() => () => showAttachment?.(null), [showAttachment]);
-  const [q, setQ] = useState("");
-  const [status, setStatus] = useState("");
-  const [offset, setOffset] = useState(0);
   const [variant, setVariant] = useState<{ asset: Publication; link: Link } | null>(null);
-  const [opened, setOpened] = useState<string | null>(null);
-  const queryKey = queryKeys.asset.publicLibrary(projectId, q, status, offset);
+  const [opened, setOpened] = useState<string | null>(publicationId);
+  const queryKey = ["library-publication", projectId, publicationId];
   const linksKey = queryKeys.asset.publicLinks(projectId);
   const library = useQuery({
     queryKey,
-    queryFn: ({ signal }) => {
-      const params = new URLSearchParams({ q, limit: String(pageSize), offset: String(offset) });
-      if (status) params.set("status", status);
-      return apiGet<AssetPage>(`/api/v1/public-assets?${params}`, undefined, signal);
-    },
+    queryFn: ({ signal }) =>
+      apiGet<Publication>(`/api/v1/public-assets/${publicationId}`, undefined, signal),
   });
   const links = useQuery({
     queryKey: linksKey,
@@ -173,42 +161,16 @@ export function PublicAssetLibrary({ projectId }: { projectId: string }) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: linksKey }),
-        client.invalidateQueries({ queryKey: ["public-library", projectId] }),
+        client.invalidateQueries({ queryKey }),
       ]),
   });
+  const asset = library.data;
+  const link = asset ? links.data?.get(asset.id) : undefined;
+  const attached = Boolean(link && !link.detached_at);
+  const previews = asset?.items.filter((item) => item.preview_available) ?? [];
+  const expanded = opened === publicationId;
   return (
     <section className="df-asset-library" aria-label="公共资产">
-      <PageHeader title="公共资产" description="从已发布的素材中选取固定版本，在当前项目中引用。" />
-      <div className="qc-asset-filters df-public-asset-filters">
-        <Field>
-          名称或描述
-          <Input
-            value={q}
-            maxLength={200}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setOffset(0);
-            }}
-          />
-        </Field>
-        <Field>
-          使用状态
-          <Select
-            value={status}
-            onChange={(value) => {
-              setStatus(value);
-              setOffset(0);
-            }}
-          >
-            <option value="">全部</option>
-            {Object.entries(statusLabels).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </Select>
-        </Field>
-      </div>
       {library.isPending && <p role="status">正在读取公共资产…</p>}
       {(library.isError || links.isError || change.isError) && (
         <Alert
@@ -218,77 +180,62 @@ export function PublicAssetLibrary({ projectId }: { projectId: string }) {
           description={String(library.error ?? links.error ?? change.error)}
         />
       )}
-      {library.data?.items.length === 0 && (
-        <EmptyState title={q || status ? "没有匹配的公共资产" : "尚无已发布的公共资产"} />
-      )}
-      <section className="df-asset-results" aria-label="已发布素材">
-        <SectionHeader
-          title="发布记录"
-          actions={library.isSuccess ? <Badge>{library.data.total} 项素材</Badge> : undefined}
-        />
-        <ul className="qc-asset-grid" aria-label="公共素材列表">
-          {library.data?.items.map((asset) => {
-            const link = links.data?.get(asset.id);
-            const attached = Boolean(link && !link.detached_at);
-            const previews = asset.items.filter((item) => item.preview_available);
-            const expanded = opened === asset.id;
-            return (
-              <li className="qc-asset-card" key={asset.id}>
-                <div className="qc-asset-card-body">
-                  <header>
-                    <strong>{asset.safe_name}</strong>
-                    <span>
-                      {assetKindLabel(asset.kind)} · {statusLabels[asset.status] ?? asset.status}
-                      {Number.isSafeInteger(asset.revision) ? ` · 发布版本 ${asset.revision}` : ""}
-                    </span>
-                  </header>
-                  {asset.safe_description && <p>{asset.safe_description}</p>}
-                  {attached && link && link.availability === "available" && asset.usable && (
-                    <Button tone="ghost" onClick={() => setVariant({ asset, link })}>
-                      创建项目变体
-                    </Button>
-                  )}
-                  {attached && <Badge>当前项目已引用</Badge>}
-                  {!!asset.style_labels?.length && (
-                    <div className="qc-asset-tags">
-                      {asset.style_labels.map((label) => (
-                        <Badge key={label}>{label}</Badge>
-                      ))}
-                    </div>
-                  )}
-                  {asset.usable && previews.length > 0 && (
-                    <Button
-                      aria-expanded={expanded}
-                      onClick={() => setOpened(expanded ? null : asset.id)}
-                    >
-                      {expanded ? "收起预览" : "预览素材"}
-                    </Button>
-                  )}
-                  {asset.usable && expanded && previews.length > 0 && (
-                    <section className="df-public-asset-previews" aria-label="发布内容预览">
-                      {previews.map((item) => (
-                        <MediaPreview
-                          key={item.id}
-                          publication={asset}
-                          item={item}
-                          projectId={projectId}
-                          link={link}
-                        />
-                      ))}
-                    </section>
-                  )}
-                  <Button
-                    disabled={!links.isSuccess || change.isPending || (!attached && !asset.usable)}
-                    onClick={() => change.mutate({ asset, link })}
-                  >
-                    {attached ? "解除项目引用" : link ? "重新引用到项目" : "引用到当前项目"}
-                  </Button>
+      {asset && (
+        <div className="qc-asset-grid">
+          <article className="qc-asset-card">
+            <div className="qc-asset-card-body">
+              <header>
+                <strong>{asset.safe_name}</strong>
+                <span>
+                  {assetKindLabel(asset.kind)} · {statusLabels[asset.status] ?? asset.status}
+                  {Number.isSafeInteger(asset.revision) ? ` · 发布版本 ${asset.revision}` : ""}
+                </span>
+              </header>
+              {asset.safe_description && <p>{asset.safe_description}</p>}
+              {attached && link && link.availability === "available" && asset.usable && (
+                <Button tone="ghost" onClick={() => setVariant({ asset, link })}>
+                  创建项目变体
+                </Button>
+              )}
+              {attached && <Badge>当前项目已引用</Badge>}
+              {!!asset.style_labels?.length && (
+                <div className="qc-asset-tags">
+                  {asset.style_labels.map((label) => (
+                    <Badge key={label}>{label}</Badge>
+                  ))}
                 </div>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
+              )}
+              {asset.usable && previews.length > 0 && (
+                <Button
+                  aria-expanded={expanded}
+                  onClick={() => setOpened(expanded ? null : asset.id)}
+                >
+                  {expanded ? "收起预览" : "预览素材"}
+                </Button>
+              )}
+              {asset.usable && expanded && previews.length > 0 && (
+                <section className="df-public-asset-previews" aria-label="发布内容预览">
+                  {previews.map((item) => (
+                    <MediaPreview
+                      key={item.id}
+                      publication={asset}
+                      item={item}
+                      projectId={projectId}
+                      link={link}
+                    />
+                  ))}
+                </section>
+              )}
+              <Button
+                disabled={!links.isSuccess || change.isPending || (!attached && !asset.usable)}
+                onClick={() => change.mutate({ asset, link })}
+              >
+                {attached ? "解除项目引用" : link ? "重新引用到项目" : "引用到当前项目"}
+              </Button>
+            </div>
+          </article>
+        </div>
+      )}
       {variant && (
         <PublicVariantForm
           projectId={projectId}
@@ -296,21 +243,6 @@ export function PublicAssetLibrary({ projectId }: { projectId: string }) {
           link={variant.link}
           onClose={() => setVariant(null)}
         />
-      )}
-      {(offset > 0 || library.data?.next_offset != null) && (
-        <nav aria-label="公共资产分页">
-          <Button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - pageSize))}>
-            上一页
-          </Button>
-          <Button
-            disabled={library.data?.next_offset == null}
-            onClick={() => {
-              if (library.data?.next_offset != null) setOffset(library.data.next_offset);
-            }}
-          >
-            下一页
-          </Button>
-        </nav>
       )}
     </section>
   );
