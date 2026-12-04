@@ -166,7 +166,9 @@ def main() -> None:
             raise RuntimeError(
                 "Institution fixture database already exists; use a fresh quality run"
             )
-        connection.execute("CREATE ROLE dramaforge_app LOGIN PASSWORD 'quality-institution-app-password'")
+        connection.execute(
+            "CREATE ROLE dramaforge_app LOGIN PASSWORD 'quality-institution-app-password'"
+        )
         connection.execute("CREATE DATABASE dramaforge_institution OWNER dramaforge_app")
         connection.execute("REVOKE CONNECT ON DATABASE dramaforge_institution FROM PUBLIC")
         connection.execute(
