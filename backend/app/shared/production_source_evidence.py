@@ -253,11 +253,12 @@ class MediaContextSourceEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     version: Literal[1] = 1
-    plan_id: UUID
-    plan_revision: int = Field(strict=True, ge=1)
-    plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    episode_number: int = Field(strict=True, ge=1)
-    generation_key: str = Field(min_length=1, max_length=80)
+    plan_id: UUID | None = None
+    plan_revision: int | None = Field(default=None, strict=True, ge=1)
+    plan_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    episode_number: int | None = Field(default=None, strict=True, ge=1)
+    generation_key: str | None = Field(default=None, min_length=1, max_length=80)
+    workbench_plan_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     node_run_id: UUID
     source_basis_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     execution_identity_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -268,6 +269,13 @@ class MediaContextSourceEvidence(BaseModel):
 
     @model_validator(mode="after")
     def ordered_grants(self) -> Self:
+        planned = (self.plan_id, self.plan_revision, self.plan_hash,
+                   self.episode_number, self.generation_key)
+        if self.workbench_plan_fingerprint is None:
+            if any(part is None for part in planned):
+                raise ValueError("Media context requires its approved plan identity")
+        elif any(part is not None for part in planned) or not self.sources:
+            raise ValueError("Workbench context requires its own frozen plan and sources")
         if (
             [grant.input_role for grant in self.sources]
             != [f"context:{index}" for index in range(len(self.sources))]
@@ -369,14 +377,27 @@ def media_context_completion_evidence(
         raise production_source_error() from exc
     identity = run_input.get("execution_identity")
     scope = run_input.get("planned_execution")
+    if evidence.workbench_plan_fingerprint is None:
+        scope_matches = (
+            isinstance(scope, dict)
+            and scope.get("plan_id") == str(evidence.plan_id)
+            and scope.get("plan_revision") == evidence.plan_revision
+            and scope.get("plan_hash") == evidence.plan_hash
+        )
+    else:
+        workbench = run_input.get("workbench_plan")
+        semantic = workbench.get("semantic_intent") if isinstance(workbench, dict) else None
+        scope_matches = (
+            scope is None and isinstance(workbench, dict) and isinstance(semantic, dict)
+            and bool(semantic.get(STORY_MEDIA_SOURCES))
+            and workbench.get("plan_fingerprint") == evidence.workbench_plan_fingerprint
+            and run_input.get("plan_fingerprint") == evidence.workbench_plan_fingerprint
+        )
     if (
         evidence.node_run_id != node_run_id
         or not isinstance(identity, dict)
         or evidence.execution_identity_hash != media_execution_hash(identity)
-        or not isinstance(scope, dict)
-        or scope.get("plan_id") != str(evidence.plan_id)
-        or scope.get("plan_revision") != evidence.plan_revision
-        or scope.get("plan_hash") != evidence.plan_hash
+        or not scope_matches
         or evidence.egress != operation_request.get("egress_admission")
     ):
         raise production_source_error()
@@ -405,9 +426,13 @@ def source_free_native_authorization(
         return context is not None and all(
             source.native_producer_run_id is not None for source in context.sources
         )
+    workbench = run_input.get("workbench_plan")
+    semantic = workbench.get("semantic_intent") if isinstance(workbench, dict) else None
     request_hashes = (run_input.get("workbench_request_hash"), run_input.get("plan_fingerprint"))
     return (
-        run_input.get("plan_control") is None
+        context is None
+        and not (isinstance(semantic, dict) and semantic.get(STORY_MEDIA_SOURCES))
+        and run_input.get("plan_control") is None
         and run_input.get("professional_unified") is True
         and all(
             isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")

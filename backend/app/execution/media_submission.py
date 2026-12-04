@@ -1334,7 +1334,8 @@ async def prepare_media_submission(
             "媒体任务没有可用的方案授权检查",
             details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
         )
-    if workbench_plan is not None and workbench_plan.shot_id is not None:
+    story_proof = None
+    if context_proof is None and workbench_plan is not None and workbench_plan.shot_id is not None:
         from app.director.story_media_sources import (
             STORY_MEDIA_SOURCES,
             read_story_media_sources,
@@ -1351,7 +1352,7 @@ async def prepare_media_submission(
                 "本次执行未冻结制作正文来源，请重新预览",
                 details={"code": "CONTEXT_SOURCE_UNPROVEN"},
             )
-        await require_story_media_sources(
+        story_proof = await require_story_media_sources(
             session, project=project, actor_id=run.created_by, raw=frozen_story,
         )
     admission = await require_media_egress(
@@ -1387,6 +1388,7 @@ async def prepare_media_submission(
         # The existing marker belongs to its original operation; never create it again.
         raise production_source_error()
     context_fields: dict[str, object] = {}
+    context_evidence = None
     if context_proof is not None:
         if not isinstance(context_proof, PlannedMediaSourceProof) or op is not None or (
             sum(len(grant.source_revisions) for grant in context_proof.generation.context_sources)
@@ -1397,6 +1399,22 @@ async def prepare_media_submission(
             run, proof=context_proof, identity=identity, admission=admission,
             verified_wire=verified_wire,
         )
+    elif story_proof is not None:
+        source_basis_hash, story_grants = story_proof
+        if (
+            op is not None or workbench_plan is None or workbench_plan.plan_fingerprint is None
+            or snap.get("plan_fingerprint") != workbench_plan.plan_fingerprint
+            or sum(len(grant.source_revisions) for grant in story_grants)
+            + sum(len(grant["source_revisions"]) for grant in source_grants) > 1024
+        ):
+            raise production_source_error()
+        context_evidence = MediaContextSourceEvidence(
+            workbench_plan_fingerprint=workbench_plan.plan_fingerprint, node_run_id=run.id,
+            source_basis_hash=source_basis_hash,
+            execution_identity_hash=media_execution_hash(identity_json),
+            egress=admission.model_dump(mode="json"), sources=story_grants,
+        )
+    if context_evidence is not None:
         context_fields[MEDIA_CONTEXT_SOURCE_EVIDENCE] = context_evidence.model_dump(
             mode="json", exclude_none=True,
         )

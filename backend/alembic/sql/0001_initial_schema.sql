@@ -1693,6 +1693,10 @@ SELECT (SELECT count(*) FROM bounded)<=1024
            p.ref_count NOT BETWEEN 0 AND 1000
            OR (p.grants IS NULL AND p.ref_count<>0)
            OR (p.grants IS NOT NULL AND p.grant_count<>p.ref_count)
+           OR (p.context IS NULL AND jsonb_array_length(CASE
+               WHEN jsonb_typeof(p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources')='array'
+               THEN p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+               ELSE '[]' END)>0)
            OR (p.context IS NOT NULL AND (
                 jsonb_typeof(p.context) IS DISTINCT FROM 'object'
                 OR p.context_count NOT BETWEEN 0 AND 128
@@ -1701,14 +1705,26 @@ SELECT (SELECT count(*) FROM bounded)<=1024
                 OR CAST(p.context->>'version' AS text) IS DISTINCT FROM '1'
                 OR replace(p.context->>'node_run_id','-','')
                    IS DISTINCT FROM replace(CAST(p.run_id AS text),'-','')
-                OR p.context->>'plan_id' IS NULL
-                OR p.context->>'plan_id' IS DISTINCT FROM p.input_snapshot->'planned_execution'->>'plan_id'
-                OR p.context->>'plan_revision' IS NULL
-                OR p.context->>'plan_revision' IS DISTINCT FROM
-                   p.input_snapshot->'planned_execution'->>'plan_revision'
-                OR p.context->>'plan_hash' IS NULL
-                OR p.context->>'plan_hash' IS DISTINCT FROM
-                   p.input_snapshot->'planned_execution'->>'plan_hash'
+                OR (CASE WHEN p.input_snapshot->>'planned_execution' IS NOT NULL THEN
+                     p.context->>'workbench_plan_fingerprint' IS NULL
+                     AND p.context->>'plan_id' IS NOT NULL
+                     AND p.context->>'plan_id'=p.input_snapshot->'planned_execution'->>'plan_id'
+                     AND p.context->>'plan_revision'=p.input_snapshot->'planned_execution'->>'plan_revision'
+                     AND p.context->>'plan_hash'=p.input_snapshot->'planned_execution'->>'plan_hash'
+                   ELSE
+                     p.context_count>0
+                     AND length(p.context->>'workbench_plan_fingerprint')=64
+                     AND p.context->>'workbench_plan_fingerprint'=p.input_snapshot->>'plan_fingerprint'
+                     AND p.context->>'workbench_plan_fingerprint'=
+                         p.input_snapshot->'workbench_plan'->>'plan_fingerprint'
+                     AND p.context->>'plan_id' IS NULL
+                     AND p.context->>'plan_revision' IS NULL
+                     AND p.context->>'plan_hash' IS NULL
+                     AND jsonb_array_length(CASE
+                         WHEN jsonb_typeof(p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources')='array'
+                         THEN p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                         ELSE '[]' END)>0
+                   END) IS NOT TRUE
                 OR length(p.context->>'source_basis_hash') IS DISTINCT FROM 64
                 OR length(p.context->>'execution_identity_hash') IS DISTINCT FROM 64
            ))
@@ -1782,6 +1798,11 @@ SELECT (SELECT count(*) FROM bounded)<=1024
                      ))
                     OR (native.input_snapshot->>'planned_execution' IS NULL
                         AND native.input_snapshot->>'plan_control' IS NULL
+                                    AND native.input_snapshot->>'production_context_source_evidence' IS NULL
+                                    AND jsonb_array_length(CASE WHEN jsonb_typeof(
+                                        native.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                                    )='array' THEN native.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                                    ELSE '[]' END)=0
                         AND CAST(native.input_snapshot->'professional_unified' AS jsonb)='true'
                         AND length(native.input_snapshot->>'workbench_request_hash')=64
                         AND length(native.input_snapshot->>'plan_fingerprint')=64)

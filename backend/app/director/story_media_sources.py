@@ -15,8 +15,10 @@ from app.director.agent_sources import (
     read_formal_story_refs,
     require_formal_story_refs,
 )
+from app.director.text_transport import content_hash
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import STORY_MEDIA_SOURCES as STORY_MEDIA_SOURCES
+from app.shared.production_source_evidence import MediaContextSourceGrant
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
 _STORY_READS = TypeAdapter(tuple[StorySourceReadRef, ...])
@@ -55,15 +57,15 @@ async def read_story_media_sources(
 
 async def require_story_media_sources(
     session: AsyncSession, *, project: Project, actor_id: UUID, raw: object,
-) -> None:
+) -> tuple[str, tuple[MediaContextSourceGrant, ...]] | None:
     if raw is None:
-        return
+        return None
     try:
         refs = _STORY_READS.validate_python(raw)
     except ValidationError as exc:
         raise _unproven() from exc
     if not refs:
-        return
+        return None
     active = session.info.setdefault("active_story_media_sources", set())
     identity = (project.id, frozenset(refs))
     if identity in active or len(active) >= 16:
@@ -77,8 +79,11 @@ async def require_story_media_sources(
         basis = await formal_story_source_basis(
             session, project=project, actor_id=actor_id, refs=refs,
         )
-        await freeze_media_context_sources(
+        grants = await freeze_media_context_sources(
             session, basis=basis, project=project, actor_id=actor_id, thread_id=None,
         )
+        if basis.has_sources:
+            return content_hash(basis.model_dump(mode="json")), grants
+        return None
     finally:
         active.discard(identity)
