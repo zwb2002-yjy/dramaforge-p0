@@ -144,7 +144,10 @@ class TurnSources:
         recorded = await formal_story_source_basis(
             session, project=project, actor_id=self._sessions.actor_id, refs=refs,
         )
-        if any(origin not in basis.origins for origin in recorded.origins):
+        if (
+            any(origin not in basis.origins for origin in recorded.origins)
+            or any(ref not in basis.library_refs for ref in recorded.library_refs)
+        ):
             raise self.unproven_tool_source()
         return basis
 

@@ -61,6 +61,8 @@ from app.director.film_revision import (
     FilmRevisionBase,
     read_film_plan_section,
 )
+from app.director.library_citations import select_citations
+from app.director.library_tools import LibraryRead, LibraryRequest, read_library
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import (
     MasterRunService,
@@ -372,9 +374,14 @@ class ProposalBridge:
                     assert isinstance(data, dict)
                     ids = data["proposal_ids"]
                     turn.proposal_id = UUID(ids[0])
+                    citations = await select_citations(
+                        session, actor_id=context.actor_id, workspace_id=context.workspace_id,
+                        project_id=context.project_id, refs=sources.library_refs,
+                    )
                     turn.output_snapshot = {
                         **turn.output_snapshot, "proposal_ids": ids,
                         "proposal_item_ids": data.get("proposal_item_ids", []),
+                        **({"proposal_citations": citations} if citations else {}),
                         **{key: data[key] for key in ("plan_id", "master_run_id") if key in data},
                     }
                 return dict(receipt)
@@ -503,6 +510,19 @@ class ProposalBridge:
             read_sources = result.source_basis
             return GoalFilmPlanRead(master_run_id=result.master_run_id, page=result.page)
 
+        async def library_reader(
+            session: AsyncSession, scope: ToolContext, request: LibraryRequest,
+        ) -> LibraryRead:
+            nonlocal read_sources
+            result, refs = await read_library(
+                session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
+                project_id=scope.project_id, request=request,
+            )
+            read_sources = merge_source_bases(
+                *(AgentSourceBasis(library_refs=(ref,)) for ref in refs),
+            )
+            return result
+
         read_result = await ToolExecutor(
             self._sessions.factory,
             self._registry,
@@ -512,6 +532,7 @@ class ProposalBridge:
             formal_story_reader=read_story,
             execution_diagnostics_reader=read_execution_diagnostics,
             goal_film_plan_reader=read_goal_film_plan,
+            library_reader=library_reader,
             skill_snapshot=skill_snapshot,
             allowed_tools=frozenset(item.name for item in specs),
         ).execute(

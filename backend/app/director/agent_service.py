@@ -34,6 +34,7 @@ from app.director.agent_tools import (
 from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
 from app.director.context_assembler import ContextAssembler
 from app.director.creative_capabilities.agent_skills import SkillProduct
+from app.director.library_citations import visible_citations
 from app.director.model_calls import AgentModelCalls
 from app.director.proposal_bridge import FilmPlanBridge, ProposalBridge
 from app.director.text_transport import (
@@ -233,6 +234,12 @@ class DirectorAgentService:
                         "role": row.role,
                         "content": row.content,
                         "created_at": row.created_at,
+                        "citations": await visible_citations(
+                            session, actor_id=self._sessions.actor_id,
+                            workspace_id=self._sessions.workspace_id,
+                            project_id=self._sessions.project_id,
+                            stored=(row.metadata_json or {}).get("citations"),
+                        ),
                         **(
                             {
                                 (

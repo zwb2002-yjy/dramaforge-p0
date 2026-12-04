@@ -77,13 +77,14 @@ class GatewayEmbedding:
         self._deployment = None
         if self._destination is None or not getattr(project, "allow_external_cloud", False):
             return False
-        approved_origin = await session.scalar(select(ProviderDestinationRevision.upstream_origin)
-            .where(
+        destination = (await session.execute(select(
+            ProviderDestinationRevision.upstream_origin, ProviderDestinationRevision.purposes,
+        ).where(
                 ProviderDestinationRevision.id == self._destination,
                 ProviderDestinationRevision.workspace_id == project.workspace_id,
                 ProviderDestinationRevision.processing_location == "external",
-            ))
-        if not approved_origin:
+        ))).one_or_none()
+        if destination is None or "research_text" not in destination.purposes:
             return False
         decision = await EgressAdmission(session).decide(
             project, purpose="research_text", processing_location="external",
@@ -92,7 +93,7 @@ class GatewayEmbedding:
         if not decision.allowed:
             return False
         deployment = await self._discover()
-        if deployment.origin != approved_origin:
+        if deployment.origin != destination.upstream_origin:
             return False
         self._deployment = deployment
         return True

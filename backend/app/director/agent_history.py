@@ -189,7 +189,7 @@ async def load_agent_history(
                 basis = read_source_basis(turn.response_summary.get("source_basis"))
                 if source_check is not None:
                     await source_check(basis)
-                elif basis.origins:
+                elif basis.has_sources:
                     denied.append(str(turn.id))
                     continue
                 if record_check is not None:

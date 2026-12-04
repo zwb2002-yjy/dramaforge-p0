@@ -30,6 +30,7 @@ from app.contracts.film_story_updates import (
 )
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.library_citations import LibraryReference, validate_library_references
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.research_discussion import (
@@ -99,17 +100,31 @@ def _source_key(origin: AgentSourceOrigin) -> tuple[UUID, SourceKind, str]:
     )
 
 
+def _library_key(ref: LibraryReference) -> tuple[str, str, UUID, UUID, str]:
+    return (ref.scope, ref.kind, ref.doc_id, ref.revision_id, str(ref.chunk_id or ""))
+
+
 class AgentSourceBasis(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     version: Literal["agent_source_basis_v1"] = SOURCE_BASIS_VERSION
     origins: tuple[AgentSourceOrigin, ...] = Field(default=(), max_length=128)
+    library_refs: tuple[LibraryReference, ...] = Field(
+        default=(), max_length=128, exclude_if=lambda refs: not refs,
+    )
+
+    @property
+    def has_sources(self) -> bool:
+        return bool(self.origins or self.library_refs)
 
     @model_validator(mode="after")
     def canonical_origins(self) -> Self:
         identities = [_source_key(source) for source in self.origins]
         if identities != sorted(set(identities)):
             raise ValueError("Sources must be unique and in canonical order")
+        library_ids = [_library_key(ref) for ref in self.library_refs]
+        if library_ids != sorted(set(library_ids)):
+            raise ValueError("Library references must be unique and in canonical order")
         hashes: dict[tuple[UUID, SourceKind], str] = {}
         for source in self.origins:
             if hashes.setdefault((source.turn_id, source.kind), source.snapshot_hash) != (
@@ -127,7 +142,9 @@ def _unproven() -> ValidationAppError:
 
 def read_source_basis(raw: object) -> AgentSourceBasis:
     # An explicit empty record is a fact. A missing record cannot certify a historical reply.
-    if not isinstance(raw, dict) or set(raw) != {"version", "origins"}:
+    if not isinstance(raw, dict) or set(raw) not in (
+        {"version", "origins"}, {"version", "origins", "library_refs"},
+    ):
         raise _unproven()
     try:
         return AgentSourceBasis.model_validate(raw)
@@ -137,14 +154,23 @@ def read_source_basis(raw: object) -> AgentSourceBasis:
 
 def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
     origins: dict[tuple[UUID, SourceKind, str], AgentSourceOrigin] = {}
+    library: dict[tuple[str, str, UUID, UUID, str], LibraryReference] = {}
     for basis in bases:
         for source in basis.origins:
             key = _source_key(source)
             if key in origins and origins[key] != source:
                 raise _unproven()
             origins[key] = source
+        for ref in basis.library_refs:
+            ref_key = _library_key(ref)
+            if ref_key in library and library[ref_key] != ref:
+                raise _unproven()
+            library[ref_key] = ref
     try:
-        return AgentSourceBasis(origins=tuple(origins[key] for key in sorted(origins)))
+        return AgentSourceBasis(
+            origins=tuple(origins[key] for key in sorted(origins)),
+            library_refs=tuple(library[ref_key] for ref_key in sorted(library)),
+        )
     except ValidationError as exc:
         raise _unproven() from exc
 
@@ -964,6 +990,8 @@ async def formal_story_source_basis(
             attached.append(AgentSourceBasis(
                 origins=(origin.model_copy(update={"formal_read": ref}),),
             ))
+        if basis.library_refs:
+            attached.append(AgentSourceBasis(library_refs=basis.library_refs))
     return merge_source_bases(*attached)
 
 
@@ -1009,6 +1037,11 @@ async def _origin_snapshots(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID | None, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
+    if basis.library_refs:
+        await validate_library_references(
+            session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
+            refs=basis.library_refs,
+        )
     if not basis.origins:
         return []
     direct = [source for source in basis.origins if source.formal_read is None]

@@ -1,7 +1,7 @@
 """Embedding is optional and cannot send a query without scoped destination admission."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -27,6 +27,8 @@ async def test_external_embedding_rejects_unapproved_destination_before_sending_
 
     async def handler(request):
         seen.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
         return httpx.Response(200, json={
             "model": "embedding", "revision": revision, "origin": "https://unapproved.invalid",
             "fingerprint": "a" * 64, "location": "external",
@@ -42,7 +44,10 @@ async def test_external_embedding_rejects_unapproved_destination_before_sending_
     assert not await port.authorize_destination(session, project)
     assert seen == []
     project.allow_external_cloud = True
-    session.scalar.return_value = "https://approved.invalid"
+    session.execute.return_value = Mock()
+    session.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        upstream_origin="https://approved.invalid", purposes=["research_text"],
+    )
     monkeypatch.setattr(
         "app.assets.retrieval_embedding.EgressAdmission.decide",
         AsyncMock(return_value=SimpleNamespace(allowed=True)),
@@ -51,3 +56,12 @@ async def test_external_embedding_rejects_unapproved_destination_before_sending_
     with pytest.raises(EmbeddingUnavailable, match="no project admission"):
         await port.embed(["restricted passage"])
     assert seen == ["GET"]
+    session.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        upstream_origin="https://unapproved.invalid", purposes=["director_text"],
+    )
+    assert not await port.authorize_destination(session, project)
+    assert seen == ["GET"]
+    session.execute.return_value.one_or_none.return_value.purposes = ["research_text"]
+    assert await port.authorize_destination(session, project)
+    assert await port.embed(["allowed passage"]) == [[1.0, 0.0]]
+    assert seen == ["GET", "GET", "POST"]

@@ -1636,6 +1636,11 @@ class MasterRunService:
                 ):
                     raise ValidationAppError("同镜头的两阶段生成须绑定到明确的首帧来源。")
         # Freeze the actual media destinations before acquiring the source declaration locks.
+        if new_generations and sources.library_refs:
+            raise ValidationAppError(
+                "无法核对知识库派生内容的媒体生成许可。",
+                details={"code": "MEDIA_CONTEXT_SOURCE_UNAVAILABLE"},
+            )
         if new_generations and sources.origins:
             for facts in new_generations.values():
                 egress = facts.egress

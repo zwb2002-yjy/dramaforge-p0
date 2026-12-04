@@ -43,6 +43,7 @@ from app.director.agent_queue import (
     release_agent_successor,
 )
 from app.director.agent_sessions import AgentSessions
+from app.director.agent_sources import read_source_basis
 from app.director.agent_tools import (
     ToolRegistry,
     openai_tools_from_specs,
@@ -50,6 +51,7 @@ from app.director.agent_tools import (
 from app.director.assistant_models import DirectorMessage
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
+from app.director.library_citations import select_citations, visible_citations
 from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
 from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease, database_time
 from app.director.runtime.heartbeat import LeaseHeartbeat
@@ -475,6 +477,7 @@ class TurnLifecycle:
         memory_update = None
         memory_status = "missing"
         memory_step = 0
+        citation_chunk_ids: tuple[UUID, ...] = ()
         try:
             time_left = (
                 (context.deadline - _now()).total_seconds()
@@ -497,6 +500,7 @@ class TurnLifecycle:
             memory_update = state["memory_update"]
             memory_status = state["memory_status"]
             memory_step = state["memory_model_step"]
+            citation_chunk_ids = tuple(UUID(value) for value in state.get("citation_chunk_ids", []))
         except TimeoutError:
             reason, answer = "deadline_exceeded", ""
         except AgentHalt as exc:
@@ -510,6 +514,7 @@ class TurnLifecycle:
         return await self.finish(
             turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
+            citation_chunk_ids=citation_chunk_ids,
         )
 
     async def stop(
@@ -614,6 +619,7 @@ class TurnLifecycle:
         memory_update: object | None = None,
         memory_status: str = "missing",
         memory_step: int = 0,
+        citation_chunk_ids: tuple[UUID, ...] = (),
     ) -> AgentTurnResult:
         async with self._sessions.transaction() as session:
             await self._sessions.lock_project(session)
@@ -668,8 +674,26 @@ class TurnLifecycle:
             turn.revision += 1
             await settle_interrupted_calls(session, project_id=self._sessions.project_id, turn=turn)
             if message is not None and turn.status == "completed":
+                if citation_chunk_ids:
+                    candidates = read_source_basis(
+                        turn.response_summary.get("source_basis"),
+                    ).library_refs
+                    citations = await select_citations(
+                        session, actor_id=turn.actor_id, workspace_id=turn.workspace_id,
+                        project_id=turn.project_id, refs=candidates, requested=citation_chunk_ids,
+                    )
+                else:
+                    citations = await visible_citations(
+                        session, actor_id=turn.actor_id, workspace_id=turn.workspace_id,
+                        project_id=turn.project_id,
+                        stored=turn.output_snapshot.get("proposal_citations"),
+                    )
                 if memory_result.record is not None:
                     message.metadata_json = {MEMORY_KEY: memory_result.record}
+                if citations:
+                    message.metadata_json = {
+                        **(message.metadata_json or {}), "citations": citations,
+                    }
                 turn.response_summary = {
                     **turn.response_summary, "memory_update": memory_result.audit,
                 }

@@ -321,7 +321,8 @@ class AgentModelCalls:
                 )
                 # Maintain the same Project lock and authorization transaction through start().
                 inherited = AgentSourceBasis(
-                    origins=tuple(origin for origin in sources.origins if origin.turn_id != turn.id)
+                    origins=tuple(origin for origin in sources.origins if origin.turn_id != turn.id),
+                    library_refs=sources.library_refs,
                 )
                 source_admissions = await self._sources.check_turn_sources(
                     session, turn=turn, project=project, basis=inherited,
