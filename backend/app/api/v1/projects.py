@@ -22,6 +22,7 @@ from app.api.schemas.projects import (
     FormalKeyframeRead,
     FormalVideoBody,
     FormalVideoRead,
+    ProjectCardRead,
     ProjectCreate,
     ProjectCreativeProfileRead,
     ProjectRead,
@@ -164,14 +165,20 @@ async def create_project(
     return _project_read(project, profile)
 
 
-@router.get("/workspaces/{workspace_id}/projects", response_model=list[ProjectRead])
+@router.get("/workspaces/{workspace_id}/projects", response_model=list[ProjectCardRead])
 async def list_workspace_projects(
     workspace_id: UUID, user: CurrentUser, session: SessionDep
-) -> list[ProjectRead]:
+) -> list[ProjectCardRead]:
     projects = await ProjectService(session).list_project_profiles(
         workspace_id=workspace_id, actor=user,
     )
-    return [_project_read(project, profile) for project, profile in projects]
+    return [
+        ProjectCardRead(
+            **_project_read(project, profile).model_dump(), cover_artifact_id=cover,
+            shot_count=shots, formal_video_count=videos,
+        )
+        for project, profile, cover, shots, videos in projects
+    ]
 
 
 @router.get("/projects/{project_id}", response_model=ProjectRead)

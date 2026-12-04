@@ -7,7 +7,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,11 +20,12 @@ from app.access.models import (
     UserProjectPreference,
 )
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact, WorkType
-from app.assets.models import Episode
+from app.assets.models import Episode, Scene, Shot
 from app.delivery.models import Export
 from app.director.creative_capabilities.creative_compiler import CreativeCapabilityCompiler
 from app.director.creative_capabilities.freeze import serialize_compiled_creative_intent
 from app.director.creative_capabilities.packs_library import GENRE_PROFILES, STYLE_PACKS
+from app.execution.models import Artifact
 from app.shared.enums import ProjectStage
 from app.shared.errors import (
     ConflictError,
@@ -340,20 +341,70 @@ class ProjectService:
         return await ProjectAccessGuard(self._session).project(project_id, actor.id)
 
     async def list_project_profiles(
-        self, *, workspace_id: UUID, actor: User,
-    ) -> list[tuple[Project, ProjectCreativeProfile]]:
+        self,
+        *,
+        workspace_id: UUID,
+        actor: User,
+    ) -> list[tuple[Project, ProjectCreativeProfile, UUID | None, int, int]]:
         await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id)
+        usable = Artifact.storage_state.in_(("available", "stored"))
+        counts = (
+            select(
+                Shot.project_id,
+                func.count(Shot.id).label("shot_count"),
+                func.count(Artifact.id).label("formal_video_count"),
+            )
+            .join(Project, Project.id == Shot.project_id)
+            .outerjoin(
+                Artifact,
+                and_(
+                    Artifact.id == Shot.formal_video_artifact_id,
+                    Artifact.project_id == Shot.project_id,
+                    Artifact.deleted_at.is_(None),
+                    usable,
+                ),
+            )
+            .where(Project.workspace_id == workspace_id, Project.deleted_at.is_(None))
+            .group_by(Shot.project_id)
+            .subquery()
+        )
+        cover = (
+            select(Artifact.id)
+            .select_from(Shot)
+            .join(Artifact, Artifact.id == Shot.formal_keyframe_artifact_id)
+            .join(Scene, Scene.id == Shot.scene_id)
+            .join(Episode, Episode.id == Scene.episode_id)
+            .where(
+                Shot.project_id == Project.id,
+                Episode.project_id == Project.id,
+                Artifact.project_id == Project.id,
+                Artifact.deleted_at.is_(None),
+                usable,
+                Artifact.mime_type.in_(("image/png", "image/jpeg", "image/webp", "image/avif")),
+            )
+            .order_by(Episode.episode_number, Scene.scene_number, Shot.shot_number, Shot.id)
+            .limit(1)
+            .correlate(Project)
+            .scalar_subquery()
+        )
         rows = await self._session.execute(
-            select(Project, ProjectCreativeProfile)
+            select(
+                Project,
+                ProjectCreativeProfile,
+                cover,
+                counts.c.shot_count,
+                counts.c.formal_video_count,
+            )
             .outerjoin(ProjectCreativeProfile, ProjectCreativeProfile.project_id == Project.id)
+            .outerjoin(counts, counts.c.project_id == Project.id)
             .where(Project.workspace_id == workspace_id, Project.deleted_at.is_(None))
             .order_by(Project.created_at.desc(), Project.id)
         )
         projects = []
-        for project, profile in rows.tuples():
+        for project, profile, cover_id, shots, videos in rows.tuples():
             if profile is None:
                 raise NotFoundError("project creative profile not found")
-            projects.append((project, profile))
+            projects.append((project, profile, cover_id, shots or 0, videos or 0))
         return projects
 
     async def lock_project_for_deletion(
