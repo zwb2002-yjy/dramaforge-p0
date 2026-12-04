@@ -131,7 +131,9 @@ test("prompt deep links open the library panel and its controls stay operable", 
 }) => {
   const state = await installShotJourneyMock(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(`${sceneUrl}&shotId=${JOURNEY_SHOT_IDS[0]}&focus=prompts`);
+  await page.goto(
+    `/projects/${PROJECT_ID}?tool=production&focus=prompts&sceneId=${SCENE_ID}&shotId=${JOURNEY_SHOT_IDS[0]}`,
+  );
   const panel = page.getByTestId("shot-design-prompts");
   const prompt = panel.getByRole("textbox", { name: "图片提示词", exact: true });
   await expect(prompt).toBeVisible();

@@ -10,7 +10,7 @@ for (const video of [false, true]) {
       id: "fixture-public",
       safe_name: "灯会画面",
       safe_description: "合成画面",
-      kind: "image",
+      kind: video ? "video" : "image",
       status: "available",
       usable: true,
       items: [
@@ -22,25 +22,46 @@ for (const video of [false, true]) {
         },
       ],
     };
-    await page.route(
-      (url) => url.pathname === "/api/v1/public-assets",
-      (route) =>
-        route.fulfill({
-          json: {
-            items: [
-              asset,
-              {
-                ...asset,
-                id: "blocked",
-                safe_name: "撤权素材",
-                usable: false,
-                status: "restricted",
-              },
-            ],
-            total: 2,
-            next_offset: null,
-          },
-        }),
+    const item = {
+      source_id: asset.id,
+      revision_id: "published-version",
+      title: asset.safe_name,
+      kind: "public_asset",
+      scope: "institution",
+      status: "available",
+      tags: [],
+      permission: "ai_reference",
+      permission_revision: 1,
+      version: 1,
+      can_edit: false,
+      preview_item_id: "image",
+      media_type: asset.items[0].mime_type,
+      has_original: false,
+    };
+    await page.route("**/api/v1/library/items?**", (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            item,
+            {
+              ...item,
+              source_id: "blocked",
+              title: "撤权素材",
+              preview_item_id: null,
+              status: "restricted",
+              permission: "internal_only",
+            },
+          ],
+          total: 2,
+          next_offset: null,
+        },
+      }),
+    );
+    await page.route("**/api/v1/library/items/*/revisions/*/chunks?**", (route) =>
+      route.fulfill({ json: { items: [], total: 0, next_offset: null } }),
+    );
+    await page.route("**/api/v1/public-assets/fixture-public", (route) =>
+      route.fulfill({ json: asset }),
     );
     await page.route("**/public-assets/fixture-public/items/image/content*", (route) =>
       route.fulfill({
@@ -139,7 +160,7 @@ for (const video of [false, true]) {
       if (path.endsWith("/messages") && request.method() === "POST") {
         const body = request.postDataJSON();
         expect(body.media_parts).toEqual([publicPart]);
-        expect(body.ui_context).toBeUndefined();
+        expect(body.ui_context?.selected_refs ?? []).toEqual([]);
         expect(body.intent).toBe(video ? "continue_goal" : "conversation");
         if (video) expect(body.master_run_id).toBe(goal.id);
         messages++;
@@ -169,14 +190,20 @@ for (const video of [false, true]) {
         },
       });
     });
-    await page.goto(`/projects/${PROJECT_ID}`);
-    await page.getByRole("link", { name: "公共资产", exact: true }).click();
+    const openLibrary = () => page.goto(`/knowledge?project=${PROJECT_ID}`);
+    const catalogue = page.getByRole("region", { name: "资料目录", exact: true });
+    const reader = page.getByRole("region", { name: "资料阅读", exact: true });
+    const openPublication = async () => {
+      await catalogue.getByRole("button", { name: /灯会画面/ }).click();
+      await reader.getByRole("button", { name: "采用素材", exact: true }).click();
+    };
+    await openLibrary();
+    await catalogue.getByRole("button", { name: /撤权素材/ }).click();
+    await expect(reader.getByRole("heading", { name: "撤权素材" })).toBeVisible();
+    await expect(reader.getByRole("button", { name: "采用素材", exact: true })).toHaveCount(0);
+    await openPublication();
     const library = page.getByRole("region", { name: "公共资产" });
-    const card = library.getByRole("listitem").filter({ hasText: "灯会画面" });
-    const blocked = library.getByRole("listitem").filter({ hasText: "撤权素材" });
-    await expect(blocked.getByRole("button", { name: "引用到当前项目" })).toBeDisabled();
-    await expect(blocked.getByRole("button", { name: "预览素材" })).toHaveCount(0);
-    await card.getByRole("button", { name: "预览素材" }).click();
+    const card = library.getByRole("article").filter({ hasText: "灯会画面" });
     if (video) {
       await card.locator("video").evaluate(async (el: HTMLVideoElement) => {
         if (!el.readyState)
@@ -208,7 +235,8 @@ for (const video of [false, true]) {
     await page.getByRole("button", { name: "发送给导演" }).click();
     await expect(page.getByRole("img", { name: "发送给导演的画面" })).toBeVisible();
     expect(messages).toBe(1);
-    await page.reload();
+    await openLibrary();
+    await openPublication();
     await card.getByRole("button", { name: "解除项目引用" }).click();
     await card.getByRole("button", { name: "重新引用到项目" }).click();
     await expect(card.getByText("当前项目已引用")).toBeVisible();

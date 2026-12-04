@@ -628,6 +628,9 @@ test("a newly created project expands from the centered Director to production w
   await page.route("**/api/v1/workspaces", (route) =>
     route.fulfill({ json: [{ id: WORKSPACE_ID, name: "创作空间" }] }),
   );
+  await page.route(`**/api/v1/workspaces/${WORKSPACE_ID}/projects**`, (route) =>
+    route.fulfill({ json: [] }),
+  );
   await page.route(`**${projectPath}/scenes`, (route) => route.fulfill({ json: [] }));
   await page.route(`**${projectPath}/shots`, (route) => route.fulfill({ json: [] }));
   await page.route(`**${projectPath}/script`, (route) =>

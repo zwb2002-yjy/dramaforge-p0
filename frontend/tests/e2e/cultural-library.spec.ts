@@ -29,6 +29,35 @@ test("the cultural library opens to a catalogue and reader, and edits only on re
     public_source_notes: [],
   };
   const writes: string[] = [];
+  const item = {
+    source_id: entry.id,
+    revision_id: revision.id,
+    title: entry.title,
+    tags: ["古桥"],
+    kind: "knowledge",
+    scope: "institution",
+    permission: "ai_reference",
+    permission_revision: 1,
+    has_original: false,
+    can_edit: true,
+    version: entry.version,
+    status: "published",
+  };
+  const passage = {
+    ...item,
+    chunk_id: "archived-passage",
+    chunk_index: 0,
+    locator: { kind: "section", section: "正文" },
+    text: "在桥东修整青石。",
+    content_hash: "a".repeat(64),
+  };
+  await page.route("**/api/v1/library/items?**", (route) =>
+    route.fulfill({ json: { items: [item], total: 1, next_offset: null } }),
+  );
+  await page.route("**/api/v1/library/items/*/revisions/*/chunks?**", (route) =>
+    route.fulfill({ json: { items: [passage], total: 1, next_offset: null } }),
+  );
+  await page.route("**/api/v1/library/search?**", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/v1/knowledge/entries**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -43,28 +72,33 @@ test("the cultural library opens to a catalogue and reader, and edits only on re
       url.searchParams.get("status") === "published" && !url.searchParams.get("q") ? [entry] : [];
     return route.fulfill({ json: { items, total: items.length, next_offset: null } });
   });
-  await page.setViewportSize({ width: 919, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/knowledge");
-  const navigation = page.getByRole("complementary", { name: "知识库导航" });
-  const catalogue = page.getByRole("region", { name: "知识条目", exact: true });
-  const reader = page.getByRole("region", { name: "知识详情" });
+  const catalogue = page.getByRole("region", { name: "资料目录", exact: true });
+  const reader = page.getByRole("region", { name: "资料阅读" });
   await expect(reader.getByText("在桥东修整青石。")).toBeVisible();
-  await expect(reader.getByLabel("新版本内容")).toHaveCount(0);
-  const [navBox, catalogueBox, readerBox] = await Promise.all(
-    [navigation, catalogue, reader].map((item) => item.boundingBox()),
-  );
-  expect(navBox!.x + navBox!.width).toBeLessThanOrEqual(catalogueBox!.x + 1);
+  await expect(reader.getByLabel("正文")).toHaveCount(0);
+  const [catalogueBox, readerBox] = await Promise.all([
+    catalogue.boundingBox(),
+    reader.boundingBox(),
+  ]);
   expect(catalogueBox!.x + catalogueBox!.width).toBeLessThanOrEqual(readerBox!.x + 1);
-  await page.getByRole("button", { name: "新建知识条目" }).click();
+  await page.getByRole("button", { name: "写知识条目" }).click();
   await page.getByRole("textbox", { name: "标题", exact: true }).fill("待核对的草稿");
-  await page.getByRole("button", { name: "返回条目" }).click();
+  await page
+    .getByRole("dialog", { name: "写知识条目" })
+    .getByRole("button", { name: "取消", exact: true })
+    .click();
   await expect(reader.getByRole("heading", { name: entry.title })).toBeVisible();
-  await reader.getByRole("button", { name: "编辑新版本" }).click();
-  await expect(reader.getByLabel("新版本内容")).toHaveValue("张师傅");
+  await reader.getByRole("button", { name: "编辑条目" }).click();
+  const editor = page.getByRole("dialog", { name: "编辑知识条目" });
+  await expect(editor.getByLabel("正文")).toHaveValue("张师傅");
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeHidden();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("textbox", { name: "知识关键词" }).fill("无匹配");
-  await page.getByRole("button", { name: "检索知识" }).click();
-  await expect(catalogue.getByText("未找到匹配的知识")).toBeVisible();
+  await page.getByRole("searchbox", { name: "搜索资料" }).fill("无匹配");
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await expect(catalogue.getByText("没有找到相关片段。")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(writes).toEqual([]);
 });
