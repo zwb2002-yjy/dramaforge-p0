@@ -229,7 +229,7 @@ def _service(rows: dict[str, dict[str, Any]], project: str, service: str) -> dic
 
 
 def _stop_writer(row: dict[str, Any]) -> set[int]:
-    _docker("stop", "--time", "75", row["id"])
+    _docker("stop", "--timeout", "75", row["id"])
     return {0, 143}
 
 
@@ -579,11 +579,13 @@ def backup(
                 stopped.append(ident)
                 expected_exits[ident] = _stop_writer(rows[ident])
             state = _containers()
-            if any(
-                state[i]["state"] != "exited" or state[i]["code"] not in expected_exits[i]
-                for i in stopped
-            ):
-                raise ColdBackupError("a writer did not stop gracefully")
+            for ident in stopped:
+                writer = state[ident]
+                if writer["state"] != "exited" or writer["code"] not in expected_exits[ident]:
+                    raise ColdBackupError(
+                        f"writer {writer['service']} did not stop gracefully "
+                        f"({writer['state']}, exit {writer['code']})"
+                    )
             ips, nets, mounts = _scope(state, project, storage, stopped=True)
             with _watch(worker, guard) as events:
                 _scope(_containers(), project, storage, stopped=True)

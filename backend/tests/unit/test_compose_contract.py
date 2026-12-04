@@ -244,6 +244,8 @@ def test_proxy_owns_a_restricted_network_namespace_and_persistent_salt() -> None
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     proxy = services["litellm"]
     assert "network_mode" not in proxy
+    # Docker's root init lacks CAP_KILL after the entrypoint switches user.
+    assert not proxy.get("init")
     assert proxy["cap_drop"] == ["ALL"]
     assert set(proxy["cap_add"]) == {"NET_ADMIN", "SETPCAP", "SETUID", "SETGID"}
     assert proxy["depends_on"]["postgres"]["condition"] == "service_healthy"

@@ -115,7 +115,6 @@ services:
   litellm:
     logging: *default-logging
     image: ${DRAMAFORGE_PROXY_IMAGE:-dramaforge-proxy:dev}
-    init: true
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, SETPCAP, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]

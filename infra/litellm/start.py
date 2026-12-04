@@ -31,7 +31,8 @@ def main():
         if process.returncode is None:
             bootstrap_keys.main()
             ready.touch()
-        return process.wait()
+        exit_code = process.wait()
+        return exit_code if exit_code >= 0 else 128 - exit_code
     finally:
         ready.unlink(missing_ok=True)
         if process.poll() is None:
