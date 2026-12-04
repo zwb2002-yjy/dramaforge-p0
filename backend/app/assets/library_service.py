@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard
@@ -158,9 +158,21 @@ class LibraryService:
         row = await self._session.scalar(
             select(KnowledgeOriginalRecord)
             .join(KnowledgeRevision, KnowledgeRevision.id == KnowledgeOriginalRecord.revision_id)
+            .join(KnowledgeEntry, and_(
+                KnowledgeEntry.id == KnowledgeRevision.entry_id,
+                KnowledgeEntry.owner_user_id == KnowledgeRevision.owner_user_id,
+            ))
+            .join(User, User.id == KnowledgeEntry.owner_user_id)
             .where(
                 KnowledgeOriginalRecord.revision_id == revision_id,
-                KnowledgeRevision.owner_user_id == self._actor.id,
+                User.is_active.is_(True),
+                or_(
+                    KnowledgeEntry.owner_user_id == self._actor.id,
+                    and_(
+                        KnowledgeEntry.publication_status == "published",
+                        KnowledgeRevision.publication_status == "published",
+                    ),
+                ),
             )
         )
         if row is None:

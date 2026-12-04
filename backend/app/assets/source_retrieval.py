@@ -92,9 +92,14 @@ class SourceRetrieval:
                     KnowledgeOriginalRecord.mime_type.label("media_type"),
                     KnowledgeOriginalRecord.revision_id.is_not(None).label("has_original"),
                     none_id.label("preview_item_id"), none_id.label("extraction_id"),
-                    (KnowledgeEntry.workspace_id == self._workspace_id).label("can_edit"),
+                    (
+                        (KnowledgeEntry.owner_user_id == self._actor_id)
+                        & (KnowledgeEntry.workspace_id == self._workspace_id)
+                    ).label("can_edit"),
+                    KnowledgeEntry.owner_user_id.label("owner_id"),
                 )
                 .select_from(KnowledgeEntry)
+                .join(User, User.id == KnowledgeEntry.owner_user_id)
                 .join(KnowledgeRevision, and_(
                     KnowledgeRevision.entry_id == KnowledgeEntry.id,
                     KnowledgeRevision.owner_user_id == KnowledgeEntry.owner_user_id,
@@ -103,13 +108,32 @@ class SourceRetrieval:
                     KnowledgeOriginalRecord,
                     KnowledgeOriginalRecord.revision_id == KnowledgeRevision.id,
                 )
-                .where(KnowledgeEntry.owner_user_id == self._actor_id)
+                .where(User.is_active.is_(True))
+            )
+            published = (
+                (KnowledgeEntry.publication_status == "published")
+                & (KnowledgeRevision.publication_status == "published")
+            )
+            shared_projection = select(literal(1)).select_from(LibrarySearchChunk).where(
+                LibrarySearchChunk.kind == "knowledge",
+                LibrarySearchChunk.source_id == KnowledgeEntry.id,
+                LibrarySearchChunk.revision_id == KnowledgeRevision.id,
+                LibrarySearchChunk.owner_id == KnowledgeEntry.owner_user_id,
+            ).exists()
+            knowledge = knowledge.where(
+                (KnowledgeEntry.owner_user_id == self._actor_id) | (published & shared_projection)
             )
             if current:
                 knowledge = knowledge.where(
                     KnowledgeEntry.current_revision_id == KnowledgeRevision.id,
-                    KnowledgeEntry.publication_status == "published",
+                    published,
                 )
+            shared_media = select(literal(1)).select_from(LibrarySearchChunk).where(
+                LibrarySearchChunk.kind == "public_asset",
+                LibrarySearchChunk.source_id == PublicAssetPublication.id,
+                LibrarySearchChunk.revision_id == PublicAssetPublication.source_asset_version_id,
+                LibrarySearchChunk.owner_id == PublicAssetPublication.owner_user_id,
+            ).exists()
             publication = (
                 select(
                     PublicAssetPublication.id, PublicAssetPublication.source_asset_version_id,
@@ -122,14 +146,21 @@ class SourceRetrieval:
                     Asset.ai_permission_revision,
                     PublicAssetPublication.status, PublicAssetPublication.revision,
                     none_text, literal(False), none_id, none_id,
-                    PublicAssetPublication.workspace_id == self._workspace_id,
+                    ((PublicAssetPublication.owner_user_id == self._actor_id)
+                     & (PublicAssetPublication.workspace_id == self._workspace_id)),
+                    PublicAssetPublication.owner_user_id,
                 )
                 .select_from(PublicAssetPublication)
+                .join(User, User.id == PublicAssetPublication.owner_user_id)
                 .join(Asset, and_(
                     Asset.id == PublicAssetPublication.source_asset_id,
                     Asset.project_id == PublicAssetPublication.source_project_id,
                 ))
-                .where(PublicAssetPublication.owner_user_id == self._actor_id)
+                .where(
+                    User.is_active.is_(True),
+                    (PublicAssetPublication.owner_user_id == self._actor_id)
+                    | ((PublicAssetPublication.status == "available") & shared_media),
+                )
             )
             if current:
                 publication = publication.where(PublicAssetPublication.status != "withdrawn")
@@ -149,6 +180,7 @@ class SourceRetrieval:
                     literal(True).label("has_original"), none_id.label("preview_item_id"),
                     ProjectFileRevision.current_extraction_id.label("extraction_id"),
                     literal(True).label("can_edit"),
+                    literal(self._actor_id).label("owner_id"),
                 )
                 .select_from(ProjectFile)
                 .join(ProjectFileRevision, and_(
@@ -172,6 +204,7 @@ class SourceRetrieval:
                     ResearchResult.ai_permission_revision,
                     ResearchResultRevision.verification, ResearchResult.version,
                     none_text, literal(False), none_id, none_id, literal(True),
+                    literal(self._actor_id),
                 )
                 .select_from(ResearchResult)
                 .join(ResearchResultRevision, and_(
@@ -230,7 +263,7 @@ class SourceRetrieval:
 
     async def _view_item(self, row: RowMapping) -> LibraryItem:
         item = _item(row)
-        if item.kind != "public_asset":
+        if item.kind != "public_asset" or row["owner_id"] != self._actor_id:
             return item
 
         from app.assets.public_assets import PublicAssetService
@@ -272,8 +305,8 @@ class SourceRetrieval:
                 source.c.kind == LibrarySearchChunk.kind,
                 source.c.source_id == LibrarySearchChunk.source_id,
                 source.c.revision_id == LibrarySearchChunk.revision_id,
+                source.c.owner_id == LibrarySearchChunk.owner_id,
             ))
-            .where(LibrarySearchChunk.owner_id == self._actor_id)
             .where(
                 (LibrarySearchChunk.extraction_id.is_(None))
                 | (LibrarySearchChunk.extraction_id == source.c.extraction_id)
@@ -410,6 +443,7 @@ def _item(row: RowMapping) -> LibraryItem:
     values = dict(row)
     del values["extraction_id"]
     del values["allow_ai"]
+    del values["owner_id"]
     values["tags"] = values["tags"] or []
     return LibraryItem.model_validate({**values, "permission": _permission(row)})
 
