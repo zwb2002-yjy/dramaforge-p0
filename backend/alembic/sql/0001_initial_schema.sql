@@ -198,6 +198,150 @@ $$;
 
 -- next statement
 
+CREATE FUNCTION app.library_research_permitted(p_project uuid, p_revision uuid, p_purposes text[]) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH RECURSIVE origins(id) AS (
+    SELECT p_revision
+    UNION
+    SELECT coalesce(revision.restores_revision_id,revision.accepts_revision_id,revision.base_revision_id)
+    FROM origins JOIN public.research_result_revisions revision
+      ON revision.id=origins.id AND revision.project_id=p_project
+    WHERE coalesce(revision.restores_revision_id,revision.accepts_revision_id,revision.base_revision_id)
+      IS NOT NULL
+  ), checked AS (SELECT id FROM origins LIMIT 1025), associated(id) AS (
+    SELECT citation.file_revision_id FROM checked
+    JOIN public.research_citations citation ON citation.research_revision_id=checked.id
+      AND citation.project_id=p_project
+    UNION
+    SELECT analysis.file_revision_id FROM checked
+    JOIN public.research_analysis_results finding ON finding.research_revision_id=checked.id
+      AND finding.project_id=p_project
+    JOIN public.research_analyses analysis ON analysis.id=finding.analysis_id
+      AND analysis.project_id=p_project
+  )
+  SELECT (SELECT count(*) FROM checked) BETWEEN 1 AND 1024
+    AND NOT EXISTS (
+      SELECT 1 FROM checked
+      LEFT JOIN public.research_result_revisions revision ON revision.id=checked.id
+        AND revision.project_id=p_project
+      LEFT JOIN public.research_results result ON result.id=revision.result_id
+        AND result.project_id=p_project
+      WHERE result.allow_ai IS NOT TRUE OR result.archived_at IS NOT NULL
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM associated WHERE NOT EXISTS (
+        SELECT 1 FROM public.project_file_revisions revision
+        JOIN public.project_files item ON item.id=revision.file_id AND item.project_id=p_project
+        JOIN public.source_use_subjects subject ON subject.file_revision_id=revision.id
+          AND subject.project_id=p_project
+        JOIN public.source_use_revisions declaration ON declaration.id=subject.current_revision_id
+          AND declaration.subject_id=subject.id AND declaration.project_id=p_project
+        WHERE revision.id=associated.id AND revision.project_id=p_project
+          AND item.allow_ai AND item.detached_at IS NULL AND declaration.state='declared'
+          AND declaration.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+      )
+    )
+$$;
+
+-- next statement
+
+CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, p_live boolean, p_purposes text[]) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH scope AS (
+    SELECT project.id,workspace.owner_user_id,p_selection->'access' AS access
+    FROM public.projects project JOIN public.workspaces workspace ON workspace.id=project.workspace_id
+    WHERE project.id=p_consumer AND (NOT p_live OR project.deleted_at IS NULL)
+  )
+  SELECT EXISTS (
+    SELECT 1 FROM scope
+    WHERE access->>'kind'='library'
+      AND p_selection->>'artifact_id' IS NULL AND p_selection->>'file_revision_id' IS NULL
+      AND p_selection->>'native_producer_run_id' IS NULL
+      AND p_selection->'source_revisions'='{}'::jsonb
+      AND access->'source_projects'='{}'::jsonb
+      AND CASE WHEN access->>'chunk_id' IS NULL THEN
+        access->>'content_hash' IS NULL AND p_selection->>'content_hash'=p_selection->>'origin_snapshot_hash'
+      ELSE p_selection->>'content_hash'=access->>'content_hash' AND EXISTS (
+        SELECT 1 FROM public.library_search_chunks chunk
+        WHERE chunk.id::text=access->>'chunk_id' AND chunk.owner_id=scope.owner_user_id
+          AND chunk.kind=access->>'source_kind' AND chunk.source_id::text=access->>'doc_id'
+          AND chunk.revision_id::text=access->>'revision_id'
+          AND chunk.content_hash=access->>'content_hash'
+          AND (chunk.project_id=scope.id AND access->>'scope'='project'
+            OR chunk.project_id IS NULL AND access->>'scope'='institution')
+      ) END
+      AND CASE access->>'source_kind'
+      WHEN 'knowledge' THEN access->>'scope'='institution' AND EXISTS (
+        SELECT 1 FROM public.knowledge_entries item
+        JOIN public.knowledge_revisions revision ON revision.entry_id=item.id
+          AND revision.owner_user_id=item.owner_user_id
+        WHERE item.id::text=access->>'doc_id' AND item.owner_user_id=scope.owner_user_id
+          AND revision.id::text=access->>'revision_id'
+          AND (NOT p_live OR (
+            item.allow_ai AND item.publication_status<>'withdrawn'
+            AND item.current_revision_id=revision.id
+            AND revision.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+            AND NOT EXISTS (
+              SELECT 1 FROM public.knowledge_source_links link
+              JOIN public.knowledge_revisions previous ON previous.id=link.knowledge_revision_id
+                AND previous.entry_id=item.id AND previous.owner_user_id=item.owner_user_id
+              JOIN public.projects source ON source.id=link.project_id
+              JOIN public.workspaces owner ON owner.id=source.workspace_id
+                AND owner.owner_user_id=item.owner_user_id
+              WHERE link.owner_user_id=item.owner_user_id AND previous.number<=revision.number
+                AND NOT app.library_research_permitted(source.id,link.research_revision_id,p_purposes)
+            )
+          ))
+      )
+      WHEN 'public_asset' THEN access->>'scope'='institution' AND EXISTS (
+        SELECT 1 FROM public.public_asset_publications publication
+        JOIN public.assets item ON item.id=publication.source_asset_id
+          AND item.project_id=publication.source_project_id
+        WHERE publication.id::text=access->>'doc_id' AND publication.owner_user_id=scope.owner_user_id
+          AND publication.source_asset_version_id::text=access->>'revision_id'
+          AND (NOT p_live OR (item.allow_ai AND publication.status='available'))
+      )
+      WHEN 'project_file' THEN access->>'scope'='project' AND EXISTS (
+        SELECT 1 FROM public.project_files item
+        JOIN public.project_file_revisions revision ON revision.file_id=item.id
+          AND revision.project_id=item.project_id
+        WHERE item.id::text=access->>'doc_id' AND item.project_id=scope.id
+          AND revision.id::text=access->>'revision_id'
+          AND (NOT p_live OR (
+            item.allow_ai AND item.detached_at IS NULL AND item.content_version=revision.number
+            AND (access->>'chunk_id' IS NULL OR EXISTS (
+              SELECT 1 FROM public.library_search_chunks chunk WHERE chunk.id::text=access->>'chunk_id'
+              AND chunk.extraction_id=revision.current_extraction_id
+            )) AND EXISTS (
+              SELECT 1 FROM public.source_use_subjects subject
+              JOIN public.source_use_revisions declaration ON declaration.id=subject.current_revision_id
+                AND declaration.subject_id=subject.id AND declaration.project_id=subject.project_id
+              WHERE subject.file_revision_id=revision.id AND subject.project_id=scope.id
+                AND declaration.state='declared'
+                AND declaration.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+            )
+          ))
+      )
+      WHEN 'research' THEN access->>'scope'='project' AND EXISTS (
+        SELECT 1 FROM public.research_results item
+        JOIN public.research_result_revisions revision ON revision.result_id=item.id
+          AND revision.project_id=item.project_id
+        WHERE item.id::text=access->>'doc_id' AND item.project_id=scope.id
+          AND revision.id::text=access->>'revision_id'
+          AND (NOT p_live OR (
+            item.current_revision_id=revision.id
+            AND app.library_research_permitted(item.project_id,revision.id,p_purposes)
+          ))
+      ) ELSE false END
+  )
+$$;
+
+-- next statement
+
 CREATE FUNCTION app.context_knowledge_only_matches(p_consumer uuid, p_selection jsonb, p_live boolean, p_purposes text[]) RETURNS boolean
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
@@ -1304,6 +1448,9 @@ AND NOT EXISTS (
                         OR CAST(s.value->'source_revisions' AS jsonb) IS DISTINCT FROM '{}'
                         OR CAST(s.value->'access'->'source_projects' AS jsonb) IS DISTINCT FROM '{}'
                         OR NOT (app.context_knowledge_only_matches(r.project_id,CAST(s.value AS jsonb),true,ARRAY['creation','export']))
+                   WHEN s.value->'access'->>'kind'='library'
+                   THEN NOT app.context_library_matches(
+                        r.project_id,CAST(s.value AS jsonb),true,ARRAY['creation','export'])
                    ELSE (s.value->>'artifact_id' IS NULL)=(s.value->>'file_revision_id' IS NULL)
                         OR NOT EXISTS (
                             SELECT 1 FROM declarations d
@@ -1552,7 +1699,7 @@ SELECT (SELECT count(*) FROM bounded)<=1024
        OR length(p.selection->>'origin_snapshot_hash') IS DISTINCT FROM 64
        OR jsonb_typeof(p.selection->'source_revisions') IS DISTINCT FROM 'object'
        OR (p.selection->'access' IS NOT NULL AND jsonb_typeof(p.selection->'access')<>'null'
-          AND (p.access_kind IS NULL OR p.access_kind NOT IN ('public_asset','published_knowledge')))
+          AND (p.access_kind IS NULL OR p.access_kind NOT IN ('public_asset','published_knowledge','library')))
        OR CASE WHEN p.selection->>'native_producer_run_id' IS NOT NULL THEN
            p.selection->>'file_revision_id' IS NOT NULL OR p.selection->>'access' IS NOT NULL
            OR CAST(p.selection->'source_revisions' AS jsonb) IS DISTINCT FROM '{}'
@@ -1590,6 +1737,8 @@ SELECT (SELECT count(*) FROM bounded)<=1024
          WHEN p.access_kind='published_knowledge' AND p.selection->'access'->>'source_kind'='knowledge_only'
          THEN NOT (app.context_knowledge_only_matches(p.project_id,p.selection,
             p_purposes IS NOT NULL,p_purposes))
+         WHEN p.access_kind='library'
+         THEN NOT app.context_library_matches(p.project_id,p.selection,p_purposes IS NOT NULL,p_purposes)
          ELSE (p.selection->>'artifact_id' IS NULL)=(p.selection->>'file_revision_id' IS NULL)
            OR NOT EXISTS (SELECT 1 FROM required_revisions q
              WHERE q.id=p.id AND q.role=p.selection->>'input_role')
