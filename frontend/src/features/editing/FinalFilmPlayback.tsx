@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { artifactContentUrl } from "../../lib/api";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { artifactContentUrl, fetchArtifactText } from "../../lib/api";
+import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { Button, Alert } from "../../components/ui";
 import { deliveryCopy as copy } from "./deliveryCopy";
 import { srtToWebVtt } from "./srtToWebVtt";
@@ -8,22 +9,27 @@ export function FinalFilmPlayback({
   projectId,
   artifactId,
   subtitleArtifactId,
+  subtitlesBurned = false,
   label = copy.playback,
   preload = "metadata",
 }: {
   projectId: string;
   artifactId: string;
   subtitleArtifactId?: string | null;
+  subtitlesBurned?: boolean;
   label?: string;
   preload?: "none" | "metadata";
 }) {
   const src = artifactContentUrl(projectId, artifactId);
-  const subtitleSrc = subtitleArtifactId ? artifactContentUrl(projectId, subtitleArtifactId) : null;
+  const workspaceId = getSelectedWorkspaceId();
   return (
     <FilmPlayer
-      key={JSON.stringify([src, subtitleSrc])}
+      key={JSON.stringify([src, subtitleArtifactId, subtitlesBurned])}
       src={src}
-      subtitleSrc={subtitleSrc}
+      projectId={projectId}
+      workspaceId={workspaceId}
+      subtitleArtifactId={subtitleArtifactId}
+      subtitlesBurned={subtitlesBurned}
       label={label}
       preload={preload}
     />
@@ -32,33 +38,39 @@ export function FinalFilmPlayback({
 
 function FilmPlayer({
   src,
-  subtitleSrc,
+  projectId,
+  workspaceId,
+  subtitleArtifactId,
+  subtitlesBurned,
   label,
   preload,
 }: {
   src: string;
-  subtitleSrc: string | null;
+  projectId: string;
+  workspaceId: string | null;
+  subtitleArtifactId?: string | null;
+  subtitlesBurned: boolean;
   label: string;
   preload: "none" | "metadata";
 }) {
   const video = useRef<HTMLVideoElement>(null);
+  const track = useRef<HTMLTrackElement>(null);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState(false);
   const [captions, setCaptions] = useState<string | null>(null);
   const [subtitleError, setSubtitleError] = useState(false);
   useEffect(() => {
-    if (!subtitleSrc) return;
+    if (!subtitleArtifactId) return;
     const controller = new AbortController();
     let captionUrl: string | undefined;
-    async function loadCaptions(url: string) {
+    async function loadCaptions(artifactId: string) {
       try {
-        const response = await fetch(url, {
-          credentials: "include",
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("Subtitle artifact unavailable");
-        const source = await response.text();
+        const source = await fetchArtifactText(
+          projectId,
+          artifactId,
+          workspaceId,
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
         captionUrl = URL.createObjectURL(new Blob([srtToWebVtt(source)], { type: "text/vtt" }));
         setCaptions(captionUrl);
@@ -66,12 +78,20 @@ function FilmPlayer({
         if (!controller.signal.aborted) setSubtitleError(true);
       }
     }
-    void loadCaptions(subtitleSrc);
+    void loadCaptions(subtitleArtifactId);
     return () => {
       controller.abort();
       if (captionUrl) URL.revokeObjectURL(captionUrl);
     };
-  }, [subtitleSrc]);
+  }, [projectId, subtitleArtifactId, workspaceId]);
+
+  useLayoutEffect(() => {
+    const node = track.current;
+    if (!node) return;
+    const failed = () => setSubtitleError(true);
+    node.addEventListener("error", failed);
+    return () => node.removeEventListener("error", failed);
+  }, [captions, subtitleError]);
 
   return (
     <>
@@ -87,15 +107,18 @@ function FilmPlayer({
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
-        onError={() => setError(true)}
+        onError={(event) => {
+          if (event.target === event.currentTarget) setError(true);
+        }}
       >
         {captions && !subtitleError && (
           <track
+            ref={track}
             kind="subtitles"
+            default={!subtitlesBurned}
             srcLang="zh-CN"
             label={copy.subtitleTrack}
             src={captions}
-            onError={() => setSubtitleError(true)}
           />
         )}
         {copy.browserUnsupported}
