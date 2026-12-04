@@ -3258,7 +3258,7 @@ CREATE TABLE public.production_graphs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     version integer DEFAULT 1 NOT NULL,
-    CONSTRAINT production_graphs_scope_type_check CHECK (((scope_type)::text = ANY ((ARRAY['shot'::character varying, 'episode'::character varying, 'shot_experiment'::character varying, 'project'::character varying, 'asset'::character varying])::text[]))),
+    CONSTRAINT production_graphs_scope_type_check CHECK (scope_type IN ('shot','episode','shot_experiment','project','asset')),
     CONSTRAINT production_graphs_version_check CHECK ((version > 0))
 );
 
@@ -5500,7 +5500,7 @@ CREATE INDEX ix_flow_attempts_project_status ON public.director_business_flow_st
 
 -- next statement
 
-CREATE INDEX ix_flow_instances_active ON public.director_business_flow_instances USING btree (updated_at, id) WHERE ((status)::text <> ALL ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[]));
+CREATE INDEX ix_flow_instances_active ON public.director_business_flow_instances USING btree (updated_at, id) WHERE status NOT IN ('succeeded','failed','cancelled');
 
 -- next statement
 
@@ -5688,7 +5688,7 @@ CREATE UNIQUE INDEX uq_exports_project_format_idempotency ON public.exports USIN
 
 -- next statement
 
-CREATE UNIQUE INDEX uq_flow_attempt_active_step ON public.director_business_flow_step_attempts USING btree (step_id) WHERE (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'waiting_user'::character varying, 'waiting_execution'::character varying, 'unknown_submission'::character varying])::text[])) OR unresolved_external);
+CREATE UNIQUE INDEX uq_flow_attempt_active_step ON public.director_business_flow_step_attempts USING btree (step_id) WHERE status IN ('pending','running','waiting_user','waiting_execution','unknown_submission') OR unresolved_external;
 
 -- next statement
 
