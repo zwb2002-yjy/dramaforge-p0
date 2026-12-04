@@ -258,6 +258,21 @@ class AgentModelCalls:
         """
         async with self._sessions.transaction() as session:
             turn = await self._context.guard(session, turn_id, lease)
+            ordinary_chat = not prepared and (
+                turn.intent_snapshot.get("purpose") == "discussion"
+                or (
+                    turn.master_run_id is None
+                    and turn.intent_snapshot.get("intent") in {"conversation", "supplement"}
+                )
+            )
+            input_limit = None
+            if ordinary_chat and isinstance(model, ResolvedAgentTextModel):
+                budget = model.context_budget
+                available = [budget.max_input_tokens] if budget.max_input_tokens is not None else []
+                if budget.context_window_tokens is not None:
+                    available.append(budget.context_window_tokens - budget.reserved_output_tokens)
+                if available:
+                    input_limit = max(1, (min(available) - 128) * 5 // 6)
             if (
                 lease.runtime is not None
                 and turn.master_run_id is not None
@@ -274,11 +289,13 @@ class AgentModelCalls:
                 context_evidence
                 if context_evidence is not None
                 and minimum_omitted_history_groups <= context_evidence.omitted_history_groups
+                and (input_limit is None or context_evidence.estimated_input_tokens <= input_limit)
                 else fit_agent_context(
                     messages=original_messages, tools=tools,
                     max_bytes=AgentLimits.model_validate(
                         turn.request_summary["limits"],
                     ).context_bytes,
+                    max_input_tokens=input_limit,
                     minimum_omitted_history_groups=minimum_omitted_history_groups,
                 )
             )
@@ -336,6 +353,7 @@ class AgentModelCalls:
                         max_bytes=AgentLimits.model_validate(
                             turn.request_summary["limits"]
                         ).context_bytes,
+                        max_input_tokens=input_limit,
                         minimum_omitted_history_groups=minimum_omitted_history_groups,
                     )
                     messages = list(projected.messages)
@@ -395,6 +413,7 @@ class AgentModelCalls:
                 prepared_request = model.prepare_request(
                     messages=messages, tools=tools,
                     images=tuple(frame.png for _, frame in prepared) if prepared else (),
+                    estimate_context=ordinary_chat and model.context_budget.mode == "strict",
                 )
                 if model.context_budget.mode == "strict":
                     previous_call = await session.scalar(select(DirectorInvocation).where(
@@ -428,6 +447,10 @@ class AgentModelCalls:
                         prepared_request = model.prepare_request(
                             messages=messages, tools=tools,
                             images=tuple(frame.png for _, frame in prepared) if prepared else (),
+                            estimate_context=(
+                                isinstance(budget_evidence, dict)
+                                and budget_evidence.get("counting_mode") == "estimated"
+                            ),
                         )
                     elif checked is None:
                         # Hand the exact request to the caller for counting; nothing
@@ -446,6 +469,7 @@ class AgentModelCalls:
                         budget_evidence = receipt.model_dump(mode="json")
             context_summary = {
                 "request_bytes": projected.request_bytes,
+                "estimated_input_tokens": projected.estimated_input_tokens,
                 "context_hash": projected.context_hash,
                 "omitted_history_groups": projected.omitted_history_groups,
                 "retained_history_groups": projected.retained_history_groups,

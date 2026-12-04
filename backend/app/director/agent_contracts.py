@@ -24,12 +24,14 @@ from app.assets.models import Episode
 from app.contracts.delivered_film import DeliveredFilmBase
 from app.director.agent_harness import (
     AgentLimits,
+    next_step_for_limit,
 )
 from app.director.creative_capabilities.agent_skills import SkillProduct
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
 )
+from app.director.submission_review import SubmissionCheck, submission_check
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import NotFoundError
 from app.shared.vision import (
@@ -221,7 +223,8 @@ class AgentTurnResult(BaseModel):
     queued_reason: str | None = None
     retry_of_turn_id: UUID | None = None
     retry_candidate: bool = False
-    unknown_acknowledged: bool = False
+    submission_check: SubmissionCheck | None = None
+    next_step: str | None = None
     stop_reason: str | None = None
     usage: dict[str, Any] = Field(default_factory=dict)
     model_calls: int = 0
@@ -295,14 +298,18 @@ def fingerprint(value: object) -> str:
 
 def retry_candidate(turn: DirectorTurn) -> bool:
     return (
-        # ``stale`` is a pre-submission context change: nothing was sent to the
-        # provider, so the same intent may be accepted again under a new key.
-        turn.status in {"failed", "stale"}
-        and turn.transport_status not in {"unknown_submission", "submission_started"}
-        and turn.wait_reason not in {"unknown_submission", "PROVIDER_SUBMISSION_UNKNOWN"}
+        (
+            (turn.status == "failed" and submission_check(turn) is not None)
+            or (turn.status == "stale" and turn.wait_reason == "proposal_target_changed")
+            or (
+                turn.status in {"failed", "stale"}
+                and turn.transport_status not in {"unknown_submission", "submission_started"}
+                and turn.wait_reason not in {"unknown_submission", "PROVIDER_SUBMISSION_UNKNOWN"}
+                and not turn.token_usage
+            )
+        )
         and turn.proposal_id is None
         and not turn.output_snapshot.get("proposal_ids")
-        and not turn.token_usage
         and isinstance(turn.request_summary.get("request"), dict)
     )
 
@@ -356,7 +363,10 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
             "queued_reason": turn.wait_reason if turn.status == "queued" else None,
             "retry_of_turn_id": turn.intent_snapshot.get("retry_of_turn_id"),
             "retry_candidate": retry_candidate(turn),
-            "unknown_acknowledged": isinstance(turn.response_summary.get("unknown_ack"), dict),
+            "submission_check": submission_check(turn),
+            "next_step": (
+                next_step_for_limit(turn.wait_reason) if turn.status == "completed" else None
+            ),
             "stop_reason": turn.wait_reason,
             "usage": turn.token_usage,
             "model_calls": turn.response_summary.get("model_calls", 0),

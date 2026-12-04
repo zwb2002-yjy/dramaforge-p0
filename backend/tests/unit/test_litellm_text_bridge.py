@@ -353,7 +353,7 @@ def test_proxy_request_whitelist_cannot_drift_from_the_backend_text_contract(con
     # here so a new request field cannot silently diverge from the counting
     # profile that must render it.
     request_fields = set(TextGenerateRequest.model_fields) - {
-        "native_options", "context_budget_receipt",
+        "native_options", "context_budget_receipt", "estimate_context",
     }
     assert request_fields | {"model", "metadata"} == set(TEXT_STRICT_WIRE_KEYS)
     assert set(module.REQUEST_KEYS) == set(TEXT_STRICT_WIRE_KEYS)

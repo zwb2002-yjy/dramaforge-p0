@@ -110,9 +110,11 @@ class DirectorAgentService:
         expected_revision: int,
         request_key: str,
         model: ResolvedAgentTextModel | None = None,
+        confirm_unknown_submission: bool = False,
     ) -> tuple[AgentAcceptance, bool]:
         return await self._admission.retry_failed(
             turn_id, expected_revision=expected_revision, request_key=request_key, model=model,
+            confirm_unknown_submission=confirm_unknown_submission,
         )
 
     async def replay(self, thread_id: UUID, request: AgentRequest) -> AgentAcceptance | None:
@@ -135,13 +137,6 @@ class DirectorAgentService:
         self, turn_id: UUID, *, expected_revision: int, request_key: str,
     ) -> AgentTurnResult:
         return await self._lifecycle.stop(
-            turn_id, expected_revision=expected_revision, request_key=request_key,
-        )
-
-    async def acknowledge_unknown(
-        self, turn_id: UUID, *, expected_revision: int, request_key: str,
-    ) -> AgentTurnResult:
-        return await self._lifecycle.acknowledge_unknown(
             turn_id, expected_revision=expected_revision, request_key=request_key,
         )
 

@@ -284,6 +284,10 @@ class DirectorAgentStopBody(BaseModel):
     request_key: str = Field(min_length=1, max_length=160, pattern=r"\S")
 
 
+class DirectorAgentRetryBody(DirectorAgentStopBody):
+    confirm_unknown_submission: bool = False
+
+
 class DirectorAgentProposalItemRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -559,25 +563,6 @@ async def stop_director_agent_turn(
 
 
 @router.post(
-    "/projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown",
-    response_model=AgentTurnResult,
-)
-async def acknowledge_unknown_director_agent_turn(
-    project_id: UUID,
-    turn_id: UUID,
-    body: DirectorAgentStopBody,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> AgentTurnResult:
-    """Close an indeterminate submission after manual review; never resubmits."""
-    service = await _agent_service(project_id, user, session)
-    return await service.acknowledge_unknown(
-        turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
-    )
-
-
-@router.post(
     "/projects/{project_id}/director/agent/turns/{turn_id}/retry",
     response_model=AgentAcceptance,
     status_code=status.HTTP_202_ACCEPTED,
@@ -585,17 +570,18 @@ async def acknowledge_unknown_director_agent_turn(
 async def retry_director_agent_turn(
     project_id: UUID,
     turn_id: UUID,
-    body: DirectorAgentStopBody,
+    body: DirectorAgentRetryBody,
     user: CurrentUser,
     session: SessionDep,
     response: Response,
     _csrf: CsrfDep,
 ) -> AgentAcceptance:
-    """Accept one new turn using the persisted intent of a definitively failed turn."""
+    """Accept a distinct request from the recorded intent and observed turn revision."""
     require_director_runtime_available(get_settings())
     service = await _agent_service(project_id, user, session)
     acceptance, created = await service.retry_failed(
         turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
+        confirm_unknown_submission=body.confirm_unknown_submission,
     )
     if not created:
         response.status_code = status.HTTP_200_OK

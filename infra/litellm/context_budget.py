@@ -208,9 +208,7 @@ async def _count_rendered_input(base, wire, entry, value):
             or not isinstance(params, dict)
             or type(params.get("max_tokens")) is not int):
         fail("DIRECTOR_TOKEN_COUNT_UNAVAILABLE", 503)
-    if params["max_tokens"] != value["reserved_output_tokens"]:
-        fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
-    return len(tokens)
+    return len(tokens), params["max_tokens"]
 
 
 def _estimates_context(body):
@@ -223,17 +221,20 @@ async def check_request(body, entry, *, request_transform):
         fail("DIRECTOR_TOKEN_COUNTER_UNVERIFIED")
     base, wire = _prepare_request(body, entry, value, request_transform)
     estimated = _estimates_context(body)
+    reserve = value["reserved_output_tokens"]
     if estimated:
         encoded = json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         count = 4 + (len(encoded) + 2) // 3
+        max_tokens = reserve
     else:
-        count = await _count_rendered_input(base, wire, entry, value)
-    reserve = value["reserved_output_tokens"]
+        count, max_tokens = await _count_rendered_input(base, wire, entry, value)
     margin = max(128, (count + 4) // 5) if estimated else 0
     if (count + margin + reserve > value["context_window_tokens"]
             or (value.get("max_input_tokens") is not None
                 and count + margin > value["max_input_tokens"])):
         fail("DIRECTOR_TOKEN_CONTEXT_LIMIT", input_tokens=count + margin)
+    if max_tokens != reserve:
+        fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     receipt = {
         "counting_mode": "estimated" if estimated else "exact", "contract_hash": digest(value),
         "request_hash": request_hash(body), "input_tokens": count,

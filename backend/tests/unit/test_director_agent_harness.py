@@ -192,11 +192,10 @@ async def test_context_projection_drops_history_but_checkpoint_keeps_full_audit(
     sent = model.inputs[0]
     assert [message.model_dump(mode="json") for message in sent[:2]] == original_json[:2]
     assert sent[-1].model_dump(mode="json") == current.model_dump(mode="json")
-    assert json.loads(sent[2].content)["history_compaction"]["omitted_groups"] == 2
-    assert all(
-        "history-A" not in message.content and "history-B" not in message.content
-        for message in sent
-    )
+    summary = json.loads(sent[2].content)["history_compaction"]
+    assert summary["omitted_groups"] == 2
+    assert len(summary["summarized_turns"]) == 2
+    assert sent[-1:] == [current]
     projection = harness.last_context
     assert projection is not None and projection.omitted_history_groups == 2
     assert projection.request_bytes <= 8192

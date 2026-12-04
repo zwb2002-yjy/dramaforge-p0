@@ -318,7 +318,9 @@ class ProposalBridge:
                 except (ValidationError, ValidationAppError, ConflictError, NotFoundError) as exc:
                     detail = exc.details.get("code") if isinstance(exc, AppError) else None
                     diagnostics: list[dict[str, str]] = []
-                    if isinstance(exc, ConflictError) or detail == "SOURCE_USE_CONTEXT_CHANGED":
+                    if detail == "PROPOSAL_TARGET_CHANGED":
+                        code = "ProposalTargetChanged"
+                    elif isinstance(exc, ConflictError) or detail == "SOURCE_USE_CONTEXT_CHANGED":
                         code = "ContextStale"
                     elif isinstance(exc, NotFoundError) or (
                         isinstance(detail, str)
@@ -376,6 +378,9 @@ class ProposalBridge:
                         **{key: data[key] for key in ("plan_id", "master_run_id") if key in data},
                     }
                 return dict(receipt)
+        # Reads can observe current project context during the turn; explicit proposal
+        # writes above continue to validate the frozen version of their own target.
+        context = context.model_copy(update={"expected_versions": {}})
         lease.check_heartbeat()
 
         async def recheck() -> None:

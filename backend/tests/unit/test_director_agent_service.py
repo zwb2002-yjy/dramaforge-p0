@@ -249,10 +249,10 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
                     "input_tokens": 1_000_000,
                 }})
             receipt = {
-                "counting_mode": "exact", "contract_hash": budget.fingerprint(),
+                "counting_mode": "estimated", "contract_hash": budget.fingerprint(),
                 "request_hash": text_request_hash(body["model"], body), "input_tokens": 100,
                 "reserved_output_tokens": 4096, "context_window_tokens": 16384,
-                "counter_version": budget.counter_version, "proof": "jump-request-proof",
+                "counter_version": "utf8-estimate-v1", "proof": "jump-request-proof",
             }
             receipts.append(receipt)
             return httpx.Response(200, json=receipt)
@@ -385,10 +385,10 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
                 code = "DIRECTOR_TOKEN_CONTEXT_LIMIT"
             else:
                 receipt = {
-                    "counting_mode": "exact", "contract_hash": budget.fingerprint(),
+                    "counting_mode": "estimated", "contract_hash": budget.fingerprint(),
                     "request_hash": text_request_hash(body["model"], body), "input_tokens": 100,
                     "reserved_output_tokens": 4096, "context_window_tokens": 16384,
-                    "counter_version": budget.counter_version, "proof": "fitted-request-proof",
+                    "counter_version": "utf8-estimate-v1", "proof": "fitted-request-proof",
                 }
                 receipts.append(receipt)
                 return httpx.Response(200, json=receipt)
@@ -447,7 +447,10 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     if len(counted) == 2:
         assert counted[0]["tools"] == counted[1]["tools"]
         assert "discarded-original-sentinel" in json.dumps(counted[0], ensure_ascii=False)
-        assert "discarded-original-sentinel" not in json.dumps(counted[1], ensure_ascii=False)
+        assert all(
+            "discarded-original-sentinel" not in (message.get("content") or "")
+            for message in counted[1]["messages"] if message["role"] != "system"
+        )
         required_prefix = [
             message for message in counted[0]["messages"] if message["role"] == "system"
         ]
@@ -476,7 +479,10 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             assert snapshot["context_projection"]["retained_history_groups"] == 0
             assert snapshot["context_budget"]["request_hash"] == receipts[0]["request_hash"]
             assert "original_request_json" not in snapshot
-            assert "discarded-original-sentinel" not in json.dumps(snapshot, ensure_ascii=False)
+            assert all(
+                "discarded-original-sentinel" not in message["content"]
+                for message in snapshot["messages"] if message["role"] != "system"
+            )
             assert turn.response_summary["context"] == snapshot["context_projection"]
             original_input_hash = calls[0].input_hash
             original_snapshot = json.dumps(snapshot, sort_keys=True)
@@ -1822,36 +1828,21 @@ async def test_unknown_submission_is_journaled_and_never_replayed(agent_world: A
         invocation = await session.scalar(select(DirectorInvocation))
         assert invocation and invocation.status == "unknown_submission"
         assert "possibly billed" not in (await world.service.read_thread(thread.id)).__repr__()
-    assert result.unknown_acknowledged is False and result.retry_candidate is False
-    acknowledged = await world.service.acknowledge_unknown(
-        result.turn_id,
-        expected_revision=result.version,
-        request_key="unknown-ack",
-    )
-    assert acknowledged.unknown_acknowledged is True
-    assert acknowledged.status == "failed"
-    assert acknowledged.transport_status == "unknown_submission"
-    assert acknowledged.version == result.version + 1
-    again = await world.service.acknowledge_unknown(
-        result.turn_id,
-        expected_revision=result.version,
-        request_key="unknown-ack",
-    )
-    assert again.version == acknowledged.version
+    assert result.submission_check == "pending" and result.retry_candidate is True
     with pytest.raises(ConflictError) as unavailable:
         await world.service.retry_failed(
             result.turn_id,
-            expected_revision=acknowledged.version,
-            request_key="retry-after-ack",
+            expected_revision=result.version,
+            request_key="retry-without-confirmation",
         )
-    assert unavailable.value.details.get("code") == "DIRECTOR_AGENT_RETRY_UNAVAILABLE"
+    assert unavailable.value.details.get("code") == "DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED"
     async with world.factory() as session:
         invocation = await session.scalar(select(DirectorInvocation))
         assert invocation and invocation.status == "unknown_submission"
     assert len(model.calls) == 1
 
 
-async def test_unknown_acknowledgement_requires_an_indeterminate_submission(
+async def test_confirmation_does_not_make_a_completed_turn_retryable(
     agent_world: AgentWorld,
 ) -> None:
     world = agent_world
@@ -1860,15 +1851,16 @@ async def test_unknown_acknowledgement_requires_an_indeterminate_submission(
     result = await submit(
         world,
         thread.id,
-        AgentRequest(content="Read shot", request_key="ack-not-needed"),
+        AgentRequest(content="Read shot", request_key="completed-already"),
         model=model,
     )
     assert result.status == "completed"
     with pytest.raises(ConflictError) as unavailable:
-        await world.service.acknowledge_unknown(
-            result.turn_id, expected_revision=result.version, request_key="ack",
+        await world.service.retry_failed(
+            result.turn_id, expected_revision=result.version, request_key="new-request",
+            confirm_unknown_submission=True,
         )
-    assert unavailable.value.details.get("code") == "DIRECTOR_AGENT_UNKNOWN_ACK_UNAVAILABLE"
+    assert unavailable.value.details.get("code") == "DIRECTOR_AGENT_RETRY_UNAVAILABLE"
 
 
 async def test_stop_during_network_preserves_receipt_without_more_tools(
@@ -1904,10 +1896,10 @@ async def test_stop_during_network_preserves_receipt_without_more_tools(
         assert await session.scalar(select(func.count(DirectorMessage.id))) == 1
 
 
-async def test_stale_version_stops_instead_of_using_new_facts(agent_world: AgentWorld) -> None:
+async def test_read_can_observe_facts_after_the_previous_version(agent_world: AgentWorld) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
-    model = ScriptedModel(read_shot(world.shot_id))
+    model = ScriptedModel(read_shot(world.shot_id), AgentModelResponse(text="已读取当前镜头。"))
     result = await submit(
         world,
         thread.id,
@@ -1916,21 +1908,12 @@ async def test_stale_version_stops_instead_of_using_new_facts(agent_world: Agent
         ),
         model=model,
     )
-    assert result.status == "stale" and len(model.calls) <= 1
+    assert result.status == "completed" and len(model.calls) == 2
     assert result.proposal_ids == []
-    # A pre-submission context change never reached the provider, so the same
-    # intent may be accepted again under a new key.
-    assert result.retry_candidate is True
-    acceptance, created = await world.service.retry_failed(
-        result.turn_id,
-        expected_revision=result.version,
-        request_key="stale-retry",
-        model=ScriptedModel(read_shot(world.shot_id), _memory_reply("Shot read.")),
-    )
-    assert created is True and acceptance.turn_id != result.turn_id
+    assert result.retry_candidate is False
 
 
-async def test_actual_read_versions_guard_answer_after_concurrent_edit(
+async def test_read_only_answer_stays_available_after_concurrent_edit(
     agent_world: AgentWorld,
 ) -> None:
     world = agent_world
@@ -1960,8 +1943,8 @@ async def test_actual_read_versions_guard_answer_after_concurrent_edit(
         model=model,
     )
     assert len(model.calls) == 2
-    assert result.status == "stale" and result.stop_reason == "context_stale"
-    assert result.assistant_message_id is None
+    assert result.status == "completed"
+    assert result.assistant_message_id is not None
     async with world.factory() as session:
         turn = await session.get(DirectorTurn, result.turn_id)
         assert turn is not None and turn.input_versions == {}
@@ -1972,11 +1955,11 @@ async def test_actual_read_versions_guard_answer_after_concurrent_edit(
                     DirectorMessage.role == "assistant",
                 )
             )
-            == 0
+            == 1
         )
 
 
-async def test_answer_is_rechecked_after_checkpoint_before_final_commit(
+async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
     agent_world: AgentWorld,
     monkeypatch,
 ) -> None:
@@ -2008,7 +1991,7 @@ async def test_answer_is_rechecked_after_checkpoint_before_final_commit(
         AgentRequest(content="Read shot", request_key="late-context-change"),
         model=model,
     )
-    assert result.status == "stale" and result.assistant_message_id is None
+    assert result.status == "completed" and result.assistant_message_id is not None
     assert len(model.calls) == 2
 
 

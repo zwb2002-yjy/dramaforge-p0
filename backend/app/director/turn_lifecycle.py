@@ -25,6 +25,7 @@ from app.contracts.director_runtime import RuntimeScope
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentTurnResult, fingerprint, turn_result
 from app.director.agent_harness import (
+    LIMIT_SUMMARY_REASONS,
     AgentHalt,
     AgentLimits,
     DirectorAgentHarness,
@@ -480,7 +481,9 @@ class TurnLifecycle:
                     checkpoint_key=checkpoint_key,
                 )
                 lease.check_heartbeat()
-                if lease.runtime is not None and state["stop_reason"] == "completed":
+                if lease.runtime is not None and state["stop_reason"] in {
+                    "completed", *LIMIT_SUMMARY_REASONS,
+                }:
                     checkpoint_ref = await harness.committed_candidate(
                         checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
                     )
@@ -534,43 +537,6 @@ class TurnLifecycle:
                     session, project_id=self._sessions.project_id, turn=turn,
                 )
                 await release_agent_successor(session, turn)
-            return turn_result(turn)
-
-    async def acknowledge_unknown(
-        self, turn_id: UUID, *, expected_revision: int, request_key: str
-    ) -> AgentTurnResult:
-        """End a turn whose model submission outcome cannot be determined.
-
-        The provider may have received and billed the call, so this records the
-        user's manual review and closes the turn without resubmitting anything.
-        The Invocation keeps its ``unknown_submission`` identity for audit.
-        """
-        async with self._sessions.transaction() as session:
-            await self._sessions.lock_project(session)
-            turn = await self._sessions.turn(session, turn_id)
-            recorded = turn.response_summary.get("unknown_ack")
-            if isinstance(recorded, dict) and recorded.get("request_key") == request_key:
-                return turn_result(turn)
-            if turn.revision != expected_revision:
-                raise ConflictError("Director turn revision changed")
-            if (
-                turn.status not in TERMINAL_TURN_STATUSES
-                or turn.actor_id != self._sessions.actor_id
-                or turn.workspace_id != self._sessions.workspace_id
-                or turn.transport_status not in {"unknown_submission", "submission_started"}
-            ):
-                raise ConflictError(
-                    "This turn has no indeterminate submission to acknowledge",
-                    details={"code": "DIRECTOR_AGENT_UNKNOWN_ACK_UNAVAILABLE"},
-                )
-            turn.response_summary = {
-                **turn.response_summary,
-                "unknown_ack": {
-                    "request_key": request_key,
-                    "acknowledged_at": (await database_time(session)).isoformat(),
-                },
-            }
-            turn.revision += 1
             return turn_result(turn)
 
     async def _finalize_memory(
@@ -645,7 +611,7 @@ class TurnLifecycle:
     ) -> AgentTurnResult:
         async with self._sessions.transaction() as session:
             await self._sessions.lock_project(session)
-            if reason == "completed":
+            if reason == "completed" or reason in LIMIT_SUMMARY_REASONS:
                 try:
                     turn = await self._context.guard(session, turn_id, lease)
                 except AgentHalt as exc:
@@ -664,22 +630,23 @@ class TurnLifecycle:
                 return turn_result(turn)
             message = None
             memory_result = MemoryUpdateResult(None, {"status": "not_completed"})
-            if answer and reason == "completed":
+            if answer and (reason == "completed" or reason in LIMIT_SUMMARY_REASONS):
                 message = DirectorMessage(
                     id=uuid4(), thread_id=turn.thread_id, project_id=self._sessions.project_id,
                     turn_id=turn.id, ordinal=1, role="assistant", content=answer,
                     created_at=datetime.now(UTC),
                 )
-                memory_result, reason = await self._finalize_memory(
-                    session, turn=turn, message=message, reason=reason,
-                    memory_update=memory_update, memory_status=memory_status,
-                    memory_step=memory_step,
-                )
+                if reason == "completed":
+                    memory_result, reason = await self._finalize_memory(
+                        session, turn=turn, message=message, reason=reason,
+                        memory_update=memory_update, memory_status=memory_status,
+                        memory_step=memory_step,
+                    )
             turn.status = (
                 "completed"
-                if reason == "completed"
+                if reason == "completed" or reason in LIMIT_SUMMARY_REASONS
                 else "stale"
-                if reason == "context_stale"
+                if reason in {"context_stale", "proposal_target_changed"}
                 else "failed"
             )
             turn.wait_reason = reason

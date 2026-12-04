@@ -315,7 +315,7 @@ async def test_unknown_submission_is_never_resent_by_any_later_worker(
             request_key="must-not-retry-unknown",
             model=ScriptedModel(),
         )
-    assert refused.value.details["code"] == "DIRECTOR_AGENT_RETRY_UNAVAILABLE"
+    assert refused.value.details["code"] == "DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED"
 
 
 async def test_known_failed_goal_retry_keeps_original_intent_and_run(

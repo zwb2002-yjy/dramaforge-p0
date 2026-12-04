@@ -53,6 +53,7 @@ _ERRORS: dict[str, tuple[str, bool, str]] = {
     "ToolExecutionFailed": ("The tool could not be completed.", True, "transient"),
     "ToolTimeout": ("The read timed out.", True, "transient"),
     "ContextStale": ("A referenced object changed; refresh context.", False, "refresh_context"),
+    "ProposalTargetChanged": ("提案要修改的内容已更新，请按最新版本重新生成。", False, "refresh_context"),
     "DeadlineExceeded": ("The turn deadline elapsed.", False, "none"),
     "ToolResultTooLarge": ("Narrow the requested result.", True, "correct_input"),
     "ToolResultInvalid": ("The tool returned an invalid result.", False, "none"),

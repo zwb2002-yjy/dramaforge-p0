@@ -253,6 +253,8 @@ class DirectorAgentHarness:
                 error = result.get("error")
                 if isinstance(error, dict) and error.get("code") == "ToolPermissionDenied":
                     raise AgentHalt("permission_denied")
+                if isinstance(error, dict) and error.get("code") == "ProposalTargetChanged":
+                    raise AgentHalt("proposal_target_changed")
                 if isinstance(error, dict) and error.get("retry_class") == "refresh_context":
                     raise AgentHalt("context_stale")
                 data = result.get("data")

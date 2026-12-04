@@ -88,6 +88,7 @@ class AgentAdmission:
         model: ResolvedAgentTextModel | None = None,
         retry_of_turn_id: UUID | None = None,
         expected_retry_revision: int | None = None,
+        confirm_unknown_submission: bool = False,
     ) -> tuple[AgentAcceptance, bool]:
         """Persist the acceptance (message, queued Turn, Outbox) without executing.
 
@@ -101,7 +102,10 @@ class AgentAdmission:
             raise ValidationAppError("Content and request key cannot be blank")
         identity = {"thread_id": thread_id, "request": request.hash_input()}
         if retry_of_turn_id is not None:
-            identity["retry"] = {"turn_id": retry_of_turn_id, "revision": expected_retry_revision}
+            identity["retry"] = {
+                "turn_id": retry_of_turn_id, "revision": expected_retry_revision,
+                **({"confirm_unknown_submission": True} if confirm_unknown_submission else {}),
+            }
         input_hash = fingerprint(identity)
         async with self._sessions.transaction() as session:
             project = await self._sessions.lock_project(session)
@@ -128,6 +132,7 @@ class AgentAdmission:
                     turn_id=retry_of_turn_id,
                     thread_id=thread_id,
                     expected_revision=expected_retry_revision,
+                    confirm_unknown_submission=confirm_unknown_submission,
                 )
             tail_query = (
                 select(DirectorTurn)
@@ -351,6 +356,7 @@ class AgentAdmission:
         expected_revision: int,
         request_key: str,
         model: ResolvedAgentTextModel | None = None,
+        confirm_unknown_submission: bool = False,
     ) -> tuple[AgentAcceptance, bool]:
         """Copy one authenticated failed intent into a new, separately auditable Turn."""
         async with self._sessions.transaction() as session:
@@ -382,6 +388,8 @@ class AgentAdmission:
                 {
                     **original.model_dump(mode="json"),
                     "request_key": request_key,
+                    **({"expected_versions": {}} if source.wait_reason == "proposal_target_changed"
+                       or confirm_unknown_submission else {}),
                     "predecessor_turn_id": str(source.id)
                     if original.intent == "supplement"
                     else None,
@@ -393,6 +401,7 @@ class AgentAdmission:
             model=model,
             retry_of_turn_id=turn_id,
             expected_retry_revision=expected_revision,
+            confirm_unknown_submission=confirm_unknown_submission,
         )
 
     async def replay(self, thread_id: UUID, request: AgentRequest) -> AgentAcceptance | None:
@@ -490,6 +499,7 @@ class AgentAdmission:
         turn_id: UUID,
         thread_id: UUID,
         expected_revision: int,
+        confirm_unknown_submission: bool,
     ) -> DirectorTurn:
         row = await self._sessions.turn(session, turn_id)
         if (
@@ -505,9 +515,15 @@ class AgentAdmission:
                     "code": "DIRECTOR_AGENT_RETRY_SOURCE_CHANGED",
                 },
             )
-        if (
-            not retry_candidate(row)
-            or await session.scalar(
+        indeterminate = row.transport_status in {"unknown_submission", "submission_started"}
+        if indeterminate and not confirm_unknown_submission:
+            raise ConflictError(
+                "Starting another request requires explicit confirmation",
+                details={"code": "DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED"},
+            )
+        separate_request = indeterminate or row.wait_reason == "proposal_target_changed"
+        if not retry_candidate(row) or (
+            not separate_request and await session.scalar(
                 select(DirectorInvocation.id)
                 .where(
                     DirectorInvocation.project_id == self._sessions.project_id,
@@ -520,11 +536,10 @@ class AgentAdmission:
                     ),
                 )
                 .limit(1)
-            )
-            is not None
+            ) is not None
         ):
             raise ConflictError(
-                "This turn has no retryable, definitively failed intent",
+                "This turn has no intent eligible for a new request",
                 details={
                     "code": "DIRECTOR_AGENT_RETRY_UNAVAILABLE",
                 },

@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, ProjectCreativeProfile
-from app.assets.models import Asset, Episode, Scene, Shot
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
 from app.director import research_discussion
@@ -565,66 +564,5 @@ class ContextAssembler:
             if not pending_film_basis_matches(turn, run, pending):
                 raise AgentHalt("context_stale")
         reader = self._sessions.reader(session)
-        observed = dict(turn.input_versions)
-        creative_state = turn.intent_snapshot.get("creative_state", {})
-        creative_versions = (
-            creative_state.get("observed_versions", {}) if isinstance(creative_state, dict) else {}
-        )
-        if isinstance(creative_versions, dict):
-            for key, version_number in creative_versions.items():
-                if key in observed and observed[key] != version_number:
-                    raise AgentHalt("context_stale")
-                observed[key] = version_number
-        receipts = list(
-            await session.scalars(
-                select(DirectorToolCall)
-                .where(
-                    DirectorToolCall.turn_id == turn_id,
-                    DirectorToolCall.status == "completed",
-                )
-                .order_by(DirectorToolCall.step)
-            )
-        )
-        for receipt in receipts:
-            versions = receipt.result.get("observed_versions")
-            if receipt.result.get("ok") is not True or not isinstance(versions, dict):
-                continue
-            for key, version_number in versions.items():
-                if key in observed and observed[key] != version_number:
-                    raise AgentHalt("context_stale")
-                observed[key] = version_number
-        row: Project | Episode | Scene | Shot | Asset | None
-        for key, expected in observed.items():
-            kind, _, identity = key.partition(":")
-            target_id = UUID(identity)
-            if kind == "project":
-                row = await reader.project()
-                if row.id != target_id:
-                    raise AgentHalt("context_stale")
-            elif kind == "episode":
-                row = await reader.episode(target_id)
-            elif kind == "scene":
-                row = await reader.scene(target_id)
-            elif kind == "shot":
-                row = await reader.shot(target_id)
-            else:
-                row = await session.scalar(
-                    select(Asset).where(
-                        Asset.id == target_id,
-                        Asset.project_id == self._sessions.project_id,
-                    )
-                )
-            if row is None or row.version != expected:
-                raise AgentHalt("context_stale")
-        skills = turn.intent_snapshot.get("skills", {})
-        profile = await session.scalar(
-            select(ProjectCreativeProfile).where(
-                ProjectCreativeProfile.project_id == self._sessions.project_id,
-            )
-        )
-        if isinstance(skills, dict) and skills.get("profile_version") != (
-            profile.version if profile else None
-        ):
-            raise AgentHalt("context_stale")
         await self.selected_memory(session, turn=turn, project=await reader.project())
         return turn
