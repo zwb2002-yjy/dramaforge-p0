@@ -423,7 +423,7 @@ jobs:
           expected_images=(
             "$BACKEND_IMAGE:$IMAGE_TAG"
             "$FRONTEND_IMAGE:$IMAGE_TAG"
-            "postgres:15-alpine"
+            "pgvector/pgvector:0.8.7-pg15-bookworm"
             "redis:7-alpine"
             "quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z"
             "$PROXY_IMAGE:$IMAGE_TAG"

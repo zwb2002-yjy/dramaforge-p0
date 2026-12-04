@@ -41,7 +41,7 @@ x-institution-runtime: &institution-runtime
 
 services:
   postgres-quality:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:0.8.7-pg15-bookworm
     networks: [default, institution-quality]
     environment:
       POSTGRES_DB: dramaforge
