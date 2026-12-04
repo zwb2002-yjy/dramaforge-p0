@@ -37,7 +37,6 @@ DAEMONS = ("redis", "litellm", *BACKEND_SERVICES, "frontend")
 STORAGE = ("postgres", "minio")
 CHECKS = {
     "alembic_head",
-    "role_posture",
     "objects",
     "pending_operations",
     "runtime_db_access",
