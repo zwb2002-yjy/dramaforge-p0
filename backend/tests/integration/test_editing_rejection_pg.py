@@ -96,7 +96,10 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
         assert persisted is not None and persisted.status == "awaiting_user"
         notice = await before_delivery.scalar(
             select(OutboxEvent)
-            .where(OutboxEvent.project_id == project_id, OutboxEvent.topic == "production.facts.v1")
+            .where(
+                OutboxEvent.project_id == project_id,
+                OutboxEvent.topic == "production.facts.v1",
+            )
             .order_by(OutboxEvent.created_at.desc(), OutboxEvent.event_id.desc())
         )
         assert notice is not None

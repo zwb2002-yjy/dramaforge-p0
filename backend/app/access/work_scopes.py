@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import Select, func, or_, select, true
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.access.guard import select_access_scope
+from app.access.models import Project, User, Workspace
 
 
 @dataclass(frozen=True)
@@ -31,8 +33,6 @@ class OutboxEventScope:
 
 
 async def _project_scope(session: AsyncSession, project_id: UUID) -> ProjectScope | None:
-    from app.access.models import Project, User, Workspace
-
     row = (
         await session.execute(
             select(Workspace.owner_user_id, Workspace.id, Project.id)
@@ -43,6 +43,19 @@ async def _project_scope(session: AsyncSession, project_id: UUID) -> ProjectScop
         )
     ).one_or_none()
     return ProjectScope(*row) if row is not None else None
+
+
+def _project_work(
+    work_id: InstrumentedAttribute[UUID], project_id: InstrumentedAttribute[UUID],
+) -> Select[tuple[UUID, UUID, UUID, UUID]]:
+    return (
+        select(work_id, Workspace.owner_user_id, Workspace.id, Project.id)
+        .select_from(work_id.class_)
+        .join(Project, Project.id == project_id)
+        .join(Workspace, Workspace.id == Project.workspace_id)
+        .join(User, User.id == Workspace.owner_user_id)
+        .where(Project.deleted_at.is_(None), User.is_active.is_(True))
+    )
 
 
 async def resolve_node_run_scope(
@@ -78,23 +91,16 @@ async def resolve_artifact_scope(
 def queued_work_query(
     *, limit: int, project_id: UUID | None, source_commit: str | None
 ) -> Select[tuple[UUID, UUID, UUID, UUID]]:
-    from app.access.models import Project, User, Workspace
     from app.execution.models import NodeRun
 
     stmt = (
-        select(NodeRun.id, Workspace.owner_user_id, Workspace.id, Project.id)
-        .select_from(NodeRun)
-        .join(Project, Project.id == NodeRun.project_id)
-        .join(Workspace, Workspace.id == Project.workspace_id)
-        .join(User, User.id == Workspace.owner_user_id)
+        _project_work(NodeRun.id, NodeRun.project_id)
         .where(
             or_(
                 NodeRun.status == "queued",
                 (NodeRun.status == "cancel_requested") & NodeRun.started_at.is_(None),
             ),
             or_(NodeRun.next_attempt_at.is_(None), NodeRun.next_attempt_at <= datetime.now(UTC)),
-            Project.deleted_at.is_(None),
-            User.is_active.is_(True),
         )
         .order_by(NodeRun.created_at, NodeRun.id)
         .limit(max(0, min(500, limit)))
@@ -177,7 +183,7 @@ async def list_resumable_provider_node_run_scopes(
             ),
         )
     stmt = (
-        select(NodeRun.id)
+        _project_work(NodeRun.id, NodeRun.project_id)
         .join(ProviderOperation, ProviderOperation.id == latest_operation)
         .where(
             admitted,
@@ -204,12 +210,11 @@ async def list_resumable_provider_node_run_scopes(
         stmt = stmt.where(NodeRun.id > after_node_run_id)
     if source_commit is not None:
         stmt = stmt.where(NodeRun.input_snapshot["source_commit"].as_string() == source_commit)
-    scopes: list[tuple[UUID, ProjectScope]] = []
-    for node_run_id in (await session.execute(stmt)).scalars().all():
-        scope = await resolve_node_run_scope(session, node_run_id=node_run_id)
-        if scope is not None:
-            scopes.append((node_run_id, scope))
-    return scopes
+    rows = await session.execute(stmt)
+    return [
+        (node_run_id, ProjectScope(owner, workspace, project))
+        for node_run_id, owner, workspace, project in rows.tuples()
+    ]
 
 
 async def list_pending_outbox_event_scopes(
@@ -220,7 +225,6 @@ async def list_pending_outbox_event_scopes(
 ) -> list[OutboxEventScope]:
     """Find dispatchable event identities and their persisted workspaces."""
 
-    from app.access.models import Project
     from app.events.models import OutboxEvent
     from app.shared.enums import OutboxStatus
 
@@ -256,25 +260,18 @@ async def list_recoverable_director_turn_scopes(
     now = datetime.now(UTC)
     cutoff = stale_before or now - timedelta(minutes=15)
 
-    from app.access.models import Project, User, Workspace
     from app.director.runtime.models import DirectorRuntimeControl
     from app.director.runtime.versions import AGENT_V2
     from app.director.turn_models import DirectorTurn
 
     rows = await session.execute(
-        select(DirectorTurn.id, Workspace.owner_user_id, Workspace.id, Project.id)
-        .select_from(DirectorTurn)
-        .join(Project, Project.id == DirectorTurn.project_id)
-        .join(Workspace, Workspace.id == Project.workspace_id)
-        .join(User, User.id == Workspace.owner_user_id)
+        _project_work(DirectorTurn.id, DirectorTurn.project_id)
         .outerjoin(
             DirectorRuntimeControl,
             (DirectorRuntimeControl.turn_id == DirectorTurn.id)
             & (DirectorRuntimeControl.project_id == Project.id),
         )
         .where(
-            Project.deleted_at.is_(None),
-            User.is_active.is_(True),
             DirectorTurn.status.in_({"queued", "thinking", "awaiting_user", "awaiting_execution"}),
             or_(
                 DirectorTurn.deadline <= now,
@@ -338,7 +335,7 @@ async def list_pending_agent_turn_scopes(
     from app.director.turn_models import DirectorTurn
 
     rows = await session.execute(
-        select(DirectorTurn.id, DirectorTurn.project_id)
+        _project_work(DirectorTurn.id, DirectorTurn.project_id)
         .where(
             DirectorTurn.turn_kind == "agent",
             DirectorTurn.status == "queued",
@@ -350,14 +347,12 @@ async def list_pending_agent_turn_scopes(
             else DirectorTurn.id.is_not(None)
         )
         .order_by(DirectorTurn.id)
-        .limit(limit)
+        .limit(max(0, limit))
     )
-    scopes: list[tuple[UUID, ProjectScope]] = []
-    for turn_id, project_id in rows.tuples().all():
-        scope = await _project_scope(session, project_id)
-        if scope is not None:
-            scopes.append((turn_id, scope))
-    return scopes
+    return [
+        (turn_id, ProjectScope(owner, workspace, project))
+        for turn_id, owner, workspace, project in rows.tuples()
+    ]
 
 
 async def resolve_business_flow_scope(
@@ -401,7 +396,7 @@ async def list_pending_business_flow_scopes(
         .exists()
     )
     rows = await session.execute(
-        select(DirectorBusinessFlowInstance.id, DirectorBusinessFlowInstance.project_id)
+        _project_work(DirectorBusinessFlowInstance.id, DirectorBusinessFlowInstance.project_id)
         .where(
             DirectorBusinessFlowInstance.status.not_in(("succeeded", "failed", "cancelled")),
             actionable,
@@ -412,14 +407,12 @@ async def list_pending_business_flow_scopes(
             else DirectorBusinessFlowInstance.id.is_not(None)
         )
         .order_by(DirectorBusinessFlowInstance.id)
-        .limit(limit)
+        .limit(max(0, limit))
     )
-    scopes: list[tuple[UUID, ProjectScope]] = []
-    for instance_id, project_id in rows.tuples().all():
-        scope = await _project_scope(session, project_id)
-        if scope is not None:
-            scopes.append((instance_id, scope))
-    return scopes
+    return [
+        (instance_id, ProjectScope(owner, workspace, project))
+        for instance_id, owner, workspace, project in rows.tuples()
+    ]
 
 
 async def list_reconcilable_director_turn_scopes(
@@ -433,7 +426,7 @@ async def list_reconcilable_director_turn_scopes(
     from app.director.turn_models import DirectorTurn
 
     rows = await session.execute(
-        select(DirectorTurn.id, DirectorTurn.project_id)
+        _project_work(DirectorTurn.id, DirectorTurn.project_id)
         .where(
             DirectorTurn.turn_kind != "agent",
             or_(
@@ -448,14 +441,12 @@ async def list_reconcilable_director_turn_scopes(
             else DirectorTurn.id.is_not(None)
         )
         .order_by(DirectorTurn.id)
-        .limit(limit)
+        .limit(max(0, limit))
     )
-    scopes: list[tuple[UUID, ProjectScope]] = []
-    for turn_id, project_id in rows.tuples().all():
-        scope = await _project_scope(session, project_id)
-        if scope is not None:
-            scopes.append((turn_id, scope))
-    return scopes
+    return [
+        (turn_id, ProjectScope(owner, workspace, project))
+        for turn_id, owner, workspace, project in rows.tuples()
+    ]
 
 
 async def resolve_research_turn_scope(
@@ -488,24 +479,24 @@ async def list_pending_research_turn_scopes(
     from app.director.turn_models import DirectorTurn
 
     rows = await session.execute(
-        select(DirectorTurn.id)
+        _project_work(DirectorTurn.id, DirectorTurn.project_id)
         .where(
             DirectorTurn.scope_type == "research_analysis",
             DirectorTurn.status == "queued",
-            DirectorTurn.id > after_turn_id if after_turn_id is not None else true(),
+            or_(DirectorTurn.deadline.is_(None), DirectorTurn.deadline > datetime.now(UTC)),
+        )
+        .where(
+            DirectorTurn.id > after_turn_id
+            if after_turn_id is not None
+            else DirectorTurn.id.is_not(None)
         )
         .order_by(DirectorTurn.id)
-        .limit(limit)
+        .limit(max(0, limit))
     )
-    scopes: list[tuple[UUID, ProjectScope]] = []
-    for turn_id in rows.scalars():
-        turn = await session.get(DirectorTurn, turn_id)
-        if turn is None:
-            continue
-        scope = await _project_scope(session, turn.project_id)
-        if scope is not None:
-            scopes.append((turn_id, scope))
-    return scopes
+    return [
+        (turn_id, ProjectScope(owner, workspace, project))
+        for turn_id, owner, workspace, project in rows.tuples()
+    ]
 
 
 async def select_node_run_scope(
