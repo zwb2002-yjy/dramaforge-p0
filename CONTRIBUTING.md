@@ -4,8 +4,7 @@ Thank you for helping make AI-assisted short-drama creation more reliable.
 
 ## Before opening a change
 
-- Read `docs/CURRENT.md` (the single documentation entry point) and the
-  authoritative document relevant to your change.
+- Read the [architecture principles](docs/ARCHITECTURE.md) and the relevant section of the README.
 - Agree the scope of large product, schema, workflow, security, or Provider changes
   in the existing issue or current Owner-authorized task; do not duplicate an
   accepted task contract merely to create another tracking artifact.
@@ -18,7 +17,7 @@ Thank you for helping make AI-assisted short-drama creation more reliable.
 
 The repository toolchains are container-owned. Do not create a host Python
 environment or install Node dependencies for routine development. Select the
-smallest sufficient checks using [DEVELOPMENT.md](docs/DEVELOPMENT.md); batch
+smallest sufficient checks using [development checks](README.md#开发与验证); batch
 related edits before testing and record ordinary results in the conversation.
 The full gate, when required by the affected contract or release, is:
 
@@ -31,7 +30,7 @@ starts disposable PostgreSQL and LiteLLM services, and runs the complete
 backend/frontend/API/E2E gate. Choose checks proportionate to the change; a
 documentation-only edit uses link, source-consistency and policy checks without
 starting services. Release candidates still require the full gate described in
-[DEVELOPMENT.md](docs/DEVELOPMENT.md).
+[development checks](README.md#开发与验证).
 
 Use a throwaway `.env` and isolated databases in tests. Pull requests should be
 small, explain user-visible behavior, list exact verification commands, and keep

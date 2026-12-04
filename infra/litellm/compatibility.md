@@ -38,5 +38,5 @@
 [test_litellm_real_proxy.py](../../backend/tests/integration/test_litellm_real_proxy.py) 与
 [test_litellm_proxy_policy.py](../../backend/tests/integration/test_litellm_proxy_policy.py) 维护：
 实际固定 Proxy 进程、认证、目录/逻辑别名、Chat 请求和响应元数据均在隔离容器内验证。
-运行命令与正式 Gate 边界见 [DEVELOPMENT.md](../../docs/DEVELOPMENT.md)。真实模型输出、
+运行命令与正式 Gate 边界见 [开发与验证](../../README.md#开发与验证)。真实模型输出、
 供应商能力与作品质量另行验收；早期测试计数、响应状态快照和版本调研只通过 Git 追溯。
