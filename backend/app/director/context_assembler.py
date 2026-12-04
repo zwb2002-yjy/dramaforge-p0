@@ -45,6 +45,7 @@ from app.director.agent_tools import (
     ToolContext,
     ToolRegistry,
 )
+from app.director.asset_sources import ASSET_READ_TOOLS
 from app.director.assistant_models import DirectorThread, DirectorToolCall
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
@@ -370,7 +371,9 @@ class ContextAssembler:
         async def check_record(turn: DirectorTurn, basis: AgentSourceBasis) -> None:
             records = list(await session.scalars(select(DirectorToolCall).where(
                 DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
-                DirectorToolCall.tool_name.in_(FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS),
+                DirectorToolCall.tool_name.in_(
+                    FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS | ASSET_READ_TOOLS
+                ),
                 DirectorToolCall.status == "completed",
             ).limit(13)))
             if len(records) > 12:
@@ -384,6 +387,7 @@ class ContextAssembler:
                     any(origin.formal_read is not None and origin not in basis.origins
                         for origin in read_basis.origins)
                     or any(ref not in basis.library_refs for ref in read_basis.library_refs)
+                    or any(asset not in basis.asset_reads for asset in read_basis.asset_reads)
                 ):
                     raise self._sources.unproven_tool_source()
 

@@ -49,6 +49,7 @@ from app.director.agent_tools import (
     ToolRegistry,
     ToolResult,
 )
+from app.director.asset_sources import asset_reads
 from app.director.assistant_models import DirectorToolCall
 from app.director.complete_film_plan import CompleteFilmPlanInput
 from app.director.delivered_film import (
@@ -564,6 +565,9 @@ class ProposalBridge:
                 try:
                     read_sources = merge_source_bases(
                         read_source_basis(turn.response_summary.get("source_basis")), read_sources,
+                        AgentSourceBasis(asset_reads=tuple(sorted(set(
+                            asset_reads(call.name, read_result.model_dump(mode="json"))
+                        )))),
                     )
                     project = await self._sessions.reader(session).project()
                     if story_refs is not None:

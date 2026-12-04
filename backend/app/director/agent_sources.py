@@ -28,6 +28,7 @@ from app.contracts.film_story_updates import (
     ShotStoryText,
     film_story_text_hash,
 )
+from app.director.asset_sources import require_asset_reads
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.library_citations import LibraryReference, validate_library_references
@@ -112,10 +113,13 @@ class AgentSourceBasis(BaseModel):
     library_refs: tuple[LibraryReference, ...] = Field(
         default=(), max_length=128, exclude_if=lambda refs: not refs,
     )
+    asset_reads: tuple[UUID, ...] = Field(
+        default=(), max_length=128, exclude_if=lambda ids: not ids,
+    )
 
     @property
     def has_sources(self) -> bool:
-        return bool(self.origins or self.library_refs)
+        return bool(self.origins or self.library_refs or self.asset_reads)
 
     @model_validator(mode="after")
     def canonical_origins(self) -> Self:
@@ -125,6 +129,8 @@ class AgentSourceBasis(BaseModel):
         library_ids = [_library_key(ref) for ref in self.library_refs]
         if library_ids != sorted(set(library_ids)):
             raise ValueError("Library references must be unique and in canonical order")
+        if self.asset_reads != tuple(sorted(set(self.asset_reads))):
+            raise ValueError("Asset reads must be unique and in canonical order")
         hashes: dict[tuple[UUID, SourceKind], str] = {}
         for source in self.origins:
             if hashes.setdefault((source.turn_id, source.kind), source.snapshot_hash) != (
@@ -142,9 +148,7 @@ def _unproven() -> ValidationAppError:
 
 def read_source_basis(raw: object) -> AgentSourceBasis:
     # An explicit empty record is a fact. A missing record cannot certify a historical reply.
-    if not isinstance(raw, dict) or set(raw) not in (
-        {"version", "origins"}, {"version", "origins", "library_refs"},
-    ):
+    if not isinstance(raw, dict) or not {"version", "origins"} <= raw.keys():
         raise _unproven()
     try:
         return AgentSourceBasis.model_validate(raw)
@@ -155,7 +159,9 @@ def read_source_basis(raw: object) -> AgentSourceBasis:
 def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
     origins: dict[tuple[UUID, SourceKind, str], AgentSourceOrigin] = {}
     library: dict[tuple[str, str, UUID, UUID, str], LibraryReference] = {}
+    assets: set[UUID] = set()
     for basis in bases:
+        assets.update(basis.asset_reads)
         for source in basis.origins:
             key = _source_key(source)
             if key in origins and origins[key] != source:
@@ -170,6 +176,7 @@ def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
         return AgentSourceBasis(
             origins=tuple(origins[key] for key in sorted(origins)),
             library_refs=tuple(library[ref_key] for ref_key in sorted(library)),
+            asset_reads=tuple(sorted(assets)),
         )
     except ValidationError as exc:
         raise _unproven() from exc
@@ -990,8 +997,10 @@ async def formal_story_source_basis(
             attached.append(AgentSourceBasis(
                 origins=(origin.model_copy(update={"formal_read": ref}),),
             ))
-        if basis.library_refs:
-            attached.append(AgentSourceBasis(library_refs=basis.library_refs))
+        if basis.library_refs or basis.asset_reads:
+            attached.append(AgentSourceBasis(
+                library_refs=basis.library_refs, asset_reads=basis.asset_reads,
+            ))
     return merge_source_bases(*attached)
 
 
@@ -1037,6 +1046,7 @@ async def _origin_snapshots(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID | None, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
+    await require_asset_reads(session, project.id, basis.asset_reads)
     if basis.library_refs:
         await validate_library_references(
             session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,

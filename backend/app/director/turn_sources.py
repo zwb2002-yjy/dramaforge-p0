@@ -31,6 +31,7 @@ from app.director.agent_sources import (
 from app.director.agent_tools import (
     FORMAL_STORY_READ_TOOLS,
 )
+from app.director.asset_sources import asset_reads
 from app.director.assistant_models import DirectorToolCall
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ValidationAppError
@@ -114,6 +115,8 @@ class TurnSources:
         ):
             raise self.unproven_tool_source()
         basis = read_source_basis(record.get("source_basis"))
+        if not set(asset_reads(name, receipt)).issubset(basis.asset_reads):
+            raise self.unproven_tool_source()
         if name not in FORMAL_STORY_READ_TOOLS:
             return basis
         data, versions = receipt.get("data"), receipt.get("observed_versions")
@@ -147,6 +150,7 @@ class TurnSources:
         if (
             any(origin not in basis.origins for origin in recorded.origins)
             or any(ref not in basis.library_refs for ref in recorded.library_refs)
+            or any(asset not in basis.asset_reads for asset in recorded.asset_reads)
         ):
             raise self.unproven_tool_source()
         return basis
