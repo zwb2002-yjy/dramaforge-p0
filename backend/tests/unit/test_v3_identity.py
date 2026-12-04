@@ -14,13 +14,13 @@ from uuid import UUID
 from app.providers.adapters_v2 import BridgeComponents, ProviderAdapterBridge
 from app.providers.bootstrap import build_v3_registry
 from app.providers.capabilities import Capability
-from app.providers.catalog_loader import ModelCatalogLoader
 from app.providers.contracts import ArtifactRef, ImageToVideoRequest, ResolvedArtifact
 from app.providers.manifest import (
     ModelCapabilityManifest,
     to_v3_model_manifest,
 )
 from app.providers.runtime import ResolvedReference
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def _frame() -> ResolvedArtifact:
@@ -50,11 +50,7 @@ class TestAgnesIdentity:
 
     async def test_compiled_request_carries_agnes_identity(self) -> None:
         manifest = ModelCapabilityManifest.model_validate(
-            next(
-                item.as_dict()
-                for item in ModelCatalogLoader().load()
-                if item.identity[2] == "agnes-video-v2.0"
-            )
+            compiler_input("agnes-video-v2.0")
         )
         v3 = to_v3_model_manifest(manifest, transport_profile_id="agnes-video-v1")
         from app.providers.agnes import AgnesVideoCompiler

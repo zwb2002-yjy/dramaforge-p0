@@ -204,7 +204,7 @@ async def seed_generated_artifact_lineage(
     """Give a synthetic stored result internally consistent generation evidence."""
     media_type, node_type, catalog_model = {
         "image": ("image", "keyframe", "agnes-image-2.1-flash"),
-        "video": ("video", "video", "agnes-video-v2.0"),
+        "video": ("video", "video", "agnes-video-2.5-flash"),
         "audio": ("voice", "voice", "@contract/openai-speech-wav"),
     }[artifact.artifact_type]
     manifest = next(

@@ -4,13 +4,14 @@ from uuid import uuid4
 
 from app.providers.capability_inspection import inspect_catalog_model
 from app.providers.capability_summary import summarize_model_capability
-from app.providers.catalog_loader import ModelCatalogLoader
+from app.providers.catalog_loader import ModelCatalogLoader, hash_manifest
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.catalog_publication import catalog_new_create_blocker
 from app.providers.eligibility import evaluate_candidate
 from app.providers.manifest import read_catalog_manifest
 from app.providers.model_resolution import ExecutionModelResolver, _ConcreteBinding
 from app.providers.models import ProviderConnection, ProviderModelBinding
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 async def test_management_resolution_and_submit_permission_agree_without_fallback():
@@ -79,7 +80,7 @@ async def test_management_resolution_and_submit_permission_agree_without_fallbac
         resolution.catalog_entry_id == entry.id and resolution.manifest_hash == item.manifest_hash
     )
     report = inspect_catalog_model(f"{entry.provider_type}/{entry.model_id}")
-    assert report.knowledge.official_supported_fields > 0
+    assert report.knowledge is None
     assert report.new_create_blocker == "MODEL_OFFICIAL_EVIDENCE_GAP"
     blocker = catalog_new_create_blocker(*item.identity, item.manifest_hash)
     summary = summarize_model_capability(
@@ -116,28 +117,21 @@ def test_a_typed_candidate_or_unknown_schema_cannot_inherit_old_execution_qualif
 
 def test_retired_and_protocol_contracts_report_product_closed_without_changing_frozen_facts():
     loaded = ModelCatalogLoader().load()
-    # (model_id, new_create_blocker, raw lifecycle). agnes-video-v2.0 and the
-    # schema-1 agnes-video-openai-async-v2 contract are retired through
-    # catalog publication events: manifest bytes and hashes stay frozen,
-    # only publication permission changes. The contract entry was never
-    # executable (no AgnesVideoCompiler branch accepts its dialect); the
-    # typed schema-2 revision path is the current 2.5-async representation.
     for model_id, reason, raw_lifecycle in (
         ("agnes-video-v2.0", "MODEL_LIFECYCLE_INACTIVE", "active"),
         ("@contract/agnes-video-openai-async-v2", "MODEL_LIFECYCLE_INACTIVE", "active"),
         ("@contract/openai-image-v1", "DYNAMIC_MODEL_CAPABILITY_UNVERIFIED", "active"),
     ):
-        item = next(
-            item
-            for item in loaded
-            if item.identity[2] == model_id and item.as_dict().get("schema_version", "1") == "1"
+        raw = (
+            next(item.as_dict() for item in loaded if item.identity[2] == model_id)
+            if model_id == "@contract/openai-image-v1"
+            else compiler_input(model_id)
         )
-        raw = item.as_dict()
         assert raw["lifecycle"] == raw_lifecycle
         blocker = catalog_new_create_blocker(
-            *item.identity,
-            item.manifest_hash,
-            lifecycle=item.publication_lifecycle,
+            raw["provider_type"], raw["protocol_profile"], model_id, raw["model_revision"],
+            hash_manifest(raw),
+            lifecycle=raw["lifecycle"],
             catalog_source=raw["catalog_source"],
         )
         assert blocker == reason
@@ -145,54 +139,35 @@ def test_retired_and_protocol_contracts_report_product_closed_without_changing_f
         assert not any(summary.product_open.values()) and not summary.product_text_only
 
 
-async def test_plugin_api_projects_retirement_and_protocol_blocks(monkeypatch):
-    from types import SimpleNamespace
-
+async def test_plugin_api_lists_only_packaged_revisions_when_historical_rows_exist(session):
     from app.api.v1.provider_connections import list_provider_plugins
     from app.providers.bootstrap import build_v3_registry
-    from app.providers.catalog_service import ModelCatalogService
+    from app.providers.catalog_sync import sync_model_catalog
 
     build_v3_registry()
-    entries = []
-    for item in ModelCatalogLoader().load():
-        raw = item.as_dict()
-        if (
-            item.identity[2] not in {"agnes-video-v2.0", "@contract/agnes-video-openai-async-v2"}
-            or raw.get("schema_version", "1") != "1"
-        ):
-            continue
-        entries.append(
-            SimpleNamespace(
-                id=uuid4(),
-                provider_type=item.identity[0],
-                protocol_profile=item.identity[1],
-                model_id=item.identity[2],
-                model_revision=item.identity[3],
-                display_name=raw["display_name"],
-                media_kind=raw["media_kind"],
-                lifecycle=raw["lifecycle"],
-                catalog_source=raw["catalog_source"],
-                contract_manifest_hash=item.manifest_hash,
-                capability_manifest_json=raw,
-                option_schema_json={},
-            )
-        )
-
-    async def list_entries(self):
-        return entries
-
-    monkeypatch.setattr(ModelCatalogService, "list_entries", list_entries)
-    plugins = await list_provider_plugins(object())
-    models = [model for plugin in plugins for model in plugin.models]
-    assert len(models) == 2
-    assert all(
-        model.new_create_blocker and not any(model.capability_summary.product_open.values())
-        for model in models
-    )
-    assert (
-        next(model for model in models if model.model_id == "agnes-video-v2.0").lifecycle
-        == "retired"
-    )
+    await sync_model_catalog(session, apply=True)
+    for model_id in ("agnes-video-v2.0", "@contract/agnes-video-openai-async-v2"):
+        raw = compiler_input(model_id)
+        session.add(ModelCatalogEntry(
+            provider_type=raw["provider_type"],
+            protocol_profile=raw["protocol_profile"],
+            model_id=model_id,
+            model_revision=raw["model_revision"],
+            display_name=raw["display_name"],
+            media_kind=raw["media_kind"],
+            lifecycle=raw["lifecycle"],
+            catalog_source=raw["catalog_source"],
+            contract_manifest_hash=hash_manifest(raw),
+            capability_manifest_json=raw,
+            option_schema_json={},
+        ))
+    await session.flush()
+    plugins = await list_provider_plugins(session)
+    actual = {
+        (plugin.provider_type, plugin.protocol_profile, model.model_id, model.model_revision)
+        for plugin in plugins for model in plugin.models
+    }
+    assert actual == {item.identity for item in ModelCatalogLoader().load()}
 
 
 async def test_model_list_keeps_connection_facts_but_blocks_activation_for_evidence_gap(

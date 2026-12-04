@@ -15,7 +15,7 @@ from app.providers.models import ProviderModelBinding
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-CATALOG_DIR = Path(__file__).resolve().parents[2] / "app" / "providers" / "model_catalog"
+CATALOG_DIR = Path(__file__).resolve().parents[3] / "app" / "providers" / "model_catalog"
 
 
 async def test_sync_is_dry_by_default_idempotent_and_rejects_hash_drift(

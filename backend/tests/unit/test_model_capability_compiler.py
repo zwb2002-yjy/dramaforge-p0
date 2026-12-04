@@ -5,13 +5,14 @@ from uuid import UUID
 import pytest
 from app.providers.adapters_v2 import BridgeComponents, ProviderAdapterBridge
 from app.providers.capabilities import Capability
-from app.providers.catalog_loader import CATALOG_MODELS, ModelCatalogLoader
+from app.providers.catalog_loader import CATALOG_MODELS
 from app.providers.contracts.common import ArtifactRef
 from app.providers.contracts.image import ImageEditRequest
 from app.providers.manifest import ModelCapabilityManifest, to_v3_model_manifest
 from app.providers.minimax import MiniMaxImageCompiler
 from app.providers.runtime import ResolvedReference
 from app.providers.validator import CapabilityValidator
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 async def test_image_edit_validates_and_compiles_its_reference() -> None:
@@ -75,16 +76,18 @@ def test_image_edit_counts_as_an_image_input() -> None:
 
 def test_capability_report_separates_contract_and_account_evidence() -> None:
     from app.providers.capability_inspection import inspect_catalog_model
+    from app.shared.errors import NotFoundError
 
-    report = inspect_catalog_model("agnes/agnes-video-v2.0")
-    assert report.model_id == "agnes/agnes-video-v2.0"
+    with pytest.raises(NotFoundError):
+        inspect_catalog_model("agnes/agnes-video-v2.0")
+    report = inspect_catalog_model("agnes/agnes-video-2.5-flash")
+    assert report.model_id == "agnes/agnes-video-2.5-flash"
     assert report.account_status == "not_checked"
     video = report.capabilities["video.image_to_video"]
-    assert video.input_slots["first_frame"].maximum == 1
-    assert "last_frame" not in video.input_slots
-    assert report.controls["camera_motion"] == "prompt_only"
+    assert video.modes["frame"].input_slots["first_frame"].maximum == 1
+    assert video.modes["frame"].input_slots["last_frame"].maximum == 1
     assert report.controls["native_audio"] == "unsupported"
-    assert report.lifecycle_warnings[0].effective_at.isoformat() == "2026-09-25T23:59:59+08:00"
+    assert report.controls["camera_motion"] == "prompt_only"
     assert "api_key" not in report.model_dump_json()
 
 
@@ -146,15 +149,9 @@ async def test_preview_accepts_only_the_matching_legacy_workbench_mode(
         VideoOutputIntent,
     )
 
-    revision = "v3" if model_id == "agnes-image-2.1-flash" else "v2"
-    # Pure compilation can inspect a frozen historical contract without making
-    # its retired model an active/new-Create candidate.
     manifest = ModelCapabilityManifest.model_validate(
-        next(
-            entry.as_dict()
-            for entry in ModelCatalogLoader().load()
-            if entry.identity[2:] == (model_id, revision)
-        )
+        compiler_input(model_id) if model_id == "agnes-video-v2.0"
+        else next(row for row in CATALOG_MODELS if row["model_id"] == model_id)
     )
     selection = ModelSelectionIntent(mode="explicit_binding")
     ref_id = UUID(int=1)
@@ -409,11 +406,7 @@ def test_agnes_video_rejects_untransmitted_controls(field: str, value: object) -
     )
 
     manifest = ModelCapabilityManifest.model_validate(
-        next(
-            item.as_dict()
-            for item in ModelCatalogLoader().load()
-            if item.identity[2] == "agnes-video-v2.0"
-        )
+        compiler_input("agnes-video-v2.0")
     )
     intent = VideoGenerationIntentV1(
         prompt="test",

@@ -21,7 +21,6 @@ from app.api.deps import (
     require_selected_workspace,
 )
 from app.providers.capability_summary import ModelCapabilitySummary, summarize_model_capability
-from app.providers.catalog_loader import ModelCatalogLoader
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.catalog_publication import (
     catalog_new_create_blocker,
@@ -30,11 +29,7 @@ from app.providers.catalog_publication import (
 from app.providers.catalog_service import ModelCatalogService
 from app.providers.connection_service import ProviderConnectionService
 from app.providers.destinations import DestinationService
-from app.providers.knowledge_projection import (
-    ModelKnowledgeRead,
-    knowledge_for_model,
-    project_model_knowledge,
-)
+from app.providers.knowledge_projection import ModelKnowledgeRead
 from app.providers.litellm_gateway.management import (
     GatewayConfigurationRead,
     GatewayKeyWrite,
@@ -42,7 +37,7 @@ from app.providers.litellm_gateway.management import (
     GatewayReference,
 )
 from app.providers.litellm_gateway.management_service import GatewayModelService
-from app.providers.manifest import ModelCapabilityManifest, read_catalog_manifest
+from app.providers.manifest import ModelCapabilityManifest
 from app.providers.models import (
     ProjectProviderBinding,
     ProviderCapabilityEvidence,
@@ -101,13 +96,8 @@ async def list_provider_plugins(session: SessionDep) -> list[ProviderPluginRead]
     """
     entries = await ModelCatalogService(session).list_entries()
     by_plugin: dict[tuple[str, str], list[ProviderPluginModelRead]] = {}
-    knowledge_catalog = ModelCatalogLoader().load()
-    knowledge_cache: dict[tuple[str, str, str], ModelKnowledgeRead | None] = {}
     for entry in entries:
-        manifest = read_catalog_manifest(entry.capability_manifest_json)
-        key = (entry.provider_type, entry.protocol_profile, entry.model_id)
-        if key not in knowledge_cache:
-            knowledge_cache[key] = knowledge_for_model(*key, catalog=knowledge_catalog)
+        manifest = ModelCapabilityManifest.model_validate(entry.capability_manifest_json)
         blocker = catalog_new_create_blocker(
             entry.provider_type,
             entry.protocol_profile,
@@ -138,17 +128,12 @@ async def list_provider_plugins(session: SessionDep) -> list[ProviderPluginRead]
                 lifecycle=effective_publication_lifecycle(
                     entry.provider_type, entry.protocol_profile, entry.model_id, entry.lifecycle
                 ),
-                implementation_status=manifest.implementation_status
-                if isinstance(manifest, ModelCapabilityManifest)
-                else "not_implemented",
+                implementation_status=manifest.implementation_status,
                 catalog_source=entry.catalog_source,
                 capabilities=capabilities,
                 option_schema=dict(entry.option_schema_json or {}),
                 capability_summary=summarize_model_capability(manifest, new_create_blocker=blocker),
                 new_create_blocker=blocker,
-                knowledge=knowledge_cache[key]
-                if isinstance(manifest, ModelCapabilityManifest)
-                else project_model_knowledge(entry.capability_manifest_json),
             )
         )
     result: list[ProviderPluginRead] = []

@@ -10,7 +10,6 @@ import pytest
 from app.config import get_settings
 from app.providers.agnes import AgnesRuntime, AgnesVideoCompiler
 from app.providers.capability_resolver import ProductCapabilityPolicy
-from app.providers.catalog_loader import ModelCatalogLoader
 from app.providers.intents import (
     ArtifactReferenceIntent,
     ModelSelectionIntent,
@@ -19,14 +18,11 @@ from app.providers.intents import (
 )
 from app.providers.manifest import ModelCapabilityManifest
 from app.providers.runtime import ResolvedReference
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def _preview(model_id: str) -> ModelCapabilityManifest:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2:] == (model_id, "2026-09-28-candidate")
-    )
+    raw = compiler_input(model_id)
     manifest = ModelCapabilityManifest.model_validate(raw)
     assert manifest.lifecycle == "preview"
     assert manifest.implementation_status == "documented"
