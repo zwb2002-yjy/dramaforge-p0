@@ -188,8 +188,7 @@ export type ModelSlotRead = components["schemas"]["ModelSlotRead"];
 
 export type ProfileBindingInput = components["schemas"]["BindingInput"];
 
-export type ProfileBindingRead =
-  components["schemas"]["BindingRead"];
+export type ProfileBindingRead = components["schemas"]["BindingRead"];
 
 export type ModelProfileRead = components["schemas"]["ProfileRead"];
 
