@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import cast
+from typing import Annotated, cast
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
@@ -302,7 +302,9 @@ async def append_knowledge_revision(
         title=body.title,
         body=body.body,
         allowed_uses=body.allowed_uses,
-        public_source_notes=_notes(body.public_source_notes) if body.public_source_notes is not None else None,
+        public_source_notes=(
+            _notes(body.public_source_notes) if body.public_source_notes is not None else None
+        ),
         source_links=_links(body.source_links),
         operation=body.operation, tags=body.tags, allow_ai=body.allow_ai,
         request_key=body.request_key,
@@ -1949,7 +1951,7 @@ async def upload_library_original(
     filename: str = Query(min_length=1, max_length=260),
     request_key: str = Query(min_length=1, max_length=160),
     title: str | None = Query(default=None, min_length=1, max_length=240),
-    tags: list[str] = Query(default_factory=list, max_length=20),
+    tags: Annotated[list[str] | None, Query(max_length=20)] = None,
     permission: LibraryPermission = "ai_reference",
 ) -> LibraryItem:
     library = LibraryService(session, actor=user, workspace_id=workspace.id)
@@ -2045,7 +2047,7 @@ async def change_library_cloud_access(
     session: SessionDep,
     _: CsrfDep,
 ) -> ProjectCloudAccess:
-    _, policy = await _policy(project_id, user, session)
+    _project, policy = await _policy(project_id, user, session)
     allowed = await policy.set_allow_external_cloud(
         allow_external_cloud=body.allow_external_cloud,
         expected_allow_external_cloud=body.expected_allow_external_cloud,
