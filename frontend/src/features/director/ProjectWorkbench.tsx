@@ -196,7 +196,17 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
       story.data?.episodes.length,
     );
   const tool = search.tool;
-  const openTool = (next: ProjectTool, patch?: Partial<ProjectSearch>) =>
+  const toolTrigger = useRef<HTMLElement | null>(null);
+  const toolBar = useRef<HTMLElement | null>(null);
+  const activeTool = useRef<ProjectTool | undefined>(tool);
+  const lastTool = useRef<ProjectTool | undefined>(tool);
+  activeTool.current = tool;
+  if (tool) lastTool.current = tool;
+  const openTool = (next: ProjectTool, patch?: Partial<ProjectSearch>, trigger?: HTMLElement) => {
+    const focused = trigger ?? document.activeElement;
+    if (!tool && focused instanceof HTMLElement && focused !== document.body) {
+      toolTrigger.current = focused;
+    }
     onNavigate({
       tool: next,
       focus: undefined,
@@ -204,6 +214,7 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
       clipId: undefined,
       ...patch,
     });
+  };
   const closeTool = () => onNavigate({ tool: undefined, focus: undefined });
   function attachToDirector(value: StudioAttachment) {
     showAttachment?.(value);
@@ -218,14 +229,15 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
       data-layout={expanded ? "expanded" : "initial"}
       className="project-studio"
     >
-      <nav aria-label="项目工具" className="project-studio-tools">
+      <nav aria-label="项目工具" className="project-studio-tools" ref={toolBar}>
         {(Object.entries(tools) as [ProjectTool, string][]).map(([value, label]) => (
           <Button
             key={value}
             type="button"
             tone="ghost"
             aria-pressed={tool === value}
-            onClick={() => openTool(value)}
+            data-project-tool={value}
+            onClick={(event) => openTool(value, undefined, event.currentTarget)}
           >
             {label}
           </Button>
@@ -291,6 +303,7 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
                   : null
               }
               onOpenModelSettings={() => onNavigate({ settings: "models", settingsProject: true })}
+              focusOnAttachment={!tool && search.focus === "director"}
               onPlanReadyChange={setPlanReady}
               templateDraft={templateDraft}
             />
@@ -411,17 +424,35 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
         title={tool ? tools[tool] : "项目工具"}
         size="wide"
         onClose={closeTool}
-        onRestoreFocus={
-          returnToDirector
-            ? () => {
-                setReturnToDirector(false);
-                focusProjectDirector();
-              }
-            : undefined
-        }
+        onRestoreFocus={() => {
+          const trigger = toolTrigger.current;
+          toolTrigger.current = null;
+          requestAnimationFrame(() => {
+            if (activeTool.current) return;
+            if (returnToDirector) {
+              setReturnToDirector(false);
+              focusProjectDirector();
+              return;
+            }
+            if (trigger?.isConnected && trigger.getClientRects().length) {
+              trigger.focus({ preventScroll: true });
+            } else if (lastTool.current) {
+              toolBar.current
+                ?.querySelector<HTMLElement>(`[data-project-tool="${lastTool.current}"]`)
+                ?.focus({ preventScroll: true });
+            }
+          });
+        }}
       >
         {tool && (
           <AttachToProjectDirector.Provider value={showAttachment ? attachToDirector : null}>
+            <Button
+              type="button"
+              tone="ghost"
+              onClick={() => onNavigate({ settings: "account", settingsProject: undefined })}
+            >
+              打开全局设置
+            </Button>
             <Suspense fallback={<p role="status">正在打开项目工具…</p>}>
               <ProjectToolContent project={project} search={search} onNavigate={onNavigate} />
             </Suspense>

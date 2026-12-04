@@ -162,10 +162,9 @@ function LegacyProviderDetails({
     onSuccess: refresh,
     onError: (cause) => setError(probeErrorText(cause)),
   });
-  const readCatalog = useMutation({
+  const readCatalog = useMutation<ProviderProbeRead, Error, boolean>({
     retry: false,
-    mutationFn: (_selectModels: boolean) =>
-      runProviderProbe(workspaceId, connection.id, { capability: "auth_models" }),
+    mutationFn: () => runProviderProbe(workspaceId, connection.id, { capability: "auth_models" }),
     onMutate: feedback,
     onSuccess: async (probe, selectModels) => {
       await refresh();
