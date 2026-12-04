@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 
 from app.assets.source_processors import contracts
 from app.assets.source_processors.contracts import (
@@ -34,9 +35,12 @@ def _decode(data: bytes) -> str:
     return text
 
 
-def text_lines(text: str, collector: Collector) -> int:
+def text_lines(text: str, collector: Collector, *, markdown: bool = False) -> int:
     lines = text.splitlines()
+    section = ""
     for index, line in enumerate(lines):
+        if markdown and (heading := re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)):
+            section = heading[1][:120]
         collector.add(
             line,
             locator_kind="paragraph",
@@ -48,7 +52,10 @@ def text_lines(text: str, collector: Collector) -> int:
                 "char_start": 0,
                 "char_end": len(line),
             },
-            evidence_meta={"original_location": {"line": index + 1}, "conversion": CONVERSION},
+            evidence_meta={
+                "original_location": {"line": index + 1}, "conversion": CONVERSION,
+                **({"section": section} if section else {}),
+            },
             processor_ref=PROCESSOR_REF,
         )
     return len(lines)
@@ -110,8 +117,8 @@ def parse_native(filename_extension: str, data: bytes) -> ParsedSource:
         }),
     )
     text = _decode(data)
-    if filename_extension == ".txt":
-        units = text_lines(text, collector)
+    if filename_extension in {".txt", ".md", ".markdown"}:
+        units = text_lines(text, collector, markdown=filename_extension != ".txt")
     else:
         units = table_rows(text, "\t" if filename_extension == ".tsv" else ",", collector)
     if not collector.items:

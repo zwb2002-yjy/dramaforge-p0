@@ -7,10 +7,14 @@ from hashlib import sha256
 from unicodedata import normalize
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import ColumnElement
 
 from app.assets.library_contracts import LibraryKind
 from app.assets.library_models import LibrarySearchChunk
+from app.assets.research_bodies import summary_text
+from app.assets.research_models import ResearchResult, ResearchResultRevision
 
 MIN_CHUNK = 400
 MAX_CHUNK = 600
@@ -37,6 +41,15 @@ class IndexedSource:
 
 def search_form(value: str) -> str:
     return " ".join(normalize("NFKC", value).casefold().split())
+
+
+def lexical_match(query: str, *, postgresql: bool) -> ColumnElement[bool]:
+    needle = search_form(query)
+    column = LibrarySearchChunk.search_text
+    if postgresql and len(needle) >= 3:
+        return column.bool_op("%>")(needle)
+    contains = func.strpos if postgresql else func.instr
+    return contains(column, needle) > 0
 
 
 def visible_text(value: object) -> str:
@@ -103,8 +116,46 @@ async def index_source(
     session: AsyncSession, source: IndexedSource, parts: Sequence[SourcePart],
 ) -> None:
     """Write passages in the same transaction as the origin version."""
-    namespace = f"dramaforge/library/{source.kind}/{source.revision_id}/{source.extraction_id}"
     sliced = passages(parts) or [SourcePart(source.title, {"kind": "title"})]
+    await _write_passages(session, source, sliced)
+
+
+async def index_research_revision(
+    session: AsyncSession, owner_id: UUID, result: ResearchResult, revision: ResearchResultRevision,
+) -> None:
+    await index_source(
+        session,
+        IndexedSource(
+            owner_id=owner_id, kind="research", source_id=result.id, revision_id=revision.id,
+            project_id=result.project_id,
+            title=summary_text(result.kind, revision.body).strip()[:240] or "研究记录",
+        ),
+        [SourcePart(visible_text(revision.body), {"kind": "section", "section": "研究记录"})],
+    )
+
+
+async def retain_original_index(
+    session: AsyncSession, *, previous_id: UUID, source: IndexedSource,
+) -> None:
+    """Keep an uploaded original's frozen ranges when its library metadata is edited."""
+    old = await session.scalars(
+        select(LibrarySearchChunk)
+        .where(
+            LibrarySearchChunk.kind == "knowledge",
+            LibrarySearchChunk.source_id == source.source_id,
+            LibrarySearchChunk.revision_id == previous_id,
+        )
+        .order_by(LibrarySearchChunk.ordinal),
+    )
+    await _write_passages(
+        session, source, [SourcePart(row.text_content, row.locator) for row in old],
+    )
+
+
+async def _write_passages(
+    session: AsyncSession, source: IndexedSource, sliced: Sequence[SourcePart],
+) -> None:
+    namespace = f"dramaforge/library/{source.kind}/{source.revision_id}/{source.extraction_id}"
     session.add_all([
         LibrarySearchChunk(
             id=uuid5(NAMESPACE_URL, f"{namespace}/{ordinal}"),

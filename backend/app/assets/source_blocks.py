@@ -25,6 +25,7 @@ from app.assets.source_processors.contracts import (
     ParsedSource,
     SourceParseError,
 )
+from app.assets.source_processors.registry import detect_format, parse_source
 from app.storage.minio_store import ObjectStore
 
 BLOCK_SCHEMA_VERSION = 2
@@ -34,16 +35,25 @@ _PARSED_BLOCK = TypeAdapter(ParsedBlock)
 
 @dataclass(frozen=True)
 class BlockSource:
-    project_id: UUID
+    project_id: UUID | None
     revision_id: UUID
     attempt: int
     content_hash: str
     processor_profile_revision: str
+    owner_id: UUID | None = None
+
+    def __post_init__(self) -> None:
+        if (self.project_id is None) == (self.owner_id is None):
+            raise ValueError("Source processing needs exactly one storage scope")
 
     def object_key(self, span: BlockSpan, *, result_contract: str | None) -> str:
         namespace = f"{result_contract}/" if result_contract else ""
+        scope = (
+            f"projects/{self.project_id}" if self.project_id is not None
+            else f"knowledge/{self.owner_id}"
+        )
         return (
-            f"projects/{self.project_id}/source-blocks/{self.content_hash}/"
+            f"{scope}/source-blocks/{self.content_hash}/"
             f"{self.revision_id}/{self.attempt}/{self.processor_profile_revision}/"
             f"{namespace}{span.unit}-{span.index:04d}.json"
         )
@@ -130,7 +140,8 @@ async def _process_blocks(
             "schema_version": BLOCK_SCHEMA_VERSION,
             "source_hash": source.content_hash,
             "revision_id": str(source.revision_id),
-            "project_id": str(source.project_id),
+            **({"project_id": str(source.project_id)} if source.project_id is not None
+               else {"owner_id": str(source.owner_id)}),
             "attempt": source.attempt,
             "processor_profile_revision": source.processor_profile_revision,
             "span": asdict(span),
@@ -243,6 +254,30 @@ async def parse_pdf_with_blocks(
         for receipt in receipts
     ]
     return _with_receipts(pdf.merge_parts(parts, page_count), receipts)
+
+
+async def parse_original(
+    original: Path, *, filename: str, store: ObjectStore, source: BlockSource,
+    check_source: Callable[[], Awaitable[None]], block_deadline: float | None = None,
+    max_new_blocks: int | None = None,
+    on_block: Callable[[dict[str, object]], None] | None = None,
+) -> ParsedSource | None:
+    with original.open("rb") as stream:
+        format_kind = detect_format(filename, stream.read(12))
+    if format_kind == "pdf":
+        return await parse_pdf_with_blocks(
+            original, store=store, source=source, check_source=check_source,
+            block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+            on_block=on_block,
+        )
+    if format_kind in {"audio", "video"}:
+        return await parse_media_with_blocks(
+            original, extension=Path(filename).suffix.lower(), store=store, source=source,
+            check_source=check_source, block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+            on_block=on_block,
+        )
+    data = await to_thread.run_sync(original.read_bytes)
+    return await to_thread.run_sync(partial(parse_source, filename=filename, data=data))
 
 
 async def parse_media_with_blocks(

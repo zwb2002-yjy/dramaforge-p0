@@ -1,0 +1,83 @@
+"""Search the new library through a disposable migrated PostgreSQL database."""
+
+from collections.abc import Sequence
+from uuid import uuid4
+
+from app.access.models import User, Workspace
+from app.assets.library_models import LibrarySearchEmbedding
+from app.assets.library_service import LibraryService
+from app.assets.source_retrieval import SourceRetrieval
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
+from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+
+
+class LocalEmbedding:
+    model_key = "synthetic-local/library-v1"
+    local_only = True
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def embed(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+        self.calls += 1
+        return [[1.0, 0.0] if ("桥" in item or "水利" in item) else [0.0, 1.0] for item in texts]
+
+
+async def test_cjk_trigrams_title_weight_and_optional_vectors():
+    dbname = f"library_pg_{uuid4().hex[:12]}"
+    await _create_database(dbname)
+    engine = create_async_engine(_async_url(dbname))
+    try:
+        _alembic(dbname)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            owner = User(email=f"pg-library-{uuid4()}@example.test", display_name="馆员",
+                         password_hash="x")
+            session.add(owner)
+            await session.flush()
+            workspace = Workspace(name="地方馆藏", owner_user_id=owner.id)
+            session.add(workspace)
+            await session.flush()
+            library = LibraryService(session, actor=owner, workspace_id=workspace.id)
+            title_hit = await library.save_knowledge(
+                title="河岸古石桥修葺", text="本地考察纪要。",
+                tags=["桥梁"], request_key="title-hit",
+            )
+            await library.save_knowledge(
+                title="馆藏札记", text="河岸古石桥修葺前后两次更换石板。",
+                tags=["桥梁"], request_key="body-hit",
+            )
+            await library.save_knowledge(
+                title="临时馆藏目录", text="现代建筑馆藏。", request_key="unrelated",
+            )
+            retrieval = SourceRetrieval(session, actor_id=owner.id, workspace_id=workspace.id)
+            exact = await retrieval.search("河岸古石桥修葺", category="桥梁")
+            assert len(exact) == 2 and exact[0].source_id == title_hit.source_id
+            fuzzy = await retrieval.search("河岸古石桥修缮", category="桥梁")
+            assert fuzzy and fuzzy[0].source_id == title_hit.source_id
+            index_sql = await session.scalar(text("""
+                SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_library_search_trgm'
+            """))
+            assert index_sql and "gin_trgm_ops" in index_sql
+
+            local = LocalEmbedding()
+            optional = SourceRetrieval(
+                session, actor_id=owner.id, workspace_id=workspace.id, embedding=local,
+            )
+            # Missing extension keeps a valid lexical query fully usable.
+            assert (await optional.search("古石桥", audience="director")) and local.calls == 0
+            available = await session.scalar(text("""
+                SELECT EXISTS (SELECT FROM pg_available_extensions WHERE name = 'vector')
+            """))
+            if available:
+                await session.execute(text("CREATE EXTENSION vector WITH SCHEMA public"))
+                hits = await optional.search("水利文献", audience="director")
+                assert hits and local.calls == 1
+                assert all("桥" in item.title or "桥" in item.text for item in hits)
+                assert await session.scalar(
+                    select(func.count()).select_from(LibrarySearchEmbedding),
+                )
+    finally:
+        await engine.dispose()
+        await _drop_database(dbname)

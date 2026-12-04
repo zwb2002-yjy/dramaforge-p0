@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 from unicodedata import normalize
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, TextClause, func, select, text
+from sqlalchemy import ColumnElement, TextClause, exists, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import AccessScope, current_access_scope
@@ -26,6 +26,8 @@ from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.domain_events import emit
 from app.assets.from_artifact_service import generated_asset_artifacts, read_media_source
+from app.assets.library_index import IndexedSource, SourcePart, index_source, lexical_match
+from app.assets.library_models import LibrarySearchChunk
 from app.assets.models import Asset, AssetVersion, AssetVersionReference
 from app.assets.public_asset_models import (
     ProjectPublicAssetLink,
@@ -485,6 +487,15 @@ class PublicAssetService:
                 )
             )
         await self.session.flush()
+        await index_source(
+            self.session,
+            IndexedSource(
+                owner_id=self.actor.id, kind="public_asset", source_id=publication.id,
+                revision_id=publication.source_asset_version_id, title=publication.safe_name,
+                tags=tuple(cast(list[str], canonical["style_labels"])),
+            ),
+            [SourcePart(publication.safe_description, {"kind": "media"})],
+        )
         await emit(
             self.session,
             project_id=project.id,
@@ -601,12 +612,15 @@ class PublicAssetService:
         if query:
             if len(query) > 200:
                 raise ValidationAppError("Public asset query is too long")
-            escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            pattern = f"%{escaped}%"
-            condition.append(
-                PublicAssetPublication.safe_name.ilike(pattern, escape="\\")
-                | PublicAssetPublication.safe_description.ilike(pattern, escape="\\")
-            )
+            condition.append(exists().where(
+                LibrarySearchChunk.kind == "public_asset",
+                LibrarySearchChunk.owner_id == self.actor.id,
+                LibrarySearchChunk.source_id == PublicAssetPublication.id,
+                LibrarySearchChunk.revision_id == PublicAssetPublication.source_asset_version_id,
+                lexical_match(
+                    query, postgresql=self.session.get_bind().dialect.name == "postgresql",
+                ),
+            ))
         total = int(
             await self.session.scalar(
                 select(func.count()).select_from(PublicAssetPublication).where(*condition)
