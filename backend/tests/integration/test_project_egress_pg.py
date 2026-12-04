@@ -1,4 +1,4 @@
-"""Egress policy/destination RLS, append-only grants and head integrity (PG)."""
+"""Project permissions, immutable destination revisions and policy head integrity."""
 
 from __future__ import annotations
 
@@ -8,13 +8,14 @@ from uuid import uuid4
 import pytest
 from app.access.egress_models import (
     ProjectEgressPolicyHead,
-    ProjectEgressPolicyRevision,
     ProviderDestinationRevision,
 )
 from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
-from sqlalchemy import func, select, text
+from app.providers.destinations import DestinationService
+from app.shared.errors import ForbiddenError, NotFoundError
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -79,16 +80,25 @@ async def test_policy_scope_append_only_grants_and_head_composite_fk():
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["second"],
             )
-            assert await session.scalar(select(func.count(ProjectEgressPolicyRevision.id))) == 0
-            assert await session.scalar(select(func.count(ProjectEgressPolicyHead.project_id))) == 0
+            policy = ProjectDataPolicy(session, actor=owner, project=second)
+            assert (await policy.read())["revision"] == 0
+            assert await policy.head() is None
+            with pytest.raises(NotFoundError):
+                await ProjectDataPolicy(session, actor=owner, project=first).read()
+            with pytest.raises(NotFoundError):
+                await ProjectDataPolicy(session, actor=owner, project=first).put(
+                    expected_revision=1, mode="current",
+                    allowed_destination_revision_ids=[], allowed_purposes=[],
+                )
             await session.rollback()
         async with factory() as session:
             await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["first"],
             )
-            assert await session.scalar(select(func.count(ProjectEgressPolicyRevision.id))) == 1
-            head = await session.scalar(select(ProjectEgressPolicyHead))
+            policy = ProjectDataPolicy(session, actor=owner, project=first)
+            assert (await policy.current()).id == revision_id
+            head = await policy.head()
             assert head is not None and head.current_revision_id == revision_id
             # Revisions are append-only; the head may move but never be deleted.
             for statement in (
@@ -144,19 +154,20 @@ async def test_destination_workspace_scope_and_append_only():
                 session, user_id=ids["other"], workspace_id=ids["foreign_workspace"],
 
             )
-            assert await session.scalar(
-                select(func.count(ProviderDestinationRevision.id)).where(
-                    ProviderDestinationRevision.workspace_id == ids["foreign_workspace"]
-                )
-            ) == 0
+            destinations = DestinationService(session, actor=other, workspace=foreign_workspace)
+            assert await destinations.list_destinations() == []
+            with pytest.raises(NotFoundError):
+                await destinations.get_destination(row.id)
+            with pytest.raises(ForbiddenError):
+                await DestinationService(session, actor=other, workspace=workspace).list_destinations()
             await session.rollback()
         async with factory() as session:
             await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
             )
-            assert await session.scalar(
-                select(func.count(ProviderDestinationRevision.id))
-            ) == 1
+            destinations = DestinationService(session, actor=owner, workspace=workspace)
+            assert [item.id for item in await destinations.list_destinations()] == [row.id]
+            assert (await destinations.get_destination(row.id)).id == row.id
             for statement in (
                 "UPDATE provider_destination_revisions SET processing_location = 'external'",
                 "DELETE FROM provider_destination_revisions",
