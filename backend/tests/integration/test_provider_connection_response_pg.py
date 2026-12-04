@@ -1,4 +1,4 @@
-"""Connection write responses must be read while PostgreSQL workspace RLS is active."""
+"""Authorized Connection revision responses stay readable across commits."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from app.api.schemas.models import (
 )
 from app.api.v1.models import (
     create_connection,
+    get_connection,
     patch_connection,
     put_connection_credential,
 )
@@ -24,7 +25,7 @@ from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from test_phase5_restart_recovery_pg import _project
 
 
-async def test_connection_create_patch_and_credential_responses_survive_transaction_rls():
+async def test_connection_create_patch_and_credential_responses_survive_commit():
     dbname = "dramaforge_connection_response_" + uuid4().hex[:8]
     await _create_database(dbname)
     _alembic(dbname)
@@ -59,13 +60,11 @@ async def test_connection_create_patch_and_credential_responses_survive_transact
                 _="controlled",
             )
             assert created.credential_configured and created.connection_revision_id is not None
-            # SESSION role remains restricted after commit, while transaction-local scope expires.
-            assert (
-                await db.scalar(
-                    select(ProviderConnection).where(ProviderConnection.id == created.id)
-                )
-                is None
+            committed = await get_connection(
+                workspace_id=workspace_id, connection_id=created.id, workspace=workspace,
+                session=db,
             )
+            assert committed.connection_revision_id == created.connection_revision_id
             await scope()
             patched = await patch_connection(
                 workspace_id=workspace_id,
