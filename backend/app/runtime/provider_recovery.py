@@ -60,7 +60,8 @@ async def recover_interrupted_provider_jobs(
     if state["busy"] or mode == "maintenance":
         return counts
     state["busy"] = True
-    cutoff = datetime.now(UTC) - PROVIDER_RECOVERY_LEASE
+    now = datetime.now(UTC)
+    cutoff = now - PROVIDER_RECOVERY_LEASE
     try:
         async with asyncio.timeout(PROVIDER_RECOVERY_TIMEOUT_SECONDS):
             factory = session_factory if session_factory is not None else get_session_factory()
@@ -71,8 +72,8 @@ async def recover_interrupted_provider_jobs(
                     limit=PROVIDER_RECOVERY_BATCH_SIZE,
                     source_commit=None,
                     after_node_run_id=UUID(cursor) if cursor else None,
-                    stale_before=cutoff,
                     include_due=mode == "recovery_only",
+                    now=now,
                 )
                 for node_run_id, scope in candidates:
                     state["cursor"] = str(node_run_id)

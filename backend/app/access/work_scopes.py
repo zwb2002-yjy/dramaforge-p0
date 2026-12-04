@@ -140,9 +140,11 @@ async def list_resumable_provider_node_run_scopes(
     after_node_run_id: UUID | None = None,
     stale_before: datetime | None = None,
     include_due: bool = False,
+    now: datetime | None = None,
 ) -> list[tuple[UUID, ProjectScope]]:
     """Keyset-scan stale latest operations, exposing only persisted project owners."""
-    minimum_age = datetime.now(UTC) - PROVIDER_RECOVERY_LEASE
+    now = now or datetime.now(UTC)
+    minimum_age = now - PROVIDER_RECOVERY_LEASE
     cutoff = min(stale_before, minimum_age) if stale_before is not None else minimum_age
     limit = min(max(limit, 0), 50)
 
@@ -177,7 +179,7 @@ async def list_resumable_provider_node_run_scopes(
             old,
             NodeRun.status.in_({"queued", "cancel_requested"})
             & NodeRun.started_at.is_(None)
-            & or_(NodeRun.next_attempt_at.is_(None), NodeRun.next_attempt_at <= datetime.now(UTC))
+            & or_(NodeRun.next_attempt_at.is_(None), NodeRun.next_attempt_at <= now)
             & ProviderOperation.status.in_(
                 {"submitted", "running", "timed_out", "cancel_requested"}
             ),
