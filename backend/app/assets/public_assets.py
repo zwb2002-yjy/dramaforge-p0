@@ -33,6 +33,7 @@ from app.assets.public_asset_models import (
 )
 from app.assets.render_lineage import (
     production_origins_available,
+    source_scope_parameters,
     sqlite_production_lineage,
     sqlite_render_lineage,
 )
@@ -103,7 +104,7 @@ def _sqlite_public_item_sql(
 @lru_cache(maxsize=4)
 def _summary_query(dialect: str, publication: str) -> str:
     if dialect == "postgresql":
-        return f"SELECT * FROM app.public_item_summaries({publication})"
+        return f"SELECT * FROM app.public_item_summaries({publication},:actor,:workspace,:active)"
     workspace = "coalesce(:workspace, pub.workspace_id)"
     content = _sqlite_public_item_sql("pub.id", "member.id", workspace)
     template = Path(__file__).with_name("sql") / "public_item_summaries_v1.sql"
@@ -134,9 +135,10 @@ async def _read_public_content(
                 await session.execute(
                     text(
                         "SELECT object_key, mime_type, byte_size, content_hash "
-                        "FROM app.public_item_content(:publication, :item, :project, :link)"
+                        "FROM app.public_item_content(:publication,:item,:project,:link,"
+                        ":actor,:workspace,:active)"
                     ),
-                    identities,
+                    {**identities, **source_scope_parameters(session)},
                 )
             )
             .mappings()
@@ -493,7 +495,7 @@ class PublicAssetService:
 
     def _summary_params(self) -> dict[str, object]:
         if self.session.get_bind().dialect.name == "postgresql":
-            return {}
+            return source_scope_parameters(self.session)
         workspace = self.session.info.get("selected_workspace_id")
         return {
             "actor": self.actor.id.hex,

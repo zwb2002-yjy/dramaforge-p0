@@ -9,31 +9,18 @@ from app.production.service import GraphService
 from pg_support import alembic_head
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_asset_graph_scope_pg import _migrate
 from test_director_agent_http_pg import HttpDatabase
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import _async_url
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
 
-async def test_voice_concat_enum_round_trips_empty_and_preserves_populated_graph(
+async def test_voice_concat_enum_preserves_populated_graph(
     http_database: HttpDatabase,
 ) -> None:
-    previous = "20261125_0137"
     engine = create_async_engine(_async_url(http_database.name))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
-        down = _migrate(http_database.name, "downgrade", previous)
-        assert down.returncode == 0, down.stderr
-        async with sessions() as db:
-            assert not await db.scalar(text(
-                "SELECT 'voice_concat' = ANY(enum_range(NULL::node_type)::text[])"
-            ))
-        up = _migrate(http_database.name, "upgrade", "head")
-        assert up.returncode == 0, up.stderr
-        check = _migrate(http_database.name, "check")
-        assert check.returncode == 0, check.stderr
-
         async with sessions() as db:
             actor = User(
                 email=f"voice-{uuid4()}@example.com", display_name="Voice", password_hash="x",
@@ -78,9 +65,6 @@ async def test_voice_concat_enum_round_trips_empty_and_preserves_populated_graph
             db.add(run)
             await db.commit()
 
-        blocked = _migrate(http_database.name, "downgrade", previous)
-        assert blocked.returncode != 0
-        assert "0138 downgrade blocked: voice_concat is in use" in blocked.stderr
         async with sessions() as db:
             head = await db.scalar(text("SELECT version_num FROM alembic_version"))
             assert head == alembic_head()

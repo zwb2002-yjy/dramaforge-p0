@@ -62,7 +62,6 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
-from test_director_checkpoint_scope_pg import CHECKPOINT_PASSWORD, CHECKPOINT_ROLE, _checkpoint_dsn
 from test_director_turn_lifecycle_pg import (
     _alembic,
     _async_url,
@@ -267,7 +266,7 @@ async def http_agent(
         "LITELLM_GATEWAY_URL": "http://proxy.internal:4000",
         "LITELLM_API_KEY": "restricted-data-key",
         "LITELLM_MODEL_ADMIN_KEY": "restricted-model-admin",
-        "DIRECTOR_CHECKPOINT_DATABASE_URL": "postgresql://checkpoint.invalid/synthetic",
+        "DATABASE_URL": _async_url(http_database.name),
     }.items():
         monkeypatch.setenv(key, value)
     clear_settings_cache()
@@ -455,29 +454,9 @@ async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, P
 async def formal_checkpoint(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch):
     """Select the migrated PostgreSQL checkpointer for Formal READ probes."""
     assert http_agent.database.name.startswith("dramaforge_agent_http_")
-    monkeypatch.setenv(
-        "DIRECTOR_CHECKPOINT_DATABASE_URL", _checkpoint_dsn(http_agent.database.name)
-    )
     monkeypatch.setattr(agent_worker, "scoped_checkpointer", checkpoint.scoped_checkpointer)
-    clear_settings_cache()
-    with http_agent.database.engine.begin() as connection:
-        assert (
-            connection.scalar(
-                text("SELECT rolcanlogin FROM pg_roles WHERE rolname=:role"),
-                {"role": CHECKPOINT_ROLE},
-            )
-            is False
-        )
-        connection.execute(
-            text(f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'")
-        )
-    try:
-        await checkpoint.verify_checkpoint_store(get_settings())
-        yield
-    finally:
-        with http_agent.database.engine.begin() as connection:
-            connection.execute(text(f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL"))
-        clear_settings_cache()
+    await checkpoint.verify_checkpoint_store(get_settings())
+    yield
 
 
 @pytest.fixture
@@ -1013,9 +992,9 @@ async def test_real_http_unknown_submission_replays_acceptance_without_new_admis
         assert turn.model_resolution == frozen_identity["model_resolution"]
 
     # Only new-turn checkpoint eligibility changes. Auth, workspace, binding and keys stay intact.
-    monkeypatch.setenv("DIRECTOR_CHECKPOINT_DATABASE_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     clear_settings_cache()
-    assert get_settings().director_checkpoint_database_url == ""
+    assert get_settings().database_url.startswith("sqlite")
     lookup = f"{agent.threads_path}/{thread_id}/requests"
     missing = await agent.client.get(lookup, params={"request_key": "not/accepted ? 中文"})
     assert missing.status_code == 404

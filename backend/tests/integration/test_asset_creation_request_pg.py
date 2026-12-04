@@ -15,13 +15,12 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from pg_support import alembic_parent, env_target
+from pg_support import env_target
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
 BACKEND = Path(__file__).resolve().parents[2]
 # The migration this test proves; its own file owns the revision id.
-REVISION = "20260915_0067"
 DB_USER = os.environ.get("TEST_PG_USER", "dramaforge")
 DB_PASSWORD = os.environ.get("TEST_PG_PASSWORD", "dramaforge")
 
@@ -159,17 +158,17 @@ _INSERT_ASSET = text(
 
 
 @pytest.mark.asyncio
-async def test_asset_creation_request_index_and_migration_round_trip() -> None:
+async def test_asset_creation_request_index_and_uniqueness() -> None:
     dbname = f"dramaforge_asset_req_{uuid.uuid4().hex[:10]}"
     try:
         await _create_db(dbname)
-        _alembic(dbname, "upgrade", "20261007_0083")
+        _alembic(dbname, "upgrade", "head")
         seeded = _seed_project(dbname)
 
         engine = create_engine(_db_sync_url(dbname))
         with engine.connect() as conn:
             head = conn.execute(text("select version_num from alembic_version")).scalar()
-            assert head == "20261007_0083"
+            assert head == "0001_initial_schema"
             columns = {
                 row[0]
                 for row in conn.execute(
@@ -226,23 +225,5 @@ async def test_asset_creation_request_index_and_migration_round_trip() -> None:
             conn.commit()
         engine.dispose()
 
-        # Downgrade removes the columns and the index; re-upgrade must be clean.
-        # Target this revision's own parent: counting steps back from the head
-        # silently retargets itself whenever a later migration is added.
-        _alembic(dbname, "downgrade", alembic_parent(REVISION))
-        engine = create_engine(_db_sync_url(dbname))
-        with engine.connect() as conn:
-            columns = {
-                row[0]
-                for row in conn.execute(
-                    text(
-                        "select column_name from information_schema.columns "
-                        "where table_name='assets'"
-                    )
-                ).all()
-            }
-            assert "creation_request_key" not in columns
-        engine.dispose()
-        _alembic(dbname, "upgrade", "20261007_0083")
     finally:
         await _drop_db(dbname)

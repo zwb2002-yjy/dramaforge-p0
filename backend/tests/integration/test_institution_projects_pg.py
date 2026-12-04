@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -25,9 +21,7 @@ from app.director.proposal_commands import ProposalCommandError, ProposalCommand
 from app.events.models import EventLog, OutboxEvent
 from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError
-from pg_support import alembic_head
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
     _alembic,
@@ -36,8 +30,6 @@ from test_director_turn_lifecycle_pg import (
     _drop_database,
 )
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-BACKEND = Path(__file__).resolve().parents[2]
 
 
 @asynccontextmanager
@@ -238,121 +230,3 @@ async def test_project_cas_event_and_foreign_owner_refusal_with_real_rls():
                     expected_version=2,
                     updates={"creative_goal": "forbidden"},
                 )
-
-
-def migration(name, direction, target=None):
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", direction, *([target] if target is not None else [])],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(name)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-async def test_legacy_type_remains_unconfirmed_and_populated_downgrade_is_refused():
-    name = f"dramaforge_intent_migration_{uuid4().hex[:8]}"
-    await _create_database(name)
-    engine = create_async_engine(_async_url(name))
-    try:
-        result = migration(name, "upgrade", "20261113_0099")
-        assert result.returncode == 0, result.stderr
-        user_id, workspace_id, project_id = uuid4(), uuid4(), uuid4()
-        async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    "INSERT INTO users(id,email,display_name,password_hash) "
-                    "VALUES (:id,:email,'Old','x')"
-                ),
-                {"id": user_id, "email": f"{uuid4()}@example.com"},
-            )
-            await connection.execute(
-                text(
-                    "INSERT INTO workspaces(id,owner_user_id,name) "
-                    "VALUES (:id,:owner,'Old workspace')"
-                ),
-                {"id": workspace_id, "owner": user_id},
-            )
-            await connection.execute(
-                text(
-                    "INSERT INTO projects(id,workspace_id,name,aspect_ratio,budget_limit) "
-                    "VALUES (:id,:workspace,'Legacy','16:9',0)"
-                ),
-                {"id": project_id, "workspace": workspace_id},
-            )
-        _alembic(name)
-        async with engine.begin() as connection:
-            row = (
-                await connection.execute(
-                    text("SELECT work_type,creative_goal,audience FROM projects WHERE id=:id"),
-                    {"id": project_id},
-                )
-            ).one()
-            assert tuple(row) == (None, "", "")
-            for invalid in (
-                "planned_duration_seconds='NaN'",
-                "planned_duration_seconds=0",
-                "planned_duration_seconds=-1",
-                "work_type='unknown'",
-                "work_type='single_comic',planned_episode_count=2",
-                "work_type='serial_comic',planned_episode_count=1",
-                "work_type='animation_promo',planned_episode_count=1",
-                "audience=repeat('x',2001)",
-                "creative_goal=repeat('x',16001)",
-            ):
-                with pytest.raises(DBAPIError):
-                    async with connection.begin_nested():
-                        await connection.execute(text(f"UPDATE projects SET {invalid}"))
-            await connection.execute(
-                text("UPDATE projects SET creative_goal='must preserve' WHERE id=:id"),
-                {"id": project_id},
-            )
-        refused = migration(name, "downgrade", "20261113_0099")
-        assert refused.returncode != 0
-        assert "INSTITUTION_INTENT_DOWNGRADE_REQUIRES_EMPTY_FIELDS" in refused.stderr
-        async with engine.begin() as connection:
-            assert (
-                await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == alembic_head()
-            assert (
-                await connection.execute(text("SELECT creative_goal FROM projects"))
-            ).scalar_one() == "must preserve"
-            # Explicitly discard only this isolated synthetic intent for empty-field rollback proof.
-            await connection.execute(text("UPDATE projects SET creative_goal=''"))
-        # Even cleared fields cannot discard the new notice contract on rollback.
-        from app.contracts.domain_events import ProjectChanged
-        from app.production.application.events import append_production_notice
-
-        factory = async_sessionmaker(engine, expire_on_commit=False)
-        async with factory() as session:
-            event_id = await append_production_notice(
-                session,
-                project_id=project_id,
-                actor_id=user_id,
-                notice=ProjectChanged(project_id=project_id, project_version=1),
-            )
-            await session.commit()
-        refused_event = migration(name, "downgrade", "20261113_0099")
-        assert refused_event.returncode != 0
-        assert "INSTITUTION_INTENT_DOWNGRADE_REQUIRES_EMPTY_FIELDS" in refused_event.stderr
-        async with engine.begin() as connection:
-            # Only this owned synthetic notice is removed for the empty rollback case.
-            await connection.execute(
-                text("DELETE FROM outbox_events WHERE event_id=:id"), {"id": event_id}
-            )
-            await connection.execute(
-                text("DELETE FROM event_log WHERE event_id=:id"), {"id": event_id}
-            )
-        rolled_back = migration(name, "downgrade", "20261113_0099")
-        assert rolled_back.returncode == 0, rolled_back.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.execute(text("SELECT name FROM projects"))
-            ).scalar_one() == "Legacy"
-        _alembic(name)
-        checked = migration(name, "check")
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-    finally:
-        await engine.dispose()
-        await _drop_database(name)

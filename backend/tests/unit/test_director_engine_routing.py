@@ -30,7 +30,7 @@ async def test_unbound_replay_is_rejected_without_an_old_engine_path() -> None:
     router = DirectorEngineRouter(
         settings=Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url="postgresql://role:secret@db/app",
+            database_url="postgresql://role:secret@db/app",
         ),
         controls=controls,
     )
@@ -50,7 +50,7 @@ async def test_enabled_new_turn_binds_exact_validated_engine_once() -> None:
     router = DirectorEngineRouter(
         settings=Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url="postgresql://role:secret@db/app",
+            database_url="postgresql://role:secret@db/app",
         ),
         controls=controls,
     )

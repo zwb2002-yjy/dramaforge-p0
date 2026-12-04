@@ -296,7 +296,7 @@ async def test_missing_checkpoint_rejects_before_text_call_or_turn_write(
     from app.config import clear_settings_cache
 
     user, project, scene, shot, _ = await _seed(session)
-    monkeypatch.setenv("DIRECTOR_CHECKPOINT_DATABASE_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "")
     clear_settings_cache()
     calls: list[httpx.Request] = []
 

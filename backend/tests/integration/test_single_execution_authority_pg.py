@@ -38,13 +38,12 @@ async def test_current_schema_has_one_model_authority_and_rejects_downgrade() ->
             text=True,
         )
         assert upgrade.returncode == 0, upgrade.stderr
-        # Schema migration and publication of current file-backed contracts are
-        # separate maintenance steps; the application role cannot publish them.
+        # Re-running installation catalog sync leaves the frozen baseline unchanged.
         engine = create_async_engine(_async_url(dbname))
         try:
             async with async_sessionmaker(engine, expire_on_commit=False)() as maintenance:
-                await sync_model_catalog(maintenance, apply=True)
-                await maintenance.commit()
+                diff = await sync_model_catalog(maintenance)
+                assert not diff.inserted and not diff.lifecycle_updated
         finally:
             await engine.dispose()
         connection = await asyncpg.connect(_admin_url().rsplit("/", 1)[0] + f"/{dbname}")
@@ -136,13 +135,13 @@ async def test_current_schema_has_one_model_authority_and_rejects_downgrade() ->
         finally:
             await connection.close()
         downgrade = subprocess.run(
-            [sys.executable, "-m", "alembic", "downgrade", "20261007_0083"],
+            [sys.executable, "-m", "alembic", "downgrade", "base"],
             cwd=BACKEND,
             env=environment,
             capture_output=True,
             text=True,
         )
         assert downgrade.returncode != 0
-        assert "irreversible" in downgrade.stderr
+        assert "Restoring a backup" in downgrade.stderr
     finally:
         await _drop_database(dbname)

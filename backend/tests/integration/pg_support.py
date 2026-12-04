@@ -94,34 +94,6 @@ def alembic_head() -> str:
     return head
 
 
-def alembic_ancestor(steps: int) -> str:
-    """Revision ``steps`` ancestors before the current head (0 == head)."""
-    script = _alembic_script()
-    revision = alembic_head()
-    for _ in range(steps):
-        parent = script.get_revision(revision).down_revision
-        if parent is None:
-            raise AssertionError("migration chain is shorter than the requested ancestor")
-        # A merge revision has several parents; follow the first deterministically.
-        revision = parent.split(",")[0] if isinstance(parent, str) else parent[0]
-    return revision
-
-
-def alembic_parent(revision: str) -> str:
-    """The revision immediately before ``revision``.
-
-    Downgrade targets must be named by the revision a migration actually sits on
-    top of. Counting steps back from the head looks equivalent but silently
-    retargets itself every time a later migration is added, which makes a
-    downgrade assertion pass or fail for the wrong reason.
-    """
-    script = _alembic_script()
-    parent = script.get_revision(revision).down_revision
-    if parent is None:
-        raise AssertionError(f"revision {revision} has no parent")
-    return parent.split(",")[0] if isinstance(parent, str) else parent[0]
-
-
 def _alembic_script():
     from pathlib import Path
 

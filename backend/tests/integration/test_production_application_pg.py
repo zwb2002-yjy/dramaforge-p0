@@ -1,9 +1,6 @@
 """Shared application acceptance with real locks, replay and no director rows."""
 
 import asyncio
-import os
-import subprocess
-import sys
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -24,7 +21,6 @@ from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
-    BACKEND,
     _alembic,
     _async_url,
     _create_database,
@@ -346,125 +342,8 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
         await _drop_database(dbname)
 
 
-@pytest.mark.asyncio
-async def test_director_mode_migration_preserves_history_and_final_film_grants():
-    dbname = f"dramaforge_director_mode_{uuid4().hex[:8]}"
-    await _create_database(dbname)
-    engine = create_async_engine(_async_url(dbname))
-
-    def migrate(direction: str, revision: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-m", "alembic", direction, revision],
-            cwd=BACKEND,
-            env={**os.environ, "DATABASE_URL": _async_url(dbname)},
-            capture_output=True,
-            text=True,
-        )
-
-    try:
-        before = migrate("upgrade", "20261124_0133")
-        assert before.returncode == 0, before.stderr
-        factory = async_sessionmaker(engine, expire_on_commit=False)
-        async with factory() as session:
-            project, _binding, actor = await _seed(session)
-            shot, _artifact = await _seed_video_shot(session, project=project, user=actor)
-            await session.execute(
-                text("""
-                    INSERT INTO project_creative_profiles (project_id, director_autonomy, version)
-                    VALUES (:project, 'AUTO', 3)
-                """),
-                {"project": project.id},
-            )
-            legacy_key = f"approved:{uuid4()}"
-            film_key = "final-film-prepare:test-plan"
-            for key in (legacy_key, film_key):
-                await session.execute(
-                    text("""
-                        INSERT INTO production_command_authorizations
-                            (id, project_id, actor_id, shot_id, command_key, request_hash,
-                             body, profile_version, expires_at, status)
-                        VALUES (:id, :project, :actor, :shot, :key, :hash,
-                                '{}', 3, now() + interval '15 minutes', 'approved')
-                    """),
-                    {"id": uuid4(), "project": project.id, "actor": actor.id,
-                     "shot": shot.id, "key": key, "hash": "a" * 64},
-                )
-            await session.commit()
-        upgraded = migrate("upgrade", "20261124_0134")
-        assert upgraded.returncode == 0, upgraded.stderr
-        async with engine.connect() as connection:
-            assert (await connection.execute(text("""
-                SELECT retired_director_autonomy, version FROM project_creative_profiles
-                WHERE project_id = :project
-            """), {"project": project.id})).one() == ("AUTO", 3)
-            assert (await connection.execute(text("""
-                SELECT command_key, explicit_director_delegation, status
-                FROM production_command_authorizations WHERE project_id = :project
-                ORDER BY command_key
-            """), {"project": project.id})).all() == [
-                (legacy_key, False, "approved"), (film_key, False, "approved"),
-            ]
-        unsafe = migrate("downgrade", "20261124_0133")
-        assert unsafe.returncode != 0 and "pending Director delegations" in unsafe.stderr
-        async with engine.begin() as connection:
-            await connection.execute(text("""
-                UPDATE production_command_authorizations SET status = 'revoked'
-                WHERE command_key = :key
-            """), {"key": legacy_key})
-        restored = migrate("downgrade", "20261124_0133")
-        assert restored.returncode == 0, restored.stderr
-        async with engine.connect() as connection:
-            assert await connection.scalar(text("""
-                SELECT director_autonomy FROM project_creative_profiles
-                WHERE project_id = :project
-            """), {"project": project.id}) == "AUTO"
-            assert await connection.scalar(text("""
-                SELECT status FROM production_command_authorizations WHERE command_key = :key
-            """), {"key": film_key}) == "approved"
-    finally:
-        await engine.dispose()
-        await _drop_database(dbname)
 
 
-@pytest.mark.asyncio
-async def test_authorization_tables_survive_a_rejected_downgrade():
-    dbname = f"dramaforge_d1_migration_{uuid4().hex[:8]}"
-    await _create_database(dbname)
-    engine = create_async_engine(_async_url(dbname))
-    try:
-        _alembic(dbname)
-        async with engine.connect() as connection:
-            table = await connection.scalar(
-                text("SELECT to_regclass('public.production_command_authorizations')")
-            )
-            assert table is not None
-            assert await connection.scalar(
-                text(
-                    "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
-                    "WHERE oid = 'production_command_authorizations'::regclass"
-                )
-            )
-        result = subprocess.run(
-            [sys.executable, "-m", "alembic", "downgrade", "20260908_0060"],
-            cwd=BACKEND,
-            env={**os.environ, "DATABASE_URL": _async_url(dbname)},
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode != 0
-        assert "irreversible" in result.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.scalar(
-                    text("SELECT to_regclass('public.production_command_authorizations')")
-                )
-                is not None
-            )
-            assert await connection.scalar(text("SELECT to_regclass('public.node_runs')"))
-        _alembic(dbname)
-    finally:
-        await engine.dispose()
-        await _drop_database(dbname)
 
 
 @pytest.mark.asyncio

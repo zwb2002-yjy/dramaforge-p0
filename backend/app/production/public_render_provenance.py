@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.private_edit_media import EditMediaKind
 from app.assets.public_edit_media import read_public_edit_media
-from app.assets.render_lineage import render_origins_available
+from app.assets.render_lineage import render_origins_available, source_scope_parameters
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
 from app.execution.models import Artifact, NodeRun
 from app.shared.errors import ValidationAppError
@@ -71,7 +71,7 @@ async def freeze_public_render_grants(
                 await session.execute(
                     text(
                         "SELECT * FROM app.public_render_grant("
-                        ":project,:link,:publication,:item,:artifact,:hash,:kind)"
+                        ":project,:link,:publication,:item,:artifact,:hash,:kind,:actor,:workspace,:active)"
                     ),
                     {
                         "project": project_id,
@@ -81,6 +81,7 @@ async def freeze_public_render_grants(
                         "artifact": item.artifact_id,
                         "hash": item.artifact_hash,
                         "kind": item.media_kind,
+                        **source_scope_parameters(session),
                     },
                 )
             ).one_or_none()

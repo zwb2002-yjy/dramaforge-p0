@@ -9,7 +9,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.from_artifact_service import MediaSource
-from app.assets.render_lineage import sqlite_production_lineage, sqlite_render_lineage
+from app.assets.render_lineage import (
+    source_scope_parameters,
+    sqlite_production_lineage,
+    sqlite_render_lineage,
+)
 
 
 @lru_cache(maxsize=1)
@@ -40,9 +44,10 @@ async def read_public_edit_media(
     ids = {"project": project_id, "link": link_id, "publication": publication_id, "item": item_id}
     if session.get_bind().dialect.name == "postgresql":
         stmt = text(
-            "SELECT * FROM app.public_edit_media(:project,:link,:publication,:item,:purpose)"
+            "SELECT * FROM app.public_edit_media(:project,:link,:publication,:item,:purpose,"
+            ":actor,:workspace,:active)"
         )
-        params: dict[str, object] = {**ids, "purpose": purpose}
+        params: dict[str, object] = {**ids, "purpose": purpose, **source_scope_parameters(session)}
     else:
         stmt = text(_sqlite_sql())
         workspace = session.info.get("selected_workspace_id")

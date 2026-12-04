@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.from_artifact_service import MediaSource
 from app.assets.public_assets import _sqlite_public_item_sql
+from app.assets.render_lineage import source_scope_parameters
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import PublicContextAccess
 from app.shared.vision import PublicVisionInput
@@ -66,8 +67,13 @@ async def _public_visual_row(
     ids = {"project": project_id, "link": part.public_asset_link_id,
            "item": part.publication_item_id}
     if session.get_bind().dialect.name == "postgresql":
-        stmt = text("SELECT * FROM app.public_vision_source(:project,:link,:item,:preview,:lock)")
-        params: dict[str, object] = {**ids, "preview": preview, "lock": lock}
+        stmt = text(
+            "SELECT * FROM app.public_vision_source(:project,:link,:item,:preview,:lock,"
+            ":actor,:workspace,:active)"
+        )
+        params: dict[str, object] = {
+            **ids, "preview": preview, "lock": lock, **source_scope_parameters(session),
+        }
     else:
         stmt = text(_sqlite_sql())
         scope = (await session.execute(text(
@@ -114,11 +120,12 @@ async def public_media_context_source(
     if session.get_bind().dialect.name == "postgresql":
         rows = (await session.execute(text(
             "SELECT * FROM app.public_media_context_source("
-            ":project,:link,:item,:content_hash,CAST(:purposes AS text[]),true)"
+            ":project,:link,:item,:content_hash,CAST(:purposes AS text[]),true,"
+            ":actor,:workspace,:active)"
         ), {
             "project": project_id, "link": part.public_asset_link_id,
             "item": part.publication_item_id, "content_hash": part.expected_content_hash,
-            "purposes": sorted(uses),
+            "purposes": sorted(uses), **source_scope_parameters(session),
         })).mappings().all()
         if not rows or len({
             (row["artifact_id"], row["link_version"], row["publication_revision"])

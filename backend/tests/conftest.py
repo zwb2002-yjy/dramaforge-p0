@@ -95,7 +95,7 @@ def _clear_settings() -> Iterator[None]:
 def configured_director_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configure admission for text-bridge tests; no checkpoint I/O is performed."""
     monkeypatch.setenv(
-        "DIRECTOR_CHECKPOINT_DATABASE_URL", "postgresql://checkpoint.invalid/unit-test"
+        "DATABASE_URL", "postgresql+asyncpg://db.invalid/unit-test"
     )
     clear_settings_cache()
 

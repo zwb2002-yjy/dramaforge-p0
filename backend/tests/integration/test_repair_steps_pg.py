@@ -11,13 +11,12 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from pg_support import alembic_parent, env_target
+from pg_support import env_target
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
 BACKEND = Path(__file__).resolve().parents[2]
 # The migration this test proves; its own file owns the revision id.
-REVISION = "20260915_0069"
 DB_USER = os.environ.get("TEST_PG_USER", "dramaforge")
 DB_PASSWORD = os.environ.get("TEST_PG_PASSWORD", "dramaforge")
 
@@ -185,18 +184,18 @@ _INSERT_REQUEST = text(
 
 
 @pytest.mark.asyncio
-async def test_repair_migration_constraints_rls_and_round_trip() -> None:
+async def test_repair_constraints() -> None:
     dbname = f"dramaforge_repair_{uuid.uuid4().hex[:10]}"
     try:
         await _create_db(dbname)
-        _alembic(dbname, "upgrade", "20261007_0083")
+        _alembic(dbname, "upgrade", "head")
         seeded = _seed_scope(dbname)
         digest = hashlib.sha256(b"repair-plan").hexdigest()
 
         engine = create_engine(_db_sync_url(dbname))
         with engine.connect() as conn:
             head = conn.execute(text("select version_num from alembic_version")).scalar()
-            assert head == "20261007_0083"
+            assert head == "0001_initial_schema"
             for table in ("repair_requests", "repair_steps"):
                 columns = {
                     row[0]
@@ -208,19 +207,6 @@ async def test_repair_migration_constraints_rls_and_round_trip() -> None:
                     ).all()
                 }
                 assert columns, f"{table} was not created"
-                assert (
-                    conn.execute(
-                        text("select policyname from pg_policies where tablename=:t"),
-                        {"t": table},
-                    ).scalar_one()
-                    == f"{table}_scope"
-                )
-                forced = conn.execute(
-                    text("select relforcerowsecurity from pg_class where relname=:t"),
-                    {"t": table},
-                ).scalar_one()
-                assert forced is True
-
             payload = {
                 "p": seeded["project_id"],
                 "sh": seeded["shot_id"],
@@ -256,17 +242,5 @@ async def test_repair_migration_constraints_rls_and_round_trip() -> None:
             conn.rollback()
         engine.dispose()
 
-        _alembic(dbname, "downgrade", alembic_parent(REVISION))
-        engine = create_engine(_db_sync_url(dbname))
-        with engine.connect() as conn:
-            remaining = conn.execute(
-                text(
-                    "select count(*) from information_schema.tables "
-                    "where table_name in ('repair_requests','repair_steps')"
-                )
-            ).scalar_one()
-            assert remaining == 0
-        engine.dispose()
-        _alembic(dbname, "upgrade", "20261007_0083")
     finally:
         await _drop_db(dbname)

@@ -98,10 +98,6 @@ class Settings(BaseSettings):
     )
     director_runtime_lease_seconds: int = Field(default=300, ge=45, le=300)
     director_runtime_heartbeat_seconds: int = Field(default=30, ge=5, le=60)
-    director_checkpoint_database_url: str = Field(
-        default="",
-        description="Dedicated psycopg DSN for the private Director checkpoint schema",
-    )
     byok_rotation_database_url: str = Field(
         default="",
         description=(

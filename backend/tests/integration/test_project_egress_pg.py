@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -18,25 +14,11 @@ from app.access.egress_models import (
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
 from app.shared.db import set_rls_context
-from pg_support import alembic_head
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-BACKEND = Path(__file__).resolve().parents[2]
-
-
-def migration(name, direction, target=None):
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", direction, *([target] if target is not None else [])],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(name)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 @asynccontextmanager
@@ -185,46 +167,6 @@ async def test_destination_workspace_scope_and_append_only():
                     async with session.begin_nested():
                         await session.execute(text(statement))
             await session.rollback()
-
-
-async def test_populated_egress_history_blocks_downgrade():
-    name = f"dramaforge_egress_mig_{uuid4().hex[:8]}"
-    await _create_database(name)
-    engine = create_async_engine(_async_url(name))
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        assert migration(name, "upgrade", "head").returncode == 0
-        async with factory() as session:
-            owner = User(email=f"{uuid4()}@example.com", display_name="O", password_hash="x")
-            session.add(owner)
-            await session.flush()
-            workspace = Workspace(name="机构", owner_user_id=owner.id)
-            session.add(workspace)
-            await session.flush()
-            project = Project(
-                workspace_id=workspace.id, name="甲", aspect_ratio="16:9", budget_limit=0,
-                work_type="single_comic",
-            )
-            session.add(project)
-            await session.flush()
-            session.info["selected_workspace_id"] = workspace.id
-            await ProjectDataPolicy(session, actor=owner, project=project).put(
-                expected_revision=0, mode="current",
-                allowed_destination_revision_ids=[], allowed_purposes=[],
-            )
-            await session.commit()
-        refused = migration(name, "downgrade", "20261117_0102")
-        assert refused.returncode != 0
-        assert "EGRESS_POLICY_REQUIRE_ARCHIVE_BEFORE_DOWNGRADE" in refused.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == alembic_head()
-        checked = migration(name, "check")
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-    finally:
-        await engine.dispose()
-        await _drop_database(name)
 
 
 async def test_director_submission_cannot_overtake_uncommitted_local_policy():

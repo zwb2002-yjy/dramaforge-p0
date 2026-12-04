@@ -24,7 +24,11 @@ from app.assets.from_artifact_service import (
     read_verified_production_sources,
     verified_native_edit_media,
 )
-from app.assets.render_lineage import context_origins_available, render_origins_available
+from app.assets.render_lineage import (
+    context_origins_available,
+    render_origins_available,
+    source_scope_parameters,
+)
 from app.assets.source_use_models import (
     USE_PURPOSES,
     ArtifactSourceUse,
@@ -326,8 +330,12 @@ class SourceUseService:
     async def other_project_uses_count(self, subject_id: UUID) -> int:
         if self._session.get_bind().dialect.name == "postgresql":
             value = await self._session.scalar(
-                text("SELECT app.source_other_project_uses(:project,:subject)"),
-                {"project": self._project.id, "subject": subject_id},
+                text(
+                    "SELECT app.source_other_project_uses("
+                    ":project,:subject,:actor,:workspace,:active)"
+                ),
+                {"project": self._project.id, "subject": subject_id,
+                 **source_scope_parameters(self._session)},
             )
         else:
             value = await self._session.scalar(

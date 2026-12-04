@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -15,25 +11,11 @@ from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
 from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
-from pg_support import alembic_head
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-BACKEND = Path(__file__).resolve().parents[2]
-
-
-def migration(name, direction, target=None):
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", direction, *([target] if target is not None else [])],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(name)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 @asynccontextmanager
@@ -180,43 +162,3 @@ async def test_artifact_provenance_keeps_original_declaration_identity():
                 select(ArtifactSourceUse.source_revision_id)
             )
         ) == declared.id
-
-
-async def test_populated_source_use_blocks_downgrade():
-    name = f"dramaforge_sourceuse_mig_{uuid4().hex[:8]}"
-    await _create_database(name)
-    engine = create_async_engine(_async_url(name))
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        assert migration(name, "upgrade", "head").returncode == 0
-        async with factory() as session:
-            owner = User(email=f"{uuid4()}@example.com", display_name="O", password_hash="x")
-            session.add(owner)
-            await session.flush()
-            workspace = Workspace(name="机构", owner_user_id=owner.id)
-            session.add(workspace)
-            await session.flush()
-            project = Project(
-                workspace_id=workspace.id, name="甲", aspect_ratio="16:9", budget_limit=0,
-                work_type="single_comic",
-            )
-            session.add(project)
-            await session.flush()
-            session.info["selected_workspace_id"] = workspace.id
-            await SourceUseService(session, actor=owner, project=project).declare(
-                file_revision_id=uuid4(), allowed_uses=["research"],
-                statement="声明", request_key="declare",
-            )
-            await session.commit()
-        refused = migration(name, "downgrade", "20261117_0103")
-        assert refused.returncode != 0
-        assert "SOURCE_USE_REQUIRE_ARCHIVE_BEFORE_DOWNGRADE" in refused.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == alembic_head()
-        checked = migration(name, "check")
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-    finally:
-        await engine.dispose()
-        await _drop_database(name)

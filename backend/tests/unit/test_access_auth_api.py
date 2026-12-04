@@ -169,10 +169,8 @@ def test_other_user_cannot_read_rename_or_delete_workspace(client: TestClient) -
 def test_access_migration_contains_owned_workspaces_only() -> None:
     from pathlib import Path
 
-    versions = Path(__file__).resolve().parents[2] / "alembic" / "versions"
-    migration_text = "\n".join(
-        path.read_text(encoding="utf-8-sig") for path in versions.glob("*.py")
-    ).lower()
+    schema = Path(__file__).resolve().parents[2] / "alembic/sql/0001_initial_schema.sql"
+    migration_text = schema.read_text(encoding="utf-8").lower()
     for name in (
         "workspaces",
         "users",

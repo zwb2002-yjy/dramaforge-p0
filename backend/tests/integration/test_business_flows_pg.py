@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -28,7 +24,6 @@ from app.director.proposal_models import DirectorProposal
 from app.director.turn_models import DirectorTurn
 from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
-from pg_support import alembic_head
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -39,8 +34,6 @@ from test_director_turn_lifecycle_pg import (
     _drop_database,
 )
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-BACKEND = Path(__file__).resolve().parents[2]
 
 FLOW = BusinessFlowDefinition(
     flow_key="pg_probe",
@@ -67,17 +60,6 @@ REGISTRY = BusinessFlowDefinitionRegistry((FLOW,))
 class StaticExecutor:
     async def execute(self, **kwargs):
         return {"ok": True, "proposal_ids": [str(uuid4())]}
-
-
-def migration(name: str, direction: str, target: str | None = None):
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", direction, *([target] if target else [])],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(name)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 @asynccontextmanager
@@ -585,23 +567,3 @@ async def test_worker_advances_flow_through_real_tool_registry():
                 assert attempt.action_key == "project_get"
         finally:
             await app_engine.dispose()
-
-
-async def test_populated_flow_history_blocks_downgrade():
-    name = f"dramaforge_flows_mig_{uuid4().hex[:8]}"
-    await _create_database(name)
-    engine = create_async_engine(_async_url(name))
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        assert migration(name, "upgrade", "head").returncode == 0
-        await _apply_first_plan(factory)
-        refused = migration(name, "downgrade", "20261118_0106")
-        assert refused.returncode != 0
-        assert "BUSINESS_FLOWS_REQUIRE_ARCHIVE_BEFORE_DOWNGRADE" in refused.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == alembic_head()
-    finally:
-        await engine.dispose()
-        await _drop_database(name)

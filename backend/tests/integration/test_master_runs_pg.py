@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -33,7 +29,6 @@ from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError
-from pg_support import alembic_head
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -44,19 +39,6 @@ from test_director_turn_lifecycle_pg import (
     _drop_database,
 )
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-BACKEND = Path(__file__).resolve().parents[2]
-
-
-def migration(name, direction, target=None):
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", direction, *([target] if target is not None else [])],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(name)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 @asynccontextmanager
@@ -389,37 +371,6 @@ async def test_origin_binding_rejects_workflow_turns_and_keeps_terminal_invarian
                     "UPDATE director_master_runs SET archived_at=now() WHERE id=:id"
                 ), {"id": run_id})
             assert run.id == run_id
-
-
-async def test_populated_master_run_history_blocks_downgrade():
-    name = f"dramaforge_master_mig_{uuid4().hex[:8]}"
-    await _create_database(name)
-    engine = create_async_engine(_async_url(name))
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        assert migration(name, "upgrade", "head").returncode == 0
-        async with factory() as session:
-            (
-                owner, other, workspace, foreign_workspace, project, other_project,
-                thread, turn, proposal,
-            ) = await _seed(session)
-            session.info["selected_workspace_id"] = workspace.id
-            await MasterRunService(session, actor=owner, project=project).create_for_origin_turn(
-                turn_id=turn.id, goal="整理古城灯会资料",
-            )
-            await session.commit()
-        refused = migration(name, "downgrade", "20261117_0101")
-        assert refused.returncode != 0
-        assert "MASTER_RUNS_REQUIRE_ARCHIVE_BEFORE_DOWNGRADE" in refused.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == alembic_head()
-        checked = migration(name, "check")
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-    finally:
-        await engine.dispose()
-        await _drop_database(name)
 
 
 async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() -> None:

@@ -175,7 +175,7 @@ def test_canonical_foreign_keys_and_indexes_remain_named() -> None:
         "idx_graph_edges_downstream",
         "idx_node_runs_cache_lookup",
         "idx_node_runs_reused_from",
-        "idx_node_runs_shot_created",
+        "idx_node_runs_shot_trace_index",
         "ix_provider_operations_connection_revision_id",
         "uq_provider_operations_node_run",
         "uq_provider_operations_remote",
@@ -193,7 +193,7 @@ def test_node_run_shot_trace_index_covers_the_diagnostic_page() -> None:
         (
             candidate
             for candidate in Base.metadata.tables["node_runs"].indexes
-            if candidate.name == "idx_node_runs_shot_created"
+            if candidate.name == "idx_node_runs_shot_trace_index"
         ),
         None,
     )
