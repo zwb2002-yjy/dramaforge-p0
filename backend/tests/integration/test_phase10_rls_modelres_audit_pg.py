@@ -1,18 +1,4 @@
-"""Phase 10 P10-05 RLS audit + 07 §23 Final Model Resolution audit on real PG.
-
-P10-05 (plan 03 §92): every new tenant table must be FORCE RLS with a
-project-scoped policy, and cross-project reads must return zero rows. The
-schema check covers workspace state / asset version / tag / binding /
-experiment / annotation / director assistant / proposal (+ edit session); the
-runtime negative test seeds project B rows and verifies they are invisible
-under project A's RLS context.
-
-07 §23 (plan 07 §23): the professional formal path must have no real media call
-bypassing ExecutionModelResolver. WorkbenchExecutionService.build_plan resolves
-through ExecutionModelResolver and create_and_dispatch persists the frozen
-resolution into NodeRun.input_snapshot for the worker (no direct provider
-HTTP). No secret material is written.
-"""
+"""PostgreSQL coverage for project access and frozen production model resolution."""
 
 from __future__ import annotations
 
@@ -87,7 +73,6 @@ async def pg_session() -> AsyncGenerator[AsyncSession, None]:
     await engine.dispose()
 
 
-# Tables named by P10-05 plus edit_sessions (P9). All must be FORCE RLS.
 _SCRIPT = """# Episode 1 - RLS Rain
 
 Lead: Lin Xia
@@ -715,8 +700,8 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
         AssetFromArtifactBody,
     )
     from app.api.v1.storyboard import (
-        _asset_tag_names,
         create_asset_from_artifact,
+        list_project_assets,
         recycle_asset,
         restore_asset,
     )
@@ -748,7 +733,6 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
     body = AssetFromArtifactBody(
         kind="character", name="Lead", artifact_id=artifact.id, reference_role="front_face",
     )
-    # The session-scoped role survives each endpoint commit; LOCAL GUCs do not.
     pg_session.info["selected_workspace_id"] = workspace.id
     try:
         await select_access_scope(
@@ -773,7 +757,10 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
             response = await endpoint(project_id=project.id, asset_id=original.asset_id, user=user,
                                       session=pg_session, _csrf=None)
             assert response.tags == ["lead"]
-            assert await _asset_tag_names(pg_session, original.asset_id) == []
+            persisted = await list_project_assets(
+                project_id=project.id, user=user, session=pg_session, status=response.status,
+            )
+            assert [(item.id, item.tags) for item in persisted] == [(original.asset_id, ["lead"])]
         await select_access_scope(pg_session, user_id=user.id, workspace_id=workspace.id,
                               project_id=project.id)
         replay_response = Response()
@@ -846,10 +833,11 @@ async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
     pg_session: AsyncSession,
     archived_downstream: bool,
 ) -> None:
-    from app.api.v1.production import production_candidate_branch_history
+    from app.api.v1.production import production_candidate_branch_history, production_run_statuses
     from app.execution.branches import is_retired_experiment_run
     from app.execution.models import GraphNode
     from app.production.models import GraphVersion, ProductionGraph
+    from app.shared.errors import NotFoundError
 
     seeded = await _seed_user_workspace_projects(pg_session, uuid4().hex[:8])
     project, shot, user = seeded["project_b"], seeded["shot"], seeded["user"]
@@ -900,11 +888,15 @@ async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
         assert archived.idempotency_key == branch.idempotency_key
         run_id = run.id
         assert archived.runs[0].id == run_id and archived.runs[0].status == "failed"
-        assert await pg_session.scalar(select(NodeRun.id).where(NodeRun.id == run_id)) == run_id
-        # Stay in the runtime role while checking that the other project cannot read it.
-        await select_access_scope(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
-                              project_id=seeded["project_a"].id)
-        assert await pg_session.scalar(select(NodeRun.id).where(NodeRun.id == run_id)) is None
+        [visible] = await production_run_statuses(
+            project_id=project.id, user=user, session=pg_session, run_id=[run_id],
+        )
+        assert visible.id == run_id and visible.status == "failed"
+        with pytest.raises(NotFoundError):
+            await production_run_statuses(
+                project_id=seeded["project_a"].id, user=user,
+                session=pg_session, run_id=[run_id],
+            )
     finally:
         await pg_session.rollback()
         await pg_session.commit()

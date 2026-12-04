@@ -196,15 +196,16 @@ async def test_flow_tables_are_project_scoped_append_only_and_cross_project_safe
             step_id = step.id
 
         async with factory() as session:
+            other_project = await session.get(Project, ids["other_project_id"])
+            other_workspace = await session.get(Workspace, other_project.workspace_id)
+            other_owner = await session.get(User, other_workspace.owner_user_id)
             await select_access_scope(
                 session,
-                user_id=ids["owner_id"],
-                workspace_id=ids["workspace_id"],
-                project_id=ids["other_project_id"],
+                user_id=other_owner.id,
+                workspace_id=other_workspace.id,
+                project_id=other_project.id,
             )
-            owner = await session.get(User, ids["owner_id"])
-            other_project = await session.get(Project, ids["other_project_id"])
-            service = BusinessFlowService(session, actor=owner, project=other_project)
+            service = BusinessFlowService(session, actor=other_owner, project=other_project)
             assert await service.list_for_run(ids["run_id"]) == []
             with pytest.raises(NotFoundError):
                 await service.steps(instance_id)
