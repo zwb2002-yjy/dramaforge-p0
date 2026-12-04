@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from app.director.context_assembler import ContextAssembler
     from app.director.model_calls import AgentModelCalls
     from app.director.proposal_bridge import ProposalBridge
+    from app.director.stream_emitter import TurnStreamEmitter
 
 
 @dataclass(frozen=True)
@@ -283,6 +284,7 @@ class TurnLifecycle:
         checkpointer: Any,
         model: ResolvedAgentTextModel | None = None,
         settings: Settings | None = None,
+        stream: TurnStreamEmitter | None = None,
     ) -> AgentTurnResult:
         """Adopt one queued Turn atomically, then execute it as its only owner.
 
@@ -440,6 +442,7 @@ class TurnLifecycle:
                 context_evidence=harness.last_context,
                 prepared=prepared,
                 initial_sources=initial_sources,
+                on_answer_delta=stream.answer_delta if stream else None,
             )
 
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
@@ -454,6 +457,7 @@ class TurnLifecycle:
             tool=call_tool,
             guard=guard,
             tools=tools,
+            stream=stream,
         )
         checkpoint_ref = None
         checkpoint_key = (epoch_key(

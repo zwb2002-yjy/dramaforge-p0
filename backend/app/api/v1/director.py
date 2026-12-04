@@ -63,13 +63,13 @@ from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.runtime.routing import DirectorEngineRouter
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
+from app.director.stream_emitter import TurnStreamScope, TurnStreamSnapshot, stream_turn
+from app.director.stream_read import read_turn_stream_snapshot
 from app.director.suggestion import (
     ShotDirectorSuggestion,
     ShotDirectorSuggestionRequest,
     ShotDirectorSuggestionService,
 )
-from app.director.stream_emitter import TurnStreamScope, TurnStreamSnapshot, stream_turn
-from app.director.stream_read import read_turn_stream_snapshot
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
 from app.events.sse import format_sse
@@ -806,9 +806,11 @@ async def stream_director_turn(
     factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
     await session.close()
     cursor = None
-    if last_event_id and len(last_event_id) <= 16 and last_event_id.isascii():
-        if last_event_id.isdigit():
-            cursor = int(last_event_id)
+    if (
+        last_event_id and len(last_event_id) <= 16
+        and last_event_id.isascii() and last_event_id.isdigit()
+    ):
+        cursor = int(last_event_id)
 
     async def snapshot() -> TurnStreamSnapshot:
         async with factory() as reader:
@@ -821,7 +823,9 @@ async def stream_director_turn(
             async with Redis.from_url(
                 settings.redis_url, decode_responses=True, socket_connect_timeout=1,
             ) as redis:
-                stream = stream_turn(redis, scope, initial=initial, read_snapshot=snapshot, cursor=cursor)
+                stream = stream_turn(
+                    redis, scope, initial=initial, read_snapshot=snapshot, cursor=cursor,
+                )
                 async with aclosing(stream):
                     async for envelope in stream:
                         if await request.is_disconnected():

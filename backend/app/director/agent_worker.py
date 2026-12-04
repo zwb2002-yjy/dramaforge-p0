@@ -10,8 +10,10 @@ second text request for the same Turn.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from uuid import UUID
 
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.work_scopes import resolve_agent_turn_scope
@@ -21,6 +23,7 @@ from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_service import DirectorAgentService
 from app.director.runtime.checkpoint import scoped_checkpointer
+from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
 
 ACCEPTED_STATUSES = frozenset({"queued"})
 
@@ -54,8 +57,23 @@ async def execute_accepted_agent_turn(
         # A terminal Turn is a receipt; a thinking Turn belongs to another owner.
         return {"status": current.status, "turn_id": str(turn_id)}
     resolved = settings or get_settings()
-    async with scoped_checkpointer(resolved, project_id=scope.project_id) as checkpointer:
-        result = await service.execute_queued(turn_id, checkpointer=checkpointer, settings=resolved)
+    async with AsyncExitStack() as stack:
+        checkpointer = await stack.enter_async_context(
+            scoped_checkpointer(resolved, project_id=scope.project_id),
+        )
+        stream = None
+        if resolved.app_env != "test":
+            redis = await stack.enter_async_context(Redis.from_url(
+                resolved.redis_url, decode_responses=True, socket_connect_timeout=1,
+            ))
+            stream = TurnStreamEmitter(redis, TurnStreamScope(scope.project_id, turn_id))
+        try:
+            result = await service.execute_queued(
+                turn_id, checkpointer=checkpointer, settings=resolved, stream=stream,
+            )
+        finally:
+            if stream is not None:
+                await stream.notify_changed()
     return {
         "status": result.status,
         "turn_id": str(result.turn_id),

@@ -83,6 +83,12 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def respond(self, status: int, value: object) -> None:
+        if (
+            status == 200 and getattr(self, "stream_chat", False)
+            and isinstance(value, dict) and value.get("choices")
+        ):
+            self.respond_chat_stream(value)
+            return
         body = json.dumps(value).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -90,6 +96,43 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         with suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(body)
+
+    def respond_chat_stream(self, completion: dict[str, Any]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        choice = completion["choices"][0]
+        message = choice["message"]
+        identity = {
+            "id": completion["id"], "created": completion["created"],
+            "model": completion["model"], "object": "chat.completion.chunk",
+        }
+
+        def write(value: str) -> None:
+            packet = f"data: {value}\n\n".encode()
+            self.wfile.write(f"{len(packet):X}\r\n".encode() + packet + b"\r\n")
+            self.wfile.flush()
+
+        def delta(value: object, *, reason: str | None = None) -> None:
+            write(json.dumps({**identity, "choices": [{
+                "index": 0, "delta": value, "finish_reason": reason,
+            }]}))
+
+        with suppress(BrokenPipeError, ConnectionResetError):
+            delta({"role": "assistant"})
+            if message.get("content"):
+                content = json.dumps({
+                    "protocol": "dramaforge_reply_v1", "answer": message["content"],
+                }, ensure_ascii=False)
+                for offset in range(0, len(content), 12):
+                    delta({"content": content[offset:offset + 12]})
+            for index, call in enumerate(message.get("tool_calls") or []):
+                delta({"tool_calls": [{"index": index, **call}]})
+            delta({}, reason=choice["finish_reason"])
+            write(json.dumps({**identity, "choices": [], "usage": completion["usage"]}))
+            write("[DONE]")
+            self.wfile.write(b"0\r\n\r\n")
 
     def do_GET(self) -> None:
         if self.path.startswith("/context-budget/"):
@@ -109,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        self.stream_chat = body.get("stream") is True
         if self.path.startswith("/context-budget/"):
             # This response is a deterministic protocol fixture, not tokenizer evidence.
             is_render = self.path.endswith("/chat/completions/render")

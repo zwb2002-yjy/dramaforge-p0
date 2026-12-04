@@ -58,11 +58,13 @@ from app.shared.vision import (
 
 if TYPE_CHECKING:
     from app.director.context_assembler import ContextAssembler
+    from app.providers.contracts.common import TextDelta
 
 
 class _AgentModelKwargs(TypedDict, total=False):
     images: tuple[bytes, ...]
     prepared_request: PreparedAgentTextRequest
+    on_answer_delta: TextDelta
 
 
 # One guarded pass decides whether a strict window may be submitted. Counting runs
@@ -161,6 +163,7 @@ class AgentModelCalls:
         context_evidence: AgentContext | None = None,
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None = None,
         initial_sources: AgentSourceBasis,
+        on_answer_delta: TextDelta | None = None,
     ) -> AgentModelResponse:
         original_messages = (
             list(context_evidence.original_messages) if context_evidence else messages
@@ -184,7 +187,7 @@ class AgentModelCalls:
             if isinstance(outcome, _Submission):
                 return await self._generate(
                     outcome, model=model, prepared=prepared, lease=lease,
-                    turn_id=turn_id, tools=tools,
+                    turn_id=turn_id, tools=tools, on_answer_delta=on_answer_delta,
                 )
             try:
                 outcome.prepared_request.context_budget_receipt = (
@@ -511,6 +514,7 @@ class AgentModelCalls:
         lease: AgentLease,
         turn_id: UUID,
         tools: list[dict[str, object]],
+        on_answer_delta: TextDelta | None = None,
     ) -> AgentModelResponse:
         """Call the provider for an already durable invocation; no open transaction."""
         invocation_id = submission.invocation_id
@@ -524,6 +528,8 @@ class AgentModelCalls:
                 model_kwargs["images"] = tuple(frame.png for _, frame in prepared)
             if prepared_request is not None:
                 model_kwargs["prepared_request"] = prepared_request
+            if on_answer_delta is not None:
+                model_kwargs["on_answer_delta"] = on_answer_delta
             response = await model.generate(
                 messages=messages,
                 tools=tools,

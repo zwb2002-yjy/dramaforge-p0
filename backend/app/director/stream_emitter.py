@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -141,7 +141,7 @@ class TurnStreamEmitter:
             return
         try:
             async with asyncio.timeout(REDIS_DEADLINE_SECONDS):
-                await self._redis.eval(
+                await self._redis.eval(  # type: ignore[no-untyped-call]
                     _APPEND, 2, self._scope.channel, self._scope.answer_key, event,
                     json.dumps(self._scope.data(**data), ensure_ascii=False),
                     answer_fragment, CAPACITY, REPLAY_SECONDS,
@@ -203,7 +203,7 @@ async def stream_turn(
     redis: Redis[str], scope: TurnStreamScope, *,
     initial: TurnStreamSnapshot, read_snapshot: Callable[[], Awaitable[TurnStreamSnapshot]],
     cursor: int | None = None,
-) -> AsyncIterator[SseEnvelope | None]:
+) -> AsyncGenerator[SseEnvelope | None, None]:
     """Subscribe before replay. The database remains authoritative on every terminal path."""
     if initial.terminal:
         yield initial.frame(scope)
@@ -221,19 +221,19 @@ async def stream_turn(
                     async with asyncio.timeout(REDIS_DEADLINE_SECONDS):
                         await events.subscribe(scope.channel)
                     connected = True
-                window = await _read_window(redis, scope, cursor)
+                window = await _read_window(redis, scope, cursor if first else (cursor or 0))
             except (RedisError, TimeoutError):
                 connected = False
                 window = _ReplayWindow(None, None, [], None)
 
-            if cursor is None or not window.contains(cursor):
+            if (cursor is None and first) or (cursor is not None and not window.contains(cursor)):
                 if first or cursor is not None or window.last is not None:
                     yield state.frame(
                         scope, id=str(window.last) if window.last is not None else "",
                         live_answer=window.answer,
                     )
                 cursor = window.last
-            else:
+            elif window.events:
                 for envelope in window.events:
                     yield envelope
                     cursor = int(envelope.id)

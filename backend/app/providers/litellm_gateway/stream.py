@@ -46,7 +46,8 @@ def _merge_tool(calls: dict[int, dict[str, Any]], delta: Any) -> None:
         if not isinstance(call_id, str) or (call["id"] and call["id"] != call_id):
             raise ValueError("invalid chat tool identity")
         call["id"] = call_id
-    if delta.get("type") not in {None, "function"}:
+    kind = delta.get("type")
+    if kind is not None and kind != "function":
         raise ValueError("invalid chat tool type")
     function = delta.get("function")
     if function is not None:

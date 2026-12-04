@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -43,6 +43,9 @@ from app.director.turn_lifecycle import TurnLifecycle, recover_expired
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import NotFoundError
+
+if TYPE_CHECKING:
+    from app.director.stream_emitter import TurnStreamEmitter
 
 
 class DirectorAgentService:
@@ -122,9 +125,10 @@ class DirectorAgentService:
         checkpointer: Any,
         model: ResolvedAgentTextModel | None = None,
         settings: Settings | None = None,
+        stream: TurnStreamEmitter | None = None,
     ) -> AgentTurnResult:
         return await self._lifecycle.execute_queued(
-            turn_id, checkpointer=checkpointer, model=model, settings=settings,
+            turn_id, checkpointer=checkpointer, model=model, settings=settings, stream=stream,
         )
 
     async def stop(

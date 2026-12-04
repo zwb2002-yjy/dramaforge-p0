@@ -23,6 +23,7 @@ from app.director.agent_context import (
     AgentContextOverflow,
     fit_agent_context,
 )
+from app.director.answer_stream import public_answer
 from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
 from app.director.runtime.versions import AGENT_V2
 from app.director.stream_emitter import TurnStreamEmitter
@@ -178,16 +179,19 @@ class DirectorAgentHarness:
                 # or be presented as a completed answer, even when its JSON parses.
                 raise AgentHalt("model_stop_unsupported")
             reply = parse_director_reply(response.text)
+            answer = public_answer(reply.answer) or ""
+            if not answer and not response.tool_calls:
+                raise AgentHalt("model_output_blocked")
             message = AgentMessage(
                 role="assistant",
-                content=reply.answer,
+                content=answer,
                 tool_calls=response.tool_calls,
             )
             return {
                 "messages": [*state["messages"], message.model_dump(mode="json")],
                 "model_calls": count,
                 "pending": [call.model_dump(mode="json") for call in response.tool_calls],
-                "answer": reply.answer,
+                "answer": answer,
                 "memory_update": reply.memory,
                 "memory_status": reply.memory_status,
                 "memory_model_step": count,

@@ -21,7 +21,9 @@ async def read_turn_stream_snapshot(
     await select_access_scope(
         session, user_id=actor_id, workspace_id=workspace_id, project_id=scope.project_id,
     )
-    turn = await DirectorTurnService(session).get(project_id=scope.project_id, turn_id=scope.turn_id)
+    turn = await DirectorTurnService(session).get(
+        project_id=scope.project_id, turn_id=scope.turn_id,
+    )
     if turn.turn_kind != "agent" or turn.workspace_id != workspace_id:
         raise NotFoundError("Director Agent turn not found")
 

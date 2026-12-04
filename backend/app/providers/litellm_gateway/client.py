@@ -308,18 +308,13 @@ class LiteLLMGatewayClient:
         except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
             if headers_received:
                 raise failure(
-                    SubmissionOutcomeUnknownError("LiteLLM connection failed after response headers"),
+                    SubmissionOutcomeUnknownError("LiteLLM connection failed after headers"),
                     "df_proxy_possible_send",
                 ) from exc
             raise failure(
                 gateway_unavailable("LiteLLM pre-send connection failed"), "df_proxy_pre_send"
             ) from exc
-        except (
-            httpx.ReadTimeout,
-            httpx.WriteTimeout,
-            httpx.RemoteProtocolError,
-            httpx.NetworkError,
-        ) as exc:
+        except httpx.RequestError as exc:
             raise failure(
                 SubmissionOutcomeUnknownError("LiteLLM transport failed after possible submission"),
                 "df_proxy_possible_send",
