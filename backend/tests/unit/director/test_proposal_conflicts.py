@@ -3,7 +3,7 @@ from app.access.models import Project
 from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
-from tests.unit.test_director_agent_service import ScriptedModel, submit
+from tests.unit.test_director_agent_service import ScriptedModel, execute, submit
 from tests.unit.test_director_agent_service import agent_world as agent_world
 
 
@@ -57,6 +57,19 @@ async def test_only_changes_to_the_proposed_shot_stop_the_turn(agent_world, chan
     if changes_target:
         assert result.status == "stale" and result.stop_reason == "proposal_target_changed"
         assert result.retry_candidate and result.proposal_ids == []
+        fresh_model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+            name="shot_prompt_propose", call_id="new-proposal", arguments={
+                "shot_id": str(world.shot_id), "expected_version": target_version + 1,
+                "image_prompt": "按修订后的分镜保留青石桥。", "rationale": "采用更新后的场景构图。",
+            },
+        )]))
+        replacement, created = await world.service.retry_failed(
+            result.turn_id, expected_revision=result.version, request_key="propose-current",
+            model=fresh_model,
+        )
+        assert created and replacement.turn_id != result.turn_id
+        regenerated = await execute(world, replacement, model=fresh_model)
+        assert regenerated.status == "completed" and regenerated.proposal_ids
     else:
         assert result.status == "completed" and result.proposal_ids
 
