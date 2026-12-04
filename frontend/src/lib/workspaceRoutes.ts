@@ -69,7 +69,7 @@ export function readProjectSearch(raw: Record<string, unknown>): ProjectSearch {
     "repairStepId",
   ] as const) {
     // An invalid explicit review target must not silently select a Formal artifact.
-    if (key in raw) search[key] = typeof raw[key] === "string" ? raw[key] : "";
+    if (raw[key] !== undefined) search[key] = typeof raw[key] === "string" ? raw[key] : "";
   }
   return search;
 }

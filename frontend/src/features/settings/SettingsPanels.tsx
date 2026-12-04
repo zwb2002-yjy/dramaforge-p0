@@ -51,14 +51,10 @@ export function AccountSettingsPage({ onLogout }: { onLogout: () => void }) {
     mutationFn: logoutUser,
     onSuccess: async () => {
       setLogoutError(null);
-      queryClient.setQueryData(queryKeys.auth.currentUser(), null);
-      // Drop every cached fact that was scoped to the previous session, then
-      // let the routes re-read bootstrap/current-user from the server.
+      await queryClient.cancelQueries();
       persistSelectedWorkspaceId(null);
-      queryClient.removeQueries({ queryKey: queryKeys.workspace.list() });
-      queryClient.removeQueries({ queryKey: queryKeys.workspace.projectsRoot() });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.auth.bootstrap() });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.auth.currentUser() });
+      queryClient.clear();
+      queryClient.setQueryData(queryKeys.auth.currentUser(), null);
       onLogout();
     },
     onError: (cause: Error) => setLogoutError(cause.message),
@@ -304,7 +300,8 @@ export function ProjectSettingsPage({ projectId, focus }: { projectId: string; f
 export function OperationsSettingsPage() {
   const health = useQuery({ queryKey: queryKeys.health(), queryFn: fetchHealth, retry: 1 });
   const [copyStatus, setCopyStatus] = useState("");
-  const serviceReady = health.data?.status === "ok" && (!health.data.db || health.data.db === "up");
+  const serviceReady =
+    !health.isError && health.data?.status === "ok" && (!health.data.db || health.data.db === "up");
 
   return (
     <section className="df-settings-page" aria-label="系统运维">
@@ -324,7 +321,7 @@ export function OperationsSettingsPage() {
             <p className={serviceReady ? "status-ok" : "status-bad"}>
               {serviceReady ? "服务就绪" : "服务未就绪"}
             </p>
-            {health.data && (
+            {!health.isError && health.data && (
               <MetadataList
                 items={[
                   { label: "环境", value: environmentLabel(health.data.env) },

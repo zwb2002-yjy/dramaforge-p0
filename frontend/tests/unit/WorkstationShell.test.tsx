@@ -10,6 +10,10 @@ import {
   setSelectedWorkspaceId,
 } from "../../src/lib/navigationPreferences";
 
+vi.mock("../../src/features/director/ProjectWorkbench", () => ({
+  ProjectWorkbench: () => <section data-testid="project-workspace" />,
+}));
+
 function renderApp(initialPath = "/") {
   const history = createMemoryHistory({ initialEntries: [initialPath] });
   const router = createRouter({ routeTree, history });
@@ -159,14 +163,14 @@ describe("Workstation shell", () => {
       "href",
       "/knowledge",
     );
-    expect(screen.getByRole("button", { name: "设置", exact: true })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "设置" })).toBeEnabled();
   });
 
   it("opens account settings on the project route and retains its current scope when closed", async () => {
     mockAuthenticatedHome();
     const { router } = renderApp("/projects/project-1?sceneId=scene-1&shotId=shot-1");
     await screen.findByTestId("project-workspace");
-    const trigger = screen.getByRole("button", { name: "设置", exact: true });
+    const trigger = screen.getByRole("button", { name: "设置" });
     fireEvent.click(trigger);
     const drawer = await screen.findByTestId("global-settings-drawer");
     await within(drawer).findByTestId("account-settings-page");
@@ -179,7 +183,7 @@ describe("Workstation shell", () => {
     fireEvent.click(within(drawer).getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(router.state.location.search).not.toHaveProperty("settings"));
     expect(router.state.location.search).toMatchObject({ sceneId: "scene-1", shotId: "shot-1" });
-    expect(screen.getByRole("button", { name: "设置", exact: true })).toBe(trigger);
+    expect(screen.getByRole("button", { name: "设置" })).toBe(trigger);
   });
 
   it("resolves the owned workspace before mounting project children", async () => {
@@ -205,15 +209,15 @@ describe("Workstation shell", () => {
   it("shows a blank login form after the single Owner is initialized", async () => {
     mockHomeAuth(true);
     renderApp("/");
-    expect(await screen.findByRole("button", { name: "登录", exact: true })).toBeVisible();
-    expect(screen.getByLabel("邮箱")).toHaveValue("");
-    expect(screen.getByLabel("密码")).toHaveValue("");
+    expect(await screen.findByRole("button", { name: "登录" })).toBeVisible();
+    expect(screen.getByLabelText("邮箱")).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue("");
   });
 
   it("shows first Owner registration on a clean instance", async () => {
     mockHomeAuth(false);
     renderApp("/");
-    expect(await screen.findByRole("button", { name: /创建.*账号|注册/ })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "初始化 Owner" })).toBeVisible();
   });
 
   it("keeps global models separate from project model preferences", async () => {

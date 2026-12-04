@@ -86,6 +86,8 @@ export function WorkstationShell({ children }: Props) {
   const header = useRef<HTMLElement>(null);
   const launchTrigger = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
+  const activeDrawer = useRef(drawerOpen);
+  activeDrawer.current = drawerOpen;
 
   useLayoutEffect(() => {
     const bar = header.current;
@@ -101,10 +103,15 @@ export function WorkstationShell({ children }: Props) {
   }, []);
 
   useEffect(() => {
-    if (drawerOpen && !wasOpen.current) {
+    if (drawerOpen && !wasOpen.current && !launchTrigger.current) {
       const trigger = document.activeElement;
-      if (trigger instanceof HTMLElement && trigger !== document.body)
+      if (
+        trigger instanceof HTMLElement &&
+        trigger !== document.body &&
+        !trigger.closest(".studio-settings-drawer")
+      ) {
         launchTrigger.current = trigger;
+      }
     }
     wasOpen.current = drawerOpen;
   }, [drawerOpen]);
@@ -239,15 +246,18 @@ export function WorkstationShell({ children }: Props) {
         onRestoreFocus={() => {
           const trigger = launchTrigger.current;
           launchTrigger.current = null;
-          if (
-            trigger?.isConnected &&
-            trigger.getClientRects().length > 0 &&
-            !trigger.matches(":disabled")
-          ) {
-            trigger.focus();
-          } else {
-            settingsTrigger.current?.focus();
-          }
+          requestAnimationFrame(() => {
+            if (activeDrawer.current) return;
+            if (
+              trigger?.isConnected &&
+              trigger.getClientRects().length > 0 &&
+              !trigger.matches(":disabled")
+            ) {
+              trigger.focus({ preventScroll: true });
+            } else {
+              settingsTrigger.current?.focus({ preventScroll: true });
+            }
+          });
         }}
       >
         {routeSettings.settings && !canReadProject && <p role="status">正在核对项目范围…</p>}
@@ -260,7 +270,7 @@ export function WorkstationShell({ children }: Props) {
               focus={routeSettings.settingsFocus}
               onSelect={setSettings}
               onLogout={() => {
-                void router.navigate({ to: "/", search: {}, replace: true });
+                void router.navigate({ to: "/", search: {}, replace: true, ignoreBlocker: true });
               }}
             />
           </Suspense>
