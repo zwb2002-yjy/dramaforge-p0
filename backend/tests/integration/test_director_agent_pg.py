@@ -457,7 +457,9 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
     private_text = "老桥老桥老桥禁止送入模型的内部档案内容。"
     async with runtime.factory() as session, session.begin():
         actor = await session.get(User, runtime.actor_id)
-        assert actor is not None
+        project = await session.get(Project, runtime.project_id)
+        assert actor is not None and project is not None
+        project.allow_external_cloud = True  # The synthetic model exercises the cloud path.
         knowledge = KnowledgeService(session, actor=actor)
         entries = []
         for allowed, text in ((True, public_text), (False, private_text)):
@@ -525,6 +527,10 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
         assert grant.origin_turn_id == result.turn_id
         assert grant.access is not None and grant.access.kind == "library"
         assert str(grant.access.chunk_id) == model.passage["chunk_id"]
+        assert await freeze_media_context_sources(
+            session, basis=original, project=project, actor_id=runtime.actor_id,
+            thread_id=runtime.thread_id, purpose="render",
+        ) == (grant,)
 
     async with runtime.factory() as session, session.begin():
         entry = await session.get(KnowledgeEntry, entries[0])

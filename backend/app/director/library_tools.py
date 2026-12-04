@@ -80,14 +80,18 @@ type LibraryRead = LibraryPassages | LibraryReferences
 
 async def read_library(
     session: AsyncSession, *, actor_id: UUID, workspace_id: UUID, project_id: UUID,
-    request: LibraryRequest,
+    request: LibraryRequest, allow_external_embedding: bool = False,
 ) -> tuple[LibraryRead, list[LibraryReference]]:
     from app.assets.source_retrieval import SourceRetrieval
 
+    embedding = (
+        configured_embedding(get_settings()) if isinstance(request, KnowledgeSearchInput) else None
+    )
+    if embedding is not None and not embedding.local_only and not allow_external_embedding:
+        embedding = None
     retrieval = SourceRetrieval(
         session, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
-        embedding=configured_embedding(get_settings())
-        if isinstance(request, KnowledgeSearchInput) else None,
+        embedding=embedding,
     )
     if isinstance(request, ReferenceListInput):
         rows, total = await retrieval.project_reference_list(
