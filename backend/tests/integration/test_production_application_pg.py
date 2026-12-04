@@ -344,7 +344,7 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_expired_grant_and_cross_project_rls_cannot_create_production():
+async def test_expired_grant_and_foreign_project_cannot_create_production():
     dbname = f"dramaforge_d1_scope_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
@@ -419,18 +419,14 @@ async def test_expired_grant_and_cross_project_rls_cannot_create_production():
                 workspace_id=other_scope[1],
                 project_id=other_scope[2],
             )
-            assert await session.get(ProductionCommandAuthorization, grant_id) is None
-            modified = await session.execute(
-                update(ProductionCommandAuthorization)
-                .where(
-                    ProductionCommandAuthorization.id == grant_id,
-                )
-                .values(status="revoked")
-            )
-            assert modified.rowcount == 0
             other_user = await session.get(User, other_scope[0])
+            service = ProductionAuthorizations(session)
             with pytest.raises(NotFoundError):
-                await ProductionAuthorizations(session).submit(
+                await service.revoke(
+                    actor=other_user, project_id=other_scope[2], authorization_id=grant_id,
+                )
+            with pytest.raises(NotFoundError):
+                await service.submit(
                     actor=other_user,
                     project_id=other_scope[2],
                     authorization_id=grant_id,

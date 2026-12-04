@@ -1,4 +1,4 @@
-"""Real RLS, shared writer locks and guarded project-intent migration proof."""
+"""Project ownership, shared writer locks and guarded project intent on PostgreSQL."""
 
 from __future__ import annotations
 
@@ -18,9 +18,11 @@ from app.api.v1.projects import (
 )
 from app.assets.models import Episode, ScriptDocument
 from app.assets.script_import import import_script
+from app.config import clear_settings_cache
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
 from app.events.models import EventLog, OutboxEvent
-from app.shared.errors import ConflictError, NotFoundError
+from app.shared.errors import AppError, ConflictError, NotFoundError
+from app.workers.director import execute_agent_turn
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
@@ -132,7 +134,7 @@ async def test_single_comic_concurrent_writers_have_one_episode_winner(writers):
             )
 
 
-async def test_project_cas_event_and_foreign_owner_refusal_with_real_rls():
+async def test_project_cas_event_and_foreign_owner_refusal():
     async with project_database() as (factory, ids):
         owner_id, workspace_id, project_id, other_id, foreign_workspace_id = ids
         async with factory() as session:
@@ -212,20 +214,44 @@ async def test_project_cas_event_and_foreign_owner_refusal_with_real_rls():
                 with pytest.raises(NotFoundError):
                     await service.get_project_for_owner(project_id=foreign_id, actor=actor)
         async with factory() as session:
-            # Real requests enter workspace-scoped and rebind per project; bind the
-            # foreign owner's context to their own project exactly like the owner
-            # loop above, not to the inaccessible project under test.
             actor = await app_scope(session, other_id, foreign_workspace_id, foreign_id)
-            assert await session.get(Project, project_id) is None
-            visible = await ProjectService(session).get_project_for_owner(
+            service = ProjectService(session)
+            with pytest.raises(NotFoundError):
+                await service.get_project_for_owner(project_id=project_id, actor=actor)
+            visible = await service.get_project_for_owner(
                 project_id=foreign_id,
                 actor=actor,
             )
             assert visible.id == foreign_id
             with pytest.raises(NotFoundError):
-                await ProjectService(session).update_project(
+                await service.update_project(
                     project_id=project_id,
                     actor=actor,
                     expected_version=2,
                     updates={"creative_goal": "forbidden"},
                 )
+
+
+async def test_recovery_mode_rejects_new_project_and_director_work(monkeypatch):
+    async with project_database() as (factory, ids), factory() as session:
+        owner_id, workspace_id, project_id, _, _ = ids
+        actor = await app_scope(session, owner_id, workspace_id, project_id)
+        service = ProjectService(session)
+        with monkeypatch.context() as settings:
+            settings.setenv("RUNTIME_ADMISSION_MODE", "recovery_only")
+            clear_settings_cache()
+            try:
+                project = await service.get_project_for_owner(project_id=project_id, actor=actor)
+                with pytest.raises(AppError) as rejected:
+                    await service.update_project(
+                        project_id=project_id,
+                        actor=actor,
+                        expected_version=project.version,
+                        updates={"creative_goal": "forbidden"},
+                    )
+                with pytest.raises(AppError) as worker_rejected:
+                    await execute_agent_turn({}, str(uuid4()))
+                assert rejected.value.status_code == worker_rejected.value.status_code == 409
+                assert project.creative_goal == ""
+            finally:
+                clear_settings_cache()

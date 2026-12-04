@@ -20,6 +20,7 @@ from app.director.business_flows import content_hash
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
+    DirectorMasterRunPlan,
 )
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
@@ -233,7 +234,7 @@ async def test_retained_flow_accepts_only_the_new_run_epoch_after_replacement():
         await session.commit()
 
 
-async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
+async def test_run_scope_append_only_evidence_and_control_cas():
     async with master_database() as (name, engine, factory):
         async with factory() as session:
             (
@@ -283,13 +284,14 @@ async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
             assert receipt["result_revision"] == 2
             with pytest.raises(IntegrityError):
                 # A second receipt for the same operation+revision is impossible.
-                session.add(DirectorMasterRunControlReceipt(
-                    project_id=ids["project"], master_run_id=ids["run"], actor_id=ids["owner"],
-                    operation="pause", expected_revision=1, request_hash="b" * 64,
-                    result_revision=2, result_data={},
-                ))
-                await session.flush()
-            await session.rollback()
+                async with session.begin_nested():
+                    session.add(DirectorMasterRunControlReceipt(
+                        project_id=ids["project"], master_run_id=ids["run"], actor_id=ids["owner"],
+                        operation="pause", expected_revision=1, request_hash="b" * 64,
+                        result_revision=2, result_data={},
+                    ))
+                    await session.flush()
+            await session.commit()
         async with factory() as session:
             await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
@@ -368,7 +370,7 @@ async def test_origin_binding_rejects_workflow_turns_and_keeps_terminal_invarian
             assert run.id == run_id
 
 
-async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() -> None:
+async def test_planned_dispatch_reads_confirmed_immutable_plan() -> None:
     from app.contracts.planned_execution import PlannedExecution
     from app.director.planned_dispatch import require_planned_execution
     from app.director.proposal_service import ProposalDecision
@@ -414,6 +416,19 @@ async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() 
         assert accepted.accepted == [plan.decision_ref]
         await session.commit()
         await enter_app_scope(session)
+
+        locked_id = await session.scalar(
+            select(DirectorMasterRunPlan.id)
+            .where(DirectorMasterRunPlan.id == plan.id)
+            .with_for_update()
+        )
+        assert locked_id == plan.id
+        async with factory() as reader:
+            await enter_app_scope(reader)
+            read_service = MasterRunService(reader, actor=owner, project=project)
+            concurrent = await asyncio.wait_for(read_service.get_plan(run.id, plan.id), timeout=5)
+            assert (concurrent.id, concurrent.plan_hash) == (plan.id, plan.plan_hash)
+        await session.commit()
 
         scope = PlannedExecution(
             project_id=project.id, workspace_id=workspace.id, actor_id=owner.id,

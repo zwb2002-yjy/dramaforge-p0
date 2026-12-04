@@ -11,6 +11,7 @@ from app.access.guard import (
 )
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
+from app.assets.agent_read_service import AgentReadService
 from app.config import clear_settings_cache
 from app.shared.errors import AppError, ForbiddenError, NotFoundError
 from app.workers.director import execute_agent_turn
@@ -45,12 +46,19 @@ async def test_owner_workspace_and_project_agree_before_read_or_write(session):
         assert await guard.project(project.id, owner.id, action=action) is project
     session.info["authenticated_user_id"] = owner.id
     with pytest.raises(ForbiddenError):
+        await select_access_scope(session, user_id=other.id)
+    with pytest.raises(ForbiddenError):
         await select_access_scope(
             session, user_id=other.id, workspace_id=other_workspace.id, project_id=foreign.id
         )
     session.info["selected_workspace_id"] = other_workspace.id
     with pytest.raises(NotFoundError):
         await guard.project(project.id, owner.id)
+    with pytest.raises(NotFoundError):
+        await AgentReadService(
+            session, actor_id=owner.id, workspace_id=workspace.id, project_id=project.id,
+        ).project()
+    assert session.info["selected_workspace_id"] == other_workspace.id
     session.info["selected_workspace_id"] = workspace.id
     await guard.project(project.id, owner.id)
     assert current_access_scope(session) == AccessScope(owner.id, workspace.id, project.id)

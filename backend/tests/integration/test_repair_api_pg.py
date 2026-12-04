@@ -1,4 +1,4 @@
-"""Repair API command receipts under PostgreSQL RLS, without provider calls."""
+"""Repair API command receipts on PostgreSQL, without provider calls."""
 
 from __future__ import annotations
 
@@ -62,9 +62,8 @@ async def test_repair_receipts_survive_api_commit_and_concurrent_retries():
             async with factory() as session:
                 await scope(session)
                 result = await create_repair(project.id, shot.id, body, user, session, None)
-                # Route has committed; transaction-local RLS is gone. The response
-                # had to be built before commit, not re-read from the empty scope.
-                assert await session.scalar(select(RepairRequest.id)) is None
+                saved = await read_repair(project.id, shot.id, result.id, user, session)
+                assert saved.id == result.id and saved.next_action == result.next_action
                 return result
 
         first, repeated = await asyncio.gather(create(), create())

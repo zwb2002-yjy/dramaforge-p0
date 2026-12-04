@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import pytest
 from app.access.guard import select_access_scope
+from app.access.models import Project
+from app.api.v1.production import get_artifact_content
 from app.delivery.models import ExportItem
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.final_film import (
@@ -16,10 +18,12 @@ from app.production.final_film import (
     queue_final_film_render,
 )
 from app.runtime.scheduler import NodeRunScheduler
+from app.shared.errors import NotFoundError
 from app.storage.minio_store import get_object_store
 from app.workers.render_context import resolve_manual_render_context
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from starlette.requests import Request
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 from tests.unit.test_final_film_timeline import _fake_enqueue, _seed_renderable_final_film
@@ -118,10 +122,28 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         )
         subtitle_id = subtitle.id
     async with factory() as outsider:
-        await select_access_scope(
-            outsider, user_id=user.id, workspace_id=project.workspace_id, project_id=uuid4()
+        other_project = Project(
+            workspace_id=project.workspace_id,
+            name="Other subtitle work",
+            aspect_ratio="16:9",
+            budget_limit=0,
         )
-        assert await outsider.get(Artifact, subtitle_id) is None
+        outsider.add(other_project)
+        await outsider.flush()
+        await select_access_scope(
+            outsider,
+            user_id=user.id,
+            workspace_id=project.workspace_id,
+            project_id=other_project.id,
+        )
+        with pytest.raises(NotFoundError):
+            await get_artifact_content(
+                project_id=other_project.id,
+                artifact_id=subtitle_id,
+                user=user,
+                session=outsider,
+                request=Request({"type": "http", "method": "GET", "headers": []}),
+            )
     # Same Formal source, a new Timeline version with subtitles explicitly off.
     clips[0]["subtitle"] = ""
     clips[0]["subtitle_enabled"] = False

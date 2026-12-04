@@ -24,7 +24,6 @@ from app.production.edit_session_render import execute_edit_session_render
 from app.production.typed_film import freeze_typed_film
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
@@ -228,10 +227,12 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
                 ).encode()).hexdigest()
                 await db.commit()
 
+        private_media = f"/api/v1/projects/{dest.id}/artifacts/{media.id}/content"
+        assert (await agent.client.get(private_media, headers=agent.headers)).status_code == 404
+
         async def execute(task):
             async with agent.factory() as db:
                 await select_node_run_scope(db, node_run_id=task)
-                assert await db.scalar(select(Artifact.id).where(Artifact.id == media.id)) is None
                 run = await db.get(NodeRun, task)
                 node = await db.get(GraphNode, run.graph_node_id)
                 result = await execute_edit_session_render(db, run=run, node=node, obj_store=store)
@@ -255,7 +256,6 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
                 await select_access_scope(
                     db, project_id=dest.id, user_id=owner.id, workspace_id=dest.workspace_id,
                 )
-                assert await db.scalar(select(Artifact.id).where(Artifact.id == media.id)) is None
                 cut = await db.get(EditSession, edit.id)
                 assert cut is not None and cut.timeline == legacy_document
                 return await freeze_typed_film(db, cut)

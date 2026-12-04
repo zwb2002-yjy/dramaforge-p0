@@ -126,20 +126,19 @@ class ProjectAccessGuard:
 async def select_access_scope(
     session: AsyncSession,
     *,
-    user_id: UUID | None = None,
+    user_id: UUID,
     workspace_id: UUID | None = None,
     project_id: UUID | None = None,
 ) -> None:
     """Validate a request principal or a worker's durable owner tuple before use."""
     session.info.pop("access_scope", None)
     if user_id is None:
-        if project_id is not None or workspace_id is not None:
-            raise UnauthorizedError("workspace access requires an authenticated user")
-        return  # System outbox events have no project owner.
+        raise UnauthorizedError("access requires an authenticated user")
     guard = ProjectAccessGuard(session)
     if project_id is not None:
         await guard.project(project_id, user_id, workspace_id=workspace_id)
     elif workspace_id is not None:
         await guard.workspace(workspace_id, user_id)
     else:
+        guard._require_principal(user_id)
         session.info["access_scope"] = AccessScope(user_id)

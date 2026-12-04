@@ -16,6 +16,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import ProjectAccessGuard, require_project_scope
 from app.access.models import Project, User
 from app.director.agent_queue import READY_DEFERRED, WAITING_PREDECESSOR, release_agent_successor
 from app.director.proposal_models import DirectorProposalItem
@@ -29,6 +30,7 @@ from app.director.shot_suggestion_draft import (
 )
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.runtime_admission import require_new_work
 from app.shared.story_provenance import ShotSuggestionDraftRef
 
 ACTIVE_TURN_STATUSES = frozenset(
@@ -119,6 +121,9 @@ class DirectorTurnService:
         deadline: datetime | None = None,
         allow_rejected_context_retry: bool = False,
     ) -> tuple[DirectorTurn, bool]:
+        await ProjectAccessGuard(self._session).project(
+            project.id, actor.id, workspace_id=project.workspace_id,
+        )
         key = request_key.strip()
         if not key or len(key) > 200:
             raise ValidationAppError(
@@ -150,6 +155,7 @@ class DirectorTurnService:
             self._require_same_context(existing, fingerprint)
             return existing, False
 
+        require_new_work()
         turn = DirectorTurn(
             workspace_id=project.workspace_id,
             project_id=project.id,
@@ -179,6 +185,7 @@ class DirectorTurnService:
         return turn, True
 
     async def get(self, *, project_id: UUID, turn_id: UUID) -> DirectorTurn:
+        require_project_scope(self._session, project_id)
         turn = await self._session.scalar(
             select(DirectorTurn).where(
                 DirectorTurn.id == turn_id,
@@ -197,6 +204,7 @@ class DirectorTurnService:
         scope_entity_id: UUID | None = None,
         limit: int = 50,
     ) -> list[DirectorTurn]:
+        require_project_scope(self._session, project_id)
         stmt = select(DirectorTurn).where(DirectorTurn.project_id == project_id)
         if scope_type is not None:
             stmt = stmt.where(DirectorTurn.scope_type == scope_type)
@@ -274,6 +282,7 @@ class DirectorTurnService:
         increment_step: bool = False,
         now: datetime | None = None,
     ) -> DirectorTurn:
+        require_project_scope(self._session, turn.project_id)
         if target_status != turn.status and target_status not in _TRANSITIONS.get(
             turn.status, frozenset()
         ):

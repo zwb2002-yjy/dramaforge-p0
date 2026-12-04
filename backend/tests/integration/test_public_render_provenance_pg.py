@@ -77,11 +77,12 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
                 }
             )
             await s.commit()
+        private_media = f"/api/v1/projects/{a.project_id}/artifacts/{media.id}/content"
+        assert (await a.client.get(private_media, headers=a.headers)).status_code == 404
         async with a.factory() as db:
             await select_access_scope(
                 db, user_id=owner.id, workspace_id=a.workspace_id, project_id=a.project_id
             )
-            assert await db.scalar(select(Artifact.id).where(Artifact.id == media.id)) is None
             _, graph = await delivery_graph(db, project_id=a.project_id, actor_id=owner.id)
             frozen = await freeze_public_render_grants(db, a.project_id, [item])
             assert frozen[0]["source_revision_id"] == str(admitted.id)

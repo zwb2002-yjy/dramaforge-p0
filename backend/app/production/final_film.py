@@ -2672,7 +2672,7 @@ async def execute_final_film_node_run(
     if await select_node_run_scope(session, node_run_id=run.id) is None:
         raise ValidationAppError(
             "Final Film ownership context unavailable",
-            details={"code": "FINAL_FILM_RLS_CONTEXT_MISSING"},
+            details={"code": "FINAL_FILM_PROJECT_CONTEXT_MISSING"},
         )
     stored = None
     subtitle_stored = None

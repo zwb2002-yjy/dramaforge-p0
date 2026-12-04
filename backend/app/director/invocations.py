@@ -32,6 +32,7 @@ class InvocationService:
         attempt: int, model_resolution: dict[str, object], request_snapshot: dict[str, object],
         output_schema: dict[str, object], intent_version: str,
     ) -> DirectorInvocation:
+        require_project_scope(self._session, project_id)
         if (not invocation_key or len(invocation_key) > 200 or not step_key
                 or len(step_key) > 160 or attempt < 1 or not intent_version
                 or len(intent_version) > 100):
@@ -55,6 +56,7 @@ class InvocationService:
             if existing.input_hash != fingerprint:
                 raise ConflictError("Invocation identity was reused with different input")
             return existing
+        require_new_work()
         row = DirectorInvocation(
             project_id=project_id, turn_id=turn_id, invocation_key=invocation_key,
             step_key=step_key, attempt=attempt, input_hash=fingerprint,
