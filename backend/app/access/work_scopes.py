@@ -253,16 +253,31 @@ async def list_recoverable_director_turn_scopes(
 ) -> list[tuple[UUID, ProjectScope]]:
     """Find stale interrupted/expired turns without trusting queue payloads."""
 
-    cutoff = stale_before or datetime.now(UTC) - timedelta(minutes=15)
+    now = datetime.now(UTC)
+    cutoff = stale_before or now - timedelta(minutes=15)
 
+    from app.access.models import Project, User, Workspace
+    from app.director.runtime.models import DirectorRuntimeControl
+    from app.director.runtime.versions import AGENT_V2
     from app.director.turn_models import DirectorTurn
 
     rows = await session.execute(
-        select(DirectorTurn.id, DirectorTurn.project_id)
+        select(DirectorTurn.id, Workspace.owner_user_id, Workspace.id, Project.id)
+        .select_from(DirectorTurn)
+        .join(Project, Project.id == DirectorTurn.project_id)
+        .join(Workspace, Workspace.id == Project.workspace_id)
+        .join(User, User.id == Workspace.owner_user_id)
+        .outerjoin(
+            DirectorRuntimeControl,
+            (DirectorRuntimeControl.turn_id == DirectorTurn.id)
+            & (DirectorRuntimeControl.project_id == Project.id),
+        )
         .where(
+            Project.deleted_at.is_(None),
+            User.is_active.is_(True),
             DirectorTurn.status.in_({"queued", "thinking", "awaiting_user", "awaiting_execution"}),
             or_(
-                DirectorTurn.deadline <= datetime.now(UTC),
+                DirectorTurn.deadline <= now,
                 (
                     (DirectorTurn.status == "thinking")
                     & (DirectorTurn.transport_status == "submission_started")
@@ -271,20 +286,26 @@ async def list_recoverable_director_turn_scopes(
                 (
                     (DirectorTurn.turn_kind == "agent")
                     & (DirectorTurn.status == "thinking")
-                    & DirectorTurn.agent_lease_expires_at.is_not(None)
-                    & (DirectorTurn.agent_lease_expires_at <= datetime.now(UTC))
+                    & (DirectorTurn.agent_lease_expires_at <= now)
+                ),
+                (
+                    (DirectorTurn.turn_kind == "agent")
+                    & (DirectorTurn.status == "thinking")
+                    & (DirectorTurn.state_schema_version == AGENT_V2)
+                    & or_(
+                        DirectorRuntimeControl.lease_expires_at.is_(None),
+                        DirectorRuntimeControl.lease_expires_at <= now,
+                    )
                 ),
             ),
         )
         .order_by(DirectorTurn.updated_at, DirectorTurn.id)
-        .limit(limit)
+        .limit(max(0, limit))
     )
-    scopes: list[tuple[UUID, ProjectScope]] = []
-    for turn_id, project_id in rows.tuples().all():
-        scope = await _project_scope(session, project_id)
-        if scope is not None:
-            scopes.append((turn_id, scope))
-    return scopes
+    return [
+        (turn_id, ProjectScope(owner, workspace, project))
+        for turn_id, owner, workspace, project in rows.tuples()
+    ]
 
 
 async def resolve_agent_turn_scope(

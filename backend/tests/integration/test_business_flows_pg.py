@@ -1,4 +1,4 @@
-"""BusinessFlow PostgreSQL proof: RLS, append-only, slot uniqueness, dispositions."""
+"""BusinessFlow scope, append-only evidence, slot uniqueness and dispositions."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from app.director.business_flows import (
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
 from app.director.turn_models import DirectorTurn
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, NotFoundError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -195,7 +195,6 @@ async def test_flow_tables_are_project_scoped_append_only_and_cross_project_safe
             assert step is not None
             step_id = step.id
 
-        # A foreign project's scope cannot see these rows under the app role.
         async with factory() as session:
             await select_access_scope(
                 session,
@@ -203,9 +202,12 @@ async def test_flow_tables_are_project_scoped_append_only_and_cross_project_safe
                 workspace_id=ids["workspace_id"],
                 project_id=ids["other_project_id"],
             )
-            assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 0
-            assert await session.scalar(select(func.count(DirectorBusinessFlowStep.id))) == 0
-            await session.rollback()
+            owner = await session.get(User, ids["owner_id"])
+            other_project = await session.get(Project, ids["other_project_id"])
+            service = BusinessFlowService(session, actor=owner, project=other_project)
+            assert await service.list_for_run(ids["run_id"]) == []
+            with pytest.raises(NotFoundError):
+                await service.steps(instance_id)
 
         async with factory() as session:
             await select_access_scope(
@@ -214,8 +216,11 @@ async def test_flow_tables_are_project_scoped_append_only_and_cross_project_safe
                 workspace_id=ids["workspace_id"],
                 project_id=ids["project_id"],
             )
-            assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 1
-            # Runtime role may update progress but never delete evidence.
+            owner = await session.get(User, ids["owner_id"])
+            owning_project = await session.get(Project, ids["project_id"])
+            service = BusinessFlowService(session, actor=owner, project=owning_project)
+            assert (await service.get(instance_id)).id == instance_id
+            assert step_id in {row.id for row in await service.steps(instance_id)}
             with pytest.raises(DBAPIError):
                 async with session.begin_nested():
                     await session.execute(

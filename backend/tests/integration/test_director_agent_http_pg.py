@@ -1393,13 +1393,16 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
             await service.read_confirmed_film_plan_section(
                 run.id, thread_id=uuid4(), request=request, model_resolution={},
             )
-        await select_access_scope(
-            session, workspace_id=agent.other_workspace_id, user_id=actor.id,
-        )
         with pytest.raises(AppError):
-            await service.read_confirmed_film_plan_section(
-                run.id, thread_id=thread_id, request=request, model_resolution={},
-            )
+            async with agent.factory() as other_workspace:
+                await select_access_scope(
+                    other_workspace, workspace_id=agent.other_workspace_id, user_id=actor.id,
+                )
+                await MasterRunService(
+                    other_workspace, actor=actor, project=project,
+                ).read_confirmed_film_plan_section(
+                    run.id, thread_id=thread_id, request=request, model_resolution={},
+                )
         await _agent_scope(agent, session)
         await session.refresh(run)
         assert (run.revision, run.control_epoch, run.status, run.current_plan_id) == controls
