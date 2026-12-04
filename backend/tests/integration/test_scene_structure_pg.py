@@ -92,13 +92,13 @@ async def test_scene_decisions_serialize_and_preserve_prior_content(http_agent):
     with Session(a.database.engine) as inspect:
         assert inspect.get(Scene, target) is None and inspect.get(Shot, shot_id).scene_id == source
         assert len(list(inspect.scalars(select(Shot.id).where(Shot.scene_id == source)))) == 3
+    foreign = await a.client.get(history, headers={"X-Workspace-Id": str(a.other_workspace_id)})
+    assert foreign.status_code == 404
     async with a.factory() as db:
-        assert (
-            await db.execute(text("SELECT count(*) FROM scene_merge_history"))
-        ).scalar_one() == 0
-        with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError) as immutable:
             await db.execute(
-                text("UPDATE scene_merge_history SET before='{}' WHERE id=:h"),
+                text('UPDATE scene_merge_history SET "before" = \'{}\'::jsonb WHERE id=:h'),
                 {"h": UUID(archive[0]["id"])},
             )
+        assert immutable.value.orig.sqlstate == "42501"
     assert not a.chat.requests
