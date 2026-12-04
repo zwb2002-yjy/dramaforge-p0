@@ -122,7 +122,7 @@ test("the lobby exposes one card per project and entering uses the studio route"
   await page.goto("/");
   const card = page.getByRole("article", { name: "项目一 1", exact: true });
   await expect(card).toHaveCount(1);
-  await card.getByRole("button", { name: /进入项目一 1/ }).click();
+  await card.getByRole("button", { name: "进入工作台 项目一 1", exact: true }).click();
   await expect(page).toHaveURL(ROOT);
   await expect(page.getByTestId("project-workspace")).toBeVisible();
   expect(writes).toEqual([]);
@@ -165,7 +165,7 @@ for (const source of ["listStatus", "spacesStatus"] as const) {
     state[source] = 500;
     await page.goto("/");
     await expect(page.getByRole("article", { name: "项目一 1" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /重试|重新读取/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "重新加载列表", exact: true })).toBeVisible();
     expect(writes).toEqual([]);
   });
 }

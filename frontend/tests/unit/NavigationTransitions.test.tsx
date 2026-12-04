@@ -6,6 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { routeTree } from "../../src/routeTree.gen";
 import { getRememberedProjectPath } from "../../src/lib/navigationPreferences";
 
+vi.mock("../../src/features/director/ProjectWorkbench", () => ({
+  ProjectWorkbench: () => <section data-testid="project-workspace" />,
+}));
+
 function json(body: unknown): Promise<Response> {
   return Promise.resolve(
     new Response(JSON.stringify(body), {
@@ -101,7 +105,7 @@ it("keeps an explicit lobby navigation independent of a pending project transiti
   });
   const router = renderAt("/projects/project-1");
   await requestStarted;
-  fireEvent.click(screen.getByRole("link", { name: "项目大厅", exact: true }));
+  fireEvent.click(screen.getByRole("link", { name: "项目大厅" }));
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
   finishRead();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
