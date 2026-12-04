@@ -212,9 +212,10 @@ test("real video, held last frame, image and missing-media playback obey planned
   await expect
     .poll(() => handle!.evaluate((element: HTMLVideoElement) => element.currentTime))
     .toBeGreaterThan(0.1);
+  await page.keyboard.press("Escape");
   await page
-    .getByRole("navigation", { name: "创作导航" })
-    .getByRole("link", { name: "交付", exact: true })
+    .getByRole("navigation", { name: "项目工具" })
+    .getByRole("button", { name: "字幕与剪辑", exact: true })
     .click();
   await expect(page).toHaveURL(
     (url) =>

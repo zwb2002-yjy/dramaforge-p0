@@ -121,6 +121,9 @@ test("production exposes the whole read-only flow and links a failure to the exa
   );
   await target.click();
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`);
+  const screen = page.getByRole("region", { name: "作品放映台" });
+  await expect(screen.getByRole("heading", { name: "第1镜", exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "制作镜头", exact: true }).click();
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SHOT_ID);
   await expect
@@ -144,8 +147,8 @@ test("a missing production read endpoint shows an actionable version warning, no
   await expect(flow.getByTestId("production-stage-voice")).not.toContainText("暂无执行记录");
   await expect(
     page
-      .getByRole("navigation", { name: "创作导航" })
-      .getByRole("link", { name: "内容", exact: true }),
+      .getByRole("navigation", { name: "项目工具" })
+      .getByRole("button", { name: "剧本精修", exact: true }),
   ).toBeVisible();
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);

@@ -40,9 +40,13 @@ for (const { name, width, height, scale } of layouts) {
         page.evaluate(() => ({
           viewport: document.documentElement.clientWidth,
           page: document.documentElement.scrollWidth,
+          window: innerWidth,
           zoom: devicePixelRatio,
         }));
-      expect(await extent()).toEqual({ viewport: width, page: width, zoom: scale });
+      const before = await extent();
+      expect(before.window).toBe(width);
+      expect(before.zoom).toBe(scale);
+      expect(before.page).toBe(before.viewport);
       await second.scrollIntoViewIfNeeded();
       await second.focus();
       await expect(second).toBeFocused();
@@ -50,7 +54,8 @@ for (const { name, width, height, scale } of layouts) {
       await expect(second).toHaveAttribute("aria-pressed", "true");
       await expect(first).toHaveAttribute("aria-pressed", "false");
       await expect(director.getByTestId("director-current-scope")).toContainText(/第\s*2\s*镜/);
-      expect(await extent()).toEqual({ viewport: width, page: width, zoom: scale });
+      const after = await extent();
+      expect(after.page).toBe(after.viewport);
       expect(await page.evaluate(() => scrollX)).toBe(0);
       expect(errors).toEqual([]);
       expect(state.requests).toEqual([]);

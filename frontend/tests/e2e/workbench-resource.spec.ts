@@ -20,6 +20,8 @@ async function measureSelection(card: Locator, shotNumber: number) {
         geometry &&
         geometry.width > 0 &&
         geometry.height > 0 &&
+        geometry.top >= 0 &&
+        geometry.bottom <= window.innerHeight &&
         getComputedStyle(scope!).visibility === "visible" &&
         scopePattern.test(scope?.textContent ?? "")
       );

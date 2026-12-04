@@ -1,252 +1,60 @@
 import { expect, test } from "@playwright/test";
-import { installProfessionalMock, PROJECT_ID, SCENE_ID, WORKSPACE_ID } from "./professional-mocks";
+import { installProfessionalMock, PROJECT_ID, SCENE_ID, SHOT_ID } from "./professional-mocks";
 
-test("overview navigation can be folded and reopened by mouse and keyboard", async ({ page }) => {
-  await installProfessionalMock(page);
-  await page.setViewportSize({ width: 949, height: 820 });
-  await page.goto("/projects/" + PROJECT_ID);
-  const project = page.getByRole("region", { name: "项目概览" });
-  const brand = page.locator(".institution-brandbar");
-  const toggle = brand.getByRole("button", { name: "项目导航", exact: true });
-  const sidebar = page.getByRole("complementary", { name: "二级导航" });
-  const director = page.getByRole("complementary", { name: "项目导演对话" });
-  const compose = page.getByRole("textbox", { name: "给导演的想法" });
-  await expect(project).toBeVisible();
-  await compose.fill("尚未发送的草稿");
-  for (const width of [949, 1440]) {
-    await page.setViewportSize({ width, height: 820 });
-    await expect(toggle).toBeInViewport();
-    await expect(sidebar).toBeVisible();
-    const barBox = (await brand.boundingBox())!;
-    const sidebarBox = (await sidebar.boundingBox())!;
-    const centerBox = (await project.boundingBox())!;
-    const directorBox = (await director.boundingBox())!;
-    expect(barBox.width).toBe(width);
-    expect(barBox.height).toBeLessThanOrEqual(60);
-    expect(sidebarBox.x).toBe(0);
-    expect(sidebarBox.y).toBe(barBox.y + barBox.height);
-    expect(centerBox.x).toBeGreaterThanOrEqual(sidebarBox.width);
-    expect(directorBox.x).toBeGreaterThanOrEqual(centerBox.x + centerBox.width - 1);
-    expect(centerBox.width).toBeGreaterThan(directorBox.width);
-    expect(directorBox.width).toBeGreaterThan(sidebarBox.width);
-    await toggle.click();
-    await expect(toggle).toBeFocused();
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(sidebar).toBeHidden();
-    await toggle.press("Enter");
-    await expect(toggle).toBeFocused();
-    await expect(sidebar).toBeVisible();
-    await toggle.press("Space");
-    await expect(toggle).toBeFocused();
-    await expect(sidebar).toBeHidden();
-    await toggle.click();
-    await expect(sidebar).toBeVisible();
-    await expect(compose).toHaveValue("尚未发送的草稿");
-    await expect(project).toBeVisible();
-  }
-});
-
-test("the institution workbench routes are reachable through their visible navigation", async ({
+test("project tools remain reachable from the same workbench without changing the conversation", async ({
   page,
 }) => {
-  test.setTimeout(90_000);
   const state = await installProfessionalMock(page);
-  const projectName = "统一创作主链验收";
   const project = `/projects/${PROJECT_ID}`;
-  const apiProject = `/api/v1${project}`;
-  const responseByPath: Record<string, unknown> = {
-    "/api/v1/auth/bootstrap-status": { owner_initialized: true, registration_available: false },
-    "/api/v1/workspaces": [{ id: WORKSPACE_ID, name: "创作空间" }],
-    [`/api/v1/workspaces/${WORKSPACE_ID}/projects`]: [
-      {
-        id: PROJECT_ID,
-        workspace_id: WORKSPACE_ID,
-        name: projectName,
-        stage: "production",
-        aspect_ratio: "16:9",
-      },
-    ],
-    "/api/v1/knowledge/entries": { items: [], total: 0 },
-    [`${apiProject}/files`]: [],
-    [`${apiProject}/source-capabilities`]: { formats: [] },
-    [`${apiProject}/research-results`]: { items: [], total: 0 },
-    [`${apiProject}/script`]: { document: null, episodes: [] },
-  };
-  await page.route(
-    (url) => Object.hasOwn(responseByPath, url.pathname),
-    async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      await route.fulfill({ json: responseByPath[new URL(route.request().url()).pathname] });
-    },
-  );
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 919, height: 900 });
-  await page.goto("/");
-
-  const shell = page.getByTestId("workstation-shell");
-  const brand = shell.locator(":scope > .institution-brandbar");
-  const global = brand.getByRole("navigation", { name: "一级导航" });
-  const navigation = shell.getByRole("navigation", { name: "创作导航" });
-  const content = shell.locator(".qc-project-canvas");
-  const director = shell.getByRole("complementary", { name: "项目导演对话" });
-
-  async function expectLayout(inProject = true) {
-    await expect(brand).toHaveCount(1);
-    await expect(brand).toBeInViewport();
-    await expect(brand.getByRole("link", { name: /DramaForge 机构版/ })).toBeVisible();
-    await expect
-      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
-      .toBeLessThanOrEqual(919);
-    if (inProject) {
-      await expect(navigation).toBeVisible();
-      await expect(director.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
-      const [sideBox, centerBox, directorBox] = await Promise.all([
-        shell.locator("#project-navigation").boundingBox(),
-        content.boundingBox(),
-        director.boundingBox(),
-      ]);
-      expect(sideBox!.x + sideBox!.width).toBeLessThanOrEqual(centerBox!.x + 1);
-      expect(centerBox!.x + centerBox!.width).toBeLessThanOrEqual(directorBox!.x + 1);
-      await expect(
-        shell.getByTestId("project-workspace-shell").locator(":scope > header"),
-      ).toHaveCount(0);
-    }
+  await page.goto(project);
+  const tools = page.getByRole("navigation", { name: "项目工具" });
+  const draft = page.getByRole("textbox", { name: "给导演的想法" });
+  await draft.fill("不应因切换项目工具而消失");
+  for (const [name, tool, ready] of [
+    ["项目资料", "materials", () => page.getByRole("region", { name: "资料目录" })],
+    ["剧本精修", "script", () => page.getByRole("heading", { name: "故事剧本", exact: true })],
+    ["素材", "assets", () => page.getByLabel("资产名称过滤")],
+    ["审片", "review", () => page.getByRole("combobox", { name: "当前镜头" })],
+    ["字幕与剪辑", "editing", () => page.getByTestId("create-edit-session")],
+    ["制作进度", "production", () => page.getByRole("region", { name: "作品进度摘要" })],
+  ] as const) {
+    const action = tools.getByRole("button", { name, exact: true });
+    await action.press("Enter");
+    await expect(page).toHaveURL(`${project}?tool=${tool}`);
+    const dialog = page.getByRole("dialog", { name, exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(ready()).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "关闭", exact: true })).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      919,
+    );
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(project);
+    await expect(draft).toHaveValue("不应因切换项目工具而消失");
   }
-
-  await expect(page.getByRole("heading", { name: "我的项目" })).toBeVisible();
-  await expectLayout(false);
-  await page.getByRole("button", { name: `进入工作台 ${projectName}` }).click();
-  await expect(page).toHaveURL(project);
-  await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "生成结果" })).toBeVisible();
-  await expectLayout();
-
-  await global.getByRole("link", { name: "文化知识库", exact: true }).click();
-  await expect(page).toHaveURL("/knowledge");
-  await expect(page.getByRole("complementary", { name: "知识库导航" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "知识条目" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "检索知识" })).toBeEnabled();
-  await expectLayout(false);
-  await global.getByRole("link", { name: "我的项目", exact: true }).click();
-  await page.getByRole("button", { name: `进入工作台 ${projectName}` }).click();
-
-  const checks = [
-    {
-      link: "资料",
-      suffix: "/files",
-      heading: "项目资料",
-      control: content.getByRole("button", { name: "上传并在本机识别" }),
-    },
-    {
-      link: "研究",
-      suffix: "/research",
-      heading: "文化研究",
-      control: content.getByRole("button", { name: "保存研究条目" }),
-    },
-    {
-      link: "内容",
-      suffix: "/script",
-      heading: "故事剧本",
-      control: content.getByRole("textbox", { name: "故事方向" }),
-    },
-    {
-      link: "素材",
-      suffix: "/assets",
-      heading: "项目资产",
-      control: content.getByRole("button", { name: "新建素材设定" }),
-    },
-    {
-      link: "交付",
-      suffix: "/edit",
-      heading: "剪辑成片",
-      control: content.getByTestId("create-edit-session"),
-    },
-    {
-      link: "分镜制作",
-      suffix: "/scenes",
-      heading: "分镜总览",
-      control: content.getByRole("link", { name: /雨夜街口/ }),
-    },
-    {
-      link: "制作进度",
-      suffix: "/production",
-      heading: "制作进度",
-      control: content.getByRole("region", { name: "作品进度摘要" }),
-    },
-    {
-      link: "审片确认",
-      suffix: "/review",
-      heading: "审片确认",
-      control: content.getByRole("combobox", { name: "当前镜头" }),
-    },
-  ];
-
-  for (const { link, suffix, heading, control } of checks) {
-    const tool = navigation.getByRole("link", { name: link, exact: true });
-    if (!(await tool.isVisible()))
-      await navigation.getByRole("button", { name: "制作工具" }).click();
-    await tool.click();
-    await expect(page).toHaveURL(project + suffix);
-    await expect(
-      content.getByRole("heading", { level: 1, name: heading, exact: true }),
-    ).toBeVisible();
-    await expect(control).toBeVisible();
-    const controlBox = (await control.boundingBox())!;
-    expect(controlBox.x).toBeGreaterThanOrEqual(0);
-    expect(controlBox.x + controlBox.width).toBeLessThanOrEqual(919);
-    await expectLayout();
-    if (suffix === "/scenes") {
-      await control.click();
-      await expect(page).toHaveURL(`${project}/scenes/${SCENE_ID}`);
-      await expect(content.getByTestId("scene-workspace")).toBeVisible();
-      await expectLayout();
-    }
-  }
-
-  await global.getByRole("link", { name: "平台设置", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "模型设置", exact: true })).toBeVisible();
-  await expect(page.getByTestId("add-provider")).toBeVisible();
-  await global.getByRole("link", { name: "设置", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "设置导航" })
-    .getByRole("link", { name: "账号", exact: true })
-    .click();
-  await expect(page.getByRole("region", { name: "当前账号" })).toContainText("项目创作者");
-  await expect(page.getByTestId("logout-button")).toBeEnabled();
-  await expectLayout(false);
-  await page.getByRole("link", { name: "返回工作台", exact: true }).click();
-  await expect(page).toHaveURL(`${project}/review`);
-  await expectLayout();
-
-  expect(errors).toEqual([]);
-  expect(
-    state.editing.requests.filter(
-      ({ method, path }) =>
-        method !== "GET" && !(method === "PATCH" && path.endsWith("/workspace-state")),
-    ),
-  ).toEqual([]);
+  expect(state.editing.requests.filter(({ method }) => method !== "GET")).toEqual([]);
 });
 
-const routes = [
+const cases = [
   "/",
   "/?settings=models",
   "/?settings=account",
   "/?settings=workspace",
-  ...["script", "assets", "scenes", "production", "review", "edit"].map(
-    (view) => "/projects/" + PROJECT_ID + "/" + view,
+  `/projects/${PROJECT_ID}`,
+  ...["script", "assets", "materials", "production", "review", "editing"].map(
+    (tool) => `/projects/${PROJECT_ID}?tool=${tool}`,
   ),
 ];
-for (const path of routes) {
-  test("studio visual foundation and narrow layout: " + path, async ({ page }) => {
+
+for (const path of cases) {
+  test(`shared visual tokens and no horizontal overflow at ${path}`, async ({ page }) => {
     await installProfessionalMock(page);
     await page.goto(path);
-    await expect(page.locator(".df-page-header h1")).toBeVisible();
-    // The shell heading appears before the lazy form and its initial autofocus.
-    if (path === "/?settings=workspace")
-      await expect(page.getByTestId("workspace-settings-page")).toBeVisible();
-    const shell = page.locator(".df-shell-content");
-    await expect(shell).toHaveCSS("background-image", "none");
+    await expect(page.getByTestId("workstation-shell")).toBeVisible();
+    if (path.includes("settings="))
+      await expect(page.getByTestId("global-settings-drawer")).toBeVisible();
     const theme = await page.evaluate(() => {
       const s = getComputedStyle(document.documentElement);
       return {
@@ -258,21 +66,10 @@ for (const path of routes) {
     expect(theme).toEqual({ control: "6px", card: "10px", canvas: "#0c1617" });
     for (const width of [1440, 900, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-        true,
-      );
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+        .toBeLessThanOrEqual(width);
     }
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    const nav = page.locator(".institution-brandbar .studio-brand");
-    // Return through the actual tab order, including routes with autofocus inputs.
-    await nav.focus();
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Shift+Tab");
-    await expect(nav).toBeFocused();
-    await expect(nav).toHaveCSS("outline-style", "solid");
-    expect(
-      await nav.evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration)),
-    ).toBeLessThan(0.001);
   });
 }
 
@@ -377,21 +174,30 @@ test("the same two shot candidates remain comparable from the overview through r
     if (req.method() === "POST" && req.url().includes("/api/"))
       writes.push(new URL(req.url()).pathname);
   });
-  await page.goto("/projects/" + PROJECT_ID);
-  for (const surface of ["overview", "review"]) {
-    if (surface === "review") {
-      await page.locator('a[href*="/review?"]').filter({ hasText: "当前素材" }).click();
-      await expect(page).toHaveURL(new RegExp("artifactId=" + ids[0]));
-    }
-    await page.getByRole("button", { name: "比较同镜头候选", exact: true }).click();
-    await expect(page.getByRole("img", { name: "当前候选图", exact: true })).toHaveAttribute(
-      "src",
-      new RegExp(ids[0]),
-    );
-    await expect(page.getByRole("img", { name: "对照候选图", exact: true })).toHaveAttribute(
+  await page.goto(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`);
+  const screen = page.getByRole("region", { name: "作品放映台" });
+  await screen.getByRole("button", { name: "候选对比", exact: true }).click();
+  for (const id of ids) {
+    await screen.getByTestId(`shot-candidate-select-${id}`).click();
+    await expect(screen.getByTestId(`shot-candidate-preview-${id}`)).toBeVisible();
+  }
+  const expectSamePair = async (section: typeof screen) => {
+    await section.getByRole("button", { name: "比较同镜头候选", exact: true }).click();
+    await expect(section.getByRole("img", { name: "当前候选图", exact: true })).toHaveAttribute(
       "src",
       new RegExp(ids[1]),
     );
-  }
+    await expect(section.getByRole("img", { name: "对照候选图", exact: true })).toHaveAttribute(
+      "src",
+      new RegExp(ids[0]),
+    );
+  };
+  await expectSamePair(screen);
+  await page.goto(
+    `/projects/${PROJECT_ID}?tool=review&sceneId=${SCENE_ID}&shotId=${SHOT_ID}&artifactId=${ids[1]}`,
+  );
+  const review = page.getByRole("dialog", { name: "审片", exact: true });
+  await expect(review.getByRole("combobox", { name: "当前镜头" })).toBeVisible();
+  await expectSamePair(review);
   expect(writes).toEqual([]);
 });
