@@ -35,6 +35,7 @@ from app.assets.library_contracts import (
     SearchHit,
 )
 from app.assets.library_index import lexical_match, search_form
+from app.assets.library_locators import library_locator_label
 from app.assets.library_models import KnowledgeOriginalRecord, LibrarySearchChunk
 from app.assets.library_vectors import fuse_ranks, rank_vectors
 from app.assets.models import Asset, ProjectFile, ProjectFileRevision
@@ -254,7 +255,7 @@ class SourceRetrieval:
                 LibrarySearchChunk.ordinal.label("chunk_index"),
                 source.c.source_id, source.c.revision_id, LibrarySearchChunk.locator,
                 LibrarySearchChunk.title, LibrarySearchChunk.tags, LibrarySearchChunk.content_hash,
-                LibrarySearchChunk.text_content.label("text"), source.c.allow_ai,
+                LibrarySearchChunk.text_content.label("text"), source.c.allow_ai, source.c.status,
             )
             .select_from(LibrarySearchChunk)
             .join(source, and_(
@@ -343,17 +344,35 @@ class SourceRetrieval:
         self, chunk_id: UUID, *, audience: LibraryAudience = "library",
         expected_hash: str | None = None,
     ) -> SearchHit:
+        row = await self._chunk_row(
+            chunk_id, current=audience == "director", expected_hash=expected_hash,
+        )
+        if audience == "director" and not await self._director_allows(row, lock=True):
+            raise NotFoundError("library chunk not found")
+        return _hit(row)
+
+    async def read_cited_chunk(self, chunk_id: UUID, *, expected_hash: str) -> SearchHit:
+        """Read a preserved passage under the AI permissions that apply today."""
+        row = await self._chunk_row(chunk_id, current=False, expected_hash=expected_hash)
+        if (
+            (row["kind"] == "knowledge" and row["status"] != "published")
+            or not await self._director_allows(row, lock=True)
+        ):
+            raise NotFoundError("library chunk not found")
+        return _hit(row)
+
+    async def _chunk_row(
+        self, chunk_id: UUID, *, current: bool, expected_hash: str | None,
+    ) -> RowMapping:
         await self._authorize(None)
         row = (await self._session.execute(
-            self._chunks(None, current=audience == "director").where(
+            self._chunks(None, current=current).where(
                 LibrarySearchChunk.id == chunk_id,
             )
         )).mappings().one_or_none()
         if row is None or expected_hash is not None and row["content_hash"] != expected_hash:
             raise NotFoundError("library chunk not found")
-        if audience == "director" and not await self._director_allows(row, lock=True):
-            raise NotFoundError("library chunk not found")
-        return _hit(row)
+        return row
 
     async def list_chunks(
         self, source_id: UUID, revision_id: UUID | None = None, *,
@@ -397,11 +416,15 @@ def _item(row: RowMapping) -> LibraryItem:
 
 
 def _hit(row: RowMapping) -> SearchHit:
+    locator = dict(row["locator"])
+    label = library_locator_label(locator)
+    if label:
+        locator["label"] = label
     return SearchHit(
         chunk_id=row["chunk_id"], chunk_index=row["chunk_index"],
         scope=cast(LibraryScope, row["scope"]),
         kind=cast(LibraryKind, row["kind"]), source_id=row["source_id"],
-        revision_id=row["revision_id"], title=row["title"], locator=row["locator"],
+        revision_id=row["revision_id"], title=row["title"], locator=locator,
         content_hash=row["content_hash"], text=row["text"], score=float(row.get("score", 0)),
         tags=row["tags"], permission=_permission(row),
     )
