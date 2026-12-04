@@ -118,6 +118,7 @@ def test_text_edit_preserves_permissions_and_old_citations(library_http):
     assert page.status_code == 200, page.text
     [item] = page.json()["items"]
     assert item["revision_id"] == latest["revision_id"] and item["tags"] == ["河工"]
+    assert item["permission"] == "internal_only" and item["permission_revision"] == 1
     assert client.get("/api/v1/library/search", params={"q": "原文"}).json() == []
     restored = client.get(f"/api/v1/library/chunks/{old['chunk_id']}")
     assert restored.status_code == 200 and restored.json()["text"] == "旧河工手记原文"
@@ -135,25 +136,56 @@ def test_text_edit_preserves_permissions_and_old_citations(library_http):
     visible, references = asyncio.run(director_read())
     assert visible.items == [] and references == []
     permissions_path = f"/api/v1/library/items/knowledge/{entry}/permission"
+    enable = {
+        "permission": "ai_reference", "expected_permission_revision": item["permission_revision"],
+    }
     enabled = client.put(
-        permissions_path, headers=headers,
-        json={"permission": "ai_reference", "expected_permission": "internal_only"},
+        permissions_path, headers=headers, json=enable,
     )
-    assert enabled.status_code == 200 and enabled.json() == "ai_reference"
+    assert enabled.status_code == 200
+    assert enabled.json() == {"permission": "ai_reference", "permission_revision": 2}
+    assert client.put(permissions_path, headers=headers, json=enable).json() == enabled.json()
     visible, references = asyncio.run(director_read())
     assert [item.text for item in visible.items] == ["修订手记正文"]
     assert len(references) == 1
     permissions = client.put(
         permissions_path, headers=headers,
-        json={"permission": "internal_only", "expected_permission": "ai_reference"},
+        json={"permission": "internal_only", "expected_permission_revision": 2},
     )
-    assert permissions.status_code == 200 and permissions.json() == "internal_only"
+    assert permissions.status_code == 200
+    assert permissions.json() == {"permission": "internal_only", "permission_revision": 3}
+    assert client.put(permissions_path, headers=headers, json=enable).status_code == 409
     visible, references = asyncio.run(director_read())
     assert visible.items == [] and references == []
     result = client.get("/api/v1/library/search", params={"q": "修订手记"})
     assert result.status_code == 200, result.text
     [internal] = result.json()
     assert internal["permission"] == "internal_only" and internal["text"] == "修订手记正文"
+
+
+def test_delayed_cloud_enable_cannot_reverse_a_later_revocation(library_http):
+    client, _, _, workspace, _ = library_http
+    project = _project(client, workspace, "合成馆藏制作")
+    headers = {CSRF_HEADER: _csrf(client)}
+    path = f"/api/v1/projects/{project}/library/cloud-access"
+
+    initial = client.get(path)
+    assert initial.status_code == 200, initial.text
+    assert initial.json() == {"allow_external_cloud": False, "permission_revision": 1}
+    enable = {"allow_external_cloud": True, "expected_permission_revision": 1}
+    first = client.put(path, headers=headers, json=enable)
+    assert first.status_code == 200, first.text
+    assert first.json() == {"allow_external_cloud": True, "permission_revision": 2}
+    assert client.put(path, headers=headers, json=enable).json() == first.json()
+    disabled = client.put(
+        path, headers=headers,
+        json={"allow_external_cloud": False, "expected_permission_revision": 2},
+    )
+    assert disabled.status_code == 200 and disabled.json() == {
+        "allow_external_cloud": False, "permission_revision": 3,
+    }
+    assert client.put(path, headers=headers, json=enable).status_code == 409
+    assert client.get(path).json() == disabled.json()
 
 
 def test_project_upload_and_parsing_stays_outside_institution_and_other_projects(library_http):
@@ -259,10 +291,11 @@ def test_shared_institution_items_require_switching_to_their_workspace_to_edit(l
 
     for kind, source_id in (("knowledge", note["entry_id"]), ("public_asset", media.id)):
         permission = f"/api/v1/library/items/{kind}/{source_id}/permission"
-        payload = {"permission": "internal_only", "expected_permission": "ai_reference"}
+        payload = {"permission": "internal_only", "expected_permission_revision": 1}
         assert client.put(permission, headers=elsewhere, json=payload).status_code == 404
         restored = client.put(permission, headers=headers, json=payload)
-        assert restored.status_code == 200 and restored.json() == "internal_only"
+        assert restored.status_code == 200
+        assert restored.json() == {"permission": "internal_only", "permission_revision": 2}
 
     assert client.post(f"{note_path}/revisions", headers=headers, json=update).status_code == 201
     assert client.patch(media_path, headers=headers, json=withdrawal).status_code == 200

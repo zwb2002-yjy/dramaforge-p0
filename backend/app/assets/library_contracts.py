@@ -44,6 +44,7 @@ class LibraryItem(BaseModel):
     title: str
     tags: list[str] = Field(default_factory=list)
     permission: LibraryPermission
+    permission_revision: int
     status: str
     version: int
     media_type: str | None = None

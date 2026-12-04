@@ -52,6 +52,7 @@ from app.api.schemas.knowledge import (
     LibraryChunkPage,
     LibraryItemPage,
     LibraryPermissionChange,
+    LibraryPermissionRead,
     ProjectCloudAccess,
     ProjectCloudAccessChange,
     ProjectFileRead,
@@ -306,7 +307,7 @@ async def append_knowledge_revision(
             _notes(body.public_source_notes) if body.public_source_notes is not None else None
         ),
         source_links=_links(body.source_links),
-        operation=body.operation, tags=body.tags, allow_ai=body.allow_ai,
+        operation=body.operation, tags=body.tags,
         request_key=body.request_key,
     )
     await session.commit()
@@ -2005,7 +2006,7 @@ async def read_library_original(
     return response
 
 
-@router.put("/library/items/{kind}/{source_id}/permission", response_model=LibraryPermission)
+@router.put("/library/items/{kind}/{source_id}/permission", response_model=LibraryPermissionRead)
 async def update_library_permission(
     kind: LibraryKind,
     source_id: UUID,
@@ -2014,19 +2015,22 @@ async def update_library_permission(
     session: SessionDep,
     _: CsrfDep,
     project_id: UUID | None = None,
-) -> LibraryPermission:
+) -> LibraryPermissionRead:
     if project_id is not None:
         await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     elif kind in ("project_file", "research"):
         raise NotFoundError("project not found")
-    allowed = await SourcePermissions(session, actor=user).put(
+    state = await SourcePermissions(session, actor=user).put_state(
         kind,
         source_id,
         allow_ai=body.permission == "ai_reference",
-        expected_allow_ai=body.expected_permission == "ai_reference",
+        expected_permission_revision=body.expected_permission_revision,
     )
     await session.commit()
-    return "ai_reference" if allowed else "internal_only"
+    return LibraryPermissionRead(
+        permission="ai_reference" if state.allow_ai else "internal_only",
+        permission_revision=state.permission_revision,
+    )
 
 
 @router.get("/projects/{project_id}/library/cloud-access", response_model=ProjectCloudAccess)
@@ -2036,7 +2040,11 @@ async def read_library_cloud_access(
     session: SessionDep,
 ) -> ProjectCloudAccess:
     _, policy = await _policy(project_id, user, session)
-    return ProjectCloudAccess(allow_external_cloud=await policy.get_allow_external_cloud())
+    state = await policy.get_cloud_state()
+    return ProjectCloudAccess(
+        allow_external_cloud=state.allow_external_cloud,
+        permission_revision=state.permission_revision,
+    )
 
 
 @router.put("/projects/{project_id}/library/cloud-access", response_model=ProjectCloudAccess)
@@ -2048,9 +2056,12 @@ async def change_library_cloud_access(
     _: CsrfDep,
 ) -> ProjectCloudAccess:
     _project, policy = await _policy(project_id, user, session)
-    allowed = await policy.set_allow_external_cloud(
+    state = await policy.set_cloud_state(
         allow_external_cloud=body.allow_external_cloud,
-        expected_allow_external_cloud=body.expected_allow_external_cloud,
+        expected_permission_revision=body.expected_permission_revision,
     )
     await session.commit()
-    return ProjectCloudAccess(allow_external_cloud=allowed)
+    return ProjectCloudAccess(
+        allow_external_cloud=state.allow_external_cloud,
+        permission_revision=state.permission_revision,
+    )

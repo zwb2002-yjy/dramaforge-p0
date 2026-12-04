@@ -184,6 +184,7 @@ class LibraryService:
             source_id=entry.id, revision_id=revision.id, scope="institution", kind="knowledge",
             title=revision.title, tags=revision.tags,
             permission="ai_reference" if entry.allow_ai else "internal_only",
+            permission_revision=entry.ai_permission_revision,
             status=revision.publication_status, version=revision.result_entry_version,
             media_type=original.mime_type if original is not None else None,
             has_original=original is not None, can_edit=entry.workspace_id == self._workspace_id,

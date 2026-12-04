@@ -49,7 +49,6 @@ class KnowledgeAppend(BaseModel):
     title: str = Field(min_length=1, max_length=240)
     body: dict[str, object]
     allowed_uses: list[str] | None = Field(default=None, max_length=20)
-    allow_ai: bool | None = None
     tags: list[str] | None = Field(default=None, max_length=20)
     public_source_notes: list[SourceNoteInput] | None = Field(default=None, max_length=20)
     source_links: list[SourceLinkWrite] = Field(default_factory=list, max_length=20)
@@ -574,13 +573,20 @@ class LibraryChunkPage(BaseModel):
 class LibraryPermissionChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     permission: LibraryPermission
-    expected_permission: LibraryPermission
+    expected_permission_revision: int = Field(ge=1, strict=True)
+
+
+class LibraryPermissionRead(BaseModel):
+    permission: LibraryPermission
+    permission_revision: int
 
 
 class ProjectCloudAccess(BaseModel):
     allow_external_cloud: bool
+    permission_revision: int
 
 
-class ProjectCloudAccessChange(ProjectCloudAccess):
+class ProjectCloudAccessChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    expected_allow_external_cloud: bool
+    allow_external_cloud: bool
+    expected_permission_revision: int = Field(ge=1, strict=True)
