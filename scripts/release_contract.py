@@ -22,12 +22,14 @@ SEMVER_RE = re.compile(
     r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
 )
 SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+REVISION_RE = re.compile(r"[0-9]{4}_[a-z][a-z0-9_]{0,26}")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 RELEASE_IDENTITY = (
     "DRAMAFORGE_VERSION",
     "DRAMAFORGE_SOURCE_COMMIT",
     "DRAMAFORGE_BACKEND_IMAGE",
     "DRAMAFORGE_FRONTEND_IMAGE",
+    "DRAMAFORGE_PROXY_IMAGE",
 )
 
 
@@ -55,29 +57,32 @@ def bundle_identity(root: Path, *, offline: bool) -> tuple[dict[str, Any], dict[
             raise ReleaseContractError("invalid or duplicate release.env key")
         values[key] = value
 
-    version, source, backend, frontend = RELEASE_IDENTITY
+    version, source, *image_keys = RELEASE_IDENTITY
     expected_keys = {*RELEASE_IDENTITY}
     if offline:
-        expected_keys.update((backend + "_ID", frontend + "_ID"))
+        expected_keys.update(key + "_ID" for key in image_keys)
     if (
         set(values) != expected_keys
         or manifest.get("product") != "DramaForge"
-        or manifest.get("schema_version") != 1
+        or manifest.get("schema_version") != 2
         or not SEMVER_RE.fullmatch(values[version])
         or not SOURCE_COMMIT_RE.fullmatch(values[source])
         or manifest.get("version") != values[version]
         or manifest.get("source_commit") != values[source]
-        or not re.fullmatch(r"[0-9]{8}_[0-9]{4}", str(manifest.get("migration_head")))
+        or not REVISION_RE.fullmatch(str(manifest.get("migration_head")))
     ):
         raise ReleaseContractError("invalid release identity")
     images = manifest.get("images")
-    if not isinstance(images, dict):
+    if not isinstance(images, dict) or set(images) != {"backend", "frontend", "proxy"}:
         raise ReleaseContractError("invalid image identities")
-    for role, key in (("backend", backend), ("frontend", frontend)):
+    for role, key in zip(("backend", "frontend", "proxy"), image_keys, strict=True):
         image = images.get(role)
         if (
             not isinstance(image, dict)
-            or not all(isinstance(image.get(field), str) for field in ("name", "tag", "digest", "offline_id"))
+            or not all(
+                isinstance(image.get(field), str)
+                for field in ("name", "tag", "digest", "offline_id")
+            )
             or not image["name"]
             or not image["tag"]
             or not DIGEST_RE.fullmatch(image["digest"])
@@ -87,8 +92,11 @@ def bundle_identity(root: Path, *, offline: bool) -> tuple[dict[str, Any], dict[
         reference = image["name"] + (":" + image["tag"] if offline else "@" + image["digest"])
         if values[key] != reference or (offline and values[key + "_ID"] != image["offline_id"]):
             raise ReleaseContractError(f"{role} release image and manifest disagree")
-    if any(images["backend"][field] == images["frontend"][field] for field in ("digest", "offline_id")):
-        raise ReleaseContractError("backend and frontend must use distinct images")
+    if any(
+        len({im[field] for im in images.values()}) != len(images)
+        for field in ("digest", "offline_id")
+    ):
+        raise ReleaseContractError("release components must use distinct images")
     return manifest, {key: values[key] for key in RELEASE_IDENTITY}
 
 
@@ -98,7 +106,9 @@ def _python_version(path: Path) -> str:
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        if not any(isinstance(target, ast.Name) and target.id == "__version__" for target in targets):
+        if not any(
+            isinstance(target, ast.Name) and target.id == "__version__" for target in targets
+        ):
             continue
         value = node.value
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
@@ -136,9 +146,7 @@ def collect_versions(repo_root: Path) -> dict[str, str]:
     backend_project = tomllib.loads(
         (repo_root / "backend" / "pyproject.toml").read_text(encoding="utf-8")
     )
-    backend_lock = tomllib.loads(
-        (repo_root / "backend" / "uv.lock").read_text(encoding="utf-8")
-    )
+    backend_lock = tomllib.loads((repo_root / "backend" / "uv.lock").read_text(encoding="utf-8"))
     frontend_package = _read_json(repo_root / "frontend" / "package.json")
     frontend_lock = _read_json(repo_root / "frontend" / "package-lock.json")
 
@@ -204,25 +212,40 @@ def build_manifest(
     frontend_tag: str,
     frontend_digest: str,
     frontend_offline_id: str,
+    proxy_image: str,
+    proxy_tag: str,
+    proxy_digest: str,
+    proxy_offline_id: str,
     published: bool,
 ) -> dict[str, Any]:
     if not SEMVER_RE.fullmatch(version):
         raise ReleaseContractError(f"manifest version is not SemVer: {version}")
     if not SOURCE_COMMIT_RE.fullmatch(source_commit):
         raise ReleaseContractError("source_commit must be the exact lowercase 40-character Git SHA")
-    for label, digest in (("backend", backend_digest), ("frontend", frontend_digest)):
+    for label, digest in (
+        ("backend", backend_digest),
+        ("frontend", frontend_digest),
+        ("proxy", proxy_digest),
+    ):
         if not DIGEST_RE.fullmatch(digest):
             raise ReleaseContractError(f"{label} digest is not an immutable sha256 digest")
-    for label, image_id in (("backend", backend_offline_id), ("frontend", frontend_offline_id)):
+    for label, image_id in (
+        ("backend", backend_offline_id),
+        ("frontend", frontend_offline_id),
+        ("proxy", proxy_offline_id),
+    ):
         if not DIGEST_RE.fullmatch(image_id):
             raise ReleaseContractError(f"{label} offline image ID is not an immutable sha256 ID")
-    if backend_digest == frontend_digest or backend_offline_id == frontend_offline_id:
-        raise ReleaseContractError("backend and frontend must use distinct images")
-    if not re.fullmatch(r"[0-9]{8}_[0-9]{4}", migration_head):
+    if (
+        len({backend_digest, frontend_digest, proxy_digest}) != 3
+        or len({backend_offline_id, frontend_offline_id, proxy_offline_id}) != 3
+    ):
+        raise ReleaseContractError("release components must use distinct images")
+    if not REVISION_RE.fullmatch(migration_head):
         raise ReleaseContractError(f"unexpected Alembic migration head: {migration_head}")
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "product": "DramaForge",
         "version": version,
         "source_commit": source_commit,
@@ -241,11 +264,18 @@ def build_manifest(
                 "digest": frontend_digest,
                 "offline_id": frontend_offline_id,
             },
+            "proxy": {
+                "name": proxy_image,
+                "tag": proxy_tag,
+                "digest": proxy_digest,
+                "offline_id": proxy_offline_id,
+            },
         },
         "sbom": [
             "dramaforge-source.spdx.json",
             "dramaforge-backend.spdx.json",
             "dramaforge-frontend.spdx.json",
+            "dramaforge-proxy.spdx.json",
         ],
         "deployment_scope": {
             "mode": "self-hosted single-owner Docker",
@@ -281,6 +311,10 @@ def _parser() -> argparse.ArgumentParser:
     manifest.add_argument("--frontend-tag", required=True)
     manifest.add_argument("--frontend-digest", required=True)
     manifest.add_argument("--frontend-offline-id", required=True)
+    manifest.add_argument("--proxy-image", required=True)
+    manifest.add_argument("--proxy-tag", required=True)
+    manifest.add_argument("--proxy-digest", required=True)
+    manifest.add_argument("--proxy-offline-id", required=True)
     manifest.add_argument("--published", action="store_true")
     manifest.add_argument("--output-file", type=Path, required=True)
     return parser
@@ -314,6 +348,10 @@ def main(argv: list[str] | None = None) -> int:
             frontend_tag=args.frontend_tag,
             frontend_digest=args.frontend_digest,
             frontend_offline_id=args.frontend_offline_id,
+            proxy_image=args.proxy_image,
+            proxy_tag=args.proxy_tag,
+            proxy_digest=args.proxy_digest,
+            proxy_offline_id=args.proxy_offline_id,
             published=args.published,
         )
         args.output_file.write_text(

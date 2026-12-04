@@ -22,7 +22,7 @@ $sha = (git -C $repo rev-parse HEAD).Trim()
 $bundleCommon = @('docker-compose.yml', 'docker-compose.offline.yml', '.env.example',
     'install.ps1', 'install.sh', 'LICENSE', 'NOTICE')
 $bundleScripts = @('release_contract.py', 'maintenance_cold_backup.py', 'upgrade_release.py', 'p0_backup_restore.py', 'evidence_context.py')
-$litellmFiles = @('config.yaml', 'proxy_policy.py', 'context_budget.py', 'transport_policy.py', 'bootstrap_keys.py')
+$litellmFiles = @('config.yaml', 'proxy_policy.py', 'context_budget.py', 'transport_policy.py')
 $sourceInputs = @('backend', 'frontend', 'infra',
     'scripts/quality_output.ps1', 'scripts/verify_offline_install.ps1') + $bundleCommon +
     @($bundleScripts | ForEach-Object { "scripts/$_" })
@@ -66,6 +66,7 @@ New-Item -ItemType Directory -Force -Path $bundle, (Join-Path $bundle "infra\lit
 
 $backendImage = "dramaforge-backend:$tag"
 $frontendImage = "dramaforge-frontend:$tag"
+$proxyImage = "dramaforge-proxy:$tag"
 
 if (-not $SkipBuild) {
     Write-Host "`n== building the exact candidate images =="
@@ -73,6 +74,8 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw "backend image build failed" }
     docker build -f frontend/Dockerfile --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $frontendImage frontend
     if ($LASTEXITCODE -ne 0) { throw "frontend image build failed" }
+    docker build --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $proxyImage infra/litellm
+    if ($LASTEXITCODE -ne 0) { throw "proxy image build failed" }
 }
 
 Write-Host "`n== assembling the offline bundle =="
@@ -83,22 +86,23 @@ New-Item -ItemType Directory -Force (Join-Path $bundle 'scripts') | Out-Null
 foreach ($file in $bundleScripts) {
     Copy-Item -LiteralPath (Join-Path $repo "scripts/$file") -Destination (Join-Path $bundle "scripts/$file")
 }
+New-Item -ItemType Directory -Force (Join-Path $bundle 'infra/postgres') | Out-Null
+Copy-Item -LiteralPath (Join-Path $repo 'infra/postgres/init.sql') (Join-Path $bundle 'infra/postgres/init.sql')
 foreach ($file in $litellmFiles) {
     Copy-Item (Join-Path $repo "infra\litellm\$file") (Join-Path $bundle "infra\litellm\$file") -Force
 }
 
 $runtimeImages = @(
-    $backendImage, $frontendImage,
+    $backendImage, $frontendImage, $proxyImage,
     "postgres:15-alpine", "redis:7-alpine",
-    "quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z",
-    "ghcr.io/berriai/litellm:v1.96.0@sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672"
+    "quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z"
 )
 foreach ($image in $runtimeImages) {
     docker image inspect $image > $null 2>&1
     if ($LASTEXITCODE -ne 0) { throw "runtime image missing locally: $image" }
 }
 $imageIds = @{}
-foreach ($image in @($backendImage, $frontendImage)) {
+foreach ($image in @($backendImage, $frontendImage, $proxyImage)) {
     $artifact = docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.version"}}' $image
     $id, $revision, $declaredVersion = $artifact -split ' ', 3
     if ($LASTEXITCODE -ne 0 -or $id -cnotmatch '^sha256:[0-9a-f]{64}$' -or $revision -cne $sha -or $declaredVersion -cne $Version) {
@@ -108,6 +112,7 @@ foreach ($image in @($backendImage, $frontendImage)) {
 }
 $backendDigest = $imageIds[$backendImage]
 $frontendDigest = $imageIds[$frontendImage]
+$proxyDigest = $imageIds[$proxyImage]
 
 $headsOutput = docker run --rm --network none --pull never -v "${repo}:/workspace" -w /workspace/backend $backendDigest python -c @"
 from alembic.config import Config
@@ -128,6 +133,7 @@ docker run --rm --network none --pull never -v "${repo}:/workspace" -w /workspac
     --version $Version --source-commit $sha --migration-head $migrationHead `
     --backend-image "dramaforge-backend" --backend-tag $tag --backend-digest $backendDigest --backend-offline-id $backendDigest `
     --frontend-image "dramaforge-frontend" --frontend-tag $tag --frontend-digest $frontendDigest --frontend-offline-id $frontendDigest `
+    --proxy-image "dramaforge-proxy" --proxy-tag $tag --proxy-digest $proxyDigest --proxy-offline-id $proxyDigest `
     --output-file "/workspace/$($manifestPath.Replace($repo + '\', '').Replace('\', '/'))"
 if ($LASTEXITCODE -ne 0) { throw "release manifest generation failed" }
 Copy-Item $manifestPath (Join-Path $bundle "release-manifest.json") -Force
@@ -138,7 +144,9 @@ $envLines = @(
     "DRAMAFORGE_BACKEND_IMAGE=$backendImage",
     "DRAMAFORGE_FRONTEND_IMAGE=$frontendImage",
     "DRAMAFORGE_BACKEND_IMAGE_ID=$backendDigest",
-    "DRAMAFORGE_FRONTEND_IMAGE_ID=$frontendDigest"
+    "DRAMAFORGE_PROXY_IMAGE=$proxyImage",
+    "DRAMAFORGE_FRONTEND_IMAGE_ID=$frontendDigest",
+    "DRAMAFORGE_PROXY_IMAGE_ID=$proxyDigest"
 )
 # BOM-free: the installer keeps the first parsed key as-is, so a BOM there hides
 # DRAMAFORGE_VERSION from it.
@@ -209,7 +217,7 @@ $probe = "df-env-probe-$invocation"
 $existingProbe = @(docker ps -aq --filter "name=^/$probe`$")
 if ($LASTEXITCODE -ne 0 -or $existingProbe.Count -gt 0) { throw "Environment rendering container already exists or could not be inspected: $probe" }
 docker create --name $probe --network none --pull never $backendDigest sh -c `
-    "python -m app.install_env --version $Version --source-commit $sha --backend-image $backendDigest --frontend-image $frontendDigest < /tmp/template.env" | Out-Null
+    "python -m app.install_env --version $Version --source-commit $sha --backend-image $backendDigest --frontend-image $frontendDigest --proxy-image $proxyDigest < /tmp/template.env" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "could not create the env rendering container" }
 $OwnProbe = $true
 docker cp (Join-Path $bundle ".env.example") "${probe}:/tmp/template.env"
@@ -253,9 +261,7 @@ try {
 }
 
 Write-Host "`n== asserting the installed stack =="
-# The three initialization jobs must exit 0; every
-# long-running service must report healthy.
-$oneShotServices = @("migrate", "database-bootstrap", "litellm-bootstrap")
+# Every service declares a readiness check, including its startup initialization.
 $deadline = (Get-Date).AddMinutes(6)
 $healthy = $false
 $finalState = @()
@@ -291,10 +297,6 @@ while ((Get-Date) -lt $deadline) {
     } | ForEach-Object { "unexpected service or replica count: $($_.Name) ($($_.Count))" })
     foreach ($row in $finalState) {
         $service = $row.Service; $state = $row.State; $health = $row.Health; $exitCode = $row.ExitCode
-        if ($oneShotServices -contains $service) {
-            if ($state -ne "exited" -or $exitCode -ne 0) { $problems += "$service state=$state exit=$exitCode" }
-            continue
-        }
         if ($state -ne "running" -or $health -ne "healthy") { $problems += "$service state=$state health=$health" }
     }
     if ($finalState.Count -gt 0 -and $problems.Count -eq 0) { $healthy = $true; break }
@@ -302,11 +304,11 @@ while ((Get-Date) -lt $deadline) {
 }
 $finalState | ForEach-Object { Write-Host "  $($_.Service) $($_.State) $($_.Health) $($_.ExitCode)" }
 $actualImages = [ordered]@{}
-foreach ($service in @('api','dispatcher','frontend','litellm-network','migrate','worker-default','worker-director','worker-heavy')) {
+foreach ($service in @('api','worker','frontend','litellm')) {
     $row = @($finalState | Where-Object { $_.Service -eq $service })
     if ($row.Count -ne 1) { throw "Could not identify the installed application container: $service" }
     $actual = docker inspect --format '{{.Image}}' $row[0].ID
-    $expected = if ($service -eq 'frontend') { $frontendDigest } else { $backendDigest }
+    $expected = if ($service -eq 'frontend') { $frontendDigest } elseif ($service -eq 'litellm') { $proxyDigest } else { $backendDigest }
     if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Installed application image mismatch: $service" }
     $actualImages[$service] = $actual
 }
@@ -329,6 +331,7 @@ $evidence = [ordered]@{
     image_tag               = $tag
     migration_head          = $migrationHead
     backend_image           = $backendImage
+    proxy_image             = $proxyImage
     frontend_image          = $frontendImage
     application_image_ids   = $actualImages
     images_tar_bytes        = $tarBytes

@@ -18,7 +18,6 @@ from collections.abc import Callable
 GENERATORS: dict[str, Callable[[], str]] = {
     "POSTGRES_PASSWORD": lambda: secrets.token_urlsafe(32),
     "POSTGRES_APP_PASSWORD": lambda: secrets.token_urlsafe(32),
-    "DIRECTOR_CHECKPOINT_PASSWORD": lambda: secrets.token_urlsafe(32),
     "MINIO_ROOT_PASSWORD": lambda: secrets.token_urlsafe(32),
     "LITELLM_DB_PASSWORD": lambda: secrets.token_urlsafe(32),
     "SESSION_SECRET": lambda: secrets.token_urlsafe(48),
@@ -31,16 +30,7 @@ GENERATORS: dict[str, Callable[[], str]] = {
 }
 
 SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
-APPLICATION_BACKEND_SERVICES = (
-    "api",
-    "dispatcher",
-    "litellm-network",
-    "maintenance",
-    "migrate",
-    "worker-default",
-    "worker-director",
-    "worker-heavy",
-)
+APPLICATION_BACKEND_SERVICES = ("api", "worker")
 
 
 def _replace_values(template: str, replacements: dict[str, str]) -> str:
@@ -66,6 +56,7 @@ def render_new_env(
     source_commit: str,
     backend_image: str,
     frontend_image: str,
+    proxy_image: str,
 ) -> str:
     if not SOURCE_COMMIT_RE.fullmatch(source_commit):
         raise ValueError("source commit must be an exact lowercase 40-character Git SHA")
@@ -77,26 +68,26 @@ def render_new_env(
                 "postgresql+asyncpg://dramaforge_app:"
                 f"{generated['POSTGRES_APP_PASSWORD']}@localhost:5432/dramaforge"
             ),
-            "DIRECTOR_CHECKPOINT_DATABASE_URL": (
-                "postgresql://dramaforge_director_checkpoint:"
-                f"{generated['DIRECTOR_CHECKPOINT_PASSWORD']}@localhost:5432/dramaforge"
-            ),
             "MINIO_SECRET_KEY": generated["MINIO_ROOT_PASSWORD"],
             "DRAMAFORGE_VERSION": version,
             "DRAMAFORGE_SOURCE_COMMIT": source_commit,
             "DRAMAFORGE_BACKEND_IMAGE": backend_image,
             "DRAMAFORGE_FRONTEND_IMAGE": frontend_image,
+            "DRAMAFORGE_PROXY_IMAGE": proxy_image,
         }
     )
     return _replace_values(template, generated)
 
 
-def check_compose_images(config: object, *, backend_image: str, frontend_image: str) -> None:
+def check_compose_images(
+    config: object, *, backend_image: str, frontend_image: str, proxy_image: str
+) -> None:
     services = config.get("services") if isinstance(config, dict) else None
     if not isinstance(services, dict):
         raise ValueError("Compose did not resolve release services")
     expected = dict.fromkeys(APPLICATION_BACKEND_SERVICES, backend_image)
     expected["frontend"] = frontend_image
+    expected["litellm"] = proxy_image
     wrong = [
         service
         for service, image in expected.items()
@@ -113,6 +104,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-commit")
     parser.add_argument("--backend-image", required=True)
     parser.add_argument("--frontend-image", required=True)
+    parser.add_argument("--proxy-image", required=True)
     return parser
 
 
@@ -125,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.load(sys.stdin),
                 backend_image=args.backend_image,
                 frontend_image=args.frontend_image,
+                proxy_image=args.proxy_image,
             )
             return 0
         if args.version is None or args.source_commit is None:
@@ -135,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             source_commit=args.source_commit,
             backend_image=args.backend_image,
             frontend_image=args.frontend_image,
+            proxy_image=args.proxy_image,
         )
     except ValueError as exc:
         print(f"environment initialization failed: {exc}", file=sys.stderr)

@@ -33,6 +33,11 @@ def test_bundle_refuses_changed_script_before_loading_images(upgrade, tmp_path):
         "docker-compose.yml",
         "docker-compose.offline.yml",
         "images.tar.gz",
+        "infra/postgres/init.sql",
+        "infra/litellm/config.yaml",
+        "infra/litellm/proxy_policy.py",
+        "infra/litellm/context_budget.py",
+        "infra/litellm/transport_policy.py",
         "scripts/release_contract.py",
         "scripts/upgrade_release.py",
         "scripts/maintenance_cold_backup.py",
@@ -42,6 +47,7 @@ def test_bundle_refuses_changed_script_before_loading_images(upgrade, tmp_path):
     (tmp_path / "scripts").mkdir()
     checksum = hashlib.sha256(b"frozen").hexdigest()
     for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(b"frozen")
     (tmp_path / "BUNDLE_SHA256SUMS").write_text("".join(f"{checksum}  ./{n}\n" for n in names))
     (tmp_path / "scripts/upgrade_release.py").write_text("changed")
@@ -52,8 +58,8 @@ def test_bundle_refuses_changed_script_before_loading_images(upgrade, tmp_path):
 def test_signal_is_selected_for_the_existing_container(upgrade, monkeypatch):
     sent = []
     monkeypatch.setattr(upgrade.cold, "_docker", lambda *args: sent.append(args))
-    assert upgrade.cold._stop_writer({"service": "dispatcher", "id": "old-live-id"}) == {0, 130}
-    assert sent == [("stop", "--signal", "SIGINT", "--time", "75", "old-live-id")]
+    assert upgrade.cold._stop_writer({"service": "worker", "id": "old-live-id"}) == {0, 143}
+    assert sent == [("stop", "--time", "75", "old-live-id")]
     assert 137 not in upgrade.cold._stop_writer({"service": "api", "id": "other-id"})
 
 
@@ -135,8 +141,10 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
     media.mkdir()
     src, dst = "a" * 40, "b" * 40
     source_image, source_gateway, image, gateway = ["sha256:" + value * 64 for value in "cdef"]
-    old = dict(zip(upgrade.IDENTITY, ("old", src, "image-old", "ui-old"), strict=True))
-    target = dict(zip(upgrade.IDENTITY, ("new", dst, "image-new", "ui-new"), strict=True))
+    old = dict(zip(upgrade.IDENTITY, ("old", src, "image-old", "ui-old", "proxy-old"), strict=True))
+    target = dict(
+        zip(upgrade.IDENTITY, ("new", dst, "image-new", "ui-new", "proxy-new"), strict=True)
+    )
     (bundle / ".env").write_text(upgrade.replace_env("BYOK_FERNET_KEY=original\n", old))
     state = tmp_path / "state"
     state.mkdir()
@@ -170,6 +178,8 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
     images = {
         "image-old": source_image,
         "ui-old": source_gateway,
+        "proxy-old": "sha256:" + "1" * 64,
+        "proxy-new": "sha256:" + "2" * 64,
         "image-new": image,
         "ui-new": gateway,
     }
@@ -178,7 +188,7 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
     monkeypatch.setattr(
         upgrade, "image_identity", lambda reference, *a: images.get(reference, reference)
     )
-    monkeypatch.setattr(upgrade, "gateway", lambda *a: None)
+    monkeypatch.setattr(upgrade, "require_running_image", lambda *a: None)
     monkeypatch.setattr(upgrade, "app_read_probe", lambda *a: {"checkpoint": True})
     monkeypatch.setattr(
         upgrade, "recovery_facts", lambda *a: {"pending": "same", "control_epochs": "same"}
@@ -200,31 +210,33 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
         current = upgrade.env_values(env_file.read_text())
         if args[:2] == ("config", "--hash"):
             return ""
-        if args[:3] == ("--profile", "maintenance", "config"):
+        if args[:3] == ("config", "--format", "json"):
             services = {
                 service: {"image": current[upgrade.IDENTITY[2]]}
                 for service in upgrade.BACKEND_SERVICES
             }
             services["frontend"] = {"image": current[upgrade.IDENTITY[3]]}
+            services["litellm"] = {"image": current[upgrade.IDENTITY[4]]}
             if failure == "source-image" and current[upgrade.IDENTITY[1]] == src:
-                del services["maintenance"]
+                del services["worker"]
             if failure == "candidate-image" and current[upgrade.IDENTITY[1]] == dst:
                 services["api"]["image"] = source_image
             return json.dumps({"services": {**services, "redis": {}}})
         if args[0] == "up":
             pinned = json.loads(paths[-1].read_text())["services"]
-            requested = upgrade.app_services(
-                current[upgrade.IDENTITY[2]], current[upgrade.IDENTITY[3]]
-            )
+            requested = upgrade.app_services(*(current[key] for key in upgrade.IDENTITY[2:]))
             assert set(pinned) == requested.keys()
             assert pinned == {
                 role: {"image": chosen, "pull_policy": "never"}
                 for role, chosen in requested.items()
             }
-            assert "postgres" not in pinned and "litellm" not in pinned
-        if args[-1] == "migrate":
+            assert (
+                "postgres" not in pinned
+                and pinned["litellm"]["image"] == current[upgrade.IDENTITY[4]]
+            )
+        if args[-3:] == ("api", "-m", "app.prepare_database"):
             assert "verified" in events
-            pinned = json.loads(paths[-1].read_text())["services"]["migrate"]
+            pinned = json.loads(paths[-1].read_text())["services"]["api"]
             assert pinned == {"image": image, "pull_policy": "never"}
             installed = upgrade.env_values((bundle / ".env").read_text())
             assert installed["DRAMAFORGE_SOURCE_COMMIT"] == src

@@ -114,7 +114,6 @@ jobs:
     env:
       POSTGRES_PASSWORD: release-compose-postgres-password
       POSTGRES_APP_PASSWORD: release-compose-app-password
-      DIRECTOR_CHECKPOINT_PASSWORD: release-compose-checkpoint-password
       MINIO_ROOT_PASSWORD: release-compose-minio-password
       LITELLM_DB_PASSWORD: release-compose-litellm-db-password
       LITELLM_MASTER_KEY: sk-release-compose-master-key
@@ -139,6 +138,7 @@ jobs:
           set -euo pipefail
           echo "backend=ghcr.io/${GITHUB_REPOSITORY,,}-backend" >> "$GITHUB_OUTPUT"
           echo "frontend=ghcr.io/${GITHUB_REPOSITORY,,}-frontend" >> "$GITHUB_OUTPUT"
+          echo "proxy=ghcr.io/${GITHUB_REPOSITORY,,}-proxy" >> "$GITHUB_OUTPUT"
           echo "sha_tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
@@ -151,6 +151,7 @@ jobs:
         env:
           BACKEND_IMAGE: ${{ steps.image.outputs.backend }}
           FRONTEND_IMAGE: ${{ steps.image.outputs.frontend }}
+          PROXY_IMAGE: ${{ steps.image.outputs.proxy }}
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: |
           docker build \
@@ -161,10 +162,15 @@ jobs:
             --build-arg "DRAMAFORGE_VERSION=$DRAMAFORGE_VERSION" \
             --build-arg "DRAMAFORGE_SOURCE_COMMIT=$DRAMAFORGE_SOURCE_COMMIT" \
             --tag "$FRONTEND_IMAGE:$IMAGE_TAG" frontend
+          docker build \
+            --build-arg "DRAMAFORGE_VERSION=$DRAMAFORGE_VERSION" \
+            --build-arg "DRAMAFORGE_SOURCE_COMMIT=$DRAMAFORGE_SOURCE_COMMIT" \
+            --tag "$PROXY_IMAGE:$IMAGE_TAG" infra/litellm
       - name: Smoke exact Compose candidate
         env:
           DRAMAFORGE_BACKEND_IMAGE: ${{ steps.image.outputs.backend }}:${{ steps.image.outputs.tag }}
           DRAMAFORGE_FRONTEND_IMAGE: ${{ steps.image.outputs.frontend }}:${{ steps.image.outputs.tag }}
+          DRAMAFORGE_PROXY_IMAGE: ${{ steps.image.outputs.proxy }}:${{ steps.image.outputs.tag }}
         run: |
           docker compose up -d --wait
           curl --fail --show-error --retry 10 --retry-delay 2 http://127.0.0.1:8080/gateway-health
@@ -179,11 +185,13 @@ jobs:
         env:
           BACKEND_IMAGE: ${{ steps.image.outputs.backend }}
           FRONTEND_IMAGE: ${{ steps.image.outputs.frontend }}
+          PROXY_IMAGE: ${{ steps.image.outputs.proxy }}
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
         shell: bash
         run: |
           echo "backend=$(docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE:$IMAGE_TAG")" >> "$GITHUB_OUTPUT"
           echo "frontend=$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE:$IMAGE_TAG")" >> "$GITHUB_OUTPUT"
+          echo "proxy=$(docker image inspect --format '{{.Id}}' "$PROXY_IMAGE:$IMAGE_TAG")" >> "$GITHUB_OUTPUT"
       - uses: anchore/sbom-action@v0
         with:
           path: .
@@ -201,6 +209,12 @@ jobs:
           image: ${{ steps.image.outputs.frontend }}:${{ steps.image.outputs.tag }}
           format: spdx-json
           output-file: dramaforge-frontend.spdx.json
+          upload-artifact: false
+      - uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.image.outputs.proxy }}:${{ steps.image.outputs.tag }}
+          format: spdx-json
+          output-file: dramaforge-proxy.spdx.json
           upload-artifact: false
       - uses: docker/login-action@v4
         if: startsWith(github.ref, 'refs/tags/v')
@@ -240,6 +254,22 @@ jobs:
             DRAMAFORGE_SOURCE_COMMIT=${{ github.sha }}
           provenance: mode=max
           sbom: true
+      - name: Publish multi-platform proxy image
+        id: proxy-push
+        uses: docker/build-push-action@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          context: infra/litellm
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.image.outputs.proxy }}:${{ steps.image.outputs.tag }}
+            ${{ steps.image.outputs.proxy }}:${{ steps.image.outputs.sha_tag }}
+          build-args: |
+            DRAMAFORGE_VERSION=${{ needs.verify-release-source.outputs.version }}
+            DRAMAFORGE_SOURCE_COMMIT=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
       - name: Select manifest digests
         id: manifest-digests
         shell: bash
@@ -247,21 +277,27 @@ jobs:
           PUBLISHED: ${{ steps.image.outputs.published }}
           LOCAL_BACKEND: ${{ steps.local-digests.outputs.backend }}
           LOCAL_FRONTEND: ${{ steps.local-digests.outputs.frontend }}
+          LOCAL_PROXY: ${{ steps.local-digests.outputs.proxy }}
           PUSHED_BACKEND: ${{ steps.backend-push.outputs.digest }}
           PUSHED_FRONTEND: ${{ steps.frontend-push.outputs.digest }}
+          PUSHED_PROXY: ${{ steps.proxy-push.outputs.digest }}
         run: |
           set -euo pipefail
           if [[ "$PUBLISHED" == "true" ]]; then
             backend="$PUSHED_BACKEND"
             frontend="$PUSHED_FRONTEND"
+            proxy="$PUSHED_PROXY"
           else
             backend="$LOCAL_BACKEND"
             frontend="$LOCAL_FRONTEND"
+            proxy="$LOCAL_PROXY"
           fi
           [[ "$backend" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$frontend" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$proxy" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+          echo "proxy=$proxy" >> "$GITHUB_OUTPUT"
       - name: Create release manifest
         shell: bash
         run: |
@@ -282,9 +318,13 @@ jobs:
               --backend-digest "${{ steps.manifest-digests.outputs.backend }}" \
               --backend-offline-id "${{ steps.local-digests.outputs.backend }}" \
               --frontend-image "${{ steps.image.outputs.frontend }}" \
+              --proxy-image "${{ steps.image.outputs.proxy }}" \
               --frontend-tag "${{ steps.image.outputs.tag }}" \
+              --proxy-tag "${{ steps.image.outputs.tag }}" \
               --frontend-digest "${{ steps.manifest-digests.outputs.frontend }}" \
+              --proxy-digest "${{ steps.manifest-digests.outputs.proxy }}" \
               --frontend-offline-id "${{ steps.local-digests.outputs.frontend }}" \
+              --proxy-offline-id "${{ steps.local-digests.outputs.proxy }}" \
               "${published[@]}" \
               --output-file /workspace/release-manifest.json
       - name: Reclaim runner disk before packaging
@@ -307,11 +347,14 @@ jobs:
           VERSION: ${{ needs.verify-release-source.outputs.version }}
           BACKEND_IMAGE: ${{ steps.image.outputs.backend }}
           FRONTEND_IMAGE: ${{ steps.image.outputs.frontend }}
+          PROXY_IMAGE: ${{ steps.image.outputs.proxy }}
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
           BACKEND_DIGEST: ${{ steps.manifest-digests.outputs.backend }}
           FRONTEND_DIGEST: ${{ steps.manifest-digests.outputs.frontend }}
+          PROXY_DIGEST: ${{ steps.manifest-digests.outputs.proxy }}
           BACKEND_OFFLINE_ID: ${{ steps.local-digests.outputs.backend }}
           FRONTEND_OFFLINE_ID: ${{ steps.local-digests.outputs.frontend }}
+          PROXY_OFFLINE_ID: ${{ steps.local-digests.outputs.proxy }}
         run: |
           set -euo pipefail
           online_dir="dramaforge-online-v${VERSION}"
@@ -334,6 +377,7 @@ jobs:
             dramaforge-source.spdx.json
             dramaforge-backend.spdx.json
             dramaforge-frontend.spdx.json
+            dramaforge-proxy.spdx.json
           )
           for path in "${common_files[@]}"; do
             cp "$path" "$online_dir/$path"
@@ -347,30 +391,33 @@ jobs:
           cp infra/litellm/context_budget.py "$offline_dir/infra/litellm/context_budget.py"
           cp infra/litellm/transport_policy.py "$online_dir/infra/litellm/transport_policy.py"
           cp infra/litellm/transport_policy.py "$offline_dir/infra/litellm/transport_policy.py"
-          cp infra/litellm/bootstrap_keys.py "$online_dir/infra/litellm/bootstrap_keys.py"
-          cp infra/litellm/bootstrap_keys.py "$offline_dir/infra/litellm/bootstrap_keys.py"
 
           cat > "$online_dir/release.env" <<EOF
           DRAMAFORGE_VERSION=$VERSION
           DRAMAFORGE_SOURCE_COMMIT=$GITHUB_SHA
           DRAMAFORGE_BACKEND_IMAGE=$BACKEND_IMAGE@$BACKEND_DIGEST
           DRAMAFORGE_FRONTEND_IMAGE=$FRONTEND_IMAGE@$FRONTEND_DIGEST
+          DRAMAFORGE_PROXY_IMAGE=$PROXY_IMAGE@$PROXY_DIGEST
           EOF
           cat > "$offline_dir/release.env" <<EOF
           DRAMAFORGE_VERSION=$VERSION
           DRAMAFORGE_SOURCE_COMMIT=$GITHUB_SHA
           DRAMAFORGE_BACKEND_IMAGE=$BACKEND_IMAGE:$IMAGE_TAG
           DRAMAFORGE_FRONTEND_IMAGE=$FRONTEND_IMAGE:$IMAGE_TAG
+          DRAMAFORGE_PROXY_IMAGE=$PROXY_IMAGE:$IMAGE_TAG
           DRAMAFORGE_BACKEND_IMAGE_ID=$BACKEND_OFFLINE_ID
           DRAMAFORGE_FRONTEND_IMAGE_ID=$FRONTEND_OFFLINE_ID
+          DRAMAFORGE_PROXY_IMAGE_ID=$PROXY_OFFLINE_ID
           EOF
 
           [[ "$(docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE:$IMAGE_TAG")" == "$BACKEND_OFFLINE_ID" ]]
           [[ "$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE:$IMAGE_TAG")" == "$FRONTEND_OFFLINE_ID" ]]
+          [[ "$(docker image inspect --format '{{.Id}}' "$PROXY_IMAGE:$IMAGE_TAG")" == "$PROXY_OFFLINE_ID" ]]
 
           mapfile -t runtime_images < <(
             DRAMAFORGE_BACKEND_IMAGE="$BACKEND_IMAGE:$IMAGE_TAG" \
             DRAMAFORGE_FRONTEND_IMAGE="$FRONTEND_IMAGE:$IMAGE_TAG" \
+            DRAMAFORGE_PROXY_IMAGE="$PROXY_IMAGE:$IMAGE_TAG" \
             docker compose config --images | sort -u
           )
           expected_images=(
@@ -379,7 +426,7 @@ jobs:
             "postgres:15-alpine"
             "redis:7-alpine"
             "quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z"
-            "ghcr.io/berriai/litellm:v1.96.0@sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672"
+            "$PROXY_IMAGE:$IMAGE_TAG"
           )
           for expected in "${expected_images[@]}"; do
             printf '%s\n' "${runtime_images[@]}" | grep -Fqx "$expected" || {
@@ -400,7 +447,8 @@ jobs:
           gzip -t "$offline_dir/images.tar.gz"
 
           for bundle in "$online_dir" "$offline_dir"; do
-            mkdir -p "$bundle/scripts"
+            mkdir -p "$bundle/scripts" "$bundle/infra/postgres"
+            cp infra/postgres/init.sql "$bundle/infra/postgres/"
             cp scripts/release_contract.py scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py "$bundle/scripts/"
             (cd "$bundle" && find . -type f ! -name BUNDLE_SHA256SUMS -print0 |
               LC_ALL=C sort -z | xargs -0 sha256sum > BUNDLE_SHA256SUMS)
@@ -442,6 +490,13 @@ jobs:
           subject-name: ${{ steps.image.outputs.frontend }}
           subject-digest: ${{ steps.frontend-push.outputs.digest }}
           push-to-registry: true
+      - name: Attest proxy image provenance
+        uses: actions/attest-build-provenance@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          subject-name: ${{ steps.image.outputs.proxy }}
+          subject-digest: ${{ steps.proxy-push.outputs.digest }}
+          push-to-registry: true
       - uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/v')
         with:
@@ -450,6 +505,7 @@ jobs:
             dramaforge-source.spdx.json
             dramaforge-backend.spdx.json
             dramaforge-frontend.spdx.json
+            dramaforge-proxy.spdx.json
             release-manifest.json
             dramaforge-online-v*.zip
             dramaforge-offline-linux-amd64-v*.tar.gz

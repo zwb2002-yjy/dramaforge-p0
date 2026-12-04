@@ -33,7 +33,7 @@ foreach ($entry in [IO.File]::ReadLines($inventory)) {
 }
 $requiredFiles = @('release.env', 'release-manifest.json', '.env.example', 'docker-compose.yml',
     'scripts/release_contract.py', 'scripts/maintenance_cold_backup.py', 'scripts/upgrade_release.py', 'scripts/p0_backup_restore.py', 'scripts/evidence_context.py',
-    'infra/litellm/config.yaml','infra/litellm/proxy_policy.py','infra/litellm/context_budget.py','infra/litellm/transport_policy.py','infra/litellm/bootstrap_keys.py')
+    'infra/postgres/init.sql','infra/litellm/config.yaml','infra/litellm/proxy_policy.py','infra/litellm/context_budget.py','infra/litellm/transport_policy.py')
 if ($Offline) { $requiredFiles += @('images.tar.gz', 'docker-compose.offline.yml') }
 foreach ($file in $requiredFiles) {
     if (!$verified.ContainsKey($file)) { throw "Missing release checksum: $file" }
@@ -47,7 +47,7 @@ $release = @{}
 foreach ($line in Get-Content -LiteralPath $releaseFile -Encoding utf8) {
     if ($line -match '^([^#=]+)=(.*)$') { $release[$Matches[1]] = $Matches[2] }
 }
-$imageFields = @('DRAMAFORGE_BACKEND_IMAGE', 'DRAMAFORGE_FRONTEND_IMAGE')
+$imageFields = @('DRAMAFORGE_BACKEND_IMAGE', 'DRAMAFORGE_FRONTEND_IMAGE', 'DRAMAFORGE_PROXY_IMAGE')
 $releaseFields = @('DRAMAFORGE_VERSION', 'DRAMAFORGE_SOURCE_COMMIT') + $imageFields
 $idPattern = '^sha256:[0-9a-f]{64}$'
 foreach ($name in $releaseFields) {
@@ -69,7 +69,7 @@ if (Test-Path -LiteralPath $journal) {
 }
 if (Test-Path -LiteralPath $envFile -PathType Leaf) {
     foreach ($line in [IO.File]::ReadLines($envFile)) {
-        if ($line -match '^(DRAMAFORGE_(?:VERSION|SOURCE_COMMIT|BACKEND_IMAGE|FRONTEND_IMAGE))=(.*)$') {
+        if ($line -match '^(DRAMAFORGE_(?:VERSION|SOURCE_COMMIT|BACKEND_IMAGE|FRONTEND_IMAGE|PROXY_IMAGE))=(.*)$') {
             $installed[$Matches[1]] = $Matches[2]
         }
         if ($line -match '^RUNTIME_ADMISSION_MODE=(.*)$' -and $Matches[1] -cne 'normal') {
@@ -164,7 +164,10 @@ try {
     }
     $backendId = $identity['DRAMAFORGE_BACKEND_IMAGE']
     $frontendId = $identity['DRAMAFORGE_FRONTEND_IMAGE']
-    if ($backendId -ceq $frontendId) { throw 'The backend and frontend require separate release images.' }
+    $proxyId = $identity['DRAMAFORGE_PROXY_IMAGE']
+    if (@($backendId, $frontendId, $proxyId | Sort-Object -Unique).Count -ne 3) {
+        throw 'Each release component requires a distinct image.'
+    }
     $bundleArgs = @('check-bundle', '--root', '/release')
     if ($Offline) { $bundleArgs += '--offline' }
     docker run --rm --network none --pull never `
@@ -196,7 +199,7 @@ try {
             --version $release['DRAMAFORGE_VERSION'] `
             --source-commit $release['DRAMAFORGE_SOURCE_COMMIT'] `
             --backend-image $backendId `
-            --frontend-image $frontendId
+            --frontend-image $frontendId --proxy-image $proxyId
         if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize .env.' }
         $staged = Join-Path $root ('.env.installing.' + [guid]::NewGuid().ToString('N'))
         try {
@@ -211,41 +214,16 @@ try {
     if ($Offline) {
         $composeArgs += @('-f', 'docker-compose.offline.yml')
     }
-    $config = docker compose @composeArgs --profile maintenance config --format json
+    $config = docker compose @composeArgs config --format json
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the release Compose configuration.' }
     $config | docker run --rm -i --network none --pull never $backendId python -m app.install_env `
-        --check-compose --backend-image $backendId --frontend-image $frontendId
+        --check-compose --backend-image $backendId --frontend-image $frontendId --proxy-image $proxyId
     if ($LASTEXITCODE -ne 0) { throw 'The release Compose configuration did not pin the verified images.' }
     if (-not $Offline) {
-        docker compose @composeArgs pull postgres redis minio litellm-db litellm litellm-bootstrap database-bootstrap
+        docker compose @composeArgs pull postgres redis minio
         if ($LASTEXITCODE -ne 0) { throw 'Failed to pull infrastructure images.' }
     }
-    docker compose @composeArgs up -d --no-build --pull never
-    if ($LASTEXITCODE -ne 0) { throw 'DramaForge failed to start.' }
-    # Bootstrap jobs exit successfully; Compose --wait must only watch daemons.
-    foreach ($initService in @('migrate', 'database-bootstrap', 'litellm-bootstrap')) {
-        $initContainers = @(docker compose @composeArgs ps --all -q $initService)
-        if ($LASTEXITCODE -ne 0 -or $initContainers.Count -ne 1 -or
-            [string]::IsNullOrWhiteSpace($initContainers[0])) {
-            throw "Could not identify initialization container: $initService"
-        }
-        $initialized = $false
-        for ($attempt = 0; $attempt -lt 180; $attempt++) {
-            $initState = docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' $initContainers[0]
-            if ($LASTEXITCODE -ne 0) { throw "Could not inspect initialization: $initService" }
-            if ($initState -eq 'exited:0') { $initialized = $true; break }
-            if ($initState -match '^(exited|dead):') { throw "Initialization failed: $initService ($initState)" }
-            Start-Sleep -Seconds 1
-        }
-        if (-not $initialized) { throw "Initialization timed out: $initService" }
-    }
-    $daemonServices = @(docker compose @composeArgs config --services | Where-Object {
-        $_ -notin @('migrate', 'database-bootstrap', 'litellm-bootstrap')
-    })
-    if ($LASTEXITCODE -ne 0 -or $daemonServices.Count -eq 0) {
-        throw 'Could not resolve DramaForge runtime services.'
-    }
-    docker compose @composeArgs up -d --no-build --pull never --no-deps --no-recreate --wait --wait-timeout 180 @daemonServices
+    docker compose @composeArgs up -d --no-build --pull never --wait --wait-timeout 180
     if ($LASTEXITCODE -ne 0) { throw 'DramaForge runtime services did not become healthy.' }
     $port = '8080'
     foreach ($line in Get-Content -LiteralPath $envFile -Encoding utf8) {
