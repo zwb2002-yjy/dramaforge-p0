@@ -141,7 +141,6 @@ export function sourceOriginalUrl(projectId: string, revisionId: string): string
   );
 }
 export type SourceUseRead = components["schemas"]["SourceUseRead"];
-export type SourceUseWrite = components["schemas"]["SourceUseWrite"];
 export type SourceUseReceipt = components["schemas"]["SourceUseReceipt"];
 
 export function readFileUse(projectId: string, revisionId: string): Promise<SourceUseRead> {
@@ -160,18 +159,5 @@ export function readFileUseImpact(
     `/api/v1/projects/${projectId}/source-use-subjects/${subjectId}/impact?${query}`,
     undefined,
     signal,
-  );
-}
-
-export async function saveFileUse(
-  projectId: string,
-  revisionId: string,
-  body: SourceUseWrite,
-): Promise<SourceUseReceipt> {
-  return apiSend(
-    "PUT",
-    `/api/v1/projects/${projectId}/file-revisions/${revisionId}/source-use`,
-    body,
-    await fetchCsrf(),
   );
 }

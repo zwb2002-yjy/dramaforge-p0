@@ -81,8 +81,9 @@ function TextForm({
               .filter(Boolean),
           ),
         ],
-        allow_ai: permission === "ai_reference",
-        ...(item ? { expected_version: item.version } : { workspace_id: workspaceId, kind }),
+        ...(item
+          ? { expected_version: item.version }
+          : { workspace_id: workspaceId, kind, allow_ai: permission === "ai_reference" }),
       };
       const signature = JSON.stringify(payload);
       if (attempt.current?.signature !== signature)
@@ -127,16 +128,18 @@ function TextForm({
           onChange={(e) => setTagText(e.target.value)}
         />
       </Field>
-      <label>
-        使用范围{" "}
-        <select
-          value={permission}
-          onChange={(e) => setPermission(e.target.value as LibraryPermission)}
-        >
-          <option value="ai_reference">允许 AI 引用</option>
-          <option value="internal_only">仅内部存档</option>
-        </select>
-      </label>
+      {!item && (
+        <label>
+          使用范围{" "}
+          <select
+            value={permission}
+            onChange={(e) => setPermission(e.target.value as LibraryPermission)}
+          >
+            <option value="ai_reference">允许 AI 引用</option>
+            <option value="internal_only">仅内部存档</option>
+          </select>
+        </label>
+      )}
       {save.isError && <p role="alert">{save.error.message}</p>}
       <div className="knowledge-actions">
         <Button

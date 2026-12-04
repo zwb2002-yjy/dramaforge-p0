@@ -156,6 +156,20 @@ from app.production.application.events import append_production_notice
 from app.shared.errors import AppError, NotFoundError, ValidationAppError
 from app.storage.minio_store import get_object_store
 
+_INLINE_MEDIA = frozenset({
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "video/mp4",
+        "video/webm",
+        "audio/mpeg",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/ogg",
+        "audio/mp4",
+    })
+
 router = APIRouter(tags=["knowledge"], dependencies=[Depends(require_selected_workspace)])
 
 
@@ -644,7 +658,7 @@ async def list_fragments(
 
 @router.get("/projects/{project_id}/file-revisions/{revision_id}/original")
 async def download_source(
-    project_id: UUID, revision_id: UUID, user: CurrentUser, session: SessionDep
+    project_id: UUID, revision_id: UUID, user: CurrentUser, session: SessionDep, preview: bool = False,
 ) -> Response:
     service = ProjectFileService(
         session, store=get_object_store(), actor=user, project_id=project_id
@@ -653,12 +667,14 @@ async def download_source(
     try:
         original = Path(work.name) / "original"
         revision = await service.original(revision_id, destination=original)
+        inline = preview and revision.mime_type in _INLINE_MEDIA
+        disposition = "inline" if inline else "attachment"
         return FileResponse(
             original,
-            media_type="application/octet-stream",
+            media_type=revision.mime_type if inline else "application/octet-stream",
             headers={
                 "Content-Disposition": (
-                    f"attachment; filename*=UTF-8''{quote(revision.filename, safe='')}"
+                    f"{disposition}; filename*=UTF-8''{quote(revision.filename, safe='')}"
                 ),
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
@@ -1980,19 +1996,7 @@ async def read_library_original(
 
     library = LibraryService(session, actor=user, workspace_id=workspace.id)
     original = await library.knowledge_original(revision_id)
-    inline = original.mime_type in {
-        "image/png",
-        "image/jpeg",
-        "image/webp",
-        "image/gif",
-        "video/mp4",
-        "video/webm",
-        "audio/mpeg",
-        "audio/wav",
-        "audio/x-wav",
-        "audio/ogg",
-        "audio/mp4",
-    }
+    inline = original.mime_type in _INLINE_MEDIA
     response = await content_response(
         request,
         object_key=original.object_key,

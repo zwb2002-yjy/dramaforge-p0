@@ -72,10 +72,10 @@ export function readLibraryChunk(
   );
 }
 
-export function originalUrl(item: LibraryItem, projectId?: string) {
+export function originalUrl(item: LibraryItem, projectId?: string, preview = false) {
   if (item.kind === "project_file" && projectId)
     return workspaceScopedUrl(
-      `/api/v1/projects/${projectId}/file-revisions/${item.revision_id}/original`,
+      `/api/v1/projects/${projectId}/file-revisions/${item.revision_id}/original${preview ? "?preview=true" : ""}`,
     );
   if (item.kind === "public_asset" && item.preview_item_id)
     return workspaceScopedUrl(
@@ -127,10 +127,10 @@ export async function setLibraryPermission(
   projectId?: string,
 ) {
   const workspace = getSelectedWorkspaceId();
-  return apiSend<LibraryPermission>(
+  return apiSend<components["schemas"]["LibraryPermissionRead"]>(
     "PUT",
     `/api/v1/library/items/${item.kind}/${item.source_id}/permission?${query(projectId)}`,
-    { permission, expected_permission: item.permission },
+    { permission, expected_permission_revision: item.permission_revision },
     await fetchCsrf(),
     undefined,
     workspace,
@@ -145,12 +145,18 @@ export function readCloudAccess(projectId: string, signal?: AbortSignal) {
   );
 }
 
-export async function changeCloudAccess(projectId: string, expected: boolean) {
+export async function changeCloudAccess(
+  projectId: string,
+  current: components["schemas"]["ProjectCloudAccess"],
+) {
   const workspace = getSelectedWorkspaceId();
   return apiSend<components["schemas"]["ProjectCloudAccess"]>(
     "PUT",
     `/api/v1/projects/${projectId}/library/cloud-access`,
-    { allow_external_cloud: !expected, expected_allow_external_cloud: expected },
+    {
+      allow_external_cloud: !current.allow_external_cloud,
+      expected_permission_revision: current.permission_revision,
+    },
     await fetchCsrf(),
     undefined,
     workspace,

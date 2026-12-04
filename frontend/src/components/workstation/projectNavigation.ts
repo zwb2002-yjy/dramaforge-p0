@@ -9,7 +9,6 @@ export const GLOBAL_NAV_LABELS = {
 export const PROJECT_VIEW_LABELS: Record<WorkspaceView, string> = {
   production: "制作进度",
   files: "项目资料",
-  research: "文化研究",
   script: "故事剧本",
   assets: "角色与素材",
   scenes: "分镜制作",

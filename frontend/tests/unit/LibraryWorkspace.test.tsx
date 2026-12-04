@@ -16,6 +16,7 @@ const item = {
   permission: "ai_reference",
   status: "published",
   version: 2,
+  permission_revision: 1,
   can_edit: true,
 };
 const hit = {
@@ -86,7 +87,7 @@ it("saves a new entry immediately and keeps its selected tags and internal-only 
     body: { schema_version: 1, text: hit.text },
   });
   expect(writes[0]).not.toHaveProperty("operation");
-  expect(screen.getByLabelText("当前资料使用范围")).toHaveValue("internal_only");
+  expect(await screen.findByLabelText("当前资料使用范围")).toHaveValue("internal_only");
 });
 
 it("opens the exact cited revision with the source hash and shows only its matching excerpt", async () => {

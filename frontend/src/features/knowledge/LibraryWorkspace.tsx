@@ -414,7 +414,7 @@ function CloudAccess({ projectId }: { projectId: string }) {
     retry: false,
   });
   const change = useMutation({
-    mutationFn: (was: boolean) => changeCloudAccess(projectId, was),
+    mutationFn: () => changeCloudAccess(projectId, access.data!),
     onSuccess: (value) => client.setQueryData(key, value),
     onError: () => void access.refetch(),
   });
@@ -425,7 +425,7 @@ function CloudAccess({ projectId }: { projectId: string }) {
           type="checkbox"
           checked={access.data?.allow_external_cloud ?? false}
           disabled={!access.data || change.isPending}
-          onChange={() => change.mutate(access.data!.allow_external_cloud)}
+          onChange={() => change.mutate()}
         />
         允许项目使用外部云端模型
       </label>
@@ -473,6 +473,7 @@ function LibraryReader({
     onSettled: refresh,
   });
   const url = originalUrl(item, projectId);
+  const media = originalUrl(item, projectId, true);
   return (
     <article className="knowledge-document">
       <div className="knowledge-document-heading">
@@ -507,14 +508,14 @@ function LibraryReader({
         )}
       </div>
       {change.isError && <p role="alert">{change.error.message}</p>}
-      {url && item.media_type?.startsWith("image/") && (
-        <img className="library-media" src={url} alt={item.title} />
+      {media && item.media_type?.startsWith("image/") && (
+        <img className="library-media" src={media ?? undefined} alt={item.title} />
       )}
-      {url && item.media_type?.startsWith("audio/") && (
-        <audio controls preload="metadata" src={url} />
+      {media && item.media_type?.startsWith("audio/") && (
+        <audio controls preload="metadata" src={media ?? undefined} />
       )}
-      {url && item.media_type?.startsWith("video/") && (
-        <video controls preload="metadata" className="library-media" src={url} />
+      {media && item.media_type?.startsWith("video/") && (
+        <video controls preload="metadata" className="library-media" src={media ?? undefined} />
       )}
       {chunks.isPending && <p role="status">正在读取原文…</p>}
       {chunks.isError && (
