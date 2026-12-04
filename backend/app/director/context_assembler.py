@@ -14,6 +14,7 @@ from app.access.models import Project, ProjectCreativeProfile
 from app.assets.models import Asset, Episode, Scene, Shot
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
+from app.director import research_discussion
 from app.director.agent_admission import goal_allows_text, master_run_basis
 from app.director.agent_contracts import AgentRequest, AgentUIContext, SelectedReference
 from app.director.agent_creative_context import load_agent_creative_context
@@ -56,7 +57,6 @@ from app.director.master_runs import (
     pending_film_basis_matches,
 )
 from app.director.research_discussion import (
-    read_discussion,
 )
 from app.director.runtime.control import database_time
 from app.director.text_transport import (
@@ -270,7 +270,7 @@ class ContextAssembler:
             try:
                 if thread.scope_type != "project":
                     raise ValidationAppError("请在当前项目对话中附上研究")
-                basis, _, _ = await read_discussion(
+                basis, _, _ = await research_discussion.read_discussion(
                     session,
                     project,
                     selected_ref,

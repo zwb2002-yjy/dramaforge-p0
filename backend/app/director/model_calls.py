@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.guard import select_access_scope
 from app.assets.vision_media import VisionFrame, resolve_visual_source
 from app.contracts.agent import AgentMessage, AgentModelResponse
+from app.director import research_discussion
 from app.director.agent_context import (
     AgentContext,
     AgentContextInvalid,
@@ -41,7 +42,6 @@ from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
     discussion_messages,
-    read_discussion,
 )
 from app.director.text_transport import (
     PreparedAgentTextRequest,
@@ -315,7 +315,9 @@ class AgentModelCalls:
                         if "reference_id" in raw_ref
                         else ResearchDiscussionRef.model_validate(raw_ref)
                     )
-                    research_basis, admission, evidence = await read_discussion(
+                    (
+                        research_basis, admission, evidence,
+                    ) = await research_discussion.read_discussion(
                         session,
                         project,
                         ref,

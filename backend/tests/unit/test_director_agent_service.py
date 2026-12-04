@@ -1018,7 +1018,7 @@ def _selected_research_fixture(monkeypatch: pytest.MonkeyPatch):
             raise ValidationAppError("Synthetic source permission was withdrawn")
         return {"source_grants": grants, "egress": admission.evidence()}
 
-    monkeypatch.setattr("app.director.context_assembler.read_discussion", discussion)
+    monkeypatch.setattr("app.director.research_discussion.read_discussion", discussion)
     monkeypatch.setattr("app.director.agent_sources.require_discussion_source", authorizes)
     return state
 
