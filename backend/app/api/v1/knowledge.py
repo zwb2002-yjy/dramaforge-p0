@@ -18,7 +18,13 @@ from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project, User
 from app.access.project_data_policy import ProjectDataPolicy
 from app.access.projects import ProjectService
-from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.deps import (
+    CsrfDep,
+    CurrentUser,
+    SelectedWorkspace,
+    SessionDep,
+    require_selected_workspace,
+)
 from app.api.schemas.knowledge import (
     AnalysisAcceptanceInput,
     AnalysisDetail,
@@ -43,6 +49,11 @@ from app.api.schemas.knowledge import (
     KnowledgeReceiptRead,
     KnowledgeRevisionPage,
     KnowledgeWithdraw,
+    LibraryChunkPage,
+    LibraryItemPage,
+    LibraryPermissionChange,
+    ProjectCloudAccess,
+    ProjectCloudAccessChange,
     ProjectFileRead,
     PublicAssetPage,
     PublicAssetPatch,
@@ -92,6 +103,14 @@ from app.assets.knowledge import (
 from app.assets.knowledge_models import KnowledgeEntry
 from app.assets.knowledge_public import KnowledgeRevisionRead
 from app.assets.knowledge_references import KnowledgeReferenceService, ReferenceRead
+from app.assets.library_contracts import (
+    LibraryItem,
+    LibraryKind,
+    LibraryPermission,
+    LibraryScope,
+    SearchHit,
+)
+from app.assets.library_service import LibraryService
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.project_files import ExtractionAcceptance, ProjectFileService, SourceAccepted
 from app.assets.public_assets import (
@@ -119,9 +138,13 @@ from app.assets.research_models import (
     ResearchResult,
     ResearchResultRevision,
 )
+from app.assets.retrieval_embedding import configured_embedding
 from app.assets.source_models import SourceExtraction
 from app.assets.source_parser import source_capabilities
+from app.assets.source_permissions import SourcePermissions
+from app.assets.source_retrieval import SourceRetrieval
 from app.assets.source_use import SourceUseService
+from app.config import get_settings
 from app.contracts.domain_events import ProjectEgressPolicyChanged
 from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
 from app.director.research_import import ResearchAcceptance
@@ -203,7 +226,7 @@ async def create_knowledge_entry(
         allowed_uses=body.allowed_uses,
         public_source_notes=_notes(body.public_source_notes),
         source_links=_links(body.source_links),
-        operation=body.operation,
+        operation=body.operation, tags=body.tags, allow_ai=body.allow_ai,
         request_key=body.request_key,
     )
     await session.commit()
@@ -279,9 +302,9 @@ async def append_knowledge_revision(
         title=body.title,
         body=body.body,
         allowed_uses=body.allowed_uses,
-        public_source_notes=_notes(body.public_source_notes),
+        public_source_notes=_notes(body.public_source_notes) if body.public_source_notes is not None else None,
         source_links=_links(body.source_links),
-        operation=body.operation,
+        operation=body.operation, tags=body.tags, allow_ai=body.allow_ai,
         request_key=body.request_key,
     )
     await session.commit()
@@ -483,6 +506,7 @@ async def upload_source(
     filename: str = Query(min_length=1, max_length=260),
     request_key: str = Query(min_length=1, max_length=160),
     file_id: UUID | None = None,
+    allow_ai: bool | None = None,
     expected_version: int | None = Query(default=None, ge=1),
 ) -> ProjectFileRead:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
@@ -495,7 +519,7 @@ async def upload_source(
         data=request.stream(),
         mime_type=request.headers.get("content-type", "application/octet-stream"),
         request_key=request_key,
-        file_id=file_id,
+        file_id=file_id, allow_ai=allow_ai,
         expected_version=expected_version,
     )
     item, _revision = await service.read_revision(revision.id)
@@ -1809,10 +1833,222 @@ async def put_egress_policy(
         allowed_purposes=body.allowed_purposes,
     )
     await append_production_notice(
-        session, project_id=project.id, actor_id=user.id,
+        session,
+        project_id=project.id,
+        actor_id=user.id,
         notice=ProjectEgressPolicyChanged(
-            project_id=project.id, policy_revision=revision.revision,
+            project_id=project.id,
+            policy_revision=revision.revision,
         ),
     )
     await session.commit()
     return EgressPolicyRead.model_validate(await policy.read())
+
+
+@router.get("/library/items", response_model=LibraryItemPage)
+async def list_library_items(
+    scope: LibraryScope,
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+    project_id: UUID | None = None,
+    category: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> LibraryItemPage:
+    library = LibraryService(session, actor=user, workspace_id=workspace.id, project_id=project_id)
+    rows, total = await library.list_items(
+        scope=scope, category=category, limit=limit, offset=offset
+    )
+    return LibraryItemPage(
+        items=rows, total=total, next_offset=offset + limit if offset + limit < total else None
+    )
+
+
+@router.get("/library/search", response_model=list[SearchHit])
+async def search_library(
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+    q: str = Query(min_length=1, max_length=200),
+    scope: LibraryScope | None = None,
+    project_id: UUID | None = None,
+    category: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=12, ge=1, le=50),
+) -> list[SearchHit]:
+    search = SourceRetrieval(
+        session,
+        actor_id=user.id,
+        workspace_id=workspace.id,
+        project_id=project_id,
+        embedding=configured_embedding(get_settings()),
+    )
+    return await search.search(q, scope=scope, category=category, audience="library", limit=limit)
+
+
+@router.get(
+    "/library/items/{source_id}/revisions/{revision_id}/chunks", response_model=LibraryChunkPage
+)
+async def list_library_chunks(
+    source_id: UUID,
+    revision_id: UUID,
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+    project_id: UUID | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> LibraryChunkPage:
+    search = SourceRetrieval(
+        session, actor_id=user.id, workspace_id=workspace.id, project_id=project_id
+    )
+    rows, total = await search.list_chunks(
+        source_id, revision_id, audience="library", limit=limit, offset=offset
+    )
+    return LibraryChunkPage(
+        items=rows, total=total, next_offset=offset + limit if offset + limit < total else None
+    )
+
+
+@router.get("/library/chunks/{chunk_id}", response_model=SearchHit)
+async def read_library_chunk(
+    chunk_id: UUID,
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+    project_id: UUID | None = None,
+    expected_hash: str | None = Query(default=None, pattern="^[a-f0-9]{64}$"),
+) -> SearchHit:
+    search = SourceRetrieval(
+        session, actor_id=user.id, workspace_id=workspace.id, project_id=project_id
+    )
+    return await search.read_chunk(chunk_id, audience="library", expected_hash=expected_hash)
+
+
+@router.post(
+    "/library/originals",
+    response_model=LibraryItem,
+    status_code=201,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"},
+                }
+            },
+        }
+    },
+)
+async def upload_library_original(
+    request: Request,
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+    _: CsrfDep,
+    filename: str = Query(min_length=1, max_length=260),
+    request_key: str = Query(min_length=1, max_length=160),
+    title: str | None = Query(default=None, min_length=1, max_length=240),
+    tags: list[str] = Query(default_factory=list, max_length=20),
+    permission: LibraryPermission = "ai_reference",
+) -> LibraryItem:
+    library = LibraryService(session, actor=user, workspace_id=workspace.id)
+    item = await library.upload_knowledge(
+        filename=filename,
+        data=request.stream(),
+        request_key=request_key,
+        title=title,
+        tags=tags,
+        permission=permission,
+    )
+    await session.commit()
+    return item
+
+
+@router.get("/library/originals/{revision_id}")
+async def read_library_original(
+    revision_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+) -> Response:
+    from app.api.content_streaming import content_response
+
+    library = LibraryService(session, actor=user, workspace_id=workspace.id)
+    original = await library.knowledge_original(revision_id)
+    inline = original.mime_type in {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "video/mp4",
+        "video/webm",
+        "audio/mpeg",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/ogg",
+        "audio/mp4",
+    }
+    response = await content_response(
+        request,
+        object_key=original.object_key,
+        mime_type=original.mime_type if inline else "application/octet-stream",
+        byte_size=original.byte_size,
+    )
+    disposition = "inline" if inline else "attachment"
+    response.headers["Content-Disposition"] = (
+        f"{disposition}; filename*=UTF-8''{quote(original.filename, safe='')}"
+    )
+    return response
+
+
+@router.put("/library/items/{kind}/{source_id}/permission", response_model=LibraryPermission)
+async def update_library_permission(
+    kind: LibraryKind,
+    source_id: UUID,
+    body: LibraryPermissionChange,
+    user: CurrentUser,
+    session: SessionDep,
+    _: CsrfDep,
+    project_id: UUID | None = None,
+) -> LibraryPermission:
+    if project_id is not None:
+        await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    elif kind in ("project_file", "research"):
+        raise NotFoundError("project not found")
+    allowed = await SourcePermissions(session, actor=user).put(
+        kind,
+        source_id,
+        allow_ai=body.permission == "ai_reference",
+        expected_allow_ai=body.expected_permission == "ai_reference",
+    )
+    await session.commit()
+    return "ai_reference" if allowed else "internal_only"
+
+
+@router.get("/projects/{project_id}/library/cloud-access", response_model=ProjectCloudAccess)
+async def read_library_cloud_access(
+    project_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> ProjectCloudAccess:
+    _, policy = await _policy(project_id, user, session)
+    return ProjectCloudAccess(allow_external_cloud=await policy.get_allow_external_cloud())
+
+
+@router.put("/projects/{project_id}/library/cloud-access", response_model=ProjectCloudAccess)
+async def change_library_cloud_access(
+    project_id: UUID,
+    body: ProjectCloudAccessChange,
+    user: CurrentUser,
+    session: SessionDep,
+    _: CsrfDep,
+) -> ProjectCloudAccess:
+    _, policy = await _policy(project_id, user, session)
+    allowed = await policy.set_allow_external_cloud(
+        allow_external_cloud=body.allow_external_cloud,
+        expected_allow_external_cloud=body.expected_allow_external_cloud,
+    )
+    await session.commit()
+    return ProjectCloudAccess(allow_external_cloud=allowed)

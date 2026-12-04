@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.assets.knowledge_public import KnowledgeRevisionRead
+from app.assets.library_contracts import LibraryItem, LibraryPermission, SearchHit
 from app.contracts.egress_preview import EgressPreview
 
 
@@ -30,10 +31,12 @@ class KnowledgeCreate(BaseModel):
     request_key: str = Field(min_length=1, max_length=160)
     workspace_id: UUID
     kind: str = Field(max_length=24)
-    operation: str = Field(max_length=16)
+    operation: str = Field(default="publish", max_length=16)
     title: str = Field(min_length=1, max_length=240)
     body: dict[str, object]
-    allowed_uses: list[str] = Field(default_factory=list, max_length=20)
+    allowed_uses: list[str] | None = Field(default=None, max_length=20)
+    allow_ai: bool | None = None
+    tags: list[str] | None = Field(default=None, max_length=20)
     public_source_notes: list[SourceNoteInput] = Field(default_factory=list, max_length=20)
     source_links: list[SourceLinkWrite] = Field(default_factory=list, max_length=20)
 
@@ -42,11 +45,13 @@ class KnowledgeAppend(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_key: str = Field(min_length=1, max_length=160)
     expected_version: int = Field(ge=1)
-    operation: str = Field(max_length=16)
+    operation: str = Field(default="publish", max_length=16)
     title: str = Field(min_length=1, max_length=240)
     body: dict[str, object]
-    allowed_uses: list[str] = Field(default_factory=list, max_length=20)
-    public_source_notes: list[SourceNoteInput] = Field(default_factory=list, max_length=20)
+    allowed_uses: list[str] | None = Field(default=None, max_length=20)
+    allow_ai: bool | None = None
+    tags: list[str] | None = Field(default=None, max_length=20)
+    public_source_notes: list[SourceNoteInput] | None = Field(default=None, max_length=20)
     source_links: list[SourceLinkWrite] = Field(default_factory=list, max_length=20)
 
 
@@ -552,3 +557,30 @@ class EgressPolicyPut(BaseModel):
     mode: EgressMode
     allowed_destination_revision_ids: list[str] = Field(default_factory=list, max_length=100)
     allowed_purposes: list[str] = Field(default_factory=list, max_length=100)
+
+
+class LibraryItemPage(BaseModel):
+    items: list[LibraryItem]
+    total: int
+    next_offset: int | None
+
+
+class LibraryChunkPage(BaseModel):
+    items: list[SearchHit]
+    total: int
+    next_offset: int | None
+
+
+class LibraryPermissionChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    permission: LibraryPermission
+    expected_permission: LibraryPermission
+
+
+class ProjectCloudAccess(BaseModel):
+    allow_external_cloud: bool
+
+
+class ProjectCloudAccessChange(ProjectCloudAccess):
+    model_config = ConfigDict(extra="forbid")
+    expected_allow_external_cloud: bool
