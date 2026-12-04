@@ -7609,3 +7609,10 @@ CREATE TABLE public.library_search_embeddings (
 
 CREATE INDEX ix_library_embedding_model
     ON public.library_search_embeddings (model_key, dimensions, chunk_id);
+
+-- next statement
+
+CREATE TABLE public.library_embedding_cursors (
+    id uuid PRIMARY KEY,
+    after_chunk_id uuid
+);

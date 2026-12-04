@@ -58,7 +58,12 @@ async def test_project_extracts_markdown_and_preserves_section_and_paragraph(lib
         filename="河工.md", data=data.encode(), mime_type="text/markdown", request_key="markdown",
     )
     assert uploaded.status == "pending"
+    waiting, _ = await retrieval.project_reference_list()
+    assert waiting[0].revision_id == uploaded.id
+    assert await retrieval.project_reference_list(audience="director") == ([], 0)
     await files.extract(uploaded.id)
+    ready, count = await retrieval.project_reference_list(audience="director")
+    assert count == 1 and ready[0].revision_id == uploaded.id
     hits = await retrieval.search("古桥修缮", scope="project", audience="director")
     assert hits and hits[0].revision_id == uploaded.id
     assert 400 <= len(hits[0].text) <= 600

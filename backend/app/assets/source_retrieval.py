@@ -36,7 +36,7 @@ from app.assets.library_contracts import (
 )
 from app.assets.library_index import lexical_match, search_form
 from app.assets.library_models import KnowledgeOriginalRecord, LibrarySearchChunk
-from app.assets.library_vectors import fuse_ranks, rank_vectors
+from app.assets.library_vectors import VectorScope, fuse_ranks, rank_vectors
 from app.assets.models import Asset, ProjectFile, ProjectFileRevision
 from app.assets.public_asset_models import PublicAssetPublication
 from app.assets.research_models import ResearchResult, ResearchResultRevision
@@ -195,7 +195,14 @@ class SourceRetrieval:
         if category is not None:
             select_items = select_items.where(self._category(source.c.tags, category))
         if audience == "director":
-            select_items = select_items.where(source.c.allow_ai.is_(True))
+            chunk = LibrarySearchChunk
+            ready = select(literal(1)).select_from(chunk).where(
+                chunk.kind == source.c.kind,
+                chunk.source_id == source.c.source_id,
+                chunk.revision_id == source.c.revision_id,
+                chunk.extraction_id.is_(None) | (chunk.extraction_id == source.c.extraction_id),
+            ).exists()
+            select_items = select_items.where(source.c.allow_ai.is_(True), ready)
         select_items = select_items.order_by(source.c.title, source.c.source_id)
         if audience == "library":
             count = await self._session.scalar(select(func.count()).select_from(
@@ -272,12 +279,14 @@ class SourceRetrieval:
 
     async def _director_allows(
         self, row: RowMapping, *, lock: bool = False, external: bool = False,
+        session: AsyncSession | None = None,
     ) -> bool:
         if not row["allow_ai"] or ("text" in row and not public_text(row["text"])):
             return False
         try:
             await require_source_ai(
-                self._session, kind=row["kind"], source_id=row["source_id"],
+                self._session if session is None else session,
+                kind=row["kind"], source_id=row["source_id"],
                 revision_id=row["revision_id"], lock=lock,
                 required_uses=(
                     frozenset({"research", "external_processing"}) if external
@@ -298,7 +307,8 @@ class SourceRetrieval:
             raise ValidationAppError("Invalid search query")
         await self._authorize(scope)
         chunk = LibrarySearchChunk
-        eligible = self._chunks(scope, current=True)
+        indexable = self._chunks(scope, current=True)
+        eligible = indexable
         if category is not None:
             eligible = eligible.where(self._category(chunk.tags, category))
         if audience == "director":
@@ -324,12 +334,16 @@ class SourceRetrieval:
             _hit(row) for row in rows if audience == "library" or await self._director_allows(row)
         ]
         if self._postgres and self._embedding is not None:
-            async def authorizes(row: RowMapping, external: bool) -> bool:
-                return await self._director_allows(row, lock=external, external=external)
+            async def authorizes(session: AsyncSession, row: RowMapping, external: bool) -> bool:
+                return await self._director_allows(
+                    row, lock=external, external=external, session=session,
+                )
 
             semantic = await rank_vectors(
-                self._session, embedding=self._embedding, eligible=eligible, query=query,
-                project_id=self._project_id if scope == "project" else None,
+                self._session, embedding=self._embedding,
+                scope=VectorScope(self._actor_id, self._workspace_id, self._project_id, scope),
+                indexable=indexable.where(self._sources_allow_ai(indexable)),
+                eligible=eligible.where(self._sources_allow_ai(eligible)), query=query,
                 authorizes=authorizes, limit=limit * 4,
             )
             hits = fuse_ranks(hits, [_hit(row) for row in semantic])

@@ -33,6 +33,7 @@ from app.assets.knowledge_models import (  # noqa: F401  (registration only)
 )
 from app.assets.library_models import (  # noqa: F401  (registration only)
     KnowledgeOriginalRecord,
+    LibraryEmbeddingCursor,
     LibrarySearchChunk,
     LibrarySearchEmbedding,
 )

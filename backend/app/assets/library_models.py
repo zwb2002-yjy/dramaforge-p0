@@ -93,3 +93,11 @@ class LibrarySearchEmbedding(Base):
         CheckConstraint("dimensions BETWEEN 1 AND 16000", name="ck_library_embedding_dimensions"),
         Index("ix_library_embedding_model", "model_key", "dimensions", "chunk_id"),
     )
+
+
+class LibraryEmbeddingCursor(Base):
+    """Progress of optional embedding work for one authorized scope and model."""
+
+    __tablename__ = "library_embedding_cursors"
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    after_chunk_id: Mapped[UUID | None] = mapped_column()
