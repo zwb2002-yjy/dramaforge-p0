@@ -67,6 +67,7 @@ export function EditingDeliverables({
             key={`${projectId}:${film.artifact_id}`}
             projectId={projectId}
             artifactId={film.artifact_id}
+            subtitleArtifactId={film.subtitle_artifact_id}
           />
           <div className="editing-film-downloads">
             <ExternalLink

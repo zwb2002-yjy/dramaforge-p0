@@ -4,6 +4,7 @@ import { ActionLink, Button, Disclosure, ExternalLink } from "../../components/u
 import { artifactContentUrl } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
+import { FinalFilmPlayback } from "../editing/FinalFilmPlayback";
 import { replayRecoveryItem } from "../maintenance/api";
 import { HumanReviewDecisionPanel } from "../review";
 import { filmStepNames } from "./completeFilmLabels";
@@ -152,11 +153,11 @@ function FilmDelivery({
   );
   const receipt = completed?.receipt;
   const retained = episode.retained_delivery;
-  const artifactId = receipt?.artifact_id ?? retained?.mp4_artifact_id;
-  const exportId = receipt?.export_id ?? retained?.export_id;
-  const subtitleId = receipt?.subtitle_artifact_id ?? retained?.srt_artifact_id;
-  const editSessionId = receipt?.edit_session_id ?? retained?.edit_session_id;
-  const timelineVersion = receipt?.timeline_version ?? retained?.timeline_version;
+  const artifactId = receipt ? receipt.artifact_id : retained?.mp4_artifact_id;
+  const exportId = receipt ? receipt.export_id : retained?.export_id;
+  const subtitleId = receipt ? receipt.subtitle_artifact_id : retained?.srt_artifact_id;
+  const editSessionId = receipt ? receipt.edit_session_id : retained?.edit_session_id;
+  const timelineVersion = receipt ? receipt.timeline_version : retained?.timeline_version;
   if (typeof artifactId !== "string" || typeof exportId !== "string") return null;
   return (
     <section aria-label={`第 ${episode.episode_number} 集成片`}>
@@ -166,12 +167,12 @@ function FilmDelivery({
         </p>
       )}
       {!receipt && retained && <p>保留本集原来交付的成片。</p>}
-      <video
-        controls
-        playsInline
+      <FinalFilmPlayback
+        projectId={projectId}
+        artifactId={artifactId}
+        subtitleArtifactId={typeof subtitleId === "string" ? subtitleId : null}
         preload="none"
-        aria-label={`第 ${episode.episode_number} 集成片播放器`}
-        src={artifactContentUrl(projectId, artifactId)}
+        label={`第 ${episode.episode_number} 集成片播放器`}
       />
       <ExternalLink
         href={artifactContentUrl(projectId, artifactId)}
