@@ -149,7 +149,7 @@ class TurnSources:
         )
         if (
             any(origin not in basis.origins for origin in recorded.origins)
-            or any(ref not in basis.library_refs for ref in recorded.library_refs)
+            or any(not basis.includes_library_reference(ref) for ref in recorded.library_refs)
             or any(asset not in basis.asset_reads for asset in recorded.asset_reads)
         ):
             raise self.unproven_tool_source()

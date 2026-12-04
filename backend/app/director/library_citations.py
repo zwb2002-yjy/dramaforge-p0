@@ -24,6 +24,7 @@ class LibraryReference(BaseModel):
     kind: LibraryKind
     chunk_id: UUID | None = None
     content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    origin_turn_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def passage(cls, hit: SearchHit) -> LibraryReference:
@@ -32,8 +33,22 @@ class LibraryReference(BaseModel):
             scope=hit.scope, kind=hit.kind, content_hash=hit.content_hash,
         )
 
+    def matches_passage(self, hit: SearchHit) -> bool:
+        return self.same_source(LibraryReference.passage(hit))
 
-class LibraryCitation(LibraryReference):
+    def same_source(self, other: LibraryReference) -> bool:
+        return self.model_dump(exclude={"origin_turn_id"}) == other.model_dump(
+            exclude={"origin_turn_id"},
+        )
+
+
+class LibraryCitation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    doc_id: UUID
+    revision_id: UUID
+    scope: LibraryScope
+    kind: LibraryKind
     chunk_id: UUID
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     title: str
@@ -81,7 +96,7 @@ async def select_citations(
             )
         except AppError:
             continue
-        if hit is not None and LibraryReference.passage(hit) == ref:
+        if ref.matches_passage(hit):
             chosen.append(LibraryCitation.from_hit(hit).model_dump(mode="json"))
     return chosen
 
@@ -109,6 +124,7 @@ async def visible_citations(
 async def validate_library_references(
     session: AsyncSession, *, actor_id: UUID, workspace_id: UUID, project_id: UUID,
     refs: Sequence[LibraryReference],
+    required_uses: frozenset[str] = frozenset({"research"}),
 ) -> None:
     from app.assets.source_permissions import require_source_ai
     from app.assets.source_retrieval import SourceRetrieval
@@ -122,15 +138,22 @@ async def validate_library_references(
         if doc_revision not in checked:
             await require_source_ai(
                 session, kind=ref.kind, source_id=ref.doc_id, revision_id=ref.revision_id,
-                lock=True, required_uses=frozenset({"research"}),
+                lock=True, required_uses=required_uses,
             )
             checked.add(doc_revision)
         if ref.chunk_id is None:
-            continue
-        hit = await retrieval.read_chunk(
-            ref.chunk_id, audience="director", expected_hash=ref.content_hash,
-        )
-        if hit is None or LibraryReference.passage(hit) != ref:
+            hits, _ = await retrieval.list_chunks(
+                ref.doc_id, ref.revision_id, audience="director", limit=1,
+            )
+            valid = bool(hits) and (
+                hits[0].scope, hits[0].kind, hits[0].source_id, hits[0].revision_id,
+            ) == (ref.scope, ref.kind, ref.doc_id, ref.revision_id)
+        else:
+            hit = await retrieval.read_chunk(
+                ref.chunk_id, audience="director", expected_hash=ref.content_hash,
+            )
+            valid = ref.matches_passage(hit)
+        if not valid:
             raise ValidationAppError(
                 "资料片段已更新或不再允许 AI 引用",
                 details={"code": "CONTEXT_SOURCE_UNPROVEN"},

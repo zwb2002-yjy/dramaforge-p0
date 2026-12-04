@@ -105,6 +105,29 @@ class KnowledgeContextAccess(BaseModel):
         return self
 
 
+class LibraryContextAccess(BaseModel):
+    """A frozen text source used for production, without a wire media input."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["library"] = "library"
+    source_kind: Literal["knowledge", "public_asset", "project_file", "research"]
+    scope: Literal["institution", "project"]
+    doc_id: UUID
+    revision_id: UUID
+    chunk_id: UUID | None = None
+    content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    source_projects: dict[UUID, UUID] = Field(default_factory=dict, max_length=0)
+
+    @model_validator(mode="after")
+    def exact_passage(self) -> Self:
+        if (self.chunk_id is None) != (self.content_hash is None):
+            raise ValueError("A library passage needs both an identity and hash")
+        if (self.scope == "institution") != (self.source_kind in {"knowledge", "public_asset"}):
+            raise ValueError("The library source kind must match its scope")
+        return self
+
+
 class MediaContextSourceGrant(BaseModel):
     """A genuine input to the provider prompt, distinct from a wire reference."""
 
@@ -121,11 +144,20 @@ class MediaContextSourceGrant(BaseModel):
     input_role: str = Field(pattern=r"^context:[0-9]{1,3}$")
     source_revisions: dict[UUID, UUID] = Field(max_length=1024)
     access: Annotated[
-        PublicContextAccess | KnowledgeContextAccess, Field(discriminator="kind")
+        PublicContextAccess | KnowledgeContextAccess | LibraryContextAccess,
+        Field(discriminator="kind"),
     ] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def one_source(self) -> Self:
+        if isinstance(self.access, LibraryContextAccess):
+            if (
+                self.artifact_id is not None or self.file_revision_id is not None
+                or self.native_producer_run_id is not None or self.source_revisions
+                or self.content_hash != (self.access.content_hash or self.origin_snapshot_hash)
+            ):
+                raise ValueError("A library text input names only its immutable source")
+            return self
         if self.native_producer_run_id is not None:
             if (
                 self.artifact_id is None or self.file_revision_id is not None
@@ -171,6 +203,8 @@ def context_source_edges(
     edges: dict[tuple[str, UUID], ContextSourceEdge] = {}
     for grant in grants:
         access = grant.access
+        if isinstance(access, LibraryContextAccess):
+            continue
         basis = access.model_dump(mode="json", exclude={"source_projects"}) if access else {}
         for subject_id, revision_id in grant.source_revisions.items():
             edges[(grant.input_role, subject_id)] = ContextSourceEdge(

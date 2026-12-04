@@ -386,7 +386,7 @@ class ContextAssembler:
                 if (
                     any(origin.formal_read is not None and origin not in basis.origins
                         for origin in read_basis.origins)
-                    or any(ref not in basis.library_refs for ref in read_basis.library_refs)
+                    or any(not basis.includes_library_reference(ref) for ref in read_basis.library_refs)
                     or any(asset not in basis.asset_reads for asset in read_basis.asset_reads)
                 ):
                     raise self._sources.unproven_tool_source()

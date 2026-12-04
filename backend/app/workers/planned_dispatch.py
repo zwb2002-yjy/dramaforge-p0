@@ -187,10 +187,10 @@ async def _planned_media_source_proof(
         )
     except ValidationError as exc:
         raise production_source_error() from exc
-    if bool(source_basis.origins) != bool(generation.context_sources):
+    if source_basis.has_sources != bool(generation.context_sources):
         raise production_source_error()
     async def recheck() -> None:
-        if not source_basis.origins:
+        if not source_basis.has_sources:
             return
         project = await session.get(Project, scope.project_id)
         thread_id = await session.scalar(select(DirectorMasterRun.source_thread_id).where(

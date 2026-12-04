@@ -520,7 +520,9 @@ class ProposalBridge:
                 project_id=scope.project_id, request=request,
             )
             read_sources = merge_source_bases(
-                *(AgentSourceBasis(library_refs=(ref,)) for ref in refs),
+                *(AgentSourceBasis(library_refs=(
+                    ref.model_copy(update={"origin_turn_id": scope.turn_id}),
+                )) for ref in refs),
             )
             return result
 

@@ -47,6 +47,7 @@ from app.shared.production_source_evidence import (
     MAX_MEDIA_CONTEXT_SOURCES,
     PLAN_SOURCE_BASIS,
     KnowledgeContextAccess,
+    LibraryContextAccess,
     MediaContextSourceGrant,
 )
 from app.shared.story_provenance import (
@@ -121,6 +122,9 @@ class AgentSourceBasis(BaseModel):
     def has_sources(self) -> bool:
         return bool(self.origins or self.library_refs or self.asset_reads)
 
+    def includes_library_reference(self, ref: LibraryReference) -> bool:
+        return any(current.same_source(ref) for current in self.library_refs)
+
     @model_validator(mode="after")
     def canonical_origins(self) -> Self:
         identities = [_source_key(source) for source in self.origins]
@@ -169,9 +173,11 @@ def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
             origins[key] = source
         for ref in basis.library_refs:
             ref_key = _library_key(ref)
-            if ref_key in library and library[ref_key] != ref:
+            prior = library.get(ref_key)
+            if prior is not None and prior.content_hash != ref.content_hash:
                 raise _unproven()
-            library[ref_key] = ref
+            if prior is None or prior.origin_turn_id is None:
+                library[ref_key] = ref
     try:
         return AgentSourceBasis(
             origins=tuple(origins[key] for key in sorted(origins)),
@@ -1045,12 +1051,13 @@ async def _require_vision_source(
 async def _origin_snapshots(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID | None, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
+    library_uses: frozenset[str] = frozenset({"research"}),
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
     await require_asset_reads(session, project.id, basis.asset_reads)
     if basis.library_refs:
         await validate_library_references(
             session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
-            refs=basis.library_refs,
+            refs=basis.library_refs, required_uses=library_uses,
         )
     if not basis.origins:
         return []
@@ -1096,7 +1103,7 @@ async def _origin_snapshots(
             raise _unproven()
         inherited = await _origin_snapshots(
             session, basis=original, project=project, actor_id=actor_id,
-            thread_id=origin_thread, ancestry=ancestry | {key},
+            thread_id=origin_thread, ancestry=ancestry | {key}, library_uses=library_uses,
         )
         for source, snapshot in inherited:
             identity = (source.turn_id, source.kind)
@@ -1322,9 +1329,40 @@ async def freeze_media_context_sources(
     """Check media uses under the Project fence without reading bodies or sending images."""
     grants: list[MediaContextSourceGrant] = []
     uses = _CONTEXT_USES[purpose]
-    for origin, snapshot in await _origin_snapshots(
+    snapshots = await _origin_snapshots(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
-    ):
+        library_uses=uses | {"research"},
+    )
+    if basis.library_refs:
+        origin_ids = {ref.origin_turn_id for ref in basis.library_refs}
+        origin_bases = {
+            turn.id: read_source_basis(turn.response_summary.get("source_basis"))
+            for turn in await session.scalars(select(DirectorTurn).where(
+                DirectorTurn.id.in_(origin_ids),
+                DirectorTurn.project_id == project.id,
+                DirectorTurn.workspace_id == project.workspace_id,
+                DirectorTurn.actor_id == actor_id,
+                DirectorTurn.turn_kind == "agent",
+            ))
+        }
+        for ref in basis.library_refs:
+            if (
+                ref.origin_turn_id is None or ref.origin_turn_id not in origin_bases
+                or not origin_bases[ref.origin_turn_id].includes_library_reference(ref)
+            ):
+                raise _unproven()
+            identity = ref.model_dump(mode="json", exclude={"origin_turn_id"})
+            origin_hash = content_hash(identity)
+            grants.append(MediaContextSourceGrant(
+                origin_turn_id=ref.origin_turn_id, origin_snapshot_hash=origin_hash,
+                content_hash=ref.content_hash or origin_hash, input_role=f"context:{len(grants)}",
+                source_revisions={},
+                access=LibraryContextAccess(
+                    doc_id=ref.doc_id, revision_id=ref.revision_id, source_kind=ref.kind,
+                    scope=ref.scope, chunk_id=ref.chunk_id, content_hash=ref.content_hash,
+                ),
+            ))
+    for origin, snapshot in snapshots:
         raw_ref = snapshot.get("ref")
         if origin.kind == "vision":
             grants.extend(await _media_vision_inputs(

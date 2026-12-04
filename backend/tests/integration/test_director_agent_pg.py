@@ -13,13 +13,16 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.knowledge import KnowledgeService
 from app.assets.knowledge_models import KnowledgeEntry
-from app.assets.library_index import IndexedSource, SourcePart, index_source
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentTurnResult
 from app.director.agent_service import DirectorAgentService
-from app.director.agent_sources import read_source_basis, require_source_basis
+from app.director.agent_sources import (
+    freeze_media_context_sources,
+    read_source_basis,
+    require_source_basis,
+)
 from app.director.agent_tools import ToolExecutor
 from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
@@ -461,18 +464,13 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
             title = "老桥修缮纪要" if allowed else "只供本地查看的老桥档案"
             receipt = await knowledge.create_entry(
                 workspace_id=runtime.workspace_id, kind="summary", title=title,
-                body={"text": text}, allowed_uses=["research"],
+                body={"text": text},
+                allowed_uses=["research", "creation", "external_processing", "export"],
                 public_source_notes=[], source_links=[], operation="publish",
                 request_key=f"director-library-{'public' if allowed else 'private'}",
+                allow_ai=allowed,
             )
-            entry = await session.get(KnowledgeEntry, receipt.entry_id)
-            assert entry is not None
-            entry.allow_ai = allowed
-            entries.append(entry.id)
-            await index_source(session, IndexedSource(
-                owner_id=runtime.actor_id, kind="knowledge", source_id=entry.id,
-                revision_id=receipt.revision_id, title=title,
-            ), [SourcePart(text, {"page": 2})])
+            entries.append(receipt.entry_id)
 
     class LibraryModel:
         resolution = BarrierModel.resolution
@@ -507,9 +505,21 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
     ), model=model)
     assert result.status == "completed" and model.calls == 2
     assert model.passage["doc_id"] == str(entries[0])
-    assert model.passage["locator"] == "第 2 页"
+    assert model.passage["locator"] == "第 1 段"
     thread = await service.read_thread(runtime.thread_id)
     assert thread["messages"][-1]["citations"] == [model.passage]
+    async with runtime.factory() as session, session.begin():
+        turn = await session.get(DirectorTurn, result.turn_id)
+        project = await session.get(Project, runtime.project_id)
+        assert turn is not None and project is not None
+        original = read_source_basis(turn.response_summary["source_basis"])
+        [grant] = await freeze_media_context_sources(
+            session, basis=original, project=project, actor_id=runtime.actor_id,
+            thread_id=runtime.thread_id,
+        )
+        assert grant.origin_turn_id == result.turn_id
+        assert grant.access is not None and grant.access.kind == "library"
+        assert str(grant.access.chunk_id) == model.passage["chunk_id"]
 
     async with runtime.factory() as session, session.begin():
         entry = await session.get(KnowledgeEntry, entries[0])
@@ -522,6 +532,11 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
         assert turn is not None and project is not None
         basis = read_source_basis(turn.response_summary["source_basis"])
         assert basis.library_refs[0].doc_id == entries[0]
+        with pytest.raises(ValidationAppError):
+            await freeze_media_context_sources(
+                session, basis=basis, project=project, actor_id=runtime.actor_id,
+                thread_id=runtime.thread_id,
+            )
         with pytest.raises(ValidationAppError):
             await require_source_basis(
                 session, basis=basis, project=project, actor_id=runtime.actor_id,
