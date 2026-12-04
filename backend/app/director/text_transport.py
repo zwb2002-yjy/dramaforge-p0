@@ -108,8 +108,11 @@ class PreparedAgentTextRequest:
         whole-object comparison — is what equals, and it can be recorded in
         durable facts alongside the projection hash.
         """
+        wire = self.payload.model_dump()
+        if self.payload.estimate_context:
+            wire["estimate_context"] = True
         return hashlib.sha256(json.dumps(
-            self.payload.model_dump(), sort_keys=True, ensure_ascii=False,
+            wire, sort_keys=True, ensure_ascii=False,
             separators=(",", ":"), allow_nan=False,
         ).encode()).hexdigest()
 
@@ -137,7 +140,7 @@ class ResolvedAgentTextModel:
 
     def prepare_request(
         self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
-        images: tuple[bytes, ...] = (),
+        images: tuple[bytes, ...] = (), estimate_context: bool = False,
     ) -> PreparedAgentTextRequest:
         wire = []
         for message in messages:
@@ -158,6 +161,7 @@ class ResolvedAgentTextModel:
             parallel_tool_calls=False if tools else None,
             max_tokens=self.context_budget.reserved_output_tokens,
             native_options=self.native_options,
+            estimate_context=estimate_context,
         ))
 
     async def preflight_context(

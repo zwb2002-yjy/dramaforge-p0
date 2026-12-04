@@ -156,13 +156,15 @@ class LiteLLMModelAdapter:
         receipt = await self._client.check_context(
             model=self._backend.gateway_model, payload=payload,
         )
+        expected_mode = "estimated" if request.estimate_context else "exact"
         if (
-            receipt.counting_mode != "exact" or not receipt.proof
+            receipt.counting_mode != expected_mode or not receipt.proof
             or receipt.contract_hash != budget.fingerprint()
             or receipt.request_hash != expected_hash
             or receipt.reserved_output_tokens != budget.reserved_output_tokens
             or receipt.context_window_tokens != budget.context_window_tokens
-            or receipt.counter_version != budget.counter_version or receipt.input_tokens is None
+            or (not request.estimate_context and receipt.counter_version != budget.counter_version)
+            or receipt.input_tokens is None
             or budget.context_window_tokens is None
             or receipt.input_tokens + receipt.reserved_output_tokens > budget.context_window_tokens
             or (
@@ -206,7 +208,8 @@ class LiteLLMModelAdapter:
         )
         if budget.mode == "strict":
             receipt = request.context_budget_receipt
-            if (receipt is None or receipt.counting_mode != "exact" or not receipt.proof
+            expected_mode = "estimated" if request.estimate_context else "exact"
+            if (receipt is None or receipt.counting_mode != expected_mode or not receipt.proof
                     or receipt.request_hash != text_request_hash(
                         self._backend.gateway_model, payload,
                     )
@@ -466,6 +469,8 @@ class LiteLLMModelAdapter:
         reference = self.manifest.metadata.get("gateway_reference")
         if isinstance(reference, dict):
             payload["metadata"] = {"dramaforge_execution": dict(reference)}
+        if request.estimate_context:
+            payload.setdefault("metadata", {})["dramaforge_context_estimate"] = True
         # The gateway model comes from the manifest's ModelBackendBinding; the
         # client injects it as the wire ``model`` (spec §71). DramaForge never
         # hardcodes an upstream provider model here.

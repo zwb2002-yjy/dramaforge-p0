@@ -26,6 +26,19 @@ from app.director.agent_context import (
 from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
 from app.director.runtime.versions import AGENT_V2
 
+LIMIT_SUMMARY_REASONS = frozenset({"model_call_limit", "tool_call_limit"})
+
+
+def next_step_for_limit(reason: str | None) -> str | None:
+    if reason in LIMIT_SUMMARY_REASONS:
+        return "继续当前讨论，先整理已经核对的结果，再列出最值得补充的一项。"
+    return None
+
+
+def _limit_answer(answer: str, tool_calls: int) -> str:
+    status = f"本轮先到这里，已取得 {tool_calls} 项工具结果。"
+    return f"{answer.strip()[:1400]}\n\n{status}" if answer.strip() else status
+
 
 class AgentLimits(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -172,6 +185,17 @@ class DirectorAgentHarness:
             }
         except AgentHalt as exc:
             # A late stop must not pretend the preceding model request never ran.
+            if exc.reason in LIMIT_SUMMARY_REASONS:
+                answer = _limit_answer(state["answer"], state["tool_calls"])
+                return {
+                    "stop_reason": exc.reason,
+                    "model_calls": count,
+                    "answer": answer,
+                    "messages": [
+                        *state["messages"],
+                        AgentMessage(role="assistant", content=answer).model_dump(mode="json"),
+                    ],
+                }
             return {"stop_reason": exc.reason, "model_calls": count}
         except (AgentContextInvalid, AgentContextOverflow) as exc:
             return {"stop_reason": exc.reason, "model_calls": count}
@@ -253,7 +277,9 @@ class DirectorAgentHarness:
                         tool_call_id=call.call_id,
                     ).model_dump(mode="json")
                 )
-            if reason == "completed":
+            if reason in LIMIT_SUMMARY_REASONS:
+                answer = _limit_answer(answer, count)
+            if reason == "completed" or reason in LIMIT_SUMMARY_REASONS:
                 messages.append(
                     AgentMessage(
                         role="assistant",

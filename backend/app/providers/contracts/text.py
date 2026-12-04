@@ -184,6 +184,7 @@ class TextGenerateRequest(BaseModel):
     parallel_tool_calls: bool | None = None
     response_format: dict[str, Any] | None = None
     native_options: dict[str, Any] = Field(default_factory=dict)
+    estimate_context: bool = Field(default=False, exclude=True)
     context_budget_receipt: TextContextBudgetReceipt | None = Field(
         default=None, exclude=True, repr=False,
     )
