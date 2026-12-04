@@ -10,7 +10,6 @@ import { projectScenesRoute } from "./routes/projects.$projectId.scenes";
 import { projectSceneWorkspaceRoute } from "./routes/projects.$projectId.scenes.$sceneId";
 import { projectEditRoute } from "./routes/projects.$projectId.edit";
 import { projectReviewRoute } from "./routes/projects.$projectId.review";
-import { designPreviewRoute } from "./routes/design-preview";
 import { knowledgeRoute } from "./routes/knowledge";
 import {
   settingsAccountRoute,
@@ -41,12 +40,9 @@ const settingsRouteWithChildren = settingsRoute.addChildren([
   settingsProjectRoute,
 ]);
 
-// The design-system showcase is a development tool: production builds do not
-// register the route, so a first-release user cannot reach it at all.
 export const routeTree = rootRoute.addChildren([
   indexRoute,
   knowledgeRoute,
   projectRouteWithChildren,
   settingsRouteWithChildren,
-  ...(import.meta.env.DEV ? [designPreviewRoute] : []),
 ]);

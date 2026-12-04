@@ -49,8 +49,7 @@
      authored against the previous token generation and differ from the current
      values (#101521 vs --df-surface-1, #f0d1a2 vs --df-brass, #9cc8c7 vs
      --df-verdigris). Binding them is a visual change, not a mechanical cleanup,
-     so it stays deferred until the resonance surface has its own visual review.
-     See frontend/design/README.md §5. */
+     so it stays deferred until the resonance surface has its own visual review. */
   --rs-night: #101521;
   --rs-light: #f0d1a2;
   --rs-mist: #9cc8c7;
