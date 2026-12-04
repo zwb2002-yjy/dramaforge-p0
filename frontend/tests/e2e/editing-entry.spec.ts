@@ -43,7 +43,7 @@ test("连续剧按最新保存的各集剪辑显示交付缺项", async ({ page 
       },
     });
   });
-  await page.goto(`/projects/${PROJECT_ID}/edit`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
   await expect(page.getByText("尚未建立分集：第 2 集")).toBeVisible();
   await expect(page.getByText("各集 MP4 与字幕齐全")).toHaveCount(0);
   ready = true;
@@ -80,7 +80,7 @@ test("editing entry keeps its source inventory optional, paginated and read-only
       },
     }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/edit`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
   await expect(page.getByTestId("create-edit-session")).toBeEnabled();
   const inventory = page.getByTestId("editing-source-inventory");
   await expect(

@@ -32,14 +32,14 @@ const scenarios = [
   ["大厅", "/"],
   ["新建", "/?create=true"],
   ["工作空间", "/?panel=workspace"],
-  ["模型设置", "/settings/models"],
-  ["账号", "/settings/account"],
-  ["项目模型", `/settings/projects/${PROJECT_ID}`],
+  ["模型设置", "/?settings=models"],
+  ["账号", "/?settings=account"],
+  ["项目模型", `/projects/${PROJECT_ID}?settings=models&settingsProject=true`],
   ...["script", "assets", "scenes", "production", "review", "edit"].map((v) => [
     v,
     `/projects/${PROJECT_ID}/${v}`,
   ]),
-  ["场景画布", `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`],
+  ["场景画布", `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}`],
 ];
 
 async function expectEntryGeometry(page: Page, wide: boolean) {
@@ -212,7 +212,7 @@ test("lobby, creation and workspace management are separate tasks", async ({ pag
 test("navigation folds on resize and does not obscure the creation workflow", async ({ page }) => {
   await setup(page);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await expect(page.locator(".df-context-sidebar")).toBeVisible();
   await page.setViewportSize({ width: 768, height: 900 });
   await expect(page.locator(".df-context-sidebar")).not.toBeVisible();

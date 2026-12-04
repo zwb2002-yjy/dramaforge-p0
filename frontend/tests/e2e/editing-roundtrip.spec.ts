@@ -9,7 +9,7 @@ import {
   installProfessionalMock,
 } from "./professional-mocks";
 
-const origin = `/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`;
+const origin = `/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`;
 
 async function setup(page: Page, sourceDuration = 6) {
   const state = await installProfessionalMock(page);
@@ -135,7 +135,7 @@ test("unsaved editing changes block leaving, can return to Save and leave only a
   await page.getByRole("link", { name: "分镜制作", exact: true }).click();
   await expect(guard).toBeVisible();
   await page.getByRole("button", { name: "放弃并离开", exact: true }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/scenes`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
   expect(writes).toEqual([
     `/api/v1/projects/${PROJECT_ID}/edit-sessions/${EDIT_SESSION_ID}/timeline`,
   ]);
@@ -192,7 +192,10 @@ test("opening a clip's storyboard and returning preserves the exact editing sess
     page.getByRole("spinbutton", { name: "时间线播放头（秒）", exact: true }),
   ).toHaveAttribute("aria-valuenow", "5");
   await page.getByRole("link", { name: "打开对应分镜", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/scenes/${SCENE_ID}\\?`));
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/projects/${PROJECT_ID}` && url.searchParams.get("sceneId") === SCENE_ID,
+  );
   expect(new URL(page.url()).searchParams.get("shotId")).toBe(SECOND_SHOT_ID);
   await page.getByTestId("scene-edit-entry").click();
   await expect(page.getByTestId("editing-workspace")).toHaveAttribute(

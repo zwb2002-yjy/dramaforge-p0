@@ -203,7 +203,7 @@ async function installStoryMock(page: Page) {
 
 test("Story proposal: create typed diff, partial accept only the episode", async ({ page }) => {
   const state = await installStoryMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await expect(page.getByTestId("story-proposal-composer")).toBeVisible();
 
   await page.getByLabel("故事方向").fill("双人冲突反转短剧");
@@ -234,7 +234,7 @@ test("Story proposal: a brief generates an audited draft and reject-all keeps St
   page,
 }) => {
   const state = await installStoryMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await expect(page.getByTestId("script-empty")).toBeVisible();
   await page.getByLabel("故事方向").fill("雨夜车站的克制告别");
   await page.getByTestId("story-proposal-generate").click();

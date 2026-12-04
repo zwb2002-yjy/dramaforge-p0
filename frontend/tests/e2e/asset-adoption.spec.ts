@@ -6,7 +6,7 @@ const assetId = "4a2b44da-8800-4367-9024-04377b8a3301";
 const artifactId = "e5687df1-d090-4d89-8277-4cf90c200e30";
 const versionId = "2ef03dd1-029a-4fc0-ac14-67d8a2d39962";
 const publicationId = "e0979456-bd77-4746-9432-839a3a4aa191";
-const assetPath = `/projects/${PROJECT_ID}/assets`;
+const assetPath = `/projects/${PROJECT_ID}?tool=assets`;
 const date = "2026-11-25T00:00:00Z";
 const privateAsset = {
   id: assetId,

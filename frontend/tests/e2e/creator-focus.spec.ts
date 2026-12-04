@@ -83,7 +83,7 @@ test("production separates progress from settings and has no duplicate scene can
       },
     }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByRole("tab", { name: "作品进度", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "场景与镜头", exact: true })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "风格", exact: true })).not.toBeVisible();

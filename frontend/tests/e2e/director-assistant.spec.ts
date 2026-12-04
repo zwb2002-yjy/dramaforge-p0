@@ -15,7 +15,7 @@ test("director assistant keeps proposal, explicit save and persisted design in t
     (response) =>
       new URL(response.url()).pathname === `/api/v1/projects/${PROJECT_ID}/production-summary`,
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`, { waitUntil: "domcontentloaded" });
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`, { waitUntil: "domcontentloaded" });
   expect((await summary).ok()).toBe(true);
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await expect(page.getByRole("heading", { name: "场景与镜头" })).toHaveCount(0);
@@ -49,7 +49,7 @@ test("a bounded Director stop allows a new explicit instruction without resuming
   };
   await openSceneWithWorkspace(
     page,
-    `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}&tool=director`,
+    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SHOT_ID}`,
   );
   await expect(page.getByTestId("director-current-turn")).toHaveAttribute(
     "data-turn-status",

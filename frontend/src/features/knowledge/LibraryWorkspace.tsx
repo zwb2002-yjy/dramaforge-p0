@@ -81,8 +81,11 @@ function LibraryDesk({
   const [offset, setOffset] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<LibraryItem | "new" | null>(null);
-  const [detail, setDetail] = useState<"research" | "file" | "media" | null>(null);
-  const [researchSource, setResearchSource] = useState<ResearchSource>({});
+  const [detail, setDetail] = useState<
+    | { kind: "research"; source: ResearchSource }
+    | { kind: "file" | "media"; sourceId: string; title: string }
+    | null
+  >(null);
   const [citation, setCitation] = useState<LibraryCitation | null>(null);
   const [permission, setPermission] = useState<LibraryPermission>("ai_reference");
   const [remaining, setRemaining] = useState<UploadJob[]>([]);
@@ -229,13 +232,7 @@ function LibraryDesk({
             <ActionLink to="/knowledge" search={{ project: projectId }}>
               打开文化知识库
             </ActionLink>
-            <Button
-              tone="ghost"
-              onClick={() => {
-                setResearchSource({});
-                setDetail("research");
-              }}
-            >
+            <Button tone="ghost" onClick={() => setDetail({ kind: "research", source: {} })}>
               <BookOpen size={15} />
               研究与校订
             </Button>
@@ -344,8 +341,12 @@ function LibraryDesk({
             projectId={projectId}
             refresh={refresh}
             onEdit={() => setEditing(selected)}
-            onFiles={() => setDetail("file")}
-            onMedia={() => setDetail("media")}
+            onFiles={() =>
+              setDetail({ kind: "file", sourceId: selected.source_id, title: selected.title })
+            }
+            onMedia={() =>
+              setDetail({ kind: "media", sourceId: selected.source_id, title: selected.title })
+            }
           />
         ) : (
           <FolderOpen size={28} aria-hidden="true" />
@@ -379,24 +380,21 @@ function LibraryDesk({
           open
           onClose={() => setDetail(null)}
           size="wide"
-          title={detail === "research" ? "研究与校订" : (selected?.title ?? "资料详情")}
+          title={detail.kind === "research" ? "研究与校订" : detail.title}
         >
           <Suspense fallback={<p role="status">正在读取…</p>}>
-            {detail === "research" && (
-              <ResearchPanel projectId={projectId} source={researchSource} />
+            {detail.kind === "research" && (
+              <ResearchPanel projectId={projectId} source={detail.source} />
             )}
-            {detail === "file" && selected && (
+            {detail.kind === "file" && (
               <FileDetails
                 projectId={projectId}
-                fileId={selected.source_id}
-                onResearch={(source) => {
-                  setResearchSource(source);
-                  setDetail("research");
-                }}
+                fileId={detail.sourceId}
+                onResearch={(source) => setDetail({ kind: "research", source })}
               />
             )}
-            {detail === "media" && selected && (
-              <PublicAssetDetails projectId={projectId} publicationId={selected.source_id} />
+            {detail.kind === "media" && (
+              <PublicAssetDetails projectId={projectId} publicationId={detail.sourceId} />
             )}
           </Suspense>
         </Drawer>

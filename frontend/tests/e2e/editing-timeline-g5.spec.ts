@@ -161,7 +161,7 @@ for (const action of [
       source_in_seconds: 0,
       source_out_seconds: 0.5,
     }));
-    await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+    await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
     const source = page.locator(".editing-source-preview video");
     // preload=metadata only promises metadata before the explicit play action.
     await expect
@@ -227,7 +227,7 @@ test("pointer dragging from the thumbnail shows an insertion point and can drop 
   page,
 }) => {
   const { writes } = await installTimeline(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   const first = page.getByTestId("editing-track-clip-0");
   await first.scrollIntoViewIfNeeded();
   const image = first.getByRole("img");
@@ -260,7 +260,7 @@ test("one timeline play action compiles and continuously plays three clips, then
     artifact_id: index === 1 ? "artifact-video-2" : "artifact-video-1",
     subtitle: `连续字幕 ${index + 1}`,
   }));
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
   await expect(page.getByTestId("editing-timeline-play")).toBeEnabled();
   await page.getByTestId("editing-timeline-play").click({ timeout: 2000 });
@@ -290,7 +290,7 @@ test("a delayed preview respects a later drag cancellation and only plays after 
     release = resolve;
   });
   const { writes, previewBodies } = await installTimeline(page, () => gate);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await page.getByTestId("editing-timeline-play").click();
   await expect.poll(() => previewBodies.length).toBe(1);
   const first = page.getByTestId("editing-track-clip-0");
@@ -327,7 +327,7 @@ test("restoring a draft after editing does not resurrect playback from the previ
   page,
 }) => {
   const { previewBodies } = await installTimeline(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await page.getByTestId("editing-timeline-play").click();
   await expect
     .poll(() =>
@@ -357,7 +357,7 @@ test("a live timeline seek pauses at the requested frame and stays paused across
   page,
 }) => {
   await installTimeline(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await page.getByTestId("editing-timeline-play").click();
   const player = page.getByTestId("editing-composition-player");
   await expect
@@ -391,7 +391,7 @@ test("starting a pointer move pauses continuous playback before it can change cl
   page,
 }) => {
   const { writes } = await installTimeline(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await page.getByTestId("editing-timeline-play").click();
   const video = page.getByLabel("剪辑预览视频", { exact: true });
   await expect
@@ -428,7 +428,7 @@ test("Escape cancels a thumbnail move and a long timeline scrolls while dragging
     duration_seconds: 3,
     subtitle: `原字幕 ${index}`,
   }));
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   const first = page.getByTestId("editing-track-clip-0");
   await first.scrollIntoViewIfNeeded();
   const image = first.getByRole("img");
@@ -454,7 +454,7 @@ test("timeline drag and keyboard reorder preserve linked edits, save and refresh
 }) => {
   const { state, writes } = await installTimeline(page);
   const lineage = structuredClone(state.editing.session.production_lineage);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await expect(page.getByTestId("editing-audio-track")).toBeVisible();
   await expect(page.getByTestId("editing-subtitles-track")).toBeVisible();
   await page.getByTestId("editing-track-clip-0").dragTo(page.getByTestId("editing-track-clip-1"));
@@ -487,7 +487,7 @@ test("compiled draft playback applies native in/out, speed, voice volume, hard c
   page,
 }) => {
   const { writes, previewBodies } = await installTimeline(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await page.getByRole("tab", { name: "剪辑预览", exact: true }).click();
   await page.getByRole("button", { name: "更新剪辑预览", exact: true }).click();
   const player = page.getByTestId("editing-composition-player");
@@ -534,7 +534,7 @@ test("source seeking follows the compiler's default interval after shortening a 
     source_in_seconds: 0.1,
     source_out_seconds: null,
   };
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   const source = page.getByLabel("片段 1 原始视频预览");
   await expect
     .poll(() => source.evaluate((video: HTMLVideoElement) => Number.isFinite(video.duration)), {
@@ -555,7 +555,7 @@ test("unsupported transition disables composition and edits invalidate a previou
   page,
 }) => {
   const { writes } = await installTimeline(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await page.getByRole("tab", { name: "剪辑预览", exact: true }).click();
   await page.getByRole("button", { name: "更新剪辑预览", exact: true }).click();
   await expect(page.getByTestId("editing-composition-player")).toBeVisible();
@@ -575,7 +575,7 @@ test("track crops preserve speed, cancelled drags preserve the draft and linked 
 }) => {
   const { state, writes } = await installTimeline(page);
   const lineage = structuredClone(state.editing.session.production_lineage);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await selectValue(page.getByLabel("时间线缩放", { exact: true }), "2");
   const duration = page.getByLabel("镜头 1 时长", { exact: true });
   const dragHandle = async (edge: "in" | "out", pixels: number, cancel = false) => {
@@ -660,7 +660,7 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
     muted: true,
   }));
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   const preview = page.getByRole("region", { name: "剪辑监看区" });
   await expect(preview).toBeVisible({ timeout: 30_000 });
   const first = page.getByTestId("editing-track-clip-0");

@@ -265,7 +265,7 @@ async function installMock(page: Page) {
 
 test("professional page surfaces the wire-visible workflow navigator", async ({ page }) => {
   await installMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "生成任务", exact: true }).click();
 
   await expect(page.getByTestId("workflow-navigator")).toBeVisible();

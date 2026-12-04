@@ -41,7 +41,7 @@ async function openPortraitReview(page: Page) {
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280"><rect width="720" height="1280" fill="gray"/></svg>',
       }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/review`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=review`);
   await expect(page.getByRole("heading", { name: "审片确认" })).toBeVisible({ timeout: 15000 });
   await expect(page.getByRole("heading", { name: "审片确认" })).toBeInViewport();
   await expect
@@ -131,7 +131,7 @@ for (const viewport of [
     });
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
     await page.getByRole("link", { name: "返回工作台" }).click();
-    await expect(page).toHaveURL(`/projects/${PROJECT_ID}/review`);
+    await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=review`);
     await expect(page.getByRole("heading", { name: "审片确认" })).toBeInViewport();
     expect(writes).toEqual([]);
     expect(errors).toEqual([]);
@@ -166,7 +166,7 @@ test("narrow-window drawer remains usable after scrolling a long review", async 
   await expect(creation).toBeFocused();
   await creation.click();
   await secondary.getByRole("link", { name: "内容", exact: true }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/script`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=script`);
   await expect(secondary).not.toBeVisible();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
   await expectPrimaryVisible(page);

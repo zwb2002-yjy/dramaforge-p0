@@ -394,7 +394,9 @@ async function revealProjectDirector(page: Page) {
 }
 
 async function openAgent(page: Page) {
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}`);
+  await page.goto(
+    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SHOT_ID}`,
+  );
   await revealProjectDirector(page);
   const rail = page.locator("#project-chat-rail");
   await expect(rail).toHaveAccessibleName("项目导演对话");
@@ -847,7 +849,7 @@ test("switching the persisted edit preserves the project thread and binds each r
     },
   );
   const bodies = await installProjectConversation(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${cuts[0].id}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${cuts[0].id}`);
   await revealProjectDirector(page);
   const panel = page.getByRole("complementary", { name: "项目导演对话" });
   const composer = panel.getByRole("textbox", { name: "给导演的想法" });

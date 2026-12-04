@@ -91,7 +91,7 @@ test("production exposes the whole read-only flow and links a failure to the exa
 }) => {
   const { writes, errors, bindingReads } = await setup(page);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   const flow = page.getByRole("region", { name: "制作流程", exact: true });
   await expect(flow).toBeVisible();
   await flow.getByRole("button", { name: "查看执行环节", exact: true }).click();
@@ -117,10 +117,10 @@ test("production exposes the whole read-only flow and links a failure to the exa
   const target = video.getByRole("link", { name: "查看失败镜头" });
   await expect(target).toHaveAttribute(
     "href",
-    `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}`,
+    `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`,
   );
   await target.click();
-  await expect(page).toHaveURL(new RegExp(`/scenes/${SCENE_ID}\\?shotId=${SHOT_ID}$`));
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expect(page.getByTestId("shot-inspector")).toHaveAttribute("data-shot-id", SHOT_ID);
   await expect
@@ -134,7 +134,7 @@ test("a missing production read endpoint shows an actionable version warning, no
   page,
 }) => {
   const { writes, errors } = await setup(page, true);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByRole("alert")).toContainText("404");
   await expect(page.getByRole("alert")).toContainText("前后端版本");
   const flow = page.getByRole("region", { name: "制作流程", exact: true });
@@ -158,7 +158,7 @@ test("generation-task read failure never masquerades as a project with no tasks"
   await page.route(`**/projects/${PROJECT_ID}/production-workflow/overview`, (route) =>
     route.fulfill({ status: 503, json: { detail: "temporarily unavailable" } }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "生成任务", exact: true }).click();
   await expect(page.getByTestId("workflow-navigator").getByRole("alert")).toContainText(
     "生成任务读取失败",
@@ -173,7 +173,7 @@ test("production flow fits a narrow viewport and stage links support keyboard na
 }) => {
   const { writes, errors } = await setup(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   const flow = page.getByRole("region", { name: "制作流程", exact: true });
   await flow.getByRole("button", { name: "查看执行环节", exact: true }).click();
   await expect(flow.getByTestId("production-stage-video")).toContainText("失败");
@@ -187,7 +187,7 @@ test("production flow fits a narrow viewport and stage links support keyboard na
   await action.focus();
   await expect(action).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT_ID}/scenes$`));
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 });
@@ -197,7 +197,7 @@ test("a flow handoff generates one mock candidate only after explicit submission
 }) => {
   const { state, writes, errors } = await setup(page);
   const formalBefore = state.formalKeyframeArtifactId;
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("button", { name: "查看执行环节", exact: true }).click();
   await page
     .getByTestId("production-stage-video")

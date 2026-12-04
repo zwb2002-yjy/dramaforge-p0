@@ -51,10 +51,13 @@ test("real source upload, local analysis preview and owner isolation", async ({
   const { suffix, name, workspace, project, headers, files } =
     await createInstitutionProject(request);
   await page.goto("/");
-  await page.getByRole("combobox", { name: "工作空间筛选" }).click();
-  await page.getByRole("option", { name: workspace.name, exact: true }).click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByTestId("global-settings-drawer");
+  await settings.getByRole("button", { name: "工作空间", exact: true }).click();
+  await settings.getByRole("button", { name: workspace.name, exact: true }).click();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(page.getByText(name, { exact: true })).toBeVisible();
-  await page.goto(`/projects/${project.id}/files`);
+  await page.goto(`/projects/${project.id}?tool=materials`);
   const accepted = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === files && response.request().method() === "POST",
@@ -67,6 +70,8 @@ test("real source upload, local analysis preview and owner isolation", async ({
   const upload = await accepted;
   expect(upload.status()).toBe(201);
   const file = await upload.json();
+  await page.getByRole("button", { name: /synthetic\.txt/ }).click();
+  await page.getByRole("button", { name: "解析记录", exact: true }).click();
   await expect(page.getByTestId("source-fragment").first()).toContainText(sourceText, {
     timeout: 45000,
   });
@@ -89,7 +94,7 @@ test("real source upload, local analysis preview and owner isolation", async ({
     sourceText,
   ]);
   expect(fragments.items[0].locator.paragraph_start).toBe(0);
-  await page.getByRole("link", { name: "预览该资料的研究分析" }).click();
+  await page.getByRole("button", { name: "预览该资料的研究分析" }).click();
   await expect(page.getByText(/synthetic.txt · 原件第 1 版/)).toBeVisible();
   const previewResponse = page.waitForResponse(
     (response) =>
@@ -152,8 +157,10 @@ test("real research revision, exact citation and explicit knowledge publication"
     (id) => sessionStorage.setItem("dramaforge.selected-workspace-id", id),
     workspace.id,
   );
-  await page.goto(`/projects/${project.id}/files`);
-  await page.getByRole("link", { name: "引用此段进行研究" }).first().click();
+  await page.goto(`/projects/${project.id}?tool=materials`);
+  await page.getByRole("button", { name: /synthetic\.txt/ }).click();
+  await page.getByRole("button", { name: "解析记录", exact: true }).click();
+  await page.getByRole("button", { name: "引用此段进行研究" }).first().click();
   await expect(page.getByLabel("待引用原文")).toHaveText(sourceText);
   const note = "灯会是当地每年举行的活动。";
   await page.getByRole("textbox", { name: "内容", exact: true }).fill(note);
@@ -174,7 +181,9 @@ test("real research revision, exact citation and explicit knowledge publication"
   const revised = "合成资料记载，古城每年都举办灯会。";
   async function reopenResearchVersion(content: string) {
     await page.reload();
+    await page.getByRole("button", { name: "研究与校订", exact: true }).click();
     const results = page.getByRole("list", { name: "研究结果列表" });
+    await results.getByRole("button", { name: new RegExp(content) }).click();
     await expect(results.getByRole("button", { name: new RegExp(content) })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -209,22 +218,22 @@ test("real research revision, exact citation and explicit knowledge publication"
   await expect(preview).not.toContainText(sourceText);
   await preview.getByRole("button", { name: "取消" }).click();
   expect(publications).toHaveLength(0);
-  const grant = await request.put(
-    `/api/v1/projects/${project.id}/file-revisions/${file.revision_id}/source-use`,
-    {
-      headers: {
-        ...headers,
-        "X-CSRF-Token": (await (await request.get("/api/v1/auth/csrf")).json()).csrf_token,
-      },
-      data: {
-        expected_version: 0,
-        request_key: randomUUID(),
-        state: "declared",
-        allowed_uses: ["research"],
-        statement: "合成资料用于研究",
-      },
+  const usePath = `/api/v1/projects/${project.id}/file-revisions/${file.revision_id}/source-use`;
+  const observed = await request.get(usePath, { headers });
+  expect(observed.ok()).toBeTruthy();
+  const grant = await request.put(usePath, {
+    headers: {
+      ...headers,
+      "X-CSRF-Token": (await (await request.get("/api/v1/auth/csrf")).json()).csrf_token,
     },
-  );
+    data: {
+      expected_version: (await observed.json()).version,
+      request_key: randomUUID(),
+      state: "declared",
+      allowed_uses: ["research"],
+      statement: "合成资料用于研究",
+    },
+  });
   expect(grant.status(), await grant.text()).toBe(200);
   await page.getByRole("button", { name: "预览发布为知识" }).click();
   await preview.getByRole("checkbox", { name: "导出交付" }).check();
@@ -247,6 +256,12 @@ test("real research revision, exact citation and explicit knowledge publication"
   expect(publications).toHaveLength(2);
   const knowledge = await published.json();
   await page.goto("/knowledge");
+  await page
+    .getByRole("region", { name: "资料目录" })
+    .getByRole("button", {
+      name: new RegExp(note),
+    })
+    .click();
   await expect(page.getByRole("heading", { name: note, exact: true })).toBeVisible();
   const versions = await request.get(`/api/v1/knowledge/entries/${knowledge.entry_id}/revisions`, {
     headers,

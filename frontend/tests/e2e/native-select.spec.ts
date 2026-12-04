@@ -51,7 +51,7 @@ test("library model options use an opaque dark popup and Escape preserves the cu
       ],
     }),
   );
-  await page.goto("/settings/models");
+  await page.goto("/?settings=models");
   const workspace = page.getByRole("combobox", { name: "设置工作空间", exact: true });
   await expectReadableOptions(workspace);
   await expectSelectValue(workspace, WORKSPACE_ID);
@@ -65,7 +65,7 @@ test("creation and asset filters use the same library popup and remain within th
   await page.route("**/api/v1/workspaces", (route) =>
     route.fulfill({ json: [{ id: WORKSPACE_ID, name: "我的工作空间" }] }),
   );
-  for (const path of ["/?create=true", "/projects/" + PROJECT_ID + "/assets"]) {
+  for (const path of ["/?create=true", `/projects/${PROJECT_ID}?tool=assets`]) {
     await page.goto(path);
     const controls = page.getByRole("combobox");
     await expect(controls.first()).toBeVisible();

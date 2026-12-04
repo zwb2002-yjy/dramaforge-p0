@@ -162,7 +162,7 @@ async function installMock(
 test("a candidate without review evidence can obtain the review it needs", async ({ page }) => {
   const state = { evidencePosts: 0, summaryCalls: 0, unmatched: [] as string[] };
   await installMock(page, state);
-  await page.goto(`/projects/${PROJECT_ID}/review`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=review`);
   await page.getByRole("link", { name: "审查关键帧候选 1" }).click();
   await expect(page).toHaveURL(new RegExp(ARTIFACT_ID));
 

@@ -230,9 +230,9 @@ test("the institution workbench routes are reachable through their visible navig
 
 const routes = [
   "/",
-  "/settings/models",
-  "/settings/account",
-  "/settings/workspaces",
+  "/?settings=models",
+  "/?settings=account",
+  "/?settings=workspace",
   ...["script", "assets", "scenes", "production", "review", "edit"].map(
     (view) => "/projects/" + PROJECT_ID + "/" + view,
   ),
@@ -243,7 +243,7 @@ for (const path of routes) {
     await page.goto(path);
     await expect(page.locator(".df-page-header h1")).toBeVisible();
     // The shell heading appears before the lazy form and its initial autofocus.
-    if (path === "/settings/workspaces")
+    if (path === "/?settings=workspace")
       await expect(page.getByTestId("workspace-settings-page")).toBeVisible();
     const shell = page.locator(".df-shell-content");
     await expect(shell).toHaveCSS("background-image", "none");
@@ -307,7 +307,7 @@ test("asset gallery keeps edits explicit, retains failed drafts and separates pe
     if (asset) asset.tags = tags;
     return route.fulfill({ json: tags });
   });
-  await page.goto("/projects/" + PROJECT_ID + "/assets");
+  await page.goto(`/projects/${PROJECT_ID}?tool=assets`);
   const cards = page.getByTestId("asset-card");
   await expect(cards).toHaveCount(2);
   await expect(cards.first().getByLabel("视频素材类型封面")).toBeVisible();
@@ -342,7 +342,7 @@ test("asset empty and failure states do not misrepresent loading or missing resu
   page,
 }) => {
   await installProfessionalMock(page);
-  await page.goto("/projects/" + PROJECT_ID + "/assets");
+  await page.goto(`/projects/${PROJECT_ID}?tool=assets`);
   await expect(page.getByRole("heading", { name: "故事的素材，从这里积累" })).toBeVisible();
   await page.getByLabel("资产名称过滤").fill("不存在");
   await expect(page.getByRole("heading", { name: "没有找到匹配的素材" })).toBeVisible();
