@@ -119,7 +119,9 @@ it.each([
       request_key: expect.any(String),
       research_ref: ref,
     });
-    expect(await screen.findByText("研究来源未允许本次导演解读")).toBeVisible();
+    expect(
+      await screen.findByText("这份资料尚未获准用于导演解读。请查看资料的使用权限。"),
+    ).toBeVisible();
     expect(screen.queryByText(/内部诊断：私有来源正文及凭据不得展示/)).toBeNull();
     expect(input).toHaveValue("我有自己的问题");
     fireEvent.click(screen.getByRole("button", { name: "移除研究附件" }));

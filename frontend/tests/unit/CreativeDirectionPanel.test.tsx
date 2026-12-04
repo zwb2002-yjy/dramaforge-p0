@@ -721,7 +721,7 @@ describe("CreativeDirectionPanel", () => {
   });
 
   it("renders a partial answer before completion and restores the transcript after a reconnect", async () => {
-    let connection: MockStream | undefined;
+    const connections: MockStream[] = [];
     class MockStream extends EventTarget {
       onopen: (() => void) | null = null;
       close = vi.fn();
@@ -730,7 +730,7 @@ describe("CreativeDirectionPanel", () => {
         readonly options: EventSourceInit,
       ) {
         super();
-        connection = this;
+        connections.push(this);
       }
       emit(name: string, id: string, data: Record<string, unknown>) {
         this.dispatchEvent(
@@ -782,11 +782,11 @@ describe("CreativeDirectionPanel", () => {
     try {
       const panel = renderPanel();
       await waitFor(() =>
-        expect(connection?.url).toBe(
+        expect(connections[0]?.url).toBe(
           `/api/v1/projects/${PROJECT}/director/turns/turn/stream?workspace_id=studio`,
         ),
       );
-      const stream = connection!;
+      const stream = connections[0];
       expect(stream.options.withCredentials).toBe(true);
       act(() => {
         stream.onopen?.();

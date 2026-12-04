@@ -1,11 +1,4 @@
-import {
-  ApiError,
-  apiGet,
-  apiGetList,
-  apiSend,
-  fetchCsrf,
-  workspaceScopedUrl,
-} from "../../lib/api";
+import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf, openEventStream } from "../../lib/api";
 import type { components, paths } from "../../shared/api/generated";
 import type { DirectorTurnRead, ShotDirectorSuggestion } from "./suggestion-types";
 
@@ -392,9 +385,8 @@ export function openDirectorTurnStream(
   turnId: string,
   workspaceId: string,
 ): EventSource | null {
-  if (typeof EventSource === "undefined") return null;
   const path = directorPath(projectId, "turnStream", { turn_id: turnId });
-  return new EventSource(workspaceScopedUrl(path, workspaceId), { withCredentials: true });
+  return openEventStream(workspaceId, path);
 }
 
 export async function retryDirectorAgentTurn(
