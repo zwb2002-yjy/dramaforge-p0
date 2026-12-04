@@ -87,6 +87,8 @@ import type { components } from "../../shared/api/generated";
 import "./creative-direction.css";
 
 type CreativeDirectionPanelProps = {
+  onPlanReadyChange?: (ready: boolean) => void;
+  templateDraft?: { id: number; text: string } | null;
   projectId: string;
   projectWorkspaceId?: string;
   goal?: string;
@@ -291,6 +293,8 @@ function DirectorTranscript({
  */
 export function CreativeDirectionPanel({
   projectId,
+  onPlanReadyChange,
+  templateDraft,
   projectWorkspaceId,
   goal,
   goalFocus,
@@ -915,6 +919,13 @@ export function CreativeDirectionPanel({
   );
   const nextStep = turnSummary?.next_step;
   const visibleProposalIds = [...new Set([...shotProposalIds, ...(live?.proposalIds ?? [])])];
+  const planReady = Boolean(
+    turnSummary?.plan_id || currentGoalRead.data?.current_plan_id || visibleProposalIds.length,
+  );
+  useEffect(() => {
+    onPlanReadyChange?.(planReady);
+  }, [onPlanReadyChange, planReady]);
+
   const stopTurn = useMutation({
     retry: false,
     mutationFn: () => {
@@ -1198,18 +1209,27 @@ export function CreativeDirectionPanel({
     });
   }
 
-  function fillPrompt(prompt: string) {
-    setQuestion((current) => {
-      const separator = current.endsWith("\n") ? "" : "\n";
-      const next = current.trim() ? `${current}${separator}${prompt}` : prompt;
-      return current.endsWith(prompt) || next.length > 16000 ? current : next;
-    });
-    requestAnimationFrame(() => {
-      const input = composerInput.current;
-      input?.focus();
-      input?.setSelectionRange(input.value.length, input.value.length);
-    });
-  }
+  const fillPrompt = useCallback(
+    (prompt: string) => {
+      setQuestion((current) => {
+        const separator = current.endsWith("\n") ? "" : "\n";
+        const next = current.trim() ? `${current}${separator}${prompt}` : prompt;
+        return current.endsWith(prompt) || next.length > 16000 ? current : next;
+      });
+      requestAnimationFrame(() => {
+        const input = composerInput.current;
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+      });
+    },
+    [setQuestion],
+  );
+  const appliedTemplate = useRef<number | null>(null);
+  useEffect(() => {
+    if (!templateDraft || !composerReady || appliedTemplate.current === templateDraft.id) return;
+    appliedTemplate.current = templateDraft.id;
+    fillPrompt(templateDraft.text);
+  }, [composerReady, templateDraft, fillPrompt]);
 
   const compactMediaContext = Boolean(inlineMediaMessage);
   const currentMediaCard = preview && (
@@ -1676,7 +1696,7 @@ export function CreativeDirectionPanel({
           </p>
         )}
         {indeterminate && (
-          <section className="studio-context-card" aria-label="请求结果待核对">
+          <section className="studio-context-card director-action-card" aria-label="请求结果待核对">
             <p role="status">
               {turnSummary?.submission_check === "verified"
                 ? "已找到原请求的处理回执。这条对话已经结束。"

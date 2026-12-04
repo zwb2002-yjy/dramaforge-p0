@@ -9,7 +9,12 @@ const templates = [
   { type: "serial_comic", label: "新建连续漫剧", icon: Layers3 },
 ] as const;
 
-export function ProjectLobbyStudio({ heading, children, canCreate, onCreate }: {
+export function ProjectLobbyStudio({
+  heading,
+  children,
+  canCreate,
+  onCreate,
+}: {
   heading: ReactNode;
   children: ReactNode;
   canCreate: boolean;
@@ -19,9 +24,15 @@ export function ProjectLobbyStudio({ heading, children, canCreate, onCreate }: {
     <div className="df-lobby-studio">
       <header className="lobby-heading">{heading}</header>
       <section className="lobby-templates" aria-label="快速新建作品">
-        {templates.map(({type,label,icon:Icon}) => (
-          <Button key={type} className="lobby-template" onClick={()=>onCreate(type)} disabled={!canCreate}>
-            <Icon size={21} aria-hidden="true" />{label}
+        {templates.map(({ type, label, icon: Icon }) => (
+          <Button
+            key={type}
+            className="lobby-template"
+            onClick={() => onCreate(type)}
+            disabled={!canCreate}
+          >
+            <Icon size={21} aria-hidden="true" />
+            {label}
           </Button>
         ))}
       </section>

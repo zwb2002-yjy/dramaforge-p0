@@ -1,7 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createRoute, useNavigate } from "@tanstack/react-router";
 import { Plus, Search, Settings2 } from "lucide-react";
-import { useCallback, useSyncExternalStore, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useSyncExternalStore,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { ApiError, fetchHealth } from "../lib/api";
 import {
@@ -44,7 +52,10 @@ export const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
   validateSearch: (search: Record<string, unknown>): { create?: boolean; panel?: "recent" } => ({
-    create: search.create === true || search.create === "1" || search.create === "true" ? true : undefined,
+    create:
+      search.create === true || search.create === "1" || search.create === "true"
+        ? true
+        : undefined,
     panel: search.panel === "recent" ? "recent" : undefined,
   }),
   component: HomePage,
@@ -110,7 +121,10 @@ function HomePage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("创作者");
-  const selectedWorkspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
+  const selectedWorkspaceId = useSyncExternalStore(
+    subscribeSelectedWorkspaceId,
+    getSelectedWorkspaceId,
+  );
   const createOpen = Boolean(search.create);
   const setCreateOpen = (open: boolean) =>
     void navigate({ to: "/", search: { ...search, create: open || undefined } });
@@ -221,7 +235,11 @@ function HomePage() {
       let name = baseName;
       for (let number = 2; names.has(name); number++) name = baseName + " " + number;
       return createProject({
-        name, workspace_id: selectedWorkspaceId, work_type: type,
+        name,
+        workspace_id: selectedWorkspaceId,
+        work_type: type,
+        creative_goal: "",
+        audience: "",
         aspect_ratio: type === "animation_promo" ? "16:9" : "9:16",
         planned_episode_count: type === "single_comic" ? 1 : type === "serial_comic" ? 2 : null,
       });
@@ -249,7 +267,14 @@ function HomePage() {
               : "no-project";
   const serviceStatus = !apiLive && <span className="status-bad">服务未就绪</span>;
   const task = currentUser.data ? "create" : "account";
-  const taskTitle = task === "create" ? copy.newProject : !bootstrapReady ? "工作台" : ownerInitialized ? "登录工作台" : "创建管理员账号";
+  const taskTitle =
+    task === "create"
+      ? copy.newProject
+      : !bootstrapReady
+        ? "工作台"
+        : ownerInitialized
+          ? "登录工作台"
+          : "创建管理员账号";
   const feedback = (error || queryError) && (
     <Alert role="alert" type="error" showIcon description={<>{error ?? queryError}</>} />
   );
@@ -406,7 +431,9 @@ function HomePage() {
             </PageHeader>
           }
         >
-          {quickCreate.isError && <Alert type="error" role="alert" description={quickCreate.error.message} />}
+          {quickCreate.isError && (
+            <Alert type="error" role="alert" description={quickCreate.error.message} />
+          )}
           <section className="df-lobby-section" aria-label="项目列表与筛选">
             <div className="df-project-filters" id="project-filters">
               <nav className="qc-local-tabs" aria-label="项目筛选">

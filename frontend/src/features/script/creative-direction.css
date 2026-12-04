@@ -293,3 +293,21 @@
   height: var(--df-space-8);
   padding: 0;
 }
+
+.director-action-card {
+  min-width: 0;
+  padding: var(--df-space-4);
+  border: 1px solid var(--df-institution-border);
+  border-inline-start: 3px solid var(--df-institution-accent);
+  border-radius: var(--df-radius-container);
+  background: var(--df-institution-panel);
+  overflow-wrap: anywhere;
+}
+.director-action-card video,
+.director-action-card img {
+  max-width: 100%;
+  height: auto;
+}
+.director-action-card .df-section-actions {
+  flex-wrap: wrap;
+}

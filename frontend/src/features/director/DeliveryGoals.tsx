@@ -824,7 +824,12 @@ export function ConversationGoalCard({
   )
     return null;
   return (
-    <section ref={card} tabIndex={-1} aria-label="本次制作方案与进度">
+    <section
+      ref={card}
+      className="director-action-card"
+      tabIndex={-1}
+      aria-label="本次制作方案与进度"
+    >
       <GoalDetail
         key={goal.data.id}
         projectId={projectId}
