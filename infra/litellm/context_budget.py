@@ -1,8 +1,8 @@
-"""Exact text counting through the same controlled vLLM Chat renderer.
+"""Count text requests at the Proxy and bind a single-use budget receipt.
 
-This module is loaded only by the existing Proxy. It never generates, follows
-redirects, chooses another destination, or treats local token estimates as proof.
-The supported renderer is vLLM 0.24.0, commit ee0da84ab9e04ac7610e28580af62c365e898389.
+Strict requests use the controlled vLLM Chat renderer. Agent discussions can
+use the bundled offline tokenizer plus a margin. Each receipt binds the complete
+wire request and the selected deployment's context contract.
 """
 
 import hashlib
@@ -10,6 +10,9 @@ import json
 import secrets
 import time
 from copy import deepcopy
+from functools import lru_cache
+from importlib.util import find_spec
+from pathlib import Path
 
 import httpx
 from fastapi import HTTPException
@@ -215,6 +218,29 @@ def _estimates_context(body):
     return (body.get("metadata") or {}).get(ESTIMATE_KEY) is True
 
 
+@lru_cache(maxsize=1)
+def _offline_tokenizer():
+    """Load only the tokenizer bundled in the pinned Proxy wheel."""
+    try:
+        from tokenizers import Tokenizer
+
+        package = find_spec("litellm")
+        if package is None or package.origin is None:
+            return None
+        vocabulary = Path(package.origin).parent / "litellm_core_utils" / "tokenizers"
+        return Tokenizer.from_file(str(vocabulary / "anthropic_tokenizer.json"))
+    except Exception:
+        return None
+
+
+def _estimate_input(wire):
+    text = json.dumps(wire, ensure_ascii=False, separators=(",", ":"))
+    tokenizer = _offline_tokenizer()
+    if tokenizer is not None:
+        return 4 + len(tokenizer.encode(text).ids), "litellm-bundled-tokenizer-v1"
+    return 4 + (len(text.encode("utf-8")) + 2) // 3, "utf8-estimate-v1"
+
+
 async def check_request(body, entry, *, request_transform):
     value = contract(entry)
     if value.get("mode") != "strict":
@@ -223,11 +249,11 @@ async def check_request(body, entry, *, request_transform):
     estimated = _estimates_context(body)
     reserve = value["reserved_output_tokens"]
     if estimated:
-        encoded = json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        count = 4 + (len(encoded) + 2) // 3
+        count, counter_version = _estimate_input(wire)
         max_tokens = reserve
     else:
         count, max_tokens = await _count_rendered_input(base, wire, entry, value)
+        counter_version = VERSION
     margin = max(128, (count + 4) // 5) if estimated else 0
     if (count + margin + reserve > value["context_window_tokens"]
             or (value.get("max_input_tokens") is not None
@@ -239,7 +265,7 @@ async def check_request(body, entry, *, request_transform):
         "counting_mode": "estimated" if estimated else "exact", "contract_hash": digest(value),
         "request_hash": request_hash(body), "input_tokens": count,
         "reserved_output_tokens": reserve, "context_window_tokens": value["context_window_tokens"],
-        "counter_version": "utf8-estimate-v1" if estimated else VERSION,
+        "counter_version": counter_version,
     }
     now = time.monotonic()
     for key, (_, expiry) in list(_proofs.items()):

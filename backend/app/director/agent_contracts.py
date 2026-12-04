@@ -299,7 +299,7 @@ def fingerprint(value: object) -> str:
 def retry_candidate(turn: DirectorTurn) -> bool:
     return (
         (
-            (turn.status == "failed" and submission_check(turn) is not None)
+            (turn.status in {"failed", "cancelled"} and submission_check(turn) is not None)
             or (turn.status == "stale" and turn.wait_reason == "proposal_target_changed")
             or (
                 turn.status in {"failed", "stale"}

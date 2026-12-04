@@ -400,7 +400,9 @@ class TurnLifecycle:
 
         prepared: list[tuple[SourceMediaInput, VisionFrame]] = []
 
-        async def call_model(values: list[AgentMessage], step: int) -> AgentModelResponse:
+        async def call_model(
+            values: list[AgentMessage], step: int, *, summary_only: bool = False,
+        ) -> AgentModelResponse:
             if isinstance(vision, dict) and not prepared:
                 try:
                     parts: list[SourceMediaInput] = TypeAdapter(
@@ -438,13 +440,16 @@ class TurnLifecycle:
                 lease,
                 model,
                 values,
-                tools,
+                [] if summary_only else tools,
                 step,
                 context_evidence=harness.last_context,
                 prepared=prepared,
                 initial_sources=initial_sources,
                 on_answer_delta=stream.answer_delta if stream else None,
             )
+
+        async def summarize(values: list[AgentMessage], step: int) -> AgentModelResponse:
+            return await call_model(values, step, summary_only=True)
 
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
             if discussion is not None and call.name not in names:
@@ -459,6 +464,7 @@ class TurnLifecycle:
             guard=guard,
             tools=tools,
             stream=stream,
+            summarize=summarize,
         )
         checkpoint_ref = None
         checkpoint_key = (epoch_key(

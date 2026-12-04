@@ -44,14 +44,28 @@ async def test_worker_reconciles_an_indeterminate_call_when_its_original_receipt
     assert observed.assistant_message_id is None and len(model.calls) == 1
 
 
-async def test_only_explicit_confirmation_accepts_a_separate_indeterminate_request(agent_world):
+@pytest.mark.parametrize("stopped_midcall", [False, True])
+async def test_only_explicit_confirmation_accepts_a_separate_indeterminate_request(
+    agent_world, stopped_midcall,
+):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
-    original_model = ScriptedModel(TimeoutError())
+    class InterruptedModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            if stopped_midcall:
+                turn = await world.service.read_turn(kwargs["turn_id"])
+                await world.service.stop(
+                    turn.id, expected_revision=turn.revision, request_key="stop-during-call",
+                )
+            return await super().generate(**kwargs)
+
+    original_model = InterruptedModel(TimeoutError())
     original = await submit(
         world, thread.id, AgentRequest(content="核对资料。", request_key="first"),
         model=original_model,
     )
+    assert original.status == ("cancelled" if stopped_midcall else "failed")
+    assert original.submission_check == "pending" and original.retry_candidate
     new_model = ScriptedModel(AgentModelResponse(text="已开始新的核对。"))
     with pytest.raises(ConflictError) as refused:
         await world.service.retry_failed(

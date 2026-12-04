@@ -37,9 +37,64 @@ def next_step_for_limit(reason: str | None) -> str | None:
     return None
 
 
-def _limit_answer(answer: str, tool_calls: int) -> str:
-    status = f"本轮先到这里，已取得 {tool_calls} 项工具结果。"
+def _limit_answer(answer: str, messages: list[dict[str, Any]], tool_calls: int) -> str:
+    start = max((index for index, row in enumerate(messages) if row["role"] == "user"), default=0)
+    facts: list[str] = []
+    numbered = {
+        "shot_get": ("shot_number", "镜头"),
+        "scene_get": ("scene_number", "场"),
+        "episode_get": ("episode_number", "集"),
+    }
+    labels = {"project_get": "核对了项目状态和画幅", "assets_list": "查看了项目素材"}
+    for row in messages[start:]:
+        if row["role"] != "tool":
+            continue
+        try:
+            result = json.loads(row["content"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            continue
+        data, provenance = result.get("data"), result.get("provenance")
+        if not isinstance(data, dict) or not isinstance(provenance, dict):
+            continue
+        tool = provenance.get("tool")
+        if not isinstance(tool, str):
+            continue
+        if tool in numbered:
+            number_key, label = numbered[tool]
+            number = data.get(number_key)
+            if type(number) is int and 0 < number <= 100_000:
+                facts.append(f"查看了第 {number} {label}")
+        elif tool in labels:
+            facts.append(labels[tool])
+        elif tool in {"shot_prompt_propose", "project_delivery_plan_propose"} and isinstance(
+            data.get("proposal_ids"), list
+        ) and data["proposal_ids"]:
+            facts.append("已有提案等待采纳")
+    status = (
+        f"本轮先到这里。{'、'.join(list(dict.fromkeys(facts))[:5])}。"
+        if facts else f"本轮先到这里，已取得 {tool_calls} 项工具结果。"
+    )
     return f"{answer.strip()[:1400]}\n\n{status}" if answer.strip() else status
+
+
+def _summary_messages(
+    messages: list[dict[str, Any]], unexecuted: set[str],
+) -> list[AgentMessage]:
+    """Keep completed call pairs. Unexecuted placeholders belong to the checkpoint."""
+    projected = []
+    for value in messages:
+        message = AgentMessage.model_validate(value)
+        if message.tool_call_id in unexecuted:
+            continue
+        if message.role == "assistant" and message.tool_calls:
+            calls = [call for call in message.tool_calls if call.call_id not in unexecuted]
+            if not calls and not message.content:
+                continue
+            message = message.model_copy(update={"tool_calls": calls})
+        projected.append(message)
+    return projected
 
 
 class AgentLimits(BaseModel):
@@ -85,6 +140,7 @@ class DirectorAgentHarness:
         guard: Callable[[], Awaitable[None]],
         tools: list[dict[str, Any]] | None = None,
         stream: TurnStreamEmitter | None = None,
+        summarize: Callable[[list[AgentMessage], int], Awaitable[AgentModelResponse]] | None = None,
     ) -> None:
         self._limits = limits
         self._model = model
@@ -97,6 +153,7 @@ class DirectorAgentHarness:
             if isinstance((function := spec.get("function")), dict)
             and isinstance(function.get("name"), str)
         }
+        self._summarize = summarize
         self.last_context: AgentContext | None = None
         graph = StateGraph(AgentState)
         graph.add_node("model", self._model_step)
@@ -200,7 +257,7 @@ class DirectorAgentHarness:
         except AgentHalt as exc:
             # A late stop must not pretend the preceding model request never ran.
             if exc.reason in LIMIT_SUMMARY_REASONS:
-                answer = _limit_answer(state["answer"], state["tool_calls"])
+                answer = _limit_answer(state["answer"], state["messages"], state["tool_calls"])
                 return {
                     "stop_reason": exc.reason,
                     "model_calls": count,
@@ -271,11 +328,16 @@ class DirectorAgentHarness:
                     raise AgentHalt("repeated_tool_call")
         except AgentHalt as exc:
             reason = exc.reason
+        if not reason and count >= self._limits.tool_calls:
+            reason = "tool_call_limit"
+        model_calls = state["model_calls"]
         if reason:
+            unexecuted: set[str] = set()
             for raw in state["pending"]:
                 call = AgentToolCall.model_validate(raw)
                 if call.call_id in answered:
                     continue
+                unexecuted.add(call.call_id)
                 was_attempted = call.call_id in attempted
                 result = {
                     "call_id": call.call_id,
@@ -301,7 +363,34 @@ class DirectorAgentHarness:
                     ).model_dump(mode="json")
                 )
             if reason in LIMIT_SUMMARY_REASONS:
-                answer = _limit_answer(answer, count)
+                answer = _limit_answer(answer, messages, count)
+                if self._summarize is not None and model_calls < self._limits.model_calls:
+                    try:
+                        await self._guard()
+                        self.last_context = fit_agent_context(
+                            messages=[
+                                AgentMessage(
+                                    role="system",
+                                    content="用面向用户的简短文字总结本轮已经核对的事实，"
+                                    "并给一个具体的后续建议。不要再调用工具，不要回显原始数据。",
+                                ),
+                                *_summary_messages(messages, unexecuted),
+                            ],
+                            tools=[], max_bytes=self._limits.context_bytes,
+                        )
+                        model_calls += 1
+                        final = await self._summarize(list(self.last_context.messages), model_calls)
+                        await self._guard()
+                        if not final.tool_calls and final.stop_reason in {None, "stop", "end_turn"}:
+                            answer = parse_director_reply(final.text).answer or answer
+                    except (AgentContextInvalid, AgentContextOverflow):
+                        pass
+                    except AgentHalt as exc:
+                        if exc.reason not in {
+                            "master_run_call_limit", "context_limit", "model_failed",
+                            "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
+                        }:
+                            reason = exc.reason
             if reason == "completed" or reason in LIMIT_SUMMARY_REASONS:
                 messages.append(
                     AgentMessage(
@@ -312,6 +401,7 @@ class DirectorAgentHarness:
         return {
             "messages": messages,
             "tool_calls": count,
+            "model_calls": model_calls,
             "pending": [],
             "repeated": repeated,
             "stop_reason": reason,
