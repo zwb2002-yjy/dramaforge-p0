@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID
 
 from sqlalchemy import select
@@ -26,6 +26,7 @@ from app.access.egress_models import (
     ProjectEgressPolicyRevision,
     ProviderDestinationRevision,
 )
+from app.access.guard import ProjectAccessGuard, current_access_scope, require_project_scope
 from app.access.models import Project, User
 from app.shared.errors import ConflictError, ValidationAppError
 
@@ -60,7 +61,19 @@ class ProjectDataPolicy:
         self._actor = actor
         self._project = project
 
+    async def _authorize(self, action: Literal["read", "write"]) -> None:
+        scope = current_access_scope(self._session)
+        if scope is not None and scope.project_id is not None:
+            require_project_scope(self._session, self._project.id)
+        await ProjectAccessGuard(self._session).project(
+            self._project.id, self._actor.id, workspace_id=self._project.workspace_id, action=action,
+        )
+
     async def head(self) -> ProjectEgressPolicyHead | None:
+        await self._authorize("read")
+        return await self._head()
+
+    async def _head(self) -> ProjectEgressPolicyHead | None:
         return cast(
             ProjectEgressPolicyHead | None,
             await self._session.scalar(
@@ -120,6 +133,7 @@ class ProjectDataPolicy:
         allowed_destination_revision_ids: list[str],
         allowed_purposes: list[str],
     ) -> ProjectEgressPolicyRevision:
+        await self._authorize("write")
         if expected_revision < 0:
             raise ValidationAppError("期望修订号不能为负")
         if mode not in EGRESS_MODES:
@@ -183,7 +197,7 @@ class ProjectDataPolicy:
         await self._session.scalar(
             select(Project.id).where(Project.id == self._project.id).with_for_update()
         )
-        head = await self.head()
+        head = await self._head()
         if head is None:
             if expected_revision != 0:
                 raise ConflictError(

@@ -25,6 +25,7 @@ from app.access.egress_models import (
     PROCESSING_LOCATIONS,
     ProviderDestinationRevision,
 )
+from app.access.guard import ProjectAccessGuard
 from app.access.models import User, Workspace
 from app.providers.litellm_gateway.management import GatewayReference
 from app.providers.models import ProviderConnection, ProviderModelBinding
@@ -111,6 +112,9 @@ class DestinationService:
     async def list_destinations(
         self, *, binding_ref: str | None = None, limit: int = 50, offset: int = 0,
     ) -> list[ProviderDestinationRevision]:
+        await ProjectAccessGuard(self._session).workspace(
+            self._workspace.id, self._actor.id, action="read",
+        )
         if not 1 <= limit <= 100 or offset < 0:
             raise ValidationAppError("Invalid destination page")
         query = select(ProviderDestinationRevision).where(
@@ -128,6 +132,9 @@ class DestinationService:
         )
 
     async def get_destination(self, destination_id: UUID) -> ProviderDestinationRevision:
+        await ProjectAccessGuard(self._session).workspace(
+            self._workspace.id, self._actor.id, action="read",
+        )
         row = await self._session.scalar(
             select(ProviderDestinationRevision).where(
                 ProviderDestinationRevision.id == destination_id,
@@ -168,6 +175,9 @@ class DestinationService:
         purposes: list[str],
         additional_result_origins: list[str] | None = None,
     ) -> ProviderDestinationRevision:
+        await ProjectAccessGuard(self._session).workspace(
+            self._workspace.id, self._actor.id, action="write",
+        )
         if expected_revision < 0:
             raise ValidationAppError("期望修订号不能为负")
         if processing_location not in PROCESSING_LOCATIONS:
