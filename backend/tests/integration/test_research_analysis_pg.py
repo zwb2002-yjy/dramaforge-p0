@@ -1,4 +1,4 @@
-"""Research analysis tables under real RLS, append-only grants and pointer FK."""
+"""Research analysis scope, append-only evidence, and pointer integrity on PostgreSQL."""
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.project_files import ProjectFileService
-from app.assets.research_analysis_models import ResearchAnalysis
+from app.assets.research_analysis import ResearchAnalysisService
 from app.director.turn_models import DirectorTurn
+from app.shared.errors import NotFoundError
 from app.storage.minio_store import InMemoryObjectStore
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
@@ -23,7 +24,7 @@ from test_director_turn_lifecycle_pg import (
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
 
-async def test_research_analysis_rls_append_only_and_pointer_fk():
+async def test_research_analysis_scope_append_only_and_pointer_fk():
     dbname = f"dramaforge_analysis_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
@@ -114,8 +115,12 @@ async def test_research_analysis_rls_append_only_and_pointer_fk():
                 session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id
             )
             session.info["selected_workspace_id"] = workspace_id
-            visible = list(await session.scalars(select(ResearchAnalysis.id)))
-            assert visible == [analysis_id]
+            owner = await session.get(User, actor_id)
+            service = ResearchAnalysisService(session, actor=owner, project_id=project_id)
+            visible, total = await service.list_analyses(revision_id)
+            assert total == 1 and [entry.id for entry in visible] == [analysis_id]
+            with pytest.raises(NotFoundError):
+                await service.read_analysis(other_analysis)
             with pytest.raises(DBAPIError):
                 async with session.begin_nested():
                     await session.execute(
@@ -203,7 +208,6 @@ async def test_research_turn_scan_returns_only_queued_research_work():
             await session.commit()
             parsed = await files.extract(revision.id)
             await session.commit()
-            from app.assets.research_analysis import ResearchAnalysisService
             from app.assets.source_use import SourceUseService
             from app.director.research_import import ResearchImportService, ResearchRequest
 
