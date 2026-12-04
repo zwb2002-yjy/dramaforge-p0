@@ -161,6 +161,14 @@ async def list_resumable_provider_node_run_scopes(
         .correlate(NodeRun)
         .scalar_subquery()
     )
+    resumed_status = ProviderOperation.status.in_(
+        {"submitted", "running", "timed_out", "cancel_requested"}
+    )
+    has_remote_id = ProviderOperation.provider_operation_id.is_not(None)
+    has_synchronous_receipt = cast(
+        ProviderOperation.response_summary["synchronous_result"]["schema_version"].as_string(),
+        String,
+    ) == "1"
     old = (
         NodeRun.status.in_({"running", "cancel_requested"})
         & (func.coalesce(NodeRun.started_at, NodeRun.created_at) < cutoff)
@@ -172,6 +180,12 @@ async def list_resumable_provider_node_run_scopes(
             )
             < cutoff
         )
+        & or_(
+            resumed_status & or_(has_remote_id, has_synchronous_receipt),
+            (ProviderOperation.status == "submission_started")
+            & ProviderOperation.provider_operation_id.is_(None)
+            & (ProviderOperation.created_at < cutoff),
+        )
     )
     admitted: ColumnElement[bool] = old
     if include_due:
@@ -180,33 +194,16 @@ async def list_resumable_provider_node_run_scopes(
             NodeRun.status.in_({"queued", "cancel_requested"})
             & NodeRun.started_at.is_(None)
             & or_(NodeRun.next_attempt_at.is_(None), NodeRun.next_attempt_at <= now)
-            & ProviderOperation.status.in_(
-                {"submitted", "running", "timed_out", "cancel_requested"}
+            & resumed_status
+            & or_(
+                has_remote_id & ProviderOperation.resume_token.is_not(None),
+                has_synchronous_receipt,
             ),
         )
     stmt = (
         _project_work(NodeRun.id, NodeRun.project_id)
         .join(ProviderOperation, ProviderOperation.id == latest_operation)
-        .where(
-            admitted,
-            or_(
-                ProviderOperation.status.in_(
-                    {"submitted", "running", "timed_out", "cancel_requested"}
-                )
-                & or_(
-                    ProviderOperation.provider_operation_id.is_not(None),
-                    cast(
-                        ProviderOperation.response_summary["synchronous_result"][
-                            "schema_version"
-                        ].as_string(),
-                        String,
-                    ) == "1",
-                ),
-                (ProviderOperation.status == "submission_started")
-                & ProviderOperation.provider_operation_id.is_(None)
-                & (ProviderOperation.created_at < cutoff),
-            ),
-        )
+        .where(admitted)
         .order_by(NodeRun.id)
         .limit(limit)
     )

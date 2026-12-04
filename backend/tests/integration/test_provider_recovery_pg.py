@@ -1,4 +1,4 @@
-"""Periodic Provider recovery under real PostgreSQL RLS and overlapping claims.
+"""Periodic Provider recovery under PostgreSQL paging and overlapping claims.
 
 Uses the existing disposable-database integration harness; never run against an
 application database. Queue admission is in memory and no Provider is invoked.
@@ -110,11 +110,15 @@ async def test_short_poll_due_scope_and_overlapping_workers_share_one_remote(mon
             await select_node_run_scope(session, node_run_id=run_id)
             run = await session.get(NodeRun, run_id)
             assert run.started_at is None and run.input_snapshot == frozen
-            events = (await session.scalars(select(OutboxEvent))).all()
+            events = (await session.scalars(
+                select(OutboxEvent).where(OutboxEvent.project_id == project.id)
+            )).all()
             assert len(events) == 1
             assert events[0].payload["dispatch_generation"] == ":poll-2"
             assert events[0].next_attempt_at == run.next_attempt_at
-            assert len((await session.scalars(select(ProviderOperation))).all()) == 1
+            assert len((await session.scalars(select(ProviderOperation).where(
+                ProviderOperation.node_run_id == run_id,
+            ))).all()) == 1
             await ProductionRunControl(session).request_cancel(project=project, run_id=run_id)
             await session.commit()
         async with factory() as session:
@@ -147,7 +151,7 @@ async def test_restored_due_scan_exposes_only_recorded_remote_work_and_preserves
         factory = async_sessionmaker(app, expire_on_commit=False)
         monkeypatch.setattr(jobs, "get_session_factory", lambda: factory)
         async with async_sessionmaker(admin, expire_on_commit=False)() as db:
-            _, _, ids = await _seed(db, first_id=1, count=3)
+            _, _, ids = await _seed(db, first_id=1, count=4)
             for index, ident in enumerate(ids):
                 row = await db.get(NodeRun, ident)
                 op = await db.scalar(
@@ -159,21 +163,13 @@ async def test_restored_due_scan_exposes_only_recorded_remote_work_and_preserves
                 elif index == 1:
                     op.status = "unknown_submission"
                     op.provider_operation_id = None
-                else:
+                elif index == 2:
                     await db.delete(op)
             await db.commit()
         async with factory() as db:
-            acl = (
-                await db.execute(
-                    text("""SELECT p.proowner::regrole::text,p.prosecdef,
-                EXISTS(SELECT FROM aclexplode(p.proacl) a
-                       WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
-                FROM pg_proc p
-                WHERE p.oid=to_regprocedure(:signature)"""),
-                    {"signature": "app.recovery_only_provider_contexts(integer,text,uuid)"},
-                )
-            ).one()
-            assert tuple(acl) == ("dramaforge_worker_resolver", True, False)
+            assert await db.scalar(text("SELECT to_regprocedure(:signature) IS NULL"), {
+                "signature": "app.recovery_only_provider_contexts(integer,text,uuid)",
+            })
             queue = await list_resumable_provider_node_run_scopes(
                 db, limit=50, include_due=True
             )
@@ -183,6 +179,7 @@ async def test_restored_due_scan_exposes_only_recorded_remote_work_and_preserves
         async with async_sessionmaker(admin)() as db:
             assert set(await db.scalars(select(NodeRun.status))) == {"queued"}
             assert sorted(await db.scalars(select(ProviderOperation.status))) == [
+                "submitted",
                 "submitted",
                 "unknown_submission",
             ]
@@ -273,8 +270,6 @@ async def test_periodic_recovery_rls_paging_locks_and_worker_lease(monkeypatch):
     dbname = f"dramaforge_provider_recovery_{uuid4().hex[:8]}"
     await _create_database(dbname)
     admin = create_async_engine(_async_url(dbname))
-    # Session-level role survives commits, unlike SET LOCAL ROLE. Each worker
-    # transaction must still reapply the persisted owner's SET LOCAL app.*.
     app = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
