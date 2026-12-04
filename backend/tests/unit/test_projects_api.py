@@ -298,7 +298,8 @@ async def test_project_cards_only_show_current_formal_media_in_their_project(ses
     def artifact(project_id, kind, media_type):
         return Artifact(
             project_id=project_id, artifact_type=kind, storage_state="available",
-            object_key=str(uuid4()), content_hash=uuid4().hex * 2, mime_type=media_type, byte_size=1,
+            object_key=str(uuid4()), content_hash=uuid4().hex * 2,
+            mime_type=media_type, byte_size=1,
         )
 
     frame = artifact(project.id, "image", "image/png")
