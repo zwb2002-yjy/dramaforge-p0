@@ -26,6 +26,7 @@ from app.assets.from_artifact_service import (
 )
 from app.assets.render_lineage import (
     context_origins_available,
+    project_source_scope,
     render_origins_available,
     source_scope_parameters,
 )
@@ -328,6 +329,9 @@ class SourceUseService:
         return page, next_cursor
 
     async def other_project_uses_count(self, subject_id: UUID) -> int:
+        scope = await project_source_scope(self._session, self._project.id)
+        if scope.user_id != self._actor.id:
+            raise NotFoundError("source subject not found")
         if self._session.get_bind().dialect.name == "postgresql":
             value = await self._session.scalar(
                 text(
@@ -335,7 +339,7 @@ class SourceUseService:
                     ":project,:subject,:actor,:workspace,:active)"
                 ),
                 {"project": self._project.id, "subject": subject_id,
-                 **source_scope_parameters(self._session)},
+                 **source_scope_parameters(scope)},
             )
         else:
             value = await self._session.scalar(
@@ -343,8 +347,7 @@ class SourceUseService:
                 {
                     "project": self._project.id.hex,
                     "subject": subject_id.hex,
-                    "workspace": self._project.workspace_id.hex,
-                    "actor": self._actor.id.hex,
+                    **source_scope_parameters(scope, sqlite=True),
                 },
             )
         if value is None or value == -1:

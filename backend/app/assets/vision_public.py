@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.from_artifact_service import MediaSource
 from app.assets.public_assets import _sqlite_public_item_sql
-from app.assets.render_lineage import source_scope_parameters
+from app.assets.render_lineage import project_source_scope, source_scope_parameters
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import PublicContextAccess
 from app.shared.vision import PublicVisionInput
@@ -66,25 +66,19 @@ async def _public_visual_row(
 ) -> RowMapping | None:
     ids = {"project": project_id, "link": part.public_asset_link_id,
            "item": part.publication_item_id}
+    scope = await project_source_scope(session, project_id)
     if session.get_bind().dialect.name == "postgresql":
         stmt = text(
             "SELECT * FROM app.public_vision_source(:project,:link,:item,:preview,:lock,"
             ":actor,:workspace,:active)"
         )
         params: dict[str, object] = {
-            **ids, "preview": preview, "lock": lock, **source_scope_parameters(session),
+            **ids, "preview": preview, "lock": lock, **source_scope_parameters(scope),
         }
     else:
         stmt = text(_sqlite_sql())
-        scope = (await session.execute(text(
-            "SELECT p.workspace_id, w.owner_user_id FROM projects p "
-            "JOIN workspaces w ON p.workspace_id=w.id WHERE p.id=:project"
-        ), {"project": project_id.hex})).one_or_none()
-        if scope is None:
-            return None
-        selected = session.info.get("selected_workspace_id") or scope.workspace_id
         params = {key: value.hex for key, value in ids.items()}
-        params.update(preview=preview, actor=scope.owner_user_id, workspace=UUID(str(selected)).hex)
+        params.update(preview=preview, **source_scope_parameters(scope, sqlite=True))
     return (await session.execute(stmt, params)).mappings().one_or_none()
 
 
@@ -118,6 +112,7 @@ async def public_media_context_source(
         )
 
     if session.get_bind().dialect.name == "postgresql":
+        scope = await project_source_scope(session, project_id)
         rows = (await session.execute(text(
             "SELECT * FROM app.public_media_context_source("
             ":project,:link,:item,:content_hash,CAST(:purposes AS text[]),true,"
@@ -125,7 +120,7 @@ async def public_media_context_source(
         ), {
             "project": project_id, "link": part.public_asset_link_id,
             "item": part.publication_item_id, "content_hash": part.expected_content_hash,
-            "purposes": sorted(uses), **source_scope_parameters(session),
+            "purposes": sorted(uses), **source_scope_parameters(scope),
         })).mappings().all()
         if not rows or len({
             (row["artifact_id"], row["link_version"], row["publication_revision"])

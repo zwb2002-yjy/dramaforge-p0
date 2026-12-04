@@ -45,6 +45,8 @@ async def test_initial_schema_keeps_postgresql_invariants() -> None:
                 SELECT conname, confdeltype FROM pg_constraint WHERE contype = 'f'
                   AND conname IN ('fk_shot_human_locks_shot', 'fk_exports_episode')
             """)) == {"fk_shot_human_locks_shot": b"c", "fk_exports_episode": b"r"}
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await connection.execute("TRUNCATE director_business_flow_step_attempts CASCADE")
             await assert_profile_uniqueness(connection)
         finally:
             await connection.close()

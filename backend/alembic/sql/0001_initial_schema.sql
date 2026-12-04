@@ -889,7 +889,8 @@ WITH RECURSIVE candidate AS (
       AND p.workspace_id = sw.id AND i.workspace_id = sw.id
       AND a.storage_state = 'available' AND a.deleted_at IS NULL
       AND EXISTS (SELECT 1 FROM public.workspaces cw
-                  WHERE cw.id = p_workspace AND cw.owner_user_id = p.owner_user_id)
+                  WHERE cw.id = COALESCE(p_workspace, p.workspace_id)
+                    AND cw.owner_user_id = p.owner_user_id)
       AND ((p_project IS NULL AND p_link IS NULL AND p.id = p_publication)
         OR (p_publication IS NULL AND p_project = p_active_project AND EXISTS (
             SELECT 1 FROM public.project_public_asset_links l
@@ -1707,6 +1708,7 @@ CREATE FUNCTION app.project_production_origins(p_project uuid, p_artifact uuid, 
         SELECT EXISTS(SELECT 1 FROM public.artifacts a JOIN public.projects p ON p.id=a.project_id
           JOIN public.workspaces w ON w.id=p.workspace_id
           WHERE a.id=p_artifact AND a.project_id=p_project AND p_project=p_active_project
+            AND p.deleted_at IS NULL
             AND w.owner_user_id=p_actor AND w.id=p_workspace
             AND app.production_origins_current(a.id,p_purposes)
             AND (NOT p_check_render OR app.render_input_origins_current(a.id)))
@@ -1721,6 +1723,7 @@ CREATE FUNCTION app.project_render_origins(p_project uuid, p_artifact uuid, p_ac
         SELECT EXISTS(SELECT 1 FROM public.artifacts a JOIN public.projects p ON p.id=a.project_id
           JOIN public.workspaces w ON w.id=p.workspace_id
           WHERE a.id=p_artifact AND a.project_id=p_project AND p_project=p_active_project
+            AND p.deleted_at IS NULL
             AND w.owner_user_id=p_actor AND w.id=p_workspace
             AND app.render_origins_current(a.id))
         $$;
@@ -1756,7 +1759,8 @@ JOIN public.asset_version_references ref ON ref.id = member.source_reference_id
 JOIN public.artifacts a ON a.id = ref.artifact_id AND a.project_id = pub.source_project_id
 WHERE pub.id = p_publication AND pub.owner_user_id = p_actor
   AND EXISTS (SELECT 1 FROM public.workspaces selected
-              WHERE selected.id = p_workspace AND selected.owner_user_id = pub.owner_user_id)
+              WHERE selected.id = COALESCE(p_workspace, pub.workspace_id)
+                AND selected.owner_user_id = pub.owner_user_id)
 ORDER BY member.created_at, member.id
  $$;
 
@@ -2288,7 +2292,7 @@ CREATE TABLE public.artifact_source_uses (
     source_access_kind character varying(24) DEFAULT 'private'::character varying NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     access_basis jsonb DEFAULT '{}'::jsonb NOT NULL,
-    CONSTRAINT ck_artifact_source_access_kind CHECK (((source_access_kind)::text = ANY ((ARRAY['private'::character varying, 'public_asset'::character varying, 'published_knowledge'::character varying])::text[])))
+    CONSTRAINT ck_artifact_source_access_kind CHECK (source_access_kind IN ('private','public_asset','published_knowledge'))
 );
 
 -- next statement
@@ -2373,7 +2377,7 @@ CREATE TABLE public.asset_versions (
     CONSTRAINT ck_asset_version_creation_all_or_none CHECK (((creation_request_key IS NULL) = (creation_request_hash IS NULL))),
     CONSTRAINT ck_asset_version_number_positive CHECK ((version_number > 0)),
     CONSTRAINT ck_asset_version_public_base CHECK (((base_publication_id IS NULL) = (base_public_asset_link_id IS NULL))),
-    CONSTRAINT ck_asset_versions_status CHECK (((status)::text = ANY ((ARRAY['candidate'::character varying, 'formal'::character varying, 'historical'::character varying, 'rejected'::character varying])::text[])))
+    CONSTRAINT ck_asset_versions_status CHECK (status IN ('candidate','formal','historical','rejected'))
 );
 
 -- next statement
@@ -2392,7 +2396,7 @@ CREATE TABLE public.assets (
     current_version_id uuid,
     creation_request_key character varying(160),
     creation_request_hash character(64),
-    CONSTRAINT ck_assets_status CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'active'::character varying, 'recycled'::character varying])::text[])))
+    CONSTRAINT ck_assets_status CHECK (status IN ('draft','active','recycled'))
 );
 
 -- next statement
@@ -2457,13 +2461,13 @@ CREATE TABLE public.director_business_flow_instances (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     finished_at timestamp with time zone,
-    CONSTRAINT ck_flow_instance_finished CHECK ((((status)::text = ANY ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])) = (finished_at IS NOT NULL))),
+    CONSTRAINT ck_flow_instance_finished CHECK ((status IN ('succeeded','failed','cancelled')) = (finished_at IS NOT NULL)),
     CONSTRAINT ck_flow_instance_plan_revision CHECK ((plan_revision > 0)),
     CONSTRAINT ck_flow_instance_revision CHECK ((revision > 0)),
-    CONSTRAINT ck_flow_instance_scope CHECK (((scope_type)::text = ANY ((ARRAY['project'::character varying, 'scene'::character varying, 'shot'::character varying])::text[]))),
-    CONSTRAINT ck_flow_instance_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'waiting'::character varying, 'paused'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[]))),
-    CONSTRAINT ck_flow_instance_terminal_reason CHECK ((((status)::text = ANY ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])) = (terminal_reason IS NOT NULL))),
-    CONSTRAINT ck_flow_instance_wait_reason CHECK ((((status)::text = ANY ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])) OR (wait_reason IS NOT NULL) OR ((status)::text = 'pending'::text)))
+    CONSTRAINT ck_flow_instance_scope CHECK (scope_type IN ('project','scene','shot')),
+    CONSTRAINT ck_flow_instance_status CHECK (status IN ('pending','running','waiting','paused','succeeded','failed','cancelled')),
+    CONSTRAINT ck_flow_instance_terminal_reason CHECK ((status IN ('succeeded','failed','cancelled')) = (terminal_reason IS NOT NULL)),
+    CONSTRAINT ck_flow_instance_wait_reason CHECK (status IN ('succeeded','failed','cancelled') OR wait_reason IS NOT NULL OR status = 'pending')
 );
 
 -- next statement
@@ -2496,13 +2500,13 @@ CREATE TABLE public.director_business_flow_step_attempts (
     status character varying(32) DEFAULT 'pending'::character varying NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_flow_attempt_action_kind CHECK (((action_kind)::text = ANY ((ARRAY['read'::character varying, 'proposal'::character varying, 'apply'::character varying, 'production'::character varying, 'repair'::character varying, 'review'::character varying])::text[]))),
+    CONSTRAINT ck_flow_attempt_action_kind CHECK (action_kind IN ('read','proposal','apply','production','repair','review')),
     CONSTRAINT ck_flow_attempt_epoch CHECK ((control_epoch >= 0)),
     CONSTRAINT ck_flow_attempt_no CHECK ((attempt_no > 0)),
     CONSTRAINT ck_flow_attempt_production_receipt CHECK ((((action_kind)::text <> 'production'::text) OR ((status)::text <> 'succeeded'::text) OR (node_run_id IS NOT NULL))),
     CONSTRAINT ck_flow_attempt_revision CHECK ((revision > 0)),
-    CONSTRAINT ck_flow_attempt_scope CHECK (((scope_type)::text = ANY ((ARRAY['project'::character varying, 'scene'::character varying, 'shot'::character varying])::text[]))),
-    CONSTRAINT ck_flow_attempt_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'waiting_user'::character varying, 'waiting_execution'::character varying, 'unknown_submission'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[]))),
+    CONSTRAINT ck_flow_attempt_scope CHECK (scope_type IN ('project','scene','shot')),
+    CONSTRAINT ck_flow_attempt_status CHECK (status IN ('pending','running','waiting_user','waiting_execution','unknown_submission','succeeded','failed','cancelled')),
     CONSTRAINT ck_flow_attempt_unknown_unresolved CHECK ((((status)::text <> 'unknown_submission'::text) OR unresolved_external))
 );
 
@@ -2529,8 +2533,8 @@ CREATE TABLE public.director_business_flow_steps (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_flow_step_revision CHECK ((revision > 0)),
-    CONSTRAINT ck_flow_step_scope CHECK (((scope_type)::text = ANY ((ARRAY['project'::character varying, 'scene'::character varying, 'shot'::character varying])::text[]))),
-    CONSTRAINT ck_flow_step_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'ready'::character varying, 'running'::character varying, 'waiting_user'::character varying, 'waiting_execution'::character varying, 'blocked'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'skipped'::character varying, 'cancelled'::character varying, 'superseded'::character varying])::text[])))
+    CONSTRAINT ck_flow_step_scope CHECK (scope_type IN ('project','scene','shot')),
+    CONSTRAINT ck_flow_step_status CHECK (status IN ('pending','ready','running','waiting_user','waiting_execution','blocked','succeeded','failed','skipped','cancelled','superseded'))
 );
 
 -- next statement
@@ -2571,7 +2575,7 @@ CREATE TABLE public.director_invocations (
     CONSTRAINT ck_director_invocation_attempt CHECK ((attempt > 0)),
     CONSTRAINT ck_director_invocation_cost CHECK (((((cost_status)::text = 'unknown'::text) AND (reported_cost IS NULL)) OR (((cost_status)::text = 'reported'::text) AND (reported_cost IS NOT NULL) AND (reported_cost >= (0)::numeric)))),
     CONSTRAINT ck_director_invocation_output CHECK (((((status)::text = 'completed'::text) AND (output_hash IS NOT NULL) AND (validated_output IS NOT NULL)) OR (((status)::text <> 'completed'::text) AND (output_hash IS NULL) AND (validated_output IS NULL)))),
-    CONSTRAINT ck_director_invocation_status CHECK (((status)::text = ANY ((ARRAY['prepared'::character varying, 'submission_started'::character varying, 'completed'::character varying, 'failed'::character varying, 'unknown_submission'::character varying])::text[])))
+    CONSTRAINT ck_director_invocation_status CHECK (status IN ('prepared','submission_started','completed','failed','unknown_submission'))
 );
 
 -- next statement
@@ -2588,7 +2592,7 @@ CREATE TABLE public.director_master_run_control_receipts (
     result_data jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_master_run_receipt_expected CHECK ((expected_revision > 0)),
-    CONSTRAINT ck_master_run_receipt_operation CHECK (((operation)::text = ANY ((ARRAY['pause'::character varying, 'resume'::character varying, 'cancel'::character varying, 'verify'::character varying])::text[]))),
+    CONSTRAINT ck_master_run_receipt_operation CHECK (operation IN ('pause','resume','cancel','verify')),
     CONSTRAINT ck_master_run_receipt_result CHECK ((result_revision = (expected_revision + 1)))
 );
 
@@ -2632,16 +2636,16 @@ CREATE TABLE public.director_master_runs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     delivery_verification jsonb,
-    CONSTRAINT ck_master_run_archive_terminal CHECK (((archived_at IS NULL) OR (((status)::text = ANY ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])) AND (finished_at IS NOT NULL) AND (archived_at >= finished_at)))),
+    CONSTRAINT ck_master_run_archive_terminal CHECK (archived_at IS NULL OR (status IN ('succeeded','failed','cancelled') AND finished_at IS NOT NULL AND archived_at >= finished_at)),
     CONSTRAINT ck_master_run_control_epoch CHECK ((control_epoch >= 0)),
     CONSTRAINT ck_master_run_deadline_after_create CHECK (((deadline_at IS NULL) OR (deadline_at >= created_at))),
-    CONSTRAINT ck_master_run_desired_state CHECK (((desired_state)::text = ANY ((ARRAY['run'::character varying, 'pause'::character varying, 'cancel'::character varying])::text[]))),
-    CONSTRAINT ck_master_run_finished CHECK ((((status)::text = ANY ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])) = (finished_at IS NOT NULL))),
+    CONSTRAINT ck_master_run_desired_state CHECK (desired_state IN ('run','pause','cancel')),
+    CONSTRAINT ck_master_run_finished CHECK ((status IN ('succeeded','failed','cancelled')) = (finished_at IS NOT NULL)),
     CONSTRAINT ck_master_run_finished_after_create CHECK (((finished_at IS NULL) OR (finished_at >= created_at))),
     CONSTRAINT ck_master_run_goal CHECK (((length(TRIM(BOTH FROM goal)) >= 1) AND (length(goal) <= 16000))),
     CONSTRAINT ck_master_run_origin_kind CHECK (((origin_turn_kind)::text = 'agent'::text)),
     CONSTRAINT ck_master_run_revision CHECK ((revision > 0)),
-    CONSTRAINT ck_master_run_status CHECK (((status)::text = ANY ((ARRAY['planning'::character varying, 'running'::character varying, 'waiting'::character varying, 'paused'::character varying, 'stopping'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])))
+    CONSTRAINT ck_master_run_status CHECK (status IN ('planning','running','waiting','paused','stopping','succeeded','failed','cancelled'))
 );
 
 -- next statement
@@ -2710,11 +2714,11 @@ CREATE TABLE public.director_runtime_controls (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     checkpoint_ref jsonb,
-    CONSTRAINT ck_director_runtime_checkpoint_ref CHECK (((checkpoint_ref IS NULL) OR (((jsonb_typeof(checkpoint_ref) = 'object'::text) AND ((checkpoint_ref ->> 'thread_id'::text) = ((((((('dramaforge:'::text || project_id) || ':'::text) || turn_id) || ':'::text) || runtime_execution_id) || ':epoch:'::text) || (checkpoint_ref ->> 'lease_epoch'::text))) AND (length((checkpoint_ref ->> 'thread_id'::text)) <= 240) AND (length((checkpoint_ref ->> 'checkpoint_ns'::text)) <= 120) AND ((length((checkpoint_ref ->> 'checkpoint_id'::text)) >= 1) AND (length((checkpoint_ref ->> 'checkpoint_id'::text)) <= 200)) AND ((checkpoint_ref ->> 'state_hash'::text) ~ '^[a-f0-9]{64}$'::text) AND ((checkpoint_ref ->> 'engine_version'::text) = (engine_version)::text) AND ((checkpoint_ref ->> 'state_schema_version'::text) = (state_schema_version)::text) AND ((state_schema_version)::text = ANY ((ARRAY['director-agent-v2'::character varying, 'director-runtime-state-v2'::character varying])::text[])) AND (jsonb_typeof((checkpoint_ref -> 'lease_epoch'::text)) = 'number'::text) AND ((checkpoint_ref ->> 'lease_epoch'::text) ~ '^[1-9][0-9]*$'::text) AND (jsonb_typeof((checkpoint_ref -> 'runtime_revision'::text)) = 'number'::text) AND ((checkpoint_ref ->> 'runtime_revision'::text) ~ '^[1-9][0-9]*$'::text)) IS TRUE))),
+    CONSTRAINT ck_director_runtime_checkpoint_ref CHECK (     checkpoint_ref IS NULL OR (         jsonb_typeof(checkpoint_ref) = 'object'         AND checkpoint_ref->>'thread_id' =             'dramaforge:' || project_id || ':' || turn_id || ':' || runtime_execution_id ||             ':epoch:' || (checkpoint_ref->>'lease_epoch')         AND length(checkpoint_ref->>'thread_id') <= 240         AND length(checkpoint_ref->>'checkpoint_ns') <= 120         AND length(checkpoint_ref->>'checkpoint_id') BETWEEN 1 AND 200         AND (checkpoint_ref->>'state_hash') ~ '^[a-f0-9]{64}$'         AND checkpoint_ref->>'engine_version' = engine_version         AND checkpoint_ref->>'state_schema_version' = state_schema_version         AND state_schema_version IN ('director-agent-v2', 'director-runtime-state-v2')         AND jsonb_typeof(checkpoint_ref->'lease_epoch') = 'number'         AND (checkpoint_ref->>'lease_epoch') ~ '^[1-9][0-9]*$'         AND jsonb_typeof(checkpoint_ref->'runtime_revision') = 'number'         AND (checkpoint_ref->>'runtime_revision') ~ '^[1-9][0-9]*$'     ) IS TRUE),
     CONSTRAINT ck_director_runtime_control_epoch CHECK ((lease_epoch >= 0)),
     CONSTRAINT ck_director_runtime_control_lease CHECK ((((lease_owner IS NULL) AND (lease_expires_at IS NULL)) OR ((lease_owner IS NOT NULL) AND (lease_expires_at IS NOT NULL)))),
     CONSTRAINT ck_director_runtime_control_revision CHECK ((revision > 0)),
-    CONSTRAINT ck_director_runtime_control_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'waiting'::character varying, 'stopped'::character varying, 'completed'::character varying, 'failed'::character varying, 'stale'::character varying])::text[])))
+    CONSTRAINT ck_director_runtime_control_status CHECK (status IN ('active','waiting','stopped','completed','failed','stale'))
 );
 
 -- next statement
@@ -2753,7 +2757,7 @@ CREATE TABLE public.director_runtime_wakeups (
     last_error character varying(120),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_director_runtime_wakeup_attempts CHECK (((attempt_count >= 0) AND (attempt_count <= 5))),
-    CONSTRAINT ck_director_runtime_wakeup_kind CHECK (((kind)::text = ANY ((ARRAY['start'::character varying, 'resume'::character varying, 'stop'::character varying, 'recovery'::character varying])::text[])))
+    CONSTRAINT ck_director_runtime_wakeup_kind CHECK (kind IN ('start','resume','stop','recovery'))
 );
 
 -- next statement
@@ -2785,7 +2789,7 @@ CREATE TABLE public.director_tool_calls (
     result jsonb NOT NULL,
     status character varying(32) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_director_tool_call_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying, 'cancelled'::character varying, 'unknown_submission'::character varying])::text[]))),
+    CONSTRAINT ck_director_tool_call_status CHECK (status IN ('pending','running','completed','failed','cancelled','unknown_submission')),
     CONSTRAINT ck_director_tool_call_step CHECK ((step >= 0))
 );
 
@@ -2840,15 +2844,15 @@ CREATE TABLE public.director_turns (
     plan_revision integer,
     business_flow_step_attempt_id uuid,
     CONSTRAINT ck_director_turn_control_epoch CHECK ((agent_control_epoch >= 0)),
-    CONSTRAINT ck_director_turn_cost_status CHECK (((cost_status)::text = ANY ((ARRAY['unknown'::character varying, 'reported'::character varying])::text[]))),
+    CONSTRAINT ck_director_turn_cost_status CHECK (cost_status IN ('unknown','reported')),
     CONSTRAINT ck_director_turn_engine_binding CHECK ((((engine_version IS NULL) AND (state_schema_version IS NULL) AND (runtime_execution_id IS NULL)) OR ((engine_version IS NOT NULL) AND (state_schema_version IS NOT NULL) AND (runtime_execution_id IS NOT NULL)))),
     CONSTRAINT ck_director_turn_flow_attempt_scope CHECK (((business_flow_step_attempt_id IS NULL) OR ((master_run_id IS NOT NULL) AND (plan_revision IS NOT NULL)))),
-    CONSTRAINT ck_director_turn_kind CHECK (((turn_kind)::text = ANY ((ARRAY['agent'::character varying, 'workflow'::character varying])::text[]))),
+    CONSTRAINT ck_director_turn_kind CHECK (turn_kind IN ('agent','workflow')),
     CONSTRAINT ck_director_turn_master_plan CHECK ((((plan_revision IS NULL) OR (plan_revision > 0)) AND ((plan_revision IS NULL) OR (master_run_id IS NOT NULL)))),
     CONSTRAINT ck_director_turn_revision_positive CHECK ((revision > 0)),
     CONSTRAINT ck_director_turn_runtime_revision CHECK (((runtime_revision IS NULL) OR (runtime_revision > 0))),
     CONSTRAINT ck_director_turn_schema_repair_bounded CHECK (((schema_repair_count >= 0) AND (schema_repair_count <= 1))),
-    CONSTRAINT ck_director_turn_status CHECK (((status)::text = ANY ((ARRAY['queued'::character varying, 'thinking'::character varying, 'awaiting_user'::character varying, 'awaiting_execution'::character varying, 'completed'::character varying, 'failed'::character varying, 'cancelled'::character varying, 'stale'::character varying])::text[]))),
+    CONSTRAINT ck_director_turn_status CHECK (status IN ('queued','thinking','awaiting_user','awaiting_execution','completed','failed','cancelled','stale')),
     CONSTRAINT ck_director_turn_step_count_nonnegative CHECK ((step_count >= 0))
 );
 
@@ -3050,7 +3054,7 @@ CREATE TABLE public.human_review_decisions (
     request_hash character varying(64) NOT NULL,
     supersedes_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_human_review_decision_value CHECK (((decision)::text = ANY ((ARRAY['approved'::character varying, 'rejected'::character varying, 'demo_confirmed'::character varying])::text[])))
+    CONSTRAINT ck_human_review_decision_value CHECK (decision IN ('approved','rejected','demo_confirmed'))
 );
 
 -- next statement
@@ -3099,8 +3103,8 @@ CREATE TABLE public.knowledge_entries (
     version integer DEFAULT 1 NOT NULL,
     withdrawn_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_knowledge_entry_kind CHECK (((kind)::text = ANY ((ARRAY['summary'::character varying, 'person'::character varying, 'place'::character varying, 'event'::character varying, 'timeline'::character varying, 'cultural_clue'::character varying])::text[]))),
-    CONSTRAINT ck_knowledge_entry_status CHECK (((publication_status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying, 'withdrawn'::character varying])::text[]))),
+    CONSTRAINT ck_knowledge_entry_kind CHECK (kind IN ('summary','person','place','event','timeline','cultural_clue')),
+    CONSTRAINT ck_knowledge_entry_status CHECK (publication_status IN ('draft','published','withdrawn')),
     CONSTRAINT ck_knowledge_entry_version CHECK ((version > 0)),
     CONSTRAINT ck_knowledge_entry_withdrawn CHECK ((((publication_status)::text = 'withdrawn'::text) = (withdrawn_at IS NOT NULL)))
 );
@@ -3130,8 +3134,8 @@ CREATE TABLE public.knowledge_revisions (
     CONSTRAINT ck_knowledge_result_increment CHECK ((result_entry_version = (expected_entry_version + 1))),
     CONSTRAINT ck_knowledge_result_version CHECK ((result_entry_version > 1)),
     CONSTRAINT ck_knowledge_revision_number CHECK ((number > 0)),
-    CONSTRAINT ck_knowledge_revision_operation CHECK (((operation)::text = ANY ((ARRAY['save_draft'::character varying, 'publish'::character varying, 'withdraw'::character varying])::text[]))),
-    CONSTRAINT ck_knowledge_revision_status CHECK (((publication_status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying, 'withdrawn'::character varying])::text[])))
+    CONSTRAINT ck_knowledge_revision_operation CHECK (operation IN ('save_draft','publish','withdraw')),
+    CONSTRAINT ck_knowledge_revision_status CHECK (publication_status IN ('draft','published','withdrawn'))
 );
 
 -- next statement
@@ -3236,7 +3240,7 @@ CREATE TABLE public.production_command_authorizations (
     explicit_director_delegation boolean DEFAULT false NOT NULL,
     CONSTRAINT ck_command_auth_profile_version CHECK ((profile_version > 0)),
     CONSTRAINT ck_command_auth_receipt CHECK (((((status)::text = 'accepted'::text) AND (node_run_id IS NOT NULL)) OR (((status)::text <> 'accepted'::text) AND (node_run_id IS NULL)))),
-    CONSTRAINT ck_command_auth_status CHECK (((status)::text = ANY ((ARRAY['approved'::character varying, 'accepted'::character varying, 'revoked'::character varying])::text[]))),
+    CONSTRAINT ck_command_auth_status CHECK (status IN ('approved','accepted','revoked')),
     CONSTRAINT ck_command_auth_target CHECK ((((shot_id IS NOT NULL) AND (asset_id IS NULL)) OR ((shot_id IS NULL) AND (asset_id IS NOT NULL))))
 );
 
@@ -3323,7 +3327,7 @@ CREATE TABLE public.project_egress_policy_revisions (
     policy_hash character(64) NOT NULL,
     created_by uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_egress_policy_mode CHECK (((mode)::text = ANY ((ARRAY['current'::character varying, 'local_only'::character varying, 'allowlisted'::character varying])::text[]))),
+    CONSTRAINT ck_egress_policy_mode CHECK (mode IN ('current','local_only','allowlisted')),
     CONSTRAINT ck_egress_policy_origin CHECK ((origin_expected_revision >= 0)),
     CONSTRAINT ck_egress_policy_revision CHECK ((revision > 0))
 );
@@ -3354,7 +3358,7 @@ CREATE TABLE public.project_file_revisions (
     CONSTRAINT ck_project_file_revision_number CHECK ((number > 0)),
     CONSTRAINT ck_project_file_revision_profile CHECK (((processor_profile_revision IS NULL) OR (length((processor_profile_revision)::text) = 64))),
     CONSTRAINT ck_project_file_revision_size CHECK ((byte_size >= 0)),
-    CONSTRAINT ck_project_file_revision_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'parsed'::character varying, 'failed'::character varying])::text[])))
+    CONSTRAINT ck_project_file_revision_status CHECK (status IN ('pending','parsed','failed'))
 );
 
 -- next statement
@@ -3441,14 +3445,14 @@ CREATE TABLE public.projects (
     audience text DEFAULT ''::text NOT NULL,
     planned_duration_seconds numeric(12,3),
     planned_episode_count integer,
-    CONSTRAINT ck_projects_aspect CHECK (((aspect_ratio)::text = ANY ((ARRAY['9:16'::character varying, '16:9'::character varying])::text[]))),
+    CONSTRAINT ck_projects_aspect CHECK (aspect_ratio IN ('9:16','16:9')),
     CONSTRAINT ck_projects_audience_length CHECK ((length(audience) <= 2000)),
     CONSTRAINT ck_projects_budget CHECK ((budget_limit >= (0)::numeric)),
     CONSTRAINT ck_projects_creative_goal_length CHECK ((length(creative_goal) <= 16000)),
     CONSTRAINT ck_projects_episode_plan CHECK (((planned_episode_count IS NULL) OR ((planned_episode_count > 0) AND ((work_type IS NULL) OR (((work_type)::text = 'single_comic'::text) AND (planned_episode_count = 1)) OR (((work_type)::text = 'serial_comic'::text) AND (planned_episode_count >= 2)))))),
     CONSTRAINT ck_projects_planned_duration CHECK (((planned_duration_seconds IS NULL) OR ((planned_duration_seconds > (0)::numeric) AND (planned_duration_seconds < (1000000000)::numeric)))),
     CONSTRAINT ck_projects_version CHECK ((version > 0)),
-    CONSTRAINT ck_projects_work_type CHECK (((work_type IS NULL) OR ((work_type)::text = ANY ((ARRAY['animation_promo'::character varying, 'single_comic'::character varying, 'serial_comic'::character varying])::text[]))))
+    CONSTRAINT ck_projects_work_type CHECK (work_type IS NULL OR work_type IN ('animation_promo','single_comic','serial_comic'))
 );
 
 -- next statement
@@ -3465,7 +3469,7 @@ CREATE TABLE public.provider_availability_evidence (
     listed_model_ids_json json,
     error_code character varying(100),
     checked_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_provider_availability_evidence_status CHECK (((status)::text = ANY ((ARRAY['visible'::character varying, 'not_visible'::character varying, 'auth_failed'::character varying, 'forbidden'::character varying, 'region_unavailable'::character varying, 'temporary_error'::character varying, 'not_supported'::character varying])::text[])))
+    CONSTRAINT ck_provider_availability_evidence_status CHECK (status IN ('visible','not_visible','auth_failed','forbidden','region_unavailable','temporary_error','not_supported'))
 );
 
 -- next statement
@@ -3553,7 +3557,7 @@ CREATE TABLE public.provider_destination_revisions (
     location_evidence jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_by uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_destination_location CHECK (((processing_location)::text = ANY ((ARRAY['local'::character varying, 'external'::character varying, 'unknown'::character varying])::text[]))),
+    CONSTRAINT ck_destination_location CHECK (processing_location IN ('local','external','unknown')),
     CONSTRAINT ck_destination_origin_revision CHECK ((origin_expected_revision >= 0)),
     CONSTRAINT ck_destination_revision CHECK ((revision > 0))
 );
@@ -3571,7 +3575,7 @@ CREATE TABLE public.provider_model_availability (
     positive_evidence_id uuid,
     latest_evidence_id uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_provider_model_availability_status CHECK (((effective_status)::text = ANY ((ARRAY['visible'::character varying, 'not_checked'::character varying, 'not_visible'::character varying, 'auth_failed'::character varying, 'forbidden'::character varying, 'region_unavailable'::character varying, 'not_supported'::character varying])::text[])))
+    CONSTRAINT ck_provider_model_availability_status CHECK (effective_status IN ('visible','not_checked','not_visible','auth_failed','forbidden','region_unavailable','not_supported'))
 );
 
 -- next statement
@@ -3708,7 +3712,7 @@ CREATE TABLE public.public_asset_publications (
     withdrawn_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_public_asset_publication_revision CHECK ((revision > 0)),
-    CONSTRAINT ck_public_asset_publication_status CHECK (((status)::text = ANY ((ARRAY['available'::character varying, 'restricted'::character varying, 'withdrawn'::character varying])::text[]))),
+    CONSTRAINT ck_public_asset_publication_status CHECK (status IN ('available','restricted','withdrawn')),
     CONSTRAINT ck_public_asset_publication_withdrawn CHECK ((((status)::text = 'withdrawn'::text) = (withdrawn_at IS NOT NULL)))
 );
 
@@ -3731,7 +3735,7 @@ CREATE TABLE public.repair_requests (
     closed_reason character varying(120),
     closed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_repair_request_option CHECK (((option)::text = ANY ((ARRAY['rerun_video'::character varying, 'regenerate_keyframe_then_video'::character varying])::text[])))
+    CONSTRAINT ck_repair_request_option CHECK (option IN ('rerun_video','regenerate_keyframe_then_video'))
 );
 
 -- next statement
@@ -3786,7 +3790,7 @@ CREATE TABLE public.research_analysis_results (
     research_revision_id uuid NOT NULL,
     category character varying(24) NOT NULL,
     ordinal integer NOT NULL,
-    CONSTRAINT ck_research_analysis_result_category CHECK (((category)::text = ANY ((ARRAY['summary'::character varying, 'person'::character varying, 'place'::character varying, 'event'::character varying, 'timeline'::character varying, 'cultural_clue'::character varying])::text[]))),
+    CONSTRAINT ck_research_analysis_result_category CHECK (category IN ('summary','person','place','event','timeline','cultural_clue')),
     CONSTRAINT ck_research_analysis_result_ordinal CHECK ((ordinal >= 0))
 );
 
@@ -3830,9 +3834,9 @@ CREATE TABLE public.research_result_revisions (
     CONSTRAINT ck_research_revision_applied_version CHECK (((applied_result_version IS NULL) OR (applied_result_version > 1))),
     CONSTRAINT ck_research_revision_invocation_origin CHECK (((((origin)::text = 'model'::text) AND (origin_invocation_id IS NOT NULL) AND (output_item_key IS NOT NULL)) OR (((origin)::text <> 'model'::text) AND (origin_invocation_id IS NULL) AND (output_item_key IS NULL)))),
     CONSTRAINT ck_research_revision_number CHECK ((number > 0)),
-    CONSTRAINT ck_research_revision_origin CHECK (((origin)::text = ANY ((ARRAY['user'::character varying, 'model'::character varying, 'restore'::character varying, 'accept'::character varying])::text[]))),
+    CONSTRAINT ck_research_revision_origin CHECK (origin IN ('user','model','restore','accept')),
     CONSTRAINT ck_research_revision_restores_origin CHECK (((((origin)::text = 'restore'::text) AND (restores_revision_id IS NOT NULL)) OR (((origin)::text <> 'restore'::text) AND (restores_revision_id IS NULL)))),
-    CONSTRAINT ck_research_revision_verification CHECK (((verification)::text = ANY ((ARRAY['unverified'::character varying, 'corroborated'::character varying, 'user_asserted'::character varying])::text[])))
+    CONSTRAINT ck_research_revision_verification CHECK (verification IN ('unverified','corroborated','user_asserted'))
 );
 
 -- next statement
@@ -3845,7 +3849,7 @@ CREATE TABLE public.research_results (
     version integer DEFAULT 1 NOT NULL,
     archived_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_research_result_kind CHECK (((kind)::text = ANY ((ARRAY['summary'::character varying, 'person'::character varying, 'place'::character varying, 'event'::character varying, 'timeline'::character varying, 'cultural_clue'::character varying])::text[]))),
+    CONSTRAINT ck_research_result_kind CHECK (kind IN ('summary','person','place','event','timeline','cultural_clue')),
     CONSTRAINT ck_research_result_version CHECK ((version > 0))
 );
 
@@ -3875,7 +3879,7 @@ CREATE TABLE public.review_annotations (
     CONSTRAINT ck_review_annotation_region_x_bounds CHECK (((x IS NULL) OR (width IS NULL) OR ((x + width) <= (1)::numeric))),
     CONSTRAINT ck_review_annotation_region_y_bounds CHECK (((y IS NULL) OR (height IS NULL) OR ((y + height) <= (1)::numeric))),
     CONSTRAINT ck_review_annotation_start_nonnegative CHECK (((time_start IS NULL) OR (time_start >= (0)::numeric))),
-    CONSTRAINT ck_review_annotation_target_kind CHECK (((target_kind)::text = ANY ((ARRAY['shot'::character varying, 'video_time'::character varying, 'image_point'::character varying, 'image_region'::character varying])::text[]))),
+    CONSTRAINT ck_review_annotation_target_kind CHECK (target_kind IN ('shot', 'video_time', 'image_point', 'image_region')),
     CONSTRAINT ck_review_annotation_width_normalized CHECK (((width IS NULL) OR ((width >= (0)::numeric) AND (width <= (1)::numeric)))),
     CONSTRAINT ck_review_annotation_x_normalized CHECK (((x IS NULL) OR ((x >= (0)::numeric) AND (x <= (1)::numeric)))),
     CONSTRAINT ck_review_annotation_y_normalized CHECK (((y IS NULL) OR ((y >= (0)::numeric) AND (y <= (1)::numeric))))
@@ -3982,10 +3986,10 @@ CREATE TABLE public.shot_reference_bindings (
     CONSTRAINT ck_shot_reference_binding_direct_artifact CHECK ((((resolution_mode)::text <> 'direct_artifact'::text) OR (artifact_id IS NOT NULL))),
     CONSTRAINT ck_shot_reference_binding_pinned_version CHECK ((((resolution_mode)::text <> 'pinned_version'::text) OR (asset_version_id IS NOT NULL))),
     CONSTRAINT ck_shot_reference_binding_public_pair CHECK (((public_asset_link_id IS NULL) = (publication_item_id IS NULL))),
-    CONSTRAINT ck_shot_reference_binding_purpose CHECK (((purpose)::text = ANY ((ARRAY['identity'::character varying, 'clothing'::character varying, 'scene_layout'::character varying, 'scene_lighting'::character varying, 'style'::character varying, 'action'::character varying, 'pose'::character varying, 'camera_language'::character varying, 'audio_rhythm'::character varying, 'first_frame'::character varying, 'last_frame'::character varying, 'generic_reference'::character varying])::text[]))),
-    CONSTRAINT ck_shot_reference_binding_resolution_mode CHECK (((resolution_mode)::text = ANY ((ARRAY['current_formal'::character varying, 'pinned_version'::character varying, 'direct_artifact'::character varying, 'public_link'::character varying])::text[]))),
+    CONSTRAINT ck_shot_reference_binding_purpose CHECK (purpose IN ('identity', 'clothing', 'scene_layout', 'scene_lighting', 'style', 'action', 'pose', 'camera_language', 'audio_rhythm', 'first_frame', 'last_frame', 'generic_reference')),
+    CONSTRAINT ck_shot_reference_binding_resolution_mode CHECK (resolution_mode IN ('current_formal', 'pinned_version', 'direct_artifact', 'public_link')),
     CONSTRAINT ck_shot_reference_binding_source CHECK (((public_asset_link_id IS NOT NULL) OR (asset_id IS NOT NULL) OR (asset_version_id IS NOT NULL) OR (artifact_id IS NOT NULL))),
-    CONSTRAINT ck_shot_reference_binding_stage CHECK (((stage)::text = ANY ((ARRAY['image'::character varying, 'video'::character varying, 'both'::character varying])::text[])))
+    CONSTRAINT ck_shot_reference_binding_stage CHECK (stage IN ('image', 'video', 'both'))
 );
 
 -- next statement
@@ -4050,8 +4054,8 @@ CREATE TABLE public.source_fragments (
     processor_ref character varying(80) NOT NULL,
     evidence_meta jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_source_fragment_extraction_method CHECK (((extraction_method)::text = ANY ((ARRAY['native_text'::character varying, 'ocr'::character varying, 'transcript'::character varying, 'visual_input'::character varying, 'metadata'::character varying])::text[]))),
-    CONSTRAINT ck_source_fragment_locator_kind CHECK (((locator_kind)::text = ANY ((ARRAY['paragraph'::character varying, 'page_region'::character varying, 'image_region'::character varying, 'time_range'::character varying, 'table_cells'::character varying])::text[]))),
+    CONSTRAINT ck_source_fragment_extraction_method CHECK (extraction_method IN ('native_text','ocr','transcript','visual_input','metadata')),
+    CONSTRAINT ck_source_fragment_locator_kind CHECK (locator_kind IN ('paragraph','page_region','image_region','time_range','table_cells')),
     CONSTRAINT ck_source_fragment_ordinal CHECK ((ordinal >= 0))
 );
 
@@ -4075,7 +4079,7 @@ CREATE TABLE public.source_use_revisions (
     CONSTRAINT ck_source_use_origin_version CHECK ((origin_expected_version > 0)),
     CONSTRAINT ck_source_use_result_version CHECK ((result_version = (origin_expected_version + 1))),
     CONSTRAINT ck_source_use_revision_number CHECK ((number > 0)),
-    CONSTRAINT ck_source_use_state CHECK (((state)::text = ANY ((ARRAY['unreviewed'::character varying, 'declared'::character varying, 'revoked'::character varying])::text[])))
+    CONSTRAINT ck_source_use_state CHECK (state IN ('unreviewed','declared','revoked'))
 );
 
 -- next statement
@@ -7102,7 +7106,7 @@ ALTER TABLE ONLY public.workspaces
 CREATE FUNCTION app.protect_retained_row() RETURNS trigger
     LANGUAGE plpgsql AS $$
     BEGIN
-        IF pg_trigger_depth() = 1 THEN
+        IF TG_OP = 'TRUNCATE' OR pg_trigger_depth() = 1 THEN
             RAISE EXCEPTION 'History in % cannot be modified', TG_TABLE_NAME USING ERRCODE = '42501';
         END IF;
         IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
@@ -7259,6 +7263,26 @@ CREATE TRIGGER protect_retained_row BEFORE DELETE ON public.research_results
 
 CREATE TRIGGER protect_retained_row BEFORE DELETE ON public.source_use_subjects
     FOR EACH ROW EXECUTE FUNCTION app.protect_retained_row();
+
+-- next statement
+
+DO $$
+DECLARE guarded_table regclass;
+BEGIN
+    FOR guarded_table IN
+        SELECT t.tgrelid::regclass FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND t.tgname IN ('protect_retained_row', 'provider_availability_evidence_immutable')
+    LOOP
+        EXECUTE format(
+            'CREATE TRIGGER protect_retained_truncate BEFORE TRUNCATE ON %s '
+            'FOR EACH STATEMENT EXECUTE FUNCTION app.protect_retained_row()',
+            guarded_table
+        );
+    END LOOP;
+END $$;
 
 -- next statement
 
