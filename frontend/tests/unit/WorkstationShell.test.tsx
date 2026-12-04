@@ -224,6 +224,17 @@ describe("Workstation shell", () => {
 
   it("resolves the owned workspace before mounting project children", async () => {
     mockAuthenticatedHome();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, options) => {
+      if (
+        String(input).endsWith("/api/v1/projects/project-1") &&
+        new Headers(options?.headers).get("X-Workspace-Id") === "previous-space"
+      ) {
+        return Promise.resolve(Response.json({ detail: "项目不在此空间" }, { status: 404 }));
+      }
+      return original(input, options);
+    });
     setSelectedWorkspaceId("previous-space");
     renderApp("/projects/project-1");
     await screen.findByTestId("project-workspace");
@@ -261,13 +272,13 @@ describe("Workstation shell", () => {
     const { router } = renderApp("/?settings=models");
     expect(await screen.findByTestId("model-settings-page")).toBeVisible();
     expect(screen.queryByRole("button", { name: "当前项目模型" })).not.toBeInTheDocument();
-    await act(() =>
-      router.navigate({
+    await act(async () => {
+      void router.navigate({
         to: "/projects/$projectId",
         params: { projectId: "project-1" },
         search: { settings: "models", settingsProject: true },
-      }),
-    );
+      });
+    });
     expect(await screen.findByTestId("project-settings-page")).toBeVisible();
     expect(screen.queryByTestId("model-settings-page")).not.toBeInTheDocument();
   });
