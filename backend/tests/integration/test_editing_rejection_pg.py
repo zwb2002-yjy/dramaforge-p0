@@ -96,7 +96,7 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
         assert persisted is not None and persisted.status == "awaiting_user"
         notice = await before_delivery.scalar(
             select(OutboxEvent)
-            .where(OutboxEvent.topic == "production.facts.v1")
+            .where(OutboxEvent.project_id == project_id, OutboxEvent.topic == "production.facts.v1")
             .order_by(OutboxEvent.created_at.desc(), OutboxEvent.event_id.desc())
         )
         assert notice is not None
@@ -118,8 +118,14 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
         assert persisted.status == "stale" and persisted.wait_reason == "runtime_binding_missing"
         assert (await reader.get(DirectorProposalItem, item.id)).status == "rejected"
         assert (await reader.get(EditSession, edit.id)).version == 1
-        assert await reader.scalar(select(func.count()).select_from(NodeRun)) == 0
-        assert await reader.scalar(select(func.count()).select_from(ProviderOperation)) == 0
+        assert await reader.scalar(
+            select(func.count(NodeRun.id)).where(NodeRun.project_id == project_id)
+        ) == 0
+        assert await reader.scalar(
+            select(func.count(ProviderOperation.id))
+            .join(NodeRun, NodeRun.id == ProviderOperation.node_run_id)
+            .where(NodeRun.project_id == project_id)
+        ) == 0
         revision = persisted.revision
         await reader.commit()
     replay = await reject_editing_suggestion(
