@@ -24,8 +24,7 @@ function workspaceHeaders(workspaceIdOverride?: string | null): Record<string, s
   return workspaceId ? { "X-Workspace-Id": workspaceId } : {};
 }
 
-export function workspaceScopedUrl(path: string): string {
-  const workspaceId = getSelectedWorkspaceId();
+export function workspaceScopedUrl(path: string, workspaceId = getSelectedWorkspaceId()): string {
   if (!workspaceId) return apiUrl(path);
   const separator = path.includes("?") ? "&" : "?";
   return apiUrl(`${path}${separator}workspace_id=${encodeURIComponent(workspaceId)}`);

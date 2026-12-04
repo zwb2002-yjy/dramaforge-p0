@@ -1,4 +1,11 @@
-import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
+import {
+  ApiError,
+  apiGet,
+  apiGetList,
+  apiSend,
+  fetchCsrf,
+  workspaceScopedUrl,
+} from "../../lib/api";
 import type { components, paths } from "../../shared/api/generated";
 import type { DirectorTurnRead, ShotDirectorSuggestion } from "./suggestion-types";
 
@@ -16,8 +23,7 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   runtimeTurnDecision: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/decision",
   runtimeTurnStop: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/stop",
   agentTurnStop: "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/stop",
-  agentTurnAcknowledgeUnknown:
-    "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown",
+  turnStream: "/api/v1/projects/{project_id}/director/turns/{turn_id}/stream",
   runtimeTurnResume: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/resume",
   capabilities: "/api/v1/projects/{project_id}/director/capabilities",
   agentThreads: "/api/v1/projects/{project_id}/director/threads",
@@ -38,6 +44,10 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
 } as const;
 
 export type DirectorRouteKey = keyof typeof DIRECTOR_ROUTE_TEMPLATES;
+
+export function isDirectorTargetChanged(status?: string | null): boolean {
+  return status === "stale";
+}
 
 const masterRunControls = {
   pause: "masterRunPause",
@@ -377,24 +387,20 @@ export async function stopDirectorAgentTurn(
   );
 }
 
-export async function acknowledgeUnknownDirectorAgentTurn(
+export function openDirectorTurnStream(
   projectId: string,
   turnId: string,
-  input: components["schemas"]["DirectorAgentStopBody"],
-): Promise<AgentTurnResult> {
-  const csrf = await fetchCsrf();
-  return apiSend(
-    "POST",
-    directorPath(projectId, "agentTurnAcknowledgeUnknown", { turn_id: turnId }),
-    input,
-    csrf,
-  );
+  workspaceId: string,
+): EventSource | null {
+  if (typeof EventSource === "undefined") return null;
+  const path = directorPath(projectId, "turnStream", { turn_id: turnId });
+  return new EventSource(workspaceScopedUrl(path, workspaceId), { withCredentials: true });
 }
 
 export async function retryDirectorAgentTurn(
   projectId: string,
   turnId: string,
-  input: components["schemas"]["DirectorAgentStopBody"],
+  input: components["schemas"]["DirectorAgentRetryBody"],
 ): Promise<components["schemas"]["AgentAcceptance"]> {
   const csrf = await fetchCsrf();
   return apiSend(

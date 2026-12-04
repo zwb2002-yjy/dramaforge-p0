@@ -242,7 +242,9 @@ describe("CreativeDirectionPanel", () => {
       const composer = screen.getByRole("textbox", { name: "给导演的想法" });
       fireEvent.change(composer, { target: { value: "保留古桥的完整历史依据" } });
       fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
-      await screen.findByText(unknownSubmission ? /模型提交结果未知/ : /请聚焦一个场景或镜头/);
+      await screen.findByText(
+        unknownSubmission ? /模型还没有返回确定结果/ : /请聚焦一个场景或镜头/,
+      );
       expect(composer).toHaveValue("保留古桥的完整历史依据");
       expect(messages).toHaveLength(1);
       expect(messages[0]).toMatchObject({
@@ -627,7 +629,7 @@ describe("CreativeDirectionPanel", () => {
     });
     const send = screen.getByRole("button", { name: "发送给导演" });
     fireEvent.click(send);
-    const retry = await screen.findByRole("button", { name: "按原请求键重发原要求与附件" });
+    const retry = await screen.findByRole("button", { name: "继续发送原消息" });
     expect(keys).toHaveLength(1);
     expect(send).toBeDisabled();
     fireEvent.click(retry);
@@ -675,120 +677,215 @@ describe("CreativeDirectionPanel", () => {
     expect(button).toBeDisabled();
   });
 
-  it("closes an indeterminate submission after manual review without retrying", async () => {
-    const writes: string[] = [];
-    let acknowledged = false;
+  it("places the director's suggested next step in the composer without submitting it", async () => {
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
-    const turnRead = {
-      id: "turn",
-      thread_id: "thread",
-      request_key: "request-key",
-      status: "failed",
-      transport_status: "unknown_submission",
-      revision: 3,
-      output_snapshot: {},
-    };
-    const receipt = () => ({
-      acceptance: { request_key: "request-key" },
-      turn: {
-        turn_id: "turn",
-        thread_id: "thread",
-        status: "failed",
-        transport_status: "unknown_submission",
-        unknown_acknowledged: acknowledged,
-        retry_candidate: false,
-        version: acknowledged ? 4 : 3,
-      },
-    });
+    const next = "继续核对第二场的镜头";
+    const writes: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://local.test");
-        const method = init?.method ?? "GET";
-        if (method !== "GET") writes.push(`${method} ${url.pathname}`);
+        if (init?.method === "POST") writes.push(url.pathname);
         if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
-        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
         if (url.pathname.endsWith("/threads")) return json(thread);
-        if (url.pathname.endsWith("/director/turns/turn")) return json(turnRead);
-        if (url.pathname.endsWith("/acknowledge-unknown")) {
-          acknowledged = true;
-          return json(receipt().turn);
-        }
-        if (url.pathname.endsWith("/requests")) return json(receipt());
+        if (url.pathname.endsWith("/director/turns/turn"))
+          return json({
+            id: "turn",
+            thread_id: thread.id,
+            request_key: "key",
+            turn_kind: "agent",
+            status: "completed",
+          });
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: { thread_id: thread.id, turn_id: "turn", request_key: "key" },
+            turn: {
+              turn_id: "turn",
+              status: "completed",
+              stop_reason: "tool_call_limit",
+              next_step: next,
+            },
+          });
         return json({
           ...thread,
-          messages: [{ id: "message", role: "user", turn_id: "turn", content: "查一下拍摄进度" }],
+          messages: [{ id: "m", turn_id: "turn", role: "assistant", content: "已核对第一场。" }],
         });
       }),
     );
     renderPanel();
-    const button = await screen.findByTestId("director-acknowledge-unknown");
-    fireEvent.click(button);
-    await waitFor(() =>
-      expect(writes).toEqual([
-        `POST /api/v1/projects/${PROJECT}/director/agent/turns/turn/acknowledge-unknown`,
-      ]),
-    );
-    await screen.findByText(/这一轮已按人工核对结束/);
-    expect(screen.queryByTestId("director-acknowledge-unknown")).not.toBeInTheDocument();
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "保留原来的结尾" } });
+    fireEvent.click(await screen.findByRole("button", { name: next }));
+    expect(composer).toHaveValue("保留原来的结尾\n" + next);
+    expect(writes).toEqual([]);
   });
 
-  it("keeps the manual review exit for a turn stopped while the submission was in flight", async () => {
-    const writes: string[] = [];
-    let acknowledged = false;
+  it("renders a partial answer before completion and restores the transcript after a reconnect", async () => {
+    let connection: MockStream | undefined;
+    class MockStream extends EventTarget {
+      onopen: (() => void) | null = null;
+      close = vi.fn();
+      constructor(
+        readonly url: string,
+        readonly options: EventSourceInit,
+      ) {
+        super();
+        connection = this;
+      }
+      emit(name: string, id: string, data: Record<string, unknown>) {
+        this.dispatchEvent(
+          new MessageEvent(name, {
+            lastEventId: id,
+            data: JSON.stringify({ turn_id: "turn", ...data }),
+          }),
+        );
+      }
+    }
+    vi.stubGlobal("EventSource", MockStream);
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
-    const turnRead = {
-      id: "turn",
-      thread_id: "thread",
-      request_key: "request-key",
-      status: "cancelled",
-      transport_status: "submission_started",
-      revision: 3,
-      output_snapshot: {},
-    };
-    const receipt = () => ({
-      acceptance: { request_key: "request-key" },
-      turn: {
-        turn_id: "turn",
-        thread_id: "thread",
-        status: "cancelled",
-        transport_status: "submission_started",
-        unknown_acknowledged: acknowledged,
-        retry_candidate: false,
-        version: acknowledged ? 4 : 3,
-      },
-    });
+    let done = false;
+    const writes: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://local.test");
-        const method = init?.method ?? "GET";
-        if (method !== "GET") writes.push(`${method} ${url.pathname}`);
+        if (init?.method === "POST") writes.push(url.pathname);
         if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
-        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
         if (url.pathname.endsWith("/threads")) return json(thread);
-        if (url.pathname.endsWith("/director/turns/turn")) return json(turnRead);
-        if (url.pathname.endsWith("/acknowledge-unknown")) {
-          acknowledged = true;
-          return json(receipt().turn);
-        }
-        if (url.pathname.endsWith("/requests")) return json(receipt());
+        const status = done ? "completed" : "thinking";
+        const turn = {
+          id: "turn",
+          turn_kind: "agent",
+          status,
+          thread_id: "thread",
+          request_key: "key",
+          revision: 3,
+        };
+        if (url.pathname.endsWith("/director/turns/turn")) return json(turn);
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: { request_key: "key", thread_id: "thread", turn_id: "turn" },
+            turn: { ...turn, turn_id: "turn", version: 3 },
+          });
         return json({
           ...thread,
-          messages: [{ id: "message", role: "user", turn_id: "turn", content: "查一下拍摄进度" }],
+          messages: [
+            { id: "question", role: "user", turn_id: "turn", content: "讲讲水乡" },
+            ...(done
+              ? [{ id: "answer", role: "assistant", turn_id: "turn", content: "水乡的桥。" }]
+              : []),
+          ],
         });
       }),
     );
-    renderPanel();
-    await screen.findByText(/这一轮停止时模型提交结果未知/);
-    const button = screen.getByTestId("director-acknowledge-unknown");
-    fireEvent.click(button);
-    await waitFor(() =>
-      expect(writes).toEqual([
-        `POST /api/v1/projects/${PROJECT}/director/agent/turns/turn/acknowledge-unknown`,
-      ]),
-    );
-    await screen.findByText(/这一轮已按人工核对结束/);
-    expect(screen.queryByTestId("director-acknowledge-unknown")).not.toBeInTheDocument();
+    setSelectedWorkspaceId("studio");
+    try {
+      const panel = renderPanel();
+      await waitFor(() =>
+        expect(connection?.url).toBe(
+          `/api/v1/projects/${PROJECT}/director/turns/turn/stream?workspace_id=studio`,
+        ),
+      );
+      const stream = connection!;
+      expect(stream.options.withCredentials).toBe(true);
+      act(() => {
+        stream.onopen?.();
+        stream.emit("thinking_step", "1", { message: "正在阅读史料" });
+        stream.emit("token_delta", "2", { text: "水" });
+        stream.emit("token_delta", "2", { text: "水" });
+        stream.emit("token_delta", "3", { turn_id: "another-turn", text: "其他项目的内容" });
+      });
+      expect(screen.getByText("水")).toBeVisible();
+      expect(screen.getByText("正在阅读史料")).toBeVisible();
+      expect(screen.queryByText("其他项目的内容")).not.toBeInTheDocument();
+      act(() => {
+        stream.emit("turn_snapshot", "5", { status: "thinking", text: "水乡的", message: "" });
+        stream.emit("token_delta", "6", { text: "桥" });
+      });
+      expect(screen.getByText("水乡的桥")).toBeVisible();
+      done = true;
+      act(() => stream.emit("turn_done", "7", { status: "completed", text: "水乡的桥。" }));
+      await waitFor(() => expect(screen.getAllByText("水乡的桥。")).toHaveLength(1));
+      await waitFor(() => expect(screen.queryByLabelText("导演正在回复")).not.toBeInTheDocument());
+      expect(stream.close).toHaveBeenCalled();
+      expect(writes).toEqual([]);
+      panel.unmount();
+    } finally {
+      setSelectedWorkspaceId(null);
+    }
   });
+
+  it.each([
+    ["failed", "unknown_submission"],
+    ["cancelled", "submission_started"],
+  ])(
+    "reads %s receipts and starts a separate turn only after confirmation",
+    async (status, transport) => {
+      const writes: string[] = [];
+      let statusReads = 0;
+      const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+      const turn = {
+        id: "turn",
+        thread_id: thread.id,
+        request_key: "old-request",
+        revision: 3,
+        status,
+        transport_status: transport,
+        output_snapshot: {},
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input), "http://local.test");
+          if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+          if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+          if (init?.method === "POST") {
+            writes.push(url.pathname);
+            expect(url.pathname).toMatch(/agent\/turns\/turn\/retry$/);
+            const body = JSON.parse(String(init.body));
+            expect(body.expected_revision).toBe(3);
+            expect(body.confirm_unknown_submission).toBe(true);
+            expect(body.request_key).not.toBe(turn.request_key);
+            return json({
+              thread_id: thread.id,
+              turn_id: "new-turn",
+              request_key: body.request_key,
+            });
+          }
+          if (url.pathname.endsWith("/threads")) return json(thread);
+          if (url.pathname.endsWith("/director/turns/turn")) return json(turn);
+          if (url.pathname.endsWith("/requests")) {
+            statusReads++;
+            return json({
+              acceptance: { thread_id: thread.id, request_key: turn.request_key },
+              turn: {
+                ...turn,
+                turn_id: turn.id,
+                retry_candidate: true,
+                submission_check: "unverifiable",
+              },
+            });
+          }
+          return json({
+            ...thread,
+            messages: [{ id: "m", role: "user", turn_id: "turn", content: "核对拍摄进度" }],
+          });
+        }),
+      );
+      renderPanel();
+      const refresh = await screen.findByRole("button", { name: "查看状态" });
+      const before = statusReads;
+      fireEvent.click(refresh);
+      await waitFor(() => expect(statusReads).toBeGreaterThan(before));
+      expect(writes).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "重新发起" }));
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      expect(writes).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "重新发起" }));
+      fireEvent.click(screen.getByRole("button", { name: "确认重新发起" }));
+      await waitFor(() =>
+        expect(writes).toEqual([`/api/v1/projects/${PROJECT}/director/agent/turns/turn/retry`]),
+      );
+    },
+  );
 });

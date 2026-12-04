@@ -37,7 +37,8 @@ const result: AgentTurnResult = {
   assistant_message_id: "answer-1",
   transport_status: "succeeded",
   retry_candidate: false,
-  unknown_acknowledged: false,
+  submission_check: null,
+  next_step: null,
   proposal_ids: ["proposal-1"],
   stop_reason: "completed",
   usage: {},
@@ -412,15 +413,15 @@ describe("DirectorAgentPanel", () => {
 
   it.each([
     ["context_limit", "请聚焦一个场景或镜头"],
-    ["model_call_limit", "请把要求拆成较小步骤"],
-    ["tool_call_limit", "请指定要查看的场景、镜头或制作问题"],
-    ["model_output_truncated", "请要求缩短回复或分步生成方案"],
-    ["DIRECTOR_TOKEN_CONTEXT_LIMIT", "输入与预留回复超过模型窗口"],
-    ["DIRECTOR_MODEL_CONTEXT_UNKNOWN", "缺少模型的窗口或输出上限"],
-    ["DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "严格窗口计数尚未核验"],
-    ["DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "目前只支持文本"],
-    ["DIRECTOR_CONTEXT_CONTRACT_STALE", "窗口配置或部署已变化"],
-    ["DIRECTOR_TOKEN_COUNT_UNAVAILABLE", "本轮尚未提交生成"],
+    ["model_call_limit", "可以把想继续讨论的内容发给导演"],
+    ["tool_call_limit", "可以继续核对下一项"],
+    ["model_output_truncated", "请导演从上一段继续"],
+    ["DIRECTOR_TOKEN_CONTEXT_LIMIT", "请聚焦一个场景或镜头"],
+    ["DIRECTOR_MODEL_CONTEXT_UNKNOWN", "导演暂时连不上所选模型"],
+    ["DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "导演暂时连不上所选模型"],
+    ["DIRECTOR_TOKEN_CONTENT_UNSUPPORTED", "所选模型读不了这份附件"],
+    ["DIRECTOR_CONTEXT_CONTRACT_STALE", "所选模型的设置已更新"],
+    ["DIRECTOR_TOKEN_COUNT_UNAVAILABLE", "导演暂时连不上所选模型"],
   ])("explains %s without replaying the request or clearing its draft", async (reason, advice) => {
     const world = setup({ restored: true });
     seedPending();
@@ -450,7 +451,7 @@ describe("DirectorAgentPanel", () => {
 
   it.each<[NonNullable<AgentTurnResult["memory_status"]>, string]>([
     ["updated", "讨论记录已更新"],
-    ["invalid", "本轮讨论记录未能更新；先前有效记录保留"],
+    ["invalid", "本轮讨论记录未能更新。先前的讨论仍可查看"],
     ["missing", "本轮未更新讨论记录，可从对话历史回读"],
   ])("shows the actual %s memory result without another request", async (memoryStatus, text) => {
     const world = setup({ restored: true });
