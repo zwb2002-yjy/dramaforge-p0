@@ -1,8 +1,9 @@
 import pytest
-from app.access.models import Project
+from app.access.models import Project, User
 from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
+from app.workbench.shot_service import ShotDesignService
 from tests.unit.test_director_agent_service import ScriptedModel, execute, submit
 from tests.unit.test_director_agent_service import agent_world as agent_world
 
@@ -10,7 +11,9 @@ from tests.unit.test_director_agent_service import agent_world as agent_world
 @pytest.mark.parametrize("changes_target", [False, True])
 async def test_only_changes_to_the_proposed_shot_stop_the_turn(agent_world, changes_target):
     world = agent_world
-    thread = await world.service.open_thread(AgentThreadCreate())
+    thread = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
 
     async with world.factory() as session:
         target = await session.get(Shot, world.shot_id)
@@ -28,10 +31,13 @@ async def test_only_changes_to_the_proposed_shot_stop_the_turn(agent_world, chan
             response = await super().generate(**kwargs)
             async with world.factory() as session:
                 target_id = world.shot_id if changes_target else second_id
-                edited = await session.get(Shot, target_id)
-                edited.version += 1
-                edited.visual_description = "用户调整了镜头。"
                 project = await session.get(Project, world.service.project_id)
+                actor = await session.get(User, world.service.actor_id)
+                await ShotDesignService(session).update_shot_design(
+                    project_id=project.id, shot_id=target_id, actor=actor,
+                    expected_version=target_version if changes_target else second_version,
+                    image_prompt="用户调整了镜头。",
+                )
                 project.audience = "调整后的项目备注。"
                 project.version += 1
                 await session.commit()

@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard, require_project_scope
 from app.access.models import Project, User
-from app.director.agent_queue import READY_DEFERRED, WAITING_PREDECESSOR, release_agent_successor
 from app.director.proposal_models import DirectorProposalItem
 from app.director.shot_suggestion_draft import (
     PendingShotSuggestion,
@@ -547,15 +546,15 @@ class DirectorTurnService:
         scope_entity_id: UUID,
         reason: str,
     ) -> int:
+        """Invalidate frozen workflow drafts. Agent proposals check their own target."""
         result = await self._session.execute(
             update(DirectorTurn)
             .where(
                 DirectorTurn.project_id == project_id,
                 DirectorTurn.scope_type == scope_type,
                 DirectorTurn.scope_entity_id == scope_entity_id,
+                DirectorTurn.turn_kind != "agent",
                 DirectorTurn.status.in_(tuple(ACTIVE_TURN_STATUSES)),
-                or_(DirectorTurn.wait_reason.is_(None),
-                    DirectorTurn.wait_reason.notin_((WAITING_PREDECESSOR, READY_DEFERRED))),
             )
             .values(
                 status="stale",
@@ -563,13 +562,9 @@ class DirectorTurnService:
                 last_error=_bounded(reason),
                 revision=DirectorTurn.revision + 1,
             )
-            .returning(DirectorTurn)
+            .returning(DirectorTurn.id)
         )
-        stale = list(result.scalars().all())
-        for turn in stale:
-            if turn.turn_kind == "agent":
-                await release_agent_successor(self._session, turn)
-        return len(stale)
+        return len(result.scalars().all())
 
     async def recover_interrupted(
         self,
