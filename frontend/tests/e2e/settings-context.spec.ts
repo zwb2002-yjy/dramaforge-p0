@@ -53,48 +53,55 @@ test("project model drilldown preserves the exact saved editing session without 
   page,
 }) => {
   const { state, writes } = await setup(page);
-  const origin = `/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`;
+  const origin = `/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`;
   await page.goto(origin);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
-  await page.getByRole("link", { name: "平台设置", exact: true }).click();
-  await expect(page).toHaveURL(/\/settings\/models\?/);
-  expect(new URL(page.url()).searchParams.get("returnTo")).toBe(origin);
-  await page.goto(`/settings/projects/${PROJECT_ID}?returnTo=${encodeURIComponent(origin)}`);
-  await expect(page.getByTestId("project-settings-page")).toBeVisible();
-  expect(new URL(page.url()).searchParams.get("returnTo")).toBe(origin);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByTestId("global-settings-drawer");
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "当前项目模型", exact: true }).click();
+  await expect(settings.getByTestId("project-settings-page")).toBeVisible();
+  await expect(page).toHaveURL(/settingsProject=true/);
+  expect(new URL(page.url()).searchParams.get("sessionId")).toBe(EDIT_SESSION_ID);
   await page.reload();
-  await page.getByRole("link", { name: "返回模型设置", exact: true }).click();
-  await page.getByRole("link", { name: "账号", exact: true }).click();
-  await page.getByRole("link", { name: "返回工作台", exact: true }).click();
+  await expect(settings.getByTestId("project-settings-page")).toBeVisible();
+  await settings.getByRole("button", { name: "账号", exact: true }).click();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toBeHidden();
   await expect(page).toHaveURL(origin);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
   expect(state.editing.session.version).toBe(1);
   expect(writes).toEqual([]);
 });
 
-test("settings index keeps a scene and selected shot through its redirect", async ({ page }) => {
+test("settings deep links keep the exact scene and shot when closed", async ({ page }) => {
   const { writes } = await setup(page);
-  const origin = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}`;
-  await page.goto(`/settings?returnTo=${encodeURIComponent(origin)}`);
-  await expect(page.getByTestId("model-settings-page")).toBeVisible();
-  expect(new URL(page.url()).searchParams.get("returnTo")).toBe(origin);
-  await page.getByRole("link", { name: "返回工作台", exact: true }).click();
+  const origin = `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`;
+  await page.goto(origin + "&settings=models");
+  const settings = page.getByTestId("global-settings-drawer");
+  await expect(settings.getByTestId("model-settings-page")).toBeVisible();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toBeHidden();
   await expect(page).toHaveURL(origin);
-  await expect(page.getByRole("region", { name: "镜头创作画布" })).toBeVisible();
   expect(writes).toEqual([]);
 });
 
-test("switching workspace keeps supplier settings free of the retired project picker", async ({
+test("the project drawer pins supplier settings to the project's space; the lobby can switch spaces", async ({
   page,
 }) => {
   const { writes } = await setup(page);
-  const origin = `/projects/${PROJECT_ID}/production`;
-  await page.goto(`/settings/models?returnTo=${encodeURIComponent(origin)}`);
-  await selectValue(
-    page.getByRole("combobox", { name: "设置工作空间", exact: true }),
-    "workspace-other",
-  );
-  await expectSelectValue(page.getByRole("combobox", { name: "设置工作空间" }), "workspace-other");
+  await page.goto(`/projects/${PROJECT_ID}?settings=models`);
+  const settings = page.getByTestId("global-settings-drawer");
+  await expect(settings.getByTestId("model-settings-page")).toBeVisible();
+  await expect(settings.getByRole("combobox", { name: "设置工作空间" })).toHaveCount(0);
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("dramaforge.selected-workspace-id")),
+  ).toBe(WORKSPACE_ID);
+
+  await page.goto("/?settings=models");
+  const selector = settings.getByRole("combobox", { name: "设置工作空间", exact: true });
+  await selectValue(selector, "workspace-other");
+  await expectSelectValue(selector, "workspace-other");
   expect(
     await page.evaluate(() => sessionStorage.getItem("dramaforge.selected-workspace-id")),
   ).toBe("workspace-other");
