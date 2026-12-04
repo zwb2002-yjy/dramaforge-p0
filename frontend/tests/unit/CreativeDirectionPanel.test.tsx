@@ -528,14 +528,31 @@ describe("CreativeDirectionPanel", () => {
             finish = r;
           });
           completed = true;
-          return json({ thread_id: THREAD, status: "queued" }, 202);
+          return json(
+            {
+              thread_id: THREAD,
+              turn_id: "turn",
+              request_key: JSON.parse(String(init?.body)).request_key,
+              status: "queued",
+            },
+            202,
+          );
         }
         if (url.pathname.endsWith("/requests"))
-          return json({ turn: { status: "completed", transport_status: "succeeded" } });
+          return json({
+            acceptance: {
+              thread_id: THREAD,
+              turn_id: "turn",
+              request_key: url.searchParams.get("request_key"),
+            },
+            turn: { turn_id: "turn", status: "completed", transport_status: "succeeded" },
+          });
         if (url.pathname.endsWith(THREAD))
           return json({
             ...ref,
-            messages: completed ? [{ id: "answer", role: "assistant", content: assistant }] : [],
+            messages: completed
+              ? [{ id: "answer", turn_id: "turn", role: "assistant", content: assistant }]
+              : [],
           });
         return json({ profile_version: 1, direction: "" });
       }),

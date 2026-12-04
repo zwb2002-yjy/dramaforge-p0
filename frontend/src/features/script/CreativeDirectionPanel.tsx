@@ -655,8 +655,8 @@ export function CreativeDirectionPanel({
       pendingRequest && !query.state.data?.turn && !query.state.error ? 3000 : false,
   });
   useEffect(() => {
-    if (!pendingRequest || receipt.data?.acceptance.request_key !== pendingRequest) return;
-    const state = receipt.data.turn.status;
+    if (!pendingRequest || receipt.data?.acceptance?.request_key !== pendingRequest) return;
+    const state = receipt.data.turn?.status;
     if (
       pendingRequest &&
       state &&
