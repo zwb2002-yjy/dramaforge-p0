@@ -5,7 +5,7 @@ Covers the Phase 5 Gate items that need persistence proof:
 - Worker restart recovery: ``recover_interrupted_provider_jobs`` re-queues a
   running unified NodeRun through the real PG SQL function
   ``app.resumable_provider_node_run_contexts`` and the RLS scope path.
-- API restart no task loss: ``dispatch_outbox`` re-enqueues a pending NodeRun
+- API restart no task loss: the resident dispatcher re-enqueues a pending NodeRun
   from a durable Outbox row.
 - 旧任务不会读取新的 Binding: a NodeRun created by ``queue_branch_nodes`` freezes
   ``model_binding_id`` at dispatch; when the project later re-points at a second
@@ -17,9 +17,10 @@ No Provider is contacted; the worker is driven inline with a fake unified plugin
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncGenerator
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock
@@ -38,8 +39,8 @@ from app.execution.models import (
 )
 from app.production.service import GraphService
 from app.providers import registry as registry_module
+from app.providers.catalog_loader import hash_manifest
 from app.providers.catalog_models import ModelCatalogEntry
-from app.providers.catalog_seed_data import hash_manifest
 from app.providers.models import (
     ProviderConnection,
     ProviderModelBinding,
@@ -60,9 +61,11 @@ from app.shared.db import set_rls_context
 from app.shared.enums import OutboxStatus
 from app.shared.security import hash_password
 from app.storage.minio_store import reset_object_store_for_tests
+from app.workers.planned_dispatch import require_node_run_dispatch
 from pg_support import available, database_url
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.project_media import select_project_media
 
 
 def _postgres_is_available() -> bool:
@@ -112,6 +115,7 @@ async def _project(session: AsyncSession) -> tuple[User, UUID, UUID]:
     await session.flush()
     await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
     project = await ProjectService(session).create_project(
+        work_type="serial_comic",
         workspace_id=workspace.id,
         name=f"P5Proj-{suffix}",
         aspect_ratio="9:16",
@@ -189,7 +193,6 @@ async def _seed_binding(
     project_binding: bool = True,
 ) -> tuple[ProviderModelBinding, ProviderConnection]:
     from app.providers.models import (
-        ProjectProviderBinding,
         ProviderConnectionRevision,
     )
 
@@ -259,24 +262,38 @@ async def _seed_binding(
         remote_resource_kind="model",
         remote_resource_id=model_id,
         invoke_model_value=invoke_model_value,
-        pricing_snapshot_json={"unit_amount": "1", "currency": "USD"},
         created_by=user_id,
         updated_by=user_id,
     )
     session.add(binding)
     await session.flush()
+    from app.providers.availability_projection import (
+        ModelAvailabilityObservation,
+        record_model_availability,
+    )
+
+    revision = await session.scalar(
+        select(ProviderConnectionRevision)
+        .where(ProviderConnectionRevision.connection_id == connection.id)
+        .order_by(ProviderConnectionRevision.revision_no.desc())
+        .limit(1)
+    )
+    assert revision is not None
+    await record_model_availability(
+        session,
+        ModelAvailabilityObservation(
+            workspace_id=workspace_id,
+            connection_id=connection.id,
+            connection_revision_id=revision.id,
+            credential_revision_id=revision.credential_revision_id,
+            remote_model_id=model_id,
+            verifier_kind="controlled_model_list",
+            status="visible",
+            listed_model_ids=(model_id,),
+        ),
+    )
     if project_binding:
-        session.add(
-            ProjectProviderBinding(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                purpose=purpose,
-                model_binding_id=binding.id,
-                selection_strategy="explicit_binding",
-                fallback_policy="none",
-                updated_by=user_id,
-            )
-        )
+        await select_project_media(session, project_id, binding)
         await session.flush()
     return binding, connection
 
@@ -371,7 +388,15 @@ class _P5ImageCompiler:
             protocol_profile=FAKE_PROFILE,
             model_id=invoke_model_value,
             operation="image.generate",
-            wire_request={"model": invoke_model_value, "prompt": getattr(intent, "prompt", "")},
+            wire_request={
+                "model": invoke_model_value,
+                "prompt": getattr(intent, "prompt", ""),
+                **{
+                    name: value
+                    for name in ("size", "aspect_ratio", "seed")
+                    if (value := getattr(intent, name, None)) is not None
+                },
+            },
             request_schema_version="2026-08-10",
             safe_request_summary={"operation": "image.t2i", "model": invoke_model_value},
             reference_artifact_ids=[],
@@ -457,6 +482,10 @@ async def test_worker_restart_requeues_resumable_unified_run_pg(
     )
     await pg_session.flush()
     remote_id = f"p5-remote-{uuid4().hex[:8]}"
+    # Recovery cannot steal an attempt inside the hard timeout + safety margin.
+    old = datetime.now(UTC) - timedelta(minutes=32)
+    run.started_at = old
+    snapshot_before = dict(run.input_snapshot)
     op = ProviderOperation(
         node_run_id=run.id,
         attempt_no=1,
@@ -464,6 +493,8 @@ async def test_worker_restart_requeues_resumable_unified_run_pg(
         operation_kind="keyframe.generate",
         actual_provider=FAKE_PROVIDER,
         actual_model="p5-img-model",
+        created_at=old,
+        submitted_at=old,
         protocol_profile=FAKE_PROFILE,
         request_fingerprint="f" * 64,
         status="submitted",
@@ -494,7 +525,7 @@ async def test_worker_restart_requeues_resumable_unified_run_pg(
 
     await recover_interrupted_provider_jobs({})
 
-    # Re-open a fresh session to observe the committed re-queue.
+    # Re-open a fresh session: admission must preserve the running facts and identity.
     async with factory() as observer:
         await set_rls_context(
             observer,
@@ -504,10 +535,8 @@ async def test_worker_restart_requeues_resumable_unified_run_pg(
         )
         observed_run = await observer.get(NodeRun, run.id)
         assert observed_run is not None
-        assert observed_run.status == "queued"
-        snap = observed_run.input_snapshot or {}
-        assert snap["provider_poll_resume_count"] == 1
-        assert str(snap["dispatch_generation"]).startswith("provider-resume-")
+        assert observed_run.status == "running"
+        assert observed_run.input_snapshot == snapshot_before
         observed_op = await observer.get(ProviderOperation, op.id)
         assert observed_op is not None
         assert observed_op.provider_operation_id == remote_id
@@ -523,83 +552,112 @@ async def test_worker_restart_requeues_resumable_unified_run_pg(
 
 
 # ---------------------------------------------------------------------------
-# Test 2: API restart no task loss — durable Outbox re-enqueues
+# Test 2: API restart no task loss — resident dispatcher re-enqueues
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not os.environ.get("TEST_DIRECTOR_REDIS_URL"), reason="isolated Redis required")
 async def test_api_restart_outbox_reenqueues_pending_node_run_pg(
-    pg_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.workers.jobs import dispatch_outbox
-
-    user, project_id, workspace_id = await _project(pg_session)
-    run = await _seed_graph_and_run(
-        pg_session,
-        project_id=project_id,
-        user_id=user.id,
-        node_key="keyframe",
-        node_type="keyframe",
-        status="queued",
-        snapshot={"shot_id": str(uuid4()), "node_key": "keyframe"},
-    )
-    server_now = (await pg_session.execute(text("SELECT now()"))).scalar_one()
-    event = OutboxEvent(
-        event_id=uuid4(),
-        project_id=project_id,
-        topic="node_run.enqueue",
-        schema_version=1,
-        payload={"node_run_id": str(run.id), "status": "queued"},
-        status=OutboxStatus.PENDING.value,
-        attempt_count=0,
-        next_attempt_at=server_now,
-    )
-    pg_session.add(event)
-    await pg_session.commit()
-
-    factory_engine = create_async_engine(database_url(), pool_pre_ping=True)
-    factory = async_sessionmaker(factory_engine, class_=AsyncSession, expire_on_commit=False)
-    monkeypatch.setattr(
-        "app.workers.jobs.get_session_factory",
-        lambda: factory,
-    )
-    drain = AsyncMock(return_value="p5-drain-job")
-    monkeypatch.setattr(
-        NodeRunScheduler,
-        "_enqueue_node_run",
-        drain,
+    from app.execution.scheduling import node_run_dispatch_generation
+    from app.runtime.queue_pool import close_queue_pools, queue_pool
+    from app.runtime.scheduler import queue_scoped_job_id
+    from app.workers.dispatcher import dispatch_once
+    from arq.jobs import Job
+    from test_director_turn_lifecycle_pg import (
+        _alembic,
+        _async_url,
+        _create_database,
+        _drop_database,
     )
 
-    await dispatch_outbox({})
+    # One isolated dataset retains the resident's production batch limits and
+    # cannot be masked by pending events left by unrelated integration cases.
+    dbname = f"dramaforge_api_restart_{uuid4().hex[:8]}"
+    queue_name = f"dramaforge:test-api-restart:{uuid4().hex}"
+    redis_url = os.environ["TEST_DIRECTOR_REDIS_URL"]
+    await _create_database(dbname)
+    admin = create_async_engine(_async_url(dbname))
+    runtime = create_async_engine(
+        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
+    )
+    factory = async_sessionmaker(runtime, expire_on_commit=False)
+    redis = None
+    job_id = None
+    stream_id = None
+    stream = "dramaforge:stream:node_run.enqueue"
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setenv("ARQ_HEAVY_QUEUE_NAME", queue_name)
+    monkeypatch.setattr("app.workers.dispatcher.get_session_factory", lambda: factory)
+    clear_settings_cache()
+    try:
+        _alembic(dbname)
+        redis = await queue_pool(redis_url)
+        snapshot = {"shot_id": str(uuid4()), "node_key": "keyframe"}
+        async with async_sessionmaker(admin, expire_on_commit=False)() as seeder:
+            user, project_id, workspace_id = await _project(seeder)
+            run = await _seed_graph_and_run(
+                seeder, project_id=project_id, user_id=user.id, node_key="keyframe",
+                node_type="keyframe", snapshot=snapshot,
+            )
+            run_id = run.id
+            job_id = queue_scoped_job_id(
+                queue_name=queue_name, node_run_id=run_id,
+                dispatch_generation=node_run_dispatch_generation(run),
+            )
+            await seeder.commit()
+        scope = dict(user_id=user.id, workspace_id=workspace_id, project_id=project_id)
+        async with factory() as api_session:
+            await set_rls_context(api_session, **scope)
+            with monkeypatch.context() as interrupted:
+                endpoint_enqueue = AsyncMock(side_effect=asyncio.CancelledError)
+                interrupted.setattr(NodeRunScheduler, "_enqueue_node_run", endpoint_enqueue)
+                with pytest.raises(asyncio.CancelledError):
+                    await NodeRunScheduler(api_session).enqueue_node_run_only(run_id)
+                endpoint_enqueue.assert_awaited_once_with(run_id)
+        assert await redis.zscore(queue_name, job_id) is None
 
-    async with factory() as observer:
-        await set_rls_context(
-            observer,
-            user_id=user.id,
-            workspace_id=workspace_id,
-            project_id=project_id,
-        )
-        observed_event = await observer.get(OutboxEvent, event.id)
-        assert observed_event is not None
-        assert observed_event.status == OutboxStatus.PUBLISHED.value
-        assert observed_event.event_id == event.event_id
-    # Durable Outbox row (created before the "restart") was claimed + published:
-    # the enqueue intent survives an API restart (no task lost). The queued
-    # NodeRun drain is a shared-PG batch; prove this run is dispatchable by the
-    # same resolver the restart uses rather than depending on drain ordering.
-    from app.shared.db import list_queued_node_run_rls_scopes
+        async with factory() as observer:
+            await set_rls_context(observer, **scope)
+            original = (await observer.scalars(select(OutboxEvent).where(
+                OutboxEvent.topic == "node_run.enqueue",
+                OutboxEvent.payload["node_run_id"].as_string() == str(run_id),
+            ))).one()
+            assert original.status == OutboxStatus.PENDING.value
+            event_row_id, event_id = original.id, original.event_id
 
-    factory_sync = create_async_engine(database_url(), pool_pre_ping=True)
-    async with async_sessionmaker(factory_sync)() as probe:
-        queued = await list_queued_node_run_rls_scopes(
-            probe,
-            limit=500,
-            project_id=project_id,
-        )
-        assert any(str(run_id) == str(run.id) for run_id, _scope in queued)
-    await factory_sync.dispose()
-    await factory_engine.dispose()
+        await dispatch_once(worker_id="phase5-test-dispatcher")
+        await dispatch_once(worker_id="phase5-test-dispatcher")
+
+        async with factory() as observer:
+            await set_rls_context(observer, **scope)
+            published = await observer.get(OutboxEvent, event_row_id)
+            assert published is not None and published.event_id == event_id
+            assert published.status == OutboxStatus.PUBLISHED.value and published.attempt_count == 1
+            summary = published.last_error_summary
+            assert summary is not None and summary.startswith("stream_id=")
+            stream_id = summary.removeprefix("stream_id=")
+            restored = await observer.get(NodeRun, run_id)
+            assert restored is not None and restored.status == "queued"
+            assert restored.input_snapshot == snapshot
+        messages = await redis.xrange(stream, min=stream_id, max=stream_id)
+        assert [fields[b"event_id"].decode() for _, fields in messages] == [str(event_id)]
+        job = await Job(job_id, redis, _queue_name=queue_name).info()
+        assert job is not None and job.function == "execute_node_run" and job.args == (str(run_id),)
+        assert await redis.zcard(queue_name) == 1
+    finally:
+        if redis is not None:
+            if stream_id is not None:
+                await redis.xdel(stream, stream_id)
+            if job_id is not None:
+                await redis.delete(queue_name, f"arq:job:{job_id}")
+        await close_queue_pools()
+        await runtime.dispose()
+        await admin.dispose()
+        await _drop_database(dbname)
+        clear_settings_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -613,9 +671,8 @@ async def test_old_task_never_reads_new_binding_pg(
     p5_plugin: ProviderPlugin,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import app.execution.product_path as pp
+    import app.execution.provider_execution as provider_execution
     from app.assets.models import Episode, Scene, Shot
-    from app.providers.models import ProjectProviderBinding
 
     _byok(monkeypatch)
     user, project_id, workspace_id = await _project(pg_session)
@@ -673,7 +730,8 @@ async def test_old_task_never_reads_new_binding_pg(
     assert prompt_run is not None and run is not None
     assert (run.input_snapshot or {})["model_binding_id"] == str(b1.id)
     # The prompt node is a zero-cost upstream that must complete before keyframe.
-    assert await WorkerRuntime(pg_session).process_one(prompt_run.id)
+    runtime = WorkerRuntime(pg_session, before_planned_dispatch=require_node_run_dispatch)
+    assert await runtime.process_one(prompt_run.id)
     await pg_session.commit()
 
     # Later, the operator re-points the project at a DIFFERENT binding B2.
@@ -694,26 +752,20 @@ async def test_old_task_never_reads_new_binding_pg(
         connection=_conn,
         project_binding=False,
     )
-    project_binding = await pg_session.scalar(
-        select(ProjectProviderBinding).where(
-            ProjectProviderBinding.project_id == project_id,
-            ProjectProviderBinding.purpose == "keyframe",
-        )
-    )
-    assert project_binding is not None
-    project_binding.model_binding_id = b2.id
+    await select_project_media(pg_session, project_id, b2)
     await pg_session.commit()
 
     # Execute the OLD run. It must submit against B1 (frozen at dispatch), not B2.
     monkeypatch.setattr(
-        pp,
+        provider_execution,
         "get_settings",
         lambda: Settings(
             app_env="test",
             database_url=database_url(),
         ),
     )
-    ok = await WorkerRuntime(pg_session).process_one(run.id)
+    runtime = WorkerRuntime(pg_session, before_planned_dispatch=require_node_run_dispatch)
+    ok = await runtime.process_one(run.id)
     assert ok
     await pg_session.refresh(run)
     assert run.status == "completed", (

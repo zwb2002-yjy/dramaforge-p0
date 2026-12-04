@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
+from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import (
@@ -20,7 +21,8 @@ from app.assets.models import (
     Shot,
     ShotChangeProposal,
 )
-from app.assets.script_import import import_script
+from app.assets.script_import import IMPORT_OUTCOME_CREATED, import_script
+from app.production.application.events import append_delivery_facts_changed
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 router = APIRouter(tags=["scripts"], dependencies=[Depends(require_selected_workspace)])
@@ -229,43 +231,40 @@ async def get_project_script(
         )
     ).scalars().all()
 
-    episodes: list[EpisodeRead] = []
-    for episode in episode_rows:
-        scene_rows = (
-            await session.execute(
-                select(Scene)
-                .where(Scene.episode_id == episode.id)
-                .order_by(Scene.scene_number, Scene.id)
-            )
-        ).scalars().all()
-        scenes: list[SceneRead] = []
-        for scene in scene_rows:
-            shot_count = (
-                await session.execute(
-                    select(func.count(Shot.id)).where(Shot.scene_id == scene.id)
-                )
-            ).scalar_one()
-            scenes.append(
-                SceneRead(
-                    id=scene.id,
-                    scene_number=scene.scene_number,
-                    location_name=scene.location_name,
-                    time_of_day=scene.time_of_day,
-                    synopsis=scene.synopsis,
-                    shot_count=shot_count,
-                    version=scene.version,
-                )
-            )
-        episodes.append(
-            EpisodeRead(
-                id=episode.id,
-                episode_number=episode.episode_number,
-                title=episode.title,
-                synopsis=episode.synopsis,
-                scenes=scenes,
-                version=episode.version,
+    scenes_by_episode: dict[UUID, list[SceneRead]] = {}
+    scene_rows = await session.execute(
+        select(
+            Scene.episode_id,
+            Scene.id,
+            Scene.scene_number,
+            Scene.location_name,
+            Scene.time_of_day,
+            Scene.synopsis,
+            Scene.version,
+            func.count(Shot.id).label("shot_count"),
+        )
+        .join(Episode, Episode.id == Scene.episode_id)
+        .outerjoin(Shot, (Shot.scene_id == Scene.id) & (Shot.project_id == project_id))
+        .where(Episode.project_id == project_id)
+        .group_by(Scene.id)
+        .order_by(Scene.episode_id, Scene.scene_number, Scene.id)
+    )
+    for row in scene_rows:
+        scenes_by_episode.setdefault(row.episode_id, []).append(
+            SceneRead(
+                id=row.id, scene_number=row.scene_number, location_name=row.location_name,
+                time_of_day=row.time_of_day, synopsis=row.synopsis,
+                shot_count=row.shot_count, version=row.version,
             )
         )
+    episodes = [
+        EpisodeRead(
+            id=episode.id, episode_number=episode.episode_number, title=episode.title,
+            synopsis=episode.synopsis, scenes=scenes_by_episode.get(episode.id, []),
+            version=episode.version,
+        )
+        for episode in episode_rows
+    ]
 
     document = (
         ScriptDocumentRead(
@@ -298,8 +297,11 @@ async def import_project_script(
         filename=body.filename,
         text=body.text,
         actor=user,
+        authored_by_owner=True,
     )
     # Canonical references are intentionally not fabricated during import.
+    if result.outcome == IMPORT_OUTCOME_CREATED:
+        await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return ScriptImportResponse(
         script_document_id=result.script_document_id,
@@ -326,6 +328,9 @@ async def create_shot_change_proposal(
     _csrf: CsrfDep,
 ) -> ShotChangeProposalResult:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    # Serialize same-key creation before the read-and-insert window: a concurrent
+    # retry must return the committed proposal, not hit the unique constraint.
+    await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     shot = (
         await session.execute(
             select(Shot).where(Shot.id == shot_id, Shot.project_id == project_id)
@@ -531,6 +536,7 @@ async def confirm_shot_change_proposal(
     proposal.status = "applied"
     proposal.confirmed_revision_id = revision.id
     proposal.confirmed_at = datetime.now(UTC)
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return _proposal_read(proposal)
 
@@ -590,6 +596,7 @@ async def update_shot_canvas(
         shot.duration_seconds = body.duration_seconds
     shot.version += 1
     session.add(revision)
+    await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return ShotCanvasUpdateResponse(
         shot=_shot_read(shot), revision_id=revision.id, revision_number=revision.revision_number

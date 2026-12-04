@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
 from app.assets.models import Shot
 from app.delivery.models import HumanReviewDecision, ReviewAnnotation
-from app.execution.models import Artifact
+from app.execution.models import Artifact, NodeRun
+from app.production.planned_selection import notify_film_candidate_changed
 from app.production.review_gate import evaluate_artifact_admission, record_human_decision
 from app.shared.errors import ConflictError, NotFoundError
 
@@ -249,7 +252,7 @@ class ReviewDecisionBody(BaseModel):
     artifact_id: UUID
     review_node_run_id: UUID
     review_kind: str = Field(pattern="^(identity|video_drift|continuity)$")
-    decision: str = Field(pattern="^(approved|rejected)$")
+    decision: Literal["approved", "rejected"]
     reason: str = Field(min_length=1, max_length=4000)
     expected_shot_version: int | None = Field(default=None, ge=1)
 
@@ -269,6 +272,27 @@ class ReviewDecisionRead(BaseModel):
     created_at: datetime
 
 
+class ReviewFrameEvidenceRead(BaseModel):
+    sample_id: str
+    role: str
+    timestamp_seconds: float
+    frame_content_hash: str | None
+    delivery_path: str | None
+    status: str
+    unavailable_reason: str | None = None
+
+
+class ReviewEvidenceRead(BaseModel):
+    source_artifact_id: UUID
+    source_content_hash: str | None
+    review_node_run_id: UUID
+    review_artifact_id: UUID | None
+    sampling_version: str | None
+    canonical_artifact_id: UUID | None
+    canonical_content_hash: str | None
+    frames: list[ReviewFrameEvidenceRead]
+
+
 class ReviewSummaryRead(BaseModel):
     """What the review page needs: machine evidence, the human call, what is allowed."""
 
@@ -285,6 +309,7 @@ class ReviewSummaryRead(BaseModel):
     blocked_reason: str | None
     allowed_actions: list[str]
     shot_version: int
+    evidence: ReviewEvidenceRead | None
 
 
 def _decision_read(row: HumanReviewDecision) -> ReviewDecisionRead:
@@ -334,6 +359,55 @@ async def read_review_summary(
         stage=stage,
     )
     requirement = admission.requirements[0]
+    evidence: ReviewEvidenceRead | None = None
+    if requirement.review_node_run_id is not None:
+        review_run = await session.get(NodeRun, requirement.review_node_run_id)
+        output = dict(review_run.output_summary or {}) if review_run is not None else {}
+        policy = output.get("video_drift_policy")
+        raw_samples = output.get("samples")
+        if isinstance(policy, dict) and isinstance(raw_samples, list):
+            source_id = output.get("video_artifact_id") or artifact_id
+            source_hash = output.get("video_content_hash")
+            canonical_id = output.get("canonical_artifact_id")
+            canonical_hash = output.get("canonical_content_hash")
+            frames: list[ReviewFrameEvidenceRead] = []
+            for sample in raw_samples:
+                if not isinstance(sample, dict):
+                    continue
+                role = str(sample.get("role") or "")
+                timestamp = sample.get("timestamp_seconds")
+                if not role or not isinstance(timestamp, (int, float)):
+                    continue
+                status = str(sample.get("status") or "unavailable")
+                frames.append(ReviewFrameEvidenceRead(
+                    sample_id=f"{role}@{timestamp}", role=role,
+                    timestamp_seconds=float(timestamp),
+                    frame_content_hash=(
+                        str(sample["frame_content_hash"])
+                        if sample.get("frame_content_hash") is not None else None
+                    ),
+                    delivery_path=(
+                        f"/api/v1/projects/{project_id}/artifacts/{artifact_id}/video-frames/{role}"
+                        if role in {"start", "mid", "end"} and status.startswith("available")
+                        else None
+                    ),
+                    status=status,
+                    unavailable_reason=None if status.startswith("available") else "证据不可用",
+                ))
+            evidence = ReviewEvidenceRead(
+                source_artifact_id=UUID(str(source_id)), source_content_hash=(
+                    str(source_hash) if source_hash is not None else None
+                ), review_node_run_id=requirement.review_node_run_id,
+                review_artifact_id=requirement.review_artifact_id,
+                sampling_version=(
+                    str(policy.get("sampling_version"))
+                    if policy.get("sampling_version") is not None else None
+                ),
+                canonical_artifact_id=UUID(str(canonical_id)) if canonical_id else None,
+                canonical_content_hash=(
+                    str(canonical_hash) if canonical_hash is not None else None
+                ), frames=frames,
+            )
     actions: list[str] = []
     if requirement.decision != "approved":
         actions.append("approve")
@@ -355,6 +429,7 @@ async def read_review_summary(
         blocked_reason=requirement.blocked_reason,
         allowed_actions=actions,
         shot_version=shot.version or 1,
+        evidence=evidence,
     )
 
 
@@ -374,9 +449,11 @@ async def create_review_decision(
 ) -> ReviewDecisionRead:
     """Store one human decision. A retry with the same key returns the original."""
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     shot = (
         await session.execute(
             select(Shot).where(Shot.id == shot_id, Shot.project_id == project_id)
+            .with_for_update(read=True).execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if shot is None:
@@ -400,11 +477,88 @@ async def create_review_decision(
         artifact_id=body.artifact_id,
         review_node_run_id=body.review_node_run_id,
         review_kind=body.review_kind,  # type: ignore[arg-type]
-        decision=body.decision,  # type: ignore[arg-type]
+        decision=body.decision,
         reason=body.reason,
         actor_id=user.id,
         shot_version=shot.version or 1,
         request_key=idempotency_key,
     )
+    artifact = await session.get(Artifact, row.artifact_id)
+    if artifact is not None and artifact.produced_by_run_id is not None:
+        await notify_film_candidate_changed(
+            session, project_id=project_id, node_run_id=artifact.produced_by_run_id,
+            artifact_id=row.artifact_id,
+        )
     await session.commit()
     return _decision_read(row)
+
+
+class ReviewEvidenceRequestBody(BaseModel):
+    """Ask for the machine evidence of one exact candidate."""
+
+    artifact_id: UUID
+    stage: str = Field(default="formal_keyframe", pattern="^(formal_keyframe|formal_video)$")
+    force: bool = False
+
+
+class ReviewEvidenceRequestRead(BaseModel):
+    """The review run that will produce this candidate's evidence."""
+
+    review_node_run_id: UUID
+    status: str
+    queued: bool
+
+
+@router.post(
+    "/projects/{project_id}/shots/{shot_id}/review-evidence",
+    response_model=ReviewEvidenceRequestRead,
+    status_code=201,
+)
+async def create_review_evidence(
+    project_id: UUID,
+    shot_id: UUID,
+    body: ReviewEvidenceRequestBody,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> ReviewEvidenceRequestRead:
+    """Queue the zero-cost review of this candidate so it can be judged.
+
+    A candidate whose review evidence is missing cannot receive any human
+    decision, which leaves the review page in a dead end.  This runs the tail
+    review for the Artifact the person is looking at; it contacts no Provider
+    and reuses the evidence when it already exists.
+    """
+    from app.production.workbench_execution import ensure_stage_review_run
+    from app.runtime.scheduler import NodeRunScheduler
+
+    project = await ProjectService(session).get_project_for_owner(
+        project_id=project_id, actor=user
+    )
+    shot = (
+        await session.execute(
+            select(Shot).where(Shot.id == shot_id, Shot.project_id == project_id)
+        )
+    ).scalar_one_or_none()
+    if shot is None:
+        raise NotFoundError("shot not found")
+    stage = "image_keyframe" if body.stage == "formal_keyframe" else "video"
+    review_run = await ensure_stage_review_run(
+        session,
+        project=project,
+        shot=shot,
+        artifact_id=body.artifact_id,
+        stage=stage,  # type: ignore[arg-type]
+        created_by=user.id,
+        force=body.force,
+    )
+    await session.commit()
+    already_running = review_run.status != "queued"
+    if not already_running:
+        await NodeRunScheduler(session).enqueue_node_run_only(review_run.id)
+        await session.refresh(review_run)
+    return ReviewEvidenceRequestRead(
+        review_node_run_id=review_run.id,
+        status=review_run.status,
+        queued=not already_running,
+    )

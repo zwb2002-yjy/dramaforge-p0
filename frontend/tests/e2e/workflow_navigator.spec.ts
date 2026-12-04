@@ -53,7 +53,7 @@ function overviewBody() {
             episode_id: EPISODE_ID,
             shot_number: 3,
             status: "in_production",
-            workflow_template_key: "two-character-dialogue-v1",
+            production_template_key: "two-character-dialogue-v1",
             template_version: "1.0.0",
             template_contract_hash:
               "a42277423ffb20f7dbff736967e35c6f4f393e800367366ab5412f6377972b2b",
@@ -128,7 +128,7 @@ function overviewBody() {
             episode_id: EPISODE_ID,
             shot_number: 4,
             status: "in_production",
-            workflow_template_key: "action-motion-shot-v1",
+            production_template_key: "action-motion-shot-v1",
             template_version: "1.0.0",
             template_contract_hash:
               "b52277423ffb20f7dbff736967e35c6f4f393e800367366ab5412f6377972b2c",
@@ -167,7 +167,7 @@ function workflowStateBody() {
       episode_id: EPISODE_ID,
       shot_number: 3,
       status: "in_production",
-      workflow_template_key: "two-character-dialogue-v1",
+      production_template_key: "two-character-dialogue-v1",
       template_version: "1.0.0",
       template_contract_hash: "a42277423ffb20f7dbff736967e35c6f4f393e800367366ab5412f6377972b2b",
       template_resolution_status: "RESOLVED",
@@ -226,13 +226,26 @@ async function installMock(page: Page) {
     const path = url.pathname;
     if (path === "/health") return json(route, { status: "ok", db: "up" });
     if (path.endsWith("/auth/csrf")) return json(route, { csrf_token: "csrf-e2e" });
-    if (path.endsWith("/workflow-overview")) return json(route, { overview: overviewBody() });
-    if (path.endsWith("/workflow-state")) return json(route, workflowStateBody());
+    if (path.endsWith("/production-workflow/overview"))
+      return json(route, { overview: overviewBody() });
+    if (path.endsWith("/production-workflow")) return json(route, workflowStateBody());
     // ProductionPage also fetches a flat shot list + snapshot; provide arrays so
     // the ProfessionalWorkbench does not crash on a non-array value.
     if (path.endsWith("/shots") && request.method() === "GET") {
       return json(route, []);
     }
+    if (path.endsWith("/production-summary"))
+      return json(route, {
+        project_id: PROJECT_ID,
+        total_runs: 0,
+        completed_runs: 0,
+        running_runs: 0,
+        failed_runs: 0,
+        artifact_count: 0,
+        recent_failures: [],
+        has_more_failures: false,
+        stages: [],
+      });
     if (path.endsWith("/snapshot")) {
       return json(route, {
         project_id: PROJECT_ID,
@@ -243,7 +256,6 @@ async function installMock(page: Page) {
     }
     if (path.endsWith("/scenes")) return json(route, []);
     if (path.endsWith("/assets") && request.method() === "GET") return json(route, []);
-    if (path.endsWith("/experiments") && request.method() === "GET") return json(route, []);
     if (path.endsWith("/models")) return json(route, []);
     if (path.endsWith("/opencut-manifest"))
       return json(route, { schema_version: "opencut-manifest-v1", tracks: [], shots: [] });
@@ -254,6 +266,7 @@ async function installMock(page: Page) {
 test("professional page surfaces the wire-visible workflow navigator", async ({ page }) => {
   await installMock(page);
   await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.getByRole("tab", { name: "生成任务", exact: true }).click();
 
   await expect(page.getByTestId("workflow-navigator")).toBeVisible();
   await expect(page.getByTestId("workflow-episode-1")).toBeVisible();
@@ -261,17 +274,19 @@ test("professional page surfaces the wire-visible workflow navigator", async ({ 
 
   // Scene 1 (two-character) is BLOCKED with a frozen two-character template.
   await expect(page.getByTestId("workflow-scene-1")).toBeVisible();
-  await expect(page.getByTestId("workflow-scene-1")).toContainText("two-character-dialogue-v1");
+  await expect(page.getByTestId("workflow-scene-1")).not.toContainText("two-character-dialogue-v1");
 
   // The capability status is honest: UNSUPPORTED for the two-char shot.
   await expect(page.getByTestId("workflow-shot-3")).toContainText("不可双人");
   await expect(page.getByTestId("workflow-shot-3")).toContainText("已冻结");
+  await expect(page.getByTestId("workflow-shot-3")).toContainText("创作：制作中");
+  await expect(page.getByTestId("workflow-shot-3")).not.toContainText("待确认");
 
   // Scene 2 (single-character action) is PRODUCING with an EXACT capability.
   await expect(page.getByTestId("workflow-scene-2")).toBeVisible();
   await expect(page.getByTestId("workflow-scene-2")).toContainText("制作中");
   await expect(page.getByTestId("workflow-shot-4")).toContainText("可双人");
 
-  // The navigator exposes the staged strategies and the caution footer.
-  await expect(page.getByText(/未声明多角色的镜头会标记为不可双人/)).toBeVisible();
+  // Technical template identifiers and static caution prose are not primary UI.
+  await expect(page.getByText(/未声明多角色的镜头会标记为不可双人/)).toHaveCount(0);
 });

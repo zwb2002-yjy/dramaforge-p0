@@ -1,8 +1,12 @@
+import { sliderValue } from "./sliderValue";
+import { findSelectOption, expectSelectValue, selectValue } from "./selectValue";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";
+import { loadShotDraft } from "../../src/features/shots/shotDraftStorage";
+import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
 
 function json(body: unknown, status = 200) {
   return Promise.resolve(
@@ -97,12 +101,89 @@ function mockBackend() {
       };
       return json({ ...serverShot });
     }
+    if (url.includes("/execution-models/preflight")) {
+      return json({
+        project_id: "project-1",
+        stages: [
+          {
+            stage: "image_keyframe",
+            ready: true,
+            source: "project_binding",
+            requested_model_id: "agnes/agnes-image-2.1-flash",
+            resolved_model_id: "agnes/agnes-image-2.1-flash",
+            binding_id: "binding-image",
+            reason: null,
+          },
+          {
+            stage: "video",
+            ready: true,
+            source: "project_binding",
+            requested_model_id: "agnes/agnes-video-v2.0",
+            resolved_model_id: "agnes/agnes-video-v2.0",
+            binding_id: "binding-video",
+            reason: null,
+          },
+        ],
+      });
+    }
     return json({});
   });
   return calls;
 }
 
+function openPrompts() {
+  const toggle = screen.getByRole("button", { name: /^提示词$/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+}
+
 describe("SceneWorkspace", () => {
+  it("does not navigate again while an explicit route Shot is waiting for its workspace snapshot", async () => {
+    let release!: (value: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) =>
+      String(input).endsWith("/workspace")
+        ? new Promise((resolve) => {
+            release = resolve;
+          })
+        : json({}),
+    );
+    const changed = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SceneWorkspace
+          projectId="project-1"
+          sceneId="scene-1"
+          initialShotId="shot-1"
+          onSelectedShotChange={changed}
+        />
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("scene-workspace");
+    expect(changed).not.toHaveBeenCalled();
+    await act(async () =>
+      release(
+        new Response(
+          JSON.stringify({
+            scene: {
+              id: "scene-1",
+              episode_number: 1,
+              scene_number: 1,
+              location_name: "Studio",
+              time_of_day: "day",
+              version: 1,
+            },
+            shots: [SHOT_1],
+            references: {},
+            candidates: {},
+            trace: {},
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+    await screen.findByLabelText("画面描述");
+    expect(changed).not.toHaveBeenCalled();
+  });
+
   it("renders the shot strip, placeholder canvas, and design panel", async () => {
     mockBackend();
     const queryClient = new QueryClient();
@@ -116,7 +197,9 @@ describe("SceneWorkspace", () => {
     expect(screen.getByTestId("shot-strip")).toBeInTheDocument();
     expect(screen.getByText("#1")).toBeInTheDocument();
     expect(screen.getByTestId("shot-placeholder")).toHaveTextContent("A turns");
-    expect(screen.getByTestId("no-formal-result")).toHaveTextContent("尚未选择正式结果");
+    expect(screen.getByTestId("no-formal-result")).toHaveTextContent(
+      "还没有画面，在右侧点「生成画面」",
+    );
     expect(screen.getByTestId("scene-stage")).toContainElement(screen.getByTestId("shot-strip"));
     const canvas = screen.getByTestId("cinematic-canvas");
     expect(within(canvas).queryByRole("textbox")).not.toBeInTheDocument();
@@ -126,62 +209,31 @@ describe("SceneWorkspace", () => {
       "href",
       "/projects/project-1/edit",
     );
-
-    // Canvas-first default: no permanent operation panel. The Context Dock
-    // opens the Context Sheet on demand.
-    expect(screen.getByTestId("context-dock")).toBeInTheDocument();
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
-    expect(screen.getByTestId("context-dock-character")).toBeInTheDocument();
-    expect(screen.getByTestId("context-dock-camera")).toBeInTheDocument();
-    expect(screen.getByTestId("context-dock-motion")).toBeInTheDocument();
-    expect(screen.getByTestId("context-dock-look")).toBeInTheDocument();
-    expect(screen.getByTestId("context-dock-generate")).toBeInTheDocument();
-    expect(screen.getByTestId("context-dock-director")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("context-dock-look"));
-    const sidebar = await screen.findByTestId("director-sidebar");
-    expect(within(sidebar).getByTestId("director-section-design")).toBeInTheDocument();
-    expect(within(sidebar).getByRole("tab", { name: "镜头" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    expect(screen.getByRole("link", { name: "返回全片分镜总览" })).toHaveAttribute(
+      "href",
+      "/projects/project-1/scenes",
     );
-    expect(within(sidebar).getByRole("tab", { name: "参考" })).toBeInTheDocument();
-    expect(within(sidebar).getByRole("tab", { name: "生成" })).toBeInTheDocument();
-    expect(within(sidebar).getByTestId("shot-design-panel")).toHaveAttribute(
-      "data-design-focus",
-      "look",
-    );
-    expect(within(sidebar).queryByTestId("shot-production-trace")).not.toBeInTheDocument();
-    expect(within(sidebar).queryByText(/NodeRun/)).not.toBeInTheDocument();
-    fireEvent.click(within(sidebar).getByRole("tab", { name: "参考" }));
-    expect(within(sidebar).getByTestId("director-section-references")).toBeInTheDocument();
-    expect(within(sidebar).queryByTestId("director-section-design")).not.toBeInTheDocument();
-    fireEvent.click(within(sidebar).getByRole("tab", { name: "生成" }));
-    expect(within(sidebar).getByTestId("director-section-production")).toBeInTheDocument();
-    expect(within(sidebar).queryByTestId("shot-production-trace")).not.toBeInTheDocument();
-    expect(within(sidebar).queryByText(/^v\d+$/)).not.toBeInTheDocument();
-    expect(within(sidebar).queryByText(/NodeRun/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("director-sheet-close"));
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("context-dock-director"));
-    const directorSheet = await screen.findByTestId("director-sidebar");
-    expect(within(directorSheet).getByTestId("shot-design-panel")).toHaveAttribute(
-      "data-design-focus",
-      "all",
-    );
-    expect(within(directorSheet).getByTestId("director-section-suggestion")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("director-sheet-close"));
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
+    // One inspector, organised around the Shot: no tool dock, no tab layers.
+    expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
+    const inspector = screen.getByTestId("shot-inspector");
+    expect(inspector).toHaveAttribute("data-shot-id", "shot-1");
+    expect(within(inspector).getByRole("heading", { name: "镜头 1" })).toBeInTheDocument();
+    expect(within(inspector).queryByRole("tab")).not.toBeInTheDocument();
+    expect(within(inspector).getByLabelText("画面描述")).toHaveValue("A turns");
+    fireEvent.click(within(inspector).getByText("镜头参数"));
+    expect(within(inspector).getByLabelText("镜头类型")).toBeInTheDocument();
+    expect(within(inspector).getByTestId("shot-production-actions")).toBeInTheDocument();
+    expect(within(inspector).queryByTestId("shot-production-trace")).not.toBeInTheDocument();
+    expect(within(inspector).queryByText(/NodeRun/)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("context-dock-details"));
+    fireEvent.click(within(inspector).getByText("详情"));
     const details = await screen.findByTestId("shot-details-sheet");
     expect(details).toHaveAttribute("data-shot-id", "shot-1");
     expect(within(details).getByTestId("shot-production-trace")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("shot-details-close"));
-    expect(screen.queryByTestId("shot-details-sheet")).not.toBeInTheDocument();
   });
 
-  it("keeps the Context Sheet and Details mutually exclusive without collapsing Takes", async () => {
+  it("shows no candidate tray until there is something to review", async () => {
     mockBackend();
     const queryClient = new QueryClient();
     render(
@@ -190,29 +242,8 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
-    expect(screen.getByTestId("shot-candidate-tray")).toHaveAttribute("data-expanded", "false");
-
-    fireEvent.click(screen.getByTestId("context-dock-look"));
-    expect(await screen.findByTestId("director-sidebar")).toBeInTheDocument();
-    expect(screen.queryByTestId("shot-details-sheet")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("context-dock-details"));
-    expect(await screen.findByTestId("shot-details-sheet")).toBeInTheDocument();
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("context-dock-generate"));
-    expect(await screen.findByTestId("director-sidebar")).toBeInTheDocument();
-    expect(screen.queryByTestId("shot-details-sheet")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("context-dock-takes"));
-    expect(screen.getByTestId("shot-candidate-tray")).toHaveAttribute("data-expanded", "true");
-    expect(screen.getByTestId("director-sidebar")).toBeInTheDocument();
-    expect(screen.queryByTestId("shot-details-sheet")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("context-dock-details"));
-    expect(await screen.findByTestId("shot-details-sheet")).toBeInTheDocument();
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
-    expect(screen.getByTestId("shot-candidate-tray")).toHaveAttribute("data-expanded", "true");
+    expect(screen.queryByTestId("shot-candidate-tray")).not.toBeInTheDocument();
+    expect(screen.getByTestId("shot-inspector")).toBeInTheDocument();
   });
 
   it("saves image/video prompt edits via the design panel", async () => {
@@ -224,18 +255,17 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
-    fireEvent.click(screen.getByTestId("context-dock-look"));
+    openPrompts();
     const image = await screen.findByLabelText("图片提示词");
     fireEvent.change(image, { target: { value: "close up, eye level" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存设计" }));
+    // An unsaved design makes saving the one primary action.
+    fireEvent.click(await screen.findByTestId("shot-primary-save"));
     await waitFor(() => {
       expect(calls.some((call) => call.method === "PATCH" && call.url.endsWith("/design"))).toBe(
         true,
       );
     });
-    // Scope to the save confirmation: the design panel also reports the saved
-    // version chip, so a text query for 已保存设计 now matches two elements.
-    expect(await screen.findByTestId("shot-design-message")).toHaveTextContent("已保存设计");
+    expect(await screen.findByTestId("shot-design-message")).toHaveTextContent("已保存。");
   });
 
   it("keeps a draft across sheet close and guards a Shot switch until discard", async () => {
@@ -271,16 +301,12 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
-    fireEvent.click(screen.getByTestId("context-dock-look"));
+    openPrompts();
     fireEvent.change(screen.getByLabelText("图片提示词"), {
       target: { value: "A unsaved keyframe" },
     });
+    const canvas = screen.getByTestId("cinematic-canvas");
     expect(await screen.findByTestId("shot-design-dirty")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("director-sheet-close"));
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("context-dock-look"));
-    expect(screen.getByLabelText("图片提示词")).toHaveValue("A unsaved keyframe");
 
     fireEvent.click(screen.getByTestId("shot-strip-card-shot-2"));
     expect(await screen.findByTestId("unsaved-changes-guard")).toBeInTheDocument();
@@ -294,6 +320,8 @@ describe("SceneWorkspace", () => {
     await waitFor(() =>
       expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute("data-shot-id", "shot-2"),
     );
+    expect(screen.getByTestId("cinematic-canvas")).toBe(canvas);
+    openPrompts();
     expect(screen.getByLabelText("图片提示词")).toHaveValue("second keyframe");
     expect(screen.getByLabelText("图片提示词")).not.toHaveValue("A unsaved keyframe");
   });
@@ -337,16 +365,16 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
-    fireEvent.click(screen.getByTestId("context-dock-look"));
+    openPrompts();
     fireEvent.change(screen.getByLabelText("图片提示词"), {
       target: { value: "keep after failure" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存设计" }));
+    fireEvent.click(await screen.findByTestId("shot-primary-save"));
     expect(await screen.findByText(/保存失败/)).toBeInTheDocument();
     expect(screen.getByLabelText("图片提示词")).toHaveValue("keep after failure");
-    fireEvent.click(screen.getByTestId("director-tab-production"));
-    expect(screen.getByTestId("generate-keyframe")).toBeDisabled();
-    expect(screen.getByTestId("shot-production-unsaved")).toBeInTheDocument();
+    // Generation stays gated behind the unsaved design.
+    expect(screen.getByTestId("shot-primary-save")).toBeInTheDocument();
+    expect(screen.queryByTestId("generate-keyframe")).not.toBeInTheDocument();
   });
 
   it("polls effective active runs to completion and stops at terminal state", async () => {
@@ -382,6 +410,7 @@ describe("SceneWorkspace", () => {
                       stage: "image_keyframe",
                       status: "completed",
                       artifact_type: "image",
+                      storage_state: "available",
                     },
                   ],
                 }
@@ -414,7 +443,8 @@ describe("SceneWorkspace", () => {
     });
     expect(reads).toBe(2);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(4_000);
+      // Flush the observer's notification after the terminal poll resolves.
+      await vi.advanceTimersByTimeAsync(4_001);
     });
     expect(reads).toBe(3);
     expect(screen.getByTestId("shot-candidate-preview-artifact-completed")).toBeInTheDocument();
@@ -514,6 +544,9 @@ describe("SceneWorkspace", () => {
                 stage: "image_keyframe",
                 status: "completed",
                 artifact_type: "image",
+                review_allowed: true,
+                review_decision: "approved",
+                review_blocked_reason: null,
               },
             ],
             "shot-2": [
@@ -523,6 +556,9 @@ describe("SceneWorkspace", () => {
                 stage: "image_keyframe",
                 status: "completed",
                 artifact_type: "image",
+                review_allowed: true,
+                review_decision: "approved",
+                review_blocked_reason: null,
               },
             ],
           },
@@ -549,7 +585,7 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
-    expect(screen.getByTestId("shot-candidate-tray")).toHaveAttribute("data-expanded", "false");
+    expect(screen.getByTestId("shot-candidate-tray")).toHaveAttribute("data-expanded", "true");
     expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute(
       "data-preview-candidate",
       "image_keyframe:artifact-1",
@@ -561,9 +597,10 @@ describe("SceneWorkspace", () => {
         "image_keyframe:artifact-2",
       );
     });
-    fireEvent.click(screen.getByTestId("context-dock-takes"));
+    // A reviewable candidate makes "检查候选" the primary next step.
+    fireEvent.click(await screen.findByTestId("shot-primary-review"));
     expect(await screen.findByTestId("shot-candidate-artifact-2")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "设为正式关键帧" }));
+    fireEvent.click(screen.getByRole("button", { name: "设为正式" }));
     await screen.findByTestId("shot-candidate-success");
 
     const confirmation = calls.find((call) => call.url.endsWith("/formal-keyframe"));
@@ -575,6 +612,7 @@ describe("SceneWorkspace", () => {
   });
 
   it("submits only the selected shot's resolved references", async () => {
+    let releaseSecondBindings: (() => void) | undefined;
     const shot2 = {
       ...SHOT_1,
       id: "shot-2",
@@ -659,7 +697,7 @@ describe("SceneWorkspace", () => {
         ]);
       }
       if (url.endsWith("/shots/shot-2/references") && method === "GET") {
-        return json([
+        const bindings = [
           {
             id: "binding-b",
             project_id: "project-1",
@@ -678,7 +716,10 @@ describe("SceneWorkspace", () => {
             created_at: "",
             updated_at: "",
           },
-        ]);
+        ];
+        return new Promise((resolve) => {
+          releaseSecondBindings = () => resolve(json(bindings));
+        });
       }
       if (url.endsWith("/shots/shot-1/references/resolve") && method === "POST") {
         return json([
@@ -713,8 +754,65 @@ describe("SceneWorkspace", () => {
         ]);
       }
       if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-test" });
+      if (url.includes("/execution-models/preflight")) {
+        return json({
+          project_id: "project-1",
+          stages: [
+            {
+              stage: "image_keyframe",
+              ready: true,
+              source: "project_binding",
+              requested_model_id: "agnes/agnes-image-2.1-flash",
+              resolved_model_id: "agnes/agnes-image-2.1-flash",
+              binding_id: "binding-image",
+              reason: null,
+            },
+            {
+              stage: "video",
+              ready: true,
+              source: "project_binding",
+              requested_model_id: "agnes/agnes-video-v2.0",
+              resolved_model_id: "agnes/agnes-video-v2.0",
+              binding_id: "binding-video",
+              reason: null,
+            },
+          ],
+        });
+      }
       if (url.endsWith("/execution-plan")) {
-        return json({ plan: { accepted_approximations: [] }, plan_fingerprint: "a".repeat(64) });
+        const stage = String(body.stage);
+        const shotId = url.includes("/shot-2/") ? "shot-2" : "shot-1";
+        return json({
+          plan_fingerprint: "a".repeat(64),
+          compiler_contract_preview: {
+            compile_level: "provider_contract",
+            readiness: "contract_validated",
+            transport_verified: false,
+            account_verified: false,
+            wire_fingerprint: "b".repeat(64),
+            redacted_wire: { model_id: "agnes/agnes-image-2.1-flash" },
+            effective_options: stage === "video" ? { duration_seconds: 5 } : {},
+            errors: [],
+            warnings: [],
+          },
+          plan: {
+            project_id: "project-1",
+            shot_id: shotId,
+            expected_shot_version: 1,
+            stage,
+            mode_id: body.mode_id,
+            prompt: body.prompt,
+            resolved_model: {
+              status: "RESOLVED",
+              resolved_model_id: "agnes/agnes-image-2.1-flash",
+            },
+            planned_references: [],
+            capability_gaps: [],
+            accepted_approximations: [],
+            effective_options: stage === "video" ? { duration_seconds: 5 } : {},
+            duration_seconds: stage === "video" ? 5 : null,
+          },
+        });
       }
       if (url.endsWith("/executions")) {
         return json({
@@ -737,11 +835,17 @@ describe("SceneWorkspace", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Studio");
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("context-dock-character"));
-    await screen.findByText("artifact-a");
-    fireEvent.click(screen.getByTestId("director-tab-production"));
-    fireEvent.click(screen.getByRole("button", { name: "生成关键帧" }));
+    expect(await screen.findByText(/本次生成将使用的参考素材/)).toBeInTheDocument();
+    const firstGenerate = await screen.findByTestId("generate-keyframe");
+    await waitFor(() => expect(firstGenerate).toBeEnabled());
+    fireEvent.click(firstGenerate);
+    const confirm = await screen.findByTestId("confirm-generate-button");
+    await waitFor(() => expect(confirm).toBeEnabled());
+    const executionWrites = calls.filter(
+      (call) => call.method === "POST" && call.url.endsWith("/executions"),
+    );
+    expect(executionWrites).toHaveLength(0);
+    fireEvent.click(confirm);
     await screen.findByTestId("shot-production-status");
     const firstPlan = calls.find(
       (call) => call.method === "POST" && call.url.endsWith("/execution-plan"),
@@ -753,26 +857,33 @@ describe("SceneWorkspace", () => {
     fireEvent.click(screen.getByTestId("shot-strip-card-shot-2"));
     expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute("data-shot-id", "shot-2");
     expect(screen.getByTestId("cinematic-canvas")).toHaveTextContent("B looks back");
-    expect(screen.getByTestId("director-sidebar")).toHaveAttribute("data-shot-id", "shot-2");
-    fireEvent.click(screen.getByTestId("director-tab-shot"));
+    const inspector = screen.getByTestId("shot-inspector");
+    expect(inspector).toHaveAttribute("data-shot-id", "shot-2");
+    openPrompts();
     expect(screen.getByLabelText("图片提示词")).toHaveValue("second keyframe");
-    fireEvent.click(screen.getByTestId("director-tab-references"));
-    await screen.findByText("artifact-b");
-    expect(screen.getByTestId("asset-reference-picker")).toHaveAttribute("data-shot-id", "shot-2");
-    fireEvent.click(screen.getByTestId("director-tab-production"));
-    expect(
-      within(screen.getByTestId("director-sidebar")).getByTestId("shot-production-actions"),
-    ).toHaveAttribute("data-shot-id", "shot-2");
-    expect(
-      within(screen.getByTestId("director-sidebar")).queryByTestId("shot-production-trace"),
-    ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("context-dock-details"));
-    expect(screen.getByTestId("shot-details-sheet")).toHaveAttribute("data-shot-id", "shot-2");
+    await waitFor(() =>
+      expect(screen.getByTestId("asset-reference-picker")).toHaveAttribute(
+        "data-shot-id",
+        "shot-2",
+      ),
+    );
+    expect(within(inspector).getByTestId("shot-production-actions")).toHaveAttribute(
+      "data-shot-id",
+      "shot-2",
+    );
+    fireEvent.click(within(inspector).getByText("详情"));
+    expect(await screen.findByTestId("shot-details-sheet")).toHaveAttribute(
+      "data-shot-id",
+      "shot-2",
+    );
     expect(screen.getByTestId("shot-production-trace")).toHaveAttribute("data-shot-id", "shot-2");
-    expect(screen.queryByTestId("director-sidebar")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("shot-details-close"));
-    fireEvent.click(screen.getByTestId("context-dock-generate"));
-    fireEvent.click(screen.getByRole("button", { name: "生成关键帧" }));
+    const secondGenerate = screen.getByTestId("generate-keyframe");
+    expect(secondGenerate).toBeDisabled();
+    expect(calls.filter((call) => call.url.endsWith("/execution-plan"))).toHaveLength(1);
+    await waitFor(() => expect(releaseSecondBindings).toBeTypeOf("function"));
+    await act(async () => releaseSecondBindings?.());
+    await waitFor(() => expect(secondGenerate).toBeEnabled());
+    fireEvent.click(secondGenerate);
     await waitFor(() => {
       const plans = calls.filter(
         (call) => call.method === "POST" && call.url.endsWith("/execution-plan"),
@@ -799,17 +910,25 @@ describe("Contextual Director entry", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <SceneWorkspace
-          projectId="project-1"
-          sceneId="scene-1"
-          initialShotId="shot-1"
-          openDirector
-        />
+        <ProjectDirectorDraft projectId="project-1">
+          <SceneWorkspace
+            projectId="project-1"
+            sceneId="scene-1"
+            initialShotId="shot-1"
+            openDirector
+          />
+        </ProjectDirectorDraft>
       </QueryClientProvider>,
     );
-    expect(await screen.findByRole("button", { name: "主动分析当前镜头" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "生成镜头建议" })).toBeDisabled();
-    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    const suggestion = await screen.findByTestId("shot-director-suggestion-panel");
+    expect(suggestion).toHaveAttribute("data-shot-id", "shot-1");
+    expect(within(suggestion).queryByRole("textbox")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "生成镜头建议" }));
+    expect(suggestion).toHaveTextContent("请先在项目导演写下镜头要求");
+    // Only reads: the reference resolution POST is a read-only resolve.
+    expect(
+      calls.filter((call) => call.method !== "GET" && !call.url.endsWith("/references/resolve")),
+    ).toEqual([]);
   });
   it("does not replace an invalid explicit target with a different shot", async () => {
     const calls = mockBackend();
@@ -824,8 +943,8 @@ describe("Contextual Director entry", () => {
         />
       </QueryClientProvider>,
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("目标镜头不在此场景");
-    expect(screen.queryByRole("button", { name: "主动分析当前镜头" })).not.toBeInTheDocument();
+    expect(await screen.findByText("目标镜头不在此场景，请重新选择镜头。")).toBeInTheDocument();
+    expect(screen.queryByTestId("shot-director-suggestion-panel")).not.toBeInTheDocument();
     expect(calls.every((call) => call.method === "GET")).toBe(true);
   });
 });
@@ -842,4 +961,253 @@ it("uses route-owned editing navigation instead of reloading a cached HTML route
   await screen.findByText("Studio");
   fireEvent.click(screen.getByTestId("scene-edit-entry"));
   expect(onOpenEditing).toHaveBeenCalledTimes(1);
+});
+
+it("keeps each shot draft and candidate scoped across an A→B→A route selection", async () => {
+  const projectId = "scoped-project";
+  const candidateA = {
+    artifact_id: "candidate-a",
+    node_run_id: "run-a",
+    stage: "image_keyframe",
+    status: "completed",
+    artifact_type: "image",
+    storage_state: "available",
+  };
+  const candidateB = { ...candidateA, artifact_id: "candidate-b", node_run_id: "run-b" };
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const url = String(input);
+    if (url.endsWith("/workspace")) {
+      return json({
+        scene: {
+          id: "scene-1",
+          location_name: "Scoped Studio",
+          episode_number: 1,
+          scene_number: 1,
+          time_of_day: "day",
+          version: 1,
+        },
+        shots: [
+          { ...SHOT_1, project_id: projectId },
+          { ...SHOT_2, project_id: projectId },
+        ],
+        candidates: { "shot-1": [candidateA], "shot-2": [candidateB] },
+        references: {},
+        trace: {},
+      });
+    }
+    return json(url.endsWith("/references") || url.endsWith("/references/resolve") ? [] : {});
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = (shotId: string) => (
+    <QueryClientProvider client={client}>
+      <SceneWorkspace projectId={projectId} sceneId="scene-1" routeShotId={shotId} openCandidates />
+    </QueryClientProvider>
+  );
+  const mounted = render(view("shot-1"));
+  fireEvent.click(await screen.findByTestId("shot-candidate-preview-candidate-a"));
+  openPrompts();
+  fireEvent.change(screen.getByLabelText("图片提示词"), { target: { value: "draft for A" } });
+  const visual = screen.getByLabelText("画面描述");
+
+  mounted.rerender(view("shot-2"));
+  expect(screen.getByLabelText("画面描述")).toBe(visual);
+  expect(visual).toHaveValue("B looks back");
+  expect(screen.queryByTestId("shot-candidate-preview-candidate-a")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("shot-candidate-preview-candidate-b"));
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue("second keyframe");
+  fireEvent.change(screen.getByLabelText("图片提示词"), { target: { value: "draft for B" } });
+
+  mounted.rerender(view("shot-1"));
+  expect(screen.getByLabelText("画面描述")).toBe(visual);
+  expect(screen.queryByTestId("shot-candidate-preview-candidate-b")).not.toBeInTheDocument();
+  expect(screen.getByTestId("shot-candidate-preview-candidate-a")).toBeInTheDocument();
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue("draft for A");
+  expect(screen.getByTestId("asset-reference-picker")).toHaveAttribute("data-shot-id", "shot-1");
+  expect(sessionStorage.getItem(`df:shot-draft:${projectId}:shot-2`)).toContain("draft for B");
+});
+
+it("recovers A's accepted suggestion when its decision returns while B is selected", async () => {
+  const projectId = "director-scoped-project";
+  const ref = { turn_id: "accepted-a", output_hash: "b".repeat(64) };
+  const turn = {
+    id: ref.turn_id,
+    project_id: projectId,
+    scope_type: "shot",
+    scope_entity_id: SHOT_1.id,
+    status: "awaiting_user",
+    revision: 3,
+    runtime_execution_id: "director-runtime-a",
+    runtime_revision: 2,
+    request_summary: { task: "shot_director_suggestion" },
+    intent_snapshot: { user_instruction: "Push in on A" },
+    response_summary: {},
+    model_resolution: {
+      slot: "planning.storyboard",
+      model_id: "text",
+      model_binding_ref: "text-binding",
+    },
+    output_hash: ref.output_hash,
+    output_snapshot: {
+      base_shot_version: 1,
+      suggested_director_state: {},
+      suggested_image_prompt: "director suggests A",
+      suggested_video_prompt: "locked",
+      change_summary: "push in",
+    },
+  };
+  let resolveDecision: ((response: Response) => void) | undefined;
+  let decisionSettled = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.endsWith("/workspace")) {
+      return json({
+        scene: { id: "scene-1", location_name: "Studio", episode_number: 1, scene_number: 1 },
+        shots: [
+          { ...SHOT_1, project_id: projectId },
+          { ...SHOT_2, project_id: projectId },
+        ],
+        candidates: {},
+        references: {},
+        trace: {},
+      });
+    }
+    if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+    if (url.includes("/turns?") && url.includes("scope_entity_id=shot-1")) {
+      return json(decisionSettled ? [] : [turn]);
+    }
+    if (url.endsWith(`/turns/${turn.id}`)) return json(turn);
+    if (url.endsWith(`/turns/${turn.id}/decision`) && init?.method === "POST") {
+      return new Promise<Response>((resolve) => {
+        resolveDecision = resolve;
+      });
+    }
+    if (
+      url.includes("/turns?") ||
+      url.endsWith("/references") ||
+      url.endsWith("/references/resolve")
+    ) {
+      return json([]);
+    }
+    return json({});
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = (shotId: string) => (
+    <QueryClientProvider client={client}>
+      <ProjectDirectorDraft projectId={projectId}>
+        <SceneWorkspace projectId={projectId} sceneId="scene-1" routeShotId={shotId} openDirector />
+      </ProjectDirectorDraft>
+    </QueryClientProvider>
+  );
+  const mounted = render(view(SHOT_1.id));
+  const apply = await screen.findByTestId("apply-shot-director-suggestion");
+  await waitFor(() => expect(apply).toBeEnabled());
+  fireEvent.click(apply);
+  await waitFor(() => expect(resolveDecision).toBeTypeOf("function"));
+  mounted.rerender(view(SHOT_2.id));
+  decisionSettled = true;
+  await act(async () => resolveDecision?.(await json({ ...turn, status: "succeeded" })));
+  await waitFor(() => expect(loadShotDraft(projectId, SHOT_1.id)?.draft.suggestion).toEqual(ref));
+  expect(loadShotDraft(projectId, SHOT_2.id)).toBeNull();
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue(SHOT_2.image_prompt);
+  mounted.rerender(view(SHOT_1.id));
+  fireEvent.click(await screen.findByRole("button", { name: "恢复草稿" }));
+  openPrompts();
+  expect(screen.getByLabelText("图片提示词")).toHaveValue("director suggests A");
+  expect(loadShotDraft(projectId, SHOT_1.id)?.draft.suggestion).toEqual(ref);
+});
+
+it("keeps dialogue and voice drafts and guards shot switches without generating", async () => {
+  const calls: Array<{ url: string; method: string; body: unknown }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method, body });
+    if (url.endsWith("/auth/csrf") && method === "GET") {
+      return json({ csrf_token: "csrf-test" });
+    }
+    if (url.endsWith("/references") && method === "GET") return json([]);
+    if (url.endsWith("/workspace")) {
+      return json({
+        scene: {
+          id: "scene-1",
+          episode_id: "episode-1",
+          episode_number: 1,
+          scene_number: 1,
+          location_name: "Voice Studio",
+          time_of_day: "day",
+          synopsis: "intro",
+          version: 1,
+          design_state: {},
+        },
+        shots: [SHOT_1, { ...SHOT_2, dialogue: "第二个镜头的对白" }],
+        references: { "shot-1": [], "shot-2": [] },
+        candidates: { "shot-1": [], "shot-2": [] },
+        trace: { "shot-1": [], "shot-2": [] },
+      });
+    }
+    if (url.endsWith("/voice-options")) {
+      return json({
+        status: "configured",
+        binding_id: "binding-voice",
+        model_id: "voice-model",
+        provider_type: "agnes",
+        default_voice: "catalog-a",
+        notice: "联网神经配音·Edge（非官方服务，无SLA）；配置未验证。",
+        voices: [
+          { id: "catalog-a", label: "目录声音甲", locale: "zh-CN" },
+          { id: "catalog-b", label: "目录声音乙", locale: "zh-CN" },
+        ],
+      });
+    }
+    return json({});
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <SceneWorkspace projectId="project-1" sceneId="scene-1" />
+    </QueryClientProvider>,
+  );
+  await screen.findByText("Voice Studio");
+  fireEvent.click(
+    within(screen.getByTestId("shot-design-voice")).getByRole("button", { name: "配音" }),
+  );
+  await findSelectOption(screen.getByLabelText("配音音色"), "目录声音乙 · zh-CN");
+  fireEvent.change(screen.getByLabelText("对白／旁白文本"), {
+    target: { value: "尚未保存的对白" },
+  });
+  await selectValue(screen.getByLabelText("配音音色"), "voice:catalog-b");
+  sliderValue(screen.getByLabelText("配音语速"), -9);
+  expect(screen.getByTestId("shot-design-dirty")).toBeInTheDocument();
+  expect(screen.getByLabelText("对白／旁白文本")).toHaveValue("尚未保存的对白");
+  expectSelectValue(screen.getByLabelText("配音音色"), "voice:catalog-b");
+  expect(screen.getByLabelText("配音语速")).toHaveAttribute("aria-valuenow", "-9");
+
+  fireEvent.click(screen.getByTestId("shot-strip-card-shot-2"));
+  expect(await screen.findByTestId("unsaved-changes-guard")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "返回保存" }));
+  expect(screen.getByLabelText("对白／旁白文本")).toHaveValue("尚未保存的对白");
+  expectSelectValue(screen.getByLabelText("配音音色"), "voice:catalog-b");
+  fireEvent.click(screen.getByTestId("shot-strip-card-shot-2"));
+  fireEvent.click(await screen.findByRole("button", { name: "放弃并切换" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute("data-shot-id", "shot-2"),
+  );
+  expect(screen.getByLabelText("对白／旁白文本")).toHaveValue("第二个镜头的对白");
+  fireEvent.click(
+    within(screen.getByTestId("shot-design-voice")).getByRole("button", { name: "配音" }),
+  );
+  expectSelectValue(screen.getByLabelText("配音音色"), "");
+  expect(screen.getByLabelText("配音语速")).toHaveAttribute("aria-valuenow", "0");
+  for (const shotId of ["shot-1", "shot-2"]) {
+    expect(calls).toContainEqual({
+      url: `/api/v1/projects/project-1/shots/${shotId}/references`,
+      method: "GET",
+      body: undefined,
+    });
+  }
+  expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
 });

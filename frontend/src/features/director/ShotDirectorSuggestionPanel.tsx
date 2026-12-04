@@ -1,23 +1,23 @@
+import { Button } from "../../components/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { ProjectDirectorAction } from "../../components/workstation/ProjectDirectorAction";
+import { useProjectDirectorDraft } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 
 import {
   decideDirectorRuntimeTurn,
-  decideDirectorTurn,
   getDirectorTurn,
   listDirectorTurns,
-  recommendShotDesign,
-  refreshDirectorRuntimeTurn,
-  resumeDirectorTurn,
-  stopDirectorTurn,
+  refreshDirectorTurn,
   stopDirectorRuntimeTurn,
   suggestShotDesign,
 } from "./api";
 import { DirectorTurnStatus } from "./DirectorTurnStatus";
 import type {
   DirectorInvocationEvidence,
-  DirectorRecommendation,
   DirectorTurnRead,
+  ModelSlot,
   ShotDirectorSuggestion,
 } from "./suggestion-types";
 import { queryKeys } from "../../lib/queryKeys";
@@ -28,31 +28,25 @@ type ShotDirectorSuggestionPanelProps = {
   projectId: string;
   shot: ShotLite;
   dirty: boolean;
-  onApplyDraft: (draft: ShotDesignDraft) => void;
-  intentSeed?: { text: string; revision: number } | null;
+  onApplyDraft: (shot: ShotLite, draft: ShotDesignDraft) => void;
 };
 
 const EMPTY_TURNS: DirectorTurnRead[] = [];
 const ACTIVE_TURN_STATUSES = new Set(["queued", "thinking", "awaiting_user", "awaiting_execution"]);
-const RECOMMENDATION_CATEGORIES = new Set([
-  "PERFORMANCE",
-  "BLOCKING",
-  "SHOT_SIZE",
-  "CAMERA_ANGLE",
-  "CAMERA_MOTION",
-  "PACING",
+const MODEL_SLOTS = new Set<ModelSlot>([
+  "planning.brief",
+  "planning.script",
+  "planning.storyboard",
+  "visual.character",
+  "visual.storyboard",
+  "visual.keyframe",
+  "visual.image_edit",
+  "video.shot",
 ]);
-const RECOMMENDATION_FIELDS = new Set([
-  "framing",
-  "camera",
-  "action",
-  "expression",
-  "gaze",
-  "composition",
-  "continuity_constraints",
-  "video_reference_risk",
-  "performance",
-]);
+
+function isModelSlot(value: string): value is ModelSlot {
+  return (MODEL_SLOTS as ReadonlySet<string>).has(value);
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -62,8 +56,8 @@ function formatState(state: Record<string, unknown>): string {
   return JSON.stringify(state, null, 2);
 }
 
-function newDirectorRequestKey(kind: "suggestion" | "recommendation", shotId: string): string {
-  return `${kind}:${shotId}:${globalThis.crypto.randomUUID()}`;
+function newSuggestionRequestKey(shotId: string): string {
+  return `suggestion:${shotId}:${globalThis.crypto.randomUUID()}`;
 }
 
 function objectValue(value: unknown): Record<string, unknown> | null {
@@ -80,6 +74,7 @@ function evidenceFromTurn(turn: DirectorTurnRead): DirectorInvocationEvidence | 
   if (
     !turn.output_hash ||
     typeof slot !== "string" ||
+    !isModelSlot(slot) ||
     typeof modelId !== "string" ||
     typeof bindingRef !== "string"
   ) {
@@ -125,51 +120,6 @@ function suggestionFromTurn(turn: DirectorTurnRead): ShotDirectorSuggestion | nu
   };
 }
 
-function recommendationFromTurn(turn: DirectorTurnRead): DirectorRecommendation | null {
-  const output = turn.output_snapshot;
-  if (
-    typeof output.base_shot_version !== "number" ||
-    output.scope !== "shot" ||
-    typeof output.category !== "string" ||
-    !RECOMMENDATION_CATEGORIES.has(output.category) ||
-    typeof output.current_state !== "string" ||
-    typeof output.suggested_change !== "string" ||
-    typeof output.reason !== "string" ||
-    typeof output.expected_effect !== "string" ||
-    typeof output.risk !== "string" ||
-    !Array.isArray(output.affected_facts) ||
-    !Array.isArray(output.typed_operations)
-  ) {
-    return null;
-  }
-  return {
-    base_shot_version: output.base_shot_version,
-    scope: "shot",
-    category: output.category,
-    current_state: output.current_state,
-    suggested_change: output.suggested_change,
-    reason: output.reason,
-    expected_effect: output.expected_effect,
-    risk: output.risk,
-    affected_facts: output.affected_facts.filter(
-      (value): value is string => typeof value === "string",
-    ),
-    typed_operations: output.typed_operations.filter(
-      (value): value is DirectorRecommendation["typed_operations"][number] => {
-        const operation = objectValue(value);
-        return (
-          operation?.op === "update_director_state" &&
-          typeof operation.field === "string" &&
-          RECOMMENDATION_FIELDS.has(operation.field) &&
-          typeof operation.value === "object" &&
-          operation.value !== null
-        );
-      },
-    ),
-    director_evidence: evidenceFromTurn(turn),
-  };
-}
-
 function decisionFor(turn: DirectorTurnRead): Record<string, unknown> | null {
   return objectValue(turn.response_summary.user_decision);
 }
@@ -177,34 +127,38 @@ function decisionFor(turn: DirectorTurnRead): Record<string, unknown> | null {
 /**
  * One-shot Director suggestion surface.
  *
- * A returned suggestion is held in component state while its invocation
- * evidence is durable on the server. Apply sends only design fields to
- * ShotDesignPanel's local draft seam; neither this component nor Apply calls
- * /design, execution-plan, or executions.
+ * Applying a suggestion records the decision and attaches its exact identity
+ * to the local draft. The design editor owns the separate Save action.
  */
 export function ShotDirectorSuggestionPanel({
   projectId,
   shot,
   dirty,
   onApplyDraft,
-  intentSeed,
 }: ShotDirectorSuggestionPanelProps) {
   const queryClient = useQueryClient();
-  const [instruction, setInstruction] = useState("");
+  const readDirectorDraft = useProjectDirectorDraft(projectId);
   const [proposal, setProposal] = useState<ShotDirectorSuggestion | null>(null);
   const [applied, setApplied] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [recommendation, setRecommendation] = useState<DirectorRecommendation | null>(null);
-  const [selectedOps, setSelectedOps] = useState<Record<number, boolean>>({});
   const [dismissedTurnIds, setDismissedTurnIds] = useState<Set<string>>(() => new Set());
 
+  const proposalTurnId = proposal?.director_evidence?.turn_id;
+  const stale = proposal !== null && proposal.base_shot_version !== shot.version;
   const turnsKey = queryKeys.director.turns(projectId, "shot", shot.id);
   const turnsQuery = useQuery({
     queryKey: turnsKey,
     queryFn: () => listDirectorTurns(projectId, "shot", shot.id),
     retry: false,
-    refetchInterval: (query) =>
-      (query.state.data ?? []).some((turn) => ACTIVE_TURN_STATUSES.has(turn.status)) ? 4000 : false,
+    refetchInterval: ({ state }) => {
+      if (proposalTurnId && state.status === "error") return false;
+      const rows = state.data ?? EMPTY_TURNS;
+      const awaitingProposalTurn =
+        proposalTurnId && !stale && !applied && !rows.some((turn) => turn.id === proposalTurnId);
+      return awaitingProposalTurn || rows.some((turn) => ACTIVE_TURN_STATUSES.has(turn.status))
+        ? 4000
+        : false;
+    },
   });
   const turns = turnsQuery.data ?? EMPTY_TURNS;
 
@@ -213,48 +167,26 @@ export function ShotDirectorSuggestionPanel({
   }
 
   useEffect(() => {
-    setInstruction("");
     setProposal(null);
     setApplied(false);
     setMessage(null);
-    setRecommendation(null);
-    setSelectedOps({});
     setDismissedTurnIds(new Set());
   }, [shot.id]);
-
-  useEffect(() => {
-    if (intentSeed) setInstruction(intentSeed.text);
-  }, [intentSeed, shot.id]);
 
   useEffect(() => {
     const restorable = turns.find(
       (turn) =>
         turn.status === "awaiting_user" &&
+        turn.request_summary.task === "shot_director_suggestion" &&
         !dismissedTurnIds.has(turn.id) &&
         decisionFor(turn)?.decision !== "reject",
     );
-    if (!restorable) return;
-    const task = restorable.request_summary.task;
-    if (!proposal && task === "shot_director_suggestion") {
-      setProposal(suggestionFromTurn(restorable));
-      return;
-    }
-    if (!recommendation && task === "shot_director_recommendation") {
-      const restored = recommendationFromTurn(restorable);
-      if (restored) {
-        setRecommendation(restored);
-        const accepted = decisionFor(restorable)?.accepted_operation_indices;
-        const selected = Array.isArray(accepted)
-          ? accepted.filter((value): value is number => typeof value === "number")
-          : restored.typed_operations.map((_operation, index) => index);
-        setSelectedOps(Object.fromEntries(selected.map((index) => [index, true])));
-      }
-    }
-  }, [dismissedTurnIds, proposal, recommendation, turns]);
+    if (!proposal && restorable) setProposal(suggestionFromTurn(restorable));
+  }, [dismissedTurnIds, proposal, turns]);
 
   const request = useMutation({
     mutationKey: ["director-intent", projectId, shot.id],
-    mutationFn: () => {
+    mutationFn: (instruction: string) => {
       if (dirty) {
         throw new Error("请先保存或撤销未保存的镜头设计，再请求导演建议。");
       }
@@ -263,7 +195,7 @@ export function ShotDirectorSuggestionPanel({
         shot_id: shot.id,
         expected_shot_version: shot.version,
         user_instruction: instruction.trim(),
-        request_key: newDirectorRequestKey("suggestion", shot.id),
+        request_key: newSuggestionRequestKey(shot.id),
       });
     },
     onSuccess: (result) => {
@@ -278,83 +210,77 @@ export function ShotDirectorSuggestionPanel({
     },
   });
 
-  const proposalTurn = turns.find((turn) => turn.id === proposal?.director_evidence?.turn_id);
+  const proposalTurn = turns.find((turn) => turn.id === proposalTurnId);
   const proposalTurnInactive = Boolean(proposalTurn && proposalTurn.status !== "awaiting_user");
-  const stale = proposal !== null && proposal.base_shot_version !== shot.version;
-  const canApply =
-    proposal !== null &&
-    !dirty &&
+  const canDecide =
+    proposalTurn?.status === "awaiting_user" &&
+    Boolean(proposalTurn.runtime_execution_id) &&
+    proposalTurn.runtime_revision != null &&
+    !turnsQuery.isError &&
     !stale &&
-    !proposalTurnInactive &&
     !applied &&
     !request.isPending;
-  const recommendationTurn = turns.find(
-    (turn) => turn.id === recommendation?.director_evidence?.turn_id,
-  );
-  const recommendationTurnInactive = Boolean(
-    recommendationTurn && recommendationTurn.status !== "awaiting_user",
-  );
-  const recStale = recommendation !== null && recommendation.base_shot_version !== shot.version;
-
-  const proactive = useMutation({
-    mutationKey: ["director-intent", projectId, shot.id],
-    mutationFn: () => {
-      if (dirty) {
-        throw new Error("请先保存或撤销未保存的镜头设计，再请求导演建议。");
-      }
-      return recommendShotDesign(projectId, shot.id, {
-        scene_id: shot.scene_id,
-        shot_id: shot.id,
-        expected_shot_version: shot.version,
-        request_key: newDirectorRequestKey("recommendation", shot.id),
-      });
-    },
-    onSuccess: (result) => {
-      setRecommendation(result);
-      setSelectedOps(Object.fromEntries(result.typed_operations.map((_, index) => [index, true])));
-      setMessage(null);
-      void refreshTurns();
-    },
-    onError: (error: unknown) => {
-      setRecommendation(null);
-      setMessage(`主动分析失败：${errorMessage(error)}`);
-    },
-  });
-
+  const canApply = canDecide && !dirty;
   async function persistDetachedDecision(
-    turnId: string,
+    evidence: DirectorInvocationEvidence,
+    target: ShotLite,
     decision: "accept" | "reject",
     acceptedOperationIndices: number[],
   ) {
-    const current = await getDirectorTurn(projectId, turnId);
+    const current = await getDirectorTurn(projectId, evidence.turn_id);
     if (["stale", "cancelled", "failed"].includes(current.status)) {
       throw new Error(`该导演轮次已${current.status}，不能再应用。`);
     }
-    return current.runtime_execution_id
-      ? decideDirectorRuntimeTurn(projectId, current, {
-          decision,
-          accepted_operation_indices: acceptedOperationIndices,
-        })
-      : decideDirectorTurn(projectId, turnId, {
-          expected_revision: current.revision,
-          decision,
-          accepted_operation_indices: acceptedOperationIndices,
-        });
+    if (!current.runtime_execution_id) {
+      throw new Error("导演轮次缺少 LangGraph 运行时身份，不能继续旧协调路径。");
+    }
+    if (
+      current.project_id !== target.project_id ||
+      current.scope_type !== "shot" ||
+      current.scope_entity_id !== target.id ||
+      current.output_hash !== evidence.output_hash
+    ) {
+      throw new Error("该导演建议已变化，请重新读取后再决定。");
+    }
+    return decideDirectorRuntimeTurn(projectId, current, {
+      decision,
+      accepted_operation_indices: acceptedOperationIndices,
+    });
   }
 
   const proposalDecision = useMutation({
-    mutationFn: ({ decision }: { decision: "accept" | "reject" }) => {
-      const turnId = proposal?.director_evidence?.turn_id;
-      if (!turnId) throw new Error("该建议没有可恢复的导演轮次，不能记录决定。");
-      return persistDetachedDecision(turnId, decision, decision === "accept" ? [0] : []);
+    mutationFn: ({
+      decision,
+      suggestion,
+      shot: target,
+    }: {
+      decision: "accept" | "reject";
+      suggestion: ShotDirectorSuggestion;
+      shot: ShotLite;
+      applyDraft: ShotDirectorSuggestionPanelProps["onApplyDraft"];
+    }) => {
+      const evidence = suggestion.director_evidence;
+      if (!evidence) throw new Error("该建议没有可恢复的导演轮次，不能记录决定。");
+      return persistDetachedDecision(evidence, target, decision, decision === "accept" ? [0] : []);
     },
     onSuccess: (turn, variables) => {
       setDismissedTurnIds((current) => new Set(current).add(turn.id));
-      if (variables.decision === "accept" && proposal) {
-        onApplyDraft({
-          image_prompt: proposal.suggested_image_prompt,
-          video_prompt: proposal.suggested_video_prompt,
-          director_state: proposal.suggested_director_state,
+      if (variables.decision === "accept") {
+        if (
+          !turn.output_hash ||
+          turn.output_hash !== variables.suggestion.director_evidence?.output_hash ||
+          turn.project_id !== variables.shot.project_id ||
+          turn.scope_type !== "shot" ||
+          turn.scope_entity_id !== variables.shot.id
+        ) {
+          setMessage("无法确认该建议属于当前镜头，草稿已保留。");
+          return;
+        }
+        variables.applyDraft(variables.shot, {
+          image_prompt: variables.suggestion.suggested_image_prompt,
+          video_prompt: variables.suggestion.suggested_video_prompt,
+          director_state: variables.suggestion.suggested_director_state,
+          suggestion: { turn_id: turn.id, output_hash: turn.output_hash },
         });
         setApplied(true);
         setMessage("采纳决定已保存，建议已应用到镜头草稿；请点击“保存设计”写入服务器事实。");
@@ -368,87 +294,45 @@ export function ShotDirectorSuggestionPanel({
     onError: (error: unknown) => setMessage(`保存建议决定失败：${errorMessage(error)}`),
   });
 
-  const recommendationDecision = useMutation({
-    mutationFn: ({ decision }: { decision: "accept" | "reject" }) => {
-      const turnId = recommendation?.director_evidence?.turn_id;
-      if (!turnId) throw new Error("该推荐没有可恢复的导演轮次，不能记录决定。");
-      const indices = Object.entries(selectedOps)
-        .filter(([, selected]) => selected)
-        .map(([index]) => Number(index));
-      return persistDetachedDecision(turnId, decision, decision === "accept" ? indices : []);
-    },
-    onSuccess: (turn, variables) => {
-      setDismissedTurnIds((current) => new Set(current).add(turn.id));
-      if (variables.decision === "accept" && recommendation) {
-        const directorState = { ...(shot.director_state ?? {}) };
-        recommendation.typed_operations.forEach((operation, index) => {
-          if (!selectedOps[index]) return;
-          const field = typeof operation.field === "string" ? operation.field : "performance";
-          if (typeof operation.value === "object" && operation.value !== null) {
-            directorState[field] = operation.value;
-          }
-        });
-        onApplyDraft({
-          image_prompt: shot.image_prompt,
-          video_prompt: shot.video_prompt,
-          director_state: directorState,
-        });
-        setRecommendation(null);
-        setSelectedOps({});
-        setMessage("采纳决定已保存，主动推荐已应用到镜头草稿；请点击“保存设计”写入服务器事实。");
-      } else {
-        setRecommendation(null);
-        setSelectedOps({});
-        setMessage("拒绝决定已保存；相同创作上下文不会重新推荐。");
-      }
-      void refreshTurns();
-    },
-    onError: (error: unknown) => setMessage(`保存推荐决定失败：${errorMessage(error)}`),
-  });
-
   const turnControl = useMutation({
     mutationFn: async ({
       turn,
       action,
     }: {
       turn: DirectorTurnRead;
-      action: "stop" | "resume";
+      action: "stop" | "refresh";
     }): Promise<void> => {
       if (action === "stop") {
-        if (turn.runtime_execution_id) {
-          await stopDirectorRuntimeTurn(projectId, turn);
-        } else {
-          await stopDirectorTurn(projectId, turn.id, turn.revision);
+        if (!turn.runtime_execution_id) {
+          throw new Error("导演轮次缺少 LangGraph 运行时身份，不能停止旧协调路径。");
         }
+        await stopDirectorRuntimeTurn(projectId, turn);
       } else {
-        if (turn.runtime_execution_id) {
-          await refreshDirectorRuntimeTurn(projectId, turn);
-        } else {
-          await resumeDirectorTurn(
-            projectId,
-            turn.id,
-            turn.revision,
-            `ui-resume:${turn.id}:${globalThis.crypto.randomUUID()}`,
-          );
-        }
+        await refreshDirectorTurn(projectId, turn);
       }
     },
     onSuccess: () => void refreshTurns(),
     onError: (error: unknown) => setMessage(`导演状态更新失败：${errorMessage(error)}`),
   });
 
-  function applySelectedRecommendation() {
-    if (!recommendation || dirty || recStale) return;
-    recommendationDecision.mutate({ decision: "accept" });
-  }
-
   function applyProposal() {
-    if (!proposal || !canApply) return;
-    proposalDecision.mutate({ decision: "accept" });
+    if (!canApply || !proposal || proposalDecision.isPending) return;
+    proposalDecision.mutate({
+      decision: "accept",
+      suggestion: proposal,
+      shot,
+      applyDraft: onApplyDraft,
+    });
   }
 
   function discardProposal() {
-    proposalDecision.mutate({ decision: "reject" });
+    if (!canDecide || !proposal || proposalDecision.isPending) return;
+    proposalDecision.mutate({
+      decision: "reject",
+      suggestion: proposal,
+      shot,
+      applyDraft: onApplyDraft,
+    });
   }
 
   return (
@@ -459,7 +343,7 @@ export function ShotDirectorSuggestionPanel({
     >
       <header>
         <div>
-          <span className="director-stage-kicker">Director suggestion</span>
+          <span className="director-stage-kicker">导演建议</span>
           <strong>导演分析与建议</strong>
         </div>
         <span className="qc-shot-production-version">v{shot.version}</span>
@@ -470,41 +354,35 @@ export function ShotDirectorSuggestionPanel({
         loading={turnsQuery.isLoading}
         syncError={turnsQuery.isError ? errorMessage(turnsQuery.error) : null}
         busyTurnId={turnControl.isPending ? (turnControl.variables?.turn.id ?? null) : null}
-        requestPending={request.isPending || proactive.isPending}
-        requestFailed={
-          request.submittedAt >= proactive.submittedAt ? request.isError : proactive.isError
-        }
+        requestPending={request.isPending}
+        requestFailed={request.isError}
         onStop={(turn) => turnControl.mutate({ turn, action: "stop" })}
-        onResume={(turn) => turnControl.mutate({ turn, action: "resume" })}
+        onRefresh={(turn) => turnControl.mutate({ turn, action: "refresh" })}
       />
 
-      <button
-        type="button"
-        data-testid="request-proactive-director-recommendation"
-        onClick={() => proactive.mutate()}
-        disabled={proactive.isPending || request.isPending || dirty}
-      >
-        {proactive.isPending ? "正在主动分析…" : "主动分析当前镜头"}
-      </button>
-
-      <label>
-        导演要求
-        <textarea
-          aria-label="导演要求"
-          value={instruction}
-          onChange={(event) => setInstruction(event.target.value)}
-          placeholder="例如：让人物更克制，镜头缓慢推进"
-          disabled={request.isPending}
-        />
-      </label>
-      <button
-        type="button"
-        data-testid="request-shot-director-suggestion"
-        onClick={() => request.mutate()}
-        disabled={request.isPending || proactive.isPending || dirty || !instruction.trim()}
-      >
-        {request.isPending ? "正在生成建议…" : "生成镜头建议"}
-      </button>
+      <ProjectDirectorAction>
+        <Button
+          type="button"
+          data-testid="request-shot-director-suggestion"
+          onClick={() => {
+            const instruction = readDirectorDraft();
+            if (!instruction) {
+              focusProjectDirector();
+              setMessage("请先在项目导演写下镜头要求。");
+              return;
+            }
+            if ([...instruction].length > 4000) {
+              focusProjectDirector();
+              setMessage("请将镜头要求缩短到 4000 字以内。");
+              return;
+            }
+            request.mutate(instruction);
+          }}
+          disabled={request.isPending || dirty}
+        >
+          {request.isPending ? "正在生成建议…" : "生成镜头建议"}
+        </Button>
+      </ProjectDirectorAction>
 
       {dirty && (
         <p
@@ -530,7 +408,8 @@ export function ShotDirectorSuggestionPanel({
           {proposal.director_evidence && (
             <p className="muted" data-testid="suggestion-model-evidence">
               模型 {proposal.director_evidence.actual_model ?? proposal.director_evidence.model_id}{" "}
-              · 调用 {proposal.director_evidence.turn_id.slice(0, 8)} ·
+              · 调用 {proposal.director_evidence.turn_id.slice(0, 8)} · 自动格式修复{" "}
+              {proposal.director_evidence.schema_repair_count}/1 ·
               {proposal.director_evidence.cost_status === "reported"
                 ? ` ${proposal.director_evidence.reported_cost} ${proposal.director_evidence.currency}`
                 : " 费用未返回"}
@@ -604,23 +483,43 @@ export function ShotDirectorSuggestionPanel({
               当前镜头有未保存修改；请先保存或撤销后再应用建议。
             </p>
           )}
+          {!stale && !applied && !proposalTurnInactive && !request.isPending && !canDecide && (
+            <div className="qc-shot-director-suggestion-hint">
+              <span role="status">
+                {!proposalTurnId
+                  ? "这条建议缺少可继续的导演记录。"
+                  : turnsQuery.isError
+                    ? "暂时无法读取建议状态，请重新读取。"
+                    : "正在准备这条建议，完成后可采纳或丢弃。"}
+              </span>
+              {proposalTurnId && (turnsQuery.isError || !proposalTurn) && (
+                <Button
+                  tone="ghost"
+                  disabled={turnsQuery.isFetching}
+                  onClick={() => void turnsQuery.refetch()}
+                >
+                  重新读取建议状态
+                </Button>
+              )}
+            </div>
+          )}
           <div className="qc-shot-director-suggestion-actions">
-            <button
+            <Button
               type="button"
               data-testid="apply-shot-director-suggestion"
               onClick={applyProposal}
               disabled={!canApply || proposalDecision.isPending}
             >
               {applied ? "已应用到草稿" : "应用到镜头草稿"}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               data-testid="discard-shot-director-suggestion"
               onClick={discardProposal}
-              disabled={proposalDecision.isPending || stale || proposalTurnInactive || applied}
+              disabled={!canDecide || proposalDecision.isPending}
             >
               丢弃建议
-            </button>
+            </Button>
           </div>
         </article>
       )}
@@ -640,94 +539,6 @@ export function ShotDirectorSuggestionPanel({
       <p className="qc-shot-director-suggestion-footer">
         建议只生成预览，不会自动保存、采纳或生产。
       </p>
-
-      {recommendation && (
-        <article
-          className="qc-shot-director-suggestion-proposal"
-          data-testid="director-recommendation-preview"
-          data-base-shot-version={recommendation.base_shot_version}
-        >
-          <header>
-            <strong>
-              {recommendation.category} · 基于 Shot v{recommendation.base_shot_version}
-            </strong>
-            {recStale && <span className="qc-shot-director-suggestion-stale">已过期</span>}
-          </header>
-          <p>{recommendation.current_state}</p>
-          {recommendation.director_evidence && (
-            <p className="muted" data-testid="recommendation-model-evidence">
-              模型
-              {recommendation.director_evidence.actual_model ??
-                recommendation.director_evidence.model_id}
-              · 调用 {recommendation.director_evidence.turn_id.slice(0, 8)}
-            </p>
-          )}
-          <p>
-            <strong>建议：</strong>
-            {recommendation.suggested_change}
-          </p>
-          <p className="muted">{recommendation.reason}</p>
-          <p className="muted">预期：{recommendation.expected_effect}</p>
-          <p className="muted">风险：{recommendation.risk}</p>
-          <div data-testid="recommendation-affected-facts">
-            {recommendation.affected_facts.map((fact) => (
-              <code key={fact}>{fact}</code>
-            ))}
-          </div>
-          {recommendation.typed_operations.map((operation, index) => (
-            <label key={`${operation.op}-${index}`} className="qc-recommendation-operation-row">
-              <input
-                type="checkbox"
-                data-testid={`recommendation-operation-${index}`}
-                checked={Boolean(selectedOps[index])}
-                onChange={(event) =>
-                  setSelectedOps((current) => ({
-                    ...current,
-                    [index]: event.target.checked,
-                  }))
-                }
-              />
-              <code>{operation.op}</code>
-              {typeof operation.field === "string" ? <span>{operation.field}</span> : null}
-            </label>
-          ))}
-          {recStale && (
-            <p className="qc-shot-director-suggestion-hint" role="alert">
-              当前镜头版本已变化，不能应用这条旧推荐；请重新主动分析。
-            </p>
-          )}
-          {recommendationTurnInactive && !recStale ? (
-            <p className="qc-shot-director-suggestion-hint" role="alert">
-              该导演轮次已变为 {recommendationTurn?.status}，当前推荐不能再应用。
-            </p>
-          ) : null}
-          <div className="qc-shot-director-suggestion-actions">
-            <button
-              type="button"
-              data-testid="apply-director-recommendation"
-              disabled={
-                dirty ||
-                recStale ||
-                recommendationTurnInactive ||
-                proactive.isPending ||
-                recommendationDecision.isPending ||
-                !Object.values(selectedOps).some(Boolean)
-              }
-              onClick={applySelectedRecommendation}
-            >
-              采用已选推荐
-            </button>
-            <button
-              type="button"
-              data-testid="discard-director-recommendation"
-              disabled={recommendationDecision.isPending || recStale || recommendationTurnInactive}
-              onClick={() => recommendationDecision.mutate({ decision: "reject" })}
-            >
-              拒绝推荐
-            </button>
-          </div>
-        </article>
-      )}
     </section>
   );
 }

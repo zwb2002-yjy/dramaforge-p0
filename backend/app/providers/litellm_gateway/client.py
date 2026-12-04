@@ -1,7 +1,7 @@
 """LiteLLM Gateway HTTP client + classified errors (spec §66–§70, F4–F7).
 
 Separation of concerns (spec §67): the :class:`LiteLLMGatewayClient` owns ALL
-HTTP to the official LiteLLM Proxy (URL join, auth header, single-attempt POST,
+HTTP to the official LiteLLM Proxy (URL join, auth header, bounded pre-send retry,
 classification, model discovery cache); the V3 :class:`LiteLLMModelAdapter`
 only does semantic mapping (TextGenerateRequest → OpenAI-compatible payload →
 ProviderCreateResult). The adapter never opens an httpx session itself.
@@ -14,10 +14,11 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings, get_settings
-from app.providers.errors import SubmissionOutcomeUnknownError
+from app.providers.contracts.text import TEXT_CONTEXT_BUDGET_ERRORS, TextContextBudgetReceipt
+from app.providers.errors import ProviderError, SubmissionOutcomeUnknownError
 from app.providers.litellm_gateway.errors import (
     classify_http,
     gateway_unavailable,
@@ -25,9 +26,10 @@ from app.providers.litellm_gateway.errors import (
 from app.providers.litellm_gateway.metadata import (
     parse_allowlisted_headers,
 )
+from app.shared.errors import ValidationAppError
 
-# LiteLLM Router owns provider/deployment retry/fallback/cooldown (spec §5).
-# DramaForge does ONE POST per create — no blind client retry (spec §95/§96).
+# Proxy retries/fallbacks are disabled. Only DF→Proxy proven pre-send failures
+# may be retried once; a response never proves that upstream did not execute.
 DEFAULT_TIMEOUT_S = 120.0
 SHORT_TIMEOUT_S = 10.0
 MODELS_CACHE_TTL_S = 300.0
@@ -139,11 +141,43 @@ class LiteLLMGatewayClient:
             transport=self._transport,
             proxy=None,
             trust_env=False,
+            follow_redirects=False,
         )
 
     # ------------------------------------------------------------------
     # read-only surfaces
     # ------------------------------------------------------------------
+
+    async def check_context(
+        self, *, model: str, payload: dict[str, Any],
+    ) -> TextContextBudgetReceipt:
+        """A single read-only preflight; failure never implies generation submission."""
+        root = self._base_url()
+        root = root[:-3] if root.endswith("/v1") else root
+        code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
+        measured: dict[str, int] = {}
+        try:
+            async with self._client(60) as client:
+                response = await client.post(
+                    root + "/utils/dramaforge/context-check", headers=self._headers(),
+                    json={**payload, "model": model},
+                )
+            data = response.json()
+            if response.status_code == 200:
+                return TextContextBudgetReceipt.model_validate(data)
+            detail = data.get("detail") if isinstance(data, dict) else None
+            if isinstance(detail, dict) and detail.get("code") in TEXT_CONTEXT_BUDGET_ERRORS:
+                code = detail["code"]
+                # A counted window rejection reports how large the request was;
+                # keep that measurement so the caller can shed context in one step.
+                if type(detail.get("input_tokens")) is int:
+                    measured["input_tokens"] = detail["input_tokens"]
+        except (httpx.HTTPError, ValueError, ValidationError):
+            pass
+        raise ValidationAppError(
+            "模型窗口预检未通过，尚未提交生成",
+            details={"code": code, "generation_submitted": False, **measured},
+        )
 
     async def readiness(self) -> bool:
         """Liveliness probe. Never raises — callers surface ``unavailable``."""
@@ -196,7 +230,7 @@ class LiteLLMGatewayClient:
         payload: dict[str, Any],
         extra_headers: dict[str, str] | None = None,
     ) -> GatewayResponse:
-        """ONE POST to ``/v1/chat/completions`` (spec §5/§95). No blind retry.
+        """Submit once, with at most one retry proven before DF→Proxy send.
 
         Failure classification (spec §63–§65):
         - connect/connect-timeout before send       → gateway unavailable
@@ -205,43 +239,57 @@ class LiteLLMGatewayClient:
         """
         body = {**payload, "model": model}
         headers = {**self._headers(), **(extra_headers or {})}
+        attempt = 0
+
+        def failure(error: ProviderError, phase: str) -> ProviderError:
+            error.details = {
+                **(error.details or {}),
+                "df_proxy_transport_attempts": attempt + 1,
+                "df_proxy_failure_phase": phase,
+            }
+            return error
+
         try:
             async with self._client(self._timeout_s) as client:
-                resp = await client.post(self.chat_url(), headers=headers, json=body)
-        except httpx.ConnectTimeout as exc:
-            raise gateway_unavailable(
-                f"connect timeout to LiteLLM gateway {self._base_url()}: {exc}"
+                for attempt in range(2):
+                    try:
+                        resp = await client.post(self.chat_url(), headers=headers, json=body)
+                        break
+                    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                        # Only this boundary is proven pre-send. This does not
+                        # infer anything from a Proxy response about upstream.
+                        if attempt:
+                            raise
+        except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
+            raise failure(
+                gateway_unavailable("LiteLLM pre-send connection failed"), "df_proxy_pre_send"
             ) from exc
-        except httpx.ConnectError as exc:
-            raise gateway_unavailable(
-                f"cannot connect to LiteLLM gateway {self._base_url()}: {exc}"
+        except (
+            httpx.ReadTimeout,
+            httpx.WriteTimeout,
+            httpx.RemoteProtocolError,
+            httpx.NetworkError,
+        ) as exc:
+            raise failure(
+                SubmissionOutcomeUnknownError("LiteLLM transport failed after possible submission"),
+                "df_proxy_possible_send",
             ) from exc
-        except httpx.PoolTimeout as exc:
-            raise gateway_unavailable(
-                f"connection pool timeout to LiteLLM gateway: {exc}"
-            ) from exc
-        except httpx.ReadTimeout as exc:
-            # The request left this process; the gateway/provider may have
-            # accepted and billed it. Never auto re-POST (spec §64/§65).
-            raise SubmissionOutcomeUnknownError(
-                f"LiteLLM read timeout after submit: {exc}"
-            ) from exc
-        except httpx.WriteTimeout as exc:
-            raise SubmissionOutcomeUnknownError(
-                f"LiteLLM write timeout after submit: {exc}"
-            ) from exc
-        except httpx.RemoteProtocolError as exc:
-            raise SubmissionOutcomeUnknownError(
-                f"LiteLLM connection closed after submit: {exc}"
-            ) from exc
-        except httpx.NetworkError as exc:
-            raise gateway_unavailable(
-                f"network error reaching LiteLLM gateway: {exc}"
-            ) from exc
+        if resp.status_code == 408:
+            raise failure(
+                SubmissionOutcomeUnknownError("Proxy timeout may follow upstream execution"),
+                "proxy_response",
+            )
+        if resp.is_redirect:
+            raise failure(
+                gateway_unavailable("LiteLLM redirect rejected; no redirected request was sent"),
+                "proxy_response",
+            )
         if resp.status_code >= 400:
-            raise classify_http(resp.status_code, _error_message(resp))
+            raise failure(classify_http(resp.status_code, _error_message(resp)), "proxy_response")
         data = _json_body(resp)
         metadata = parse_allowlisted_headers(resp.headers)
+        metadata["df_proxy_transport_attempts"] = attempt + 1
+        metadata["df_proxy_failure_phase"] = None
         return GatewayResponse(
             status_code=resp.status_code,
             data=data,

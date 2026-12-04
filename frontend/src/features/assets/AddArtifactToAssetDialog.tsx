@@ -1,14 +1,24 @@
+import { Button, Dialog, Field, Input, Select, Alert, SegmentedControl } from "../../components/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
+import { assetKindLabel } from "../../lib/assetLabels";
+import { AssetAdoptionPreview } from "./AssetAdoptionPreview";
 import {
-  ASSET_KIND_ROLES,
+  draftFromPublicDisplay,
+  emptyPublicDisplay,
+  publicDisplayFromDraft,
+} from "./adoptionDisplay";
+import {
+  assetKindsForArtifactType,
   createAssetFromArtifact,
   createShotReference,
   roleLabel,
   rolesForAssetKind,
+  type AssetAdoptionReceiptRead,
   type AssetRead,
 } from "./api";
+import { useAssetAdoption, type AdoptionDecision } from "./useAssetAdoption";
 
 type AddArtifactToAssetDialogProps = {
   projectId: string;
@@ -18,12 +28,19 @@ type AddArtifactToAssetDialogProps = {
   defaultName: string;
   /** Asset kind proposed from the artifact type. */
   defaultKind: string;
+  /** Media type of the Artifact, which bounds the kinds it may become. */
+  artifactType?: string | null;
   /** Human-readable provenance shown before the explicit confirmation. */
   sourceLabel: string;
   /** Shot that may be bound to the new asset version afterwards. */
   shotId?: string | null;
-  onCreated?: (asset: AssetRead) => void | Promise<void>;
+  sourceAsset?: Pick<AssetRead, "id" | "name" | "kind" | "version">;
+  onCreated?: (receipt: AssetAdoptionReceiptRead, displayName: string) => void | Promise<void>;
   onClose: () => void;
+};
+
+type CreateDecision = AdoptionDecision & {
+  local: Parameters<typeof createAssetFromArtifact>[1];
 };
 
 /**
@@ -37,61 +54,115 @@ export function AddArtifactToAssetDialog({
   artifactId,
   defaultName,
   defaultKind,
+  artifactType,
   sourceLabel,
   shotId,
+  sourceAsset,
   onCreated,
-  onClose,
+  onClose: onClosed,
 }: AddArtifactToAssetDialogProps) {
+  const [open, setOpen] = useState(true);
+  // Only kinds this Artifact may actually become: the server refuses the rest,
+  // and a late refusal after an explicit confirmation is a dead end.
+  const allowedKinds = assetKindsForArtifactType(artifactType);
+  const initialKind = allowedKinds.includes(defaultKind)
+    ? defaultKind
+    : (allowedKinds[0] ?? defaultKind);
+  const [originalAsset] = useState(() =>
+    sourceAsset && allowedKinds.includes(sourceAsset.kind) ? sourceAsset : undefined,
+  );
+  const [destination, setDestination] = useState<"version" | "new">(
+    originalAsset ? "version" : "new",
+  );
   const [name, setName] = useState(defaultName);
-  const [kind, setKind] = useState(defaultKind);
+  const [kind, setKind] = useState(initialKind);
   const [referenceRole, setReferenceRole] = useState(
-    rolesForAssetKind(defaultKind)[0] ?? "primary",
+    rolesForAssetKind(initialKind)[0] ?? "primary",
   );
   const [description, setDescription] = useState("");
-  const [created, setCreated] = useState<AssetRead | null>(null);
+  const [publicDraft, setPublicDraft] = useState(emptyPublicDisplay);
+  const [created, setCreated] = useState<{
+    receipt: AssetAdoptionReceiptRead;
+    decision: CreateDecision;
+  } | null>(null);
   const [bound, setBound] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // One explicit operation keeps one request key across retries; a second,
-  // deliberate creation must start a new operation (and a new key).
-  const requestKey = useRef(`asset-from-artifact:${globalThis.crypto.randomUUID()}`);
-
-  const createMut = useMutation({
-    mutationFn: async () =>
+  const adoption = useAssetAdoption<CreateDecision>({
+    projectId,
+    target: { artifact_id: artifactId },
+    commit: ({ local, requestKey, display, eligibility }) =>
       createAssetFromArtifact(
         projectId,
-        {
-          kind,
-          name: name.trim(),
-          artifact_id: artifactId,
-          description: description.trim(),
-          metadata: { source_artifact_id: artifactId },
-          reference_role: referenceRole,
-        },
-        requestKey.current,
+        local,
+        requestKey,
+        display
+          ? {
+              public_display: display,
+              eligibility_fingerprint: eligibility.eligibility_fingerprint,
+            }
+          : undefined,
       ),
-    onSuccess: async (asset) => {
-      setError(null);
-      setCreated(asset);
-      await onCreated?.(asset);
+    onSuccess: (receipt, decision) => {
+      setCreated({ receipt, decision });
+      void onCreated?.(receipt, decision.local.name);
     },
-    onError: (cause: unknown) => {
-      setError(cause instanceof Error ? cause.message : String(cause));
+    onRejected: ({ local, display }) => {
+      setDestination(local.target_asset_id ? "version" : "new");
+      if (!local.target_asset_id) {
+        setName(local.name);
+        setKind(local.kind);
+      }
+      setDescription(local.description ?? "");
+      setReferenceRole(local.reference_role);
+      if (display) setPublicDraft(draftFromPublicDisplay(display));
     },
   });
+  const onClose = () => {
+    if (adoption.canClose) setOpen(false);
+  };
+  const pending = adoption.pending;
+  const locked = adoption.busy || Boolean(pending);
+  const display = publicDisplayFromDraft(publicDraft);
+  const registration = adoption.eligibility && adoption.eligibility.status !== "private";
+  const target = destination === "version" ? originalAsset : undefined;
+  const adoptingVersion = pending ? Boolean(pending.local.target_asset_id) : Boolean(target);
+  const localName = pending?.local.name ?? target?.name ?? name;
+  const localKind = pending?.local.kind ?? target?.kind ?? kind;
+  const roles = rolesForAssetKind(localKind);
+  const localRole =
+    pending?.local.reference_role ??
+    (roles.includes(referenceRole) ? referenceRole : (roles[0] ?? "primary"));
+  const canSubmit = Boolean(
+    pending ||
+    (adoption.eligibility &&
+      localName.trim() &&
+      artifactId &&
+      (!registration || display) &&
+      (!adoptingVersion || !adoption.versionChanged)),
+  );
 
   const bindMut = useMutation({
-    mutationFn: async (asset: AssetRead) => {
+    mutationFn: async ({ receipt, decision }: NonNullable<typeof created>) => {
       if (!shotId) throw new Error("请先选择镜头，再绑定资产版本。");
       // Bind the exact Artifact this dialog turned into the asset ("direct
       // artifact"). AssetRead does not carry the current version id, and the
       // browser must not invent one; choosing "current formal" stays a separate
       // action the user can take later from the asset panel.
       return createShotReference(projectId, shotId, {
-        purpose: referenceRole,
-        asset_id: asset.id,
+        purpose:
+          decision.local.kind === "video"
+            ? "action"
+            : decision.local.kind === "audio"
+              ? "audio_rhythm"
+              : decision.local.kind === "scene"
+                ? "scene_layout"
+                : decision.local.kind === "character"
+                  ? "identity"
+                  : "generic_reference",
+        asset_id: receipt.asset_id,
         artifact_id: artifactId,
         resolution_mode: "direct_artifact",
-        label: asset.name,
+        label: decision.local.name,
       });
     },
     onSuccess: () => {
@@ -104,123 +175,198 @@ export function AddArtifactToAssetDialog({
   });
 
   return (
-    <div className="qc-unsaved-backdrop" data-testid="add-artifact-to-asset-dialog">
-      <section
-        className="qc-unsaved-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-asset-title"
-      >
-        <span className="director-stage-kicker">显式动作</span>
-        <h2 id="add-asset-title">将生成结果加入资产</h2>
-        <p className="muted" data-testid="add-asset-source">
-          来源：{sourceLabel} · 素材 {artifactId.slice(0, 8)}
-        </p>
+    <Dialog
+      open={open}
+      afterClose={onClosed}
+      title="将生成结果加入资产"
+      kicker="显式动作"
+      testId="add-artifact-to-asset-dialog"
+      onClose={onClose}
+    >
+      <p className="muted" data-testid="add-asset-source">
+        来源：{sourceLabel} · 素材 {artifactId.slice(0, 8)}
+      </p>
 
-        {created ? (
-          <div data-testid="add-asset-result" role="status">
-            <p>已创建资产「{created.name}」，并将此版本设为正式（v1，status=formal）。</p>
-            {shotId ? (
-              <button
-                type="button"
-                data-testid="add-asset-bind-shot"
-                disabled={bound || bindMut.isPending}
-                onClick={() => bindMut.mutate(created)}
-              >
-                {bound ? "已绑定到当前镜头" : "绑定到当前镜头"}
-              </button>
-            ) : (
-              <p className="muted">未选择镜头，本次不会自动绑定引用。</p>
-            )}
-            <div className="qc-unsaved-actions">
-              <button type="button" className="secondary" onClick={onClose}>
-                完成
-              </button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <label>
-              资产名称
-              <input
-                aria-label="资产名称"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                disabled={createMut.isPending}
-              />
-            </label>
-            <label>
-              资产类型
-              <select
-                aria-label="资产类型"
-                value={kind}
-                onChange={(event) => {
-                  const next = event.target.value;
-                  setKind(next);
-                  setReferenceRole(rolesForAssetKind(next)[0] ?? "primary");
-                }}
-                disabled={createMut.isPending}
-              >
-                {Object.keys(ASSET_KIND_ROLES).map((option) => (
-                  <option key={option} value={option}>
-                    {option === "character" ? "角色" : "场景"}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              参考角色
-              <select
-                aria-label="参考角色"
-                value={referenceRole}
-                onChange={(event) => setReferenceRole(event.target.value)}
-                disabled={createMut.isPending}
-              >
-                {rolesForAssetKind(kind).map((role) => (
-                  <option key={role} value={role}>
-                    {roleLabel(role)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              说明
-              <input
-                aria-label="资产说明"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                disabled={createMut.isPending}
-              />
-            </label>
-
-            {error && (
-              <p className="flash err" data-testid="add-asset-error" role="alert">
-                {error}
-              </p>
-            )}
-
-            <div className="qc-unsaved-actions">
-              <button type="button" className="secondary" onClick={onClose}>
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="add-asset-confirm"
-                disabled={createMut.isPending || !name.trim() || !artifactId}
-                onClick={() => createMut.mutate()}
-              >
-                创建资产并将此版本设为正式
-              </button>
-            </div>
-          </>
-        )}
-
-        {created && error && (
-          <p className="flash err" data-testid="add-asset-error" role="alert">
-            {error}
+      {created ? (
+        <div data-testid="add-asset-result" role="status">
+          <p>
+            {created.decision.local.target_asset_id
+              ? `已保存「${created.decision.local.name}」的新正式版本。`
+              : `已创建资产「${created.decision.local.name}」并采用该版本（revision ${created.receipt.accepted_asset_revision}）。`}
           </p>
-        )}
-      </section>
-    </div>
+          {created.receipt.publication_id && (
+            <p>
+              已登记到公共资产库。
+              {created.decision.eligibility.status === "restricted" && "本次登记受限。"}
+            </p>
+          )}
+          {shotId ? (
+            <Button
+              type="button"
+              data-testid="add-asset-bind-shot"
+              disabled={bound || bindMut.isPending}
+              onClick={() => bindMut.mutate(created)}
+            >
+              {bound ? "已绑定到当前镜头" : "绑定到当前镜头"}
+            </Button>
+          ) : (
+            <p className="muted">未选择镜头，本次不会自动绑定引用。</p>
+          )}
+          <div className="qc-unsaved-actions">
+            <Button type="button" onClick={onClose} tone="default">
+              完成
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {originalAsset && (
+            <SegmentedControl
+              label="保存位置"
+              value={adoptingVersion ? "version" : "new"}
+              options={[
+                { value: "version", label: "保存为当前素材的新版本" },
+                { value: "new", label: "新建素材" },
+              ]}
+              onChange={setDestination}
+              disabled={locked}
+            />
+          )}
+          {adoptingVersion ? (
+            <p data-testid="asset-adoption-target">
+              目标素材「{localName}」 · {assetKindLabel(localKind)}
+            </p>
+          ) : (
+            <>
+              <Field>
+                资产名称
+                <Input
+                  aria-label="资产名称"
+                  value={localName}
+                  onChange={(event) => setName(event.target.value)}
+                  disabled={locked}
+                />
+              </Field>
+              <Field>
+                资产类型
+                <Select
+                  aria-label="资产类型"
+                  value={localKind}
+                  onChange={(next) => {
+                    setKind(next);
+                    setReferenceRole(rolesForAssetKind(next)[0] ?? "primary");
+                  }}
+                  disabled={locked}
+                >
+                  {allowedKinds.map((option) => (
+                    <option key={option} value={option}>
+                      {option === "subtitle" ? "字幕" : assetKindLabel(option)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </>
+          )}
+          <Field>
+            参考角色
+            <Select
+              aria-label="参考角色"
+              value={localRole}
+              onChange={(event) => setReferenceRole(event)}
+              disabled={locked}
+            >
+              {roles.map((role) => (
+                <option key={role} value={role}>
+                  {roleLabel(role)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field>
+            说明
+            <Input
+              aria-label="资产说明"
+              value={pending?.local.description ?? description}
+              onChange={(event) => setDescription(event.target.value)}
+              disabled={locked}
+            />
+          </Field>
+
+          <AssetAdoptionPreview
+            eligibility={pending?.eligibility ?? adoption.eligibility}
+            loading={!pending && adoption.loading}
+            error={pending ? null : adoption.previewError}
+            retry={adoption.retryPreview}
+            draft={publicDraft}
+            onChange={setPublicDraft}
+            locked={locked}
+            originalDisplay={pending?.display}
+          />
+          {(adoption.rejection || (pending && !adoption.busy)) && (
+            <Alert
+              data-testid="add-asset-error"
+              role="alert"
+              type={pending ? "warning" : "error"}
+              showIcon
+              description={adoption.rejection ?? "采用结果待核对。核对会沿用本次已确认的内容。"}
+            />
+          )}
+
+          <div className="qc-unsaved-actions">
+            <Button type="button" onClick={onClose} tone="default" disabled={!adoption.canClose}>
+              {pending ? "关闭" : "取消"}
+            </Button>
+            <Button
+              type="button"
+              data-testid="add-asset-confirm"
+              disabled={adoption.busy || !canSubmit}
+              onClick={() => {
+                if (pending) adoption.submit(pending);
+                else if (adoption.eligibility && canSubmit) {
+                  const local = {
+                    kind: localKind,
+                    name: target ? localName : localName.trim(),
+                    artifact_id: artifactId,
+                    description: description.trim(),
+                    metadata: { source_artifact_id: artifactId },
+                    reference_role: localRole,
+                  };
+                  adoption.submit({
+                    requestKey: `asset-from-artifact:${globalThis.crypto.randomUUID()}`,
+                    eligibility: adoption.eligibility,
+                    local: target
+                      ? {
+                          ...local,
+                          target_asset_id: target.id,
+                          expected_asset_version: target.version,
+                        }
+                      : local,
+                    display: registration ? (display ?? undefined) : undefined,
+                  });
+                }
+              }}
+            >
+              {pending
+                ? "核对本次采用"
+                : registration
+                  ? "采用并登记到公共资产库"
+                  : adoptingVersion
+                    ? "保存为项目正式版本"
+                    : "创建资产并将此版本设为正式"}
+            </Button>
+          </div>
+        </>
+      )}
+
+      {created && error && (
+        <Alert
+          data-testid="add-asset-error"
+          role="alert"
+          type="error"
+          showIcon
+          description={<>{error}</>}
+        />
+      )}
+    </Dialog>
   );
 }

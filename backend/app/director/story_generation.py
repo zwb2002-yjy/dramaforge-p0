@@ -9,21 +9,25 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, User
+from app.access.models import Project, ProjectCreativeProfile, User
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown
 from app.config import get_settings
+from app.director.runtime.capabilities import require_director_runtime_available
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.director.story_proposal import StoryProposalResult, create_story_proposal
+from app.director.story_text_sources import prepare_story_text_check, require_proposal_text_sources
 from app.director.text_transport import (
     DirectorInvocationEvidence,
-    DirectorTextTransport,
+    DirectorTextRuntimeAdapter,
     StructuredDirectorTextResult,
+    content_hash,
 )
 from app.director.turn_models import DirectorTurn
 from app.providers.model_profiles.slots import ModelSlot
 from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, ValidationAppError
+from app.shared.story_provenance import StoryEntityVersion
 
 
 class _StrictModel(BaseModel):
@@ -164,10 +168,10 @@ class StoryGenerationService:
         self,
         session: AsyncSession,
         *,
-        text_transport: DirectorTextTransport | None = None,
+        text_transport: DirectorTextRuntimeAdapter | None = None,
     ) -> None:
         self._session = session
-        self._text_transport = text_transport or DirectorTextTransport(session)
+        self._text_transport = text_transport or DirectorTextRuntimeAdapter(session)
 
     async def generate_proposal(
         self,
@@ -176,7 +180,11 @@ class StoryGenerationService:
         actor: User,
         request: StoryGenerationRequest,
     ) -> GeneratedStoryProposal:
-        context, versions = await self._story_context(project)
+        require_director_runtime_available(get_settings())
+        context, versions, members = await self._story_context(project)
+        thread_id, check_sources = await prepare_story_text_check(
+            self._session, project=project, actor=actor, members=members,
+        )
         text_result = await self._text_transport.generate_structured(
             project=project,
             actor=actor,
@@ -202,8 +210,14 @@ class StoryGenerationService:
                 "current_story": context,
             },
             output_type=StoryDraftCandidate,
+            source_thread_id=thread_id,
+            check_sources=check_sources,
+            # Rejecting one generated draft rejects that Proposal, not the
+            # user's reusable Story brief. A new explicit Generate action owns
+            # a new request key and may ask the model for another draft.
+            allow_rejected_context_retry=True,
         )
-        _current_context, current_versions = await self._story_context(project)
+        _current_context, current_versions, _members = await self._story_context(project)
         if current_versions != versions:
             await self._text_transport.mark_stale(
                 text_result.turn,
@@ -217,6 +231,8 @@ class StoryGenerationService:
                 },
             )
         try:
+            if text_result.turn.proposal_id is None:
+                require_proposal_text_sources(text_result.turn, thread_id)
             draft_text = render_story_markdown(text_result.value)
             # Defense in depth: the exact rendered draft handed to the existing
             # proposal service must satisfy its parser before proposal rows exist.
@@ -250,9 +266,11 @@ class StoryGenerationService:
         await self._text_transport.mark_awaiting_user(
             text_result.turn,
             proposal_id=proposal.proposal.id,
+            allow_rejected_context_retry=True,
         )
         await DirectorRuntimeStartService(
-            self._session, settings=get_settings(),
+            self._session,
+            settings=get_settings(),
         ).accept_existing_new_turn(
             project=project,
             actor=actor,
@@ -269,7 +287,9 @@ class StoryGenerationService:
             evidence=text_result.evidence,
         )
 
-    async def _story_context(self, project: Project) -> tuple[dict[str, object], dict[str, object]]:
+    async def _story_context(
+        self, project: Project,
+    ) -> tuple[dict[str, object], dict[str, object], list[StoryEntityVersion]]:
         document = await self._session.scalar(
             select(ScriptDocument)
             .where(ScriptDocument.project_id == project.id)
@@ -369,7 +389,22 @@ class StoryGenerationService:
             "scenes": {str(scene.id): scene.version for scene in scenes},
             "shots": {str(shot.id): shot.version for shot in shots},
         }
-        return context, versions
+        # Only the saved, user-facing direction belongs in the story brief.
+        direction = await self._session.scalar(
+            select(
+                ProjectCreativeProfile.strategy_snapshot["creative_direction"].as_string()
+            ).where(ProjectCreativeProfile.project_id == project.id)
+        )
+        if direction:
+            context["creative_direction"] = direction
+            versions["creative_direction_hash"] = content_hash(direction)
+        members = [
+            *(StoryEntityVersion(kind="episode", id=row.id, version=row.version)
+              for row in episodes),
+            *(StoryEntityVersion(kind="scene", id=row.id, version=row.version) for row in scenes),
+            *(StoryEntityVersion(kind="shot", id=row.id, version=row.version) for row in shots),
+        ]
+        return context, versions, members
 
     async def _record_proposal_failure(
         self,

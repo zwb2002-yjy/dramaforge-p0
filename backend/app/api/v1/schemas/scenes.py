@@ -8,9 +8,11 @@ persisted/domain serialized state such as ``SceneDesignState``).
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.v1.schemas.common import ArtifactSummaryRead
 from app.api.v1.schemas.workbench import BindingRead, ShotLiteRead
@@ -29,12 +31,29 @@ class SceneSummaryRead(BaseModel):
     formal_keyframe_count: int
     formal_video_count: int
     risk_count: int
+    pending_review_count: int
+    generating_count: int
+    failed_count: int
+    unknown_count: int
     representative_artifact: ArtifactSummaryRead | None
 
 
 class SceneActionRead(BaseModel):
+    merge_history_id: UUID | None = None
     id: UUID
     scene_number: int
+
+
+class SceneMergeHistoryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    episode_id: UUID
+    kept_scene_id: UUID
+    absorbed_scene_id: UUID
+    actor_id: UUID
+    preview_fingerprint: str
+    before: dict[str, object]
+    created_at: datetime
 
 
 class SceneCoreRead(BaseModel):
@@ -49,6 +68,13 @@ class SceneCoreRead(BaseModel):
     design_state: dict[str, object]
 
 
+class SceneNumberChange(BaseModel):
+    id: UUID
+    label: str
+    previous: int
+    next: int
+
+
 class SceneOperationPreviewRead(BaseModel):
     """Preview for split/merge destructive ops.
 
@@ -58,12 +84,31 @@ class SceneOperationPreviewRead(BaseModel):
     """
 
     scene_id: UUID
+    preview_fingerprint: str
+    scene_number_changes: list[SceneNumberChange] | None = None
+    new_scene_number: int | None = None
     at_shot_number: int | None = None
     new_scene_hint: str | None = None
     kept_scene_name: str | None = None
     absorbed_scene_name: str | None = None
     target_scene_id: UUID | None = None
     affected: dict[str, object]
+
+
+class ShotOverviewRead(BaseModel):
+    pending_review: bool
+    generating: bool
+    generation_failed: bool
+    outcome_unknown: bool
+
+
+class AnimaticDialogueTrackRead(BaseModel):
+    status: Literal["available", "no_dialogue", "not_pinned", "unavailable"]
+    artifact_id: UUID | None = None
+    content_hash: str | None = None
+    video_artifact_id: UUID | None = None
+    composite_artifact_id: UUID | None = None
+    voice_run_id: UUID | None = None
 
 
 class SceneWorkspaceRead(BaseModel):
@@ -76,6 +121,8 @@ class SceneWorkspaceRead(BaseModel):
 
     scene: SceneCoreRead
     shots: list[ShotLiteRead]
+    dialogue_tracks: dict[str, AnimaticDialogueTrackRead] = Field(default_factory=dict)
     references: dict[str, list[BindingRead]]
     candidates: dict[str, list[object]]
     trace: dict[str, list[object]]
+    overview: dict[str, ShotOverviewRead]

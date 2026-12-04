@@ -9,29 +9,46 @@ proposal-only text turns and never mutates Shot design or Formal media.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from sqlalchemy import String, func, or_, select
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.public_metadata import public_source_metadata
 from app.config import get_settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.production_commands import ExecutionBody
-from app.director.next_action import DirectorNextActionRead, DirectorNextActionService
-from app.director.recommendation import (
-    DirectorRecommendation,
-    DirectorRecommendationRequest,
-    DirectorRecommendationService,
+from app.director.agent_service import (
+    AgentAcceptance,
+    AgentRequest,
+    AgentRequestState,
+    AgentSkillProductReceipt,
+    AgentThreadCreate,
+    AgentTurnResult,
+    AgentUIContext,
+    DirectorAgentService,
 )
+from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+from app.director.master_runs import PLAN_COMMAND
+from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.proposal_service import PartialApplyInput, PartialApplyResult, ProposalService
+from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
 from app.director.runtime.capabilities import (
     DirectorCapabilitiesRead,
     build_director_capabilities,
+    require_director_runtime_available,
 )
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.delegation import DirectorRuntimeDelegationService
+from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.runtime.routing import DirectorEngineRouter
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
@@ -42,7 +59,11 @@ from app.director.suggestion import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
-from app.shared.errors import ConflictError, ValidationAppError
+from app.production.application.run_facts import ProductionRunFacts
+from app.production.film_port import FilmProduction
+from app.production.model_tools import DirectorModelTools
+from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.shared.vision import SourceMediaInput
 
 router = APIRouter(tags=["director"], dependencies=[Depends(require_selected_workspace)])
 
@@ -56,6 +77,9 @@ class DirectorTurnRead(BaseModel):
     project_id: UUID
     workspace_id: UUID
     actor_id: UUID
+    thread_id: UUID | None
+    turn_kind: Literal["agent", "workflow"]
+    origin_agent_turn_id: UUID | None
     scope_type: str
     scope_entity_id: UUID
     request_key: str
@@ -71,6 +95,7 @@ class DirectorTurnRead(BaseModel):
     runtime_revision: int | None
     request_summary: dict[str, object]
     response_summary: dict[str, object]
+    source_evidence_redacted: bool = False
     token_usage: dict[str, object]
     reported_cost: str | None
     cost_status: str
@@ -92,33 +117,62 @@ class DirectorTurnRead(BaseModel):
 
     @classmethod
     def from_model(cls, turn: DirectorTurn) -> DirectorTurnRead:
+        intent_metadata = public_source_metadata(turn.intent_snapshot, paths=(("scope",),))
+        model_metadata = public_source_metadata(turn.model_resolution)
+        request = public_source_metadata(turn.request_summary)
+        response = public_source_metadata(turn.response_summary)
+        output = public_source_metadata(turn.output_snapshot)
+        intent, resolution = intent_metadata.values, model_metadata.values
+        redacted = any(item.source_evidence_redacted for item in (
+            intent_metadata, model_metadata, request, response, output,
+        ))
+        if turn.turn_kind == "agent":
+            redacted |= any(key in intent for key in ("vision", "research"))
+            raw_skills = intent.get("skills")
+            skills = raw_skills if isinstance(raw_skills, dict) else {}
+            raw_tools = intent.get("tools")
+            tools = raw_tools if isinstance(raw_tools, list) else []
+            intent = {
+                "scope": intent.get("scope"),
+                "skills": {key: skills.get(key) for key in (
+                    "profile_version", "selected_skill_ids", "requested_skill_ids", "context_hash",
+                )},
+                "tools": [{key: spec.get(key) for key in ("name", "version", "schema_hash")}
+                          for spec in tools if isinstance(spec, dict)],
+            }
+            resolution = {key: value for key, value in resolution.items()
+                          if key != "native_options"}
         return cls(
             id=turn.id,
             project_id=turn.project_id,
             workspace_id=turn.workspace_id,
             actor_id=turn.actor_id,
+            thread_id=turn.thread_id,
+            turn_kind=cast(Literal["agent", "workflow"], turn.turn_kind),
+            origin_agent_turn_id=turn.origin_agent_turn_id,
             scope_type=turn.scope_type,
             scope_entity_id=turn.scope_entity_id,
             request_key=turn.request_key,
             context_hash=turn.context_hash,
             input_versions=dict(turn.input_versions or {}),
-            intent_snapshot=dict(turn.intent_snapshot or {}),
-            model_resolution=dict(turn.model_resolution or {}),
+            intent_snapshot=intent,
+            model_resolution=resolution,
             transport_record_id=turn.transport_record_id,
             transport_status=turn.transport_status,
             engine_version=turn.engine_version,
             state_schema_version=turn.state_schema_version,
             runtime_execution_id=turn.runtime_execution_id,
             runtime_revision=turn.runtime_revision,
-            request_summary=dict(turn.request_summary or {}),
-            response_summary=dict(turn.response_summary or {}),
+            request_summary=request.values,
+            response_summary=response.values,
+            source_evidence_redacted=redacted,
             token_usage=dict(turn.token_usage or {}),
             reported_cost=(str(turn.provider_cost) if turn.provider_cost is not None else None),
             cost_status=turn.cost_status,
             currency=turn.currency,
             schema_repair_count=turn.schema_repair_count,
             output_hash=turn.output_hash,
-            output_snapshot=dict(turn.output_snapshot or {}),
+            output_snapshot=output.values,
             status=turn.status,
             wait_reason=turn.wait_reason,
             revision=turn.revision,
@@ -131,27 +185,6 @@ class DirectorTurnRead(BaseModel):
             created_at=turn.created_at,
             updated_at=turn.updated_at,
         )
-
-
-class DirectorTurnStopBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_revision: int = Field(ge=1)
-
-
-class DirectorTurnResumeBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_revision: int = Field(ge=1)
-    event_key: str = Field(min_length=1, max_length=200)
-
-
-class DirectorTurnDecisionBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_revision: int = Field(ge=1)
-    decision: Literal["accept", "reject"]
-    accepted_operation_indices: list[StrictInt] = Field(default_factory=list, max_length=20)
 
 
 class DirectorRuntimeStartBody(BaseModel):
@@ -171,9 +204,14 @@ class DirectorRuntimeResumeBody(BaseModel):
     expected_runtime_revision: int = Field(ge=1)
 
 
-class DirectorRuntimeDecisionBody(DirectorTurnDecisionBody):
+class DirectorRuntimeDecisionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     signal_id: UUID
+    expected_revision: int = Field(ge=1)
     expected_runtime_revision: int = Field(ge=1)
+    decision: Literal["accept", "reject", "discard_draft"]
+    accepted_operation_indices: list[StrictInt] = Field(default_factory=list, max_length=20)
 
 
 class DirectorRuntimeStopBody(BaseModel):
@@ -191,6 +229,393 @@ class DirectorRuntimeDelegationBody(BaseModel):
     execution: ExecutionBody
     authorization_expires_at: datetime
     max_steps: int = Field(default=6, ge=3, le=8)
+
+
+class DirectorAgentThreadRef(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    id: UUID
+    scope_type: Literal["project", "scene", "shot"]
+    scope_entity_id: UUID
+
+
+class DirectorAgentMessageRead(BaseModel):
+    research_ref: ResearchDiscussionRef | None = None
+    knowledge_ref: KnowledgeDiscussionRef | None = None
+    context: AgentUIContext | None = None
+    media_parts: list[SourceMediaInput] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    turn_id: UUID | None
+    role: Literal["user", "assistant"]
+    content: str
+    created_at: datetime
+
+
+class DirectorAgentThreadRead(DirectorAgentThreadRef):
+    messages: list[DirectorAgentMessageRead]
+    offset: int
+    limit: int
+    total: int
+    has_more: bool
+    has_previous: bool
+
+
+class DirectorAgentStopBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    request_key: str = Field(min_length=1, max_length=160, pattern=r"\S")
+
+
+class DirectorAgentProposalItemRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    id: UUID
+    command: str
+    payload: dict[str, object]
+    expected_target_version: int | None
+    status: str
+    rationale: str
+    benefit: str
+    cost: str
+    risk: str
+    impact: str
+
+
+class DirectorAgentProposalRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    project_id: UUID
+    thread_id: UUID
+    scope_type: str
+    scope_entity_id: UUID
+    status: str
+    items: list[DirectorAgentProposalItemRead]
+
+
+async def _director_proposal(
+    session: SessionDep,
+    *,
+    project_id: UUID,
+    proposal_id: UUID,
+) -> DirectorProposal:
+    from_agent = (
+        select(DirectorTurn.id)
+        .where(
+            DirectorTurn.proposal_id == DirectorProposal.id,
+            DirectorTurn.project_id == project_id,
+            DirectorTurn.thread_id == DirectorProposal.thread_id,
+            DirectorTurn.turn_kind == "agent",
+        )
+        .exists()
+    )
+    from_plan = (
+        select(DirectorMasterRunPlan.id)
+        .join(DirectorProposalItem, DirectorProposalItem.id == DirectorMasterRunPlan.decision_ref)
+        .join(DirectorMasterRun, DirectorMasterRun.id == DirectorMasterRunPlan.master_run_id)
+        .where(
+            DirectorMasterRunPlan.project_id == project_id,
+            # Any plan-backed proposal of this thread/actor may reach Apply:
+            # revised plans (created outside a turn), historical plans whose
+            # pre-N13 turn never pointed back, and current plans whose turn
+            # does. Which of these may proceed is decided by the service,
+            # which refuses retired plans by name instead of a lookup miss.
+            DirectorMasterRun.project_id == project_id,
+            DirectorMasterRun.source_thread_id == DirectorProposal.thread_id,
+            DirectorMasterRun.actor_id == DirectorProposal.created_by,
+            DirectorProposalItem.project_id == project_id,
+            DirectorProposalItem.proposal_id == DirectorProposal.id,
+            DirectorProposalItem.command == PLAN_COMMAND,
+        )
+        .exists()
+    )
+    from_story_flow = (
+        select(DirectorBusinessFlowStepAttempt.id)
+        .join(
+            DirectorMasterRun,
+            DirectorMasterRun.id == DirectorBusinessFlowStepAttempt.supervisor_run_id,
+        )
+        .where(
+            DirectorBusinessFlowStepAttempt.project_id == project_id,
+            DirectorBusinessFlowStepAttempt.action_key == "create_story_proposal",
+            DirectorBusinessFlowStepAttempt.status == "succeeded",
+            func.replace(
+                DirectorBusinessFlowStepAttempt.receipt_ref["proposal_id"].as_string(),
+                "-",
+                "",
+            )
+            == func.replace(sql_cast(DirectorProposal.id, String), "-", ""),
+            DirectorMasterRun.project_id == project_id,
+            DirectorMasterRun.source_thread_id == DirectorProposal.thread_id,
+            DirectorMasterRun.actor_id == DirectorProposal.created_by,
+        )
+        .exists()
+    )
+    proposal = await session.scalar(
+        select(DirectorProposal).where(
+            DirectorProposal.id == proposal_id,
+            DirectorProposal.project_id == project_id,
+            or_(from_agent, from_plan, from_story_flow),
+        )
+    )
+    if proposal is None:
+        raise NotFoundError("Director proposal not found")
+    return proposal
+
+
+@router.get(
+    "/projects/{project_id}/director/proposals/{proposal_id}",
+    response_model=DirectorAgentProposalRead,
+)
+async def read_director_agent_proposal(
+    project_id: UUID, proposal_id: UUID, user: CurrentUser, session: SessionDep,
+) -> DirectorAgentProposalRead:
+    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    proposal = await _director_proposal(session, project_id=project_id, proposal_id=proposal_id)
+    items = list(await session.scalars(select(DirectorProposalItem).where(
+        DirectorProposalItem.proposal_id == proposal.id,
+        DirectorProposalItem.project_id == project_id,
+    ).order_by(DirectorProposalItem.created_at, DirectorProposalItem.id)))
+    return DirectorAgentProposalRead(
+        id=proposal.id, project_id=project_id, thread_id=proposal.thread_id,
+        scope_type=proposal.scope_type, scope_entity_id=proposal.scope_entity_id,
+        status=proposal.status,
+        items=[DirectorAgentProposalItemRead.model_validate(item) for item in items],
+    )
+
+
+@router.post(
+    "/projects/{project_id}/director/proposals/{proposal_id}/apply",
+    response_model=PartialApplyResult,
+)
+async def apply_director_agent_proposal(
+    project_id: UUID, proposal_id: UUID, body: PartialApplyInput,
+    user: CurrentUser, session: SessionDep, _csrf: CsrfDep,
+) -> PartialApplyResult:
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    proposal = await _director_proposal(session, project_id=project_id, proposal_id=proposal_id)
+    service = ProposalService(
+        session, actor=user, film_production=FilmProduction(session),
+        run_production=ProductionRunFacts(session),
+    )
+    result = await service.partial_apply(
+        project=project, proposal_id=proposal.id, apply_input=body,
+    )
+    await session.commit()
+    return result
+
+
+async def _agent_service(
+    project_id: UUID, user: CurrentUser, session: SessionDep,
+) -> DirectorAgentService:
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
+    service = DirectorAgentService(
+        factory,
+        actor_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
+        model_tools=DirectorModelTools(factory),
+        film_production_factory=FilmProduction,
+        run_production_factory=ProductionRunFacts,
+    )
+    # The Agent uses short, scoped transactions from its own factory. Release
+    # the inbound auth/project read transaction before any model network call.
+    await session.commit()
+    return service
+
+
+@router.get(
+    "/projects/{project_id}/director/threads",
+    response_model=DirectorAgentThreadRef | None,
+)
+async def find_director_thread(
+    project_id: UUID,
+    scope_type: Literal["project", "scene", "shot"],
+    scope_entity_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> DirectorAgentThreadRef | None:
+    service = await _agent_service(project_id, user, session)
+    thread = await service.find_thread(
+        AgentThreadCreate(scope_type=scope_type, scope_entity_id=scope_entity_id)
+    )
+    return DirectorAgentThreadRef.model_validate(thread) if thread else None
+
+
+@router.post(
+    "/projects/{project_id}/director/threads",
+    response_model=DirectorAgentThreadRef,
+    status_code=status.HTTP_201_CREATED,
+)
+async def open_director_thread(
+    project_id: UUID,
+    body: AgentThreadCreate,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> DirectorAgentThreadRef:
+    service = await _agent_service(project_id, user, session)
+    return DirectorAgentThreadRef.model_validate(await service.open_thread(body))
+
+
+@router.get(
+    "/projects/{project_id}/director/threads/{thread_id}",
+    response_model=DirectorAgentThreadRead,
+)
+async def read_director_thread(
+    project_id: UUID,
+    thread_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int | None = Query(default=None, ge=0),
+) -> DirectorAgentThreadRead:
+    service = await _agent_service(project_id, user, session)
+    return DirectorAgentThreadRead.model_validate(
+        await service.read_thread(thread_id, limit=limit, offset=offset)
+    )
+
+
+@router.get(
+    "/projects/{project_id}/director/threads/{thread_id}/requests",
+    response_model=AgentRequestState,
+)
+async def read_director_agent_request(
+    project_id: UUID, thread_id: UUID, user: CurrentUser, session: SessionDep,
+    request_key: str = Query(min_length=1, max_length=160),
+) -> AgentRequestState:
+    service = await _agent_service(project_id, user, session)
+    return await service.read_request(thread_id, request_key)
+
+
+@router.post(
+    "/projects/{project_id}/director/threads/{thread_id}/messages",
+    response_model=AgentAcceptance,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def accept_director_agent_turn(
+    project_id: UUID,
+    thread_id: UUID,
+    body: AgentRequest,
+    user: CurrentUser,
+    session: SessionDep,
+    response: Response,
+    _csrf: CsrfDep,
+) -> AgentAcceptance:
+    """Durably accept one Agent request; execution belongs to the Director worker.
+
+    A repeat of the same normalized request returns the original acceptance with
+    HTTP 200. This handler never opens a checkpoint, calls a model, or leaves an
+    in-memory background task: an HTTP disconnect cannot cancel accepted work.
+    """
+    service = await _agent_service(project_id, user, session)
+    replay = await service.replay(thread_id, body)
+    if replay is not None:
+        response.status_code = status.HTTP_200_OK
+        return replay
+    settings = get_settings()
+    try:
+        require_director_runtime_available(settings)
+    except AppError as exc:
+        exc.details = {**exc.details, "request_accepted": False}
+        raise
+    acceptance, _created = await service.accept(thread_id, body)
+    return acceptance
+
+
+@router.post(
+    "/projects/{project_id}/director/agent/turns/{turn_id}/stop",
+    response_model=AgentTurnResult,
+)
+async def stop_director_agent_turn(
+    project_id: UUID,
+    turn_id: UUID,
+    body: DirectorAgentStopBody,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> AgentTurnResult:
+    service = await _agent_service(project_id, user, session)
+    return await service.stop(
+        turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
+    )
+
+
+@router.post(
+    "/projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown",
+    response_model=AgentTurnResult,
+)
+async def acknowledge_unknown_director_agent_turn(
+    project_id: UUID,
+    turn_id: UUID,
+    body: DirectorAgentStopBody,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> AgentTurnResult:
+    """Close an indeterminate submission after manual review; never resubmits."""
+    service = await _agent_service(project_id, user, session)
+    return await service.acknowledge_unknown(
+        turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
+    )
+
+
+@router.post(
+    "/projects/{project_id}/director/agent/turns/{turn_id}/retry",
+    response_model=AgentAcceptance,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_director_agent_turn(
+    project_id: UUID,
+    turn_id: UUID,
+    body: DirectorAgentStopBody,
+    user: CurrentUser,
+    session: SessionDep,
+    response: Response,
+    _csrf: CsrfDep,
+) -> AgentAcceptance:
+    """Accept one new turn using the persisted intent of a definitively failed turn."""
+    require_director_runtime_available(get_settings())
+    service = await _agent_service(project_id, user, session)
+    acceptance, created = await service.retry_failed(
+        turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return acceptance
+
+
+@router.get(
+    "/projects/{project_id}/director/turns/{turn_id}/tools",
+    response_model=dict[str, object],
+)
+async def read_director_agent_tools(
+    project_id: UUID,
+    turn_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    service = await _agent_service(project_id, user, session)
+    return await service.read_tools(turn_id, limit=limit, offset=offset)
+
+
+@router.get(
+    "/projects/{project_id}/director/turns/{turn_id}/skill-product",
+    response_model=AgentSkillProductReceipt,
+)
+async def read_director_skill_product(
+    project_id: UUID,
+    turn_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    call_id: str = Query(min_length=1, max_length=160),
+) -> AgentSkillProductReceipt:
+    service = await _agent_service(project_id, user, session)
+    return await service.read_skill_product(turn_id, call_id)
 
 
 @router.post(
@@ -213,30 +638,6 @@ async def suggest_shot_design(
             details={"code": "SHOT_SUGGESTION_SCOPE_MISMATCH"},
         )
     return await ShotDirectorSuggestionService(session).suggest(
-        project_id=project_id,
-        actor=user,
-        request=body,
-    )
-
-
-@router.post(
-    "/projects/{project_id}/director/shots/{shot_id}/recommendation",
-    response_model=DirectorRecommendation,
-)
-async def recommend_shot_design(
-    project_id: UUID,
-    shot_id: UUID,
-    body: DirectorRecommendationRequest,
-    user: CurrentUser,
-    session: SessionDep,
-    _: CsrfDep,
-) -> DirectorRecommendation:
-    if body.shot_id != shot_id:
-        raise ValidationAppError(
-            "shot id in the request body does not match the route",
-            details={"code": "RECOMMENDATION_SCOPE_MISMATCH"},
-        )
-    return await DirectorRecommendationService(session).recommend(
         project_id=project_id,
         actor=user,
         request=body,
@@ -328,7 +729,6 @@ async def delegate_shot_execution_to_director(
     _csrf: CsrfDep,
 ) -> DirectorTurnRead:
     """Authorize one frozen plan; the Director stops again at the next gate."""
-
     project = await ProjectService(session).get_project_for_owner(
         project_id=project_id, actor=user,
     )
@@ -361,77 +761,68 @@ async def get_director_turn(
 ) -> DirectorTurnRead:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     turn = await DirectorTurnService(session).get(project_id=project_id, turn_id=turn_id)
+    if turn.turn_kind == "agent":
+        service = await _agent_service(project_id, user, session)
+        turn = await service.read_turn(turn_id)
     return DirectorTurnRead.from_model(turn)
 
 
-@router.post(
-    "/projects/{project_id}/director/turns/{turn_id}/stop",
-    response_model=DirectorTurnRead,
-)
-async def stop_director_turn(
-    project_id: UUID,
-    turn_id: UUID,
-    body: DirectorTurnStopBody,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> DirectorTurnRead:
-    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    existing = await DirectorTurnService(session).get(
-        project_id=project_id, turn_id=turn_id,
-    )
-    if existing.runtime_execution_id is not None:
-        raise ConflictError(
-            "Use the versioned runtime stop endpoint for this turn",
-            details={"code": "DIRECTOR_RUNTIME_ENDPOINT_REQUIRED"},
-        )
-    turn = await DirectorTurnService(session).stop(
-        project_id=project_id,
-        turn_id=turn_id,
-        expected_revision=body.expected_revision,
-    )
-    await session.commit()
-    return DirectorTurnRead.from_model(turn)
+
+class RuntimeResumeRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    signal_id: UUID
+    reference_id: UUID
+    expected_runtime_revision: int
+    attempt_count: int
+    created_at: datetime
 
 
-@router.post(
-    "/projects/{project_id}/director/turns/{turn_id}/resume",
-    response_model=DirectorNextActionRead,
+@router.get(
+    "/projects/{project_id}/director/runtime/turns/{turn_id}/resume",
+    response_model=RuntimeResumeRead,
 )
-async def resume_director_turn(
+async def read_director_runtime_resume(
     project_id: UUID,
     turn_id: UUID,
-    body: DirectorTurnResumeBody,
     user: CurrentUser,
     session: SessionDep,
-    _csrf: CsrfDep,
-) -> DirectorNextActionRead:
+) -> RuntimeResumeRead:
+    """Read the pending resume signal so the user can retry it explicitly."""
     project = await ProjectService(session).get_project_for_owner(
-        project_id=project_id,
-        actor=user,
+        project_id=project_id, actor=user,
     )
-    existing = await DirectorTurnService(session).get(
-        project_id=project_id, turn_id=turn_id,
+    turn = await DirectorTurnService(session).get(project_id=project_id, turn_id=turn_id)
+    if turn.runtime_execution_id is None:
+        raise NotFoundError(
+            "no pending resume signal",
+            details={"code": "DIRECTOR_RESUME_NOT_PENDING"},
+        )
+    wakeup = await session.scalar(
+        select(DirectorRuntimeWakeup)
+        .where(
+            DirectorRuntimeWakeup.project_id == project.id,
+            DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
+            DirectorRuntimeWakeup.kind == "resume",
+            DirectorRuntimeWakeup.completed_at.is_(None),
+            DirectorRuntimeWakeup.dead_letter_at.is_(None),
+        )
+        .order_by(DirectorRuntimeWakeup.created_at.desc())
+        .limit(1)
     )
-    if existing.runtime_execution_id is not None:
-        raise ConflictError(
-            "Use the versioned runtime resume endpoint for this turn",
-            details={"code": "DIRECTOR_RUNTIME_ENDPOINT_REQUIRED"},
+    if wakeup is None:
+        raise NotFoundError(
+            "no pending resume signal",
+            details={"code": "DIRECTOR_RESUME_NOT_PENDING"},
         )
-    try:
-        result = await DirectorNextActionService(session).reconcile(
-            project=project,
-            turn_id=turn_id,
-            event_key=body.event_key,
-            expected_revision=body.expected_revision,
-        )
-    except ConflictError as exc:
-        if exc.details.get("code") == "DIRECTOR_TURN_LIMIT_REACHED":
-            await session.commit()
-        raise
-    await session.commit()
-    return result
-
+    payload = wakeup.payload or {}
+    return RuntimeResumeRead(
+        signal_id=UUID(str(payload["signal_id"])),
+        reference_id=UUID(str(payload["reference_id"])),
+        expected_runtime_revision=int(str(payload["expected_revision"])),
+        attempt_count=wakeup.attempt_count,
+        created_at=wakeup.created_at,
+    )
 
 @router.post(
     "/projects/{project_id}/director/runtime/turns/{turn_id}/resume",
@@ -504,6 +895,8 @@ async def decide_director_runtime_turn(
     )
     turns = DirectorTurnService(session)
     turn = await turns.get(project_id=project_id, turn_id=turn_id)
+    if turn.actor_id != user.id:
+        raise NotFoundError("Director turn not found")
     DirectorEngineRouter.engine_for(turn)
     if turn.proposal_id is not None:
         raise ConflictError(
@@ -524,6 +917,18 @@ async def decide_director_runtime_turn(
                 "revision": turn.runtime_revision,
             },
         )
+    if body.decision == "discard_draft":
+        if body.accepted_operation_indices:
+            raise ValidationAppError(
+                "Discarding a selected draft does not accept operations",
+                details={"code": "DIRECTOR_DECISION_INVALID"},
+            )
+        turn = await turns.discard_selected_shot_suggestion(
+            project_id=project.id, turn_id=turn.id, actor_id=user.id,
+            expected_revision=body.expected_revision,
+        )
+        await session.commit()
+        return DirectorTurnRead.from_model(turn)
     turn = await turns.record_user_decision(
         project_id=project.id,
         turn_id=turn.id,
@@ -566,8 +971,13 @@ async def stop_director_runtime_turn(
     project = await ProjectService(session).get_project_for_owner(
         project_id=project_id, actor=user,
     )
+    await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
     turns = DirectorTurnService(session)
-    turn = await turns.get(project_id=project_id, turn_id=turn_id)
+    turn = await session.scalar(select(DirectorTurn).where(
+        DirectorTurn.id == turn_id, DirectorTurn.project_id == project_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if turn is None:
+        raise NotFoundError("Director turn not found")
     DirectorEngineRouter.engine_for(turn)
     if turn.runtime_execution_id is None:
         raise ConflictError(
@@ -610,34 +1020,6 @@ async def stop_director_runtime_turn(
     return DirectorTurnRead.from_model(turn)
 
 
-@router.post(
-    "/projects/{project_id}/director/turns/{turn_id}/decision",
-    response_model=DirectorTurnRead,
-)
-async def decide_director_turn(
-    project_id: UUID, turn_id: UUID, body: DirectorTurnDecisionBody,
-    user: CurrentUser, session: SessionDep, _csrf: CsrfDep,
-) -> DirectorTurnRead:
-    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    existing = await DirectorTurnService(session).get(
-        project_id=project_id, turn_id=turn_id,
-    )
-    if existing.runtime_execution_id is not None:
-        raise ConflictError(
-            "Use the versioned runtime resume endpoint for this turn",
-            details={"code": "DIRECTOR_RUNTIME_ENDPOINT_REQUIRED"},
-        )
-    try:
-        turn = await DirectorTurnService(session).record_user_decision(
-            project_id=project_id, turn_id=turn_id, expected_revision=body.expected_revision,
-            decision=body.decision, accepted_operation_indices=body.accepted_operation_indices,
-        )
-    except ConflictError as exc:
-        if exc.details.get("code") == "DIRECTOR_TURN_LIMIT_REACHED":
-            await session.commit()
-        raise
-    await session.commit()
-    return DirectorTurnRead.from_model(turn)
 
 
 __all__ = ["router", "suggest_shot_design"]

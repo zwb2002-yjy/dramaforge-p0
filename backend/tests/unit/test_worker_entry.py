@@ -5,12 +5,13 @@ from __future__ import annotations
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, Workspace
 from app.config import clear_settings_cache
-from app.execution.models import NodeRun
+from app.delivery.models import Export
+from app.execution.models import NodeRun, ProviderOperation
 from app.shared.db import NodeRunRlsScope
 from app.shared.errors import (
     ProviderRateLimitedError,
@@ -20,6 +21,7 @@ from app.shared.errors import (
 from app.workers.jobs import _worker_failure_code, execute_node_run
 from app.workers.main import describe_worker, main
 from arq import Retry
+from sqlalchemy.sql.dml import Update
 
 
 def test_describe_worker_default() -> None:
@@ -80,9 +82,15 @@ class _FakeSession:
         self.workspace = workspace
         self.commits = 0
         self.rollbacks = 0
+        self.locked_node_reads: list[UUID] = []
+        self.updates: list[Update] = []
 
-    async def get(self, model: object, ident: object) -> object | None:
+    async def get(
+        self, model: object, ident: object, *, with_for_update: bool = False
+    ) -> object | None:
         if model is NodeRun and ident == self.run.id:
+            if with_for_update:
+                self.locked_node_reads.append(self.run.id)
             return self.run
         if model is Project and self.project is not None and ident == self.run.project_id:
             return self.project
@@ -94,6 +102,13 @@ class _FakeSession:
         ):
             return self.workspace
         return None
+
+    async def scalar(self, statement: object) -> NodeRun:
+        # Worker admission now locks/reloads the NodeRun before taking its lease.
+        return self.run
+
+    async def execute(self, statement: Update) -> None:
+        self.updates.append(statement)
 
     async def commit(self) -> None:
         self.commits += 1
@@ -181,6 +196,11 @@ async def test_worker_persists_unhandled_provider_failure(
     assert workspace.owner_user_id != run.created_by
     assert scope_calls[0] == {"node_run_id": run.id}
     assert first.rollbacks == 1
+    assert fallback.locked_node_reads == [run.id]
+    assert [update.table.name for update in fallback.updates] == [
+        Export.__tablename__,
+        ProviderOperation.__tablename__,
+    ]
     assert fallback.commits == 1
     assert run.status == "failed"
     assert run.error_code == "PROVIDER_FAILED"
@@ -302,6 +322,8 @@ async def test_worker_honors_provider_retry_after_and_requeues_same_run(
     assert first.rollbacks == 1
     assert fallback.commits == 1
     assert run.status == "queued"
+    assert run.started_at is None
+    assert (run.next_attempt_at - datetime.now(UTC)).total_seconds() > 15
     assert run.id == first.run.id == fallback.run.id
 
 

@@ -16,10 +16,20 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, ProjectCreativeProfile, User
+from app.access.models import Project, User
+from app.director.agent_queue import READY_DEFERRED, WAITING_PREDECESSOR, release_agent_successor
 from app.director.proposal_models import DirectorProposalItem
+from app.director.shot_suggestion_draft import (
+    PendingShotSuggestion,
+    ShotPromptField,
+    discard_shot_suggestion_draft,
+    record_shot_suggestion_save,
+    require_shot_suggestion_save,
+    select_shot_suggestion_draft,
+)
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.story_provenance import ShotSuggestionDraftRef
 
 ACTIVE_TURN_STATUSES = frozenset(
     {"queued", "thinking", "awaiting_user", "awaiting_execution"}
@@ -107,6 +117,7 @@ class DirectorTurnService:
         intent_snapshot: Mapping[str, object] | None = None,
         max_steps: int = DEFAULT_TURN_MAX_STEPS,
         deadline: datetime | None = None,
+        allow_rejected_context_retry: bool = False,
     ) -> tuple[DirectorTurn, bool]:
         key = request_key.strip()
         if not key or len(key) > 200:
@@ -124,8 +135,16 @@ class DirectorTurnService:
                 f"Director max_steps must be between 1 and {MAX_TURN_STEPS}",
                 details={"code": "DIRECTOR_STEP_LIMIT_INVALID"},
             )
+        # Serialize new Director work with project deletion, as media commands do.
+        locked_project = await self._session.scalar(
+            select(Project).where(Project.id == project.id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked_project is None or locked_project.deleted_at is not None:
+            raise NotFoundError("project not found")
         fingerprint = _context_hash(context_snapshot)
-        await self.assert_context_not_rejected(project_id=project.id, context_hash=fingerprint)
+        if not allow_rejected_context_retry:
+            await self.assert_context_not_rejected(project_id=project.id, context_hash=fingerprint)
         existing = await self._by_request_key(project_id=project.id, request_key=key)
         if existing is not None:
             self._require_same_context(existing, fingerprint)
@@ -340,24 +359,6 @@ class DirectorTurnService:
             },
         )
 
-    async def require_proactive_authorization(self, *, project_id: UUID) -> int:
-        """Serialize authorization with mode changes until the turn is durable.
-
-        The text bridge commits submission intent before external I/O. A mode
-        change then sees this registered turn and can invalidate its result;
-        no transaction lock is held while waiting on the Provider.
-        """
-        profile = await self._session.scalar(
-            select(ProjectCreativeProfile).where(ProjectCreativeProfile.project_id == project_id)
-            .with_for_update().execution_options(populate_existing=True)
-        )
-        if profile is None or profile.director_autonomy not in {"AUTO", "ASSIST"}:
-            raise ValidationAppError(
-                "Proactive Director analysis is disabled; explicit user requests remain available",
-                details={"code": "DIRECTOR_PROACTIVE_DISABLED", "manual_ok": True},
-            )
-        return profile.version
-
     async def assert_context_not_rejected(self, *, project_id: UUID, context_hash: str) -> None:
         rejected = await self._session.scalar(
             select(DirectorTurn.id).where(
@@ -388,22 +389,21 @@ class DirectorTurnService:
         decision: str, accepted_operation_indices: Sequence[int],
     ) -> DirectorTurn:
         """Record a detached Shot suggestion decision, never apply its content."""
+        await self._session.scalar(
+            select(Project.id).where(Project.id == project_id).with_for_update()
+        )
         turn = await self.get(project_id=project_id, turn_id=turn_id)
         task = (turn.request_summary or {}).get("task")
         if (
             turn.proposal_id is not None or turn.node_run_ids or turn.dispatched_command_key
-            or task not in {"shot_director_suggestion", "shot_director_recommendation"}
+            or task != "shot_director_suggestion"
         ):
             raise ValidationAppError(
                 "Use the canonical Proposal decision API for linked or unsupported suggestions",
                 details={"code": "DIRECTOR_DECISION_UNSUPPORTED"},
             )
         output = turn.output_snapshot or {}
-        if task == "shot_director_suggestion":
-            count = 1 if "suggested_director_state" in output else 0
-        else:
-            operations = output.get("typed_operations")
-            count = len(operations) if isinstance(operations, list) else 0
+        count = 1 if "suggested_director_state" in output else 0
         indices = list(accepted_operation_indices)
         if (
             decision not in {"accept", "reject"}
@@ -455,31 +455,29 @@ class DirectorTurnService:
                     "Shot changed since this suggestion was produced",
                     details={"code": "DIRECTOR_DECISION_STALE"},
                 )
+        if turn.runtime_execution_id is None:
+            raise ValidationAppError(
+                "Director decision requires a LangGraph runtime binding",
+                details={"code": "DIRECTOR_RUNTIME_BINDING_REQUIRED"},
+            )
         summary["user_decision"] = audit
-        runtime_managed = turn.runtime_execution_id is not None
         try:
             turn = await self.compare_and_set(
-                turn=turn, expected_statuses=("awaiting_user",),
-                target_status=(
-                    "awaiting_user"
-                    if runtime_managed
-                    else "completed" if decision == "reject" else "awaiting_user"
-                ),
+                turn=turn,
+                expected_statuses=("awaiting_user",),
+                target_status="awaiting_user",
                 updates={
                     "response_summary": summary,
-                    "wait_reason": (
-                        "runtime_decision_pending"
-                        if runtime_managed
-                        else "user_rejected" if decision == "reject" else "design_save"
-                    ),
+                    "wait_reason": "runtime_decision_pending",
                 },
-                increment_step=decision == "accept" and not runtime_managed,
             )
         except ConflictError:
             await self._session.refresh(turn)
             if (turn.response_summary or {}).get("user_decision") == audit:
                 return turn
             raise
+        if decision == "accept":
+            await select_shot_suggestion_draft(self._session, turn=turn)
         if audit["rejected_operation_indices"] or decision == "reject":
             # Close already-in-flight sibling requests for the same business
             # context. Their paid transport, if submitted, is not cancelled.
@@ -497,17 +495,40 @@ class DirectorTurnService:
             )
         return turn
 
-    async def mark_project_stale(self, *, project_id: UUID, reason: str) -> int:
-        changed = await self._session.execute(
-            update(DirectorTurn).where(
-                DirectorTurn.project_id == project_id,
-                DirectorTurn.status.in_(tuple(ACTIVE_TURN_STATUSES)),
-            ).values(
-                status="stale", wait_reason="autonomy_changed", last_error=_bounded(reason),
-                revision=DirectorTurn.revision + 1,
-            ).returning(DirectorTurn.id)
+    async def discard_selected_shot_suggestion(
+        self, *, project_id: UUID, turn_id: UUID, actor_id: UUID, expected_revision: int,
+    ) -> DirectorTurn:
+        await self._session.scalar(
+            select(Project.id).where(Project.id == project_id).with_for_update()
         )
-        return len(list(changed.scalars().all()))
+        turn = await self.get(project_id=project_id, turn_id=turn_id)
+        await self._session.refresh(turn)
+        if turn.actor_id != actor_id:
+            raise NotFoundError("Director turn not found")
+        if turn.revision != expected_revision:
+            raise ConflictError(
+                "Director decision checkpoint changed",
+                details={"code": "DIRECTOR_TURN_REVISION_CONFLICT", "revision": turn.revision},
+            )
+        await discard_shot_suggestion_draft(self._session, turn=turn)
+        return turn
+
+    async def require_shot_suggestion_save(
+        self, *, project_id: UUID, shot_id: UUID, actor_id: UUID,
+        ref: ShotSuggestionDraftRef | None,
+    ) -> PendingShotSuggestion | None:
+        return await require_shot_suggestion_save(
+            self._session, project_id=project_id, shot_id=shot_id, actor_id=actor_id, ref=ref,
+        )
+
+    def record_shot_suggestion_save(
+        self, *, project_id: UUID, shot_id: UUID, actor_id: UUID,
+        version: int, pending: PendingShotSuggestion, changed_prompts: dict[ShotPromptField, str],
+    ) -> None:
+        record_shot_suggestion_save(
+            self._session, project_id=project_id, shot_id=shot_id, actor_id=actor_id,
+            version=version, pending=pending, changed_prompts=changed_prompts,
+        )
 
     async def mark_scope_stale(
         self,
@@ -524,6 +545,8 @@ class DirectorTurnService:
                 DirectorTurn.scope_type == scope_type,
                 DirectorTurn.scope_entity_id == scope_entity_id,
                 DirectorTurn.status.in_(tuple(ACTIVE_TURN_STATUSES)),
+                or_(DirectorTurn.wait_reason.is_(None),
+                    DirectorTurn.wait_reason.notin_((WAITING_PREDECESSOR, READY_DEFERRED))),
             )
             .values(
                 status="stale",
@@ -531,9 +554,13 @@ class DirectorTurnService:
                 last_error=_bounded(reason),
                 revision=DirectorTurn.revision + 1,
             )
-            .returning(DirectorTurn.id)
+            .returning(DirectorTurn)
         )
-        return len(list(result.scalars().all()))
+        stale = list(result.scalars().all())
+        for turn in stale:
+            if turn.turn_kind == "agent":
+                await release_agent_successor(self._session, turn)
+        return len(stale)
 
     async def recover_interrupted(
         self,
@@ -546,6 +573,8 @@ class DirectorTurnService:
 
         ts = now or datetime.now(UTC)
         turn = await self.get(project_id=project_id, turn_id=turn_id)
+        if turn.turn_kind == "agent":
+            return turn
         if turn.status in TERMINAL_TURN_STATUSES:
             return turn
         if _deadline_passed(turn.deadline, ts):
@@ -565,6 +594,19 @@ class DirectorTurnService:
                     "last_error": (
                         "Interrupted text submission has no pollable remote identity; "
                         "automatic replay is forbidden. Start an explicit new request."
+                    ),
+                },
+            )
+        if turn.runtime_execution_id is None and turn.status in ACTIVE_TURN_STATUSES:
+            return await self.compare_and_set(
+                turn=turn,
+                expected_statuses=tuple(ACTIVE_TURN_STATUSES),
+                target_status="stale",
+                updates={
+                    "wait_reason": "runtime_binding_missing",
+                    "last_error": (
+                        "Director turn has no LangGraph runtime binding; "
+                        "legacy coordination is not resumed."
                     ),
                 },
             )

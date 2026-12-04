@@ -27,6 +27,7 @@ def _project(client: TestClient) -> tuple[str, str]:
     created = client.post(
         "/api/v1/projects",
         json={
+            "work_type": "serial_comic",
             "workspace_id": workspace_id,
             "name": "Professional Project",
             "aspect_ratio": "16:9",
@@ -62,14 +63,16 @@ def test_professional_assets_are_versioned(client: TestClient) -> None:
             "kind": "costume",
             "name": "Black coat",
             "description": "Formal line costume",
-            "metadata": {"tags": ["night", "lead"]},
+            "metadata": {"fabric": "wool"},
             "status": "active",
+            "tags": ["night", "lead"],
         },
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert created.status_code == 201, created.text
     asset = created.json()
     assert asset["version"] == 1
+    assert asset["tags"] == ["night", "lead"]
     updated = client.patch(
         f"/api/v1/projects/{project_id}/assets/{asset['id']}",
         json={
@@ -77,55 +80,33 @@ def test_professional_assets_are_versioned(client: TestClient) -> None:
             "kind": "costume",
             "name": "Black rain coat",
             "description": "Locked official costume",
-            "metadata": {"tags": ["night", "lead", "rain"]},
+            "metadata": {"fabric": "waterproof"},
             "status": "active",
+            "tags": ["night", "lead", "rain"],
         },
         headers={CSRF_HEADER: _csrf(client)},
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["version"] == 2
     versions = client.get(f"/api/v1/projects/{project_id}/assets/{asset['id']}/versions")
-    assert [item["version_number"] for item in versions.json()] == [2, 1]
+    version_rows = versions.json()
+    assert [item["version_number"] for item in version_rows] == [2, 1]
+    assert [item["status"] for item in version_rows] == ["formal", "historical"]
+    card = client.get(f"/api/v1/projects/{project_id}/assets/{asset['id']}/card").json()
+    assert card["current_version_id"] == version_rows[0]["id"]
+    assert card["current_version_status"] == "formal"
+
+    archived = client.post(
+        f"/api/v1/projects/{project_id}/assets",
+        json={"kind": "prop", "name": "Legacy", "status": "archived"},
+        headers={CSRF_HEADER: _csrf(client)},
+    )
+    assert archived.status_code == 422
 
 
-def test_experiment_annotation_and_opencut_manifest(client: TestClient) -> None:
+def test_annotation_and_opencut_manifest(client: TestClient) -> None:
     _, project_id = _project(client)
     shot_id = _shot(client, project_id)
-    canonical_experiment = client.post(
-        f"/api/v1/projects/{project_id}/experiments",
-        json={
-            "idempotency_key": "production-model-b-1",
-            "name": "Canonical model B experiment",
-            "shot_ids": [shot_id],
-        },
-        headers={CSRF_HEADER: _csrf(client)},
-    )
-    assert canonical_experiment.status_code == 201, canonical_experiment.text
-    assert canonical_experiment.json()["experiment_type"] == "model_swap"
-
-    experiment = client.post(
-        f"/api/v1/projects/{project_id}/experiments",
-        json={
-            "idempotency_key": "model-b-1",
-            "name": "Model B turn test",
-            "source_shot_id": shot_id,
-            "selected_model": "provider/model-b",
-            "parameters": {"purpose": "identity_turn"},
-        },
-        headers={CSRF_HEADER: _csrf(client)},
-    )
-    assert experiment.status_code == 201, experiment.text
-    assert experiment.json()["status"] == "draft"
-    assert experiment.json()["candidate_artifact_ids"] == []
-    assert experiment.json()["comparison"] == {}
-    decision = client.post(
-        f"/api/v1/projects/{project_id}/experiments/{experiment.json()['id']}/decision",
-        json={"decision": "accepted"},
-        headers={CSRF_HEADER: _csrf(client)},
-    )
-    assert decision.status_code == 200, decision.text
-    assert decision.json()["status"] == "accepted"
-
     annotation = client.post(
         f"/api/v1/projects/{project_id}/shots/{shot_id}/annotations",
         json={
@@ -170,34 +151,9 @@ def test_review_rejects_ambiguous_image_coordinates(client: TestClient) -> None:
     assert response.status_code == 409, response.text
 
 
-def test_professional_board_and_retired_shot_start_route_is_gone(client: TestClient) -> None:
+def test_retired_shot_start_route_is_gone(client: TestClient) -> None:
     _, project_id = _project(client)
     shot_id = _shot(client, project_id)
-    board = client.put(
-        f"/api/v1/projects/{project_id}/shots/{shot_id}/director-board",
-        json={
-            "mode": "rough_3d",
-            "camera": {"summary": "dolly in"},
-            "characters": [{"blocking": "x=.4", "pose": "walk"}],
-            "scene": {"description": "studio"},
-        },
-        headers={CSRF_HEADER: _csrf(client)},
-    )
-    assert board.status_code == 200, board.text
-    assert board.json()["mode"] == "rough_3d"
-    assert board.json()["version"] == 1
-    board_conflict = client.put(
-        f"/api/v1/projects/{project_id}/shots/{shot_id}/director-board",
-        json={
-            "expected_version": 99,
-            "mode": "2d",
-            "camera": {},
-            "characters": [],
-            "scene": {},
-        },
-        headers={CSRF_HEADER: _csrf(client)},
-    )
-    assert board_conflict.status_code == 409, board_conflict.text
     retired_start = client.post(
         f"/api/v1/projects/{project_id}/professional/shots/{shot_id}/start",
         json={"node_keys": []},

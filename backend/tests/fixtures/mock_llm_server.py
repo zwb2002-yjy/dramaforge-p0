@@ -1,0 +1,318 @@
+"""Synthetic HTTP fault server for the locked Proxy quality gate. No Provider IO."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import socket
+import time
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock, Thread
+from typing import Any
+from uuid import UUID
+
+EVENTS: list[dict[str, Any]] = []
+FILM_EVENTS: list[dict[str, Any]] = []
+LOCK = Lock()
+TOOL_NAME = "inspect_shot"
+TOOL_ARGUMENTS = {
+    "shot_id": "shot-fixture-1",
+    "language": "中文",
+    "options": {"detail": "summary"},
+}
+FILM_MODEL = "institution-film-fixture"
+FILM_STILL = "N13 许可蓝色静图"
+FILM_MATERIALS = "film_materials_list"
+FILM_PROPOSE = "project_delivery_plan_propose"
+FILM_MATERIALS_CALL = "institution-film-materials"
+FILM_SHAPES = {
+    "宣传片": ("N13 机构宣传片", 1),
+    "单集": ("N13 机构单集漫剧", 1),
+    "两集": ("N13 机构连续漫剧", 2),
+}
+CONTEXT_TOKENIZER = {"tokenizer_class": "synthetic-vllm", "chat_template": "quality-only-template"}
+
+
+def json_hash(value: Any) -> str:
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def protocol_summary(body: dict[str, Any]) -> dict[str, Any]:
+    """Record only protocol identifiers and hashes, never text, headers or credentials."""
+    messages = []
+    for message in body.get("messages", []):
+        item = {"role": message.get("role")}
+        if message.get("content") is not None:
+            item["content_hash"] = json_hash(message["content"])
+        if message.get("tool_call_id") is not None:
+            item["tool_call_id"] = message["tool_call_id"]
+        if message.get("tool_calls"):
+            calls = []
+            for call in message["tool_calls"]:
+                function = call.get("function") or {}
+                try:
+                    arguments = json.loads(function.get("arguments", ""))
+                    arguments_hash = json_hash(arguments)
+                except (ValueError, TypeError):
+                    arguments_hash = "invalid_json"
+                calls.append({
+                    "id": call.get("id"), "type": call.get("type"),
+                    "name": function.get("name"), "arguments_hash": arguments_hash,
+                })
+            item["tool_calls"] = calls
+        messages.append(item)
+    choice = body.get("tool_choice")
+    return {
+        "messages": messages,
+        "tools": [{
+            "type": tool.get("type"),
+            "name": (tool.get("function") or {}).get("name"),
+            "parameters_hash": json_hash((tool.get("function") or {}).get("parameters")),
+        } for tool in body.get("tools", [])],
+        "tool_choice": choice if isinstance(choice, str) else None,
+        "parallel_tool_calls": body.get("parallel_tool_calls"),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+    def respond(self, status: int, value: object) -> None:
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        with suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        if self.path.startswith("/context-budget/"):
+            parts = self.path.split("/")
+            if self.path.endswith("/version"):
+                self.respond(200, {"version": "0.24.0"})
+            elif self.path.endswith("/tokenizer_info"):
+                self.respond(200, CONTEXT_TOKENIZER)
+            elif self.path.endswith("/v1/models"):
+                self.respond(200, {"data": [{"id": parts[2], "max_model_len": 16384}]})
+            else:
+                self.respond(404, {"error": "unknown synthetic context route"})
+            return
+        with LOCK:
+            snapshots = {"/events": list(EVENTS), "/film-events": list(FILM_EVENTS)}
+        self.respond(200, snapshots.get(self.path, {"ok": True}))
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if self.path.startswith("/context-budget/"):
+            # This response is a deterministic protocol fixture, not tokenizer evidence.
+            is_render = self.path.endswith("/chat/completions/render")
+            fields = (
+                "model", "messages", "tools", "tool_choice", "parallel_tool_calls",
+                "response_format", "max_tokens", "temperature",
+            )
+            with LOCK:
+                EVENTS.append({
+                    "model": body.get("model"), "path": self.path,
+                    "kind": "context_render" if is_render else "generation",
+                    "input_hash": json_hash({key: body[key] for key in fields if key in body}),
+                    "input_summary": {
+                        "fields": {
+                            key: {"type": type(body[key]).__name__, "hash": json_hash(body[key])}
+                            for key in fields if key in body
+                        },
+                        "message_shapes": [
+                            {
+                                "keys": sorted(message),
+                                "content_type": type(message.get("content")).__name__,
+                            }
+                            for message in body.get("messages", [])
+                        ],
+                        "protocol": protocol_summary(body),
+                    },
+                })
+            if is_render:
+                self.respond(200, {
+                    "model": body["model"], "token_ids": list(range(100)), "features": None,
+                    "sampling_params": {"max_tokens": body["max_tokens"]},
+                })
+            else:
+                self.respond(200, {
+                    "id": "chatcmpl-context-fixture", "object": "chat.completion",
+                    "created": 0, "model": body["model"],
+                    "choices": [{
+                        "index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "{}"},
+                    }],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 2, "total_tokens": 102},
+                })
+            return
+        if self.path.startswith("/n13-film/"):
+            self.film_completion(body)
+            return
+        event = {"model": body.get("model"), "path": self.path, "port": self.server.server_port}
+        if "/tools/" in self.path or "/vision/" in self.path:
+            event["protocol"] = protocol_summary(body)
+        with LOCK:
+            EVENTS.append(event)
+        if "/tools/" in self.path:
+            self.tool_completion(body)
+        elif "/rate-limit/" in self.path:
+            self.respond(429, {"error": {"message": "synthetic rate limit"}})
+        elif "/unavailable/" in self.path:
+            self.respond(503, {"error": {"message": "synthetic unavailable"}})
+        elif "/disconnect/" in self.path:
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+            self.close_connection = True
+        elif "/redirect/" in self.path:
+            self.send_response(307)
+            self.send_header(
+                "Location", "http://litellm-mock-quality:9000/redirected/v1/chat/completions"
+            )
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            if "/timeout/" in self.path:
+                time.sleep(3)
+            self.respond(
+                200,
+                {
+                    "id": "synthetic-completion",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": body.get("model"),
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "synthetic response"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                },
+            )
+
+    def tool_completion(self, body: dict[str, Any]) -> None:
+        """Stateless two-turn exchange whose final answer requires the exact tool pair."""
+        call_id = "call-" + str(body.get("model"))
+        messages = body.get("messages", [])
+        has_result = any(message.get("role") == "tool" for message in messages)
+        if has_result:
+            try:
+                assistant, tool = messages[-2:]
+                call = assistant["tool_calls"][0]
+                valid = (
+                    assistant["role"] == "assistant" and tool["role"] == "tool"
+                    and len(assistant["tool_calls"]) == 1
+                    and call["id"] == tool["tool_call_id"] == call_id
+                    and call["type"] == "function"
+                    and call["function"]["name"] == TOOL_NAME
+                    and json.loads(call["function"]["arguments"]) == TOOL_ARGUMENTS
+                    and json.loads(tool["content"]) == {
+                        "ok": True, "data": {"version": 3, "title": "古桥"},
+                    }
+                )
+            except (KeyError, ValueError, TypeError, IndexError):
+                valid = False
+            if not valid:
+                self.respond(400, {"error": {"message": "synthetic tool pair mismatch"}})
+                return
+            message = {"role": "assistant", "content": "synthetic tools completed"}
+            reason = "stop"
+            usage = {"prompt_tokens": 19, "completion_tokens": 5, "total_tokens": 24}
+        else:
+            message = {
+                "role": "assistant", "content": None,
+                "tool_calls": [{
+                    "id": call_id, "type": "function",
+                    "function": {
+                        "name": TOOL_NAME,
+                        "arguments": json.dumps(TOOL_ARGUMENTS, ensure_ascii=False),
+                    },
+                }],
+            }
+            reason = "tool_calls"
+            usage = {"prompt_tokens": 13, "completion_tokens": 3, "total_tokens": 16}
+        self.respond(200, {
+            "id": "synthetic-tools-final" if has_result else "synthetic-tools-call",
+            "object": "chat.completion", "created": 1, "model": body.get("model"),
+            "choices": [{"index": 0, "message": message, "finish_reason": reason}],
+            "usage": usage,
+        })
+
+    def film_completion(self, body: dict[str, Any]) -> None:
+        phase = "invalid"
+        count = None
+        try:
+            if self.path != "/n13-film/v1/chat/completions" or body.get("model") != FILM_MODEL:
+                raise ValueError("Unexpected synthetic film request")
+            messages = body["messages"]
+            tools = {item["function"]["name"] for item in body["tools"]}
+            if not {FILM_MATERIALS, FILM_PROPOSE}.issubset(tools):
+                raise ValueError("Expected the current complete-film tool scope")
+            latest = next(message for message in reversed(messages) if message["role"] == "user")
+            [(title, count)] = [shape for label, shape in FILM_SHAPES.items()
+                                if label in latest["content"]]
+            if messages[-1]["role"] == "user":
+                phase = "materials"
+                name, call_id, arguments = FILM_MATERIALS, FILM_MATERIALS_CALL, {}
+            else:
+                if messages[-1].get("tool_call_id") != FILM_MATERIALS_CALL:
+                    raise ValueError("The plan requires its own actual materials tool receipt")
+                receipt = json.loads(messages[-1]["content"])
+                if receipt["ok"] is not True:
+                    raise ValueError("Material eligibility check failed")
+                [source] = [item["source"] for item in receipt["data"]["items"]
+                            if item["name"] == FILM_STILL and item["media_kind"] == "image"]
+                if source["kind"] != "asset_version":
+                    raise ValueError("Expected the fixed adopted private still")
+                for field in ("asset_id", "asset_version_id", "asset_version_reference_id"):
+                    UUID(source[field])
+                phase = "propose"
+                name, call_id = FILM_PROPOSE, "institution-film-proposal"
+                arguments = {"complete_film": {"title": title, "episodes": [
+                    {
+                        "episode_number": number,
+                        "title": f"灯下印记 · 第 {number} 集",
+                        "story_markdown": (
+                            f"# Episode {number} — 灯下印记\n"
+                            "## Scene 1 — 河岸 / 夜\n"
+                            "### Shot 1 — wide\nVisual: 蓝色静图展示灯影映水。\nDuration: 2"
+                        ),
+                        "clips": [{"source": source, "duration_seconds": 2,
+                                   "subtitle": f"第 {number} 集，灯影映水。"}],
+                    } for number in range(1, count + 1)
+                ]}, "max_provider_calls": 0}
+        except (KeyError, TypeError, ValueError, StopIteration):
+            response = (422, {"error": {"message": "Synthetic film scenario mismatch"}})
+        else:
+            response = (200, {
+                "id": f"synthetic-film-{phase}", "object": "chat.completion", "created": 1,
+                "model": FILM_MODEL, "choices": [{
+                    "index": 0, "finish_reason": "tool_calls", "message": {
+                        "role": "assistant", "content": None, "tool_calls": [{
+                            "id": call_id, "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(arguments)},
+                        }],
+                    },
+                }], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            })
+        with LOCK:
+            FILM_EVENTS.append({
+                "kind": "text", "phase": phase, "path": self.path,
+                "model": body.get("model"), "episode_count": count,
+            })
+        self.respond(*response)
+
+
+if __name__ == "__main__":
+    Thread(
+        target=ThreadingHTTPServer(("0.0.0.0", 9001), Handler).serve_forever, daemon=True
+    ).start()
+    ThreadingHTTPServer(("0.0.0.0", 9000), Handler).serve_forever()

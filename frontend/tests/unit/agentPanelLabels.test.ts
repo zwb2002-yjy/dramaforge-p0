@@ -1,0 +1,15 @@
+import { describe, expect, it } from "vitest";
+
+import { agentTurnFailureMessage } from "../../src/features/director/agentPanelLabels";
+
+describe("agent turn failure labels", () => {
+  it("explains a strict-window option rejection instead of the generic fallback", () => {
+    const message = agentTurnFailureMessage("DIRECTOR_TOKEN_OPTION_UNSUPPORTED");
+    expect(message).toContain("生成选项");
+    expect(message).not.toContain("请检查文本模型连接");
+  });
+
+  it("keeps the generic fallback for a reason without a label", () => {
+    expect(agentTurnFailureMessage("SOMETHING_NEW")).toContain("SOMETHING_NEW");
+  });
+});

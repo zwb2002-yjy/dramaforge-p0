@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -23,7 +22,6 @@ from app.director.editing_suggestion import (
     EditingDirectorSuggestionContext,
     EditingDirectorSuggestionRequest,
     EditingDirectorSuggestionService,
-    EditingProactiveSuggestionRequest,
 )
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.editing.adapter import EditingAdapter
@@ -31,23 +29,11 @@ from app.editing.models import EditSession
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.models import ProductionGraph
 from app.production.service import GraphService
-from app.shared.base import Base
 from app.shared.enums import ProjectStage
 from app.shared.errors import ConflictError, ForbiddenError, NotFoundError, ValidationAppError
 from app.shared.security import hash_password
 from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-
-@pytest.fixture
-async def session() -> AsyncGenerator[AsyncSession, None]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-    async with factory() as db_session:
-        yield db_session
-    await engine.dispose()
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def _seed(
@@ -78,8 +64,7 @@ async def _seed(
     await session.flush()
     from app.access.models import ProjectCreativeProfile
 
-    session.add(ProjectCreativeProfile(project_id=project.id, start_type="FREE",
-                                       director_autonomy="ASSIST"))
+    session.add(ProjectCreativeProfile(project_id=project.id, start_type="FREE"))
     await session.flush()
     episode = Episode(project_id=project.id, episode_number=1, title="E1", synopsis="")
     session.add(episode)
@@ -135,7 +120,7 @@ async def _seed(
         graph_node_id=node.id,
         idempotency_key=f"suggestion:{uuid4().hex}",
         input_hash="a" * 64,
-        status="completed",
+        status="queued",
         input_snapshot={"shot_id": str(shot.id), "stage": "video"},
         output_summary={"source": "test"},
         created_by=user.id,
@@ -156,6 +141,7 @@ async def _seed(
     session.add(artifact)
     await session.flush()
     run.result_artifact_id = artifact.id
+    run.status = "completed"
     shot.formal_video_artifact_id = artifact.id
     operation = ProviderOperation(
         node_run_id=run.id,
@@ -328,6 +314,60 @@ async def test_server_truth_context_and_one_pending_proposal(session: AsyncSessi
     assert graph.version == 1
     assert run.status == "completed"
     assert operation.status == "succeeded"
+
+
+@pytest.mark.usefixtures("configured_director_runtime")
+async def test_editing_text_checks_the_actual_saved_subtitle_scope_before_submission(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.director.invocation_models import DirectorInvocation
+    from app.director.text_transport import DirectorTextRuntimeAdapter
+    from app.editing.timeline_schema import timeline_hash
+    from app.providers.model_profiles.orm import ProductionModelProfile
+    from app.providers.model_profiles.slots import ModelSlot
+    from tests.unit.test_director_text_transport import MODEL_ID, _registry
+
+    project, edit, user, *_ = await _seed(session)
+    session.add(ProductionModelProfile(
+        workspace_id=project.workspace_id, project_id=project.id, name="Editing text",
+        version=1, is_default=False, created_by=user.id, updated_by=user.id,
+        bindings={str(ModelSlot.PLANNING_STORYBOARD): {
+            "model_id": MODEL_ID, "native_options": {}, "enabled": True,
+        }},
+    ))
+    await session.commit()
+    expected_hash = timeline_hash(edit.timeline)
+    gates: list[tuple[UUID, int, str]] = []
+    provider_calls = 0
+
+    async def denied_save_context(_session, **kwargs):
+        gates.append((
+            kwargs["edit_session_id"], kwargs["timeline_version"], kwargs["timeline_hash"],
+        ))
+        raise ValidationAppError(
+            "Saved subtitle origin is denied", details={"code": "SOURCE_USE_BLOCKED"},
+        )
+
+    async def handler(_request):
+        nonlocal provider_calls
+        provider_calls += 1
+        pytest.fail("A denied saved subtitle must never be sent")
+
+    monkeypatch.setattr(
+        "app.director.story_text_sources.read_applied_edit_sources", denied_save_context,
+    )
+    service = EditingDirectorSuggestionService(
+        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+    )
+    with pytest.raises(ValidationAppError) as denied:
+        await service.suggest(
+            project_id=project.id, session_id=edit.id, actor=user, request=_request(edit.version),
+        )
+    assert denied.value.details["code"] == "SOURCE_USE_BLOCKED"
+    assert gates == [(edit.id, edit.version, expected_hash)]
+    assert provider_calls == 0
+    assert await session.scalar(select(func.count(DirectorInvocation.id))) == 0
+    assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
 
 
 def test_client_cannot_inject_server_timeline_or_execution_fields() -> None:
@@ -530,6 +570,7 @@ async def test_invalid_candidate_or_plan_fails_closed(
 async def test_cross_project_session_is_rejected(session: AsyncSession) -> None:
     project, edit_session, user, _shot, _asset, _graph, _run, _operation = await _seed(session)
     project_b = await ProjectService(session).create_project(
+        work_type="serial_comic",
         workspace_id=project.workspace_id,
         name="Other Project",
         aspect_ratio="16:9",
@@ -627,40 +668,6 @@ async def test_same_project_reuses_project_thread_and_creates_two_proposals(
     assert {proposal.thread_id for proposal in proposals} == {threads[0].id}
     assert {proposal.scope_type for proposal in proposals} == {"edit_session"}
     assert {proposal.scope_entity_id for proposal in proposals} == {edit_session.id}
-
-
-def test_proactive_request_forbids_user_instruction() -> None:
-    with pytest.raises(ValueError):
-        EditingProactiveSuggestionRequest.model_validate(
-            {
-                "expected_session_version": 1,
-                "request_key": f"editing-proactive:{uuid4()}",
-                "user_instruction": "客户端不能上传",
-            }
-        )
-
-
-@pytest.mark.asyncio
-async def test_proactive_suggestion_works_without_instruction(
-    session: AsyncSession,
-) -> None:
-    project, edit_session, user, _shot, _asset, _graph, _run, _operation = await _seed(session)
-    result = await EditingDirectorSuggestionService(
-        session,
-        transport=DeterministicEditingDirectorSuggestionTransport(),
-    ).suggest_proactive(
-        project_id=project.id,
-        session_id=edit_session.id,
-        actor=user,
-        request=EditingProactiveSuggestionRequest(
-            expected_session_version=edit_session.version,
-            request_key=f"editing-proactive:{uuid4()}",
-        ),
-    )
-    assert result.candidate.base_session_version == edit_session.version
-    assert result.proposal_id
-    assert result.item_id
-    assert await _proposal_counts(session, project.id) == (1, 1, 1)
 
 
 @pytest.mark.asyncio
@@ -782,28 +789,4 @@ async def test_repair_routing_stale_version_fails_closed(session: AsyncSession) 
                 user_instruction="需要补拍",
             ),
         )
-    assert await _proposal_counts(session, project.id) == before
-
-
-@pytest.mark.asyncio
-async def test_manual_mode_rejects_proactive_editing_before_transport(session):
-    from app.access.models import ProjectCreativeProfile
-    from app.director.editing_suggestion import EditingProactiveSuggestionRequest
-    from sqlalchemy import select
-
-    project, edit_session, user, *_ = await _seed(session)
-    profile = await session.scalar(select(ProjectCreativeProfile).where(
-        ProjectCreativeProfile.project_id == project.id))
-    profile.director_autonomy = "MANUAL"
-    await session.flush()
-    before = await _proposal_counts(session, project.id)
-    with pytest.raises(ValidationAppError) as disabled:
-        await EditingDirectorSuggestionService(
-            session, transport=DeterministicEditingDirectorSuggestionTransport(),
-        ).suggest_proactive(
-            project_id=project.id, session_id=edit_session.id, actor=user,
-            request=EditingProactiveSuggestionRequest(expected_session_version=edit_session.version,
-                                                       request_key="manual:editing"),
-        )
-    assert disabled.value.details["code"] == "DIRECTOR_PROACTIVE_DISABLED"
     assert await _proposal_counts(session, project.id) == before

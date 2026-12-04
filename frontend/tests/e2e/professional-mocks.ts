@@ -2,8 +2,8 @@
  * Shared Playwright API mock for the professional V1 E2E suites (P10-07).
  *
  * Mirrors the professional pages' API surface: scene workspace, production
- * snapshot/shots, workbench assets/experiments/review/director board/OpenCut,
- * change proposals, and professional shot dispatch. No backend required.
+ * snapshot/shots, workbench assets/review/OpenCut, and
+ * professional shot dispatch. No backend required.
  */
 import type { Page, Route } from "@playwright/test";
 
@@ -30,6 +30,10 @@ type EditingClip = {
   subtitle: string;
   audio_id: string | null;
   transition: Record<string, unknown> | null;
+  source_in_seconds?: number | string;
+  source_out_seconds?: number | string | null;
+  audio_volume?: number;
+  muted?: boolean;
 };
 
 type EditingTimeline = {
@@ -64,12 +68,9 @@ type EditingMockState = {
 
 export type ProfessionalMockState = {
   assets: Array<Record<string, unknown>>;
-  experiments: Array<Record<string, unknown>>;
   candidates: Array<Record<string, unknown>>;
   annotations: Array<Record<string, unknown>>;
   revisions: Array<Record<string, unknown>>;
-  proposals: Array<Record<string, unknown>>;
-  board: Record<string, unknown> | null;
   shotVersion: number;
   formalKeyframeArtifactId: string | null;
   formalVideoArtifactId: string | null;
@@ -77,7 +78,6 @@ export type ProfessionalMockState = {
   imagePrompt: string;
   videoPrompt: string;
   directorState: Record<string, unknown>;
-  directorAutonomy: "AUTO" | "ASSIST" | "MANUAL";
   editing: EditingMockState;
 };
 
@@ -408,15 +408,15 @@ function opencutManifest() {
   };
 }
 
-export async function installProfessionalMock(page: Page): Promise<ProfessionalMockState> {
+export async function installProfessionalMock(
+  page: Page,
+  { preparedFilmFingerprint = "a".repeat(64) }: { preparedFilmFingerprint?: string } = {},
+): Promise<ProfessionalMockState> {
   const state: ProfessionalMockState = {
     assets: [],
-    experiments: [],
     candidates: [],
     annotations: [],
     revisions: [],
-    proposals: [],
-    board: null,
     shotVersion: 1,
     formalKeyframeArtifactId: null,
     formalVideoArtifactId: null,
@@ -424,7 +424,6 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
     imagePrompt: "close up",
     videoPrompt: "locked",
     directorState: {},
-    directorAutonomy: "ASSIST",
     editing: {
       session: initialEditingSession(),
       created: false,
@@ -432,6 +431,9 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
       suggestionResponses: [],
     },
   };
+  // A completed mock candidate must have a durable receipt for its exact
+  // submitted command. Unknown keys still return 404 and never trigger a retry.
+  const executionReceipts = new Map<string, { stage: string; receipt: Record<string, unknown> }>();
   await page.addInitScript((workspaceId) => {
     sessionStorage.setItem("dramaforge.selected-workspace-id", workspaceId);
   }, WORKSPACE_ID);
@@ -443,6 +445,15 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
     }
     const method = request.method();
     const path = url.pathname;
+    if (method === "GET" && /^\/api\/v1\/projects\/[^/]+\/shots\/[^/]+\/references$/.test(path)) {
+      return json(route, []);
+    }
+    if (
+      request.method() === "POST" &&
+      /^\/api\/v1\/projects\/[^/]+\/shots\/[^/]+\/references\/resolve$/.test(path)
+    ) {
+      return json(route, []);
+    }
     const body = request.postDataJSON?.() ?? {};
     state.editing.requests.push({ method, path, body: clone(body) });
     if (path === "/health") return json(route, { status: "ok", db: "up" });
@@ -450,6 +461,13 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
       if (method !== "GET") throw new Error("CSRF token fetch must use GET");
       assertExactJson(body, {}, "CSRF token request body");
       return json(route, { csrf_token: "csrf-e2e" });
+    }
+    if (path === "/api/v1/auth/me" && method === "GET") {
+      return json(route, {
+        id: "director-owner",
+        email: "owner@example.test",
+        display_name: "项目创作者",
+      });
     }
     if (path === `/api/v1/projects/${PROJECT_ID}` && method === "GET") {
       return json(route, {
@@ -464,11 +482,6 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         creative_profile: {
           id: "profile-professional",
           project_id: PROJECT_ID,
-          start_type: "FREE",
-          created_from_template_key: null,
-          template_version: null,
-          template_contract_hash: null,
-          director_autonomy: state.directorAutonomy,
           selected_genre: null,
           selected_style_ids: [],
           selected_skill_ids: [],
@@ -496,9 +509,58 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
           formal_keyframe_count: 2,
           formal_video_count: 2,
           risk_count: 0,
+          pending_review_count: 0,
+          generating_count: 0,
+          failed_count: 0,
+          unknown_count: 0,
           representative_artifact: null,
         },
       ]);
+    }
+    if (path.endsWith("/workbench") && method === "GET") {
+      const shotId = path.split("/").at(-2) ?? SHOT_ID;
+      return json(route, {
+        shot: workspaceShot(state, state.shotVersion, shotId, shotId === SHOT_ID ? 1 : 2),
+        references: [],
+        candidates: shotId === SHOT_ID ? clone(state.candidates) : [],
+        trace: [],
+        old_version_warnings: [],
+      });
+    }
+    if (path.endsWith("/batch-production/preview") && method === "GET") {
+      // "补齐" preview: the first shot follows the mock's formal facts; the
+      // second has no saved model choice so it stays blocked.
+      const stage = url.searchParams.get("stage") === "video" ? "video" : "image_keyframe";
+      const first =
+        stage === "image_keyframe"
+          ? state.formalKeyframeArtifactId
+            ? { disposition: "skipped", reason: "ALREADY_FORMAL" }
+            : { disposition: "ready", reason: null }
+          : state.formalVideoArtifactId
+            ? { disposition: "skipped", reason: "ALREADY_FORMAL" }
+            : state.formalKeyframeArtifactId
+              ? { disposition: "ready", reason: null }
+              : { disposition: "skipped", reason: "FORMAL_KEYFRAME_REQUIRED" };
+      const items = [
+        { shot_id: SHOT_ID, scene_id: SCENE_ID, shot_number: 1, ...first },
+        {
+          shot_id: SECOND_SHOT_ID,
+          scene_id: SCENE_ID,
+          shot_number: 2,
+          disposition: "blocked",
+          reason: "MODEL_BINDING_MISSING",
+        },
+      ];
+      return json(route, {
+        project_id: PROJECT_ID,
+        scene_id: url.searchParams.get("scene_id"),
+        stage,
+        fingerprint: (stage === "video" ? "v" : "k").repeat(64),
+        ready_count: items.filter((item) => item.disposition === "ready").length,
+        skipped_count: items.filter((item) => item.disposition === "skipped").length,
+        blocked_count: items.filter((item) => item.disposition === "blocked").length,
+        items,
+      });
     }
     if (path.endsWith("/workspace") && method === "GET") {
       return json(route, {
@@ -519,6 +581,27 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         ],
         references: { [SHOT_ID]: [], [SECOND_SHOT_ID]: [] },
         candidates: { [SHOT_ID]: clone(state.candidates), [SECOND_SHOT_ID]: [] },
+        overview: {
+          [SHOT_ID]: {
+            pending_review: state.candidates.some(
+              (candidate) =>
+                candidate.artifact_id &&
+                candidate.artifact_id !== state.formalKeyframeArtifactId &&
+                candidate.artifact_id !== state.formalVideoArtifactId &&
+                !candidate.review_allowed &&
+                candidate.review_decision !== "rejected",
+            ),
+            generating: false,
+            generation_failed: false,
+            outcome_unknown: false,
+          },
+          [SECOND_SHOT_ID]: {
+            pending_review: false,
+            generating: false,
+            generation_failed: false,
+            outcome_unknown: false,
+          },
+        },
         trace: {
           [SHOT_ID]: [
             {
@@ -574,30 +657,56 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
           409,
         );
       }
+      const stage = String(body.stage);
       return json(route, {
-        plan: { accepted_approximations: [] },
         plan_fingerprint: "a".repeat(64),
+        compiler_contract_preview: {
+          compile_level: "provider_contract",
+          readiness: "contract_validated",
+          transport_verified: false,
+          account_verified: false,
+          wire_fingerprint: "b".repeat(64),
+          redacted_wire: {
+            model_id: "provider/mock-v1",
+            operation: stage === "video" ? "video.generate" : "image.generate",
+            wire_request: {
+              prompt: stage === "video" ? state.videoPrompt : state.imagePrompt,
+              ...(stage === "video" ? { duration: 5 } : {}),
+            },
+          },
+          effective_options: stage === "video" ? { duration_seconds: 5 } : {},
+          errors: [],
+          warnings: ["MEDIA_BYTES_NOT_VERIFIED", "ACCOUNT_NOT_CHECKED"],
+        },
+        plan: {
+          project_id: PROJECT_ID,
+          shot_id: SHOT_ID,
+          expected_shot_version: state.shotVersion,
+          stage,
+          mode_id: body.mode_id,
+          prompt: stage === "video" ? state.videoPrompt : state.imagePrompt,
+          resolved_model: { status: "RESOLVED", resolved_model_id: "provider/mock-v1" },
+          planned_references: [],
+          capability_gaps: [],
+          accepted_approximations: [],
+          duration_seconds: stage === "video" ? 5 : null,
+          effective_options: stage === "video" ? { duration_seconds: 5 } : {},
+        },
       });
     }
     if (path.endsWith("/executions/receipt") && method === "GET") {
-      return json(route, { code: "NOT_FOUND", detail: "no committed receipt" }, 404);
+      const key = url.searchParams.get("idempotency_key") ?? "";
+      const stage = url.searchParams.get("stage");
+      const existing = executionReceipts.get(key);
+      return existing && existing.stage === stage
+        ? json(route, existing.receipt)
+        : json(route, { code: "NOT_FOUND", detail: "no committed receipt" }, 404);
     }
     if (
       path.includes("/director/runtime/shots/") &&
       path.endsWith("/executions") &&
       method === "POST"
     ) {
-      if (state.directorAutonomy !== "AUTO") {
-        return json(
-          route,
-          {
-            code: "CONFLICT",
-            detail: "One-shot Director execution requires AUTO mode",
-            details: { code: "DIRECTOR_AUTO_REQUIRED", manual_ok: true },
-          },
-          409,
-        );
-      }
       return json(route, {
         id: "99999999-9999-4999-8999-999999999999",
         project_id: PROJECT_ID,
@@ -606,6 +715,9 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
     }
     if (path.includes("/director/turns") && method === "GET") return json(route, []);
     if (path.endsWith("/executions") && method === "POST") {
+      if (body.compiler_wire_fingerprint !== "b".repeat(64)) {
+        return json(route, { code: "COMPILER_WIRE_CONFIRMATION_REQUIRED" }, 422);
+      }
       if (body.expected_shot_version !== state.shotVersion) {
         return json(
           route,
@@ -627,16 +739,43 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
             status: "completed",
             artifact_type: "image",
             mime_type: "image/png",
+            review_allowed: true,
+            review_decision_id: "88888888-8888-4888-8888-888888888888",
+            review_node_run_id: "99999999-8888-4777-8666-555555555555",
+            review_artifact_id: "aaaaaaaa-8888-4777-8666-555555555555",
+          },
+        ];
+      } else if (body.stage === "video") {
+        state.candidates = [
+          {
+            artifact_id: "candidate-video-1",
+            node_run_id: "run-video-1",
+            node_key: "video",
+            stage: "video",
+            status: "completed",
+            artifact_type: "video",
+            mime_type: "video/mp4",
+            review_allowed: true,
+            review_decision_id: "77777777-8888-4777-8666-555555555555",
+            review_node_run_id: "66666666-8888-4777-8666-555555555555",
+            review_artifact_id: "bbbbbbbb-8888-4777-8666-555555555555",
           },
         ];
       }
-      return json(route, {
-        node_run_id: "run-keyframe-1",
+      const operationKey = request.headers()["idempotency-key"];
+      if (!operationKey) throw new Error("Mock production creates require an Idempotency-Key");
+      const receipt = {
+        node_run_id: body.stage === "video" ? "run-video-1" : "run-keyframe-1",
         graph_id: "graph-1",
         graph_version_id: "version-graph-1",
         status: "queued",
         plan_fingerprint: "a".repeat(64),
+      };
+      executionReceipts.set(operationKey, {
+        stage: String(body.stage),
+        receipt: { ...receipt, status: "completed" },
       });
+      return json(route, receipt);
     }
     if (path.endsWith("/formal-keyframe") && method === "POST") {
       if (body.expected_shot_version !== state.shotVersion) {
@@ -678,6 +817,18 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         version: state.shotVersion,
       });
     }
+    if (path.endsWith("/production-summary"))
+      return json(route, {
+        project_id: PROJECT_ID,
+        total_runs: 0,
+        completed_runs: 0,
+        running_runs: 0,
+        failed_runs: 0,
+        artifact_count: 0,
+        recent_failures: [],
+        has_more_failures: false,
+        stages: [],
+      });
     if (path.endsWith("/snapshot")) {
       return json(route, {
         project_id: PROJECT_ID,
@@ -707,10 +858,57 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         },
       ]);
     }
+    if (
+      method === "GET" &&
+      (path === "/api/v1/provider-plugins" ||
+        path.endsWith("/provider-connections") ||
+        path.endsWith("/model-profiles"))
+    )
+      return json(route, []);
     if (path === "/api/v1/model-slots") return json(route, []);
     if (path.endsWith("/model-bindings/effective")) return json(route, []);
+    if (path.endsWith("/execution-models/preflight")) {
+      return json(route, {
+        project_id: PROJECT_ID,
+        ready: true,
+        stages: [
+          {
+            stage: "image_keyframe",
+            slot: "visual.keyframe",
+            purpose: "keyframe",
+            ready: true,
+            source: "project_profile",
+            requested_model_id: "provider/model-b",
+            resolved_model_id: "provider/model-b",
+            provider_model_binding_id: "77777777-7777-4777-8777-777777777777",
+            reason: null,
+          },
+          {
+            stage: "video",
+            slot: "video.shot",
+            purpose: "video",
+            ready: true,
+            source: "project_profile",
+            requested_model_id: "provider/model-b",
+            resolved_model_id: "provider/model-b",
+            provider_model_binding_id: "77777777-7777-4777-8777-777777777777",
+            reason: null,
+          },
+        ],
+      });
+    }
     if (path.endsWith("/model-profile") && method === "GET") {
-      return json(route, { id: "project-profile", name: "当前项目", bindings: {}, version: 1 });
+      return json(route, {
+        id: null,
+        project_id: PROJECT_ID,
+        workspace_id: WORKSPACE_ID,
+        version: 0,
+        initialized: false,
+        migration_state: "ready",
+        media: { image: null, video: null, voice: null },
+        bindings: {},
+        configuration_conflicts: [],
+      });
     }
     if (path.endsWith("/assets") && method === "GET") return json(route, state.assets);
     if (path.endsWith("/assets") && method === "POST") {
@@ -751,72 +949,8 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
         revision_number: revision.revision_number,
       });
     }
-    if (path.endsWith("/change-proposals") && method === "POST") {
-      const proposal = {
-        id: `proposal-${state.proposals.length + 1}`,
-        shot_id: SHOT_ID,
-        summary: body.summary,
-        base_shot_version: body.expected_version,
-        replacement_payload: body.replacement_payload,
-        affected_node_keys: body.affected_node_keys,
-        reusable_artifact_ids: body.reusable_artifact_ids,
-        status: "awaiting_confirmation",
-        confirmed_revision_id: null,
-        created_at: new Date().toISOString(),
-        confirmed_at: null,
-      };
-      state.proposals.push(proposal);
-      return json(
-        route,
-        {
-          proposal,
-          impact: {
-            affected_shot_ids: [SHOT_ID],
-            invalidated_node_keys: body.affected_node_keys,
-            reusable_artifact_ids: body.reusable_artifact_ids,
-          },
-        },
-        201,
-      );
-    }
-    if (path.includes("/change-proposals/") && path.endsWith("/confirm"))
-      return json(route, { status: "applied" });
-    if (path.endsWith("/experiments") && method === "GET") return json(route, state.experiments);
-    if (path.endsWith("/experiments") && method === "POST") {
-      const experiment = {
-        id: `experiment-${state.experiments.length + 1}`,
-        project_id: PROJECT_ID,
-        source_shot_id: body.source_shot_id,
-        name: body.name,
-        branch_type: "model_experiment",
-        status: "draft",
-        source_artifact_ids: [],
-        parameters: body.parameters ?? {},
-        selected_model: body.selected_model,
-        candidate_artifact_ids: ["candidate-video-1"],
-        comparison: { run_states: [] },
-        created_at: new Date().toISOString(),
-        decided_at: null,
-      };
-      state.experiments.push(experiment);
-      return json(route, experiment, 201);
-    }
-    if (path.includes("/experiments/") && path.endsWith("/start") && method === "POST") {
-      const experiment = state.experiments.find((item) => path.includes(String(item.id)));
-      if (experiment) {
-        experiment.status = "running";
-        experiment.comparison = { run_states: [{ run_id: "run-exp-1", status: "completed" }] };
-      }
-      return json(route, { status: "queued", run_ids: ["run-exp-1"] });
-    }
-    if (path.includes("/experiments/") && path.endsWith("/decision") && method === "POST") {
-      const experiment = state.experiments.find((item) => path.includes(String(item.id)));
-      if (experiment) {
-        experiment.status = String(body.decision === "accepted" ? "accepted" : "rejected");
-        experiment.decided_at = new Date().toISOString();
-      }
-      return json(route, { status: "decided" });
-    }
+    if (path.endsWith("/production-history/candidate-branches") && method === "GET")
+      return json(route, { items: [], next_cursor: null });
     if (path.endsWith("/annotations") && method === "GET") return json(route, state.annotations);
     if (path.endsWith("/annotations") && method === "POST") {
       const annotation = {
@@ -840,20 +974,6 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
       state.annotations.push(annotation);
       return json(route, annotation, 201);
     }
-    if (path.endsWith("/director-board") && method === "GET") return json(route, state.board);
-    if (path.endsWith("/director-board") && method === "PUT") {
-      state.board = {
-        id: "board-1",
-        shot_id: SHOT_ID,
-        mode: body.mode,
-        camera: body.camera,
-        characters: body.characters,
-        scene: body.scene,
-        version: 1,
-        updated_at: new Date().toISOString(),
-      };
-      return json(route, state.board);
-    }
     if (path === "/api/v1/projects/" + PROJECT_ID + "/opencut-manifest") {
       if (method !== "GET") throw new Error("formal OpenCut manifest must use GET");
       assertExactJson(body, {}, "OpenCut manifest body");
@@ -862,6 +982,96 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
 
     const editSessionsPath = "/api/v1/projects/" + PROJECT_ID + "/edit-sessions";
     const editSessionPath = editSessionsPath + "/" + EDIT_SESSION_ID;
+
+    if (path === editSessionPath + "/final-films" && method === "GET") {
+      return json(route, []);
+    }
+
+    if (
+      path === "/api/v1/projects/" + PROJECT_ID + "/final-film/prepare-preview" &&
+      method === "POST"
+    ) {
+      return json(route, {
+        project_id: PROJECT_ID,
+        edit_session_id: EDIT_SESSION_ID,
+        timeline_version: state.editing.session.version,
+        preparation_fingerprint: "a".repeat(64),
+        blockers: [],
+        reuse: [],
+        operations: [],
+        max_external_model_operations: 0,
+      });
+    }
+    if (path === "/api/v1/projects/" + PROJECT_ID + "/final-film/prepare" && method === "POST") {
+      assertExactJson(
+        body,
+        {
+          edit_session_id: EDIT_SESSION_ID,
+          expected_timeline_version: state.editing.session.version,
+          preparation_fingerprint: "a".repeat(64),
+          command_authorization_ids: [],
+        },
+        "Final Film prepare body",
+      );
+      return json(route, {
+        project_id: PROJECT_ID,
+        edit_session_id: EDIT_SESSION_ID,
+        timeline_version: state.editing.session.version,
+        shot_ids: [SHOT_ID, SECOND_SHOT_ID],
+        node_run_ids: [],
+        preparation_fingerprint: preparedFilmFingerprint,
+        status: "queued",
+      });
+    }
+
+    if (path === "/api/v1/projects/" + PROJECT_ID + "/final-film/render" && method === "POST") {
+      assertExactJson(
+        body,
+        {
+          edit_session_id: EDIT_SESSION_ID,
+          expected_timeline_version: state.editing.session.version,
+          name: "V1 Final Film",
+        },
+        "Final Film render body",
+      );
+      const expectedKey = `final-${EDIT_SESSION_ID}-${state.editing.session.version}-${preparedFilmFingerprint}`;
+      if ((await request.headerValue("idempotency-key")) !== expectedKey) {
+        throw new Error("Final Film render must use the frozen preparation identity");
+      }
+      return json(route, {
+        project_id: PROJECT_ID,
+        edit_session_id: EDIT_SESSION_ID,
+        timeline_version: state.editing.session.version,
+        node_run_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        attempt_no: 1,
+        status: "completed",
+        result: {
+          project_id: PROJECT_ID,
+          edit_session_id: EDIT_SESSION_ID,
+          timeline_version: state.editing.session.version,
+          export_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          artifact_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          node_run_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          provider_operation_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          format: "dramaforge-final-film-v1",
+          status: "completed",
+          duration_seconds: "9",
+          shot_count: 2,
+          timeline_clip_count: 2,
+          composite_artifact_ids: ["artifact-video-1", "artifact-video-2"],
+          source_commit: "e2e",
+          mime_type: "video/mp4",
+          byte_size: 9000,
+          storage_state: "available",
+          content_hash: "b".repeat(64),
+          formal_references: [],
+          subtitle_artifact_id: null,
+          subtitle_content_hash: null,
+          subtitle_byte_size: 0,
+          subtitle_cue_count: 0,
+        },
+      });
+    }
 
     if (path === editSessionsPath && method === "POST") {
       if (state.editing.created) throw new Error("EditSession creation must happen exactly once");
@@ -884,8 +1094,17 @@ export async function installProfessionalMock(page: Page): Promise<ProfessionalM
       if ((await request.headerValue("x-csrf-token")) !== "csrf-e2e") {
         throw new Error("EditSession timeline save must carry the fetched CSRF token");
       }
-      assertExactKeys(body, ["timeline"], "EditSession timeline save body");
+      assertExactKeys(
+        body,
+        ["expected_session_version", "timeline"],
+        "EditSession timeline save body",
+      );
       const timeline = (body as { timeline?: unknown }).timeline;
+      const expectedVersion = (body as { expected_session_version?: unknown })
+        .expected_session_version;
+      if (expectedVersion !== state.editing.session.version) {
+        throw new Error("EditSession timeline save must target the loaded session version");
+      }
       assertExactKeys(timeline, ["clips", "metadata"], "EditSession timeline payload");
       assertNoProductionLineage(body);
       assertExactJson(

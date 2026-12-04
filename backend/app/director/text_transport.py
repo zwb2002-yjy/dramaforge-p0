@@ -2,32 +2,276 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretBytes, ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.egress_admission import AdmissionDecision, EgressAdmission
 from app.access.models import Project, User
+from app.contracts.agent import AgentMessage, AgentModelResponse
 from app.director.context_builder import DirectorContextBuilder
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
+from app.director.research_request import RESEARCH_SCOPE, ResearchRequest
 from app.director.text_model import CapabilityTextModel, TextModelPort
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import ACTIVE_TURN_STATUSES, DirectorTurnService
 from app.providers.capabilities import Capability
 from app.providers.contracts.common import ExecutionContext, GenerationStatus, ProviderCreateResult
-from app.providers.contracts.text import TextGenerateRequest, TextMessage
-from app.providers.model_profiles.resolver import ModelBindingResolver
+from app.providers.contracts.text import (
+    TEXT_CONTEXT_BUDGET_ERRORS,
+    TextContextBudgetReceipt,
+    TextContextContract,
+    TextGenerateRequest,
+    TextMessage,
+)
+from app.providers.model_profiles.resolver import (
+    ModelBindingResolver,
+    lock_text_profile,
+    resolve_text_destination,
+)
 from app.providers.model_profiles.slots import ModelSlot
-from app.providers.registry import ModelRegistry
+from app.providers.registry import ModelRegistry, RegisteredModel
 from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
+
+
+async def director_egress_decision(
+    session: AsyncSession, *, project: Project, resolution: dict[str, object],
+    vision: bool = False,
+) -> AdmissionDecision:
+    """Order the durable submission marker against policy writes, including the first one."""
+    await session.scalar(
+        select(Project.id).where(Project.id == project.id).with_for_update(read=True)
+    )
+    target = await resolve_text_destination(
+        session, workspace_id=project.workspace_id, resolution=resolution
+    )
+    if vision and (
+        target is None or target.processing_location not in {"local", "external"}
+        or not {"director_text", "vision_input"}.issubset(target.purposes)
+    ):
+        raise ValidationAppError("此模型尚未登记可处理图片的目的地",
+                                 details={"code": "VISION_DESTINATION_REQUIRED"})
+    return await EgressAdmission(session).decide(
+        project, purpose="director_text", destination_id=target.id if target else None,
+        required_purposes=["director_text", "vision_input"] if vision else None,
+        processing_location=target.processing_location if target else "unknown",
+    )
+
+
+async def preflight_text_context(
+    text_model: TextModelPort, *, request: TextGenerateRequest, model_id: str,
+) -> TextContextBudgetReceipt:
+    check = getattr(text_model, "preflight_context", None)
+    if not callable(check):
+        raise ValidationAppError("模型未提供可核验的窗口预检", details={
+            "code": "DIRECTOR_TOKEN_COUNTER_UNVERIFIED", "generation_submitted": False,
+        })
+    return TextContextBudgetReceipt.model_validate(await check(request=request, model_id=model_id))
+
+
+@dataclass
+class PreparedAgentTextRequest:
+    """Director-owned handle to the one provider request prepared by this bridge."""
+
+    payload: TextGenerateRequest
+
+    @property
+    def context_budget_receipt(self) -> TextContextBudgetReceipt | None:
+        return self.payload.context_budget_receipt
+
+    @context_budget_receipt.setter
+    def context_budget_receipt(self, receipt: TextContextBudgetReceipt) -> None:
+        self.payload.context_budget_receipt = receipt
+
+    def model_dump(self) -> dict[str, object]:
+        return self.payload.model_dump()
+
+    def wire_identity(self) -> str:
+        """Canonical digest of the outgoing wire content; the receipt is excluded.
+
+        A strict window counts one exact request, so a pass that rebuilds the
+        request from durable facts must prove it rebuilt the *same* wire before
+        reusing that counted receipt. This declared identity — not an ad-hoc
+        whole-object comparison — is what equals, and it can be recorded in
+        durable facts alongside the projection hash.
+        """
+        return hashlib.sha256(json.dumps(
+            self.payload.model_dump(), sort_keys=True, ensure_ascii=False,
+            separators=(",", ":"), allow_nan=False,
+        ).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class ResolvedAgentTextModel:
+    """A frozen, session-free text binding; no media dispatch surface."""
+
+    model_id: str
+    resolution: dict[str, object]
+    text_model: TextModelPort
+    native_options: dict[str, object]
+
+    @property
+    def context_budget(self) -> TextContextContract:
+        return TextContextContract.model_validate(self.resolution.get("text_context_budget") or {})
+
+    async def validate_current(self, session: AsyncSession, *, project: Project) -> None:
+        current = await resolve_agent_text_model(session, project=project)
+        if current.resolution != self.resolution:
+            raise ConflictError(
+                "The selected text model or connection revision changed",
+                details={"code": "DIRECTOR_AGENT_MODEL_STALE"},
+            )
+
+    def prepare_request(
+        self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
+        images: tuple[bytes, ...] = (),
+    ) -> PreparedAgentTextRequest:
+        wire = []
+        for message in messages:
+            value = message.model_dump(exclude={"tool_calls"}, exclude_none=True)
+            if message.tool_calls:
+                value["tool_calls"] = [{
+                    "id": call.call_id, "type": "function",
+                    "function": {"name": call.name, "arguments": canonical_json(call.arguments)},
+                } for call in message.tool_calls]
+            wire.append(TextMessage.model_validate(value))
+        if images:
+            current = next((m for m in reversed(wire) if m.role == "user"), None)
+            if current is None:
+                raise ValidationAppError("缺少本轮用户消息")
+            current.media_parts = [SecretBytes(png) for png in images]
+        return PreparedAgentTextRequest(TextGenerateRequest(
+            messages=wire, tools=tools, tool_choice="auto" if tools else None,
+            parallel_tool_calls=False if tools else None,
+            max_tokens=self.context_budget.reserved_output_tokens,
+            native_options=self.native_options,
+        ))
+
+    async def preflight_context(
+        self, request: PreparedAgentTextRequest,
+    ) -> TextContextBudgetReceipt:
+        return await preflight_text_context(
+            self.text_model, request=request.payload, model_id=self.model_id,
+        )
+
+    async def generate(
+        self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
+        project_id: UUID, workspace_id: UUID, actor_id: UUID,
+        turn_id: UUID, invocation_id: UUID, images: tuple[bytes, ...] = (),
+        prepared_request: PreparedAgentTextRequest | None = None,
+    ) -> AgentModelResponse:
+        result = await self.text_model.generate(
+            request=(prepared_request or self.prepare_request(
+                messages=messages, tools=tools, images=images,
+            )).payload,
+            model_id=self.model_id,
+            context=ExecutionContext(
+                trace_id=str(turn_id), operation_id=f"director-invocation:{invocation_id}",
+                project_id=str(project_id), workspace_id=str(workspace_id),
+                user_id=str(actor_id), idempotency_key=f"director-invocation:{invocation_id}",
+            ),
+        )
+        if result.status != GenerationStatus.SUCCEEDED:
+            raise ValidationAppError(
+                "Director Agent text request did not complete",
+                details={"code": (
+                    "DIRECTOR_AGENT_MODEL_UNKNOWN"
+                    if result.status == GenerationStatus.SUBMIT_UNKNOWN
+                    else "DIRECTOR_AGENT_MODEL_FAILED"
+                )},
+            )
+        metadata = result.provider_metadata
+        reported_cost, _ = _reported_cost([
+            {"provider_cost": metadata.get("litellm_response_cost")},
+        ])
+        if reported_cost is not None and (not reported_cost.is_finite() or reported_cost < 0):
+            reported_cost = None
+        return AgentModelResponse.model_validate({
+            "text": metadata.get("text") or "",
+            "tool_calls": metadata.get("tool_calls") or [],
+            "usage": metadata.get("usage") or {},
+            "reported_cost": reported_cost,
+            "stop_reason": metadata.get("stop_reason"),
+        })
+
+
+async def resolve_agent_text_model(
+    session: AsyncSession, *, project: Project,
+) -> ResolvedAgentTextModel:
+    """Require an explicitly selected tools contract, never infer from a model name."""
+    resolved, registry = await ModelBindingResolver(session).resolve_with_registry(
+        workspace_id=project.workspace_id, project_id=project.id,
+        slot=ModelSlot.PLANNING_SCRIPT, capability=Capability.TEXT_GENERATE,
+    )
+    registered = registry.get(resolved.model_id)
+    capabilities = registered.manifest.metadata.get("text_capabilities", {})
+    if (registered.adapter is None or not isinstance(capabilities, dict)
+            or capabilities.get("tool_calling") is not True
+            or capabilities.get("tool_results") is not True):
+        raise ValidationAppError(
+            "Select a text connection with an explicit chat_tools_v1 contract",
+            details={"code": "DIRECTOR_AGENT_TOOLS_UNAVAILABLE"},
+        )
+    resolution: dict[str, object] = {
+        "model_id": resolved.model_id, "slot": str(ModelSlot.PLANNING_SCRIPT),
+        "profile_id": str(resolved.profile_id) if resolved.profile_id else None,
+        "profile_version": resolved.profile_version,
+        "manifest_version": registered.manifest.manifest_version,
+        "gateway_reference": registered.manifest.metadata.get("gateway_reference", {}),
+        "connection_revision_id": registered.manifest.metadata.get("connection_revision_id"),
+        "credential_revision_id": registered.manifest.metadata.get("credential_revision_id"),
+        "text_capabilities": capabilities,
+        **({"text_context_budget": registered.manifest.metadata["text_context_budget"]}
+           if "text_context_budget" in registered.manifest.metadata else {}),
+        "native_options": dict(resolved.native_options),
+    }
+    return ResolvedAgentTextModel(
+        model_id=resolved.model_id, resolution=resolution,
+        text_model=CapabilityTextModel(registry), native_options=dict(resolved.native_options),
+    )
+
+
+async def research_model_identity(
+    session: AsyncSession,
+    workspace_id: UUID,
+    resolution: dict[str, object],
+) -> dict[str, object]:
+    """Fingerprint the resolved route without putting provider configuration in the public DTO."""
+    destination = await resolve_text_destination(
+        session, workspace_id=workspace_id, resolution=resolution
+    )
+    identity = {
+        key: resolution.get(key)
+        for key in (
+            "model_id",
+            "profile_id",
+            "profile_version",
+            "manifest_version",
+            "connection_revision_id",
+            "credential_revision_id",
+        )
+    }
+    return {
+        **identity,
+        "destination_revision_id": str(destination.id) if destination else None,
+        "processing_location": destination.processing_location if destination else "unknown",
+        "execution_hash": content_hash(
+            [resolution.get("gateway_reference") or {}, resolution.get("native_options") or {}]
+        ),
+    }
 
 
 class DirectorInvocationEvidence(BaseModel):
@@ -57,6 +301,18 @@ class StructuredDirectorTextResult[OutputT: BaseModel]:
     turn: DirectorTurn
     evidence: DirectorInvocationEvidence
     turn_created: bool
+
+
+@dataclass(frozen=True)
+class DirectorTextSourceAdmission:
+    basis: dict[str, object]
+    admissions: list[dict[str, object]]
+    formal_reads: list[dict[str, object]]
+
+
+type DirectorTextSourceCheck = Callable[
+    [AsyncSession, DirectorTurn], Awaitable[DirectorTextSourceAdmission]
+]
 
 
 def canonical_json(value: object) -> str:
@@ -101,6 +357,60 @@ def _model_binding_ref(*, slot: ModelSlot, resolved: object) -> str:
     return f"{getattr(resolved, 'source', 'unknown')}:{model_id}:{slot}"
 
 
+class _TextBindingFacts(Protocol):
+    @property
+    def source(self) -> str: ...
+
+    @property
+    def model_id(self) -> str: ...
+
+    @property
+    def profile_id(self) -> UUID | None: ...
+
+    @property
+    def profile_version(self) -> int | None: ...
+
+    @property
+    def native_options(self) -> Mapping[str, object]: ...
+
+
+def _structured_text_resolution(
+    slot: ModelSlot, resolved: _TextBindingFacts, registered: RegisteredModel,
+) -> dict[str, object]:
+    if registered.adapter is None:
+        raise ValidationAppError(
+            "Selected text model is a read-only contract",
+            details={"code": "DIRECTOR_TEXT_MODEL_UNAVAILABLE"},
+        )
+    metadata = registered.manifest.metadata
+    backend = metadata.get("backend")
+    return {
+        "slot": str(slot),
+        "source": resolved.source,
+        "model_id": resolved.model_id,
+        "profile_id": str(resolved.profile_id) if resolved.profile_id else None,
+        "profile_version": resolved.profile_version,
+        "model_binding_ref": _model_binding_ref(slot=slot, resolved=resolved),
+        "connection_revision_id": metadata.get("connection_revision_id"),
+        "credential_revision_id": metadata.get("credential_revision_id"),
+        "provider_id": registered.adapter.provider_id,
+        "manifest_version": registered.manifest.manifest_version,
+        "backend": _safe_json(backend) if isinstance(backend, dict) else {},
+        "gateway_reference": _safe_json(metadata.get("gateway_reference", {})),
+        **({"text_context_budget": _safe_json(metadata["text_context_budget"])}
+           if "text_context_budget" in metadata else {}),
+        "native_options": _safe_json(resolved.native_options),
+    }
+
+
+def _turn_source_evidence(turn: DirectorTurn) -> dict[str, object]:
+    return {
+        field: turn.response_summary[field]
+        for field in (PLAN_SOURCE_BASIS, "source_admissions")
+        if field in turn.response_summary
+    }
+
+
 def _response_format(output_type: type[BaseModel], task_name: str) -> dict[str, object]:
     schema_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", task_name).strip("_")[:64]
     return {
@@ -115,7 +425,22 @@ def _response_format(output_type: type[BaseModel], task_name: str) -> dict[str, 
 
 def _parse_output[OutputT: BaseModel](text: str, output_type: type[OutputT]) -> OutputT:
     value = json.loads(text)
-    return output_type.model_validate(value)
+    try:
+        return output_type.model_validate(value)
+    except ValidationError:
+        # Some OpenAI-compatible structured-output bridges serialize the
+        # schema value as the sole string argument of a synthetic tool call.
+        # Normalize only that exact transport wrapper, then keep the business
+        # model's strict validation as the authority. Extra wrapper fields are
+        # deliberately rejected instead of being silently discarded.
+        if (
+            isinstance(value, dict)
+            and set(value) == {"parameter"}
+            and isinstance(value["parameter"], str)
+        ):
+            unwrapped = json.loads(value["parameter"])
+            return output_type.model_validate(unwrapped)
+        raise
 
 
 def _aggregate_usage(attempts: list[dict[str, object]]) -> dict[str, object]:
@@ -149,9 +474,11 @@ def _reported_cost(attempts: list[dict[str, object]]) -> tuple[Decimal | None, s
 
 def _evidence_reported_cost(turn: DirectorTurn) -> str | None:
     raw_attempts = (turn.response_summary or {}).get("attempts")
-    attempts = [dict(item) for item in raw_attempts if isinstance(item, dict)] if isinstance(
-        raw_attempts, list
-    ) else []
+    attempts = (
+        [dict(item) for item in raw_attempts if isinstance(item, dict)]
+        if isinstance(raw_attempts, list)
+        else []
+    )
     amount, status = _reported_cost(attempts)
     if status == "reported" and amount is not None:
         return str(amount)
@@ -170,6 +497,7 @@ class DirectorTextRuntimeAdapter:
     ) -> None:
         self._session = session
         self._turns = DirectorTurnService(session)
+        self._workspace_dynamic = registry is None and text_model is None
         if registry is None:
             from app.providers.model_profiles.service import default_model_registry
 
@@ -192,7 +520,16 @@ class DirectorTextRuntimeAdapter:
         intent_snapshot: dict[str, object],
         context_payload: dict[str, object],
         output_type: type[OutputT],
+        allow_rejected_context_retry: bool = False,
+        claimed_research_turn_id: UUID | None = None,
+        source_thread_id: UUID | None = None,
+        check_sources: DirectorTextSourceCheck | None = None,
     ) -> StructuredDirectorTextResult[OutputT]:
+        if (check_sources is None) != (source_thread_id is None):
+            raise ValidationAppError(
+                "A verified text source check requires the project's actual conversation",
+                details={"code": "SOURCE_USE_CONTEXT_UNPROVEN"},
+            )
         context_snapshot = DirectorContextBuilder.build(
             workspace_id=project.workspace_id,
             project_id=project.id,
@@ -213,9 +550,29 @@ class DirectorTextRuntimeAdapter:
             input_versions=input_versions,
             intent_snapshot=intent_snapshot,
             max_steps=4,
+            allow_rejected_context_retry=allow_rejected_context_retry,
         )
+        if source_thread_id is not None:
+            if turn.actor_id != actor.id or turn.thread_id not in {None, source_thread_id}:
+                raise ConflictError(
+                    "Director request belongs to a different conversation",
+                    details={"code": "DIRECTOR_REQUEST_KEY_REUSED"},
+                )
+            if created:
+                turn.thread_id = source_thread_id
         context_fingerprint = turn.context_hash
-        if not created:
+        first_worker_dispatch = (
+            claimed_research_turn_id == turn.id
+            and turn.scope_type == RESEARCH_SCOPE
+            and turn.status == "thinking"
+            and turn.transport_status == "created"
+            and turn.wait_reason == "director_analysis"
+            and turn.step_count == 1
+            and not await InvocationService(self._session).list_for_turn(
+                project_id=project.id, turn_id=turn.id
+            )
+        )
+        if not created and not first_worker_dispatch:
             restored = await self._restore_existing(
                 turn=turn,
                 context_hash=context_fingerprint,
@@ -223,35 +580,31 @@ class DirectorTextRuntimeAdapter:
             )
             if restored is not None:
                 return restored
-        else:
+        elif created:
             await self._turns.claim(
                 project_id=project.id,
                 turn_id=turn.id,
                 expected_revision=turn.revision,
             )
 
+        runtime_registry = self._registry
+        runtime_text_model = self._text_model
+        resolver = ModelBindingResolver(
+            self._session,
+            None if self._workspace_dynamic else runtime_registry,
+        )
         try:
-            resolved = await ModelBindingResolver(self._session, self._registry).resolve(
+            resolved, runtime_registry = await resolver.resolve_with_registry(
                 workspace_id=project.workspace_id,
                 project_id=project.id,
                 slot=slot,
                 capability=Capability.TEXT_GENERATE,
             )
-            registered = self._registry.get(resolved.model_id)
-            binding_ref = _model_binding_ref(slot=slot, resolved=resolved)
-            backend = registered.manifest.metadata.get("backend")
-            model_resolution: dict[str, object] = {
-                "slot": str(slot),
-                "source": resolved.source,
-                "model_id": resolved.model_id,
-                "profile_id": str(resolved.profile_id) if resolved.profile_id else None,
-                "profile_version": resolved.profile_version,
-                "model_binding_ref": binding_ref,
-                "provider_id": registered.adapter.provider_id,
-                "manifest_version": registered.manifest.manifest_version,
-                "backend": _safe_json(backend) if isinstance(backend, dict) else {},
-                "native_options": _safe_json(resolved.native_options),
-            }
+            if self._workspace_dynamic:
+                runtime_text_model = CapabilityTextModel(runtime_registry)
+            model_resolution = _structured_text_resolution(
+                slot, resolved, runtime_registry.get(resolved.model_id),
+            )
         except Exception as exc:  # noqa: BLE001 - persist explicit resolution failure
             await self._turns.compare_and_set(
                 turn=turn,
@@ -304,24 +657,31 @@ class DirectorTextRuntimeAdapter:
         primary_request = TextGenerateRequest(
             messages=[
                 TextMessage(
-                    role="user",
-                    content=canonical_json(
-                        {
-                            "task": task_name,
-                            "context": context_snapshot,
-                            "required_output_schema": schema,
-                        }
+                    role="system",
+                    content=(
+                        f"{system_instruction}\nReturn exactly one JSON object matching the "
+                        "supplied schema. Never include SQL, code, credentials, URLs, "
+                        "provider/runtime fields, media execution commands, or prose outside "
+                        "the JSON object."
                     ),
-                )
+                ),
+                *[
+                    TextMessage(
+                        role="user",
+                        content=canonical_json(
+                            {
+                                "task": task_name,
+                                "context": context_snapshot,
+                                "required_output_schema": schema,
+                            }
+                        ),
+                    )
+                ],
             ],
-            system=(
-                f"{system_instruction}\n"
-                "Return exactly one JSON object matching the supplied schema. "
-                "Never include SQL, code, credentials, URLs, provider/runtime fields, "
-                "media execution commands, or prose outside the JSON object."
-            ),
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=TextContextContract.model_validate(
+                model_resolution.get("text_context_budget") or {}
+            ).reserved_output_tokens,
             response_format=_response_format(output_type, task_name),
             native_options=dict(resolved.native_options),
         )
@@ -333,36 +693,53 @@ class DirectorTextRuntimeAdapter:
                 project=project,
                 actor=actor,
                 turn=turn,
+                slot=slot,
                 model_id=resolved.model_id,
-                purpose="primary", output_type=output_type,
+                text_model=runtime_text_model,
+                purpose="primary",
+                output_type=output_type,
+                check_sources=check_sources,
             )
             first_text = self._record_attempt(attempts, result=first, purpose="primary")
             self._require_success(first, turn=turn, attempts=attempts)
             try:
                 value = _parse_output(first_text, output_type)
             except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as first_error:
+                if turn.scope_type == RESEARCH_SCOPE:
+                    raise ValidationAppError(
+                        "研究分析已用完本次预览的一次调用",
+                        details={"code": "INVALID_DIRECTOR_TEXT_OUTPUT"},
+                    ) from first_error
                 schema_repair_count = 1
                 repair_request = TextGenerateRequest(
                     messages=[
                         TextMessage(
-                            role="user",
-                            content=canonical_json(
-                                {
-                                    "task": task_name,
-                                    "original_context": context_snapshot,
-                                    "invalid_output": first_text[:20000],
-                                    "validation_error": str(first_error)[:4000],
-                                    "required_output_schema": schema,
-                                }
+                            role="system",
+                            content=(
+                                "Repair the invalid model output once. Return exactly one JSON "
+                                "object matching the supplied schema, with no prose and no "
+                                "execution fields."
                             ),
-                        )
+                        ),
+                        *[
+                            TextMessage(
+                                role="user",
+                                content=canonical_json(
+                                    {
+                                        "task": task_name,
+                                        "original_context": context_snapshot,
+                                        "invalid_output": first_text[:20000],
+                                        "validation_error": str(first_error)[:4000],
+                                        "required_output_schema": schema,
+                                    }
+                                ),
+                            )
+                        ],
                     ],
-                    system=(
-                        "Repair the invalid model output once. Return exactly one JSON object "
-                        "matching the supplied schema, with no prose and no execution fields."
-                    ),
                     temperature=0,
-                    max_tokens=4096,
+                    max_tokens=TextContextContract.model_validate(
+                        model_resolution.get("text_context_budget") or {}
+                    ).reserved_output_tokens,
                     response_format=_response_format(output_type, f"{task_name}_repair"),
                     native_options=dict(resolved.native_options),
                 )
@@ -371,8 +748,12 @@ class DirectorTextRuntimeAdapter:
                     project=project,
                     actor=actor,
                     turn=turn,
+                    slot=slot,
                     model_id=resolved.model_id,
-                    purpose="schema_repair", output_type=output_type,
+                    text_model=runtime_text_model,
+                    purpose="schema_repair",
+                    output_type=output_type,
+                    check_sources=check_sources,
                 )
                 repaired_text = self._record_attempt(
                     attempts, result=repaired, purpose="schema_repair"
@@ -393,11 +774,19 @@ class DirectorTextRuntimeAdapter:
                 schema_repair_count=schema_repair_count,
             )
             code = _error_code(exc)
-            if isinstance(exc, ValidationAppError) and code in {
-                "DIRECTOR_TEXT_CALL_FAILED",
-                "DIRECTOR_TEXT_CALL_UNKNOWN",
-                "INVALID_DIRECTOR_TEXT_OUTPUT",
-            }:
+            if isinstance(exc, ValidationAppError) and (
+                code in {
+                    "DIRECTOR_TEXT_CALL_FAILED",
+                    "DIRECTOR_TEXT_CALL_UNKNOWN",
+                    "INVALID_DIRECTOR_TEXT_OUTPUT",
+                    "CONTEXT_SOURCE_UNPROVEN",
+                }
+                or (
+                    code in TEXT_CONTEXT_BUDGET_ERRORS
+                    and exc.details.get("generation_submitted") is False
+                )
+                or code.startswith(("EGRESS_", "SOURCE_USE_"))
+            ):
                 exc.details.setdefault("turn_id", str(turn.id))
                 raise
             if code.startswith("MODEL_PROFILE_"):
@@ -460,6 +849,7 @@ class DirectorTextRuntimeAdapter:
             "transport_record_id": request_id,
             "transport_status": "succeeded",
             "response_summary": {
+                **_turn_source_evidence(turn),
                 "output_hash": output_fingerprint,
                 "actual_model": actual_model,
                 "attempts": attempts,
@@ -502,6 +892,16 @@ class DirectorTextRuntimeAdapter:
                     "status": terminal_status,
                 },
             ) from None
+        from app.director.runtime.control import DirectorRuntimeControlService
+        from app.director.runtime.versions import WORKFLOW_V2, bound_state, engine_version
+
+        binding = WORKFLOW_V2 if turn.runtime_execution_id is None else bound_state(turn)
+        await DirectorRuntimeControlService(self._session).bind(
+            project_id=turn.project_id,
+            turn_id=turn.id,
+            engine_version=engine_version(binding),
+            state_schema_version=binding,
+        )
         await self._commit_and_restore_scope(turn)
         return StructuredDirectorTextResult(
             value=value,
@@ -515,14 +915,17 @@ class DirectorTextRuntimeAdapter:
         turn: DirectorTurn,
         *,
         proposal_id: UUID | None = None,
+        allow_rejected_context_retry: bool = False,
     ) -> None:
-        try:
-            await self._turns.assert_context_not_rejected(
-                project_id=turn.project_id, context_hash=turn.context_hash,
-            )
-        except ConflictError:
-            await self.mark_stale(turn, reason="The user rejected this suggestion context.")
-            raise
+        if not allow_rejected_context_retry:
+            try:
+                await self._turns.assert_context_not_rejected(
+                    project_id=turn.project_id,
+                    context_hash=turn.context_hash,
+                )
+            except ConflictError:
+                await self.mark_stale(turn, reason="The user rejected this suggestion context.")
+                raise
         if turn.status == "awaiting_user" and (
             proposal_id is None or proposal_id == turn.proposal_id
         ):
@@ -575,23 +978,161 @@ class DirectorTextRuntimeAdapter:
         project: Project,
         actor: User,
         turn: DirectorTurn,
+        slot: ModelSlot,
         model_id: str,
+        text_model: TextModelPort,
         purpose: str,
         output_type: type[BaseModel],
+        check_sources: DirectorTextSourceCheck | None = None,
     ) -> ProviderCreateResult:
+        # Admission happens before any journal start or provider call: a refused
+        # policy must produce zero outbound requests, not a compensated failure.
+        if check_sources is not None:
+            await self._lock_source_checked_text(project=project, turn=turn, slot=slot)
+        if turn.scope_type == RESEARCH_SCOPE:
+            from app.director.business_flows import RESEARCH_IMPORT_V1
+            from app.director.fixed_file_flows import confirmed_file_flow_for_request, lock_file_run
+
+            research = ResearchRequest.from_turn(turn)
+            # Use the actual resolved sender, never a purpose or route supplied by the client.
+            await self._session.scalar(
+                select(Project.id).where(Project.id == project.id).with_for_update()
+            )
+            flow = await confirmed_file_flow_for_request(
+                self._session, project_id=project.id, definition=RESEARCH_IMPORT_V1,
+                request_key=turn.request_key,
+            )
+            if flow is not None:
+                from app.director.goal_limits import require_agent_goal_capacity
+
+                run = await lock_file_run(self._session, flow)
+                if run.desired_state != "run" or run.current_plan_id != flow.plan_id:
+                    raise ValidationAppError(
+                        "研究目标已暂停、取消或替换",
+                        details={"code": "RESEARCH_GOAL_INACTIVE"},
+                    )
+                await require_agent_goal_capacity(self._session, turn, category="model")
+            if profile_id := research.model_identity.get("profile_id"):
+                await lock_text_profile(
+                    self._session,
+                    workspace_id=project.workspace_id,
+                    profile_id=UUID(str(profile_id)),
+                )
+            actual = await research_model_identity(
+                self._session, project.workspace_id, dict(turn.model_resolution)
+            )
+            current = await resolve_agent_text_model(self._session, project=project)
+            selected = await research_model_identity(
+                self._session, project.workspace_id, current.resolution
+            )
+            if selected != actual or actual != research.model_identity or purpose != "primary":
+                raise ValidationAppError(
+                    "研究模型或调用范围已改变", details={"code": "RESEARCH_SEND_BASIS_CHANGED"}
+                )
+            admission = await research.authorize(self._session, project, actor)
+        else:
+            decision = await director_egress_decision(
+                self._session,
+                project=project,
+                resolution=dict(turn.model_resolution),
+            )
+            if not decision.allowed:
+                raise ValidationAppError(
+                    "项目外发策略不允许本次文本外发", details={"code": decision.reason_code}
+                )
+            admission = decision.evidence()
         journal = InvocationService(self._session)
+        snapshot = {
+            **request.model_dump(mode="json"),
+            "egress_admission": admission,
+        }
+        proof = await check_sources(self._session, turn) if check_sources is not None else None
+        source_history: dict[str, object] = {}
+        if proof is not None:
+            raw_history = turn.response_summary.get("source_admissions")
+            source_history = dict(raw_history) if isinstance(raw_history, dict) else {}
+            primary = source_history.get("primary")
+            destination = {
+                "revision_id": admission.get("destination_revision_id"),
+                "processing_location": admission.get("processing_location"),
+            }
+            if purpose != "primary" and (
+                not isinstance(primary, dict)
+                or primary.get("formal_reads") != proof.formal_reads
+                or primary.get("destination") != destination
+                or turn.response_summary.get(PLAN_SOURCE_BASIS) != proof.basis
+            ):
+                raise ValidationAppError(
+                    "The original Story sources or text destination changed before repair",
+                    details={"code": "SOURCE_USE_CONTEXT_CHANGED"},
+                )
+            source_history[purpose] = {
+                "formal_reads": proof.formal_reads, "admissions": proof.admissions,
+                "destination": destination,
+            }
+            snapshot.update({
+                PLAN_SOURCE_BASIS: proof.basis,
+                "source_admissions": proof.admissions,
+                "formal_source_reads": proof.formal_reads,
+            })
+        budget = TextContextContract.model_validate(
+            turn.model_resolution.get("text_context_budget") or {},
+        )
+        if budget.mode == "strict":
+            previous = await self._session.scalar(select(DirectorInvocation).where(
+                DirectorInvocation.project_id == project.id,
+                DirectorInvocation.turn_id == turn.id,
+                DirectorInvocation.invocation_key == f"text:{purpose}:1",
+            ))
+            if previous is not None and previous.status != "prepared":
+                if "context_budget" in previous.request_snapshot:
+                    snapshot["context_budget"] = previous.request_snapshot["context_budget"]
+            elif request.context_budget_receipt is None:
+                # Source/destination admission above covers this read-only external
+                # render too. Repeat it after counting, before generation start.
+                await self._session.commit()
+                try:
+                    request.context_budget_receipt = await preflight_text_context(
+                        text_model, request=request, model_id=model_id,
+                    )
+                finally:
+                    await set_rls_context(
+                        self._session, user_id=actor.id, workspace_id=project.workspace_id,
+                        project_id=turn.project_id,
+                    )
+                return await self._dispatch(
+                    request=request, project=project, actor=actor, turn=turn, slot=slot,
+                    model_id=model_id, text_model=text_model, purpose=purpose,
+                    output_type=output_type, check_sources=check_sources,
+                )
+            else:
+                snapshot["context_budget"] = request.context_budget_receipt.model_dump(mode="json")
         invocation = await journal.prepare(
-            project_id=project.id, turn_id=turn.id,
-            invocation_key=f"text:{purpose}:1", step_key=f"text:{purpose}", attempt=1,
+            project_id=project.id,
+            turn_id=turn.id,
+            invocation_key=f"text:{purpose}:1",
+            step_key=f"text:{purpose}",
+            attempt=1,
             model_resolution=dict(turn.model_resolution),
-            request_snapshot=request.model_dump(mode="json"),
+            request_snapshot=snapshot,
             output_schema=output_type.model_json_schema(mode="validation"),
             intent_version=content_hash(turn.intent_snapshot),
         )
         invocation_id = invocation.id
         started = await journal.start(project_id=project.id, invocation_id=invocation_id)
-        await self._commit_and_restore_scope(turn)
+        if started and proof is not None:
+            turn.response_summary = {
+                **turn.response_summary,
+                PLAN_SOURCE_BASIS: proof.basis,
+                "source_admissions": source_history,
+            }
+        # Persist the submission marker and release admission locks before network I/O.
+        await self._session.commit()
         if not started:
+            await set_rls_context(
+                self._session, user_id=turn.actor_id, workspace_id=turn.workspace_id,
+                project_id=turn.project_id,
+            )
             saved = await journal.get(project_id=project.id, invocation_id=invocation_id)
             if saved.status == "completed":
                 metadata = dict(saved.response_summary)
@@ -601,23 +1142,45 @@ class DirectorTextRuntimeAdapter:
                     str(saved.reported_cost) if saved.reported_cost is not None else None
                 )
                 await self._commit_and_restore_scope(turn)
-                return ProviderCreateResult(status=GenerationStatus.SUCCEEDED,
-                                            provider_metadata=metadata)
+                return ProviderCreateResult(
+                    status=GenerationStatus.SUCCEEDED, provider_metadata=metadata
+                )
             await self._commit_and_restore_scope(turn)
             return ProviderCreateResult(
-                status=(GenerationStatus.FAILED if saved.status == "failed"
-                        else GenerationStatus.SUBMIT_UNKNOWN),
+                status=(
+                    GenerationStatus.FAILED
+                    if saved.status == "failed"
+                    else GenerationStatus.SUBMIT_UNKNOWN
+                ),
                 provider_metadata={"error_code": saved.error_code},
             )
         try:
-            result = await self._text_model.generate(
-                request=request, model_id=model_id,
-                context=ExecutionContext(
-                    trace_id=str(turn.id), operation_id=f"director-invocation:{invocation_id}",
-                    project_id=str(project.id), workspace_id=str(project.workspace_id),
-                    user_id=str(actor.id), idempotency_key=f"director-invocation:{invocation_id}",
-                ),
-            )
+            try:
+                result = await text_model.generate(
+                    request=request,
+                    model_id=model_id,
+                    context=ExecutionContext(
+                        trace_id=str(turn.id),
+                        operation_id=f"director-invocation:{invocation_id}",
+                        project_id=str(project.id),
+                        workspace_id=str(project.workspace_id),
+                        user_id=str(actor.id),
+                        idempotency_key=f"director-invocation:{invocation_id}",
+                    ),
+                )
+            finally:
+                # If restoration itself fails, the committed start marker remains
+                # recoverable; it must never be turned into permission to resend.
+                await set_rls_context(
+                    self._session, user_id=turn.actor_id, workspace_id=turn.workspace_id,
+                    project_id=turn.project_id,
+                )
+        except asyncio.CancelledError:
+            # The durable start marker predates the network call. Cancellation
+            # cannot establish non-submission and must not make it replayable.
+            await journal.mark_unknown(project_id=project.id, invocation_id=invocation_id)
+            await self._session.commit()
+            raise
         except ValidationAppError as exc:
             # Typed validation/configuration failures happen before a Provider
             # submission and are therefore safe, known failures.
@@ -648,7 +1211,8 @@ class DirectorTextRuntimeAdapter:
             await journal.mark_unknown(project_id=project.id, invocation_id=invocation_id)
         elif result.status != GenerationStatus.SUCCEEDED:
             await journal.record_failure(
-                project_id=project.id, invocation_id=invocation_id,
+                project_id=project.id,
+                invocation_id=invocation_id,
                 error_code=str(result.provider_metadata.get("error_code") or "MODEL_CALL_FAILED"),
             )
         else:
@@ -656,13 +1220,17 @@ class DirectorTextRuntimeAdapter:
                 value = _parse_output(text, output_type)
             except (json.JSONDecodeError, ValidationError, TypeError, ValueError):
                 await journal.record_failure(
-                    project_id=project.id, invocation_id=invocation_id,
+                    project_id=project.id,
+                    invocation_id=invocation_id,
                     error_code="INVALID_DIRECTOR_TEXT_OUTPUT",
                 )
             else:
                 await journal.complete(
-                    project_id=project.id, invocation_id=invocation_id, output=value,
-                    token_usage=_aggregate_usage(evidence), reported_cost=cost,
+                    project_id=project.id,
+                    invocation_id=invocation_id,
+                    output=value,
+                    token_usage=_aggregate_usage(evidence),
+                    reported_cost=cost,
                 )
         invocation = await journal.get(project_id=project.id, invocation_id=invocation_id)
         invocation.token_usage = _aggregate_usage(evidence)
@@ -672,9 +1240,47 @@ class DirectorTextRuntimeAdapter:
             "request_id": evidence[0]["provider_request_id"],
             "litellm_model_name": evidence[0]["actual_model"],
             "output_text_hash": evidence[0]["output_text_hash"],
+            "df_proxy_transport_attempts": evidence[0].get("df_proxy_transport_attempts"),
+            "df_proxy_failure_phase": evidence[0].get("df_proxy_failure_phase"),
         }
         await self._commit_and_restore_scope(turn)
         return result
+
+    async def _lock_source_checked_text(
+        self, *, project: Project, turn: DirectorTurn, slot: ModelSlot,
+    ) -> None:
+        # Hold the common write fence before locking the resolved sender and source records.
+        current_project = await self._session.scalar(
+            select(Project).where(Project.id == project.id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        await self._session.refresh(turn, with_for_update=True)
+        if (
+            current_project is None or current_project.deleted_at is not None
+            or turn.status != "thinking"
+        ):
+            raise ValidationAppError(
+                "The Story request is no longer active",
+                details={"code": "SOURCE_USE_CONTEXT_CHANGED"},
+            )
+        if profile_id := turn.model_resolution.get("profile_id"):
+            await lock_text_profile(
+                self._session, workspace_id=project.workspace_id, profile_id=UUID(str(profile_id)),
+            )
+        resolver = ModelBindingResolver(
+            self._session, None if self._workspace_dynamic else self._registry,
+        )
+        resolved, registry = await resolver.resolve_with_registry(
+            workspace_id=project.workspace_id, project_id=project.id,
+            slot=slot, capability=Capability.TEXT_GENERATE,
+        )
+        if _structured_text_resolution(slot, resolved, registry.get(resolved.model_id)) != (
+            turn.model_resolution
+        ):
+            raise ValidationAppError(
+                "The resolved Story model changed after the request began",
+                details={"code": "SOURCE_USE_TEXT_BINDING_CHANGED"},
+            )
 
     async def _commit_and_restore_scope(self, turn: DirectorTurn) -> None:
         """Commit durable evidence, then restore transaction-local PostgreSQL RLS."""
@@ -704,11 +1310,15 @@ class DirectorTextRuntimeAdapter:
             "purpose": purpose,
             "status": str(result.status),
             "provider_request_id": metadata.get("request_id"),
-            "actual_model": metadata.get("litellm_model_name") or metadata.get("model"),
+            # The pinned Proxy rewrites response.model to the requested alias.
+            # Only its deployment-model header identifies the reported upstream.
+            "actual_model": metadata.get("litellm_model_name"),
             "usage": _safe_json(metadata.get("usage") or {}),
             "provider_cost": _safe_json(provider_cost),
             "output_text_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "error_code": metadata.get("error_code"),
+            "df_proxy_transport_attempts": metadata.get("df_proxy_transport_attempts"),
+            "df_proxy_failure_phase": metadata.get("df_proxy_failure_phase"),
         }
         attempts.append(attempt)
         return text
@@ -759,6 +1369,7 @@ class DirectorTextRuntimeAdapter:
         evidence_patch: dict[str, object] = {
             "transport_status": transport_status,
             "response_summary": {
+                **_turn_source_evidence(turn),
                 "error_code": _error_code(exc),
                 "attempts": attempts,
             },
@@ -836,9 +1447,12 @@ class DirectorTextRuntimeAdapter:
         journal = InvocationService(self._session)
         invocations = await journal.list_for_turn(project_id=turn.project_id, turn_id=turn.id)
         if not invocations and turn.transport_status == "prepared":
-            # The process stopped before the invocation reservation committed;
-            # no Provider request was authorized, so rebuilding is safe.
-            return None
+            # No create has happened, but a persisted execution must not silently
+            # rebind to another deployment/revision after a restart.
+            raise ConflictError(
+                "Prepared text execution requires an explicit rebuild and new request key",
+                details={"code": "DIRECTOR_TEXT_REQUIRES_REVIEW", "turn_id": str(turn.id)},
+            )
         completed = [row for row in invocations if row.status == "completed"]
         if completed:
             restored = completed[-1]
@@ -948,6 +1562,8 @@ class DirectorTextRuntimeAdapter:
             ),
             "output_text_hash": summary.get("output_text_hash"),
             "error_code": invocation.error_code,
+            "df_proxy_transport_attempts": summary.get("df_proxy_transport_attempts"),
+            "df_proxy_failure_phase": summary.get("df_proxy_failure_phase"),
         }
 
     @staticmethod
@@ -971,14 +1587,12 @@ class DirectorTextRuntimeAdapter:
         )
 
 
-DirectorTextTransport = DirectorTextRuntimeAdapter
 # Compatibility name retained while callers migrate to the Director runtime.
 
 
 __all__ = [
     "DirectorInvocationEvidence",
     "DirectorTextRuntimeAdapter",
-    "DirectorTextTransport",
     "StructuredDirectorTextResult",
     "canonical_json",
     "content_hash",

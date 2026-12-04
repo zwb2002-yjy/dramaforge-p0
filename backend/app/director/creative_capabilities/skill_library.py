@@ -1,8 +1,7 @@
-"""Baseline creative skill library (CC4).
+"""Versioned creative profile skills and Director work methods.
 
-Ten skills with genuinely distinct structural contracts and strategies.  Each
-skill is a typed speculative suggestion a Director may propose from — never an
-execution graph and never a direct Provider call.
+Each skill provides a method for shaping drafts. Execution remains in the
+Director and Production runtimes.
 """
 
 from __future__ import annotations
@@ -318,3 +317,158 @@ BASELINE_SKILLS: list[CreativeSkillSpec] = [
     CHARACTER_CONSISTENCY,
     CONTINUITY_GUARDIAN,
 ]
+
+# Work methods are discoverable capabilities. They do not alter the user's saved style stack.
+WORK_METHODS: tuple[CreativeSkillSpec, ...] = (
+    CreativeSkillSpec(
+        skill_key="research-source-basis-v1",
+        skill_version="1",
+        display_name="研究依据核对",
+        category=SkillCategory.SCREENWRITING,
+        description="从本轮获准的来源提取可用事实与不确定处。",
+        applicable_stages=[ContentStage.PREMISE, ContentStage.SCRIPT],
+        required_context=["source_material"],
+        output_contract=[
+            CreativeOutputField(field="usable_source_facts", description="可复核事实与来源位置"),
+            CreativeOutputField(field="source_uncertainties", description="有争议或需补证之处"),
+        ],
+        strategy="限定在本轮授权来源内，逐项区分文字证据、推断与未知，不申请扩大外发。",
+    ),
+    CreativeSkillSpec(
+        skill_key="build-film-story-v1",
+        skill_version="1",
+        display_name="建场镜故事",
+        category=SkillCategory.STORY,
+        description="把已确认项目意图组织成分场与镜头草稿。",
+        applicable_stages=[ContentStage.PREMISE, ContentStage.SCRIPT, ContentStage.STORYBOARD],
+        required_context=["project_intent"],
+        output_contract=[
+            CreativeOutputField(
+                field="story_markdown", description="项目剧本格式的一场或多场镜头草稿"
+            ),
+        ],
+        strategy="保持目标和禁忌，明确场景与镜头顺序，给出实际画面、对白及必要时长。",
+    ),
+    CreativeSkillSpec(
+        skill_key="plan-visual-continuity-v1",
+        skill_version="1",
+        display_name="视觉一致性规划",
+        category=SkillCategory.CONTINUITY,
+        description="为计划镜头整理可核对的跨镜视觉锚点。",
+        applicable_stages=[ContentStage.STORYBOARD, ContentStage.SHOT],
+        required_context=["project_intent"],
+        output_contract=[
+            CreativeOutputField(
+                field="visual_anchors", description="必须保持的角色、空间或色彩事实"
+            ),
+            CreativeOutputField(
+                field="reference_requirements", description="待核对素材身份和用途范围"
+            ),
+        ],
+        strategy="先想清连续性锚点，再拆分选定事实与建议表达，不声称未知素材已经相符。",
+    ),
+    CreativeSkillSpec(
+        skill_key="review-film-evidence-v1",
+        skill_version="1",
+        display_name="审片证据核对",
+        category=SkillCategory.REVIEW,
+        description="整理真实结果证据与仍需人工判断的部分。",
+        applicable_stages=[ContentStage.SHOT, ContentStage.POST],
+        required_context=["execution_receipt"],
+        output_contract=[
+            CreativeOutputField(field="review_observations", description="按实际回执可支持的判断"),
+            CreativeOutputField(
+                field="review_uncertainties", description="机器证据无法覆盖的判断项"
+            ),
+        ],
+        strategy="结论注明工件或检查证据，无法验证的审美和文化判断保留待确认。",
+    ),
+    CreativeSkillSpec(
+        skill_key="plan-cut-delivery-v1",
+        skill_version="1",
+        display_name="剪辑交付规划",
+        category=SkillCategory.PRODUCTION,
+        description="形成选用、时长、字幕与出片的明确草稿。",
+        applicable_stages=[ContentStage.STORYBOARD, ContentStage.POST],
+        required_context=["project_intent"],
+        output_contract=[
+            CreativeOutputField(field="cut_outline", description="片段顺序、来源与持续时间"),
+            CreativeOutputField(field="subtitle_plan", description="配合片段的文本和字幕边界"),
+        ],
+        strategy="按目标总时长编排，用实际可选来源或说明待生成范围，交付物和费用单列。",
+    ),
+    CreativeSkillSpec(
+        skill_key="plan-episode-beats-v1",
+        skill_version="1",
+        display_name="分集节拍规划",
+        category=SkillCategory.SCREENWRITING,
+        description="把项目目标编排为分集起承转合，并标记集间承接。",
+        applicable_stages=[ContentStage.PREMISE, ContentStage.SCRIPT],
+        required_context=["project_intent"],
+        input_contract=[
+            CreativeInputField(
+                field="story_outline", description="要展开的故事骨架", required=True,
+            ),
+        ],
+        output_contract=[
+            CreativeOutputField(
+                field="episode_beats", description="逐集目标、转折和收束", kind="structure",
+            ),
+            CreativeOutputField(field="episode_handoffs", description="集间承接和待核对史实"),
+        ],
+        strategy="先定每集要改变的故事局面，再排促成转折的事件。连续剧标明集尾与下一集的关系，"
+        "单集或宣传片收束到可理解的结论。",
+        quality_hints=["转折有前因", "史实有待核对处注明依据", "集数与目标一致"],
+    ),
+    CreativeSkillSpec(
+        skill_key="plan-storyboard-coverage-v1",
+        skill_version="1",
+        display_name="分镜覆盖规划",
+        category=SkillCategory.CINEMATOGRAPHY,
+        description="为具体场景节拍安排景别、视线和动作连续性。",
+        applicable_stages=[ContentStage.STORYBOARD, ContentStage.SHOT],
+        required_context=["project_intent"],
+        input_contract=[
+            CreativeInputField(
+                field="scene_beats", description="场景的行动和情绪节拍", required=True,
+            ),
+        ],
+        output_contract=[
+            CreativeOutputField(
+                field="coverage_sequence",
+                description="镜头顺序、景别、视点与作用",
+                kind="structure",
+            ),
+            CreativeOutputField(
+                field="continuity_checks",
+                description="轴线、视线及运动衔接检查",
+                kind="list",
+            ),
+        ],
+        strategy="为每个节拍确定观众必须看见的信息。用建立空间、动作或反应镜头覆盖信息，"
+        "明确跨轴或省略动作的叙事理由。",
+        quality_hints=["每个镜头有可说明的作用", "明确共用参考素材的范围"],
+    ),
+    CreativeSkillSpec(
+        skill_key="check-delivery-package-v1",
+        skill_version="1",
+        display_name="成片文件核对",
+        category=SkillCategory.REVIEW,
+        description="按交付回执检查分集、剪辑版本及视频和字幕工件。",
+        applicable_stages=[ContentStage.POST],
+        required_context=["execution_receipt"],
+        output_contract=[
+            CreativeOutputField(
+                field="delivery_receipt_checks",
+                description="逐集核对导出、剪辑版本、MP4 与所需字幕",
+                kind="list",
+            ),
+            CreativeOutputField(
+                field="delivery_follow_up", description="缺失证据及需人工检查的内容",
+            ),
+        ],
+        strategy="先核对已受理执行和交付回执身份，逐集列出可证明的成果、待核对提交和缺项。"
+        "从回执保留原工件身份，播放、字幕同步及文化表达按实际证据标注。",
+        quality_hints=["字幕按已确认的交付范围核对", "保留原导出与剪辑版本的对应关系"],
+    ),
+)

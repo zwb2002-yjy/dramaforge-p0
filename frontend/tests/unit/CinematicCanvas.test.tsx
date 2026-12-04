@@ -1,7 +1,9 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
+import { SetStudioMedia } from "../../src/components/workstation/StudioSelection";
 import { CinematicCanvas } from "../../src/features/shots/CinematicCanvas";
+import type { ShotLite } from "../../src/features/shots/api";
 import { parseShotCandidates } from "../../src/features/shots/shotCandidates";
 
 const SHOT = {
@@ -44,7 +46,7 @@ describe("CinematicCanvas", () => {
 
     expect(screen.getByTestId("shot-candidate")).toBeInTheDocument();
     expect(screen.getByTestId("shot-candidate-preview-candidate-a")).toBeInTheDocument();
-    expect(screen.getByTestId("shot-candidate")).toHaveTextContent("未确认候选");
+    expect(screen.getByTestId("shot-candidate")).toHaveTextContent("未确认");
     expect(screen.getByTestId("shot-candidate")).not.toHaveTextContent("candidate-a");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
@@ -135,6 +137,34 @@ describe("CinematicCanvas", () => {
     expect(screen.queryByTestId("shot-candidate")).not.toBeInTheDocument();
   });
 
+  it("publishes only the newly selected Shot's media when the canvas persists", () => {
+    const publish = vi.fn();
+    const shotView = (shot: ShotLite, candidates: unknown[] = []) => (
+      <SetStudioMedia.Provider value={publish}>
+        <CinematicCanvas projectId="project-1" shot={shot} candidates={candidates} />
+      </SetStudioMedia.Provider>
+    );
+    const view = render(
+      shotView(SHOT, [
+        {
+          artifact_id: "preview-a",
+          artifact_type: "image",
+          stage: "image_keyframe",
+          status: "completed",
+        },
+      ]),
+    );
+    fireEvent.click(screen.getByTestId("shot-candidate"));
+    publish.mockClear();
+
+    view.rerender(shotView({ ...SHOT, id: "shot-2", formal_keyframe_artifact_id: "formal-b" }));
+    expect(screen.queryByTestId("shot-candidate-preview-preview-a")).not.toBeInTheDocument();
+    expect(screen.getByTestId("shot-keyframe")).toBeInTheDocument();
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ shotId: "shot-2", id: "formal-b" }),
+    );
+  });
+
   it("surfaces an active execution state when no media is available", () => {
     render(
       <CinematicCanvas
@@ -149,5 +179,24 @@ describe("CinematicCanvas", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在执行");
     expect(screen.getByTestId("shot-execution-state")).not.toHaveTextContent("keyframe");
     expect(screen.queryByTestId("shot-placeholder")).not.toBeInTheDocument();
+  });
+
+  it("keeps an ambiguous provider submission separate from an ordinary failure", () => {
+    render(
+      <CinematicCanvas
+        projectId="project-1"
+        shot={SHOT}
+        trace={[
+          {
+            node_key: "video",
+            status: "failed",
+            error_code: "PROVIDER_SUBMISSION_UNKNOWN",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByTestId("shot-execution-state")).toHaveTextContent("提交结果未知");
+    expect(screen.getByRole("status")).toHaveTextContent("不要盲目重试");
   });
 });
