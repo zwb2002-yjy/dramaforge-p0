@@ -1339,6 +1339,7 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
 ) -> None:
     from datetime import UTC, datetime
 
+    from app.access.guard import select_access_scope
     from app.director.complete_film_plan import (
         CompleteFilmEpisodeInput,
         freeze_generation,
@@ -1478,6 +1479,10 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
     motion = episode.generations[1]
     story = fixture.receipts["apply_story"]
     before = await _generation_records(session)
+    await select_access_scope(
+        session, user_id=fixture.actor.id,
+        workspace_id=fixture.project.workspace_id, project_id=fixture.project.id,
+    )
     production = FilmProduction(session)
     still_facts = await freeze_generation(
         session, actor=fixture.actor, project=fixture.project, film=episode,
@@ -1550,6 +1555,10 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
         binding_ref=str(video.id), expected_revision=target.revision,
         expected_configuration_hash=destination_configuration_hash(video, connection),
         processing_location="external", purposes=["video_generation"],
+    )
+    await select_access_scope(
+        session, user_id=fixture.actor.id,
+        workspace_id=fixture.project.workspace_id, project_id=fixture.project.id,
     )
     with pytest.raises(ConflictError) as changed_destination:
         await materialize_film_generation(
