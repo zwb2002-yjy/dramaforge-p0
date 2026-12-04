@@ -37,6 +37,8 @@ export const deliveryCopy = {
     pending: "处理中",
   } as Record<string, string>,
   mediaError: "成片读取失败，请检查文件。",
+  subtitleError: "独立字幕加载失败，成片仍可播放。",
+  subtitleTrack: "中文字幕（独立字幕）",
   play: "播放成片",
   pause: "暂停成片",
   playback: "成片播放器",
