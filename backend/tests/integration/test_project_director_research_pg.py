@@ -18,7 +18,6 @@ from app.assets.research import CitationInput, ResearchService
 from app.assets.research_models import ResearchResultRevision
 from app.assets.source_use import SourceUseService
 from app.config import get_settings
-from app.director.agent_service import DirectorAgentService
 from app.director.agent_sources import (
     formal_story_source_basis,
     freeze_media_context_sources,
@@ -32,9 +31,11 @@ from app.director.business_flow_models import (
     DirectorBusinessFlowStepAttempt,
 )
 from app.director.complete_film_plan import STORY_FLOW_KEY, film_episode_key
+from app.director.context_assembler import ContextAssembler
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.master_run_models import DirectorMasterRunPlan
+from app.director.model_calls import AgentModelCalls
 from app.director.research_discussion import require_discussion_source
 from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.turn_models import DirectorTurn
@@ -862,7 +863,7 @@ async def test_formal_read_pg_rechecks_current_proofs_at_the_text_marker(
         agent, thread, {"content": "读取镜头并回答", "request_key": "formal-marker"}
     )
     turn_id = UUID(accepted["turn_id"])
-    before = DirectorAgentService._model_step
+    before = AgentModelCalls.model_step
     changed = False
 
     async def at_marker(service, current_id, lease, model, messages, tools, step, **kwargs):
@@ -900,7 +901,7 @@ async def test_formal_read_pg_rechecks_current_proofs_at_the_text_marker(
             changed = True
         return await before(service, current_id, lease, model, messages, tools, step, **kwargs)
 
-    monkeypatch.setattr(DirectorAgentService, "_model_step", at_marker)
+    monkeypatch.setattr(AgentModelCalls, "model_step", at_marker)
     result = (await _settle(agent, thread, accepted))["turn"]
     assert changed and len(calls) == 1
     assert (result["status"], result["stop_reason"]) == ("stale", "context_stale"), (
@@ -1320,7 +1321,7 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
         )
 
     agent.chat.handle = read
-    original = DirectorAgentService._model_step
+    original = AgentModelCalls.model_step
 
     async def revoke_after_read(service, id_, lease, model, messages, tools, step, **kwargs):
         if id_ == turn_id and step == 2:
@@ -1337,7 +1338,7 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
             await _set_file_use(agent, file.id, state="revoked")
         return await original(service, id_, lease, model, messages, tools, step, **kwargs)
 
-    monkeypatch.setattr(DirectorAgentService, "_model_step", revoke_after_read)
+    monkeypatch.setattr(AgentModelCalls, "model_step", revoke_after_read)
     before_read = len(calls)
     halted = (await _settle(agent, thread, pending))["turn"]
     assert halted["status"] == "stale" and halted["stop_reason"] == "context_stale", halted
@@ -1479,8 +1480,8 @@ async def test_research_revocation_orders_with_actual_submission_marker(
         assert replay["status"] == "completed" and len(requests) == 1
     else:
         waiting = asyncio.Queue()
-        guard = DirectorAgentService._guard
-        original = DirectorAgentService._model_step
+        guard = ContextAssembler.guard
+        original = AgentModelCalls.model_step
         at_marker = asyncio.Event()
 
         async def observe_guard(service, session, id_, lease):
@@ -1511,8 +1512,8 @@ async def test_research_revocation_orders_with_actual_submission_marker(
                         worker.cancel()
                     await asyncio.gather(worker, return_exceptions=True)
 
-        monkeypatch.setattr(DirectorAgentService, "_guard", observe_guard)
-        monkeypatch.setattr(DirectorAgentService, "_model_step", revoke_before_marker)
+        monkeypatch.setattr(ContextAssembler, "guard", observe_guard)
+        monkeypatch.setattr(AgentModelCalls, "model_step", revoke_before_marker)
         halted = (await _settle(agent, thread, pending))["turn"]
         assert halted["status"] == "stale" and halted["stop_reason"] == "context_stale", halted
         assert not requests

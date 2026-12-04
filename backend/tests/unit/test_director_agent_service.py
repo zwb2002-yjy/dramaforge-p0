@@ -19,15 +19,15 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director import text_transport
-from app.director.agent_history import AgentHistoryInvalid
-from app.director.agent_memory import select_memory as real_select_memory
-from app.director.agent_service import (
+from app.director.agent_contracts import (
     AgentAcceptance,
     AgentRequest,
     AgentThreadCreate,
     AgentTurnResult,
-    DirectorAgentService,
 )
+from app.director.agent_history import AgentHistoryInvalid
+from app.director.agent_memory import select_memory as real_select_memory
+from app.director.agent_service import DirectorAgentService
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
@@ -182,14 +182,14 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "preflight_context", preflight)
     monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
     entries = 0
-    inner = world.service._model_step
+    inner = world.service._model_calls.model_step
 
     async def counted_entry(*args, **kwargs):
         nonlocal entries
         entries += 1
         return await inner(*args, **kwargs)
 
-    monkeypatch.setattr(world.service, "_model_step", counted_entry)
+    monkeypatch.setattr(world.service._model_calls, "model_step", counted_entry)
     accepted = await accept_turn(
         world, thread.id, AgentRequest(content="继续当前方案", request_key="pass-loop"),
         model=binding,
@@ -429,14 +429,14 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
 
     monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
     initial_step = []
-    model_step = world.service._model_step
+    model_step = world.service._model_calls.model_step
 
     async def capture_initial_step(*args, **kwargs):
         if not initial_step:
             initial_step.append((args, kwargs))
         return await model_step(*args, **kwargs)
 
-    monkeypatch.setattr(world.service, "_model_step", capture_initial_step)
+    monkeypatch.setattr(world.service._model_calls, "model_step", capture_initial_step)
     accepted = await accept_turn(world, thread.id, AgentRequest(
         content="本轮只讨论现在的要求", request_key="token-fit",
         limits={"context_bytes": 128000},
@@ -490,9 +490,9 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
         # worker would finish its turn. Source/model checks and fingerprint
         # comparison remain real; no new preflight may be used for this call.
         async def recovered_guard(session, turn_id, _lease):
-            return await world.service._turn(session, turn_id)
+            return await world.service._sessions.turn(session, turn_id)
 
-        monkeypatch.setattr(world.service, "_guard", recovered_guard)
+        monkeypatch.setattr(world.service._context, "guard", recovered_guard)
         args, kwargs = initial_step[0]
         if outcome == "unknown_after_omission":
             with pytest.raises(AgentHalt) as pending:
@@ -1018,7 +1018,7 @@ def _selected_research_fixture(monkeypatch: pytest.MonkeyPatch):
             raise ValidationAppError("Synthetic source permission was withdrawn")
         return {"source_grants": grants, "egress": admission.evidence()}
 
-    monkeypatch.setattr("app.director.agent_service.read_discussion", discussion)
+    monkeypatch.setattr("app.director.context_assembler.read_discussion", discussion)
     monkeypatch.setattr("app.director.agent_sources.require_discussion_source", authorizes)
     return state
 
@@ -1148,7 +1148,7 @@ async def test_memory_selection_is_validated_once_per_turn_across_repeated_guard
     ])))
     validations: list[int] = []
     guards: list[int] = []
-    original_guard = world.service._guard
+    original_guard = world.service._context.guard
 
     async def counted_select(*args, **kwargs):
         validations.append(1)
@@ -1164,7 +1164,7 @@ async def test_memory_selection_is_validated_once_per_turn_across_repeated_guard
     ), model=model)
     with monkeypatch.context() as scoped:
         scoped.setattr("app.director.agent_memory.select_memory", counted_select)
-        scoped.setattr(world.service, "_guard", counted_guard)
+        scoped.setattr(world.service._context, "guard", counted_guard)
         result = await execute(world, accepted, model=model)
     assert result.status == "completed" and len(model.calls) == 2
     # Two model steps, one tool step and the completion each re-guard the turn.
@@ -1256,8 +1256,8 @@ async def test_unavailable_note_history_keeps_the_produced_answer(agent_world, m
     ])))
     answer = "正常回答仍然保留。"
     answered = {"value": False}
-    original_step = world.service._model_step
-    original_history = world.service._model_history
+    original_step = world.service._model_calls.model_step
+    original_history = world.service._context.model_history
 
     async def mark_answered(*args, **kwargs):
         response = await original_step(*args, **kwargs)
@@ -1269,8 +1269,8 @@ async def test_unavailable_note_history_keeps_the_produced_answer(agent_world, m
             raise AgentHistoryInvalid("historical window is no longer readable")
         return await original_history(*args, **kwargs)
 
-    monkeypatch.setattr(world.service, "_model_step", mark_answered)
-    monkeypatch.setattr(world.service, "_model_history", unavailable_history)
+    monkeypatch.setattr(world.service._model_calls, "model_step", mark_answered)
+    monkeypatch.setattr(world.service._context, "model_history", unavailable_history)
     model = ScriptedModel(_memory_reply(answer, [
         _note("preference", "current_user", "画风改成明快"),
     ]))
@@ -1447,7 +1447,7 @@ async def test_formal_story_read_reuses_original_apply_sources_across_threads(
             }},
         }
         with pytest.raises(ValidationAppError, match="无法核对工具回执的来源"):
-            await world.service._checked_tool_sources(
+            await world.service._sources.checked_tool_sources(
                 session, project=project, turn=old, name=stored.tool_name,
                 call_id=stored.call_id, receipt=stored.result,
             )
@@ -1592,14 +1592,14 @@ async def test_derived_history_keeps_sources_across_turns_and_fences_the_submiss
         world, thread.id, AgentRequest(content="One more detail", request_key="at-marker"),
         model=marker_model,
     )
-    start = world.service._model_step
+    start = world.service._model_calls.model_step
 
     async def revoke_before_marker(*args, **kwargs):
         permissions.allowed = False
         return await start(*args, **kwargs)
 
     with monkeypatch.context() as at_marker:
-        at_marker.setattr(world.service, "_model_step", revoke_before_marker)
+        at_marker.setattr(world.service._model_calls, "model_step", revoke_before_marker)
         denied = await execute(world, accepted, model=marker_model)
     assert denied.stop_reason == "context_stale" and not marker_model.calls
     async with world.factory() as session:
@@ -1982,7 +1982,7 @@ async def test_answer_is_rechecked_after_checkpoint_before_final_commit(
 ) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
-    finish = world.service._finish
+    finish = world.service._lifecycle.finish
 
     async def changed_after_graph(
         turn_id, lease, reason, answer, *, checkpoint_ref=None,
@@ -2000,7 +2000,7 @@ async def test_answer_is_rechecked_after_checkpoint_before_final_commit(
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
         )
 
-    monkeypatch.setattr(world.service, "_finish", changed_after_graph)
+    monkeypatch.setattr(world.service._lifecycle, "finish", changed_after_graph)
     model = ScriptedModel(read_shot(world.shot_id), AgentModelResponse(text="Old source answer."))
     result = await submit(
         world,
@@ -2436,7 +2436,7 @@ async def test_retired_film_revision_is_refused_before_preparing_a_new_turn(
         pytest.fail("Retired film revision reached model preparation")
 
     with monkeypatch.context() as patch:
-        patch.setattr(world.service, "_prepared_snapshot", unexpected_preparation)
+        patch.setattr(world.service._context, "prepared_snapshot", unexpected_preparation)
         with pytest.raises(ConflictError) as refused:
             await world.service.accept(thread.id, AgentRequest(
                 content="调整旧作品", request_key="revise-old-film", intent="revise_goal",
@@ -2465,7 +2465,7 @@ async def test_retired_film_revision_is_refused_before_preparing_a_new_turn(
 async def test_queued_revision_without_its_frozen_pending_basis_never_calls_text(
     agent_world: AgentWorld,
 ) -> None:
-    from app.director.agent_service import fingerprint
+    from app.director.agent_contracts import fingerprint
 
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -2608,7 +2608,7 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
 
 
 def test_agent_request_intent_contract_rejects_inconsistent_bindings() -> None:
-    from app.director.agent_service import AgentRequest
+    from app.director.agent_contracts import AgentRequest
 
     with pytest.raises(ValidationError):
         AgentRequest(content="x", request_key="k", intent="continue_goal")

@@ -9,8 +9,8 @@ from uuid import UUID, uuid4
 import pytest
 from app.contracts.agent import AgentMessage
 from app.director.agent_context import fit_agent_context
+from app.director.agent_contracts import AgentThreadCreate
 from app.director.agent_history import AgentHistoryInvalid, load_agent_history
-from app.director.agent_service import AgentThreadCreate
 from app.director.assistant_models import DirectorMessage
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import NotFoundError

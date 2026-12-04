@@ -13,12 +13,8 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_audit import AgentToolAudit
-from app.director.agent_service import (
-    AgentRequest,
-    AgentThreadCreate,
-    AgentTurnResult,
-    DirectorAgentService,
-)
+from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentTurnResult
+from app.director.agent_service import DirectorAgentService
 from app.director.agent_tools import ToolExecutor
 from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
@@ -666,7 +662,7 @@ async def test_expired_agent_recovery_and_late_model_result_do_not_deadlock_or_r
     release_recovery = asyncio.Event()
     late_turn_lock_requested = asyncio.Event()
     fresh = runtime.service()
-    import app.director.agent_service as agent_service
+    from app.director import agent_service
 
     original_recover = agent_service.recover_expired
     recovered_invocation_states: list[str] = []
@@ -918,7 +914,7 @@ async def test_cancelling_proposal_before_receipt_rolls_back_all_proposal_facts(
     finish_entered = asyncio.Event()
     release_finish = asyncio.Event()
     original_complete = AgentToolAudit.complete
-    original_finish = service._finish
+    original_finish = service._lifecycle.finish
     observed_turn_id: UUID | None = None
 
     async def pause_receipt(self, **kwargs):
@@ -946,7 +942,7 @@ async def test_cancelling_proposal_before_receipt_rolls_back_all_proposal_facts(
         return await original_finish(*args, **kwargs)
 
     monkeypatch.setattr(AgentToolAudit, "complete", pause_receipt)
-    monkeypatch.setattr(service, "_finish", pause_finish)
+    monkeypatch.setattr(service._lifecycle, "finish", pause_finish)
     running = asyncio.create_task(
         _submit(service, runtime.thread_id, request, model=model)
     )
@@ -1022,7 +1018,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
     request = AgentRequest(content="Suggest a bridge prompt", request_key="committed-proposal-stop")
     finish_entered = asyncio.Event()
     release_finish = asyncio.Event()
-    original_finish = service._finish
+    original_finish = service._lifecycle.finish
 
     async def pause_finish(*args, **kwargs):
         # The proposal tool returned only after its receipt/proposal transaction committed.
@@ -1030,7 +1026,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
         await release_finish.wait()
         return await original_finish(*args, **kwargs)
 
-    monkeypatch.setattr(service, "_finish", pause_finish)
+    monkeypatch.setattr(service._lifecycle, "finish", pause_finish)
     running = asyncio.create_task(
         _submit(service, runtime.thread_id, request, model=model)
     )

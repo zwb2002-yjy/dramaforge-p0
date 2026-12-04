@@ -8,15 +8,12 @@ from uuid import UUID
 
 import pytest
 from app.contracts.agent import AgentModelResponse
-from app.director.agent_service import (
-    ACCEPTED_EVENT_TOPIC,
-    AgentRequest,
-    AgentThreadCreate,
-    recover_expired,
-)
+from app.director.agent_contracts import AgentRequest, AgentThreadCreate
+from app.director.agent_queue import ACCEPTED_EVENT_TOPIC
 from app.director.assistant_models import DirectorMessage
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.runtime.versions import AGENT_V1, AGENT_V2, engine_version
+from app.director.turn_lifecycle import recover_expired
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog, OutboxEvent
 from app.shared.errors import ConflictError, ValidationAppError
@@ -476,7 +473,7 @@ async def test_acceptance_keeps_the_frozen_tool_contract_for_later_execution(
 
 
 async def test_selected_candidate_is_bound_to_messages_and_replay(agent_world: AgentWorld) -> None:
-    from app.director.agent_service import AgentUIContext, SelectedReference
+    from app.director.agent_contracts import AgentUIContext, SelectedReference
     from app.execution.models import Artifact
     from app.shared.errors import NotFoundError
 
