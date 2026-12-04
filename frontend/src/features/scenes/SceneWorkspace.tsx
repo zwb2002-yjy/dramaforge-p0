@@ -43,7 +43,7 @@ import { fetchSceneWorkspace, type SceneWorkspaceRead } from "./api";
 import { queryKeys } from "../../lib/queryKeys";
 import { SceneAnimaticPreview } from "./SceneAnimaticPreview";
 import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
-import { ResonanceStage, type DiscussionSelection } from "../resonance/ResonanceStage";
+import { SceneDiscussionStage, type DiscussionSelection } from "../director/SceneDiscussionStage";
 import { BatchFillActions } from "../production";
 import { replaceMentionLabel } from "../../lib/mentionLabels";
 
@@ -483,7 +483,7 @@ export function SceneWorkspace({
   }, []);
   const canvas = useMemo(
     () => (
-      <ResonanceStage
+      <SceneDiscussionStage
         key={`${projectId}:${sceneId}`}
         projectId={projectId}
         shots={shots}
@@ -500,7 +500,7 @@ export function SceneWorkspace({
           selectedCandidate={currentPreview}
           trace={trace}
         />
-      </ResonanceStage>
+      </SceneDiscussionStage>
     ),
     [
       candidates,

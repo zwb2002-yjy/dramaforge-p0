@@ -1,0 +1,407 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Clapperboard, Film, LayoutTemplate, Upload } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import {
+  StudioSubjectContext,
+  type StudioSubject,
+} from "../../components/workstation/StudioSelection";
+import { Button, Drawer } from "../../components/ui";
+import { queryKeys } from "../../lib/queryKeys";
+import type { ProjectSearch } from "../../lib/workspaceRoutes";
+import { ProjectToolContent } from "../project/ProjectToolContent";
+import { updateProject, type ProjectRead } from "../project/api";
+import type { ProjectWorkType } from "../project/projectIntent";
+import { uploadSource } from "../project-files/api";
+import { fetchScenes } from "../scenes/api";
+import { fetchProjectShots, fetchShotWorkbench } from "../shots/api";
+import { ShotStrip } from "../shots/ShotStrip";
+import { CreativeDirectionPanel } from "../script/CreativeDirectionPanel";
+import { fetchScriptWorkspace } from "../script/api";
+import { ProjectScreeningRoom } from "./ProjectScreeningRoom";
+import "../../components/workstation/project-shell.css";
+import "../../components/workstation/project-shell-visual.css";
+import "./project-workbench.css";
+
+type ProjectTool = NonNullable<ProjectSearch["tool"]>;
+
+const tools: Record<ProjectTool, string> = {
+  script: "剧本精修",
+  materials: "项目资料",
+  assets: "素材",
+  review: "审片",
+  editing: "字幕与剪辑",
+  production: "制作进度",
+};
+
+const templates = [
+  {
+    type: "animation_promo",
+    label: "宣传片",
+    icon: Clapperboard,
+    text: "我们来做一部动画宣传片。请先和我确定宣传对象、目标观众、核心卖点和目标时长，再拟定开场、主体与收束。",
+  },
+  {
+    type: "single_comic",
+    label: "单集漫剧",
+    icon: Film,
+    text: "我们来做一集漫剧。请先和我确定主角、故事冲突和单集时长，再讨论开场钩子、转折和结尾。",
+  },
+  {
+    type: "serial_comic",
+    label: "连续漫剧",
+    icon: LayoutTemplate,
+    text: "我们来做多集连续漫剧。请先和我确定主角、系列主线、集数和单集时长，再讨论首集钩子与分集故事。",
+  },
+] as const;
+
+export type ProjectWorkbenchProps = {
+  project: ProjectRead;
+  search: ProjectSearch;
+  onNavigate: (next: Partial<ProjectSearch>, options?: { replace?: boolean }) => void;
+};
+
+export function ProjectWorkbench(props: ProjectWorkbenchProps) {
+  return <ProjectStudio key={props.project.id} {...props} />;
+}
+
+function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
+  const projectId = project.id;
+  const client = useQueryClient();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const templateSequence = useRef(0);
+  const [templateDraft, setTemplateDraft] = useState<{ id: number; text: string } | null>(null);
+  const [planReady, setPlanReady] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [filmOpen, setFilmOpen] = useState(false);
+  const shots = useQuery({
+    queryKey: queryKeys.shot.list(projectId),
+    queryFn: () => fetchProjectShots(projectId),
+  });
+  const scenes = useQuery({
+    queryKey: queryKeys.scene.summaries(projectId),
+    queryFn: () => fetchScenes(projectId),
+  });
+  const story = useQuery({
+    queryKey: queryKeys.script.workspace(projectId),
+    queryFn: () => fetchScriptWorkspace(projectId),
+    enabled: shots.data?.length === 0 && !planReady,
+  });
+  const selectedShot = shots.data?.find((shot) => shot.id === search.shotId);
+  const sceneId = selectedShot?.scene_id ?? search.sceneId;
+  const scene = scenes.data?.find((row) => row.id === sceneId);
+  const previewShot = search.shotId
+    ? selectedShot
+    : (shots.data?.find((shot) => shot.scene_id === sceneId) ?? shots.data?.[0]);
+  const previewShotId = previewShot?.id;
+  const preview = useQuery({
+    queryKey: queryKeys.shot.workbench(projectId, previewShotId),
+    queryFn: () => fetchShotWorkbench(projectId, previewShotId!),
+    enabled: Boolean(previewShotId) && (!filmOpen || Boolean(search.shotId)),
+  });
+  const shotDetail =
+    preview.data?.shot?.id === selectedShot?.id ? (preview.data?.shot ?? null) : null;
+
+  const refreshShots = () =>
+    Promise.all([
+      client.invalidateQueries({ queryKey: queryKeys.shot.list(projectId) }),
+      client.invalidateQueries({ queryKey: queryKeys.shot.review(projectId) }),
+    ]);
+  const subject = useMemo<StudioSubject>(() => {
+    const wantedShot = search.shotId;
+    const label = selectedShot
+      ? `第${selectedShot.shot_number}镜${scene?.location_name ? ` · ${scene.location_name}` : ""}`
+      : wantedShot
+        ? "正在定位镜头"
+        : scene?.location_name || "项目";
+    return {
+      label,
+      context: {
+        ...(scene && { episode_id: scene.episode_id }),
+        selected_refs: [
+          ...(scene ? [{ kind: "scene" as const, id: scene.id }] : []),
+          ...(wantedShot ? [{ kind: "shot" as const, id: wantedShot }] : []),
+        ],
+      },
+      expectedVersions: {
+        ...(scene && { [`scene:${scene.id}`]: scene.version }),
+        ...(shotDetail && { [`shot:${shotDetail.id}`]: shotDetail.version }),
+      },
+      pending: Boolean(wantedShot && !shotDetail) || Boolean(sceneId && !wantedShot && !scene),
+    };
+  }, [scene, sceneId, search.shotId, selectedShot, shotDetail]);
+  const chooseTemplate = useMutation({
+    mutationFn: async ({ type, text }: { type: ProjectWorkType; text: string }) => {
+      if (type !== project.work_type) {
+        const updated = await updateProject(
+          projectId,
+          { work_type: type, expected_version: project.version },
+          project.workspace_id,
+        );
+        client.setQueryData<ProjectRead>(queryKeys.project.detail(projectId), (current) =>
+          current && current.version > updated.version ? current : updated,
+        );
+        void client.invalidateQueries({
+          queryKey: queryKeys.workspace.projects(project.workspace_id),
+        });
+        void client.invalidateQueries({ queryKey: queryKeys.project.workspaceContext(projectId) });
+      }
+      return text;
+    },
+    onSuccess: (text) => setTemplateDraft({ id: ++templateSequence.current, text }),
+  });
+  const referenceUpload = useMutation({
+    mutationFn: (files: File[]) =>
+      Promise.allSettled(
+        files.map((file) =>
+          uploadSource(projectId, {
+            filename: file.name,
+            data: file,
+            requestKey: crypto.randomUUID(),
+            allowAi: true,
+            workspaceId: project.workspace_id,
+          }),
+        ),
+      ),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.source.root(projectId) }),
+        client.invalidateQueries({
+          queryKey: ["library", project.workspace_id, "project", projectId],
+        }),
+      ]);
+    },
+  });
+  const uploadResults = referenceUpload.data ?? [];
+  const uploaded = uploadResults.filter((result) => result.status === "fulfilled").length;
+  const uploadFailures = uploadResults.filter((result) => result.status === "rejected");
+  const expanded =
+    planReady ||
+    Boolean(
+      shots.data?.length ||
+      scenes.data?.length ||
+      story.data?.document ||
+      story.data?.episodes.length,
+    );
+  const tool = search.tool;
+  const openTool = (next: ProjectTool, patch?: Partial<ProjectSearch>) =>
+    onNavigate({
+      tool: next,
+      focus: undefined,
+      artifactId: undefined,
+      clipId: undefined,
+      ...patch,
+    });
+  const closeTool = () => onNavigate({ tool: undefined, focus: undefined });
+
+  return (
+    <section
+      aria-label="项目工作台"
+      data-testid="project-workspace"
+      data-layout={expanded ? "expanded" : "initial"}
+      className="project-studio"
+    >
+      <nav aria-label="项目工具" className="project-studio-tools">
+        {(Object.entries(tools) as [ProjectTool, string][]).map(([value, label]) => (
+          <Button
+            key={value}
+            type="button"
+            tone="ghost"
+            aria-pressed={tool === value}
+            onClick={() => openTool(value)}
+          >
+            {label}
+          </Button>
+        ))}
+      </nav>
+      <div className="project-studio-grid">
+        <div className="project-studio-conversation">
+          {!expanded && (
+            <div className="project-studio-start" aria-label="开始创作">
+              <h1>{project.name}</h1>
+              <div className="project-studio-templates" role="group" aria-label="创作模板">
+                {templates.map(({ type, label, icon: Icon, text }) => (
+                  <Button
+                    key={type}
+                    type="button"
+                    aria-pressed={project.work_type === type}
+                    disabled={chooseTemplate.isPending}
+                    onClick={() => chooseTemplate.mutate({ type, text })}
+                  >
+                    <Icon size={20} aria-hidden="true" />
+                    {label}
+                  </Button>
+                ))}
+              </div>
+              {chooseTemplate.error && <p role="alert">{chooseTemplate.error.message}</p>}
+            </div>
+          )}
+          {search.shotId || search.sceneId ? (
+            <div className="project-studio-back">
+              <Button
+                type="button"
+                tone="ghost"
+                onClick={() =>
+                  onNavigate({
+                    sceneId: undefined,
+                    shotId: undefined,
+                    episodeId: undefined,
+                    focus: "director",
+                  })
+                }
+              >
+                返回项目讨论
+              </Button>
+              {((search.shotId && shots.isSuccess && !selectedShot) || preview.isError) && (
+                <span role="status">无法读取所选镜头。</span>
+              )}
+            </div>
+          ) : null}
+          <StudioSubjectContext.Provider value={subject}>
+            <CreativeDirectionPanel
+              projectId={projectId}
+              projectWorkspaceId={project.workspace_id}
+              shotScope={
+                shotDetail
+                  ? {
+                      shot: shotDetail,
+                      dirty: false,
+                      onApplied: () => {
+                        void refreshShots();
+                        void preview.refetch();
+                      },
+                    }
+                  : null
+              }
+              onOpenModelSettings={() => onNavigate({ settings: "models", settingsProject: true })}
+              onPlanReadyChange={setPlanReady}
+              templateDraft={templateDraft}
+            />
+          </StudioSubjectContext.Provider>
+          {!tool && (
+            <div
+              className="project-studio-drop"
+              data-dragging={dragging}
+              onDragOver={(event) => {
+                if (!event.dataTransfer.types.includes("Files")) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+                setDragging(true);
+              }}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                  setDragging(false);
+              }}
+              onDrop={(event) => {
+                if (!event.dataTransfer.types.includes("Files")) return;
+                event.preventDefault();
+                setDragging(false);
+                if (!referenceUpload.isPending && event.dataTransfer.files.length) {
+                  referenceUpload.mutate(Array.from(event.dataTransfer.files));
+                }
+              }}
+            >
+              <input
+                ref={fileInput}
+                hidden
+                type="file"
+                multiple
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  if (files.length) referenceUpload.mutate(files);
+                  event.currentTarget.value = "";
+                }}
+              />
+              <Button
+                type="button"
+                tone="ghost"
+                disabled={referenceUpload.isPending}
+                onClick={() => fileInput.current?.click()}
+              >
+                <Upload size={17} aria-hidden="true" />
+                上传参考资料
+              </Button>
+              <small>也可拖放文件到此处</small>
+              {referenceUpload.isPending && <span role="status">正在上传…</span>}
+              {uploaded > 0 && <span role="status">已上传 {uploaded} 个文件</span>}
+              {uploadFailures.map((result, index) => (
+                <span role="alert" key={index}>
+                  {result.reason instanceof Error ? result.reason.message : "文件上传失败。"}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+        {expanded && (
+          <div className="project-studio-right">
+            <ProjectScreeningRoom
+              projectId={projectId}
+              shot={previewShot}
+              workbench={preview.data}
+              loading={preview.isFetching}
+              failed={preview.isError}
+              sessionId={search.sessionId}
+              mode={filmOpen ? "film" : search.focus === "candidates" ? "candidates" : "storyboard"}
+              onModeChange={(mode) => {
+                setFilmOpen(mode === "film");
+                if (mode === "candidates" || search.focus === "candidates") {
+                  onNavigate({ focus: mode === "candidates" ? "candidates" : undefined });
+                }
+              }}
+              onEdit={() => openTool("editing")}
+              onOpenScene={() =>
+                openTool("production", {
+                  focus: "structure",
+                  sceneId: previewShot?.scene_id ?? sceneId,
+                })
+              }
+              onOpenShot={(focus) =>
+                openTool("production", {
+                  focus,
+                  sceneId: previewShot?.scene_id,
+                  shotId: previewShot?.id,
+                })
+              }
+              onFormalChange={refreshShots}
+              onSelectSession={(sessionId) => onNavigate({ sessionId })}
+            />
+            {shots.isError && <p role="alert">镜头列表加载失败。</p>}
+            {Boolean(shots.data?.length) && (
+              <ShotStrip
+                projectId={projectId}
+                shots={shots.data ?? []}
+                selectedShotId={search.shotId ?? null}
+                label="镜头时间轴"
+                onSelectShot={(shotId) => {
+                  const next = shots.data?.find((item) => item.id === shotId);
+                  if (!next) return;
+                  setFilmOpen(false);
+                  onNavigate({
+                    sceneId: next.scene_id,
+                    shotId: next.id,
+                    episodeId: scenes.data?.find((item) => item.id === next.scene_id)?.episode_id,
+                    focus: search.focus === "candidates" ? "candidates" : "director",
+                  });
+                }}
+              />
+            )}
+          </div>
+        )}
+      </div>
+      <Drawer
+        open={Boolean(tool)}
+        title={tool ? tools[tool] : "项目工具"}
+        size="wide"
+        onClose={closeTool}
+      >
+        {tool && (
+          <ProjectToolContent
+            project={project}
+            search={search}
+            onNavigate={onNavigate}
+            onClose={closeTool}
+          />
+        )}
+      </Drawer>
+    </section>
+  );
+}
