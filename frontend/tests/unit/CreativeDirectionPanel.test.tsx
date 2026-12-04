@@ -245,7 +245,7 @@ describe("CreativeDirectionPanel", () => {
       await screen.findByText(
         unknownSubmission ? /模型还没有返回确定结果/ : /请聚焦一个场景或镜头/,
       );
-      expect(composer).toHaveValue("保留古桥的完整历史依据");
+      expect(composer).toHaveValue(unknownSubmission ? "" : "保留古桥的完整历史依据");
       expect(messages).toHaveLength(1);
       expect(messages[0]).toMatchObject({
         content: "保留古桥的完整历史依据",
@@ -823,6 +823,8 @@ describe("CreativeDirectionPanel", () => {
     async (status, transport) => {
       const writes: string[] = [];
       let statusReads = 0;
+      let newKey = "";
+      let recovered = false;
       const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
       const turn = {
         id: "turn",
@@ -846,6 +848,12 @@ describe("CreativeDirectionPanel", () => {
             expect(body.expected_revision).toBe(3);
             expect(body.confirm_unknown_submission).toBe(true);
             expect(body.request_key).not.toBe(turn.request_key);
+            newKey = body.request_key;
+            expect(sessionStorage.getItem(`df.project.director.${PROJECT}.pending-request`)).toBe(
+              newKey,
+            );
+            if (status === "cancelled")
+              return Promise.reject(new TypeError("connection lost after receipt"));
             return json({
               thread_id: thread.id,
               turn_id: "new-turn",
@@ -856,6 +864,18 @@ describe("CreativeDirectionPanel", () => {
           if (url.pathname.endsWith("/director/turns/turn")) return json(turn);
           if (url.pathname.endsWith("/requests")) {
             statusReads++;
+            if (newKey && url.searchParams.get("request_key") === newKey) {
+              recovered = true;
+              return json({
+                acceptance: { thread_id: thread.id, request_key: newKey, turn_id: "new-turn" },
+                turn: {
+                  turn_id: "new-turn",
+                  thread_id: thread.id,
+                  status: "completed",
+                  transport_status: "succeeded",
+                },
+              });
+            }
             return json({
               acceptance: { thread_id: thread.id, request_key: turn.request_key },
               turn: {
@@ -878,11 +898,15 @@ describe("CreativeDirectionPanel", () => {
       fireEvent.click(refresh);
       await waitFor(() => expect(statusReads).toBeGreaterThan(before));
       expect(writes).toEqual([]);
-      fireEvent.click(screen.getByRole("button", { name: "重新发起" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "给导演的想法" }), {
+        target: { value: "核对拍摄进度" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
       fireEvent.click(screen.getByRole("button", { name: "取消" }));
       expect(writes).toEqual([]);
       fireEvent.click(screen.getByRole("button", { name: "重新发起" }));
       fireEvent.click(screen.getByRole("button", { name: "确认重新发起" }));
+      await waitFor(() => expect(recovered).toBe(true));
       await waitFor(() =>
         expect(writes).toEqual([`/api/v1/projects/${PROJECT}/director/agent/turns/turn/retry`]),
       );
