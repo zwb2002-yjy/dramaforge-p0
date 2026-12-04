@@ -59,18 +59,22 @@ for (const [kind, label, episodes] of [
     expect(created.planned_episode_count).toBe(episodes);
     expect(created.creative_profile).not.toHaveProperty("created_from_template_key");
     await expect(page).toHaveURL(new RegExp(`/projects/${created.id}/?$`));
-    await expect(page.getByRole("region", { name: "项目概览" })).toContainText("介绍地方节庆文化");
+    const workspaceView = page.getByTestId("project-workspace");
+    await expect(workspaceView).toHaveAttribute("data-layout", "initial");
+    await expect(workspaceView.getByRole("heading", { name, exact: true })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
     if (kind === "animation_promo") {
-      await page.getByRole("link", { name: "视频素材", exact: true }).click();
+      await page.getByRole("button", { name: "素材", exact: true }).click();
+      await selectValue(page.getByRole("combobox", { name: "资产类型过滤" }), "video");
       await page.getByRole("button", { name: "新建素材设定" }).click();
       const assetDialog = page.getByRole("dialog", { name: "新建素材设定" });
       await expect(assetDialog.locator('[data-selected-value="video"]')).toBeVisible();
       await assetDialog.getByRole("textbox").fill("地方节庆原始画面");
       await assetDialog.getByRole("button", { name: "保存设定草稿" }).click();
       await expect(assetDialog).toHaveCount(0);
-      await page.getByRole("link", { name: "返回项目概览" }).click();
-      await expect(page.getByRole("heading", { name: "已有素材，尚未制作镜头" })).toBeVisible();
+      await expect(page.getByTestId("asset-card")).toContainText("地方节庆原始画面");
+      await page.keyboard.press("Escape");
+      await expect(workspaceView).toHaveAttribute("data-layout", "initial");
     }
     // An empty project already has a direction; the first script remains a proposal until Apply.
     await page
@@ -83,8 +87,8 @@ for (const [kind, label, episodes] of [
     await page.getByRole("button", { name: "保存创作方向" }).click();
     await expect(page.getByText("创作方向已保存。")).toBeVisible();
     await page
-      .getByRole("navigation", { name: "创作导航" })
-      .getByRole("link", { name: "内容", exact: true })
+      .getByRole("navigation", { name: "项目工具" })
+      .getByRole("button", { name: "剧本精修", exact: true })
       .click();
     await expect(page.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
     await expect(page.getByRole("heading", { name: `${label}的故事方向` })).toBeVisible();
@@ -143,7 +147,7 @@ for (const [kind, label, episodes] of [
             url.pathname === `/projects/${created.id}` &&
             url.searchParams.get("sceneId") === scene.id,
         );
-        await expect(page.getByTestId("scene-workspace")).toBeVisible();
+        await expect(page.getByRole("region", { name: "作品放映台" })).toBeVisible();
         await page.goto(`/projects/${created.id}?tool=editing`);
         if (kind === "serial_comic") {
           await expect(page.getByTestId("create-edit-session")).toBeDisabled();
