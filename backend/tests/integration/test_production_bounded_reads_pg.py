@@ -1,4 +1,4 @@
-"""PostgreSQL proof for production projections, tied keysets and RLS isolation."""
+"""PostgreSQL proof for production projections, tied keysets and project isolation."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -77,12 +77,9 @@ async def test_bounded_production_reads_on_postgresql():
             assert all(
                 not stage.status_counts for stage in summary.stages if stage.node_key != "keyframe"
             )
-            foreign_summary = await service.summary(project_id=foreign_project.id)
-            assert all(not stage.status_counts for stage in foreign_summary.stages)
-            assert all(stage.latest_failure is None for stage in foreign_summary.stages)
-            assert (await service.summary(project_id=foreign_project.id)).total_runs == 0
-            assert (await service.runs(project_id=foreign_project.id)).items == []
-            assert (await service.artifacts(project_id=foreign_project.id)).items == []
+            for read in (service.summary, service.runs, service.artifacts, service.candidate_branches):
+                with pytest.raises(NotFoundError):
+                    await read(project_id=foreign_project.id)
             with pytest.raises(NotFoundError):
                 await service.statuses(project_id=project.id, run_ids=[rows[0].id, foreign_run.id])
             identities = [rows[2].id, rows[0].id]
@@ -123,7 +120,7 @@ async def test_bounded_production_reads_on_postgresql():
 
 
 @pytest.mark.asyncio
-async def test_hundred_candidate_scene_read_is_bounded_under_postgresql_rls(record_property):
+async def test_hundred_candidate_scene_read_is_bounded_in_the_selected_workspace(record_property):
     dbname = f"dramaforge_scene_scale_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
@@ -142,6 +139,7 @@ async def test_hundred_candidate_scene_read_is_bounded_under_postgresql_rls(reco
             foreign_project_id, foreign_scene_id = foreign_project.id, foreign_scene.id
             await session.commit()
             session.expunge_all()
+            session.info["selected_workspace_id"] = workspace_id
             await select_access_scope(
                 session, user_id=user_id, workspace_id=workspace_id, project_id=project_id
             )
