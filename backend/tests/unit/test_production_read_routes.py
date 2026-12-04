@@ -35,7 +35,7 @@ async def http_env():
 
     app.dependency_overrides[get_session] = get_test_session
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        yield client, app, user, project, run, other_workspace, other_project, other_run
+        yield session, client, app, user, project, run, other_workspace, other_project, other_run
     app.dependency_overrides.clear()
     await session.close()
     await engine.dispose()
@@ -52,7 +52,7 @@ async def http_env():
     ],
 )
 async def test_read_routes_require_auth_and_exact_workspace_project(http_env, suffix):
-    client, app, user, project, run, other_workspace, other_project, _ = http_env
+    _, client, app, user, project, run, other_workspace, other_project, _ = http_env
     params = {"run_id": str(run.id)} if suffix == "node-runs/status" else {}
     url = f"/api/v1/projects/{project.id}/{suffix}"
     assert (await client.get(url, params=params)).status_code == 401
@@ -87,7 +87,7 @@ async def test_read_routes_require_auth_and_exact_workspace_project(http_env, su
 
 
 async def test_read_routes_validate_bounds_and_never_return_partial_statuses(http_env):
-    client, app, user, project, run, _, _, other_run = http_env
+    _, client, app, user, project, run, _, _, other_run = http_env
     app.dependency_overrides[get_current_user] = lambda: user
     client.headers["X-Workspace-Id"] = str(project.workspace_id)
     root = f"/api/v1/projects/{project.id}"
@@ -120,7 +120,7 @@ async def test_read_routes_validate_bounds_and_never_return_partial_statuses(htt
 
 
 async def test_audio_filter_is_explicit_read_only_and_validated(http_env):
-    client, app, user, project, _, _, _, _ = http_env
+    _, client, app, user, project, _, _, _, _ = http_env
     app.dependency_overrides[get_current_user] = lambda: user
     client.headers["X-Workspace-Id"] = str(project.workspace_id)
     path = f"/api/v1/projects/{project.id}/production-history/artifacts"
@@ -134,12 +134,13 @@ async def test_audio_filter_is_explicit_read_only_and_validated(http_env):
 
 @pytest.mark.parametrize("suffix", ["snapshot", "production-summary", "production-history/runs"])
 async def test_historical_provider_error_is_sanitized_without_rewriting_evidence(http_env, suffix):
-    client, app, user, project, run, *_ = http_env
+    session, client, app, user, project, run, *_ = http_env
     app.dependency_overrides[get_current_user] = lambda: user
     client.headers["X-Workspace-Id"] = str(project.workspace_id)
     original = "Agnes video HTTP 503; no task ID: PRIVATE fragment token=synthetic-secret"
     run.status = "failed"
     run.error_summary = original
+    await session.commit()
     response = await client.get(f"/api/v1/projects/{project.id}/{suffix}")
     assert response.status_code == 200, response.text
     assert "Agnes video HTTP 503; no task ID" in response.text
