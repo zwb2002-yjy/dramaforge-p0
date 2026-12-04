@@ -24,13 +24,13 @@ import {
 } from "../../lib/navigationPreferences";
 import { queryKeys } from "../../lib/queryKeys";
 import {
-  AttachToProjectDirector,
   readSettingsSearch,
   type SettingsSearch,
   type SettingsSection,
 } from "../../lib/workspaceRoutes";
 import { Button, Card, Drawer } from "../ui";
 import {
+  AttachToProjectDirector,
   ProjectDirectorDraftContext,
   SetStudioMedia,
   SetStudioSubject,
