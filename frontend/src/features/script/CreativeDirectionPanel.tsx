@@ -94,6 +94,7 @@ type CreativeDirectionPanelProps = {
   goal?: string;
   goalFocus?: DirectorGoalFocus | null;
   canFocusGoal?: boolean;
+  focusOnAttachment?: boolean;
   shotScope?: ShotDirectorScope | null;
   onOpenModelSettings?: () => void;
 };
@@ -299,6 +300,7 @@ export function CreativeDirectionPanel({
   goal,
   goalFocus,
   canFocusGoal = true,
+  focusOnAttachment,
   shotScope,
   onOpenModelSettings,
 }: CreativeDirectionPanelProps) {
@@ -432,6 +434,11 @@ export function CreativeDirectionPanel({
   }, []);
   const transcript = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusOnAttachment && selection && composerReady) {
+      composerInput.current?.focus({ preventScroll: true });
+    }
+  }, [focusOnAttachment, selection, composerReady]);
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);

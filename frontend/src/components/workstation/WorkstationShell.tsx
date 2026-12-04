@@ -6,21 +6,25 @@ import {
   Suspense,
   useEffect,
   useLayoutEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
-import { resolveProjectWorkspace } from "../../features/project/api";
+import { fetchProject, resolveProjectWorkspace } from "../../features/project/api";
 import { ApiError } from "../../lib/api";
 import {
   getSelectedWorkspaceId,
   setRememberedProjectId,
   setSelectedWorkspaceId,
+  subscribeSelectedWorkspaceId,
 } from "../../lib/navigationPreferences";
 import { queryKeys } from "../../lib/queryKeys";
 import {
+  AttachToProjectDirector,
   readSettingsSearch,
   type SettingsSearch,
   type SettingsSection,
@@ -43,9 +47,21 @@ const SettingsContent = lazy(() => import("../../features/settings/SettingsDrawe
 
 type Props = { children: ReactNode };
 
-function StudioContexts({ children }: Props) {
+type ScopedAttachment = {
+  projectId: string;
+  workspaceId: string;
+  value: StudioAttachment;
+};
+
+function StudioContexts({
+  children,
+  attachment,
+  showAttachment,
+}: Props & {
+  attachment: StudioAttachment | null;
+  showAttachment: (value: StudioAttachment | null) => void;
+}) {
   const [media, show] = useState<StudioMedia | null>(null);
-  const [attachment, showAttachment] = useState<StudioAttachment | null>(null);
   const [subject, showSubject] = useState<StudioSubject | null>(null);
   const draftReader = useRef<ProjectDirectorDraftReader | null>(null);
   const [actionHost, setActionHost] = useState<HTMLDivElement | null>(null);
@@ -55,7 +71,7 @@ function StudioContexts({ children }: Props) {
   );
   const selection = useMemo(
     () => ({ media, show, attachment, showAttachment }),
-    [media, attachment],
+    [media, attachment, showAttachment],
   );
   return (
     <SetStudioMedia.Provider value={show}>
@@ -80,11 +96,18 @@ export function WorkstationShell({ children }: Props) {
       ? (location.pathname.match(/^\/projects\/([^/]+)\/?$/)?.[1] ?? null)
       : null;
   const inKnowledge = location.pathname === "/knowledge";
+  const libraryProject =
+    inKnowledge && typeof location.search.project === "string"
+      ? location.search.project
+      : undefined;
+  const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
+  const [sourceAttachment, setSourceAttachment] = useState<ScopedAttachment | null>(null);
   const routeSettings = readSettingsSearch(location.search);
   const drawerOpen = Boolean(routeSettings.settings);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const header = useRef<HTMLElement>(null);
   const launchTrigger = useRef<HTMLElement | null>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
   const activeDrawer = useRef(drawerOpen);
   activeDrawer.current = drawerOpen;
@@ -104,14 +127,7 @@ export function WorkstationShell({ children }: Props) {
 
   useEffect(() => {
     if (drawerOpen && !wasOpen.current && !launchTrigger.current) {
-      const trigger = document.activeElement;
-      if (
-        trigger instanceof HTMLElement &&
-        trigger !== document.body &&
-        !trigger.closest(".studio-settings-drawer")
-      ) {
-        launchTrigger.current = trigger;
-      }
+      launchTrigger.current = previousFocus.current;
     }
     wasOpen.current = drawerOpen;
   }, [drawerOpen]);
@@ -173,12 +189,64 @@ export function WorkstationShell({ children }: Props) {
     setActiveProject(projectId);
   }, [projectId, projectContext.isSuccess, projectContext.data, renewingSession]);
   const canReadProject = projectId === null || activeProject === projectId || renewingSession;
+  const libraryScope = useQuery({
+    queryKey: ["knowledge-project-access", workspaceId, libraryProject],
+    queryFn: () => fetchProject(libraryProject!, workspaceId!),
+    enabled: Boolean(libraryProject && workspaceId),
+    retry: false,
+  });
+  const libraryCanAttach = Boolean(
+    libraryScope.isSuccess &&
+    libraryScope.data?.id === libraryProject &&
+    libraryScope.data?.workspace_id === workspaceId,
+  );
+  const setStudioAttachment = useCallback(
+    (value: StudioAttachment | null) => {
+      if (
+        !projectId ||
+        !workspaceId ||
+        activeProject !== projectId ||
+        projectContext.data?.workspaceId !== workspaceId ||
+        getSelectedWorkspaceId() !== workspaceId
+      )
+        return;
+      setSourceAttachment(value ? { projectId, workspaceId, value } : null);
+    },
+    [projectId, workspaceId, activeProject, projectContext.data?.workspaceId],
+  );
+  const attachment =
+    sourceAttachment?.projectId === projectId &&
+    sourceAttachment?.workspaceId === workspaceId &&
+    activeProject === projectId
+      ? sourceAttachment.value
+      : null;
+  const attachFromLibrary =
+    libraryCanAttach && libraryProject && workspaceId
+      ? (value: StudioAttachment) => {
+          if (getSelectedWorkspaceId() !== workspaceId) return;
+          setSourceAttachment({ projectId: libraryProject, workspaceId, value });
+          void router.navigate({
+            to: "/projects/$projectId",
+            params: { projectId: libraryProject },
+            search: { focus: "director" },
+          });
+        }
+      : null;
 
   return (
     <div
       className="df-global-shell studio-global-shell"
       data-testid="workstation-shell"
       data-primary-section={projectId ? "project" : inKnowledge ? "knowledge" : "projects"}
+      onFocusCapture={({ target }) => {
+        if (
+          !activeDrawer.current &&
+          target instanceof HTMLElement &&
+          !target.closest(".studio-settings-drawer")
+        ) {
+          previousFocus.current = target;
+        }
+      }}
     >
       <header className="institution-brandbar studio-global-header" ref={header}>
         <Link to="/" search={{}} className="studio-brand" aria-label="DramaForge 机构版">
@@ -215,25 +283,31 @@ export function WorkstationShell({ children }: Props) {
         </Button>
       </header>
 
-      <StudioContexts key={projectId ?? location.pathname}>
-        {projectContext.isError && projectId && !renewingSession ? (
-          <main className="df-page">
-            <Card>
-              <h1>无法恢复项目工作区</h1>
-              <p role="alert">{projectContext.error.message}</p>
-              <Link to="/" search={{}}>
-                返回项目大厅
-              </Link>
-              <Button onClick={() => void projectContext.refetch()}>重试</Button>
-            </Card>
-          </main>
-        ) : canReadProject ? (
-          children
-        ) : (
-          <p className="df-page" role="status">
-            正在恢复项目工作区…
-          </p>
-        )}
+      <StudioContexts
+        key={projectId ?? location.pathname}
+        attachment={attachment}
+        showAttachment={setStudioAttachment}
+      >
+        <AttachToProjectDirector.Provider value={attachFromLibrary}>
+          {projectContext.isError && projectId && !renewingSession ? (
+            <main className="df-page">
+              <Card>
+                <h1>无法恢复项目工作区</h1>
+                <p role="alert">{projectContext.error.message}</p>
+                <Link to="/" search={{}}>
+                  返回项目大厅
+                </Link>
+                <Button onClick={() => void projectContext.refetch()}>重试</Button>
+              </Card>
+            </main>
+          ) : canReadProject ? (
+            children
+          ) : (
+            <p className="df-page" role="status">
+              正在恢复项目工作区…
+            </p>
+          )}
+        </AttachToProjectDirector.Provider>
       </StudioContexts>
 
       <Drawer
@@ -270,6 +344,7 @@ export function WorkstationShell({ children }: Props) {
               focus={routeSettings.settingsFocus}
               onSelect={setSettings}
               onLogout={() => {
+                setSourceAttachment(null);
                 void router.navigate({ to: "/", search: {}, replace: true, ignoreBlocker: true });
               }}
             />

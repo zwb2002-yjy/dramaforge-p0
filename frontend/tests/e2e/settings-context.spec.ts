@@ -56,7 +56,8 @@ test("project model drilldown preserves the exact saved editing session without 
   const origin = `/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`;
   await page.goto(origin);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
-  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const settingsFromEditing = page.getByRole("button", { name: "打开全局设置", exact: true });
+  await settingsFromEditing.click();
   const settings = page.getByTestId("global-settings-drawer");
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: "当前项目模型", exact: true }).click();
@@ -70,6 +71,7 @@ test("project model drilldown preserves the exact saved editing session without 
   await expect(settings).toBeHidden();
   await expect(page).toHaveURL(origin);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
+  await expect(settingsFromEditing).toBeFocused();
   expect(state.editing.session.version).toBe(1);
   expect(writes).toEqual([]);
 });

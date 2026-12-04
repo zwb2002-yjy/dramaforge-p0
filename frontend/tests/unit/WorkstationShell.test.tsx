@@ -2,16 +2,52 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createMemoryHistory, createRouter } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useContext } from "react";
 
 import { routeTree } from "../../src/routeTree.gen";
 import { queryKeys } from "../../src/lib/queryKeys";
+import {
+  AttachToProjectDirector,
+  StudioSelection,
+} from "../../src/components/workstation/StudioSelection";
 import {
   getSelectedWorkspaceId,
   setSelectedWorkspaceId,
 } from "../../src/lib/navigationPreferences";
 
 vi.mock("../../src/features/director/ProjectWorkbench", () => ({
-  ProjectWorkbench: () => <section data-testid="project-workspace" />,
+  ProjectWorkbench: () => {
+    const attachment = useContext(StudioSelection)?.attachment;
+    return <section data-testid="project-workspace">{attachment?.label}</section>;
+  },
+}));
+
+vi.mock("../../src/features/knowledge/LibraryWorkspace", () => ({
+  LibraryWorkspace: () => {
+    const send = useContext(AttachToProjectDirector);
+    return (
+      <section aria-label="文化知识库">
+        <button
+          type="button"
+          disabled={!send}
+          onClick={() =>
+            send?.({
+              label: "只属于当前项目的引用",
+              part: {
+                kind: "public_asset",
+                public_asset_link_id: "project-link",
+                publication_item_id: "library-image",
+                expected_content_hash: "a".repeat(64),
+                transform: { max_edge: 1024, frame_time_ms: null },
+              },
+            })
+          }
+        >
+          将图片附给导演
+        </button>
+      </section>
+    );
+  },
 }));
 
 function renderApp(initialPath = "/") {
@@ -234,5 +270,34 @@ describe("Workstation shell", () => {
     );
     expect(await screen.findByTestId("project-settings-page")).toBeVisible();
     expect(screen.queryByTestId("model-settings-page")).not.toBeInTheDocument();
+  });
+
+  it("carries an explicit library attachment only to the verified project", async () => {
+    mockAuthenticatedHome();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, options) => {
+      if (String(input).endsWith("/api/v1/projects/project-2")) {
+        return json({ id: "project-2", name: "其他项目", workspace_id: "workspace-1" });
+      }
+      return original(input, options);
+    });
+    setSelectedWorkspaceId("workspace-1");
+    const { router } = renderApp("/knowledge?project=project-1");
+    const attach = await screen.findByRole("button", { name: "将图片附给导演" });
+    await waitFor(() => expect(attach).toBeEnabled());
+    fireEvent.click(attach);
+    expect(await screen.findByTestId("project-workspace")).toHaveTextContent(
+      "只属于当前项目的引用",
+    );
+    expect(router.state.location.search).toMatchObject({ focus: "director" });
+
+    await act(async () => {
+      void router.navigate({ to: "/projects/$projectId", params: { projectId: "project-2" } });
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects/project-2"));
+    expect(await screen.findByTestId("project-workspace")).not.toHaveTextContent(
+      "只属于当前项目的引用",
+    );
   });
 });
