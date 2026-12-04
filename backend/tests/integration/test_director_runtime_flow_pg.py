@@ -5,8 +5,8 @@ import os
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-import psycopg
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import ProjectCreativeProfile
 from app.config import Settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
@@ -28,25 +28,17 @@ from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.application.events import append_production_notice
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.workbench_execution import WorkbenchExecutionService
-from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
-    DB_PASSWORD,
-    DB_USER,
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
-    _host,
-    _port,
 )
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.unit.test_workbench_execution import _input, _seed, _seed_video_shot
-
-CHECKPOINT_ROLE = "dramaforge_director_checkpoint"
-CHECKPOINT_PASSWORD = "d5-checkpoint-flow-password"
 
 
 @pytest.fixture(scope="module")
@@ -56,12 +48,8 @@ def event_loop_policy():
     return asyncio.DefaultEventLoopPolicy()
 
 
-def _admin_dsn(dbname: str) -> str:
-    return f"postgresql://{DB_USER}:{DB_PASSWORD}@{_host()}:{_port()}/{dbname}"
 
 
-def _checkpoint_dsn(dbname: str) -> str:
-    return f"postgresql://{CHECKPOINT_ROLE}:{CHECKPOINT_PASSWORD}@{_host()}:{_port()}/{dbname}"
 
 
 @pytest.mark.asyncio
@@ -70,18 +58,10 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
 ):
     dbname = f"dramaforge_d5_prestart_stop_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    admin_dsn = _admin_dsn(dbname)
     admin_engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
-        async with await psycopg.AsyncConnection.connect(admin_dsn, autocommit=True) as admin:
-            await admin.execute(
-                f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'"
-            )
         admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
         factory = async_sessionmaker(app_engine, expire_on_commit=False)
         async with admin_factory() as session:
@@ -89,7 +69,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
             await session.commit()
         settings = Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url=_checkpoint_dsn(dbname),
+            database_url=_async_url(dbname),
         )
         scope = RuntimeScope(
             workspace_id=project.workspace_id,
@@ -97,7 +77,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
             actor_id=actor.id,
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -175,7 +155,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
         assert await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -206,14 +186,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
     finally:
         await app_engine.dispose()
         await admin_engine.dispose()
-        try:
-            async with await psycopg.AsyncConnection.connect(
-                admin_dsn,
-                autocommit=True,
-            ) as admin:
-                await admin.execute(f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL")
-        finally:
-            await _drop_database(dbname)
+        await _drop_database(dbname)
 
 
 @pytest.mark.asyncio
@@ -222,18 +195,10 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 ):
     dbname = f"dramaforge_d5_flow_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    admin_dsn = _admin_dsn(dbname)
     admin_engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
-        async with await psycopg.AsyncConnection.connect(admin_dsn, autocommit=True) as admin:
-            await admin.execute(
-                f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'"
-            )
         admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
         factory = async_sessionmaker(app_engine, expire_on_commit=False)
         async with admin_factory() as session:
@@ -241,10 +206,10 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
             await session.commit()
         settings = Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url=_checkpoint_dsn(dbname),
+            database_url=_async_url(dbname),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -337,7 +302,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
         else:
             assert await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -393,7 +358,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(runtime_wakeup_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -450,7 +415,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(detached_start_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -492,7 +457,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(detached_resume_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -508,14 +473,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
     finally:
         await app_engine.dispose()
         await admin_engine.dispose()
-        try:
-            async with await psycopg.AsyncConnection.connect(
-                admin_dsn,
-                autocommit=True,
-            ) as admin:
-                await admin.execute(f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL")
-        finally:
-            await _drop_database(dbname)
+        await _drop_database(dbname)
 
 
 @pytest.mark.asyncio
@@ -524,18 +482,10 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
 ):
     dbname = f"dramaforge_d5_command_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    admin_dsn = _admin_dsn(dbname)
     admin_engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
-        async with await psycopg.AsyncConnection.connect(admin_dsn, autocommit=True) as admin:
-            await admin.execute(
-                f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'"
-            )
         admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
         factory = async_sessionmaker(app_engine, expire_on_commit=False)
         async with admin_factory() as session:
@@ -554,10 +504,10 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             await session.commit()
         settings = Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url=_checkpoint_dsn(dbname),
+            database_url=_async_url(dbname),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -628,7 +578,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 session=session,
                 _csrf="controlled",
             )
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -648,7 +598,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                     _csrf="controlled",
                 )
             assert replay.id == accepted.id
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -682,7 +632,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         started = await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
         assert started
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -756,7 +706,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         # Deliver Formal first. It stays canonical but must not enter a graph
         # that is still interrupted on the production-fact checkpoint.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -769,7 +719,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -790,7 +740,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             await session.commit()
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -803,7 +753,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -824,7 +774,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             str(terminal_wakeup.id),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -866,7 +816,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         reconciliation = await jobs.reconcile_waiting_director_turns({})
         assert reconciliation["reconciled"] >= 1
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -884,7 +834,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             await session.commit()
         assert await director.execute_director_runtime_wakeup({}, str(formal_wakeup.id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -911,11 +861,4 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
     finally:
         await app_engine.dispose()
         await admin_engine.dispose()
-        try:
-            async with await psycopg.AsyncConnection.connect(
-                admin_dsn,
-                autocommit=True,
-            ) as admin:
-                await admin.execute(f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL")
-        finally:
-            await _drop_database(dbname)
+        await _drop_database(dbname)

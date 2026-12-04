@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+
 import pytest
-from app.providers.litellm_gateway.network_guard import (
-    approved_destinations,
-    approved_origin_pins,
-    firewall_commands,
-    write_pinned_hosts,
+
+spec = importlib.util.spec_from_file_location(
+    "network_guard", Path(__file__).resolve().parents[3] / "infra/litellm/network_guard.py"
 )
+assert spec and spec.loader
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+approved_destinations = guard.approved_destinations
+approved_origin_pins = guard.approved_origin_pins
+firewall_commands = guard.firewall_commands
+write_pinned_hosts = guard.write_pinned_hosts
 
 
 def test_dns_pins_exact_ports_and_requires_all_answers_authorized() -> None:

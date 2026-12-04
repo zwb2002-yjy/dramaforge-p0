@@ -21,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, TextClause, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import AccessScope, current_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.domain_events import emit
@@ -33,6 +34,8 @@ from app.assets.public_asset_models import (
 )
 from app.assets.render_lineage import (
     production_origins_available,
+    project_source_scope,
+    source_scope_parameters,
     sqlite_production_lineage,
     sqlite_render_lineage,
 )
@@ -74,9 +77,19 @@ class PublicContent:
     content_hash: str
 
 
+def _library_scope(session: AsyncSession, actor: User) -> AccessScope:
+    scope = current_access_scope(session)
+    if scope is not None and scope.user_id == actor.id and scope.workspace_id is not None:
+        return scope
+    if scope is not None or session.info.get("authenticated_user_id") is not None:
+        raise NotFoundError("Public asset scope not found")
+    return AccessScope(actor.id, session.info.get("selected_workspace_id"))
+
+
 @lru_cache(maxsize=2)
 def _sqlite_public_item_sql(
-    publication: str = ":publication", item: str = ":item", workspace: str = ":workspace",
+    publication: str = ":publication", item: str = ":item",
+    workspace: str = "coalesce(:workspace, p.workspace_id)",
 ) -> str:
     return (
         (Path(__file__).with_name("sql") / "public_item_content_v1.sql")
@@ -85,7 +98,7 @@ def _sqlite_public_item_sql(
             schema="",
             actor=":actor",
             workspace=workspace,
-            active_project=":project",
+            active_project=":active",
             project=":project",
             link=":link",
             publication=publication,
@@ -103,7 +116,7 @@ def _sqlite_public_item_sql(
 @lru_cache(maxsize=4)
 def _summary_query(dialect: str, publication: str) -> str:
     if dialect == "postgresql":
-        return f"SELECT * FROM app.public_item_summaries({publication})"
+        return f"SELECT * FROM app.public_item_summaries({publication},:actor,:workspace,:active)"
     workspace = "coalesce(:workspace, pub.workspace_id)"
     content = _sqlite_public_item_sql("pub.id", "member.id", workspace)
     template = Path(__file__).with_name("sql") / "public_item_summaries_v1.sql"
@@ -128,24 +141,32 @@ async def _read_public_content(
         "project": project_id,
         "link": link_id,
     }
+    scope = (
+        await project_source_scope(session, project_id)
+        if project_id is not None else _library_scope(session, actor)
+    )
+    if scope.user_id != actor.id:
+        raise NotFoundError("public asset content not found")
     if session.get_bind().dialect.name == "postgresql":
         row = (
             (
                 await session.execute(
                     text(
                         "SELECT object_key, mime_type, byte_size, content_hash "
-                        "FROM app.public_item_content(:publication, :item, :project, :link)"
+                        "FROM app.public_item_content(:publication,:item,:project,:link,"
+                        ":actor,:workspace,:active)"
                     ),
-                    identities,
+                    {**identities, **source_scope_parameters(scope)},
                 )
             )
             .mappings()
             .one_or_none()
         )
     else:
-        params = {key: value.hex if value else None for key, value in identities.items()}
-        workspace = session.info.get("selected_workspace_id")
-        params.update(actor=actor.id.hex, workspace=UUID(str(workspace)).hex if workspace else None)
+        params: dict[str, object] = {
+            key: value.hex if value else None for key, value in identities.items()
+        }
+        params.update(source_scope_parameters(scope, sqlite=True))
         row = (
             (await session.execute(text(_sqlite_public_item_sql()), params))
             .mappings()
@@ -492,14 +513,11 @@ class PublicAssetService:
         return publication
 
     def _summary_params(self) -> dict[str, object]:
-        if self.session.get_bind().dialect.name == "postgresql":
-            return {}
-        workspace = self.session.info.get("selected_workspace_id")
-        return {
-            "actor": self.actor.id.hex,
-            "workspace": UUID(str(workspace)).hex if workspace else None,
-            "project": None, "link": None,
-        }
+        sqlite = self.session.get_bind().dialect.name == "sqlite"
+        params = source_scope_parameters(_library_scope(self.session, self.actor), sqlite=sqlite)
+        if sqlite:
+            params.update(project=None, link=None)
+        return params
 
     async def _items(self, publication: PublicAssetPublication) -> list[PublicItemSummary]:
         dialect = self.session.get_bind().dialect.name

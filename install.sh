@@ -24,7 +24,7 @@ LC_ALL=C awk '
     length($1)!=64 || $1 ~ /[^0-9a-f]/ || NF!=2 || $2 !~ /^\.\/[A-Za-z0-9_.\/-]+$/ ||
     $2 ~ /\/\.\.(\/|$)/ || seen[$2]++ {exit 1}
 ' BUNDLE_SHA256SUMS || { echo "Invalid release bundle checksum entries." >&2; exit 2; }
-required='release.env release-manifest.json .env.example docker-compose.yml scripts/release_contract.py scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py infra/litellm/config.yaml infra/litellm/proxy_policy.py infra/litellm/context_budget.py infra/litellm/transport_policy.py infra/litellm/bootstrap_keys.py'
+required='release.env release-manifest.json .env.example docker-compose.yml scripts/release_contract.py scripts/maintenance_cold_backup.py scripts/upgrade_release.py scripts/p0_backup_restore.py scripts/evidence_context.py infra/postgres/init.sql infra/litellm/config.yaml infra/litellm/proxy_policy.py infra/litellm/context_budget.py infra/litellm/transport_policy.py'
 if [ "$offline" = true ]; then required="$required images.tar.gz docker-compose.offline.yml"; fi
 for file in $required; do
     awk -v member="./$file" '$2==member {found=1} END {exit !found}' BUNDLE_SHA256SUMS ||
@@ -54,7 +54,8 @@ version=$(release_value DRAMAFORGE_VERSION)
 source_commit=$(release_value DRAMAFORGE_SOURCE_COMMIT)
 backend_image=$(release_value DRAMAFORGE_BACKEND_IMAGE)
 frontend_image=$(release_value DRAMAFORGE_FRONTEND_IMAGE)
-[ -n "$version" ] && [ -n "$backend_image" ] && [ -n "$frontend_image" ] || {
+proxy_image=$(release_value DRAMAFORGE_PROXY_IMAGE)
+[ -n "$version" ] && [ -n "$backend_image" ] && [ -n "$frontend_image" ] && [ -n "$proxy_image" ] || {
     echo "release.env is incomplete." >&2; exit 2;
 }
 case "$source_commit" in
@@ -69,12 +70,13 @@ file_project=
 pending=false
 installed_backend=
 installed_frontend=
+installed_proxy=
 if [ -f .dramaforge-upgrade.json ]; then
     phase=$(python3 -c 'import json; print(json.load(open(".dramaforge-upgrade.json"))["phase"])')
     [ "$phase" = normal ] || pending=true
 fi
 if [ -f .env ]; then
-    for name in DRAMAFORGE_VERSION DRAMAFORGE_SOURCE_COMMIT DRAMAFORGE_BACKEND_IMAGE DRAMAFORGE_FRONTEND_IMAGE; do
+    for name in DRAMAFORGE_VERSION DRAMAFORGE_SOURCE_COMMIT DRAMAFORGE_BACKEND_IMAGE DRAMAFORGE_FRONTEND_IMAGE DRAMAFORGE_PROXY_IMAGE; do
         installed=$(installed_value "$name")
         [ "$installed" = "$(release_value "$name")" ] && continue
         case "$name" in
@@ -91,6 +93,7 @@ if [ -f .env ]; then
     else
         installed_backend=$(installed_value DRAMAFORGE_BACKEND_IMAGE)
         installed_frontend=$(installed_value DRAMAFORGE_FRONTEND_IMAGE)
+        installed_proxy=$(installed_value DRAMAFORGE_PROXY_IMAGE)
     fi
 fi
 if [ "$changed" = true ] || [ "$pending" = true ] || [ -n "$upgrade_config" ] || [ "$open_normal" = true ]; then
@@ -114,22 +117,25 @@ if [ ! -f .env ] || [ "$preconfigured" = true ]; then
 fi
 backend_expected=
 frontend_expected=
+proxy_expected=
 if [ "$offline" = true ]; then
     backend_expected=$(release_value DRAMAFORGE_BACKEND_IMAGE_ID)
     frontend_expected=$(release_value DRAMAFORGE_FRONTEND_IMAGE_ID)
-    if ! valid_image_id "$backend_expected" || ! valid_image_id "$frontend_expected"; then
+    proxy_expected=$(release_value DRAMAFORGE_PROXY_IMAGE_ID)
+    if ! valid_image_id "$backend_expected" || ! valid_image_id "$frontend_expected" || ! valid_image_id "$proxy_expected"; then
         echo "Offline release is missing its application image IDs." >&2; exit 2
     fi
     if { valid_image_id "$installed_backend" && [ "$installed_backend" != "$backend_expected" ]; } ||
-       { valid_image_id "$installed_frontend" && [ "$installed_frontend" != "$frontend_expected" ]; }; then
+       { valid_image_id "$installed_frontend" && [ "$installed_frontend" != "$frontend_expected" ]; } ||
+       { valid_image_id "$installed_proxy" && [ "$installed_proxy" != "$proxy_expected" ]; }; then
         echo "Installed image identity does not match the offline release." >&2; exit 2
     fi
-    if ! valid_image_id "$installed_backend" || ! valid_image_id "$installed_frontend"; then
+    if ! valid_image_id "$installed_backend" || ! valid_image_id "$installed_frontend" || ! valid_image_id "$installed_proxy"; then
         [ -f images.tar.gz ] || { echo "images.tar.gz is missing." >&2; exit 2; }
         docker load --input images.tar.gz
     fi
 else
-    for image in "$backend_image" "$frontend_image"; do
+    for image in "$backend_image" "$frontend_image" "$proxy_image"; do
         case "$image" in
             ?*@sha256:*) if valid_image_id "${image#*@}"; then continue; fi ;;
         esac
@@ -156,7 +162,8 @@ verify_application_image() {
 }
 backend_id=$(verify_application_image "$backend_image" "$installed_backend" "$backend_expected")
 frontend_id=$(verify_application_image "$frontend_image" "$installed_frontend" "$frontend_expected")
-[ "$backend_id" != "$frontend_id" ] || { echo "The backend and frontend require separate release images." >&2; exit 2; }
+proxy_id=$(verify_application_image "$proxy_image" "$installed_proxy" "$proxy_expected")
+[ "$backend_id" != "$frontend_id" ] && [ "$backend_id" != "$proxy_id" ] && [ "$frontend_id" != "$proxy_id" ] || { echo "Each release component requires a distinct image." >&2; exit 2; }
 set -- check-bundle --root /release
 if [ "$offline" = true ]; then set -- "$@" --offline; fi
 docker run --rm --network none --pull never \
@@ -165,14 +172,14 @@ docker run --rm --network none --pull never \
     -v "$root/scripts/release_contract.py:/release/scripts/release_contract.py:ro" \
     "$backend_id" python /release/scripts/release_contract.py "$@"
 export DRAMAFORGE_VERSION="$version" DRAMAFORGE_SOURCE_COMMIT="$source_commit"
-export DRAMAFORGE_BACKEND_IMAGE="$backend_id" DRAMAFORGE_FRONTEND_IMAGE="$frontend_id"
+export DRAMAFORGE_BACKEND_IMAGE="$backend_id" DRAMAFORGE_FRONTEND_IMAGE="$frontend_id" DRAMAFORGE_PROXY_IMAGE="$proxy_id"
 
-if [ -f .env ] && { [ "$installed_backend" != "$backend_id" ] || [ "$installed_frontend" != "$frontend_id" ]; }; then
+if [ -f .env ] && { [ "$installed_backend" != "$backend_id" ] || [ "$installed_frontend" != "$frontend_id" ] || [ "$installed_proxy" != "$proxy_id" ]; }; then
     temp_env=$(mktemp .env.installing.XXXXXX)
     trap 'rm -f "$temp_env"' EXIT HUP INT TERM
-    awk -F= '$1 !~ /^DRAMAFORGE_(VERSION|SOURCE_COMMIT|BACKEND_IMAGE|FRONTEND_IMAGE)$/' .env > "$temp_env"
-    printf 'DRAMAFORGE_VERSION=%s\nDRAMAFORGE_SOURCE_COMMIT=%s\nDRAMAFORGE_BACKEND_IMAGE=%s\nDRAMAFORGE_FRONTEND_IMAGE=%s\n' \
-        "$version" "$source_commit" "$backend_id" "$frontend_id" >> "$temp_env"
+    awk -F= '$1 !~ /^DRAMAFORGE_(VERSION|SOURCE_COMMIT|BACKEND_IMAGE|FRONTEND_IMAGE|PROXY_IMAGE)$/' .env > "$temp_env"
+    printf 'DRAMAFORGE_VERSION=%s\nDRAMAFORGE_SOURCE_COMMIT=%s\nDRAMAFORGE_BACKEND_IMAGE=%s\nDRAMAFORGE_FRONTEND_IMAGE=%s\nDRAMAFORGE_PROXY_IMAGE=%s\n' \
+        "$version" "$source_commit" "$backend_id" "$frontend_id" "$proxy_id" >> "$temp_env"
     mv "$temp_env" .env
     trap - EXIT HUP INT TERM
 fi
@@ -183,7 +190,7 @@ if [ ! -f .env ]; then
         --version "$version" \
         --source-commit "$source_commit" \
         --backend-image "$backend_id" \
-        --frontend-image "$frontend_id" \
+        --frontend-image "$frontend_id" --proxy-image "$proxy_id" \
         < .env.example > "$temp_env"
     chmod 600 "$temp_env"
     ln "$temp_env" .env
@@ -195,49 +202,13 @@ set -- --env-file .env -f docker-compose.yml
 if [ "$offline" = true ]; then
     set -- "$@" -f docker-compose.offline.yml
 fi
-config=$(docker compose "$@" --profile maintenance config --format json)
+config=$(docker compose "$@" config --format json)
 printf '%s\n' "$config" | docker run --rm -i --network none --pull never "$backend_id" python -m app.install_env \
-    --check-compose --backend-image "$backend_id" --frontend-image "$frontend_id"
+    --check-compose --backend-image "$backend_id" --frontend-image "$frontend_id" --proxy-image "$proxy_id"
 unset config
 if [ "$offline" = false ]; then
-    docker compose "$@" pull postgres redis minio litellm-db litellm litellm-bootstrap database-bootstrap
+    docker compose "$@" pull postgres redis minio
 fi
-docker compose "$@" up -d --no-build --pull never
-# Bootstrap jobs exit successfully; Compose --wait must only watch daemons.
-for init_service in migrate database-bootstrap litellm-bootstrap; do
-    init_container=$(docker compose "$@" ps --all -q "$init_service")
-    if [ -z "$init_container" ]; then
-        echo "Could not identify initialization container: $init_service" >&2
-        exit 1
-    fi
-    initialized=false
-    attempt=0
-    while [ "$attempt" -lt 180 ]; do
-        init_state=$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$init_container")
-        case "$init_state" in
-            exited:0) initialized=true; break ;;
-            exited:*|dead:*) echo "Initialization failed: $init_service ($init_state)" >&2; exit 1 ;;
-        esac
-        attempt=$((attempt + 1))
-        sleep 1
-    done
-    if [ "$initialized" != true ]; then
-        echo "Initialization timed out: $init_service" >&2
-        exit 1
-    fi
-done
-services=$(docker compose "$@" config --services)
-daemon_services=$(printf '%s\n' "$services" | while IFS= read -r service; do
-    case "$service" in
-        migrate|database-bootstrap|litellm-bootstrap) ;;
-        *) printf '%s\n' "$service" ;;
-    esac
-done)
-if [ -z "$daemon_services" ]; then
-    echo "Could not resolve DramaForge runtime services." >&2
-    exit 1
-fi
-# Compose service names are whitespace-free; split this generated list into arguments.
-docker compose "$@" up -d --no-build --pull never --no-deps --no-recreate --wait --wait-timeout 180 $daemon_services
+docker compose "$@" up -d --no-build --pull never --wait --wait-timeout 180
 port=$(sed -n 's/^DRAMAFORGE_PORT=//p' .env | tail -n 1)
 echo "DramaForge is ready at http://localhost:${port:-8080}"

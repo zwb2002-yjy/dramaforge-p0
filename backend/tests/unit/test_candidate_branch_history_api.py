@@ -3,11 +3,14 @@ from uuid import uuid4
 
 import pytest
 from app.api.deps import get_current_user
-from app.api.v1.references import BindingUpdate, ShotReferenceService
 from app.config import get_settings
 from app.execution.models import NodeRun, ProviderOperation
 from app.main import create_app
 from app.production.models import DirectorBoardState, ExperimentBranch, ShotReferenceBinding
+from app.production.shot_reference_bindings import (
+    BindingUpdate,
+    ShotReferenceService,
+)
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.db import get_session
 from app.shared.errors import NotFoundError

@@ -10,10 +10,10 @@ from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.config import Settings
 from app.contracts.director_runtime import RuntimeScope
 from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ class LeaseHeartbeat:
             await asyncio.sleep(self._interval)
             try:
                 async with asyncio.timeout(self._interval), self._factory() as session:
-                    await set_rls_context(
+                    await select_access_scope(
                         session,
                         user_id=self._scope.actor_id,
                         workspace_id=self._scope.workspace_id,

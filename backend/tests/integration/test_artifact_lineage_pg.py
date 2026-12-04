@@ -7,9 +7,9 @@ import hashlib
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.models import Artifact
-from app.shared.db import set_rls_context
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_phase5_restart_recovery_pg import _project
@@ -26,7 +26,7 @@ async def test_concurrent_identical_artifact_insert_reuses_single_winner(pg_sess
 
     async def create(index: int):
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=user.id,
                 workspace_id=workspace_id,
@@ -52,7 +52,7 @@ async def test_concurrent_identical_artifact_insert_reuses_single_winner(pg_sess
     start.set()
     artifact_ids = await asyncio.gather(*tasks)
 
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=user.id,
         workspace_id=workspace_id,

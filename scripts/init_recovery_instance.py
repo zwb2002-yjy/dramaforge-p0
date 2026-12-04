@@ -14,7 +14,7 @@ def create_override(path: Path) -> None:
             name: {
                 "environment": {"SESSION_SECRET": key, "RUNTIME_ADMISSION_MODE": "recovery_only"}
             }
-            for name in ("api", "dispatcher", "worker-default", "worker-heavy", "worker-director")
+            for name in ("api", "worker")
         }
     }
     # Compose accepts JSON as YAML. The secret stays in this private target-local file.

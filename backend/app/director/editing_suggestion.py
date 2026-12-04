@@ -28,6 +28,7 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import User
 from app.access.projects import ProjectService
 from app.config import get_settings
@@ -53,7 +54,6 @@ from app.editing.proposal_plan import (
 )
 from app.editing.timeline_schema import timeline_hash
 from app.providers.model_profiles.slots import ModelSlot
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 
 
@@ -642,7 +642,7 @@ class EditingDirectorSuggestionService:
         exc: Exception,
     ) -> None:
         await self._session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=actor_id,
             workspace_id=workspace_id,

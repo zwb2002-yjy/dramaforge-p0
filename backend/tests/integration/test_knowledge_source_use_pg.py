@@ -4,13 +4,13 @@ import asyncio
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.knowledge_models import KnowledgeEntry, KnowledgeRevision, KnowledgeSourceLink
 from app.assets.project_files import ProjectFileService
 from app.assets.research import CitationInput, ResearchService
 from app.assets.research_analysis_models import ResearchAnalysis, ResearchAnalysisResult
 from app.assets.source_use import SourceUseService
-from app.shared.db import set_rls_context
 from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -32,7 +32,7 @@ async def test_linked_publication_and_pins_follow_each_current_source(http_agent
         seed.commit()
 
     async def source_context(db):
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner, workspace_id=a.other_workspace_id, project_id=source_project
         )
         db.info["selected_workspace_id"] = a.other_workspace_id
@@ -41,7 +41,6 @@ async def test_linked_publication_and_pins_follow_each_current_source(http_agent
         )
 
     async with a.factory() as db:
-        assert await db.scalar(text("select current_user")) == "dramaforge_app"
         source_use = await source_context(db)
         actor = await db.get(User, owner)
         files = ProjectFileService(
@@ -260,7 +259,7 @@ async def test_analysis_file_and_legacy_missing_link_are_checked(http_agent):
         owner = seed.get(Workspace, a.workspace_id).owner_user_id
     store = InMemoryObjectStore()
     async with a.factory() as db:
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id
         )
         db.info["selected_workspace_id"] = a.workspace_id
@@ -371,7 +370,7 @@ async def test_analysis_file_and_legacy_missing_link_are_checked(http_agent):
         await a.client.post(pins, headers=a.headers, json={**pin, "allowed_use": "research"})
     ).status_code == 201
     async with a.factory() as db:
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id
         )
         db.info["selected_workspace_id"] = a.workspace_id

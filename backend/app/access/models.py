@@ -78,12 +78,7 @@ class User(Base):
 
 
 class InstanceBootstrapState(Base):
-    """Non-sensitive singleton tracking the first self-hosted Owner.
-
-    This table intentionally has no user-scoped RLS: unauthenticated bootstrap
-    must be able to answer only whether an Owner already exists. User records
-    remain protected by their existing FORCE RLS policy.
-    """
+    """Singleton recording whether the first self-hosted Owner was created."""
 
     __tablename__ = "instance_bootstrap_state"
     __table_args__ = (

@@ -22,6 +22,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import require_project_scope
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.domain_events import BusinessFlowChanged, BusinessStepChanged, MasterRunChanged
@@ -607,6 +608,7 @@ class BusinessFlowService:
 
     # ----- reads -----------------------------------------------------------
     async def list_for_run(self, run_id: UUID) -> list[DirectorBusinessFlowInstance]:
+        require_project_scope(self._session, self._project.id)
         return list(
             await self._session.scalars(
                 select(DirectorBusinessFlowInstance)
@@ -622,6 +624,7 @@ class BusinessFlowService:
         )
 
     async def get(self, instance_id: UUID) -> DirectorBusinessFlowInstance:
+        require_project_scope(self._session, self._project.id)
         instance = await self._session.scalar(
             select(DirectorBusinessFlowInstance).where(
                 DirectorBusinessFlowInstance.id == instance_id,
@@ -646,6 +649,7 @@ class BusinessFlowService:
         )
 
     async def attempts(self, step_id: UUID) -> list[DirectorBusinessFlowStepAttempt]:
+        require_project_scope(self._session, self._project.id)
         return list(
             await self._session.scalars(
                 select(DirectorBusinessFlowStepAttempt)

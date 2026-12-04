@@ -5,7 +5,9 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-from app.api.v1.creative_capabilities import FreezeCreativeBody
+from app.api.schemas.production import (
+    FreezeCreativeBody,
+)
 from pydantic import ValidationError
 
 

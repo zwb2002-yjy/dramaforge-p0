@@ -22,7 +22,7 @@ from app.production.models import ExperimentBranch
 from app.shared.db import get_session
 from app.shared.errors import AppError
 from app.shared.security import CSRF_HEADER, hash_password
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import HttpDatabase
 from test_director_agent_http_pg import http_database as http_database
@@ -63,10 +63,7 @@ async def world(
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
     clear_settings_cache()
     admin_engine = create_async_engine(_async_url(http_database.name))
-    app_engine = create_async_engine(
-        _async_url(http_database.name),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(http_database.name))
     admin = async_sessionmaker(admin_engine, expire_on_commit=False)
     app_sessions = async_sessionmaker(app_engine, expire_on_commit=False)
     try:
@@ -92,7 +89,6 @@ async def world(
 
         async def sessions() -> AsyncIterator[AsyncSession]:
             async with app_sessions() as db:
-                assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
                 yield db
 
         app = create_app(get_settings())

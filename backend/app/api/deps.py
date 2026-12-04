@@ -8,10 +8,11 @@ from uuid import UUID
 from fastapi import Cookie, Depends, Header, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import User, Workspace
 from app.access.service import AccessService
 from app.config import Settings, get_settings
-from app.shared.db import get_session, set_rls_context
+from app.shared.db import get_session
 from app.shared.errors import ForbiddenError, UnauthorizedError
 from app.shared.security import (
     CSRF_COOKIE,
@@ -48,9 +49,10 @@ async def get_current_user(
         user_id: UUID = parse_session_token(dramaforge_session, secret=settings.session_secret)
     except ValueError as exc:
         raise UnauthorizedError("invalid session") from exc
-    # Establish user RLS context early (workspace/project refined by route services).
-    await set_rls_context(session, user_id=user_id)
-    return await AccessService(session).get_user(user_id)
+    user = await AccessService(session).get_user(user_id)
+    session.info["authenticated_user_id"] = user.id
+    await select_access_scope(session, user_id=user.id)
+    return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -82,7 +84,6 @@ async def require_selected_workspace(
         user=user,
     )
     session.info["selected_workspace_id"] = workspace.id
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
     return workspace
 
 

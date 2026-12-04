@@ -16,8 +16,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import ProjectAccessGuard
 from app.access.models import Project, User, Workspace
-from app.access.projects import ProjectService
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.source_blocks import BlockSource, parse_media_with_blocks, parse_pdf_with_blocks
 from app.assets.source_models import SourceExtraction, SourceFragment
@@ -149,10 +149,9 @@ class ProjectFileService:
         self.project_id = project_id
         self._on_accept = on_accept
 
-    async def _authorize(self) -> None:
-        await ProjectService(self.session).get_project_for_owner(
-            project_id=self.project_id,
-            actor=self.actor,
+    async def _authorize(self, *, action: Literal["read", "write"] = "read") -> None:
+        await ProjectAccessGuard(self.session).project(
+            self.project_id, self.actor.id, action=action,
         )
 
     async def _file(self, file_id: UUID, *, lock: bool = False) -> ProjectFile:
@@ -246,7 +245,7 @@ class ProjectFileService:
         file_id: UUID | None = None,
         expected_version: int | None = None,
     ) -> ProjectFileRevision:
-        await self._authorize()
+        await self._authorize(action="write")
         if (
             not filename.strip()
             or len(filename) > 260
@@ -338,7 +337,7 @@ class ProjectFileService:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        await self._authorize()
+        await self._authorize(action="write")
         if previous := await replay():
             return previous
         if file_id is None:
@@ -429,7 +428,7 @@ class ProjectFileService:
         return event
 
     async def unlink(self, file_id: UUID, *, expected_version: int) -> ProjectFile:
-        await self._authorize()
+        await self._authorize(action="write")
         item = await self._file(file_id, lock=True)
         if item.version != expected_version:
             raise ConflictError("Source association changed")

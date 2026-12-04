@@ -120,9 +120,6 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
     first_seed = await seed_reference_delivery(
         session, project=first_project, owner=user, source=first,
     )
-    second_seed = await seed_reference_delivery(
-        session, project=second_project, owner=user, source=second,
-    )
     settings = Settings(
         app_env="test",
         reference_public_base_url="https://references.example",
@@ -136,6 +133,9 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
         authority=first_seed.authority,
         settings=settings,
     )
+    second_seed = await seed_reference_delivery(
+        session, project=second_project, owner=user, source=second,
+    )
     second_grant = await issue_artifact_reference(
         session,
         artifact=second,
@@ -148,7 +148,10 @@ async def test_reference_head_get_hash_length_and_one_artifact_binding(
     second_token = urlsplit(second_grant.url).path.rsplit("/", 1)[-1]
     assert first_token != second_token
 
-    from app.api.v1.provider_references import (
+    # Provider requests redeem the token without the issuing project's request scope.
+    session.info.pop("access_scope", None)
+    session.info.pop("selected_workspace_id", None)
+    from app.api.v1.models import (
         provider_reference_get,
         provider_reference_head,
     )
@@ -248,12 +251,12 @@ async def test_reference_issuance_requires_project_egress_admission(
         select(func.count()).select_from(ArtifactReferenceToken)
     ) == 1
 
-    from app.api.v1.provider_references import provider_reference_get, provider_reference_head
+    from app.api.v1.models import provider_reference_get, provider_reference_head
 
     async def unexpected_io(*args: object, **kwargs: object) -> bytes:
         raise AssertionError("a denied reference must not read object bytes")
 
-    from app.api.v1 import provider_references
+    from app.api.v1 import models as provider_references
 
     monkeypatch.setattr(provider_references, "read_public_reference_bytes", unexpected_io)
     for handler, method in ((provider_reference_get, "GET"), (provider_reference_head, "HEAD")):
@@ -287,7 +290,7 @@ async def test_reference_issue_and_fetch_recheck_frozen_production_origins(
     monkeypatch: pytest.MonkeyPatch,
     public_item: bool,
 ) -> None:
-    from app.api.v1.provider_references import provider_reference_get, provider_reference_head
+    from app.api.v1.models import provider_reference_get, provider_reference_head
     from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
     from app.assets.public_assets import (
         ProjectPublicAssetLinkService,

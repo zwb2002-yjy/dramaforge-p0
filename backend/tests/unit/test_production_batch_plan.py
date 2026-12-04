@@ -9,7 +9,7 @@ from app.access.models import User
 from app.config import clear_settings_cache
 from app.execution.models import Artifact
 from app.production.batch_plan import ProductionBatchPlanService
-from app.shared.errors import ForbiddenError, ValidationAppError
+from app.shared.errors import ForbiddenError, NotFoundError, ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
 from cryptography.fernet import Fernet
 from production_harness import agnes_image_binding, seed_project
@@ -153,21 +153,31 @@ async def test_batch_preview_route_reads_the_owned_project_only(
     session: AsyncSession, monkeypatch
 ) -> None:
     """The route resolves ownership first and returns the same preview."""
-    from app.access.projects import ProjectService
     from app.api.v1.production import production_batch_preview
 
     _install_keys(monkeypatch)
     project, owner, shots = await seed_project(session, work_type="single_comic")
     binding = await agnes_image_binding(session, project=project, owner=owner)
     await select_project_media(session, project.id, binding)
+    other = User(email="intruder@example.com", display_name="I", password_hash="x")
+    session.add(other)
     await session.commit()
 
-    # The route's owner lookup rejects every other user before any plan work.
-    with pytest.raises(ForbiddenError):
-        await ProjectService(session).get_project_for_owner(
-            project_id=project.id,
-            actor=User(email="intruder@example.com", display_name="I", password_hash="x"),
-        )
+    async def unexpected_preview(*args, **kwargs):
+        pytest.fail("The route must authorize the project before previewing")
+
+    with monkeypatch.context() as denied:
+        denied.setattr(ProductionBatchPlanService, "preview", unexpected_preview)
+        for project_id, actor, error, status in (
+            (project.id, other, ForbiddenError, 403),
+            (uuid4(), owner, NotFoundError, 404),
+        ):
+            with pytest.raises(error) as rejected:
+                await production_batch_preview(
+                    project_id=project_id, user=actor, session=session,
+                    stage="image_keyframe", shot_id=None,
+                )
+            assert rejected.value.status_code == status
 
     preview = await production_batch_preview(
         project_id=project.id,

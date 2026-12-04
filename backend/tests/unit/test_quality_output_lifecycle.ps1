@@ -8,6 +8,7 @@ if ($Scenario) {
     $env:COMPOSE_PROJECT_NAME = 'df-quality-lifecycle-test'
     $env:QUALITY_BACKEND_IMAGE = 'prior-backend'
     $env:QUALITY_FRONTEND_IMAGE = 'prior-frontend'
+    $env:QUALITY_PROXY_IMAGE = 'prior-proxy'
     $env:QUALITY_CONTRACT_DIR = Join-Path $ScenarioRoot 'tmp/output'
     $global:QualityLifecycleOutputPath = $env:QUALITY_CONTRACT_DIR
     $global:QualityLifecycleCallsPath = Join-Path $ScenarioRoot 'calls.txt'
@@ -105,6 +106,7 @@ if ($Scenario) {
     if ($Scenario.StartsWith('smoke-')) {
         $env:QUALITY_BACKEND_IMAGE = 'sha256:' + ('a' * 64)
         $env:QUALITY_FRONTEND_IMAGE = 'sha256:' + ('b' * 64)
+        $env:QUALITY_PROXY_IMAGE = 'sha256:' + ('d' * 64)
         $spec = 'frontend/tests/institution/journey.spec.ts'
         New-Item -ItemType Directory -Path (Join-Path $ScenarioRoot 'frontend/tests/institution') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $ScenarioRoot $spec) -Value '// fixture'
@@ -238,11 +240,13 @@ if ($Scenario) {
             }
             if ($args[0] -eq 'build') {
                 $root = Join-Path $global:QualityLifecycleOutputPath 'candidate-source'
-                if ($args[-1] -cne $root -or "org.opencontainers.image.revision=$global:QualityLifecycleCandidate" -notin $args -or
+                $proxy = $command -match 'infra[\\/]litellm[\\/]Dockerfile'
+                $context = if ($proxy) { Join-Path $root 'infra/litellm' } else { $root }
+                if ($args[-1] -cne $context -or "org.opencontainers.image.revision=$global:QualityLifecycleCandidate" -notin $args -or
                     (Get-Content -LiteralPath (Join-Path $root 'input.txt')) -cne 'candidate bytes' -or
                     (Test-Path -LiteralPath (Join-Path $root '.env'))) { throw 'Candidate build consumed caller content.' }
                 $iidIndex = [Array]::IndexOf($args, '--iidfile')
-                $digit = if ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
+                $digit = if ($proxy) { 'd' } elseif ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
                 Set-Content -LiteralPath $args[$iidIndex + 1] -Value ('sha256:' + ($digit * 64)) -NoNewline
                 return
             }
@@ -268,8 +272,8 @@ if ($Scenario) {
                 Set-Content -LiteralPath (Join-Path $env:QUALITY_CONTRACT_DIR 'openapi.json') -Value '{}'
             }
             if ($command -match ' exec -T institution-api-quality ') {
-                if ($command -notmatch 'dramaforge_director_checkpoint' -or $command -notmatch 'rolbypassrls') {
-                    throw 'Candidate omitted the application and checkpoint role checks.'
+                if ($command -notmatch 'pg_has_role' -or $command -notmatch 'has_database_privilege') {
+                    throw 'Candidate omitted the database ownership and isolation checks.'
                 }
                 if ($global:QualityLifecycleScenario -eq 'candidate-db-failed') { $global:LASTEXITCODE = 37 }
                 else { '{"role":"fixture"}' }
@@ -321,7 +325,8 @@ if ($Scenario) {
             $iidIndex = [Array]::IndexOf($args, '--iidfile')
             if ($iidIndex -lt 0) { throw 'A build must return its own immutable image ID.' }
             if ("org.opencontainers.image.revision=$('f' * 40)" -notin $args) { throw 'Default Full did not bind caller HEAD.' }
-            $digit = if ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
+            $digit = if ($command -match 'infra[\\/]litellm[\\/]Dockerfile') { 'd' }
+                elseif ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
             $identity = if ($global:QualityLifecycleScenario -eq 'invalid-id') { 'not-an-image' } else { 'sha256:' + ($digit * 64) }
             Set-Content -LiteralPath $args[$iidIndex + 1] -Value $identity -NoNewline
             Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'openapi.json') -Value '{}'
@@ -360,7 +365,8 @@ if ($Scenario) {
     if ($Scenario.StartsWith('candidate-')) {
         $candidate = if ($Scenario -eq 'candidate-missing') { 'c' * 40 } else { $global:QualityLifecycleCandidate }
         & (Join-Path $ScenarioRoot 'scripts/run_quality_in_docker.ps1') -Stage Full -Candidate $candidate
-        if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend') {
+        if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend' -or
+            $env:QUALITY_PROXY_IMAGE -ne 'prior-proxy') {
             throw 'Candidate did not restore caller image configuration.'
         }
         exit $LASTEXITCODE
@@ -397,7 +403,8 @@ if ($Scenario) {
     $runner = Join-Path $ScenarioRoot 'scripts/run_quality_in_docker.ps1'
     if ($Scenario -eq 'keep') { & $runner -Stage Full -KeepArtifacts }
     else { & $runner -Stage Full }
-    if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend') {
+    if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend' -or
+        $env:QUALITY_PROXY_IMAGE -ne 'prior-proxy') {
         throw 'Caller image configuration was not restored.'
     }
     exit $LASTEXITCODE
@@ -475,18 +482,19 @@ try {
     $sourceId = 'a' * 40
     $global:InstallerBackendId = 'sha256:' + ('b' * 64)
     $global:InstallerFrontendId = 'sha256:' + ('f' * 64)
+    $global:InstallerProxyId = 'sha256:' + ('c' * 64)
     $global:InstallerSourceId = $sourceId
     $global:InstallerCalls = [Collections.Generic.List[string]]::new()
     $global:InstallerFailure = ''
     Set-Content -LiteralPath (Join-Path $installRoot 'release.env') -Value @(
         'DRAMAFORGE_VERSION=fixture', "DRAMAFORGE_SOURCE_COMMIT=$sourceId",
-        'DRAMAFORGE_BACKEND_IMAGE=backend:fixture', 'DRAMAFORGE_FRONTEND_IMAGE=frontend:fixture',
-        "DRAMAFORGE_BACKEND_IMAGE_ID=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE_ID=$global:InstallerFrontendId")
-    New-Item -ItemType Directory -Path (Join-Path $installRoot 'scripts'), (Join-Path $installRoot 'infra/litellm') -Force | Out-Null
+        'DRAMAFORGE_BACKEND_IMAGE=backend:fixture', 'DRAMAFORGE_FRONTEND_IMAGE=frontend:fixture', 'DRAMAFORGE_PROXY_IMAGE=proxy:fixture',
+        "DRAMAFORGE_BACKEND_IMAGE_ID=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE_ID=$global:InstallerFrontendId", "DRAMAFORGE_PROXY_IMAGE_ID=$global:InstallerProxyId")
+    New-Item -ItemType Directory -Path (Join-Path $installRoot 'scripts'), (Join-Path $installRoot 'infra/litellm'), (Join-Path $installRoot 'infra/postgres') -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $installRoot 'docker-compose.yml') -Value 'name: fixture'
     foreach ($member in @('release-manifest.json', '.env.example', 'docker-compose.offline.yml', 'images.tar.gz',
         'scripts/release_contract.py', 'scripts/maintenance_cold_backup.py', 'scripts/upgrade_release.py', 'scripts/p0_backup_restore.py', 'scripts/evidence_context.py',
-        'infra/litellm/config.yaml', 'infra/litellm/proxy_policy.py', 'infra/litellm/context_budget.py', 'infra/litellm/transport_policy.py', 'infra/litellm/bootstrap_keys.py')) {
+        'infra/litellm/config.yaml', 'infra/litellm/proxy_policy.py', 'infra/litellm/context_budget.py', 'infra/litellm/transport_policy.py', 'infra/postgres/init.sql')) {
         Set-Content -LiteralPath (Join-Path $installRoot $member) -Value 'fixture'
     }
     $checksums = Get-ChildItem -LiteralPath $installRoot -Recurse -File -Force | ForEach-Object {
@@ -504,7 +512,7 @@ try {
         if ($command.StartsWith('image inspect ')) {
             if ($global:InstallerFailure -eq 'missing-image') { $global:LASTEXITCODE = 8; return }
             $backend = $args[-1] -in @('backend:fixture', $global:InstallerBackendId)
-            $id = if ($backend) { $global:InstallerBackendId } else { $global:InstallerFrontendId }
+            $id = if ($backend) { $global:InstallerBackendId } elseif ($args[-1] -in @('proxy:fixture', $global:InstallerProxyId)) { $global:InstallerProxyId } else { $global:InstallerFrontendId }
             if ($global:InstallerFailure -eq 'wrong-image') { $id = 'sha256:' + ('e' * 64) }
             "$id $global:InstallerSourceId fixture"
             return
@@ -516,17 +524,18 @@ try {
             if ($global:InstallerFailure -eq 'wrong-manifest') { $global:LASTEXITCODE = 10 }
             return
         }
-        if ($command -match ' --profile maintenance config --format json$') { '{}'; return }
+        if ($command -match ' config --format json$') { '{}'; return }
         if ($args[0] -eq 'run' -and '--check-compose' -in $args) {
-            if ($args[7] -cne $global:InstallerBackendId -or $args[-1] -cne $global:InstallerFrontendId) {
+            if ($args[7] -cne $global:InstallerBackendId -or $args[-3] -cne $global:InstallerFrontendId -or $args[-1] -cne $global:InstallerProxyId) {
                 throw 'Installer checked Compose using the wrong images.'
             }
             if ($global:InstallerFailure -eq 'wrong-config') { $global:LASTEXITCODE = 9 }
             return
         }
-        if ($command -match ' up -d --no-build --pull never$') {
+        if ($command -match ' up -d --no-build --pull never --wait --wait-timeout 180$') {
             if ($env:DRAMAFORGE_BACKEND_IMAGE -cne $global:InstallerBackendId -or
-                $env:DRAMAFORGE_FRONTEND_IMAGE -cne $global:InstallerFrontendId) {
+                $env:DRAMAFORGE_FRONTEND_IMAGE -cne $global:InstallerFrontendId -or
+                $env:DRAMAFORGE_PROXY_IMAGE -cne $global:InstallerProxyId) {
                 throw 'Installer attempted startup with unverified image values.'
             }
         }
@@ -553,7 +562,7 @@ try {
     } finally { Pop-Location }
     $updated = Get-Content -LiteralPath $envPath
     foreach ($line in @('SESSION_SECRET=synthetic-secret', 'DRAMAFORGE_VERSION=fixture', "DRAMAFORGE_SOURCE_COMMIT=$sourceId",
-        "DRAMAFORGE_BACKEND_IMAGE=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE=$global:InstallerFrontendId")) {
+        "DRAMAFORGE_BACKEND_IMAGE=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE=$global:InstallerFrontendId", "DRAMAFORGE_PROXY_IMAGE=$global:InstallerProxyId")) {
         if ($line -notin $updated) { throw 'Installer lost settings or release identity.' }
     }
     if (@(Get-ChildItem -LiteralPath $installRoot -Filter '.env.updating.*' -Force).Count) { throw 'Installer retained temporary secrets.' }

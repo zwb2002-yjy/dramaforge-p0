@@ -650,7 +650,7 @@ async def test_whole_film_authoring_inherits_the_exact_pending_source_basis(
 async def test_film_candidate_and_apply_verify_the_same_media_context_grant(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.api.v1.master_runs import _plan_read
+    from app.api.v1.production import _plan_read
     from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
     from app.contracts.production_film import (
         CompleteFilmGenerationFacts,
@@ -1022,7 +1022,12 @@ def test_replan_reuses_only_an_unchanged_formal_keyframe_for_the_new_video(
 async def test_formal_revision_is_frozen_until_the_existing_story_flow_applies(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch, continue_after_apply: bool,
 ) -> None:
-    from app.api.v1.scripts import ShotCanvasUpdateBody, update_shot_canvas
+    from app.api.schemas.storyboard import (
+        ShotCanvasUpdateBody,
+    )
+    from app.api.v1.storyboard import (
+        update_shot_canvas,
+    )
 
     project, owner, thread = await _seed(session)
     turn = await _turn(session, project, owner, thread)

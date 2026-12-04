@@ -12,6 +12,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 BACKEND_ID = "sha256:" + "b" * 64
+PROXY_ID = "sha256:" + "c" * 64
 FRONTEND_ID = "sha256:" + "f" * 64
 
 
@@ -25,6 +26,8 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         + "a" * 40
         + "\nDRAMAFORGE_BACKEND_IMAGE=backend@sha256:"
         + "e" * 64
+        + "\nDRAMAFORGE_PROXY_IMAGE=proxy@sha256:"
+        + "2" * 64
         + "\nDRAMAFORGE_FRONTEND_IMAGE=frontend@sha256:"
         + "d" * 64
         + "\n",
@@ -37,6 +40,7 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
     )
     (bundle / "scripts").mkdir()
     (bundle / "infra/litellm").mkdir(parents=True)
+    (bundle / "infra/postgres").mkdir()
     for name in (
         "release-manifest.json",
         ".env.example",
@@ -50,7 +54,7 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         "infra/litellm/proxy_policy.py",
         "infra/litellm/context_budget.py",
         "infra/litellm/transport_policy.py",
-        "infra/litellm/bootstrap_keys.py",
+        "infra/postgres/init.sql",
     ):
         (bundle / name).write_text(
             "name: fixture\n" if name == "docker-compose.yml" else "fixture\n"
@@ -72,49 +76,38 @@ def installer_bundle(tmp_path: Path) -> tuple[Path, Path]:
         "args=sys.argv[1:]\n"
         "with open(os.environ['DOCKER_CALLS'],'a') as f: f.write(json.dumps(args)+'\\n')\n"
         "backend_id='sha256:'+'b'*64\n"
+        "proxy_id='sha256:'+'c'*64\n"
         "frontend_id='sha256:'+'f'*64\n"
         "if args[:2]==['image','inspect']:\n"
         " ref=args[-1]\n"
         " if os.getenv('IMAGE_MISSING'): sys.exit(8)\n"
-        " image=backend_id if ref.startswith('backend') or ref==backend_id else frontend_id\n"
+        " images={'backend':backend_id,'frontend':frontend_id,'proxy':proxy_id}\n"
+        " image=images.get(ref.split('@')[0],ref)\n"
         " print(image+' '+os.getenv('IMAGE_SOURCE','a'*40)+' 0.1.0')\n"
         "if args[:2]==['volume','ls'] and os.getenv('EXISTING_VOLUME'): print('existing')\n"
-        "if 'config' in args and '--services' in args:\n"
-        " print('postgres\\napi\\nfrontend\\nmigrate\\ndatabase-bootstrap\\n"
-        "litellm-bootstrap')\n"
         "if 'config' in args and '--format' in args:\n"
-        " assert '--profile' in args and 'maintenance' in args\n"
         " print('{}')\n"
         "if args and args[0]=='run' and 'check-bundle' in args:\n"
         " assert backend_id in args and '--offline' not in args\n"
         " sys.exit(int(os.getenv('BUNDLE_EXIT','0')))\n"
         "if args and args[0]=='run' and 'app.install_env' in args:\n"
         " assert args[:8]==['run','--rm','-i','--network','none','--pull','never',backend_id]\n"
-        " assert args[-4:]==['--backend-image',backend_id,'--frontend-image',frontend_id]\n"
+        " assert args[-6:]==['--backend-image',backend_id,'--frontend-image',frontend_id,"
+        "'--proxy-image',proxy_id]\n"
         " if '--check-compose' in args:\n"
         "  assert sys.stdin.read().strip()=='{}'\n"
         "  sys.exit(int(os.getenv('CONFIG_EXIT','0')))\n"
         " print('DRAMAFORGE_VERSION=0.1.0\\nDRAMAFORGE_SOURCE_COMMIT='+'a'*40)\n"
         " print('DRAMAFORGE_BACKEND_IMAGE='+backend_id)\n"
         " print('DRAMAFORGE_FRONTEND_IMAGE='+frontend_id)\n"
-        "if 'wait' in args: sys.exit(42)  # Compose cannot find already-exited jobs\n"
-        "if 'ps' in args and '-q' in args:\n"
-        " service=args[-1]\n"
-        " if service!=os.environ.get('MISSING_INIT'): print('init-'+service)\n"
-        "if args and args[0]=='inspect':\n"
-        " service=args[-1].removeprefix('init-')\n"
-        " calls=[json.loads(x) for x in open(os.environ['DOCKER_CALLS'])]\n"
-        " n=sum(x and x[0]=='inspect' and x[-1]==args[-1] for x in calls)\n"
-        " if service==os.environ.get('FAILED_INIT'): print('exited:7')\n"
-        " elif os.environ.get('PENDING_ONCE')=='1' and n==1: print('running:0')\n"
-        " else: print('exited:0')\n"
+        " print('DRAMAFORGE_PROXY_IMAGE='+proxy_id)\n"
         "if 'up' in args:\n"
         " assert args[args.index('--pull')+1]=='never'\n"
         " assert os.environ['DRAMAFORGE_BACKEND_IMAGE']==backend_id\n"
         " assert os.environ['DRAMAFORGE_FRONTEND_IMAGE']==frontend_id\n"
-        " if '--wait' in args:\n"
-        "  if '--no-deps' not in args: sys.exit(42)\n"
-        "  sys.exit(int(os.environ.get('HEALTH_EXIT','0')))\n",
+        " assert os.environ['DRAMAFORGE_PROXY_IMAGE']==proxy_id\n"
+        " assert '--wait' in args and '--no-deps' not in args\n"
+        " sys.exit(int(os.environ.get('HEALTH_EXIT','0')))\n",
         encoding="utf-8",
     )
     docker.chmod(0o755)
@@ -185,8 +178,9 @@ def test_installer_uses_verified_ids_on_first_start_and_same_release_restart(
     installed = env_path.read_text()
     assert f"DRAMAFORGE_BACKEND_IMAGE={BACKEND_ID}" in installed
     assert f"DRAMAFORGE_FRONTEND_IMAGE={FRONTEND_ID}" in installed
+    assert f"DRAMAFORGE_PROXY_IMAGE={PROXY_ID}" in installed
     calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
-    assert len([cmd for cmd in calls if cmd[0] == "pull"]) == 2
+    assert len([cmd for cmd in calls if cmd[0] == "pull"]) == 3
     assert any(cmd[0] == "run" and "--version" in cmd for cmd in calls) is not configured
     calls_file.write_text("")
     restart = subprocess.run(
@@ -246,31 +240,13 @@ def test_installer_keeps_existing_volumes_when_identity_is_missing(
     ]
 
 
-@pytest.mark.parametrize(
-    ("failed_init", "missing_init", "pending_once", "health_exit"),
-    [
-        ("", "", False, 0),
-        ("", "", True, 0),
-        ("migrate", "", False, 0),
-        ("database-bootstrap", "", False, 0),
-        ("litellm-bootstrap", "", False, 0),
-        ("", "litellm-bootstrap", False, 0),
-        ("", "", False, 9),
-    ],
-)
-def test_installer_separates_successful_init_from_daemon_health(
+@pytest.mark.parametrize("health_exit", [0, 9])
+def test_installer_waits_for_all_services(
     installer_bundle: tuple[Path, Path],
     tmp_path: Path,
-    failed_init: str,
-    missing_init: str,
-    pending_once: bool,
     health_exit: int,
 ) -> None:
     bundle, tools = installer_bundle
-    if pending_once:
-        (bundle / ".env").write_text(
-            "DRAMAFORGE_PORT=8096\nSESSION_SECRET=retained-local-test-secret\n"
-        )
     calls_file = tmp_path / "docker-calls.jsonl"
     result = subprocess.run(
         ["sh", str(bundle / "install.sh")],
@@ -279,9 +255,6 @@ def test_installer_separates_successful_init_from_daemon_health(
             **os.environ,
             "PATH": str(tools) + os.pathsep + os.environ["PATH"],
             "DOCKER_CALLS": str(calls_file),
-            "FAILED_INIT": failed_init,
-            "MISSING_INIT": missing_init,
-            "PENDING_ONCE": "1" if pending_once else "0",
             "HEALTH_EXIT": str(health_exit),
         },
         capture_output=True,
@@ -289,23 +262,9 @@ def test_installer_separates_successful_init_from_daemon_health(
         timeout=10,
     )
     calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
-    assert not any("wait" in args for args in calls)
-    inspected = [args[-1].removeprefix("init-") for args in calls if args[0] == "inspect"]
-    health_waits = [args for args in calls if "up" in args and "--wait" in args]
-    if failed_init or missing_init:
-        assert result.returncode != 0
-        assert health_waits == []
-        if failed_init:
-            assert failed_init in inspected
-        if missing_init:
-            assert missing_init not in inspected
-            assert any("ps" in args and args[-1] == missing_init for args in calls)
-    else:
-        assert set(inspected) == {"migrate", "database-bootstrap", "litellm-bootstrap"}
-        assert len(inspected) == (6 if pending_once else 3)
-        assert (result.returncode == 0) == (health_exit == 0)
-        assert len(health_waits) == 1
-        assert "--no-deps" in health_waits[0]
-        assert "--no-recreate" in health_waits[0]
-        assert health_waits[0][-3:] == ["postgres", "api", "frontend"]
+    starts = [args for args in calls if "up" in args]
+    assert len(starts) == 1
+    assert "--wait" in starts[0] and "--no-deps" not in starts[0]
+    assert result.returncode == health_exit
+    assert ("DramaForge is ready" in result.stdout) == (health_exit == 0)
     assert "SESSION_SECRET=retained-local-test-secret" in (bundle / ".env").read_text()

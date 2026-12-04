@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from app.access.work_scopes import select_node_run_scope
 from app.config import get_settings
 from app.execution.models import GraphNode, NodeRun
 from app.production.final_film import execute_final_film_node_run
-from app.shared.db import get_session_factory, set_node_run_rls_context
+from app.shared.db import get_session_factory
 from app.shared.model_registry import load_all_models
 from app.storage.minio_store import MinioObjectStore, StoredObject
 
@@ -40,7 +41,7 @@ async def main() -> None:
 
         final_film._render_final_film_media = encoding_barrier
     async with get_session_factory()() as session:
-        assert await set_node_run_rls_context(session, node_run_id=run_id)
+        assert await select_node_run_scope(session, node_run_id=run_id)
         run = await session.get(NodeRun, run_id)
         assert run is not None
         node = await session.get(GraphNode, run.graph_node_id)

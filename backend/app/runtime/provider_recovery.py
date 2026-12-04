@@ -14,9 +14,9 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.work_scopes import PROVIDER_RECOVERY_LEASE
 from app.config import get_settings
 from app.shared.db import get_session_factory
-from app.shared.rls_scopes import PROVIDER_RECOVERY_LEASE
 
 logger = logging.getLogger(__name__)
 
@@ -46,13 +46,11 @@ async def recover_interrupted_provider_jobs(
     """
     from sqlalchemy import select
 
+    from app.access.guard import select_access_scope
+    from app.access.work_scopes import list_resumable_provider_node_run_scopes
     from app.execution.models import NodeRun, ProviderOperation
     from app.execution.synchronous_results import synchronous_image_receipt
     from app.runtime.scheduler import NodeRunScheduler
-    from app.shared.db import (
-        list_resumable_provider_node_run_rls_scopes,
-        set_rls_context,
-    )
 
     # One cursor belongs to each caller lifecycle; shallow-copied startup contexts
     # also retain it. Advance past *attempted* rows, including errors/locks.
@@ -62,25 +60,26 @@ async def recover_interrupted_provider_jobs(
     if state["busy"] or mode == "maintenance":
         return counts
     state["busy"] = True
-    cutoff = datetime.now(UTC) - PROVIDER_RECOVERY_LEASE
+    now = datetime.now(UTC)
+    cutoff = now - PROVIDER_RECOVERY_LEASE
     try:
         async with asyncio.timeout(PROVIDER_RECOVERY_TIMEOUT_SECONDS):
             factory = session_factory if session_factory is not None else get_session_factory()
             async with factory() as session:
                 cursor = state["cursor"]
-                candidates = await list_resumable_provider_node_run_rls_scopes(
+                candidates = await list_resumable_provider_node_run_scopes(
                     session,
                     limit=PROVIDER_RECOVERY_BATCH_SIZE,
                     source_commit=None,
                     after_node_run_id=UUID(cursor) if cursor else None,
-                    stale_before=cutoff,
                     include_due=mode == "recovery_only",
+                    now=now,
                 )
                 for node_run_id, scope in candidates:
                     state["cursor"] = str(node_run_id)
                     counts["scanned"] += 1
                     try:
-                        await set_rls_context(
+                        await select_access_scope(
                             session,
                             user_id=scope.user_id,
                             workspace_id=scope.workspace_id,

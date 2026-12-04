@@ -21,6 +21,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import (
     Asset,
@@ -37,7 +38,6 @@ from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.formal_selection import require_formal_keyframe, set_formal_video
 from app.production.models import GraphVersion, ProductionGraph, definition_hash
 from app.production.trace import build_execution_trace
-from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
 from app.shared.security import hash_password
 from app.workbench.scene_service import SceneWorkspaceService, ShotWorkbenchService
@@ -102,7 +102,7 @@ async def _seed_historical_project(session: AsyncSession, suffix: str) -> dict[s
     workspace = Workspace(owner_user_id=user.id, name=f"P10 migration {suffix}")
     session.add(workspace)
     await session.flush()
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
     project = Project(
         workspace_id=workspace.id,
         name=f"Historical project {suffix}",
@@ -111,7 +111,7 @@ async def _seed_historical_project(session: AsyncSession, suffix: str) -> dict[s
     )
     session.add(project)
     await session.flush()
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=user.id,
         workspace_id=workspace.id,
@@ -304,7 +304,7 @@ async def test_historical_project_readable_by_new_workbench_pg(pg_session: Async
     seed = await _seed_historical_project(pg_session, suffix)
     project = seed["project"]
     actor = seed["user"]
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=actor.id,
         workspace_id=seed["workspace"].id,
@@ -378,7 +378,7 @@ async def test_no_guess_backfill_formal_results_stay_null_pg(pg_session: AsyncSe
     seed = await _seed_historical_project(pg_session, suffix)
     project = seed["project"]
     actor = seed["user"]
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=actor.id,
         workspace_id=seed["workspace"].id,

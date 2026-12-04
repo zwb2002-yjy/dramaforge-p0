@@ -63,11 +63,7 @@ class Settings(BaseSettings):
         default=False,
         description="Enable TLS for PostgreSQL connections; local Compose defaults to false",
     )
-    # Connection-pool sizing per process (backend-review 1.4): every container
-    # shares one PostgreSQL, so each role states its own ceiling. The Compose
-    # services set these per role (api 20+10, worker-default 10+5,
-    # worker-heavy 5+5, dispatcher 3+2); the sum stays well under the
-    # PostgreSQL max_connections budget.
+    # Compose sets separate PostgreSQL connection budgets for the API and worker.
     db_pool_size: int = Field(
         default=5,
         ge=1,
@@ -98,16 +94,6 @@ class Settings(BaseSettings):
     )
     director_runtime_lease_seconds: int = Field(default=300, ge=45, le=300)
     director_runtime_heartbeat_seconds: int = Field(default=30, ge=5, le=60)
-    director_checkpoint_database_url: str = Field(
-        default="",
-        description="Dedicated psycopg DSN for the private Director checkpoint schema",
-    )
-    byok_rotation_database_url: str = Field(
-        default="",
-        description=(
-            "Dedicated maintenance DSN for BYOK key rotation; never used by the API or workers"
-        ),
-    )
     redis_url: str = Field(default="redis://localhost:6379/0")
     minio_endpoint: str = Field(default="http://localhost:9000")
     minio_access_key: str = Field(default="minioadmin")

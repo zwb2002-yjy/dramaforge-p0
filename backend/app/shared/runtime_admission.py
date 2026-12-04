@@ -31,17 +31,25 @@ def require_new_work() -> None:
         raise unavailable(settings)
 
 
+def _readiness_path(role: str) -> Path:
+    return Path(f"/tmp/dramaforge-{role}-readiness.json")
+
+
 def record_ready(role: str) -> None:
     state = process_facts(get_settings(), role)
-    path = Path(f"/tmp/dramaforge-{role}-readiness.json")
+    path = _readiness_path(role)
     tmp = path.with_name(f"{path.name}.{uuid4().hex}")
     with tmp.open("x", encoding="utf-8") as output:
         json.dump(state, output)
     os.replace(tmp, path)
 
 
+def clear_ready(role: str) -> None:
+    _readiness_path(role).unlink(missing_ok=True)
+
+
 def read_ready(role: str) -> dict[str, str]:
-    state = json.loads(Path(f"/tmp/dramaforge-{role}-readiness.json").read_text(encoding="utf-8"))
+    state = json.loads(_readiness_path(role).read_text(encoding="utf-8"))
     expected = process_facts(get_settings(), role)
     if any(
         state.get(key) != expected[key]

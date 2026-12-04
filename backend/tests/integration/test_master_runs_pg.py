@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.contracts.director_runtime import RuntimeScope
 from app.director.assistant_models import DirectorThread
@@ -23,6 +20,7 @@ from app.director.business_flows import content_hash
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
+    DirectorMasterRunPlan,
 )
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
@@ -31,9 +29,7 @@ from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.fence import lock_workflow_scope
 from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError
-from pg_support import alembic_head
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -44,19 +40,6 @@ from test_director_turn_lifecycle_pg import (
     _drop_database,
 )
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-BACKEND = Path(__file__).resolve().parents[2]
-
-
-def migration(name, direction, target=None):
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", direction, *([target] if target is not None else [])],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(name)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 @asynccontextmanager
@@ -143,8 +126,7 @@ async def test_retained_flow_accepts_only_the_new_run_epoch_after_replacement():
         )
 
         async def enter_scope():
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
             )
             session.info["selected_workspace_id"] = workspace.id
@@ -252,7 +234,7 @@ async def test_retained_flow_accepts_only_the_new_run_epoch_after_replacement():
         await session.commit()
 
 
-async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
+async def test_run_scope_append_only_evidence_and_control_cas():
     async with master_database() as (name, engine, factory):
         async with factory() as session:
             (
@@ -277,8 +259,7 @@ async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
             }
         async with factory() as session:
             # An ordinary foreign owner sees nothing, even with a valid workspace.
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["other"], workspace_id=ids["foreign_workspace"],
                 project_id=ids["other_project"],
             )
@@ -287,10 +268,8 @@ async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
             service = MasterRunService(session, actor=actor, project=foreign_project)
             with pytest.raises(NotFoundError):
                 await service.get(ids["run"])
-            assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 0
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["project"],
             )
@@ -305,16 +284,16 @@ async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
             assert receipt["result_revision"] == 2
             with pytest.raises(IntegrityError):
                 # A second receipt for the same operation+revision is impossible.
-                session.add(DirectorMasterRunControlReceipt(
-                    project_id=ids["project"], master_run_id=ids["run"], actor_id=ids["owner"],
-                    operation="pause", expected_revision=1, request_hash="b" * 64,
-                    result_revision=2, result_data={},
-                ))
-                await session.flush()
-            await session.rollback()
+                async with session.begin_nested():
+                    session.add(DirectorMasterRunControlReceipt(
+                        project_id=ids["project"], master_run_id=ids["run"], actor_id=ids["owner"],
+                        operation="pause", expected_revision=1, request_hash="b" * 64,
+                        result_revision=2, result_data={},
+                    ))
+                    await session.flush()
+            await session.commit()
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["project"],
             )
@@ -391,38 +370,7 @@ async def test_origin_binding_rejects_workflow_turns_and_keeps_terminal_invarian
             assert run.id == run_id
 
 
-async def test_populated_master_run_history_blocks_downgrade():
-    name = f"dramaforge_master_mig_{uuid4().hex[:8]}"
-    await _create_database(name)
-    engine = create_async_engine(_async_url(name))
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        assert migration(name, "upgrade", "head").returncode == 0
-        async with factory() as session:
-            (
-                owner, other, workspace, foreign_workspace, project, other_project,
-                thread, turn, proposal,
-            ) = await _seed(session)
-            session.info["selected_workspace_id"] = workspace.id
-            await MasterRunService(session, actor=owner, project=project).create_for_origin_turn(
-                turn_id=turn.id, goal="整理古城灯会资料",
-            )
-            await session.commit()
-        refused = migration(name, "downgrade", "20261117_0101")
-        assert refused.returncode != 0
-        assert "MASTER_RUNS_REQUIRE_ARCHIVE_BEFORE_DOWNGRADE" in refused.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == alembic_head()
-        checked = migration(name, "check")
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-    finally:
-        await engine.dispose()
-        await _drop_database(name)
-
-
-async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() -> None:
+async def test_planned_dispatch_reads_confirmed_immutable_plan() -> None:
     from app.contracts.planned_execution import PlannedExecution
     from app.director.planned_dispatch import require_planned_execution
     from app.director.proposal_service import ProposalDecision
@@ -435,8 +383,7 @@ async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() 
         await session.commit()
 
         async def enter_app_scope(target) -> None:
-            await target.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 target, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
             )
             target.info["selected_workspace_id"] = workspace.id
@@ -470,12 +417,19 @@ async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() 
         await session.commit()
         await enter_app_scope(session)
 
-        privileges = (await session.execute(text("""
-            SELECT current_user,
-                   has_table_privilege(current_user, 'director_master_run_plans', 'SELECT'),
-                   has_table_privilege(current_user, 'director_master_run_plans', 'UPDATE')
-        """))).one()
-        assert tuple(privileges) == ("dramaforge_app", True, False)
+        locked_id = await session.scalar(
+            select(DirectorMasterRunPlan.id)
+            .where(DirectorMasterRunPlan.id == plan.id)
+            .with_for_update()
+        )
+        assert locked_id == plan.id
+        async with factory() as reader:
+            await enter_app_scope(reader)
+            read_service = MasterRunService(reader, actor=owner, project=project)
+            concurrent = await asyncio.wait_for(read_service.get_plan(run.id, plan.id), timeout=5)
+            assert (concurrent.id, concurrent.plan_hash) == (plan.id, plan.plan_hash)
+        await session.commit()
+
         scope = PlannedExecution(
             project_id=project.id, workspace_id=workspace.id, actor_id=owner.id,
             master_run_id=run.id, plan_id=plan.id, plan_revision=plan.revision,

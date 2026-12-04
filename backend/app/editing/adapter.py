@@ -14,6 +14,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import require_project_scope
 from app.access.models import Project
 from app.assets.models import Scene, Shot
 from app.editing.models import EditSession
@@ -59,6 +60,7 @@ class EditingAdapter:
         production_lineage: dict[str, object] | None = None,
         episode_id: UUID | None = None,
     ) -> EditSession:
+        require_project_scope(self._session, project_id)
         if episode_id is not None:
             from app.assets.models import Episode
 
@@ -81,6 +83,7 @@ class EditingAdapter:
 
     async def list_sessions(self, *, project_id: UUID) -> list[EditSession]:
         """Discover existing sessions without creating or touching a timeline."""
+        require_project_scope(self._session, project_id)
         rows = await self._session.scalars(
             select(EditSession)
             .where(EditSession.project_id == project_id)
@@ -89,6 +92,7 @@ class EditingAdapter:
         return list(rows)
 
     async def load_timeline(self, *, project_id: UUID, session_id: UUID) -> EditSession:
+        require_project_scope(self._session, project_id)
         row = await self._session.scalar(
             select(EditSession).where(
                 EditSession.id == session_id,

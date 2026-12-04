@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.assets.models import Episode, Scene, Shot
 from app.execution.experiment_nodes import queue_branch_nodes
@@ -21,7 +22,6 @@ from app.providers import registry as registry_module
 from app.providers.registry import ProviderPlugin, register_plugin
 from app.providers.runtime import CancelResult, PollResult, ProviderResumeToken, SubmissionResult
 from app.runtime.scheduler import NodeRunScheduler, WorkerRuntime
-from app.shared.db import set_rls_context
 from app.workers import jobs
 from app.workers.planned_dispatch import require_node_run_dispatch
 from sqlalchemy import select
@@ -281,7 +281,7 @@ async def test_cancel_restart_never_recreates_remote_task(
         with pytest.raises(asyncio.CancelledError):
             await jobs.execute_node_run({}, str(run_ids[1]))
         await session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             session, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         run = await session.get(NodeRun, run_ids[1], populate_existing=True)
@@ -366,7 +366,7 @@ async def test_cancel_restart_never_recreates_remote_task(
             await jobs.recover_interrupted_provider_jobs({})
         result = await jobs.execute_node_run({}, str(run.id))
         await session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             session, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         await session.refresh(run)

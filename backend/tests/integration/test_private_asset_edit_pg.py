@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project
+from app.access.work_scopes import select_node_run_scope
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
 from app.assets.public_asset_models import ProjectPublicAssetLink, PublicAssetPublication
 from app.assets.source_use import SourceUseService
@@ -23,7 +24,6 @@ from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.product_path import execute_media_node_run
 from app.production import timeline_renderer
 from app.providers.execution_identity import ExecutionIdentityReference, ExecutionIdentitySnapshot
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import (
     PRODUCTION_SOURCE_GRANTS,
@@ -31,7 +31,7 @@ from app.shared.production_source_evidence import (
     serialized_grants,
 )
 from app.storage.minio_store import InMemoryObjectStore, reset_object_store_for_tests
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from test_asset_adoption_pg import AdoptionWorld, _failure
 from test_asset_adoption_pg import world as world
@@ -100,10 +100,7 @@ async def editor(
         monkeypatch.setattr(store, method, observed(getattr(store, method)))
     real_renderer = timeline_renderer.get_settings().model_copy(update={"app_env": "development"})
     monkeypatch.setattr(timeline_renderer, "get_settings", lambda: real_renderer)
-    engine = create_async_engine(
-        _async_url(http_database.name),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    engine = create_async_engine(_async_url(http_database.name))
     try:
         yield PrivateEdit(world, async_sessionmaker(engine, expire_on_commit=False), store, reads)
     finally:
@@ -245,8 +242,7 @@ async def _queue(editor: PrivateEdit, receipt: dict) -> dict:
 
 async def _execute(editor: PrivateEdit, run_id: UUID):
     async with editor.worker() as db:
-        assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
-        assert await set_node_run_rls_context(db, node_run_id=run_id) is not None
+        assert await select_node_run_scope(db, node_run_id=run_id) is not None
         result = await execute_media_node_run(db, node_run_id=run_id, store=editor.store)
         await db.commit()
         return result

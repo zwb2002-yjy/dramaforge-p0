@@ -60,7 +60,7 @@ class KnowledgeMediaContext:
 
 
 class KnowledgeReferenceService:
-    """Caller owns commit; every operation re-checks project ownership and RLS scope."""
+    """Project-authorized references. The caller owns the transaction."""
 
     def __init__(
         self, session: AsyncSession, *, actor: User, project_id: UUID,

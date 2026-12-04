@@ -5,13 +5,13 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.assets.models import Shot
 from app.execution.models import NodeRun, ProviderOperation
 from app.production.workbench_execution import WorkbenchExecutionService
 from app.providers.models import ProviderModelBinding
-from app.shared.db import set_rls_context
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
     _alembic,
@@ -60,8 +60,7 @@ async def test_postgres_command_receipts_and_attempts(monkeypatch):
 
         async def dispatch(key):
             async with factory() as session:
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-                await set_rls_context(session, user_id=actor_id, workspace_id=workspace_id,
+                await select_access_scope(session, user_id=actor_id, workspace_id=workspace_id,
                                       project_id=project_id)
                 project = await session.get(Project, project_id)
                 service = WorkbenchExecutionService(session, user_id=actor_id)
@@ -78,7 +77,7 @@ async def test_postgres_command_receipts_and_attempts(monkeypatch):
         distinct = await asyncio.gather(dispatch("new-command-a"), dispatch("new-command-b"))
         assert sorted(item[1] for item in distinct) == [2, 3]
         async with factory() as session:
-            await set_rls_context(session, user_id=actor_id, workspace_id=workspace_id,
+            await select_access_scope(session, user_id=actor_id, workspace_id=workspace_id,
                                   project_id=project_id)
             assert await session.scalar(select(func.count()).select_from(ProviderOperation)) == 0
             runs = list((await session.execute(select(NodeRun).where(

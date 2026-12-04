@@ -72,7 +72,6 @@ async def test_local_recovery_fences_expired_attempts_before_uploads(pg_session,
     assert run.status == "running"
     run.started_at = datetime.now(UTC) - timedelta(minutes=32)
     await session.commit()
-    await session.execute(text("SET LOCAL ROLE dramaforge_app"))
     assert run_id in list(await session.scalars(scan))
     await reconcile_local_render(session, run_id)
     await session.refresh(run)
@@ -144,7 +143,6 @@ async def test_scanner_and_cleanup_under_restricted_role_keep_referenced_objects
     )
     session.add(operation)
     await session.commit()
-    await session.execute(text("SET LOCAL ROLE dramaforge_app"))
     assert (
         run_id
         not in (
@@ -165,7 +163,6 @@ async def test_scanner_and_cleanup_under_restricted_role_keep_referenced_objects
     await session.refresh(operation)
     operation.provider_operation_id = None
     await session.commit()
-    await session.execute(text("SET LOCAL ROLE dramaforge_app"))
     assert (
         run_id
         in (
@@ -219,9 +216,7 @@ async def test_unfinished_upload_cleanup_rotates_without_starving_later_operatio
             )
         )
     await session.commit()
-    await session.execute(text("SET LOCAL ROLE dramaforge_app"))
     scanner = text("SELECT node_run_id FROM app.final_film_upload_contexts(1)")
     assert await session.scalar(scanner) == run_ids[0]
     await cleanup_final_film_uploads(session, node_run_id=run_ids[0], store=InMemoryObjectStore())
-    await session.execute(text("SET LOCAL ROLE dramaforge_app"))
     assert await session.scalar(scanner) == run_ids[1]

@@ -9,16 +9,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.from_artifact_service import MediaSource
-from app.assets.render_lineage import sqlite_production_lineage, sqlite_render_lineage
+from app.assets.render_lineage import (
+    project_source_scope,
+    source_scope_parameters,
+    sqlite_production_lineage,
+    sqlite_render_lineage,
+)
 
 
 @lru_cache(maxsize=1)
 def _sqlite_sql() -> str:
     root = Path(__file__).with_name("sql")
-    workspace = "(SELECT workspace_id FROM projects WHERE id=:project)"
     content = (root / "public_item_content_v1.sql").read_text(encoding="utf-8").format(
-        schema="", actor=f"(SELECT owner_user_id FROM workspaces WHERE id={workspace})",
-        workspace=f"coalesce(:workspace, {workspace})", active_project=":project",
+        schema="", actor=":actor", workspace=":workspace", active_project=":active",
         project=":project", link=":link", publication="NULL", item=":item",
         permits_library="(SELECT count(DISTINCT value) FROM json_each(r.allowed_uses) "
                         "WHERE value IN ('library_reference', :purpose)) = 2",
@@ -38,16 +41,17 @@ async def read_public_edit_media(
     item_id: UUID, purpose: Literal["creation", "export"],
 ) -> MediaSource | None:
     ids = {"project": project_id, "link": link_id, "publication": publication_id, "item": item_id}
+    scope = await project_source_scope(session, project_id)
     if session.get_bind().dialect.name == "postgresql":
         stmt = text(
-            "SELECT * FROM app.public_edit_media(:project,:link,:publication,:item,:purpose)"
+            "SELECT * FROM app.public_edit_media(:project,:link,:publication,:item,:purpose,"
+            ":actor,:workspace,:active)"
         )
-        params: dict[str, object] = {**ids, "purpose": purpose}
+        params: dict[str, object] = {**ids, "purpose": purpose, **source_scope_parameters(scope)}
     else:
         stmt = text(_sqlite_sql())
-        workspace = session.info.get("selected_workspace_id")
         params = {key: value.hex for key, value in ids.items()}
-        params.update(purpose=purpose, workspace=UUID(str(workspace)).hex if workspace else None)
+        params.update(purpose=purpose, **source_scope_parameters(scope, sqlite=True))
     row = (await session.execute(stmt, params)).mappings().one_or_none()
     if row is None:
         return None

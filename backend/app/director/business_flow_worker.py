@@ -18,7 +18,9 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User
+from app.access.work_scopes import resolve_business_flow_scope
 from app.config import Settings
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.production_facts import ProductionRunPort
@@ -49,7 +51,6 @@ from app.director.goal_limits import require_production_capacity
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
 from app.director.plan_retirement import RETIRED_FILM_DEFINITIONS
-from app.shared.db import resolve_business_flow_rls_scope, set_rls_context
 from app.shared.errors import AppError
 
 ACTION_DEADLINE_SECONDS = 60
@@ -295,11 +296,11 @@ async def execute_business_flow(
 ) -> dict[str, object]:
     """Advance one flow instance as the single worker owner of its steps."""
     async with factory() as session:
-        scope = await resolve_business_flow_rls_scope(session, instance_id=instance_id)
+        scope = await resolve_business_flow_scope(session, instance_id=instance_id)
     if scope is None:
         return {"status": "missing", "instance_id": str(instance_id)}
     async with factory() as session:
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=scope.user_id,
             workspace_id=scope.workspace_id,

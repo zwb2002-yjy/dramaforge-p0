@@ -90,16 +90,16 @@ def _alembic(dbname: str, *args: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_director_turn_migration_constraints_and_rls() -> None:
+async def test_director_turn_constraints() -> None:
     dbname = f"dramaforge_director_turn_{uuid.uuid4().hex[:8]}"
     try:
         await _create_database(dbname)
-        _alembic(dbname, "upgrade", "20261007_0083")
+        _alembic(dbname, "upgrade", "head")
         engine = create_engine(_sync_url(dbname))
         ids = {key: uuid.uuid4() for key in ("user", "workspace", "project", "scope")}
         with engine.begin() as connection:
             head = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert head == "20261007_0083"
+            assert head == "0001_initial_schema"
             columns = {
                 row[0]
                 for row in connection.execute(
@@ -124,13 +124,6 @@ async def test_director_turn_migration_constraints_and_rls() -> None:
                 "revision",
                 "schema_repair_count",
             } <= columns
-            policy = connection.execute(
-                text(
-                    "SELECT policyname FROM pg_policies WHERE tablename='director_turns' "
-                    "AND policyname='director_turns_project_scope'"
-                )
-            ).scalar_one_or_none()
-            assert policy == "director_turns_project_scope"
             indexes = {
                 row[0]
                 for row in connection.execute(
@@ -138,56 +131,6 @@ async def test_director_turn_migration_constraints_and_rls() -> None:
                 )
             }
             assert {"ix_director_turns_scope", "ix_director_turns_status"} <= indexes
-            recovery_function = connection.execute(
-                text(
-                    "SELECT to_regprocedure("
-                    "'app.recoverable_director_turn_contexts(integer,timestamp with time zone)')"
-                )
-            ).scalar_one()
-            assert recovery_function is not None
-            provider_recovery_definition = connection.execute(
-                text(
-                    "SELECT pg_get_functiondef("
-                    "'app.resumable_provider_node_run_contexts(integer,text,uuid,timestamptz)'"
-                    "::regprocedure)"
-                )
-            ).scalar_one()
-            assert "cancel_requested" in provider_recovery_definition
-            provider_recovery_security = connection.execute(
-                text(
-                    "SELECT p.prosecdef, r.rolname, "
-                    "NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
-                    "acldefault('f', p.proowner))) a WHERE a.grantee = 0 "
-                    "AND a.privilege_type = 'EXECUTE') AS no_public "
-                    "FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner "
-                    "WHERE p.oid = "
-                    "'app.resumable_provider_node_run_contexts(integer,text,uuid,timestamptz)'"
-                    "::regprocedure"
-                )
-            ).one()
-            assert provider_recovery_security.prosecdef
-            assert provider_recovery_security.no_public
-            assert provider_recovery_security.rolname == "dramaforge_worker_resolver"
-            waiting_function = connection.execute(
-                text(
-                    "SELECT to_regprocedure("
-                    "'app.reconcilable_director_turn_contexts(integer,uuid)')"
-                )
-            ).scalar_one()
-            assert waiting_function is not None
-            security = connection.execute(
-                text(
-                    "SELECT p.prosecdef, r.rolname, "
-                    "NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
-                    "acldefault('f', p.proowner))) a WHERE a.grantee = 0 "
-                    "AND a.privilege_type = 'EXECUTE') AS no_public "
-                    "FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner "
-                    "WHERE p.oid = "
-                    "'app.reconcilable_director_turn_contexts(integer,uuid)'::regprocedure"
-                )
-            ).one()
-            assert security.prosecdef and security.no_public
-            assert security.rolname == "dramaforge_worker_resolver"
             connection.execute(
                 text(
                     "INSERT INTO users (id,email,display_name,password_hash) "
@@ -250,14 +193,5 @@ async def test_director_turn_migration_constraints_and_rls() -> None:
                 {"project": ids["project"]},
             )
         engine.dispose()
-        _alembic(dbname, "downgrade", "20260903_0055")
-        engine = create_engine(_sync_url(dbname))
-        with engine.connect() as connection:
-            table_name = connection.execute(
-                text("SELECT to_regclass('director_turns')")
-            ).scalar_one()
-            assert table_name is None
-        engine.dispose()
-        _alembic(dbname, "upgrade", "20261007_0083")
     finally:
         await _drop_database(dbname)

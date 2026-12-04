@@ -91,7 +91,7 @@ async def test_director_start_fails_before_db_write_without_checkpoint(entrypoin
     session = AsyncMock()
     service = DirectorRuntimeStartService(
         session,
-        settings=_settings(director_checkpoint_database_url=""),
+        settings=_settings(database_url=""),
     )
     if entrypoint == "accept":
         call = service.accept(

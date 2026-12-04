@@ -67,7 +67,9 @@ def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
     institution = {
         name: value for name, value in services.items() if name.startswith("institution-")
     }
-    assert len(institution) >= 8
+    assert set(institution) >= {
+        "institution-worker-quality", "institution-api-quality", "institution-browser-quality",
+    }
     proxy_name = "institution-litellm-quality"
     gateway_seed = "institution-gateway-bootstrap-quality"
     data_services = {"postgres-quality", "redis-quality", "minio-quality"}
@@ -75,7 +77,6 @@ def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
     policy_mount = "./infra/litellm:/etc/dramaforge-litellm:ro"
     allowed_mounts = {
         proxy_name: [policy_mount],
-        gateway_seed: [policy_mount],
         "institution-browser-quality": [
             "${QUALITY_CONTRACT_DIR:-./tmp/quality-contract}/playwright-results:"
             "/workspace/frontend/test-results",
@@ -101,7 +102,10 @@ def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
 
     proxy = institution[proxy_name]
     assert proxy["image"] == services["litellm-policy-quality"]["image"]
-    assert "@sha256:" in proxy["image"]
+    assert "@sha256:" in (REPO_ROOT / "infra/litellm/Dockerfile").read_text()
+    assert proxy["environment"]["LITELLM_EGRESS_ALLOWED_ORIGINS"] == (
+        '["http://institution-upstream-quality:9000"]'
+    )
     assert "/etc/dramaforge-litellm/policy-quality-config.yaml" in proxy["command"]
     assert proxy["environment"]["DATABASE_URL"].endswith(
         "@postgres-quality:5432/litellm_institution"
@@ -115,15 +119,15 @@ def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
     assert seed["command"][-2:] == ["tests/fixtures/institution_bootstrap.py", "gateway"]
     assert seed["environment"]["INSTITUTION_QUALITY_FIXTURE"] == "1"
     master = proxy["environment"]["LITELLM_MASTER_KEY"]
-    assert master == seed["environment"]["LITELLM_MASTER_KEY"]
-    data_key = seed["environment"]["LITELLM_API_KEY"]
-    admin_key = seed["environment"]["LITELLM_MODEL_ADMIN_KEY"]
+    assert "LITELLM_MASTER_KEY" not in seed["environment"]
+    data_key = proxy["environment"]["LITELLM_API_KEY"]
+    admin_key = proxy["environment"]["LITELLM_MODEL_ADMIN_KEY"]
+    assert seed["environment"]["LITELLM_API_KEY"] == data_key
+    assert seed["environment"]["LITELLM_MODEL_ADMIN_KEY"] == admin_key
     assert len({data_key, admin_key, master}) == 3
     assert all(key.startswith("sk-quality-institution-") for key in (data_key, admin_key, master))
     for name in (
-        "institution-api-quality", "institution-dispatcher-quality",
-        "institution-worker-default-quality", "institution-worker-director-quality",
-        "institution-worker-heavy-quality",
+        "institution-api-quality", "institution-worker-quality",
     ):
         environment = services[name]["environment"]
         assert "dramaforge_app:" in environment["DATABASE_URL"]

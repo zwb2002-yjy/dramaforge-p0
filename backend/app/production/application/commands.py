@@ -8,8 +8,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import ProjectAccessGuard
 from app.access.models import User
-from app.access.projects import ProjectService
 from app.assets.models import Shot
 from app.contracts.domain_events import ExecutionAccepted
 from app.contracts.planned_execution import PlannedExecution
@@ -82,9 +82,8 @@ class ProductionCommands:
         An autonomous tool must not reinterpret this endpoint as a standing
         grant. Its separate authorization gate is mandatory before submission.
         """
-        project = await ProjectService(self._session).get_project_for_owner(
-            project_id=project_id,
-            actor=actor,
+        project = await ProjectAccessGuard(self._session).project(
+            project_id, actor.id, action="write",
         )
         if body.planned_output_options is not None and planned_execution is None:
             raise ValidationAppError("制作方案输出选项必须来自已确认的执行范围")

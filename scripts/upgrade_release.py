@@ -21,7 +21,7 @@ from release_contract import RELEASE_IDENTITY as IDENTITY
 from release_contract import ReleaseContractError, bundle_identity
 
 ROLES = ("api", "dispatcher", "worker-default", "worker-heavy", "worker-director")
-BACKEND_SERVICES = (*ROLES, "litellm-network", "maintenance", "migrate")
+BACKEND_SERVICES = ("api", "worker")
 REQUIRED = {
     "project",
     "installed_compose_files",
@@ -33,14 +33,13 @@ REQUIRED = {
     "restore_env_file",
     "restore_network",
 }
-DAEMONS = ("redis", "litellm-network", "litellm", *ROLES, "frontend")
-STORAGE = ("postgres", "minio", "litellm-db")
+DAEMONS = ("redis", "litellm", *BACKEND_SERVICES, "frontend")
+STORAGE = ("postgres", "minio")
 CHECKS = {
     "alembic_head",
-    "role_posture",
     "objects",
     "pending_operations",
-    "runtime_rls",
+    "runtime_db_access",
     "queue_idempotency",
     "running_lease",
     "unknown_submission_identity",
@@ -129,13 +128,13 @@ def compose(project: str, files: list[Path], env: Path, *args: str) -> str:
 def run_migration(project: str, files: list[Path], env: Path, state: Path, image_id: str) -> None:
     # Offline tags may be retagged after import. The irreversible job always uses
     # the image ID matched to the verified release bundle at preflight.
-    with cold._pinned_images({"migrate": image_id}, state) as pin:
-        compose(project, [*files, pin], env, "run", "--rm", "--no-deps", "-T", "migrate")
+    with cold._pinned_images({"api": image_id}, state) as pin:
+        compose(project, [*files, pin], env, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "api", "-m", "app.prepare_database")
 
 
-def app_services(backend: str, frontend: str) -> dict[str, str]:
-    need(backend != frontend, "backend and frontend must use distinct images")
-    return {**dict.fromkeys(BACKEND_SERVICES, backend), "frontend": frontend}
+def app_services(backend: str, frontend: str, proxy: str) -> dict[str, str]:
+    need(len({backend, frontend, proxy}) == 3, "release components must use distinct images")
+    return {**dict.fromkeys(BACKEND_SERVICES, backend), "frontend": frontend, "litellm": proxy}
 
 
 def check_app_services(services: dict, images: dict[str, str]) -> None:
@@ -171,10 +170,10 @@ def storage_ids(project: str) -> dict[str, str]:
     return {service: cold._service(rows, project, service)["id"] for service in STORAGE}
 
 
-def gateway(project: str, image: str) -> None:
-    row = cold._service(cold._containers(), project, "frontend")
+def require_running_image(project: str, service: str, image: str) -> None:
+    row = cold._service(cold._containers(), project, service)
     need(
-        row["image"] == image and row["state"] == "running", "gateway image disagrees with release"
+        row["image"] == image and row["state"] == "running", f"{service} image disagrees with release"
     )
 
 
@@ -210,7 +209,7 @@ def recovery_facts(command: Any) -> dict[str, str]:
             "-T",
             "--entrypoint",
             "python",
-            "maintenance",
+            "api",
             "-c",
             inspect.getsource(_inspect_recovery_database) + "\n_inspect_recovery_database()",
         )
@@ -243,15 +242,10 @@ def _check_application_reads() -> None:
             "SELECT bool_or(rolsuper OR rolbypassrls) FROM pg_roles "
             "WHERE pg_has_role(current_user,oid,'MEMBER')"
         ).fetchone()
-        owns = db.execute(
-            "SELECT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') "
-            "AND n.nspname NOT LIKE 'pg_%' AND pg_has_role(current_user,c.relowner,'MEMBER'))"
-        ).fetchone()
-        visible = db.execute("SELECT EXISTS(SELECT FROM projects)").fetchone()
-        if flags != (False,) or owns != (False,) or visible != (False,):
-            raise RuntimeError("APP_ROLE_NOT_ISOLATED")
-        db.execute("SELECT count(*) FROM app.queued_node_run_contexts(1,NULL,NULL)").fetchone()
+        if flags != (False,):
+            raise RuntimeError("APP_ROLE_PRIVILEGED")
+        db.execute("SELECT id FROM projects LIMIT 1").fetchall()
+        db.execute("SELECT id FROM node_runs WHERE status = 'queued' LIMIT 1").fetchall()
     with redis.Redis.from_url(s.redis_url, socket_timeout=5) as connection:
         if not connection.ping():
             raise RuntimeError("QUEUE_UNAVAILABLE")
@@ -280,7 +274,7 @@ def _check_application_reads() -> None:
             {
                 "restricted_role": True,
                 "checkpoint": True,
-                "queue_function": True,
+                "queued_runs": True,
                 "redis": True,
                 "media": "byte_read" if sample else "empty_bucket",
             }
@@ -302,7 +296,7 @@ def app_read_probe(project: str) -> dict:
     need(
         all(
             facts.get(key) is True
-            for key in ("restricted_role", "checkpoint", "queue_function", "redis")
+            for key in ("restricted_role", "checkpoint", "queued_runs", "redis")
         )
         and facts.get("media") in ("empty_bucket", "byte_read"),
         "live recovery read checks failed",
@@ -312,14 +306,9 @@ def app_read_probe(project: str) -> dict:
 
 def daemon_facts(project: str, sha: str, image: str, mode: str, head: str | None = None) -> dict:
     rows = cold._containers()
-    network = cold._service(rows, project, "litellm-network")
-    need(
-        network["state"] == "running" and network["image"] == image,
-        "unexpected or unavailable runtime: litellm-network",
-    )
     facts = {}
     for role in ROLES:
-        row = cold._service(rows, project, role)
+        row = cold._service(rows, project, "api" if role == "api" else "worker")
         need(
             row["state"] == "running" and row["image"] == image and not any(row["ports"].values()),
             "unexpected or unavailable runtime: " + role,
@@ -365,7 +354,7 @@ def daemon_facts(project: str, sha: str, image: str, mode: str, head: str | None
 def stop_for_switch(project: str) -> None:
     rows = cold._containers()
     unclean = []
-    for service in ("frontend", *ROLES):
+    for service in ("frontend", *BACKEND_SERVICES):
         for row in rows.values():
             if (
                 row["project"] == project
@@ -399,19 +388,14 @@ def check_deployment(
             "storage replacement requires a separately assessed migration: " + name,
         )
     need(not new["redis"].get("volumes"), "explicit Redis storage needs separate migration")
-    for role in ROLES:
-        for key in ("DATABASE_URL", "MINIO_ENDPOINT", "DIRECTOR_CHECKPOINT_DATABASE_URL"):
+    for role in BACKEND_SERVICES:
+        for key in ("DATABASE_URL", "MINIO_ENDPOINT"):
             before, after = old[role]["environment"].get(key), new[role]["environment"].get(key)
             if before or after:
                 need(
                     before and after and endpoint(before) == endpoint(after),
                     "candidate runtime storage endpoint changed",
                 )
-    need(
-        endpoint(new["migrate"]["environment"]["DATABASE_URL"])
-        == endpoint(old["api"]["environment"]["DATABASE_URL"]),
-        "migration target mismatch",
-    )
     need(
         endpoint(old["litellm"]["environment"]["DATABASE_URL"])
         == endpoint(new["litellm"]["environment"]["DATABASE_URL"]),
@@ -565,6 +549,11 @@ def candidate(root: Path, offline: bool) -> tuple[dict, dict[str, str]]:
     required = {
         "release.env",
         "release-manifest.json",
+        "infra/postgres/init.sql",
+        "infra/litellm/config.yaml",
+        "infra/litellm/proxy_policy.py",
+        "infra/litellm/transport_policy.py",
+        "infra/litellm/context_budget.py",
         "docker-compose.yml",
         "scripts/release_contract.py",
         "scripts/upgrade_release.py",
@@ -670,7 +659,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         return compose(project, files, pending, *args)
 
     def services(command: Any) -> dict:
-        return json.loads(command("--profile", "maintenance", "config", "--format", "json"))[
+        return json.loads(command("config", "--format", "json"))[
             "services"
         ]
 
@@ -691,8 +680,10 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
     try:
         source_image = image_identity(old[IDENTITY[2]], source_sha, old[IDENTITY[0]])
         source_gateway = image_identity(old[IDENTITY[3]], source_sha, old[IDENTITY[0]])
-        source_images = app_services(source_image, source_gateway)
-        gateway(project, source_gateway)
+        source_proxy = image_identity(old[IDENTITY[4]], source_sha, old[IDENTITY[0]])
+        source_images = app_services(source_image, source_gateway, source_proxy)
+        require_running_image(project, "litellm", source_proxy)
+        require_running_image(project, "frontend", source_gateway)
         guard = docker(
             "create",
             "--name",
@@ -729,13 +720,15 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 "no verified recovery-only upgrade matches this opening request",
             )
             need(
-                journal["image"] == source_image and journal["gateway_image"] == source_gateway,
+                journal["image"] == source_image and journal["gateway_image"] == source_gateway
+                and journal["proxy_image"] == source_proxy,
                 "candidate image changed",
             )
             if offline:
                 need(
                     source_image == manifest["images"]["backend"]["offline_id"]
-                    and source_gateway == manifest["images"]["frontend"]["offline_id"],
+                    and source_gateway == manifest["images"]["frontend"]["offline_id"]
+                    and source_proxy == manifest["images"]["proxy"]["offline_id"],
                     "candidate does not match the offline image IDs",
                 )
             private_write(pending, old_body)
@@ -751,25 +744,25 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
             try:
                 stop_for_switch(project)
                 private_write(pending, normal)
-                up(new_cmd, *ROLES)
+                up(new_cmd, *BACKEND_SERVICES)
                 normal_facts = daemon_facts(
                     project, target_sha, source_image, "normal", manifest["migration_head"]
                 )
                 private_write(env, normal)
                 up(new_cmd, "frontend")
-                gateway(project, source_gateway)
+                require_running_image(project, "frontend", source_gateway)
                 record("normal", normal_processes=normal_facts)
             except BaseException:
                 # Never leave the normal writer set active after a failed opening.
                 stop_for_switch(project)
                 private_write(env, recovery)
                 private_write(pending, recovery)
-                up(new_cmd, *ROLES)
+                up(new_cmd, *BACKEND_SERVICES)
                 daemon_facts(
                     project, target_sha, source_image, "recovery_only", manifest["migration_head"]
                 )
                 up(new_cmd, "frontend")
-                gateway(project, source_gateway)
+                require_running_image(project, "frontend", source_gateway)
                 record("recovery_only")
                 raise
             return
@@ -795,20 +788,23 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
             archive = (root / "images.tar.gz").resolve(strict=True)
             docker("load", "--input", str(archive))
         else:
-            for key in (IDENTITY[2], IDENTITY[3]):
+            for key in IDENTITY[2:]:
                 docker("pull", release[key])
         need(
             image_identity(old[IDENTITY[2]], source_sha, old[IDENTITY[0]]) == source_image
-            and image_identity(old[IDENTITY[3]], source_sha, old[IDENTITY[0]]) == source_gateway,
+            and image_identity(old[IDENTITY[3]], source_sha, old[IDENTITY[0]]) == source_gateway
+            and image_identity(old[IDENTITY[4]], source_sha, old[IDENTITY[0]]) == source_proxy,
             "candidate import changed an existing release image",
         )
         new_image = image_identity(release[IDENTITY[2]], target_sha, manifest["version"])
         new_gateway = image_identity(release[IDENTITY[3]], target_sha, manifest["version"])
-        target_images = app_services(new_image, new_gateway)
+        new_proxy = image_identity(release[IDENTITY[4]], target_sha, manifest["version"])
+        target_images = app_services(new_image, new_gateway, new_proxy)
         if offline:
             need(
                 new_image == manifest["images"]["backend"]["offline_id"]
-                and new_gateway == manifest["images"]["frontend"]["offline_id"],
+                and new_gateway == manifest["images"]["frontend"]["offline_id"]
+                and new_proxy == manifest["images"]["proxy"]["offline_id"],
                 "loaded images do not match the offline image IDs",
             )
         # A target session key is generated privately. BYOK and proxy secrets are retained.
@@ -818,6 +814,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 **release,
                 IDENTITY[2]: new_image,
                 IDENTITY[3]: new_gateway,
+                IDENTITY[4]: new_proxy,
                 "SESSION_SECRET": secrets.token_urlsafe(48),
                 "RUNTIME_ADMISSION_MODE": "recovery_only",
             },
@@ -825,13 +822,13 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         private_write(pending, recovery_body)
         old_services = services(old_cmd)
         new_services = services(new_cmd)
-        check_app_services(old_services, app_services(old[IDENTITY[2]], old[IDENTITY[3]]))
+        check_app_services(old_services, app_services(*(old[k] for k in IDENTITY[2:])))
         check_app_services(new_services, target_images)
         claimed = dict(line.split() for line in old_cmd("config", "--hash", "*").splitlines())
         check_deployment(old_services, new_services, project, claimed, state)
         source_pin = pins.enter_context(cold._pinned_images(source_images, state))
         target_pin = pins.enter_context(cold._pinned_images(target_images, state))
-        pinned_source = replace_env(old_body, {IDENTITY[2]: source_image, IDENTITY[3]: source_gateway})
+        pinned_source = replace_env(old_body, {IDENTITY[2]: source_image, IDENTITY[3]: source_gateway, IDENTITY[4]: source_proxy})
 
         def maintenance_cmd(*args: str) -> str:
             return compose(project, [*src_files, source_pin], env, *args)
@@ -847,6 +844,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
             config_hash=digest(config_path),
             image=new_image,
             gateway_image=new_gateway,
+            proxy_image=new_proxy,
             release_image_refs=release_image_refs,
             storage=storage_ids(project),
             compose_hashes=[digest(p) for p in dst_files],
@@ -859,7 +857,7 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 env, replace_env(pinned_source, {"RUNTIME_ADMISSION_MODE": "maintenance"})
             )
             changed_mode = True
-            up(maintenance_cmd, *ROLES)
+            up(maintenance_cmd, *BACKEND_SERVICES)
             held_processes = daemon_facts(
                 project, source_sha, source_image, "maintenance", facts["api"]["migration_head"]
             )
@@ -876,12 +874,12 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 password_file=Path(cfg["password_file"]),
                 report=state / "backup.json",
                 postgres="postgres",
-                proxy_db="litellm-db",
+                proxy_db="postgres",
                 minio="minio",
                 api="api",
                 proxy="litellm",
                 checkpoint_db=None,
-                maintenance="maintenance",
+                maintenance="api",
             )
 
             def verify(receipt: dict, verifier: str) -> None:
@@ -902,7 +900,6 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
             migration_started = True
             record("migrating")
             run_migration(project, dst_files, pending, state, new_image)
-            new_cmd("run", "--rm", "--no-deps", "-T", "database-bootstrap")
             need(
                 recovery_facts(new_cmd) == durable,
                 "migration changed unresolved identities or control epochs",
@@ -925,17 +922,17 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
                 "--wait",
                 "redis",
             )
-            up(new_cmd, "litellm-network")
+
             up(new_cmd, "litellm")
-            new_cmd("run", "--rm", "--no-deps", "-T", "litellm-bootstrap")
-            up(new_cmd, *ROLES)
+            require_running_image(project, "litellm", new_proxy)
+            up(new_cmd, *BACKEND_SERVICES)
             recovered = daemon_facts(
                 project, target_sha, new_image, "recovery_only", manifest["migration_head"]
             )
             checks = app_read_probe(project)
             private_write(env, recovery_body)
             up(new_cmd, "frontend")
-            gateway(project, new_gateway)
+            require_running_image(project, "frontend", new_gateway)
             record(
                 "recovery_only",
                 recovery_processes=recovered,
@@ -957,15 +954,15 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
 
                 # Only the original deployment, already verified above, is reopened.
                 up(prior_cmd, "redis")
-                up(prior_cmd, "litellm-network")
+
                 up(prior_cmd, "litellm")
-                up(prior_cmd, *ROLES)
+                up(prior_cmd, *BACKEND_SERVICES)
                 restored = daemon_facts(
                     project, source_sha, source_image, "normal", facts["api"]["migration_head"]
                 )
                 private_write(env, pinned_source)
                 up(prior_cmd, "frontend")
-                gateway(project, source_gateway)
+                require_running_image(project, "frontend", source_gateway)
                 record("source_restored", resumed_processes=restored)
             raise
     finally:

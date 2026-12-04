@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.config import clear_settings_cache, get_settings
@@ -51,7 +52,7 @@ from app.providers.litellm_gateway.management import GatewayManagementClient, Ga
 from app.providers.litellm_gateway.management_service import GatewayModelService
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection
-from app.shared.db import get_session, set_rls_context
+from app.shared.db import get_session
 from app.shared.errors import AppError
 from app.shared.model_registry import load_all_models
 from app.shared.security import CSRF_HEADER, hash_password
@@ -62,7 +63,6 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
-from test_director_checkpoint_scope_pg import CHECKPOINT_PASSWORD, CHECKPOINT_ROLE, _checkpoint_dsn
 from test_director_turn_lifecycle_pg import (
     _alembic,
     _async_url,
@@ -267,16 +267,13 @@ async def http_agent(
         "LITELLM_GATEWAY_URL": "http://proxy.internal:4000",
         "LITELLM_API_KEY": "restricted-data-key",
         "LITELLM_MODEL_ADMIN_KEY": "restricted-model-admin",
-        "DIRECTOR_CHECKPOINT_DATABASE_URL": "postgresql://checkpoint.invalid/synthetic",
+        "DATABASE_URL": _async_url(http_database.name),
     }.items():
         monkeypatch.setenv(key, value)
     clear_settings_cache()
     settings = get_settings()
     admin_engine = create_async_engine(_async_url(http_database.name))
-    app_engine = create_async_engine(
-        _async_url(http_database.name),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(http_database.name))
     admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
     app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
     try:
@@ -392,7 +389,6 @@ async def http_agent(
 
         async def sessions() -> AsyncIterator[AsyncSession]:
             async with app_factory() as session:
-                assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
                 yield session
 
         app = create_app(settings)
@@ -437,8 +433,7 @@ async def http_agent(
 
 
 async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, Project]:
-    assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=agent.actor_id,
         workspace_id=agent.workspace_id,
@@ -455,29 +450,9 @@ async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, P
 async def formal_checkpoint(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch):
     """Select the migrated PostgreSQL checkpointer for Formal READ probes."""
     assert http_agent.database.name.startswith("dramaforge_agent_http_")
-    monkeypatch.setenv(
-        "DIRECTOR_CHECKPOINT_DATABASE_URL", _checkpoint_dsn(http_agent.database.name)
-    )
     monkeypatch.setattr(agent_worker, "scoped_checkpointer", checkpoint.scoped_checkpointer)
-    clear_settings_cache()
-    with http_agent.database.engine.begin() as connection:
-        assert (
-            connection.scalar(
-                text("SELECT rolcanlogin FROM pg_roles WHERE rolname=:role"),
-                {"role": CHECKPOINT_ROLE},
-            )
-            is False
-        )
-        connection.execute(
-            text(f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'")
-        )
-    try:
-        await checkpoint.verify_checkpoint_store(get_settings())
-        yield
-    finally:
-        with http_agent.database.engine.begin() as connection:
-            connection.execute(text(f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL"))
-        clear_settings_cache()
+    await checkpoint.verify_checkpoint_store(get_settings())
+    yield
 
 
 @pytest.fixture
@@ -1013,9 +988,9 @@ async def test_real_http_unknown_submission_replays_acceptance_without_new_admis
         assert turn.model_resolution == frozen_identity["model_resolution"]
 
     # Only new-turn checkpoint eligibility changes. Auth, workspace, binding and keys stay intact.
-    monkeypatch.setenv("DIRECTOR_CHECKPOINT_DATABASE_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     clear_settings_cache()
-    assert get_settings().director_checkpoint_database_url == ""
+    assert get_settings().database_url.startswith("sqlite")
     lookup = f"{agent.threads_path}/{thread_id}/requests"
     missing = await agent.client.get(lookup, params={"request_key": "not/accepted ? 中文"})
     assert missing.status_code == 404
@@ -1159,10 +1134,10 @@ async def test_disconnected_acceptance_survives_restart_recovery_and_is_executed
     second = await _accept(
         agent, thread_id, {"content": "Read it now.", "request_key": "disconnect-second"}
     )
-    from app.shared.db import list_pending_agent_turn_rls_scopes
+    from app.access.work_scopes import list_pending_agent_turn_scopes
 
     async with agent.factory() as session:
-        pending = await list_pending_agent_turn_rls_scopes(session, limit=10)
+        pending = await list_pending_agent_turn_scopes(session, limit=10)
     assert [turn_id for turn_id, _scope in pending] == [UUID(second["turn_id"])]
     state = await _settle(agent, thread_id, second)
     assert state["turn"]["status"] == "completed"
@@ -1384,7 +1359,6 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
     thread_id = UUID(await _open_thread(agent, project_scope=True))
     async with agent.factory() as session:
         actor, project = await _agent_scope(agent, session)
-        assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
         thread = await session.get(DirectorThread, thread_id)
         assert thread is not None
         origin = await _turn(session, project, actor, thread)
@@ -1419,13 +1393,16 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
             await service.read_confirmed_film_plan_section(
                 run.id, thread_id=uuid4(), request=request, model_resolution={},
             )
-        await set_rls_context(
-            session, workspace_id=agent.other_workspace_id, user_id=actor.id,
-        )
         with pytest.raises(AppError):
-            await service.read_confirmed_film_plan_section(
-                run.id, thread_id=thread_id, request=request, model_resolution={},
-            )
+            async with agent.factory() as other_workspace:
+                await select_access_scope(
+                    other_workspace, workspace_id=agent.other_workspace_id, user_id=actor.id,
+                )
+                await MasterRunService(
+                    other_workspace, actor=actor, project=project,
+                ).read_confirmed_film_plan_section(
+                    run.id, thread_id=thread_id, request=request, model_resolution={},
+                )
         await _agent_scope(agent, session)
         await session.refresh(run)
         assert (run.revision, run.control_epoch, run.status, run.current_plan_id) == controls
@@ -1530,7 +1507,6 @@ async def test_director_reads_original_execution_diagnostics_under_pg_rls(http_a
     ]
     for denied_scope, request in cases:
         async with agent.factory() as session:
-            assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
             with pytest.raises(AppError):
                 await ProductionRunFacts(session).diagnostics(scope=denied_scope, request=request)
     with Session(agent.database.engine) as session:
@@ -1686,7 +1662,7 @@ async def test_public_media_first_direct_declaration_orders_with_source_read(
             await session.execute(
                 text("""
             SELECT * FROM app.public_media_context_source(:project,:link,:item,:digest,
-                CAST(:purposes AS text[]),true)
+                CAST(:purposes AS text[]),true,:actor,:workspace,:active_project)
         """),
                 {
                     "project": project,
@@ -1694,6 +1670,8 @@ async def test_public_media_first_direct_declaration_orders_with_source_read(
                     "item": UUID(part["publication_item_id"]),
                     "digest": part["expected_content_hash"],
                     "purposes": purposes,
+                    "actor": agent.actor_id, "workspace": agent.workspace_id,
+                    "active_project": agent.project_id,
                 },
             )
         ).all()
@@ -1710,14 +1688,6 @@ async def test_public_media_first_direct_declaration_orders_with_source_read(
 
     async with agent.factory() as session:
         await _agent_scope(agent, session)
-        acl = (await session.execute(text("""
-            SELECT has_function_privilege(current_user,
-                'app.public_media_context_source(uuid,uuid,uuid,text,text[],boolean)','EXECUTE'),
-                has_function_privilege(current_user,'app.media_context_public_artifacts(uuid)','EXECUTE'),
-                has_function_privilege(current_user,
-                    'app.context_knowledge_only_matches(uuid,jsonb,boolean,text[])','EXECUTE')
-        """))).one()
-        assert tuple(acl) == (True, False, False)
         for no_admission in ([], ["external_processing"], ["creation"], ["creation", "unknown"]):
             assert not await grants(session, no_admission)
         assert not await grants(session, project=project_id)
@@ -1869,8 +1839,8 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
         if case == "public_revoked":
             allowed_uses.append("creation")
     elif case != "artifact":
+        from app.access.guard import select_access_scope
         from app.assets.project_files import ProjectFileService
-        from app.shared.db import set_rls_context
 
         uploaded = await agent.client.post(
             f"/api/v1/projects/{agent.project_id}/files",
@@ -1883,7 +1853,7 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
         with Session(agent.database.engine) as db:
             owner_id = db.get(Workspace, agent.workspace_id).owner_user_id
         async with agent.factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=owner_id,
                 workspace_id=agent.workspace_id,
@@ -1938,7 +1908,7 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
         from app.assets.project_files import current_processor_profile
 
         async with agent.factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=owner_id,
                 workspace_id=agent.workspace_id,

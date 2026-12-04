@@ -1,18 +1,4 @@
-"""Phase 10 P10-05 RLS audit + 07 §23 Final Model Resolution audit on real PG.
-
-P10-05 (plan 03 §92): every new tenant table must be FORCE RLS with a
-project-scoped policy, and cross-project reads must return zero rows. The
-schema check covers workspace state / asset version / tag / binding /
-experiment / annotation / director assistant / proposal (+ edit session); the
-runtime negative test seeds project B rows and verifies they are invisible
-under project A's RLS context.
-
-07 §23 (plan 07 §23): the professional formal path must have no real media call
-bypassing ExecutionModelResolver. WorkbenchExecutionService.build_plan resolves
-through ExecutionModelResolver and create_and_dispatch persists the frozen
-resolution into NodeRun.input_snapshot for the worker (no direct provider
-HTTP). No secret material is written.
-"""
+"""PostgreSQL coverage for project access and frozen production model resolution."""
 
 from __future__ import annotations
 
@@ -24,9 +10,15 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
+from app.api.schemas.storyboard import (
+    StoryProposalCreateBody,
+)
 from app.api.v1.projects import list_workspace_projects
-from app.api.v1.story import StoryProposalCreateBody, create_project_story_proposal
+from app.api.v1.storyboard import (
+    create_project_story_proposal,
+)
 from app.assets.models import Asset, AssetVersion, Shot
 from app.assets.script_import import import_script
 from app.delivery.models import ReviewAnnotation
@@ -52,10 +44,9 @@ from app.providers.models import (
     ProviderModelBinding,
 )
 from app.security.models import EncryptedProviderCredential
-from app.shared.db import set_rls_context
 from app.shared.security import hash_password
 from pg_support import available, database_url
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from tests.unit.model_infra_fixture import unit_video_manifest
 
@@ -82,23 +73,6 @@ async def pg_session() -> AsyncGenerator[AsyncSession, None]:
     await engine.dispose()
 
 
-# Tables named by P10-05 plus edit_sessions (P9). All must be FORCE RLS.
-P10_05_TABLES = [
-    "user_project_preferences",  # workspace state
-    "asset_versions",  # asset version
-    "asset_tags",
-    "asset_tag_links",  # tag
-    "shot_reference_bindings",
-    "asset_version_references",  # binding
-    "experiment_branches",  # experiment
-    "review_annotations",  # annotation
-    "director_threads",
-    "director_messages",  # director assistant
-    "director_proposals",
-    "director_proposal_items",  # proposal
-    "edit_sessions",  # P9 editing
-]
-
 _SCRIPT = """# Episode 1 - RLS Rain
 
 Lead: Lin Xia
@@ -124,7 +98,7 @@ async def _seed_user_workspace_projects(session: AsyncSession, suffix: str) -> d
     workspace = Workspace(owner_user_id=user.id, name=f"P10 RLS {suffix}")
     session.add(workspace)
     await session.flush()
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
 
     project_a = Project(
         workspace_id=workspace.id,
@@ -142,7 +116,7 @@ async def _seed_user_workspace_projects(session: AsyncSession, suffix: str) -> d
     await session.flush()
 
     # Project B: historical-style rows in every P10-05 table.
-    await set_rls_context(
+    await select_access_scope(
         session, user_id=user.id, workspace_id=workspace.id, project_id=project_b.id
     )
     _ = await import_script(
@@ -277,30 +251,6 @@ async def _seed_user_workspace_projects(session: AsyncSession, suffix: str) -> d
 
 
 @pytest.mark.asyncio
-async def test_phase10_rls_tables_forced_pg(pg_session: AsyncSession) -> None:
-    """P10-05 schema audit: every listed table is FORCE RLS with >=1 policy."""
-    rows = (
-        await pg_session.execute(
-            text(
-                "SELECT c.relname, c.relforcerowsecurity, count(p.polname) AS policies "
-                "FROM pg_class c "
-                "LEFT JOIN pg_policy p ON p.polrelid = c.oid "
-                "WHERE c.relkind='r' "
-                "AND c.relnamespace=(SELECT oid FROM pg_namespace WHERE nspname='public') "
-                "GROUP BY c.relname, c.relforcerowsecurity"
-            )
-        )
-    ).all()
-    by_name = {row[0]: (row[1], row[2]) for row in rows}
-    missing: list[str] = []
-    for table in P10_05_TABLES:
-        forced, policies = by_name.get(table, (False, 0))
-        if not forced or policies < 1:
-            missing.append(f"{table}(forced={forced}, policies={policies})")
-    assert not missing, "P10-05 tables missing FORCE RLS or policies: " + ", ".join(missing)
-
-
-@pytest.mark.asyncio
 async def test_workspace_project_list_rebinds_profile_scope_pg(
     pg_session: AsyncSession,
 ) -> None:
@@ -343,9 +293,8 @@ async def test_workspace_project_list_rebinds_profile_scope_pg(
     )
     await pg_session.flush()
 
-    await pg_session.execute(text("SET LOCAL ROLE dramaforge_app"))
     pg_session.info["selected_workspace_id"] = workspace.id
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=user.id,
         workspace_id=workspace.id,
@@ -381,11 +330,9 @@ async def test_story_proposal_create_rebinds_scope_after_commit_pg(
     pg_session.add(project)
     await pg_session.commit()
 
-    # SET ROLE is session-scoped, while the route's commit clears app.* GUCs.
     # This mirrors the permanently non-bypass role used by the API container.
-    await pg_session.execute(text("SET ROLE dramaforge_app"))
     pg_session.info["selected_workspace_id"] = workspace.id
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=user.id,
         workspace_id=workspace.id,
@@ -414,7 +361,6 @@ async def test_story_proposal_create_rebinds_scope_after_commit_pg(
         }
     finally:
         await pg_session.rollback()
-        await pg_session.execute(text("RESET ROLE"))
 
 
 @pytest.mark.asyncio
@@ -425,71 +371,21 @@ async def test_phase10_rls_cross_project_negative_pg(pg_session: AsyncSession) -
     project_a = seed["project_a"]
     project_b = seed["project_b"]
 
-    # Run the read phase as the non-bypass application role so RLS is enforced
-    # (the dramaforge test role is SUPERUSER/BYPASSRLS and would skip RLS).
-    await pg_session.execute(text("SET LOCAL ROLE dramaforge_app"))
-    # Under project A context, project B rows must be invisible.
-    await set_rls_context(
-        pg_session,
-        user_id=seed["user"].id,
-        workspace_id=seed["workspace"].id,
-        project_id=project_a.id,
-    )
-    queries: list[tuple[str, Any]] = [
-        ("asset_versions", select(AssetVersion.id).where(AssetVersion.project_id == project_b.id)),
-        (
-            "review_annotations",
-            select(ReviewAnnotation.id).where(ReviewAnnotation.project_id == project_b.id),
-        ),
-        (
-            "director_threads",
-            select(DirectorThread.id).where(DirectorThread.project_id == project_b.id),
-        ),
-        (
-            "director_messages",
-            select(DirectorMessage.id).where(DirectorMessage.project_id == project_b.id),
-        ),
-        (
-            "director_proposals",
-            select(DirectorProposal.id).where(DirectorProposal.project_id == project_b.id),
-        ),
-        (
-            "director_proposal_items",
-            select(DirectorProposalItem.id).where(DirectorProposalItem.project_id == project_b.id),
-        ),
-        (
-            "experiment_branches",
-            select(ExperimentBranch.id).where(ExperimentBranch.project_id == project_b.id),
-        ),
-        (
-            "shot_reference_bindings",
-            select(ShotReferenceBinding.id).where(ShotReferenceBinding.project_id == project_b.id),
-        ),
-        ("edit_sessions", select(EditSession.id).where(EditSession.project_id == project_b.id)),
-    ]
-    leaked: list[str] = []
-    for table, query in queries:
-        visible = (await pg_session.execute(query)).scalars().all()
-        if visible:
-            leaked.append(f"{table}:{len(visible)}")
-    assert not leaked, "cross-project rows leaked under project A context: " + ", ".join(leaked)
+    from app.api.v1.review_editing import list_edit_sessions
 
-    # Positive control: under project B context the rows ARE visible.
-    await set_rls_context(
-        pg_session,
-        user_id=seed["user"].id,
-        workspace_id=seed["workspace"].id,
-        project_id=project_b.id,
+    owner = seed["user"]
+    rows = await list_edit_sessions(project_id=project_a.id, user=owner, session=pg_session)
+    assert rows == []
+    foreign = await pg_session.scalar(
+        select(EditSession).where(EditSession.project_id == project_b.id)
     )
-    assert (
-        (
-            await pg_session.execute(
-                select(EditSession.id).where(EditSession.project_id == project_b.id)
-            )
-        )
-        .scalars()
-        .all()
-    )
+    assert foreign is not None
+    from app.production.final_film import list_final_film_jobs
+    from app.shared.errors import NotFoundError
+    with pytest.raises(NotFoundError):
+        await list_final_film_jobs(pg_session, project_id=project_a.id, edit_session_id=foreign.id)
+    own = await list_edit_sessions(project_id=project_b.id, user=owner, session=pg_session)
+    assert [row.id for row in own] == [foreign.id]
 
 
 async def _seed_professional_resolution(session: AsyncSession, suffix: str) -> dict[str, Any]:
@@ -503,7 +399,7 @@ async def _seed_professional_resolution(session: AsyncSession, suffix: str) -> d
     workspace = Workspace(owner_user_id=user.id, name=f"P10 resolution {suffix}")
     session.add(workspace)
     await session.flush()
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
     project = Project(
         workspace_id=workspace.id,
         name=f"Resolution {suffix}",
@@ -512,7 +408,7 @@ async def _seed_professional_resolution(session: AsyncSession, suffix: str) -> d
     )
     session.add(project)
     await session.flush()
-    await set_rls_context(
+    await select_access_scope(
         session, user_id=user.id, workspace_id=workspace.id, project_id=project.id
     )
 
@@ -659,7 +555,7 @@ async def test_phase10_professional_resolution_no_bypass_pg(pg_session: AsyncSes
     user = seed["user"]
     credential_revision = seed["credential_revision"]
     connection_revision = seed["connection_revision"]
-    await set_rls_context(
+    await select_access_scope(
         pg_session, user_id=user.id, workspace_id=seed["workspace"].id, project_id=project.id
     )
 
@@ -739,8 +635,7 @@ async def test_phase10_professional_resolution_no_bypass_pg(pg_session: AsyncSes
 async def test_editing_recovery_reads_obey_runtime_role_and_frozen_scope_pg(
     pg_session: AsyncSession,
 ) -> None:
-    from app.api.v1.editing import list_edit_sessions
-    from app.api.v1.final_film import get_edit_session_final_films
+    from app.api.v1.review_editing import get_edit_session_final_films, list_edit_sessions
     from app.editing.adapter import EditingAdapter
     from app.production.final_film import _ensure_final_graph, list_final_film_jobs
     from app.shared.errors import NotFoundError
@@ -748,7 +643,7 @@ async def test_editing_recovery_reads_obey_runtime_role_and_frozen_scope_pg(
     seeded = await _seed_user_workspace_projects(pg_session, uuid4().hex[:8])
     user, workspace = seeded["user"], seeded["workspace"]
     project_a, project_b = seeded["project_a"], seeded["project_b"]
-    await set_rls_context(
+    await select_access_scope(
         pg_session, user_id=user.id, workspace_id=workspace.id, project_id=project_b.id
     )
     edit = await pg_session.scalar(
@@ -776,17 +671,16 @@ async def test_editing_recovery_reads_obey_runtime_role_and_frozen_scope_pg(
     pg_session.add(run)
     await pg_session.flush()
     run_id, edit_id = run.id, edit.id
-    await pg_session.execute(text("SET LOCAL ROLE dramaforge_app"))
     pg_session.info["selected_workspace_id"] = workspace.id
-    await set_rls_context(
+    await select_access_scope(
         pg_session, user_id=user.id, workspace_id=workspace.id, project_id=project_a.id
     )
-    assert await EditingAdapter(pg_session).list_sessions(project_id=project_b.id) == []
+    assert await EditingAdapter(pg_session).list_sessions(project_id=project_a.id) == []
     with pytest.raises(NotFoundError):
         await list_final_film_jobs(pg_session, project_id=project_a.id, edit_session_id=edit_id)
     # A separate HTTP request starts with user/workspace context, not the
     # previous negative probe's project-A transaction scope.
-    await set_rls_context(pg_session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(pg_session, user_id=user.id, workspace_id=workspace.id)
     rows = await list_edit_sessions(project_id=project_b.id, user=user, session=pg_session)
     assert [row.id for row in rows] == [edit_id]
     history = await get_edit_session_final_films(
@@ -802,10 +696,12 @@ async def test_editing_recovery_reads_obey_runtime_role_and_frozen_scope_pg(
 async def test_asset_mutation_responses_keep_tags_across_commit_pg(
     pg_session: AsyncSession,
 ) -> None:
-    from app.api.v1.assets import (
+    from app.api.schemas.storyboard import (
         AssetFromArtifactBody,
-        _asset_tag_names,
+    )
+    from app.api.v1.storyboard import (
         create_asset_from_artifact,
+        list_project_assets,
         recycle_asset,
         restore_asset,
     )
@@ -837,11 +733,9 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
     body = AssetFromArtifactBody(
         kind="character", name="Lead", artifact_id=artifact.id, reference_role="front_face",
     )
-    # The session-scoped role survives each endpoint commit; LOCAL GUCs do not.
-    await pg_session.execute(text("SET ROLE dramaforge_app"))
     pg_session.info["selected_workspace_id"] = workspace.id
     try:
-        await set_rls_context(
+        await select_access_scope(
             pg_session, user_id=user.id, workspace_id=workspace.id, project_id=project.id,
         )
         original = await create_asset_from_artifact(
@@ -849,7 +743,7 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
             response=Response(), idempotency_key="replay-tagged-card",
         )
         assert original.accepted_asset_revision == 1 and original.publication_id is None
-        await set_rls_context(
+        await select_access_scope(
             pg_session, user_id=user.id, workspace_id=workspace.id, project_id=project.id,
         )
         tag = AssetTag(project_id=project.id, name="lead", normalized_name="lead")
@@ -858,13 +752,16 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
         pg_session.add(AssetTagLink(asset_id=original.asset_id, tag_id=tag.id))
         await pg_session.commit()
         for endpoint in (recycle_asset, restore_asset):
-            await set_rls_context(pg_session, user_id=user.id, workspace_id=workspace.id,
+            await select_access_scope(pg_session, user_id=user.id, workspace_id=workspace.id,
                                   project_id=project.id)
             response = await endpoint(project_id=project.id, asset_id=original.asset_id, user=user,
                                       session=pg_session, _csrf=None)
             assert response.tags == ["lead"]
-            assert await _asset_tag_names(pg_session, original.asset_id) == []
-        await set_rls_context(pg_session, user_id=user.id, workspace_id=workspace.id,
+            persisted = await list_project_assets(
+                project_id=project.id, user=user, session=pg_session, status=response.status,
+            )
+            assert [(item.id, item.tags) for item in persisted] == [(original.asset_id, ["lead"])]
+        await select_access_scope(pg_session, user_id=user.id, workspace_id=workspace.id,
                               project_id=project.id)
         replay_response = Response()
         replay = await create_asset_from_artifact(
@@ -880,7 +777,6 @@ async def test_asset_mutation_responses_keep_tags_across_commit_pg(
         assert replay == original
     finally:
         await pg_session.rollback()
-        await pg_session.execute(text("RESET ROLE"))
         await pg_session.commit()
 
 
@@ -911,8 +807,7 @@ async def test_terminal_execution_changed_is_emitted_by_database_pg(
                   created_by=user.id)
     pg_session.add(run)
     await pg_session.flush()
-    await pg_session.execute(text("SET LOCAL ROLE dramaforge_app"))
-    await set_rls_context(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
+    await select_access_scope(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
                           project_id=project.id)
     run.status = "failed"
     await pg_session.flush()
@@ -938,10 +833,11 @@ async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
     pg_session: AsyncSession,
     archived_downstream: bool,
 ) -> None:
-    from app.api.v1.production import production_candidate_branch_history
+    from app.api.v1.production import production_candidate_branch_history, production_run_statuses
     from app.execution.branches import is_retired_experiment_run
     from app.execution.models import GraphNode
     from app.production.models import GraphVersion, ProductionGraph
+    from app.shared.errors import NotFoundError
 
     seeded = await _seed_user_workspace_projects(pg_session, uuid4().hex[:8])
     project, shot, user = seeded["project_b"], seeded["shot"], seeded["user"]
@@ -980,10 +876,9 @@ async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
         branch.status = "running"
         branch.parameters = {**branch.parameters, "run_ids": [str(run.id)]}
     await pg_session.commit()
-    await pg_session.execute(text("SET ROLE dramaforge_app"))
     pg_session.info["selected_workspace_id"] = seeded["workspace"].id
     try:
-        await set_rls_context(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
+        await select_access_scope(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
                               project_id=project.id)
         assert await is_retired_experiment_run(pg_session, run)
         history = await production_candidate_branch_history(
@@ -993,14 +888,17 @@ async def test_branch_history_keeps_run_states_under_the_runtime_role_pg(
         assert archived.idempotency_key == branch.idempotency_key
         run_id = run.id
         assert archived.runs[0].id == run_id and archived.runs[0].status == "failed"
-        assert await pg_session.scalar(select(NodeRun.id).where(NodeRun.id == run_id)) == run_id
-        # Stay in the runtime role while checking that the other project cannot read it.
-        await set_rls_context(pg_session, user_id=user.id, workspace_id=seeded["workspace"].id,
-                              project_id=seeded["project_a"].id)
-        assert await pg_session.scalar(select(NodeRun.id).where(NodeRun.id == run_id)) is None
+        [visible] = await production_run_statuses(
+            project_id=project.id, user=user, session=pg_session, run_id=[run_id],
+        )
+        assert visible.id == run_id and visible.status == "failed"
+        with pytest.raises(NotFoundError):
+            await production_run_statuses(
+                project_id=seeded["project_a"].id, user=user,
+                session=pg_session, run_id=[run_id],
+            )
     finally:
         await pg_session.rollback()
-        await pg_session.execute(text("RESET ROLE"))
         await pg_session.commit()
 
 
@@ -1010,10 +908,10 @@ async def test_synchronous_image_receipt_is_discovered_without_remote_id_pg(
 ) -> None:
     from datetime import UTC, datetime, timedelta
 
+    from app.access.work_scopes import list_resumable_provider_node_run_scopes
     from app.execution.models import GraphNode, ProviderOperation
     from app.execution.synchronous_results import SynchronousImageReceipt
     from app.production.models import GraphVersion, ProductionGraph
-    from app.shared.db import list_resumable_provider_node_run_rls_scopes
 
     seeded = await _seed_user_workspace_projects(pg_session, uuid4().hex[:8])
     project, shot, user = seeded["project_b"], seeded["shot"], seeded["user"]
@@ -1046,14 +944,12 @@ async def test_synchronous_image_receipt_is_discovered_without_remote_id_pg(
         artifact_uri="https://media.example/received.png",
     ).model_dump(mode="json")}
     await pg_session.commit()
-    await pg_session.execute(text("SET ROLE dramaforge_app"))
     try:
-        candidates = await list_resumable_provider_node_run_rls_scopes(pg_session, limit=50)
+        candidates = await list_resumable_provider_node_run_scopes(pg_session, limit=50)
         match = next(scope for run_id, scope in candidates if run_id == run.id)
         assert match.project_id == project.id
         assert match.workspace_id == seeded["workspace"].id
         assert match.user_id == user.id
     finally:
         await pg_session.rollback()
-        await pg_session.execute(text("RESET ROLE"))
         await pg_session.commit()

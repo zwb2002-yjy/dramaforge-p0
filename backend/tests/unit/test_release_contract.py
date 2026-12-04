@@ -41,7 +41,7 @@ def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
     payload = module.build_manifest(
         version="1.0.0",
         source_commit="b" * 40,
-        migration_head="20260813_0022",
+        migration_head="0001_initial_schema",
         backend_image="ghcr.io/example/dramaforge-backend",
         backend_tag="v1.0.0",
         backend_digest=digest,
@@ -50,6 +50,10 @@ def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
         frontend_tag="v1.0.0",
         frontend_digest="sha256:" + "d" * 64,
         frontend_offline_id="sha256:" + "e" * 64,
+        proxy_image="proxy",
+        proxy_tag="v1",
+        proxy_digest="sha256:" + "7" * 64,
+        proxy_offline_id="sha256:" + "8" * 64,
         published=True,
     )
     output = tmp_path / "release-manifest.json"
@@ -67,7 +71,7 @@ def test_manifest_rejects_mutable_or_ambiguous_identity() -> None:
     kwargs = {
         "version": "1.0.0",
         "source_commit": "b" * 40,
-        "migration_head": "20260813_0022",
+        "migration_head": "0001_initial_schema",
         "backend_image": "backend",
         "backend_tag": "v1.0.0",
         "backend_digest": "sha256:" + "a" * 64,
@@ -76,6 +80,10 @@ def test_manifest_rejects_mutable_or_ambiguous_identity() -> None:
         "frontend_tag": "v1.0.0",
         "frontend_digest": "sha256:" + "c" * 64,
         "frontend_offline_id": "sha256:" + "d" * 64,
+        "proxy_image": "proxy",
+        "proxy_tag": "v1",
+        "proxy_digest": "sha256:" + "7" * 64,
+        "proxy_offline_id": "sha256:" + "8" * 64,
         "published": False,
     }
     with pytest.raises(module.ReleaseContractError, match="source_commit"):
@@ -94,7 +102,7 @@ def test_bundle_checks_installer_references_against_the_manifest(tmp_path, offli
     manifest = module.build_manifest(
         version="1.0.0",
         source_commit="1" * 40,
-        migration_head="20261124_0133",
+        migration_head="0001_initial_schema",
         backend_image="backend",
         backend_tag="v1",
         backend_digest="sha256:" + "2" * 64,
@@ -103,12 +111,16 @@ def test_bundle_checks_installer_references_against_the_manifest(tmp_path, offli
         frontend_tag="v1",
         frontend_digest="sha256:" + "4" * 64,
         frontend_offline_id="sha256:" + "5" * 64,
+        proxy_image="proxy",
+        proxy_tag="v1",
+        proxy_digest="sha256:" + "7" * 64,
+        proxy_offline_id="sha256:" + "8" * 64,
         published=True,
     )
     (tmp_path / "release-manifest.json").write_text(json.dumps(manifest))
-    version, source, backend, frontend = module.RELEASE_IDENTITY
+    version, source, backend, frontend, proxy = module.RELEASE_IDENTITY
     values = {version: manifest["version"], source: manifest["source_commit"]}
-    for role, key in (("backend", backend), ("frontend", frontend)):
+    for role, key in (("backend", backend), ("frontend", frontend), ("proxy", proxy)):
         image = manifest["images"][role]
         values[key] = f"{role}:{image['tag']}" if offline else f"{role}@{image['digest']}"
         if offline:
@@ -164,6 +176,7 @@ def test_release_workflow_packages_installable_online_and_offline_bundles() -> N
         "install.ps1",
         "install.sh",
         "infra/litellm/config.yaml",
+        "infra/postgres/init.sql",
         "release.env",
         "release-manifest.json",
         "images.tar.gz",
@@ -177,7 +190,7 @@ def test_release_workflow_packages_installable_online_and_offline_bundles() -> N
         "postgres:15-alpine",
         "redis:7-alpine",
         "quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z",
-        "ghcr.io/berriai/litellm:v1.96.0",
+        '"$PROXY_IMAGE:$IMAGE_TAG"',
     ):
         assert image in workflow
     # Docker Hub removed `minio/minio`; the offline bundle must name the registry

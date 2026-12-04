@@ -216,7 +216,7 @@ async def test_text_catalog_uses_the_same_normalized_url_and_own_key_as_litellm(
     assert requests == [("https://text.example.test/v1/models", "Bearer text-only-key")]
     assert evidence.status == "passed"
     assert evidence.discovered_model_ids == ["my-chat"]
-    from app.api.v1.provider_connections import _connection_read, _probe_read
+    from app.api.v1.models import _connection_read, _probe_read
 
     original = await _connection_read(service, connection)
     historical = _probe_read(evidence)

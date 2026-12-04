@@ -437,7 +437,9 @@ async def test_asset_command_queues_one_run_and_replays_the_receipt(session, wor
 
 
 def test_asset_execution_input_rejects_historical_plan_binding():
-    from app.api.v1.assets import AssetImageExecutionInput
+    from app.api.schemas.storyboard import (
+        AssetImageExecutionInput,
+    )
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError) as rejected:

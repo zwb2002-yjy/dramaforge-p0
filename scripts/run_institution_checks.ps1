@@ -35,11 +35,12 @@ if ($LASTEXITCODE -ne 0) { throw 'The spec, Compose and mounted proxy inputs mus
 if (@(git -C $repoRoot ls-files --others -- infra/litellm).Count -or $LASTEXITCODE -ne 0) {
     throw 'Untracked proxy inputs would enter the institution runtime.'
 }
-$images = [ordered]@{backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE}
+$images = [ordered]@{backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE;
+    proxy = $env:QUALITY_PROXY_IMAGE}
 foreach ($kind in $images.Keys) {
     $iid = $images[$kind]
     if ($iid -cnotmatch '^sha256:[a-f0-9]{64}$') {
-        throw 'Set QUALITY_BACKEND_IMAGE and QUALITY_FRONTEND_IMAGE to immutable image IDs.'
+        throw 'Set QUALITY_BACKEND_IMAGE, QUALITY_FRONTEND_IMAGE and QUALITY_PROXY_IMAGE to immutable image IDs.'
     }
     $identity = [string](docker image inspect --format '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' $iid)
     if ($LASTEXITCODE -ne 0 -or $identity -cne "$iid|$head") {

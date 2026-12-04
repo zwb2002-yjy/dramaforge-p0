@@ -1,4 +1,4 @@
-"""Periodic Provider recovery under real PostgreSQL RLS and overlapping claims.
+"""Periodic Provider recovery under PostgreSQL paging and overlapping claims.
 
 Uses the existing disposable-database integration harness; never run against an
 application database. Queue admission is in memory and no Provider is invoked.
@@ -11,16 +11,16 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
+from app.access.work_scopes import (
+    list_queued_node_run_scopes,
+    list_resumable_provider_node_run_scopes,
+    select_node_run_scope,
+)
 from app.events.models import OutboxEvent
 from app.execution.models import GraphNode, NodeRun, ProviderOperation
 from app.production.models import GraphVersion, ProductionGraph
-from app.shared.db import (
-    list_queued_node_run_rls_scopes,
-    list_resumable_provider_node_run_rls_scopes,
-    set_node_run_rls_context,
-    set_rls_context,
-)
 from app.workers import jobs
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -38,10 +38,7 @@ async def test_short_poll_due_scope_and_overlapping_workers_share_one_remote(mon
     dbname = f"dramaforge_short_poll_{uuid4().hex[:8]}"
     await _create_database(dbname)
     admin = create_async_engine(_async_url(dbname))
-    app = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app = create_async_engine(_async_url(dbname))
     active = None
     try:
         _alembic(dbname)
@@ -56,23 +53,12 @@ async def test_short_poll_due_scope_and_overlapping_workers_share_one_remote(mon
             frozen = dict(run.input_snapshot)
             run.output_summary = {"status": "provider_pending", "provider_poll_sequence": 1}
             await session.commit()
-            acl = (
-                await session.execute(
-                    text(
-                        "SELECT p.prosecdef, p.proowner::regrole::text AS owner, "
-                        "EXISTS (SELECT 1 FROM aclexplode(p.proacl) a "
-                        "WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_execute "
-                        "FROM pg_proc p WHERE p.oid = "
-                        "'app.queued_node_run_contexts(integer,uuid,text)'::regprocedure"
-                    )
-                )
-            ).one()
-            assert acl.prosecdef and acl.owner == "dramaforge_worker_resolver"
-            assert not acl.public_execute
         async with factory() as session:
-            assert await list_queued_node_run_rls_scopes(session, limit=50) == []
-            await set_node_run_rls_context(session, node_run_id=run_id)
-            assert await session.get(NodeRun, foreign_id) is None
+            assert await list_queued_node_run_scopes(session, limit=50) == []
+            await select_node_run_scope(session, node_run_id=run_id)
+            assert await session.scalar(select(NodeRun.id).where(
+                NodeRun.id == foreign_id, NodeRun.project_id == project.id,
+            )) is None
         queue = Queue()
 
         async def pool(*args, **kwargs):
@@ -120,19 +106,23 @@ async def test_short_poll_due_scope_and_overlapping_workers_share_one_remote(mon
         active = None
         assert (await jobs.execute_node_run({}, str(run_id)))["status"] == "not_due"
         async with factory() as session:
-            assert await list_queued_node_run_rls_scopes(session, limit=50) == []
-            await set_node_run_rls_context(session, node_run_id=run_id)
+            assert await list_queued_node_run_scopes(session, limit=50) == []
+            await select_node_run_scope(session, node_run_id=run_id)
             run = await session.get(NodeRun, run_id)
             assert run.started_at is None and run.input_snapshot == frozen
-            events = (await session.scalars(select(OutboxEvent))).all()
+            events = (await session.scalars(
+                select(OutboxEvent).where(OutboxEvent.project_id == project.id)
+            )).all()
             assert len(events) == 1
             assert events[0].payload["dispatch_generation"] == ":poll-2"
             assert events[0].next_attempt_at == run.next_attempt_at
-            assert len((await session.scalars(select(ProviderOperation))).all()) == 1
+            assert len((await session.scalars(select(ProviderOperation).where(
+                ProviderOperation.node_run_id == run_id,
+            ))).all()) == 1
             await ProductionRunControl(session).request_cancel(project=project, run_id=run_id)
             await session.commit()
         async with factory() as session:
-            scopes = await list_queued_node_run_rls_scopes(session, limit=50)
+            scopes = await list_queued_node_run_scopes(session, limit=50)
             assert [item[0] for item in scopes] == [run_id]
             await NodeRunScheduler(session, publisher=StreamPublisher()).dispatch_pending()
         assert observations == [f"remote-{run_id}"]
@@ -155,15 +145,13 @@ async def test_restored_due_scan_exposes_only_recorded_remote_work_and_preserves
     name = f"df_admission_{uuid4().hex[:12]}"
     await _create_database(name)
     admin = create_async_engine(_async_url(name))
-    app = create_async_engine(
-        _async_url(name), connect_args={"server_settings": {"role": "dramaforge_app"}}
-    )
+    app = create_async_engine(_async_url(name))
     try:
         _alembic(name)
         factory = async_sessionmaker(app, expire_on_commit=False)
         monkeypatch.setattr(jobs, "get_session_factory", lambda: factory)
         async with async_sessionmaker(admin, expire_on_commit=False)() as db:
-            _, _, ids = await _seed(db, first_id=1, count=3)
+            _, _, ids = await _seed(db, first_id=1, count=4)
             for index, ident in enumerate(ids):
                 row = await db.get(NodeRun, ident)
                 op = await db.scalar(
@@ -175,22 +163,14 @@ async def test_restored_due_scan_exposes_only_recorded_remote_work_and_preserves
                 elif index == 1:
                     op.status = "unknown_submission"
                     op.provider_operation_id = None
-                else:
+                elif index == 2:
                     await db.delete(op)
             await db.commit()
         async with factory() as db:
-            acl = (
-                await db.execute(
-                    text("""SELECT p.proowner::regrole::text,p.prosecdef,
-                EXISTS(SELECT FROM aclexplode(p.proacl) a
-                       WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
-                FROM pg_proc p
-                WHERE p.oid=to_regprocedure(:signature)"""),
-                    {"signature": "app.recovery_only_provider_contexts(integer,text,uuid)"},
-                )
-            ).one()
-            assert tuple(acl) == ("dramaforge_worker_resolver", True, False)
-            queue = await list_resumable_provider_node_run_rls_scopes(
+            assert await db.scalar(text("SELECT to_regprocedure(:signature) IS NULL"), {
+                "signature": "app.recovery_only_provider_contexts(integer,text,uuid)",
+            })
+            queue = await list_resumable_provider_node_run_scopes(
                 db, limit=50, include_due=True
             )
             assert [r[0] for r in queue] == [ids[0]]
@@ -199,6 +179,7 @@ async def test_restored_due_scan_exposes_only_recorded_remote_work_and_preserves
         async with async_sessionmaker(admin)() as db:
             assert set(await db.scalars(select(NodeRun.status))) == {"queued"}
             assert sorted(await db.scalars(select(ProviderOperation.status))) == [
+                "submitted",
                 "submitted",
                 "unknown_submission",
             ]
@@ -289,12 +270,7 @@ async def test_periodic_recovery_rls_paging_locks_and_worker_lease(monkeypatch):
     dbname = f"dramaforge_provider_recovery_{uuid4().hex[:8]}"
     await _create_database(dbname)
     admin = create_async_engine(_async_url(dbname))
-    # Session-level role survives commits, unlike SET LOCAL ROLE. Each worker
-    # transaction must still reapply the persisted owner's SET LOCAL app.*.
-    app = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin_factory = async_sessionmaker(admin, expire_on_commit=False)
@@ -304,46 +280,28 @@ async def test_periodic_recovery_rls_paging_locks_and_worker_lease(monkeypatch):
             _, foreign_project, foreign_ids = await _seed(session, first_id=1000, count=1)
             _, _, fresh_ids = await _seed(session, first_id=1, count=1, age=timedelta(minutes=1))
             _, _, unknown_ids = await _seed(session, first_id=2, count=1, remote=False)
-            signature = "app.resumable_provider_node_run_contexts(integer,text,uuid,timestamptz)"
-            acl = (
-                await session.execute(
-                    text(
-                        "SELECT p.prosecdef, p.proowner::regrole::text AS owner, p.proconfig, "
-                        "EXISTS (SELECT 1 FROM aclexplode(p.proacl) a "
-                        "WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_execute "
-                        "FROM pg_proc p WHERE p.oid = CAST(:signature AS regprocedure)"
-                    ),
-                    {"signature": signature},
-                )
-            ).one()
-            assert acl.prosecdef is True
-            assert acl.owner == "dramaforge_worker_resolver"
-            assert acl.public_execute is False
-            # 0093 pins built-ins before public and fully qualifies application
-            # tables; a caller's temporary schema must never shadow this scanner.
-            assert "search_path=pg_catalog, public" in acl.proconfig
-
         async with factory() as session:
-            assert await session.scalar(text("SELECT current_user")) == "dramaforge_app"
-            assert list(await session.scalars(select(NodeRun.id))) == []
             # Caller cannot lift the 50-row cap or the 31-minute safety floor.
-            scopes = await list_resumable_provider_node_run_rls_scopes(
+            scopes = await list_resumable_provider_node_run_scopes(
                 session,
                 limit=500,
                 stale_before=datetime.now(UTC) + timedelta(hours=1),
             )
             assert len(scopes) == 50
             assert fresh_ids[0] not in {run_id for run_id, _ in scopes}
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=user.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
-            assert await session.get(NodeRun, foreign_ids[0]) is None
-            assert len(list(await session.scalars(select(NodeRun.id)))) == 120
+            assert await session.scalar(select(NodeRun.id).where(
+                NodeRun.project_id == project.id, NodeRun.id == foreign_ids[0],
+            )) is None
+            assert len(list(await session.scalars(
+                select(NodeRun.id).where(NodeRun.project_id == project.id)
+            ))) == 120
             await session.commit()
-            assert list(await session.scalars(select(NodeRun.id))) == []
 
         queue = Queue()
 
@@ -410,7 +368,7 @@ async def test_periodic_recovery_rls_paging_locks_and_worker_lease(monkeypatch):
         # NULL started_at is a released lease, not a fallback to its recent creation.
         released_id = fresh_ids[0]
         async with factory() as session:
-            await set_node_run_rls_context(session, node_run_id=released_id)
+            await select_node_run_scope(session, node_run_id=released_id)
             run = await session.get(NodeRun, released_id)
             run.status = "cancel_requested"
             run.cancellation_requested_at = datetime.now(UTC)
@@ -424,8 +382,7 @@ async def test_periodic_recovery_rls_paging_locks_and_worker_lease(monkeypatch):
             assert duplicate["status"] == "already_claimed"
             assert calls == [ids[0], released_id]
             async with factory() as session:
-                assert list(await session.scalars(select(NodeRun.id))) == []
-                await set_node_run_rls_context(session, node_run_id=released_id)
+                await select_node_run_scope(session, node_run_id=released_id)
                 run = await session.get(NodeRun, released_id)
                 assert run.status == "cancel_requested"
                 assert run.started_at is not None

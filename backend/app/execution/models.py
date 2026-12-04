@@ -1,6 +1,6 @@
 """Execution-layer models for graph nodes, runs, artifacts and provider operations.
 
-RLS policies land in S1-RLS-0.1. Product path must use Worker, not request-thread spike.
+Production execution runs through the worker.
 """
 
 from __future__ import annotations
@@ -498,7 +498,7 @@ Index(
 # Director diagnostics read one Shot's runs newest-first. Without this index the
 # JSON filter and the ordered page load scan the project's whole run history.
 Index(
-    "idx_node_runs_shot_created",
+    "idx_node_runs_shot_trace_index",
     NodeRun.__table__.c.project_id,
     NodeRun.__table__.c.input_snapshot.op("->>")("shot_id"),
     NodeRun.__table__.c.created_at.desc(),

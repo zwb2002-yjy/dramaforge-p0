@@ -28,13 +28,13 @@ def _seed_public_link(client, factory) -> tuple[str, str, str, str, str]:
     assert imported.status_code == 200, imported.text
     shot_id = str(imported.json()["shot_ids"][0])
 
+    from app.access.guard import select_access_scope
     from app.access.models import Project as ProjectModel
     from app.access.models import User as UserModel
     from app.access.models import Workspace as WorkspaceModel
     from app.assets.models import Asset, AssetVersion, AssetVersionReference
     from app.assets.public_assets import PublicAssetService, PublicDisplay
     from app.execution.models import Artifact
-    from app.shared.db import set_rls_context
 
     async def seed() -> tuple[str, str, str, str]:
         async with factory() as session:
@@ -43,7 +43,7 @@ def _seed_public_link(client, factory) -> tuple[str, str, str, str, str]:
             owner = await session.get(UserModel, ws.owner_user_id)
             assert owner is not None
             session.info["selected_workspace_id"] = UUID(workspace)
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=owner.id,
                 workspace_id=ws.id,

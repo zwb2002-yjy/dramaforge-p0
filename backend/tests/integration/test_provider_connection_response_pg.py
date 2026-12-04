@@ -1,20 +1,23 @@
-"""Connection write responses must be read while PostgreSQL workspace RLS is active."""
+"""Authorized Connection revision responses stay readable across commits."""
 
 from __future__ import annotations
 
 from uuid import uuid4
 
+from app.access.guard import select_access_scope
 from app.access.models import Workspace
-from app.api.v1.provider_connections import (
+from app.api.schemas.models import (
     ConnectionCreate,
     ConnectionPatch,
     CredentialWrite,
+)
+from app.api.v1.models import (
     create_connection,
+    get_connection,
     patch_connection,
     put_connection_credential,
 )
 from app.providers.models import ProviderConnection
-from app.shared.db import set_rls_context
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -22,7 +25,7 @@ from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from test_phase5_restart_recovery_pg import _project
 
 
-async def test_connection_create_patch_and_credential_responses_survive_transaction_rls():
+async def test_connection_create_patch_and_credential_responses_survive_commit():
     dbname = "dramaforge_connection_response_" + uuid4().hex[:8]
     await _create_database(dbname)
     _alembic(dbname)
@@ -32,15 +35,13 @@ async def test_connection_create_patch_and_credential_responses_survive_transact
         user, project_id, workspace_id = await _project(pg_session)
         workspace = await pg_session.get(Workspace, workspace_id)
         assert workspace is not None
-    engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}}
-    )
+    engine = create_async_engine(_async_url(dbname))
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as db:
 
             async def scope():
-                await set_rls_context(
+                await select_access_scope(
                     db, user_id=user.id, workspace_id=workspace_id, project_id=project_id
                 )
 
@@ -59,13 +60,11 @@ async def test_connection_create_patch_and_credential_responses_survive_transact
                 _="controlled",
             )
             assert created.credential_configured and created.connection_revision_id is not None
-            # SESSION role remains restricted after commit, while transaction-local scope expires.
-            assert (
-                await db.scalar(
-                    select(ProviderConnection).where(ProviderConnection.id == created.id)
-                )
-                is None
+            committed = await get_connection(
+                workspace_id=workspace_id, connection_id=created.id, workspace=workspace,
+                session=db,
             )
+            assert committed.connection_revision_id == created.connection_revision_id
             await scope()
             patched = await patch_connection(
                 workspace_id=workspace_id,

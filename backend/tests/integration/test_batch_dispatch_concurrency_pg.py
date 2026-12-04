@@ -12,15 +12,15 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.execution.models import NodeRun
 from app.production.application import batch_production as batch
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
 from app.shared.security import hash_password
 from model_infra_fixture import seed_model_infra
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
     _alembic,
@@ -85,8 +85,7 @@ async def _dispatch(factory, *, project_id, workspace_id, actor_id, body):
     """Run one authenticated dispatch inside its own session and RLS scope."""
 
     async with factory() as session:
-        await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
+        await select_access_scope(
             session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id
         )
         actor = await session.get(User, actor_id)
@@ -119,8 +118,7 @@ async def test_fill_skips_successful_candidate_before_formal_selection():
             await _make_keyframe_artifact(session, project=project, shot_id=shot_id, user=actor)
             await session.commit()
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id,
             )
             project = await session.get(Project, project_id)
@@ -154,8 +152,7 @@ async def test_concurrent_dispatch_same_preview_authorizes_once():
 
         # Freeze the exact confirmed preview once, through the real service.
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor_id,
                 workspace_id=workspace_id,
@@ -246,8 +243,7 @@ async def test_sequential_replay_same_key_returns_frozen_receipts():
         project_id, workspace_id, actor_id, _shot_id = await _seed(factory)
 
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor_id,
                 workspace_id=workspace_id,

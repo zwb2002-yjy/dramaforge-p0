@@ -29,7 +29,7 @@ def test_old_engine_configuration_is_rejected() -> None:
 
 def test_langgraph_without_a_checkpoint_store_is_still_blocked() -> None:
     capabilities = build_director_capabilities(
-        _settings(director_runtime_engine="langgraph", director_checkpoint_database_url="")
+        _settings(director_runtime_engine="langgraph", database_url="")
     )
 
     assert capabilities.effective_engine == "langgraph"
@@ -42,7 +42,7 @@ def test_langgraph_with_a_checkpoint_store_is_available() -> None:
     capabilities = build_director_capabilities(
         _settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url="postgresql://user:pw@db:5432/dramaforge",
+            database_url="postgresql://user:pw@db:5432/dramaforge",
         )
     )
 
@@ -52,7 +52,7 @@ def test_langgraph_with_a_checkpoint_store_is_available() -> None:
     assert capabilities.checkpoint_configured is True
     # A whitespace-only DSN is not a configured store.
     blank = build_director_capabilities(
-        _settings(director_runtime_engine="langgraph", director_checkpoint_database_url="   ")
+        _settings(director_runtime_engine="langgraph", database_url="   ")
     )
     assert blank.runtime_turns_available is False
     assert blank.blocker_code == DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED
@@ -62,7 +62,7 @@ def test_capabilities_never_leak_secrets() -> None:
     capabilities = build_director_capabilities(
         _settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url="postgresql://user:sup3rsecret@db:5432/x",
+            database_url="postgresql://user:sup3rsecret@db:5432/x",
         )
     )
     payload = capabilities.model_dump(mode="json")

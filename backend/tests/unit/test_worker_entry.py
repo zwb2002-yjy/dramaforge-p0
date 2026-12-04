@@ -9,10 +9,10 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, Workspace
+from app.access.work_scopes import ProjectScope
 from app.config import clear_settings_cache
 from app.delivery.models import Export
 from app.execution.models import NodeRun, ProviderOperation
-from app.shared.db import NodeRunRlsScope
 from app.shared.errors import (
     ProviderRateLimitedError,
     ProviderTaskCancelledError,
@@ -159,10 +159,10 @@ async def test_worker_persists_unhandled_provider_failure(
     def factory() -> _SessionContext:
         return _SessionContext(next(sessions))
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args
         scope_calls.append(kwargs)
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -182,7 +182,7 @@ async def test_worker_persists_unhandled_provider_failure(
         return SimpleNamespace(action="ready")
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr(
         "app.execution.runtime_invariants.evaluate_required_dependencies",
         ready,
@@ -235,9 +235,9 @@ async def test_worker_retries_composite_while_source_media_is_pending(
     def factory() -> _SessionContext:
         return _SessionContext(first)
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args, kwargs
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -255,7 +255,7 @@ async def test_worker_retries_composite_while_source_media_is_pending(
         return SimpleNamespace(action="ready")
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr(
         "app.execution.runtime_invariants.evaluate_required_dependencies",
         ready,
@@ -288,9 +288,9 @@ async def test_worker_honors_provider_retry_after_and_requeues_same_run(
     def factory() -> _SessionContext:
         return _SessionContext(next(sessions))
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args, kwargs
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -310,7 +310,7 @@ async def test_worker_honors_provider_retry_after_and_requeues_same_run(
         raise ProviderRateLimitedError(retry_after_seconds=17)
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr("app.execution.runtime_invariants.evaluate_required_dependencies", ready)
     monkeypatch.setattr("app.execution.product_path.claim_media_node_run", claim)
     monkeypatch.setattr("app.execution.product_path.execute_media_node_run", rate_limited)
@@ -339,9 +339,9 @@ async def test_worker_reports_confirmed_provider_cancellation_without_failure_re
     project, workspace = _worker_scope(run)
     first = _FakeSession(run, project=project, workspace=workspace)
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args, kwargs
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -365,7 +365,7 @@ async def test_worker_reports_confirmed_provider_cancellation_without_failure_re
         return _SessionContext(first)
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr("app.execution.runtime_invariants.evaluate_required_dependencies", ready)
     monkeypatch.setattr("app.execution.product_path.claim_media_node_run", claim)
     monkeypatch.setattr("app.execution.product_path.execute_media_node_run", cancelled)

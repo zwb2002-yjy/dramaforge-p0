@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, Workspace
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.contracts.domain_events import (
@@ -22,7 +23,6 @@ from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.production.application.facts import ProductionFacts
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 
 
@@ -38,7 +38,7 @@ async def process_director_wakeup(
         scope = scopes.mappings().one_or_none()
         if scope is None:
             return False
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=scope["owner_user_id"],
             workspace_id=scope["workspace_id"],

@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.project_files import ProjectFileService
@@ -21,7 +22,6 @@ from app.director.turn_models import DirectorTurn
 from app.director.wakeup import process_director_wakeup
 from app.events.models import EventLog, OutboxEvent
 from app.providers.model_profiles.orm import ProductionModelProfile
-from app.shared.db import set_rls_context
 from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -36,7 +36,7 @@ async def queued(http_agent):
     with Session(a.database.engine) as inspect:
         owner = inspect.get(Workspace, a.workspace_id).owner_user_id
     async with a.factory() as session:
-        await set_rls_context(
+        await select_access_scope(
             session, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id
         )
         session.info["selected_workspace_id"] = a.workspace_id
@@ -130,7 +130,7 @@ async def test_queued_research_at_submission(queued, mode):
 
     a.chat.handle = upstream
     async with a.factory() as db:
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id
         )
         db.info["selected_workspace_id"] = a.workspace_id
@@ -349,7 +349,7 @@ async def test_research_control_after_upstream_accepts_preserves_the_original_re
         await apply_control("resume", now["revision"])
     elif operation == "pause_resume_in_flight":
         async with a.factory() as db:
-            await set_rls_context(
+            await select_access_scope(
                 db, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id,
             )
             inbox = await receive_production_event(db, project_id=a.project_id, event_id=event_id)
@@ -429,7 +429,7 @@ async def test_changes_at_real_research_dispatch_boundary(queued, change, monkey
     try:
         await asyncio.wait_for(at_boundary.wait(), 15)
         async with a.factory() as writer:
-            await set_rls_context(
+            await select_access_scope(
                 writer, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id
             )
             writer.info["selected_workspace_id"] = a.workspace_id

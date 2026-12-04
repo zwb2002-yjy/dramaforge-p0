@@ -1,19 +1,7 @@
-"""Model catalog types, seed data, frozen migration snapshot, and read-only service.
-
-Stage A1 acceptance:
-- ModelCapabilityManifest validates the seed manifests.
-- contract hash is deterministic and order/whitespace insensitive.
-- Seed manifests match the registry plugins' catalog_manifests.
-- Contract fixtures (fixtures/providers/contracts/*.json) match the current seed
-  hash (runtime source of truth).
-- The frozen migration snapshot (_seeds_0015.py) matches the current seed hash
-  (replay stability; the migration never imports runtime code).
-- ModelCatalogService is read-only and resolves active revisions.
-"""
+"""File-backed model catalog contracts, fixtures and read-only service."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from datetime import date
 from pathlib import Path
@@ -34,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 BACKEND = Path(__file__).resolve().parents[3]
 CONTRACTS_DIR = BACKEND.parent / "fixtures" / "providers" / "contracts"
-FROZEN_SEEDS_PATH = BACKEND / "alembic" / "_seeds_0015.py"
 CATALOG_DIR = BACKEND / "app" / "providers" / "model_catalog"
 
 
@@ -70,14 +57,6 @@ def _assert_fixture_completeness(manifests: list[dict[str, object]], fixtures_di
         # body shape or success envelope. Pin the structural wire identity too.
         assert isinstance(template.get("path"), str) and template["path"].startswith("/")
         assert isinstance(template.get("request_body"), dict) or template["method"] == "GET"
-
-
-def _load_frozen() -> object:
-    spec = importlib.util.spec_from_file_location("_seeds_0015", str(FROZEN_SEEDS_PATH))
-    module = importlib.util.module_from_spec(spec)
-    assert spec is not None and spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_all_seed_manifests_parse() -> None:
@@ -260,37 +239,6 @@ def test_revision_publication_keeps_legacy_manifest_bytes(tmp_path: Path) -> Non
     assert current.publication_lifecycle == "active"
 
 
-def test_frozen_migration_snapshot_matches_current_seed_hash() -> None:
-    frozen = _load_frozen()
-    frozen_manifests = frozen.FROZEN_0015
-    assert len(frozen_manifests) == 4
-    by_identity = {(m["model_id"], m["model_revision"]): m for m in CATALOG_MODELS}
-    for frozen_manifest in frozen_manifests:
-        frozen_hash = frozen.hash_seed(frozen_manifest)
-        assert frozen_hash == hash_manifest(frozen_manifest)
-        current = by_identity.get((frozen_manifest["model_id"], frozen_manifest["model_revision"]))
-        if current is not None:
-            assert hash_manifest(current) == frozen_hash
-    current_image = next(
-        item for item in CATALOG_MODELS if item["model_id"] == "agnes-image-2.1-flash"
-    )
-    frozen_image = next(
-        item for item in frozen_manifests if item["model_id"] == "agnes-image-2.1-flash"
-    )
-    assert current_image["model_revision"] == "v3"
-    assert frozen_image["model_revision"] == "v1"
-    assert hash_manifest(current_image) != frozen.hash_seed(frozen_image)
-
-
-def test_frozen_snapshot_is_self_contained() -> None:
-    # The migration must never import runtime code; assert the frozen module has
-    # no app.* import and carries its own hash implementation.
-    source = FROZEN_SEEDS_PATH.read_text(encoding="utf-8")
-    assert "from app." not in source
-    assert "import app" not in source
-    assert "def hash_seed" in source
-
-
 async def test_catalog_service_is_read_only_and_resolves_active_entries(
     session: AsyncSession,
 ) -> None:
@@ -375,22 +323,3 @@ def test_sglang_fl2va_exposes_only_each_modes_frame_slots() -> None:
         spec = manifest.capability_specs[capability]
         assert set(spec.input_slots) == slots
         assert all(slot.required for slot in spec.input_slots.values())
-
-
-def test_single_authority_head_seeds_exact_current_explicit_contracts() -> None:
-    path = BACKEND / "alembic/versions/20261007_0084_single_execution_authority.py"
-    spec = importlib.util.spec_from_file_location("single_authority_seed", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    seeded = json.loads(module._CURRENT_CONTRACTS)
-    current = {
-        _identity(manifest): manifest
-        for manifest in (item.as_dict() for item in ModelCatalogLoader().load())
-        if "current_contract" in manifest.get("evidence", {})
-    }
-    assert {
-        _identity(manifest): manifest for manifest in seeded
-        if manifest["model_id"] not in {"agnes-video-v2.0", "@contract/agnes-video-openai-async-v2"}
-    } == current
-    assert all(manifest["implementation_status"] == "contract_tested" for manifest in seeded)

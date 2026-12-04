@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import require_project_scope
 from app.access.models import Project, User, Workspace
 from app.assets.script_import import parse_script_markdown, parse_serial_draft
 from app.contracts.delivered_film import (
@@ -387,6 +388,7 @@ class MasterRunService:
         return run
 
     async def get(self, run_id: UUID) -> DirectorMasterRun:
+        require_project_scope(self._session, self._project.id)
         run = await self._session.scalar(
             select(DirectorMasterRun).where(
                 DirectorMasterRun.id == run_id,
@@ -515,6 +517,7 @@ class MasterRunService:
         This does not bind the conversation to a goal or grant revision authority.
         The returned base identifies the immutable plan for subsequent page reads.
         """
+        require_project_scope(self._session, self._project.id)
         run = await self._session.scalar(select(DirectorMasterRun).where(
             DirectorMasterRun.id == run_id,
             DirectorMasterRun.project_id == self._project.id,
@@ -553,6 +556,7 @@ class MasterRunService:
         progress, pause or replacement cannot change the immutable page being read.
         Revision commands retain their separate, stricter admission path.
         """
+        require_project_scope(self._session, self._project.id)
         if request.base.kind != "accepted":
             raise ValidationAppError("只读入口仅接受已确认方案的精确引用。")
         plan = await self._session.scalar(

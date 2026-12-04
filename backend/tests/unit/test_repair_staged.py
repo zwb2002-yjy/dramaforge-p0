@@ -799,7 +799,9 @@ async def test_repair_does_not_adopt_unreviewed_candidates_or_dispatch_after_fai
 
 
 def test_repair_http_execution_requires_both_frozen_plan_and_step():
-    from app.api.v1.workbench import RepairStepExecuteBody
+    from app.api.schemas.projects import (
+        RepairStepExecuteBody,
+    )
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):

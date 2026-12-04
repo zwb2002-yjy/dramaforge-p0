@@ -1,8 +1,5 @@
 """Place one confirmed asset graph and its execution receipt on migrated PostgreSQL."""
 
-import os
-import subprocess
-import sys
 from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
@@ -22,42 +19,19 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import HttpDatabase
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import BACKEND, _async_url
+from test_director_turn_lifecycle_pg import _async_url
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.unit.test_asset_commands import _plan_body, seed_asset_command_world
 
 
-def _migrate(dbname: str, *command: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", *command],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(dbname)},
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
-
-
-async def test_migrated_asset_scope_keeps_one_receipt_and_retains_data_on_downgrade(
+async def test_migrated_asset_scope_keeps_one_receipt(
     http_database: HttpDatabase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    previous = "20261125_0136"
-    downgraded = _migrate(http_database.name, "downgrade", previous)
-    assert downgraded.returncode == 0, downgraded.stderr
-    upgraded = _migrate(http_database.name, "upgrade", "head")
-    assert upgraded.returncode == 0, upgraded.stderr
-    checked = _migrate(http_database.name, "check")
-    assert checked.returncode == 0, checked.stderr
-
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
     clear_settings_cache()
     admin_engine = create_async_engine(_async_url(http_database.name))
-    app_engine = create_async_engine(
-        _async_url(http_database.name),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(http_database.name))
     admin = async_sessionmaker(admin_engine, expire_on_commit=False)
     app_sessions = async_sessionmaker(app_engine, expire_on_commit=False)
     try:
@@ -79,7 +53,6 @@ async def test_migrated_asset_scope_keeps_one_receipt_and_retains_data_on_downgr
 
         async def sessions() -> AsyncIterator[AsyncSession]:
             async with app_sessions() as db:
-                assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
                 yield db
 
         app = create_app(get_settings())
@@ -132,9 +105,6 @@ async def test_migrated_asset_scope_keeps_one_receipt_and_retains_data_on_downgr
             replay = await client.post(f"{base}/executions", headers=headers, json=body)
             assert replay.status_code == 200 and replay.json() == receipt, replay.text
 
-        blocked = _migrate(http_database.name, "downgrade", previous)
-        assert blocked.returncode != 0
-        assert "Cannot downgrade while asset-scoped production graphs exist" in blocked.stderr
         async with admin() as db:
             assert (
                 await db.scalar(text("SELECT version_num FROM alembic_version")) == alembic_head()

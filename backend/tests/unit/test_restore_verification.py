@@ -44,7 +44,7 @@ def _manifest(*, pending: dict[str, int] | None = None) -> dict:
 
 def _safe_role() -> RolePosture:
     return RolePosture(
-        role="dramaforge_app", is_superuser=False, bypass_rls=False, owns_tables=False
+        role="dramaforge_app", cluster_admin=False, database_owner=True
     )
 
 
@@ -70,7 +70,7 @@ async def test_restored_instance_that_matches_the_manifest_passes(
     assert report.passed is True
     assert report.as_dict()["checked"] == [
         "alembic_head",
-        "role_posture",
+        "runtime_db_access",
         "objects",
         "pending_operations",
     ]
@@ -107,7 +107,7 @@ async def test_unsafe_runtime_role_is_reported(session: AsyncSession) -> None:
         # pg_restore run without --no-owner would leave the app role owning tables;
         # a superuser or BYPASSRLS role would silently defeat tenant isolation.
         role=RolePosture(
-            role="dramaforge_app", is_superuser=True, bypass_rls=True, owns_tables=True
+            role="dramaforge_app", cluster_admin=True, database_owner=False
         ),
         object_sizes=sizes,
         actual_hashes=hashes,
@@ -116,7 +116,7 @@ async def test_unsafe_runtime_role_is_reported(session: AsyncSession) -> None:
     assert report.passed is False
     assert {f["code"] for f in report.failures} == {
         "RESTORE_ROLE_UNSAFE",
-        "RESTORE_ROLE_OWNS_TABLES",
+        "RESTORE_RUNTIME_NOT_DB_OWNER",
     }
 
 

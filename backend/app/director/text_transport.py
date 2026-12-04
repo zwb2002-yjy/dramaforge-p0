@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.egress_admission import AdmissionDecision, EgressAdmission
+from app.access.guard import select_access_scope
 from app.access.models import Project, User
 from app.contracts.agent import AgentMessage, AgentModelResponse
 from app.director.context_builder import DirectorContextBuilder
@@ -42,7 +43,6 @@ from app.providers.model_profiles.resolver import (
 )
 from app.providers.model_profiles.slots import ModelSlot
 from app.providers.registry import ModelRegistry, RegisteredModel
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
 
@@ -1096,7 +1096,7 @@ class DirectorTextRuntimeAdapter:
                         text_model, request=request, model_id=model_id,
                     )
                 finally:
-                    await set_rls_context(
+                    await select_access_scope(
                         self._session, user_id=actor.id, workspace_id=project.workspace_id,
                         project_id=turn.project_id,
                     )
@@ -1129,7 +1129,7 @@ class DirectorTextRuntimeAdapter:
         # Persist the submission marker and release admission locks before network I/O.
         await self._session.commit()
         if not started:
-            await set_rls_context(
+            await select_access_scope(
                 self._session, user_id=turn.actor_id, workspace_id=turn.workspace_id,
                 project_id=turn.project_id,
             )
@@ -1171,7 +1171,7 @@ class DirectorTextRuntimeAdapter:
             finally:
                 # If restoration itself fails, the committed start marker remains
                 # recoverable; it must never be turned into permission to resend.
-                await set_rls_context(
+                await select_access_scope(
                     self._session, user_id=turn.actor_id, workspace_id=turn.workspace_id,
                     project_id=turn.project_id,
                 )
@@ -1283,10 +1283,10 @@ class DirectorTextRuntimeAdapter:
             )
 
     async def _commit_and_restore_scope(self, turn: DirectorTurn) -> None:
-        """Commit durable evidence, then restore transaction-local PostgreSQL RLS."""
+        """Commit durable evidence and recheck the turn's project ownership."""
 
         await self._session.commit()
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=turn.actor_id,
             workspace_id=turn.workspace_id,

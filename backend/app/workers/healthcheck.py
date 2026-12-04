@@ -1,9 +1,4 @@
-"""Read-only Director queue liveness without importing its jobs or application settings.
-
-Arq's default heartbeat expires after its 3600s interval plus 1s. Inspect that
-expiry, not the human-readable timestamp (which has no year/timezone). This is
-queue-level liveness with Arq's existing stale window, not per-process readiness.
-"""
+"""Read the worker's role readiness and each queue's expiring ARQ heartbeat."""
 
 from __future__ import annotations
 
@@ -12,31 +7,39 @@ import signal
 import sys
 from types import FrameType
 
-MAX_HEARTBEAT_TTL_MS = 3_601_000
+from app.workers.supervisor import HEARTBEAT_INTERVAL_SECONDS, ROLES
+
+# ARQ sets the heartbeat TTL to its interval plus one second.
+MAX_HEARTBEAT_TTL_MS = (HEARTBEAT_INTERVAL_SECONDS + 1) * 1000
 PROBE_TIMEOUT_SECONDS = 3.0
 
 
-def heartbeat_is_healthy(redis_url: str, queue_name: str) -> bool:
+def heartbeats_are_healthy(redis_url: str, queues: tuple[str, ...]) -> bool:
     # Lazy imports keep even dependency loading inside the CLI's wall-clock deadline.
     from redis import Redis
     from redis.backoff import NoBackoff
     from redis.retry import Retry
 
-    key = queue_name + ":health-check"
-    with Redis.from_url(
-        redis_url,
-        socket_connect_timeout=1,
-        socket_timeout=1,
-        retry_on_timeout=False,
-        retry=Retry(NoBackoff(), 0),
-    ) as client:
-        # No PING, writes, Lua or transaction: only the configured queue's sentinel.
-        with client.pipeline(transaction=False) as pipe:
+    # Read the configured queue sentinels with one connection.
+    with (
+        Redis.from_url(
+            redis_url,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+            retry_on_timeout=False,
+            retry=Retry(NoBackoff(), 0),
+        ) as client,
+        client.pipeline(transaction=False) as pipe,
+    ):
+        for queue in queues:
+            key = queue + ":health-check"
             pipe.get(key)
             pipe.pttl(key)
-            heartbeat, ttl_ms = pipe.execute()
-        healthy = bool(heartbeat) and 0 < ttl_ms <= MAX_HEARTBEAT_TTL_MS
-    return healthy
+        results = pipe.execute()
+    return len(results) == 2 * len(queues) and all(
+        heartbeat and 0 < ttl_ms <= MAX_HEARTBEAT_TTL_MS
+        for heartbeat, ttl_ms in zip(results[::2], results[1::2], strict=True)
+    )
 
 
 def _deadline_expired(signum: int, frame: FrameType | None) -> None:
@@ -45,10 +48,13 @@ def _deadline_expired(signum: int, frame: FrameType | None) -> None:
 
 def main() -> int:
     redis_url = os.environ.get("REDIS_URL", "")
-    # Match director.py's fallback without importing WorkerSettings or loading .env.
-    queue_name = os.environ.get("DIRECTOR_QUEUE_NAME", "arq:director")
-    if not redis_url.strip() or not queue_name.strip():
-        print("Health check failed: empty Redis URL or Director queue", file=sys.stderr)
+    queues = (
+        os.environ.get("ARQ_DEFAULT_QUEUE_NAME", "dramaforge:default"),
+        os.environ.get("ARQ_HEAVY_QUEUE_NAME", "dramaforge:heavy"),
+        os.environ.get("DIRECTOR_QUEUE_NAME", "arq:director"),
+    )
+    if not redis_url.strip() or not all(queue.strip() for queue in queues):
+        print("Health check failed: empty Redis URL or worker queue", file=sys.stderr)
         return 1
 
     # Runtime containers are Linux. Bound DNS/import/connect/read/close together;
@@ -56,11 +62,10 @@ def main() -> int:
     previous_handler = signal.signal(signal.SIGALRM, _deadline_expired)
     signal.setitimer(signal.ITIMER_REAL, PROBE_TIMEOUT_SECONDS)
     try:
-        if role := os.getenv("DRAMAFORGE_READY_ROLE"):
-            from app.shared.runtime_admission import read_ready
-
+        from app.shared.runtime_admission import read_ready
+        for role in ROLES:
             read_ready(role)
-        healthy = heartbeat_is_healthy(redis_url, queue_name)
+        healthy = heartbeats_are_healthy(redis_url, queues)
     except Exception as exc:
         # Do not print exception messages: Redis URLs may contain credentials.
         print(f"Health check failed: {type(exc).__name__}", file=sys.stderr)
@@ -73,7 +78,7 @@ def main() -> int:
         print("Health check failed: missing or expired queue heartbeat", file=sys.stderr)
         return 1
     # Only report success after both the read and connection cleanup complete.
-    print("Health check successful: queue heartbeat has a valid expiry")
+    print("Health check successful: all worker roles and queue heartbeats are current")
     return 0
 
 

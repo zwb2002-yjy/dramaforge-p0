@@ -14,6 +14,8 @@ from arq import cron, func
 from arq.connections import RedisSettings
 from sqlalchemy import select, text
 
+from app.access.guard import select_access_scope
+from app.access.work_scopes import ProjectScope
 from app.config import get_settings
 from app.contracts.agent import MAX_AGENT_DEADLINE_SECONDS
 from app.director.business_flow_models import DirectorBusinessFlowInstance
@@ -23,11 +25,9 @@ from app.director.wakeup import process_director_wakeup
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
-from app.runtime.resources import shutdown_runtime_resources
-from app.shared.db import get_session_factory, set_rls_context
+from app.shared.db import get_session_factory
 from app.shared.model_registry import load_all_models
-from app.shared.rls_scopes import DirectorTurnRlsScope
-from app.shared.runtime_admission import record_ready
+from app.shared.runtime_admission import record_ready, require_new_work
 from app.workers.jobs import reconcile_waiting_director_turns, recover_interrupted_director_turns
 
 logger = logging.getLogger(__name__)
@@ -55,6 +55,7 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 
 async def execute_director_wakeup(ctx: dict[str, Any], inbox_id: str) -> bool:
+    require_new_work()
     return await process_director_wakeup(get_session_factory(), inbox_id=UUID(inbox_id))
 
 
@@ -62,6 +63,7 @@ async def execute_agent_turn(ctx: dict[str, Any], turn_id: str) -> dict[str, obj
     """Adopt one durably accepted Agent Turn; the HTTP request is already closed."""
     from app.director.agent_worker import execute_accepted_agent_turn
 
+    require_new_work()
     _ = ctx
     factory = get_session_factory()
     return await execute_accepted_agent_turn(
@@ -78,6 +80,7 @@ async def execute_research_analysis(ctx: dict[str, Any], turn_id: str) -> dict[s
     """Claim one accepted research-analysis Turn and publish its manifest."""
     from app.director.research_worker import execute_research_analysis as run
 
+    require_new_work()
     _ = ctx
     return await run(get_session_factory(), turn_id=UUID(turn_id))
 
@@ -86,6 +89,7 @@ async def execute_business_flow(ctx: dict[str, Any], instance_id: str) -> dict[s
     from app.director.business_flow_worker import execute_business_flow as advance
     from app.workers.complete_film import execute_complete_film_step
 
+    require_new_work()
     _ = ctx
     factory = get_session_factory()
     return await advance(
@@ -105,6 +109,7 @@ async def execute_director_runtime_wakeup(ctx: dict[str, Any], wakeup_id: str) -
     from app.director.runtime.executor import DirectorRuntimeExecutor
     from app.director.runtime.wakeups import process_runtime_wakeup
 
+    require_new_work()
     _ = ctx
     factory = get_session_factory()
     settings = get_settings()
@@ -176,12 +181,12 @@ async def dispatch_accepted_agent_turns(
     ``queued`` and this cursor scan rediscovers it. The stable job id keeps one
     queue entry per Turn per queue generation.
     """
-    from app.shared.db import list_pending_agent_turn_rls_scopes
+    from app.access.work_scopes import list_pending_agent_turn_scopes
 
     scan = ctx.setdefault("director_agent_scan_state", {"cursor": None})
     cursor = scan["cursor"]
     async with get_session_factory()() as session:
-        candidates = await list_pending_agent_turn_rls_scopes(
+        candidates = await list_pending_agent_turn_scopes(
             session,
             limit=50,
             after_turn_id=UUID(cursor) if cursor else None,
@@ -205,22 +210,22 @@ async def dispatch_business_flows(ctx: dict[str, Any]) -> int:
     The instance row is the durable wakeup: a lost Redis job is rediscovered by
     the next cursor scan. The stable job id keeps one entry per instance.
     """
-    from app.shared.db import list_pending_business_flow_rls_scopes
+    from app.access.work_scopes import list_pending_business_flow_scopes
 
     scan = ctx.setdefault("business_flow_scan_state", {"cursor": None})
     cursor = scan["cursor"]
     eligible: set[UUID] = set()
     async with get_session_factory()() as session:
-        candidates = await list_pending_business_flow_rls_scopes(
+        candidates = await list_pending_business_flow_scopes(
             session,
             limit=50,
             after_instance_id=UUID(cursor) if cursor else None,
         )
-        candidates_by_scope: dict[DirectorTurnRlsScope, list[UUID]] = defaultdict(list)
+        candidates_by_scope: dict[ProjectScope, list[UUID]] = defaultdict(list)
         for instance_id, scope in candidates:
             candidates_by_scope[scope].append(instance_id)
         for scope, instance_ids in candidates_by_scope.items():
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=scope.user_id, workspace_id=scope.workspace_id,
                 project_id=scope.project_id,
             )
@@ -246,12 +251,12 @@ async def dispatch_business_flows(ctx: dict[str, Any]) -> int:
 
 async def dispatch_research_analyses(ctx: dict[str, Any]) -> int:
     """Enqueue queued research-analysis Turns; the Turn row is the durable wakeup."""
-    from app.shared.db import list_pending_research_turn_rls_scopes
+    from app.access.work_scopes import list_pending_research_turn_scopes
 
     scan = ctx.setdefault("research_analysis_scan_state", {"cursor": None})
     cursor = scan["cursor"]
     async with get_session_factory()() as session:
-        candidates = await list_pending_research_turn_rls_scopes(
+        candidates = await list_pending_research_turn_scopes(
             session,
             limit=50,
             after_turn_id=UUID(cursor) if cursor else None,
@@ -272,8 +277,6 @@ async def hold_director_job(ctx: dict[str, Any], *args: object) -> dict[str, str
 
 
 class WorkerSettings:
-    on_shutdown = shutdown_runtime_resources
-
     _normal_jobs = [
         execute_director_wakeup,
         execute_director_runtime_wakeup,

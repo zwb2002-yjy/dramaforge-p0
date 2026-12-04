@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.public_assets import (
     ProjectPublicAssetLinkService,
@@ -19,7 +20,6 @@ from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
 )
-from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
@@ -77,11 +77,12 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
                 }
             )
             await s.commit()
+        private_media = f"/api/v1/projects/{a.project_id}/artifacts/{media.id}/content"
+        assert (await a.client.get(private_media, headers=a.headers)).status_code == 404
         async with a.factory() as db:
-            await set_rls_context(
+            await select_access_scope(
                 db, user_id=owner.id, workspace_id=a.workspace_id, project_id=a.project_id
             )
-            assert await db.scalar(select(Artifact.id).where(Artifact.id == media.id)) is None
             _, graph = await delivery_graph(db, project_id=a.project_id, actor_id=owner.id)
             frozen = await freeze_public_render_grants(db, a.project_id, [item])
             assert frozen[0]["source_revision_id"] == str(admitted.id)
@@ -194,7 +195,7 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
             )
             await s.commit()
         async with a.factory() as db:
-            await set_rls_context(
+            await select_access_scope(
                 db, user_id=owner.id, workspace_id=a.workspace_id, project_id=a.project_id
             )
             renewed = await freeze_public_render_grants(db, a.project_id, [item])
@@ -246,7 +247,7 @@ async def test_frozen_grants_validate_scope_propagate_and_survive_revocation(htt
             )
             await s.commit()
         async with a.factory() as db:
-            await set_rls_context(
+            await select_access_scope(
                 db, user_id=owner.id, workspace_id=a.workspace_id, project_id=a.project_id
             )
             assert not await render_origins_available(db, a.project_id, good.id)

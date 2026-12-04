@@ -19,6 +19,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import ProjectCreativeProfile, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.models import Episode, Scene, Shot
@@ -42,7 +43,6 @@ from app.production.repair_service import RepairService, record_repair_adoption
 from app.production.review_gate import record_human_decision
 from app.production.service import GraphService
 from app.runtime.scheduler import NodeRunScheduler
-from app.shared.db import set_rls_context
 from app.shared.security import hash_password
 from app.storage.minio_store import get_object_store, reset_object_store_for_tests
 from app.workers.render_context import resolve_manual_render_context
@@ -269,7 +269,7 @@ async def test_empty_manual_project_reaches_real_mp4_srt_with_director_stopped(
             workspace = Workspace(owner_user_id=actor.id, name="D8 MANUAL workspace")
             session.add(workspace)
             await session.flush()
-            await set_rls_context(session, user_id=actor.id, workspace_id=workspace.id)
+            await select_access_scope(session, user_id=actor.id, workspace_id=workspace.id)
             project = await ProjectService(session).create_project(
                 work_type="serial_comic",
                 workspace_id=workspace.id,
@@ -278,7 +278,7 @@ async def test_empty_manual_project_reaches_real_mp4_srt_with_director_stopped(
                 actor=actor,
             )
             await session.commit()
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=workspace.id,

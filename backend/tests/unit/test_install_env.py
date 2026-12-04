@@ -30,6 +30,7 @@ def test_release_env_is_unique_and_bound_to_exact_images() -> None:
         "version": "0.1.0",
         "source_commit": "a" * 40,
         "backend_image": "ghcr.io/example/backend@sha256:" + "b" * 64,
+        "proxy_image": "ghcr.io/example/proxy@sha256:" + "d" * 64,
         "frontend_image": "ghcr.io/example/frontend@sha256:" + "c" * 64,
     }
     first = _values(render_new_env(template, **kwargs))
@@ -40,13 +41,7 @@ def test_release_env_is_unique_and_bound_to_exact_images() -> None:
     assert first["DRAMAFORGE_BACKEND_IMAGE"] == kwargs["backend_image"]
     assert first["DRAMAFORGE_FRONTEND_IMAGE"] == kwargs["frontend_image"]
     assert first["DATABASE_URL"].endswith("@localhost:5432/dramaforge")
-    assert len(first["DIRECTOR_CHECKPOINT_PASSWORD"]) >= 32
-    assert first["DIRECTOR_CHECKPOINT_PASSWORD"] != second["DIRECTOR_CHECKPOINT_PASSWORD"]
-    assert first["DIRECTOR_CHECKPOINT_PASSWORD"] != first["POSTGRES_APP_PASSWORD"]
-    assert first["DIRECTOR_CHECKPOINT_DATABASE_URL"] == (
-        "postgresql://dramaforge_director_checkpoint:"
-        f"{first['DIRECTOR_CHECKPOINT_PASSWORD']}@localhost:5432/dramaforge"
-    )
+    assert first["DRAMAFORGE_PROXY_IMAGE"] == kwargs["proxy_image"]
     assert first["MINIO_SECRET_KEY"] == first["MINIO_ROOT_PASSWORD"]
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}=", first["BYOK_FERNET_KEY"])
     for name in GENERATORS:
@@ -73,6 +68,7 @@ def test_release_env_rejects_ambiguous_source_identity() -> None:
             source_commit="main",
             backend_image="backend:v0.1.0",
             frontend_image="frontend:v0.1.0",
+            proxy_image="proxy:v0.1.0",
         )
 
 
@@ -86,14 +82,21 @@ def test_compose_image_check_covers_every_packaged_app_consumer() -> None:
     }
     assert backend_consumers == set(APPLICATION_BACKEND_SERVICES)
     backend, frontend = "sha256:" + "b" * 64, "sha256:" + "f" * 64
+    proxy = "sha256:" + "a" * 64
     resolved = {
+        "litellm": {"image": proxy},
         **{service: {"image": backend} for service in backend_consumers},
         "frontend": {"image": frontend},
     }
-    check_compose_images({"services": resolved}, backend_image=backend, frontend_image=frontend)
+    check_compose_images(
+        {"services": resolved}, backend_image=backend, frontend_image=frontend, proxy_image=proxy
+    )
     for service in resolved:
         misconfigured = {**resolved, service: {"image": "changed:tag"}}
         with pytest.raises(ValueError, match=service):
             check_compose_images(
-                {"services": misconfigured}, backend_image=backend, frontend_image=frontend
+                {"services": misconfigured},
+                backend_image=backend,
+                frontend_image=frontend,
+                proxy_image=proxy,
             )

@@ -1,8 +1,8 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from app.api.v1.scenes import read_animatic_dialogue_track
-from app.api.v1.schemas.scenes import SceneWorkspaceRead
+from app.api.schemas.scenes import SceneWorkspaceRead
+from app.api.v1.storyboard import read_animatic_dialogue_track
 from app.assets.from_artifact_service import scene_dialogue_tracks
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.workbench.scene_service import SceneWorkspaceService

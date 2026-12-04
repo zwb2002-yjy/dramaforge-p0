@@ -75,6 +75,7 @@ $PreviousProject = $env:COMPOSE_PROJECT_NAME
 $PreviousContract = $env:QUALITY_CONTRACT_DIR
 $PreviousBackendImage = $env:QUALITY_BACKEND_IMAGE
 $PreviousFrontendImage = $env:QUALITY_FRONTEND_IMAGE
+$PreviousProxyImage = $env:QUALITY_PROXY_IMAGE
 $QualityProject = if ($PreviousProject) { $PreviousProject } else { 'df-quality-' + [guid]::NewGuid().ToString('N') }
 if ($QualityProject -notmatch '^df-quality-[a-z0-9-]+$') {
     throw 'Full requires a dedicated COMPOSE_PROJECT_NAME starting with df-quality-.'
@@ -229,8 +230,21 @@ try {
     # Exercise the deployed Nginx config against a synthetic auth upstream.
     Invoke-FullCompose 'auth_gateway' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'auth-gateway-integration-quality', 'auth-gateway-integration-quality')
 
-    # The pinned official LiteLLM image is exercised without an external
-    # provider; the integration fixture supplies deterministic mock models.
+    # The integrity-pinned proxy uses only deterministic mock models here.
+    $proxyIdFile = Join-Path $QualityContractDir 'proxy.iid'
+    $proxyContext = Join-Path $SourceRoot 'infra/litellm'
+    docker build -f "$proxyContext/Dockerfile" --iidfile $proxyIdFile --build-arg "DRAMAFORGE_SOURCE_COMMIT=$Revision" --label "org.opencontainers.image.revision=$Revision" $proxyContext
+    Complete-FullStage 'proxy_build' $LASTEXITCODE
+    $proxyId = (Get-Content -Raw -LiteralPath $proxyIdFile).Trim()
+    if ($proxyId -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Proxy build did not produce a valid image ID.' }
+    $Stages.proxy_image_identity = 1
+    $identity = [string](docker image inspect --format '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' $proxyId)
+    if ($LASTEXITCODE -ne 0 -or $identity -cne "$proxyId|$Revision") {
+        throw 'The built proxy image ID or OCI revision does not match the Full input.'
+    }
+    $Stages.proxy_image_identity = 0
+    $Summary.image_ids.proxy = $proxyId
+    $env:QUALITY_PROXY_IMAGE = $proxyId
     Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
 
     # The browser's real writes belong to a fresh institution project on every attempt.
@@ -262,6 +276,7 @@ finally {
         $env:QUALITY_CONTRACT_DIR = $PreviousContract
         $env:QUALITY_BACKEND_IMAGE = $PreviousBackendImage
         $env:QUALITY_FRONTEND_IMAGE = $PreviousFrontendImage
+        $env:QUALITY_PROXY_IMAGE = $PreviousProxyImage
         Pop-Location
     }
     if ($OutputOwner) {

@@ -1,26 +1,23 @@
 """An existing Provider URL obeys committed source declarations at read time."""
 
-from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
-from app.api.v1.provider_references import provider_reference_get, provider_reference_head
+from app.api.v1.models import provider_reference_get, provider_reference_head
 from app.assets.source_use import SourceUseService
 from app.config import Settings
 from app.execution.models import Artifact
 from app.providers.destinations import DestinationService
-from app.providers.models import ArtifactReferenceToken, ProviderConnectionRevision
+from app.providers.models import ProviderConnectionRevision
 from app.providers.reference_delivery import issue_artifact_reference, resolve_public_reference
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 from app.storage.minio_store import get_object_store
-from sqlalchemy import select, text
 from starlette.requests import Request
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
-from test_project_egress_pg import egress_database, migration
 
 from fixtures.final_film_seed import _seed_renderable_final_film
 from fixtures.reference_delivery_seed import seed_reference_delivery, seed_reference_result
@@ -105,7 +102,7 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         )
         await db.flush()
         db.info["selected_workspace_id"] = project.workspace_id
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner.id, workspace_id=project.workspace_id, project_id=project.id,
         )
         publication = await PublicAssetService(db, actor=owner).publish(
@@ -148,7 +145,6 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
     def req(method):
         return Request({"type": "http", "method": method, "path": "/reference", "headers": []})
 
-    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
     assert (await provider_reference_get(token, req("GET"), db)).body == data
     await db.commit()
     assert reads == [blob.object_key]
@@ -161,7 +157,6 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         request_key="withdraw",
     )
     await db.commit()
-    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
     for method, handler in [("GET", provider_reference_get), ("HEAD", provider_reference_head)]:
         with pytest.raises(NotFoundError):
             await handler(token, req(method), db)
@@ -211,21 +206,17 @@ async def test_token_rechecks_current_policy_and_original_destination_pg(pg_sess
         processing_location=location, allowed=True,
     )
     await db.commit()
-    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
-    await set_rls_context(db, user_id=owner.id, workspace_id=workspace.id, project_id=project.id)
+    await select_access_scope(
+        db, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
+    )
     grant = await issue_artifact_reference(
         db, artifact=artifact, project=project, run=seed.run, authority=seed.authority,
         settings=Settings(app_env="test", reference_public_base_url="https://references.example"),
     )
     token = grant.url.rsplit("/", 1)[1]
-    assert not await db.scalar(text("""
-        SELECT has_function_privilege('dramaforge_app',
-                   'app.pre0139_artifact_reference_for_token(text)', 'EXECUTE')
-    """))
     await db.commit()
 
     async def redeem():
-        await db.execute(text("SET LOCAL ROLE dramaforge_app"))
         try:
             return await resolve_public_reference(db, token=token)
         finally:
@@ -281,27 +272,3 @@ async def test_token_rechecks_current_policy_and_original_destination_pg(pg_sess
     await db.commit()
     with pytest.raises(NotFoundError):
         await redeem()
-
-
-async def test_reference_authority_migration_refuses_rollback_with_live_grants():
-    async with egress_database() as (name, _engine, factory), factory() as db:
-        bound = migration(name, "downgrade", "20261125_0139")
-        assert bound.returncode == 0, bound.stderr
-        owner, workspace, project, artifact = await _synthetic_authorized_source(db)
-        protected = ArtifactReferenceToken(
-            workspace_id=workspace.id, project_id=project.id, artifact_id=artifact.id,
-            created_by_user_id=owner.id, token_hash=uuid4().hex * 2,
-            expires_at=datetime.now(UTC) + timedelta(days=1),
-        )
-        db.add(protected)
-        await db.commit()
-        refused = migration(name, "downgrade", "20261125_0138")
-        assert refused.returncode != 0
-        assert "REFERENCE_DELIVERY_ROLLBACK_HAS_LIVE_GRANTS" in refused.stderr
-        protected.expires_at = datetime.now(UTC) - timedelta(seconds=10)
-        await db.commit()
-        down = migration(name, "downgrade", "20261125_0138")
-        assert down.returncode == 0, down.stderr
-        up = migration(name, "upgrade", "head")
-        assert up.returncode == 0, up.stderr
-        assert await db.scalar(select(ArtifactReferenceToken.id)) == protected.id

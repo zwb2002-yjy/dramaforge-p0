@@ -9,7 +9,12 @@ import asyncio
 from uuid import uuid4
 
 import pytest
-from app.api.v1.scripts import ShotChangeProposalCreate, create_shot_change_proposal
+from app.api.schemas.storyboard import (
+    ShotChangeProposalCreate,
+)
+from app.api.v1.storyboard import (
+    create_shot_change_proposal,
+)
 from app.assets.models import ShotChangeProposal
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker

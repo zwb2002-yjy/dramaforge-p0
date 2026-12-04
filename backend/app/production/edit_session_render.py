@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
+from app.access.work_scopes import select_node_run_scope
 from app.assets.from_artifact_service import MediaSource
 from app.config import get_settings
 from app.contracts.production_film import PlannedMediaSourceProof
@@ -58,7 +59,6 @@ from app.production.render_context_provenance import (
     complete_render_context_grants,
     read_render_context,
 )
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import RENDER_CONTEXT_SOURCE_EVIDENCE
 from app.storage.minio_store import ObjectStore
@@ -411,7 +411,7 @@ async def execute_edit_session_render(
     if before_planned_dispatch is not None or read_render_context(run) is not None:
         await recheck_context()
         await session.commit()
-        await set_node_run_rls_context(session, node_run_id=run.id)
+        await select_node_run_scope(session, node_run_id=run.id)
     with OwnedMediaDirectory(operation_id=run.id) as directory:
         paths: dict[str, Path] = {}
         for artifact in artifacts.values():
@@ -498,7 +498,7 @@ async def execute_edit_session_render(
                 mime_type="application/x-subrip",
             )
 
-    await set_node_run_rls_context(session, node_run_id=run.id)
+    await select_node_run_scope(session, node_run_id=run.id)
     await recheck_context()
     await lock_active_render(session, run)
     await session.refresh(operation, with_for_update=True)

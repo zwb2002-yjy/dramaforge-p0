@@ -6,8 +6,45 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.access.guard import AccessScope, current_access_scope, require_project_scope
+from app.access.models import Project, User, Workspace
+from app.shared.errors import NotFoundError
+
+
+async def project_source_scope(session: AsyncSession, project_id: UUID) -> AccessScope:
+    """Use the authorized project or resolve ownership for an internal source read."""
+    require_project_scope(session, project_id)
+    scope = current_access_scope(session)
+    if scope is not None:
+        return scope
+    row = (await session.execute(
+        select(Workspace.owner_user_id, Workspace.id)
+        .join(Project, Project.workspace_id == Workspace.id)
+        .join(User, User.id == Workspace.owner_user_id)
+        .where(Project.id == project_id, Project.deleted_at.is_(None), User.is_active.is_(True))
+    )).one_or_none()
+    if row is None:
+        raise NotFoundError("Source scope not found")
+    actor_id, workspace_id = row
+    selected = session.info.get("selected_workspace_id")
+    if selected is not None and selected != workspace_id:
+        raise NotFoundError("Source scope not found")
+    return AccessScope(actor_id, workspace_id, project_id)
+
+
+def source_scope_parameters(scope: AccessScope, *, sqlite: bool = False) -> dict[str, object]:
+    """Bind the same access scope with each driver's UUID representation."""
+    identities = {
+        "actor": scope.user_id, "workspace": scope.workspace_id, "active": scope.project_id,
+    }
+    return {
+        key: value.hex if sqlite and value is not None else value
+        for key, value in identities.items()
+    }
+
 
 ProductionUse = Literal["library_reference", "creation", "export", "external_processing"]
 
@@ -82,42 +119,52 @@ async def _production_origins_available(
     session: AsyncSession, project_id: UUID, artifact_id: UUID,
     *, purposes: list[ProductionUse] | None, check_render: bool,
 ) -> bool:
+    scope = await project_source_scope(session, project_id)
     if session.get_bind().dialect.name == "postgresql":
         return bool(await session.scalar(
             text(
                 "SELECT app.project_production_origins("
-                ":project,:artifact,CAST(:purposes AS text[]),:check_render)"
+                ":project,:artifact,CAST(:purposes AS text[]),:check_render,"
+                ":actor,:workspace,:active)"
             ),
             {"project": project_id, "artifact": artifact_id,
-             "purposes": purposes, "check_render": check_render},
+             "purposes": purposes, "check_render": check_render,
+             **source_scope_parameters(scope)},
         ))
     query = sqlite_production_lineage(":artifact", ":purposes")
     if check_render:
         query = "SELECT (" + sqlite_render_lineage(":artifact") + ") AND (" + query + ")"
     encoded_purposes = None if purposes is None else json.dumps(purposes)
     return bool(await session.scalar(
-        text(query),
-        {"artifact": artifact_id.hex, "purposes": encoded_purposes},
+        text("SELECT EXISTS (SELECT 1 FROM artifacts WHERE id=:artifact AND project_id=:project) "
+             f"AND ({query})"),
+        {"artifact": artifact_id.hex, "project": project_id.hex, "purposes": encoded_purposes},
     ))
 
 
 async def render_origins_available(
     session: AsyncSession, project_id: UUID, artifact_id: UUID
 ) -> bool:
+    scope = await project_source_scope(session, project_id)
     if session.get_bind().dialect.name == "postgresql":
         return bool(
             await session.scalar(
-                text("SELECT app.project_render_origins(:project,:artifact)"),
-                {"project": project_id, "artifact": artifact_id},
+                text(
+                    "SELECT app.project_render_origins("
+                    ":project,:artifact,:actor,:workspace,:active)"
+                ),
+                {"project": project_id, "artifact": artifact_id,
+                 **source_scope_parameters(scope)},
             )
         )
     return bool(
         await session.scalar(
             text(
-                "SELECT (" + sqlite_render_lineage(":artifact") + ") AND ("
+                "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id=:artifact AND project_id=:project)"
+                " AND (" + sqlite_render_lineage(":artifact") + ") AND ("
                 + sqlite_production_lineage(":artifact", "NULL") + ")"
             ),
-            {"artifact": artifact_id.hex},
+            {"artifact": artifact_id.hex, "project": project_id.hex},
         )
     )
 
@@ -128,9 +175,12 @@ async def context_origins_available(
 ) -> bool:
     """Recheck protected derived media without entering any source project scope."""
     if lock and session.get_bind().dialect.name == "postgresql":
+        scope = await project_source_scope(session, project_id)
         return bool(await session.scalar(text(
-            "SELECT app.lock_project_context_origins(:project,:artifact,CAST(:purposes AS text[]))"
-        ), {"project": project_id, "artifact": artifact_id, "purposes": purposes}))
+            "SELECT app.lock_project_context_origins(:project,:artifact,CAST(:purposes AS text[]),"
+            ":actor,:workspace,:active)"
+        ), {"project": project_id, "artifact": artifact_id, "purposes": purposes,
+            **source_scope_parameters(scope)}))
     return await _production_origins_available(
         session, project_id, artifact_id, purposes=purposes, check_render=True,
     )

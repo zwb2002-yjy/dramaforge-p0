@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.work_scopes import select_node_run_scope
 from app.assets.from_artifact_service import MediaSource
 from app.editing.models import EditSession
 from app.editing.timeline_schema import (
@@ -33,7 +34,6 @@ from app.production.timeline_renderer import (
     TimelineRenderResult,
     render_timeline,
 )
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import ObjectStore
 
@@ -151,12 +151,12 @@ async def render_typed_film(
     for artifact_id, media in rows.items():
         grants = [g for g in public if g.artifact_id == artifact_id]
         if grants:
-            await set_node_run_rls_context(session, node_run_id=node_run_id)
+            await select_node_run_scope(session, node_run_id=node_run_id)
             media = (await resolve_public_render_inputs(session, project_id, grants))[artifact_id]
             await session.commit()
         selected = [item for item in private if item.selection.artifact_id == artifact_id]
         if selected:
-            await set_node_run_rls_context(session, node_run_id=node_run_id)
+            await select_node_run_scope(session, node_run_id=node_run_id)
             media = (await check_private_render_grants(session, project_id, selected))[artifact_id]
             await session.commit()
         path = directory / (str(artifact_id) + ".media")

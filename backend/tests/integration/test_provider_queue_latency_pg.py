@@ -33,9 +33,7 @@ async def test_remote_wait_yields_real_worker_slots(remote_count, monkeypatch, r
     dbname = f"dramaforge_queue_latency_{uuid4().hex[:8]}"
     await _create_database(dbname)
     admin = create_async_engine(_async_url(dbname))
-    app = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}}
-    )
+    app = create_async_engine(_async_url(dbname))
     queue_name = f"dramaforge:latency:{uuid4().hex}"
     redis = await create_pool(RedisSettings.from_dsn(os.environ["TEST_DIRECTOR_REDIS_URL"]))
     worker = None

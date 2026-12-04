@@ -33,7 +33,9 @@ class DirectorCapabilitiesRead(BaseModel):
 def build_director_capabilities(settings: Settings) -> DirectorCapabilitiesRead:
     """Describe the effective engine and why a new runtime turn may be blocked."""
     engine = settings.director_runtime_engine
-    checkpoint_configured = bool(settings.director_checkpoint_database_url.strip())
+    checkpoint_configured = settings.database_url.startswith(
+        ("postgresql://", "postgresql+asyncpg://"),
+    )
     if not checkpoint_configured:
         # Starting a turn without the checkpoint store would fail after the
         # authorization was already persisted, so report it as a blocker now.
@@ -42,8 +44,7 @@ def build_director_capabilities(settings: Settings) -> DirectorCapabilitiesRead:
             runtime_turns_available=False,
             blocker_code=DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED,
             blocker_message=(
-                "导演引擎为 langgraph，但未配置 checkpoint 数据库连接；"
-                "自动轮次无法持久化。请先按部署文档准备 checkpoint schema 与角色。"
+                "导演需要使用项目的 PostgreSQL 数据库来保存对话进度。"
             ),
             manual_production_available=True,
             checkpoint_configured=False,

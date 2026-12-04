@@ -1,15 +1,12 @@
-"""BusinessFlow PostgreSQL proof: RLS, append-only, slot uniqueness, dispositions."""
+"""BusinessFlow scope, append-only evidence, slot uniqueness and dispositions."""
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import (
@@ -26,9 +23,7 @@ from app.director.business_flows import (
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
 from app.director.turn_models import DirectorTurn
-from app.shared.db import set_rls_context
-from app.shared.errors import ConflictError
-from pg_support import alembic_head
+from app.shared.errors import ConflictError, NotFoundError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -39,8 +34,6 @@ from test_director_turn_lifecycle_pg import (
     _drop_database,
 )
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-BACKEND = Path(__file__).resolve().parents[2]
 
 FLOW = BusinessFlowDefinition(
     flow_key="pg_probe",
@@ -67,17 +60,6 @@ REGISTRY = BusinessFlowDefinitionRegistry((FLOW,))
 class StaticExecutor:
     async def execute(self, **kwargs):
         return {"ok": True, "proposal_ids": [str(uuid4())]}
-
-
-def migration(name: str, direction: str, target: str | None = None):
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", direction, *([target] if target else [])],
-        cwd=BACKEND,
-        env={**os.environ, "DATABASE_URL": _async_url(name)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 @asynccontextmanager
@@ -213,29 +195,33 @@ async def test_flow_tables_are_project_scoped_append_only_and_cross_project_safe
             assert step is not None
             step_id = step.id
 
-        # A foreign project's scope cannot see these rows under the app role.
         async with factory() as session:
-            await set_rls_context(
+            other_project = await session.get(Project, ids["other_project_id"])
+            other_workspace = await session.get(Workspace, other_project.workspace_id)
+            other_owner = await session.get(User, other_workspace.owner_user_id)
+            await select_access_scope(
                 session,
-                user_id=ids["owner_id"],
-                workspace_id=ids["workspace_id"],
-                project_id=ids["other_project_id"],
+                user_id=other_owner.id,
+                workspace_id=other_workspace.id,
+                project_id=other_project.id,
             )
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 0
-            assert await session.scalar(select(func.count(DirectorBusinessFlowStep.id))) == 0
-            await session.rollback()
+            service = BusinessFlowService(session, actor=other_owner, project=other_project)
+            assert await service.list_for_run(ids["run_id"]) == []
+            with pytest.raises(NotFoundError):
+                await service.steps(instance_id)
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
                 project_id=ids["project_id"],
             )
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 1
-            # Runtime role may update progress but never delete evidence.
+            owner = await session.get(User, ids["owner_id"])
+            owning_project = await session.get(Project, ids["project_id"])
+            service = BusinessFlowService(session, actor=owner, project=owning_project)
+            assert (await service.get(instance_id)).id == instance_id
+            assert step_id in {row.id for row in await service.steps(instance_id)}
             with pytest.raises(DBAPIError):
                 async with session.begin_nested():
                     await session.execute(
@@ -309,7 +295,7 @@ async def test_only_one_active_attempt_per_step_even_after_local_cancel():
     async with flow_database() as (_name, _engine, factory):
         ids = await _apply_first_plan(factory)
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -366,7 +352,7 @@ async def test_plan_change_requires_dispositions_and_unknown_keeps_its_slot():
     async with flow_database() as (_name, _engine, factory):
         ids = await _apply_first_plan(factory)
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -411,7 +397,7 @@ async def test_plan_change_requires_dispositions_and_unknown_keeps_its_slot():
 
         # Retain keeps the original instance; a changed input cannot retain.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -465,7 +451,7 @@ async def test_plan_change_requires_dispositions_and_unknown_keeps_its_slot():
 
         # An unknown submission keeps the step's only slot.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -563,10 +549,7 @@ async def test_worker_advances_flow_through_real_tool_registry():
             instance_id = await session.scalar(select(DirectorBusinessFlowInstance.id))
         assert instance_id is not None
 
-        app_engine = create_async_engine(
-            _async_url(name),
-            connect_args={"server_settings": {"role": "dramaforge_app"}},
-        )
+        app_engine = create_async_engine(_async_url(name))
         app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
         try:
             from app.director.business_flow_worker import execute_business_flow
@@ -585,23 +568,3 @@ async def test_worker_advances_flow_through_real_tool_registry():
                 assert attempt.action_key == "project_get"
         finally:
             await app_engine.dispose()
-
-
-async def test_populated_flow_history_blocks_downgrade():
-    name = f"dramaforge_flows_mig_{uuid4().hex[:8]}"
-    await _create_database(name)
-    engine = create_async_engine(_async_url(name))
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        assert migration(name, "upgrade", "head").returncode == 0
-        await _apply_first_plan(factory)
-        refused = migration(name, "downgrade", "20261118_0106")
-        assert refused.returncode != 0
-        assert "BUSINESS_FLOWS_REQUIRE_ARCHIVE_BEFORE_DOWNGRADE" in refused.stderr
-        async with engine.connect() as connection:
-            assert (
-                await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == alembic_head()
-    finally:
-        await engine.dispose()
-        await _drop_database(name)

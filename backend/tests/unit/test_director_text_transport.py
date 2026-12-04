@@ -181,7 +181,7 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     user, project, scene, shot, _other = await _seed(session)
-    restore = transport_module.set_rls_context
+    restore = transport_module.select_access_scope
     scopes = []
 
     async def restore_scope(scoped_session, **scope):
@@ -191,7 +191,7 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
         }
         return await restore(scoped_session, **scope)
 
-    monkeypatch.setattr(transport_module, "set_rls_context", restore_scope)
+    monkeypatch.setattr(transport_module, "select_access_scope", restore_scope)
     budget = strict_text_budget()
     failure_code = (
         "DIRECTOR_TOKEN_CONTEXT_LIMIT" if outcome == "limit"
@@ -296,7 +296,7 @@ async def test_missing_checkpoint_rejects_before_text_call_or_turn_write(
     from app.config import clear_settings_cache
 
     user, project, scene, shot, _ = await _seed(session)
-    monkeypatch.setenv("DIRECTOR_CHECKPOINT_DATABASE_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "")
     clear_settings_cache()
     calls: list[httpx.Request] = []
 

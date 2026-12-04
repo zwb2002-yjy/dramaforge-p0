@@ -31,6 +31,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, ProjectCreativeProfile, User
 from app.assets.agent_read_service import AgentReadService
 from app.assets.from_artifact_service import read_media_shot_id, read_media_source
@@ -155,7 +156,6 @@ from app.director.text_transport import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import SOURCE_ADMISSION_FAILURES
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
@@ -2830,7 +2830,7 @@ class DirectorAgentService:
         self, turn_id: UUID, invocation_id: UUID, lease: AgentLease, response: AgentModelResponse,
     ) -> None:
         async with self.factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=self.actor_id, workspace_id=self.workspace_id,
                 project_id=self.project_id,
             )

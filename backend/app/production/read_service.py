@@ -11,6 +11,7 @@ from sqlalchemy import SQLColumnExpression, String, and_, case, cast, func, lite
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement, Select
 
+from app.access.guard import require_project_scope
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.shot_pipeline import SHOT_NODES
 from app.production.models import ExperimentBranch
@@ -199,6 +200,7 @@ class ProductionReadService:
         project_id: UUID,
         run_ids: list[UUID],
     ) -> list[ProductionRunStatusRead]:
+        require_project_scope(self._session, project_id)
         if not run_ids or len(run_ids) > 100:
             raise ValidationAppError("Request between 1 and 100 execution identities")
         rows = (
@@ -225,6 +227,7 @@ class ProductionReadService:
         return [by_id[run_id] for run_id in run_ids]
 
     async def summary(self, *, project_id: UUID) -> ProductionSummaryRead:
+        require_project_scope(self._session, project_id)
         shot = func.coalesce(NodeRun.input_snapshot["shot_id"].as_string(), "project")
         branch = func.coalesce(NodeRun.input_snapshot["execution_branch"].as_string(), "formal")
         experiment = func.coalesce(NodeRun.input_snapshot["experiment_id"].as_string(), "")
@@ -354,6 +357,7 @@ class ProductionReadService:
         limit: int = 25,
         cursor: str | None = None,
     ) -> ProductionRunPage:
+        require_project_scope(self._session, project_id)
         if not 1 <= limit <= 100:
             raise ValidationAppError("History page size must be between 1 and 100")
         query = _run_columns().where(NodeRun.project_id == project_id)
@@ -388,6 +392,7 @@ class ProductionReadService:
         limit: int = 25,
         cursor: str | None = None,
     ) -> CandidateBranchHistoryPage:
+        require_project_scope(self._session, project_id)
         if not 1 <= limit <= 100:
             raise ValidationAppError("History page size must be between 1 and 100")
         query = select(
@@ -474,6 +479,7 @@ class ProductionReadService:
         cursor: str | None = None,
         usable_audio: bool = False,
     ) -> ProductionArtifactPage:
+        require_project_scope(self._session, project_id)
         if not 1 <= limit <= 100:
             raise ValidationAppError("History page size must be between 1 and 100")
         query = select(

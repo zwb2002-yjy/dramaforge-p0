@@ -1,4 +1,4 @@
-"""Repair API command receipts under PostgreSQL RLS, without provider calls."""
+"""Repair API command receipts on PostgreSQL, without provider calls."""
 
 from __future__ import annotations
 
@@ -6,10 +6,13 @@ import asyncio
 from uuid import uuid4
 
 import pytest
-from app.api.v1.workbench import (
+from app.access.guard import select_access_scope
+from app.api.schemas.projects import (
     RepairCloseBody,
     RepairCreateBody,
     RepairStepExecuteBody,
+)
+from app.api.v1.projects import (
     close_repair,
     create_repair,
     execute_repair_step,
@@ -19,7 +22,6 @@ from app.api.v1.workbench import (
 from app.execution.models import NodeRun
 from app.production.models import RepairRequest, RepairStep
 from app.production.repair_service import RepairService
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -33,10 +35,7 @@ async def test_repair_receipts_survive_api_commit_and_concurrent_retries():
     dbname = f"dramaforge_repair_{uuid4().hex[:8]}"
     await _create_database(dbname)
     admin = create_async_engine(_async_url(dbname))
-    app = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin_factory = async_sessionmaker(admin, expire_on_commit=False)
@@ -49,7 +48,7 @@ async def test_repair_receipts_survive_api_commit_and_concurrent_retries():
             await session.commit()
 
         async def scope(session):
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id
             )
 
@@ -63,9 +62,8 @@ async def test_repair_receipts_survive_api_commit_and_concurrent_retries():
             async with factory() as session:
                 await scope(session)
                 result = await create_repair(project.id, shot.id, body, user, session, None)
-                # Route has committed; transaction-local RLS is gone. The response
-                # had to be built before commit, not re-read from the empty scope.
-                assert await session.scalar(select(RepairRequest.id)) is None
+                saved = await read_repair(project.id, shot.id, result.id, user, session)
+                assert saved.id == result.id and saved.next_action == result.next_action
                 return result
 
         first, repeated = await asyncio.gather(create(), create())
@@ -108,7 +106,7 @@ async def test_repair_receipts_survive_api_commit_and_concurrent_retries():
             assert persisted is not None and persisted.status == "queued"
 
         async with factory() as session:
-            await set_rls_context(session, user_id=stranger.id)
+            await select_access_scope(session, user_id=stranger.id)
             with pytest.raises(AppError):
                 await read_repair(project.id, shot.id, first.id, stranger, session)
         async with factory() as session:

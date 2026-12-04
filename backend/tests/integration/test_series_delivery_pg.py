@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 import pytest
+from app.access.guard import select_access_scope
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode
 from app.assets.source_use import SourceUseService
 from app.editing.adapter import EditingAdapter
@@ -18,10 +19,9 @@ from app.production.series_delivery import series_delivery_summary, verify_deliv
 from app.production.service import GraphService
 from app.production.session_exports import SessionExports
 from app.runtime.scheduler import NodeRunScheduler
-from app.shared.db import set_rls_context
 from app.storage.minio_store import get_object_store
 from app.workers.render_context import resolve_manual_render_context
-from sqlalchemy import select, text
+from sqlalchemy import select
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 
@@ -156,7 +156,7 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
         sort_order=0,
     )
     db.add(member)
-    await set_rls_context(
+    await select_access_scope(
         db, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
     )
     await SourceUseService(db, project=project, actor=user).declare(
@@ -222,8 +222,7 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
         obj_store=store,
     )
     await db.commit()
-    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
-    await set_rls_context(
+    await select_access_scope(
         db, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id
     )
     complete = await series_delivery_summary(db, project)

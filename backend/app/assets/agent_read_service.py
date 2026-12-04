@@ -7,11 +7,10 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import ProjectAccessGuard
 from app.access.models import Project, User
-from app.access.projects import ProjectService
 from app.assets.asset_card_service import AssetCardReadService
 from app.assets.models import Asset, Episode, Scene, Shot
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 
 
@@ -30,25 +29,13 @@ class AgentReadService:
         self._actor_id = actor_id
         self._workspace_id = workspace_id
         self._project_id = project_id
-        self._actor: User | None = None
 
     async def project(self) -> Project:
-        self._session.info["selected_workspace_id"] = self._workspace_id
-        await set_rls_context(
-            self._session,
-            user_id=self._actor_id,
+        return await ProjectAccessGuard(self._session).project(
+            self._project_id,
+            self._actor_id,
             workspace_id=self._workspace_id,
-            project_id=self._project_id,
         )
-        actor = await self._session.get(User, self._actor_id)
-        if actor is None or not actor.is_active:
-            raise NotFoundError("actor not found")
-        project = await ProjectService(self._session).get_project_for_owner(
-            project_id=self._project_id,
-            actor=actor,
-        )
-        self._actor = actor
-        return project
 
     async def scenes(self, *, limit: int, offset: int) -> list[Scene]:
         await self.project()
@@ -118,9 +105,11 @@ class AgentReadService:
 
     async def asset(self, asset_id: UUID) -> dict[str, object]:
         await self.project()
-        assert self._actor is not None
+        actor = await self._session.get(User, self._actor_id)
+        if actor is None:
+            raise NotFoundError("actor not found")
         return await AssetCardReadService(self._session).read_card(
             project_id=self._project_id,
             asset_id=asset_id,
-            actor=self._actor,
+            actor=actor,
         )

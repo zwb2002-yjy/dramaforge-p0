@@ -8,7 +8,6 @@ x-institution-runtime: &institution-runtime
     # Development enables the real Redis SSE bridge; all identities are synthetic.
     APP_ENV: development
     DATABASE_URL: postgresql+asyncpg://dramaforge_app:quality-institution-app-password@postgres-quality:5432/dramaforge_institution
-    DIRECTOR_CHECKPOINT_DATABASE_URL: postgresql://dramaforge_director_checkpoint:quality-institution-checkpoint-password@postgres-quality:5432/dramaforge_institution
     REDIS_URL: redis://redis-quality:6379/14
     MINIO_ENDPOINT: http://minio-quality:9000
     MINIO_ACCESS_KEY: quality-minio-user
@@ -144,14 +143,19 @@ services:
         condition: service_healthy
 
   institution-litellm-quality:
-    image: ghcr.io/berriai/litellm:v1.96.0@sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672
+    image: ${QUALITY_PROXY_IMAGE:-dramaforge-proxy-quality:local}
     networks: [institution-quality]
     cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETPCAP, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     environment:
       DATABASE_URL: postgresql://litellm_institution:quality-institution-proxy-password@postgres-quality:5432/litellm_institution
       LITELLM_MASTER_KEY: sk-quality-institution-master
       LITELLM_SALT_KEY: sk-quality-institution-salt
+      LITELLM_API_KEY: sk-quality-institution-data
+      LITELLM_MODEL_ADMIN_KEY: sk-quality-institution-model-admin
+      LITELLM_EGRESS_ALLOWED_ORIGINS: '["http://institution-upstream-quality:9000"]'
+      LITELLM_EGRESS_TRUSTED_NETWORKS: '["172.16.0.0/12","192.168.0.0/16","10.0.0.0/8"]'
       STORE_MODEL_IN_DB: "True"
       ENFORCE_PRISMA_MIGRATION_CHECK: "true"
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
@@ -165,10 +169,11 @@ services:
       institution-upstream-quality:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness')"]
+      test: ["CMD", "python", "-c", "from pathlib import Path; assert Path('/tmp/dramaforge-proxy-ready').is_file(); import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness')"]
       interval: 3s
       timeout: 5s
       retries: 30
+      start_period: 180s
 
   institution-gateway-bootstrap-quality:
     image: ${QUALITY_BACKEND_IMAGE:-dramaforge-backend-quality:local}
@@ -177,10 +182,7 @@ services:
     environment:
       <<: *institution-environment
       INSTITUTION_QUALITY_FIXTURE: "1"
-      LITELLM_MASTER_KEY: sk-quality-institution-master
       LITELLM_MODEL_ADMIN_KEY: sk-quality-institution-model-admin
-    volumes:
-      - ./infra/litellm:/etc/dramaforge-litellm:ro
     command: ["/workspace/backend/.venv/bin/python", "tests/fixtures/institution_bootstrap.py", "gateway"]
     depends_on:
       institution-litellm-quality:
@@ -195,33 +197,16 @@ services:
       timeout: 5s
       retries: 30
 
-  institution-dispatcher-quality:
+  institution-worker-quality:
     <<: *institution-runtime
-    command: ["/workspace/backend/.venv/bin/python", "-m", "app.workers.dispatcher"]
-
-  institution-worker-default-quality:
-    <<: *institution-runtime
-    command: ["/workspace/backend/.venv/bin/arq", "app.workers.default.WorkerSettings"]
-    healthcheck:
-      test: ["CMD", "/workspace/backend/.venv/bin/python", "-c", "import os; os.environ['DIRECTOR_QUEUE_NAME']='dramaforge:default'; from app.workers.healthcheck import main; raise SystemExit(main())"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
-
-  institution-worker-director-quality:
-    <<: *institution-runtime
-    command: ["/workspace/backend/.venv/bin/arq", "app.workers.director.WorkerSettings"]
+    init: true
+    environment:
+      <<: *institution-environment
+      DB_POOL_SIZE: "8"
+      DB_MAX_OVERFLOW: "12"
+    command: ["/workspace/backend/.venv/bin/python", "-m", "app.workers.supervisor"]
     healthcheck:
       test: ["CMD", "/workspace/backend/.venv/bin/python", "-m", "app.workers.healthcheck"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
-
-  institution-worker-heavy-quality:
-    <<: *institution-runtime
-    command: ["/workspace/backend/.venv/bin/arq", "app.workers.heavy.WorkerSettings"]
-    healthcheck:
-      test: ["CMD", "/workspace/backend/.venv/bin/python", "-c", "import os; os.environ['DIRECTOR_QUEUE_NAME']='dramaforge:heavy'; from app.workers.healthcheck import main; raise SystemExit(main())"]
       interval: 2s
       timeout: 5s
       retries: 30
@@ -320,7 +305,7 @@ services:
 
   litellm-integration-quality:
     image: ${QUALITY_BACKEND_IMAGE:-dramaforge-backend-quality:local}
-    network_mode: service:litellm-policy-network-quality
+    network_mode: service:litellm-policy-quality
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
     depends_on:
@@ -354,41 +339,15 @@ services:
     image: ${QUALITY_BACKEND_IMAGE:-dramaforge-backend-quality:local}
     command: ["python", "backend/tests/fixtures/mock_llm_server.py"]
 
-  litellm-policy-network-quality:
-    image: ${QUALITY_BACKEND_IMAGE:-dramaforge-backend-quality:local}
-    user: "0:0"
-    entrypoint: ["python", "-m", "app.providers.litellm_gateway.network_guard"]
-    environment:
-      LITELLM_EGRESS_ALLOWED_ORIGINS: '["http://litellm-mock-quality:9000","http://litellm-quality:4000"]'
-      LITELLM_EGRESS_TRUSTED_NETWORKS: '["172.16.0.0/12","192.168.0.0/16","10.0.0.0/8"]'
-      LITELLM_DB_HOST: litellm-db-quality
-      PYTHONPATH: /workspace/backend
-    cap_drop: [ALL]
-    cap_add: [NET_ADMIN]
-    security_opt: ["no-new-privileges:true"]
-    healthcheck:
-      test: ["CMD", "python", "-c", "from pathlib import Path; assert Path('/tmp/egress-ready').exists()"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-    depends_on:
-      litellm-mock-quality:
-        condition: service_started
-      litellm-quality:
-        condition: service_healthy
-      litellm-db-quality:
-        condition: service_healthy
-    networks:
-      default:
-        aliases: [litellm-policy-quality]
-
   litellm-policy-quality:
-    image: ghcr.io/berriai/litellm:v1.96.0@sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672
-    network_mode: service:litellm-policy-network-quality
+    image: ${QUALITY_PROXY_IMAGE:-dramaforge-proxy-quality:local}
     cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETPCAP, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     environment:
       DATABASE_URL: postgresql://litellm:quality-litellm-db-password@litellm-db-quality:5432/litellm
+      LITELLM_EGRESS_ALLOWED_ORIGINS: '["http://litellm-mock-quality:9000","http://litellm-quality:4000"]'
+      LITELLM_EGRESS_TRUSTED_NETWORKS: '["172.16.0.0/12","192.168.0.0/16","10.0.0.0/8"]'
       LITELLM_MASTER_KEY: sk-quality-policy-master-key
       LITELLM_SALT_KEY: sk-quality-policy-stable-salt
       STORE_MODEL_IN_DB: "True"
@@ -399,13 +358,18 @@ services:
       - ./infra/litellm:/etc/dramaforge-litellm:ro
     command: ["--config", "/etc/dramaforge-litellm/policy-quality-config.yaml", "--port", "4000", "--num_workers", "1"]
     depends_on:
-      litellm-policy-network-quality:
+      litellm-db-quality:
+        condition: service_healthy
+      litellm-mock-quality:
+        condition: service_started
+      litellm-quality:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness')"]
       interval: 3s
       timeout: 3s
       retries: 40
+      start_period: 180s
 
 networks:
   institution-quality:

@@ -1,4 +1,4 @@
-"""Resident transactional-Outbox dispatcher for the Compose runtime."""
+"""Resident transactional-Outbox dispatcher for the worker runtime."""
 
 from __future__ import annotations
 
@@ -78,21 +78,16 @@ async def _recover_providers_forever() -> None:
 async def run_forever() -> None:
     """Own production scheduling, recovery and independent local source processing."""
     worker_id = f"outbox-dispatcher:{socket.gethostname()}"
-    from app.runtime.resources import close_runtime_resources
-
-    try:
-        mode = get_settings().runtime_admission_mode
-        record_ready("dispatcher")
-        if mode == "maintenance":
-            await asyncio.Event().wait()
-            return
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(_recover_providers_forever(), name="provider-recovery")
-            if mode == "normal":
-                tasks.create_task(_dispatch_forever(worker_id=worker_id), name="outbox-dispatch")
-                tasks.create_task(_process_sources_forever(), name="project-source-processing")
-    finally:
-        await close_runtime_resources()
+    mode = get_settings().runtime_admission_mode
+    record_ready("dispatcher")
+    if mode == "maintenance":
+        await asyncio.Event().wait()
+        return
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(_recover_providers_forever(), name="provider-recovery")
+        if mode == "normal":
+            tasks.create_task(_dispatch_forever(worker_id=worker_id), name="outbox-dispatch")
+            tasks.create_task(_process_sources_forever(), name="project-source-processing")
 
 
 async def _process_sources_forever() -> None:
@@ -110,13 +105,3 @@ async def _process_sources_forever() -> None:
         except Exception as exc:
             logger.warning("Source processing scan unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(5)
-
-
-def main() -> int:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    asyncio.run(run_forever())
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

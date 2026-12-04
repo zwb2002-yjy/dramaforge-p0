@@ -9,7 +9,3 @@ async def close_runtime_resources() -> None:
         await close_provider_http_pools()
     finally:
         await close_queue_pools()
-
-
-async def shutdown_runtime_resources(ctx: dict[str, object]) -> None:
-    await close_runtime_resources()

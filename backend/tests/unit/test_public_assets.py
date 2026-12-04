@@ -148,10 +148,10 @@ def test_public_asset_http_reads_and_links(api):
     import asyncio
     from uuid import UUID
 
+    from app.access.guard import select_access_scope
     from app.access.models import Project as ProjectModel
     from app.access.models import User as UserModel
     from app.access.models import Workspace as WorkspaceModel
-    from app.shared.db import set_rls_context
     from app.shared.security import CSRF_HEADER
     from test_director_turn_api import _csrf, _project, _register
 
@@ -167,7 +167,7 @@ def test_public_asset_http_reads_and_links(api):
             owner = await session.get(UserModel, ws.owner_user_id)
             assert owner is not None
             session.info["selected_workspace_id"] = UUID(workspace)
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=owner.id,
                 workspace_id=ws.id,
@@ -240,10 +240,10 @@ def test_public_content_preview_and_ranges(api, monkeypatch):
     import asyncio
     from uuid import UUID
 
+    from app.access.guard import select_access_scope
     from app.access.models import Project as ProjectModel
     from app.access.models import User as UserModel
     from app.access.models import Workspace as WorkspaceModel
-    from app.shared.db import set_rls_context
     from app.shared.security import CSRF_HEADER
     from app.storage.minio_store import InMemoryObjectStore
     from test_director_turn_api import _csrf, _project, _register
@@ -265,7 +265,7 @@ def test_public_content_preview_and_ranges(api, monkeypatch):
             owner = await session.get(UserModel, ws.owner_user_id)
             assert owner is not None
             session.info["selected_workspace_id"] = UUID(workspace)
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=owner.id,
                 workspace_id=ws.id,
@@ -324,10 +324,10 @@ def test_project_use_content_reads_through_the_link(api, monkeypatch):
     import asyncio
     from uuid import UUID
 
+    from app.access.guard import select_access_scope
     from app.access.models import Project as ProjectModel
     from app.access.models import User as UserModel
     from app.access.models import Workspace as WorkspaceModel
-    from app.shared.db import set_rls_context
     from app.shared.security import CSRF_HEADER
     from app.storage.minio_store import InMemoryObjectStore
     from test_director_turn_api import _csrf, _project, _register
@@ -349,7 +349,7 @@ def test_project_use_content_reads_through_the_link(api, monkeypatch):
             owner = await session.get(UserModel, ws.owner_user_id)
             assert owner is not None
             session.info["selected_workspace_id"] = UUID(workspace)
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=owner.id,
                 workspace_id=ws.id,

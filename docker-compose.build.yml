@@ -1,5 +1,5 @@
 services:
-  migrate: &backend-build
+  api: &backend-build
     image: ${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}
     build:
       context: ./backend
@@ -8,26 +8,16 @@ services:
         DRAMAFORGE_VERSION: ${DRAMAFORGE_VERSION:-0.1.0}
         DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
 
-  api:
+  worker:
     <<: *backend-build
 
-  litellm-network:
-    <<: *backend-build
-
-  dispatcher:
-    <<: *backend-build
-
-  worker-default:
-    <<: *backend-build
-
-  worker-heavy:
-    <<: *backend-build
-
-  worker-director:
-    <<: *backend-build
-
-  maintenance:
-    <<: *backend-build
+  litellm:
+    image: ${DRAMAFORGE_PROXY_IMAGE:-dramaforge-proxy:dev}
+    build:
+      context: ./infra/litellm
+      args:
+        DRAMAFORGE_VERSION: ${DRAMAFORGE_VERSION:-0.1.0}
+        DRAMAFORGE_SOURCE_COMMIT: ${DRAMAFORGE_SOURCE_COMMIT:?Set the exact source commit}
 
   frontend:
     image: ${DRAMAFORGE_FRONTEND_IMAGE:-dramaforge-frontend:dev}

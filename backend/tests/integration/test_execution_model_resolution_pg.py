@@ -14,6 +14,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.execution.models import GraphNode, NodeRun
 from app.production.models import GraphVersion, ProductionGraph, definition_hash
@@ -23,7 +24,6 @@ from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.model_resolution import ExecutionModelResolver
 from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.security.models import EncryptedProviderCredential
-from app.shared.db import set_rls_context
 from pg_support import available, database_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -69,7 +69,7 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     workspace = Workspace(owner_user_id=user.id, name=f"Execution resolution {suffix}")
     pg_session.add(workspace)
     await pg_session.flush()
-    await set_rls_context(pg_session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(pg_session, user_id=user.id, workspace_id=workspace.id)
 
     project = Project(
         workspace_id=workspace.id,
@@ -79,7 +79,7 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     )
     pg_session.add(project)
     await pg_session.flush()
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=user.id,
         workspace_id=workspace.id,

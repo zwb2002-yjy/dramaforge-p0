@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
-from app.api.v1 import research as research_api
+from app.api.v1 import knowledge as research_api
 from app.assets.project_files import ProjectFileService
 from app.assets.research_analysis import ResearchAnalysisService
 from app.assets.source_models import SourceFragment
@@ -380,7 +380,7 @@ def test_http_acceptance_creates_turn_and_rejects_drift(api, monkeypatch):
 
     client, factory = api
     store = InMemoryObjectStore()
-    monkeypatch.setattr("app.api.v1.project_files.get_object_store", lambda: store)
+    monkeypatch.setattr("app.api.v1.knowledge.get_object_store", lambda: store)
     workspace = _register(client)
     project = _project(client, workspace, "Accept")
 

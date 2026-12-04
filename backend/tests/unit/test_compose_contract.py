@@ -68,110 +68,35 @@ def test_auth_gateway_gate_uses_deployed_config_and_remains_private() -> None:
     # This contract owns the deployed gateway config and private test topology.
 
 
-def test_compose_defines_required_boot0_services() -> None:
-    data = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
-    services = data["services"]
-    for name in (
-        "postgres",
-        "redis",
-        "minio",
-        "migrate",
-        "api",
-        "dispatcher",
-        "worker-default",
-        "worker-heavy",
-        "worker-director",
-        "frontend",
-        "database-bootstrap",
-        "maintenance",
-    ):
-        assert name in services, f"missing service: {name}"
-    assert "healthcheck" in services["postgres"]
-    assert "healthcheck" in services["redis"]
-    assert "healthcheck" in services["minio"]
-    for name in ("postgres", "redis", "minio", "litellm-db", "litellm"):
-        assert services[name]["restart"] == "unless-stopped"
-    for name in ("postgres", "redis", "minio", "litellm-db"):
-        assert services[name]["healthcheck"]["start_period"]
-    provider_env = {
-        "AGNES_ENABLED",
-        "AGNES_API_KEY",
-        "AGNES_BASE_URL",
-        "AGNES_IMAGE_MODEL",
-        "AGNES_VIDEO_MODEL",
-        "AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS",
-        "AGNES_MAX_CONCURRENT_SUBMISSIONS",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "LITELLM_GATEWAY_URL",
-        "LITELLM_API_KEY",
-        "LITELLM_LOGICAL_MODELS",
-    }
-    for name in ("api", "worker-default", "worker-heavy"):
-        env = services[name]["environment"]
-        assert provider_env <= set(env), f"missing runtime provider config in {name}"
-        assert "DRAMAFORGE_SOURCE_COMMIT" in env
-        assert "DATABASE_SSL" in env
-    assert "ARQ_HEAVY_MAX_JOBS" in services["worker-heavy"]["environment"]
-    assert services["dispatcher"]["command"] == ["python", "-m", "app.workers.dispatcher"]
-    for kind in ("default", "heavy"):
-        # Keep startup validation before the queue and hand PID 1 to Arq for stop signals.
-        assert services[f"worker-{kind}"]["command"] == [
-            "sh",
-            "-c",
-            f"python -m app.workers.main {kind} && exec arq app.workers.{kind}.WorkerSettings",
-        ]
-    externally_published = {
-        name: service.get("ports", []) for name, service in services.items()
-    }
-    assert externally_published["frontend"] == [
+def test_compose_defines_seven_healthy_services_and_one_public_gateway() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    assert set(services) == {"postgres", "redis", "minio", "litellm", "api", "worker", "frontend"}
+    assert all(service["restart"] == "unless-stopped" for service in services.values())
+    assert all(service["healthcheck"] for service in services.values())
+    assert {name for name, service in services.items() if service.get("ports")} == {"frontend"}
+    assert services["frontend"]["ports"] == [
         "${DRAMAFORGE_BIND_ADDRESS:-127.0.0.1}:${DRAMAFORGE_PORT:-8080}:8080"
     ]
-    assert all(
-        not ports for name, ports in externally_published.items() if name != "frontend"
-    )
-    assert services["frontend"]["depends_on"]["api"]["condition"] == "service_healthy"
-    assert data["name"] == "dramaforge-dev"
-    assert services["frontend"]["image"] == "${DRAMAFORGE_FRONTEND_IMAGE:-dramaforge-frontend:dev}"
-    assert services["frontend"]["read_only"] is True
-    assert services["frontend"]["cap_drop"] == ["ALL"]
-    for name in ("api", "dispatcher", "worker-default", "worker-heavy", "worker-director"):
-        env = services[name]["environment"]
-        assert env["PROVIDER_BASE_URL_ALLOW_PRIVATE"] == "${PROVIDER_BASE_URL_ALLOW_PRIVATE:-false}"
-        assert env["PROVIDER_TRUSTED_HTTP_NETWORKS"] == "${PROVIDER_TRUSTED_HTTP_NETWORKS:-}"
-        condition = services[name]["depends_on"]["database-bootstrap"]["condition"]
-        assert condition == "service_completed_successfully"
-        assert services[name]["depends_on"]["postgres"]["condition"] == "service_healthy"
-        assert services[name]["restart"] == "unless-stopped"
-        assert services[name]["security_opt"] == ["no-new-privileges:true"]
+    for name in ("api", "worker", "frontend"):
         assert services[name]["cap_drop"] == ["ALL"]
-        assert "healthcheck" in services[name]
-        assert services[name]["image"] == "${DRAMAFORGE_BACKEND_IMAGE:-dramaforge-backend:dev}"
-    # Every service that imports app.config in production must receive the
-    # generated secrets that settings validation checks. worker-director builds
-    # full Settings at import (RedisSettings.from_dsn(get_settings())), so a
-    # missing WORKER_TOKEN makes it restart-loop on a fresh install.
-    for name in ("api", "worker-default", "worker-heavy", "worker-director"):
-        env = services[name]["environment"]
-        assert "WORKER_TOKEN" in env, f"{name} cannot validate production settings"
-        assert "SESSION_SECRET" in env, f"{name} cannot validate production settings"
-    maintenance = services["maintenance"]
-    assert maintenance["profiles"] == ["maintenance"]
-    assert maintenance["entrypoint"] == [
-        "python",
-        "/workspace/scripts/p0_backup_restore.py",
-    ]
-    assert maintenance["environment"]["DATABASE_URL"].startswith(
-        "postgresql+asyncpg://${POSTGRES_USER"
-    )
-    dockerfile = (REPO_ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
-    assert "postgresql-client" in dockerfile
-    # Maintenance mounts the repository read-only and must prove the actual
-    # mounted source identity instead of trusting an environment override.
-    assert "git" in dockerfile
-    # GPU/ComfyUI must not be in the default compose file.
-    assert "comfyui" not in services
+        assert services[name]["security_opt"] == ["no-new-privileges:true"]
+    assert services["frontend"]["read_only"] is True
+    assert services["frontend"]["depends_on"]["api"]["condition"] == "service_healthy"
+    assert services["worker"]["depends_on"]["api"]["condition"] == "service_healthy"
+    assert "app.prepare_database && exec uvicorn" in services["api"]["command"][-1]
+    assert services["worker"]["command"] == ["python", "-m", "app.workers.supervisor"]
+    for service in ("api", "worker"):
+        assert "litellm" not in services[service]["depends_on"]
+        env = services[service]["environment"]
+        for key in (
+            "AGNES_ENABLED", "AGNES_API_KEY", "AGNES_BASE_URL", "AGNES_IMAGE_MODEL",
+            "AGNES_VIDEO_MODEL", "AGNES_IMAGE_REQUEST_TIMEOUT_SECONDS",
+            "AGNES_MAX_CONCURRENT_SUBMISSIONS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+            "PROVIDER_BASE_URL_ALLOW_PRIVATE", "PROVIDER_TRUSTED_HTTP_NETWORKS",
+            "DATABASE_SSL", "DRAMAFORGE_SOURCE_COMMIT", "BYOK_KEYRING", "BYOK_PRIMARY_KEY_VERSION",
+        ):
+            assert key in env
+    assert "ARQ_HEAVY_MAX_JOBS" in services["worker"]["environment"]
 
 
 def test_release_compose_never_builds_on_the_user_machine() -> None:
@@ -182,49 +107,19 @@ def test_release_compose_never_builds_on_the_user_machine() -> None:
         assert ":latest" not in service["image"]
 
 
-def test_director_worker_has_independent_queue_and_no_api_dependency() -> None:
+def test_director_queue_preserves_its_own_priority_and_cron_schedule() -> None:
     from app.workers.default import WorkerSettings as ProductionWorker
     from app.workers.director import WorkerSettings as DirectorWorker
 
-    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
-    director = services["worker-director"]
-    assert director["command"] == ["arq", "app.workers.director.WorkerSettings"]
-    assert "DIRECTOR_QUEUE_NAME" in director["environment"]
-    assert "DIRECTOR_RUNTIME_ENGINE" in director["environment"]
-    checkpoint_dsn = director["environment"]["DIRECTOR_CHECKPOINT_DATABASE_URL"]
-    assert "DIRECTOR_CHECKPOINT_USER" in checkpoint_dsn
-    assert "DIRECTOR_CHECKPOINT_PASSWORD" in checkpoint_dsn
-    assert "POSTGRES_APP_PASSWORD" not in checkpoint_dsn
-    assert "worker-director" not in services["api"]["depends_on"]
-    assert "worker-director" not in services["worker-default"]["depends_on"]
-    api_checkpoint_dsn = services["api"]["environment"][
-        "DIRECTOR_CHECKPOINT_DATABASE_URL"
-    ]
-    assert "DIRECTOR_CHECKPOINT_USER" in api_checkpoint_dsn
-    assert "DIRECTOR_CHECKPOINT_PASSWORD" in api_checkpoint_dsn
-    assert "POSTGRES_APP_PASSWORD" not in api_checkpoint_dsn
-    assert "WORKER_KIND" not in services["worker-default"]["environment"]
-    assert "WORKER_KIND" not in services["worker-heavy"]["environment"]
     assert DirectorWorker.queue_name != ProductionWorker.queue_name
     assert not any("director" in function.__name__ for function in ProductionWorker.functions)
     assert ProductionWorker.on_startup is not DirectorWorker.on_startup
     assert not getattr(ProductionWorker, "cron_jobs", ())
-    assert "build" in yaml.safe_load(BUILD_COMPOSE.read_text(encoding="utf-8"))[
-        "services"
-    ]["worker-director"]
 
 
 def test_source_build_is_explicit_and_offline_mode_never_pulls() -> None:
     build_services = yaml.safe_load(BUILD_COMPOSE.read_text(encoding="utf-8"))["services"]
-    for name in (
-        "migrate",
-        "api",
-        "dispatcher",
-        "worker-default",
-        "worker-heavy",
-        "maintenance",
-        "frontend",
-    ):
+    for name in ("api", "worker", "litellm", "frontend"):
         assert "build" in build_services[name]
 
     release_services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
@@ -255,7 +150,7 @@ def test_development_override_exposes_infrastructure_debug_ports_only() -> None:
     assert services["postgres"]["ports"] == ["127.0.0.1:5432:5432"]
     assert services["redis"]["ports"] == ["127.0.0.1:6379:6379"]
     assert services["minio"]["ports"] == ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
-    assert services["litellm-network"]["ports"] == ["127.0.0.1:4000:4000"]
+    assert services["litellm"]["ports"] == ["127.0.0.1:4000:4000"]
     assert "frontend" not in services
 
 
@@ -310,27 +205,14 @@ def test_compose_requires_unique_runtime_secrets_and_disables_public_registratio
         assert api_env[name].startswith(f"${{{name}:?")
     assert api_env["PUBLIC_REGISTRATION_ENABLED"] == "${PUBLIC_REGISTRATION_ENABLED:-false}"
     assert api_env["SESSION_COOKIE_SECURE"] == "${SESSION_COOKIE_SECURE:-false}"
-    for service_name in ("migrate", "api", "dispatcher", "worker-default", "worker-heavy"):
-        service_env = services[service_name]["environment"]
-        assert service_env["BYOK_FERNET_KEY"].startswith("${BYOK_FERNET_KEY:?")
-        assert service_env["WORKER_TOKEN"].startswith("${WORKER_TOKEN:?")
-        assert service_env["APP_ENV"] == "${APP_ENV:-development}"
-    assert services["postgres"]["environment"]["POSTGRES_PASSWORD"].startswith(
-        "${POSTGRES_PASSWORD:?"
-    )
-    bootstrap = services["database-bootstrap"]
-    assert bootstrap["depends_on"]["migrate"]["condition"] == (
-        "service_completed_successfully"
-    )
-    assert bootstrap["environment"]["POSTGRES_APP_PASSWORD"].startswith(
-        "${POSTGRES_APP_PASSWORD:?"
-    )
-    assert "DIRECTOR_CHECKPOINT_PASSWORD" in bootstrap["environment"]
-    for name in ("api", "dispatcher", "worker-default", "worker-heavy"):
-        dsn = services[name]["environment"]["DATABASE_URL"]
-        assert "POSTGRES_APP_USER" in dsn
-        assert "POSTGRES_APP_PASSWORD" in dsn
-        assert "POSTGRES_PASSWORD" not in dsn
+    for service_name in ("api", "worker"):
+        env = services[service_name]["environment"]
+        assert env["BYOK_FERNET_KEY"].startswith("${BYOK_FERNET_KEY:?")
+        assert env["WORKER_TOKEN"].startswith("${WORKER_TOKEN:?")
+        assert "POSTGRES_APP_PASSWORD" in env["DATABASE_URL"]
+        assert "POSTGRES_PASSWORD" not in env["DATABASE_URL"]
+    for name in ("POSTGRES_PASSWORD", "POSTGRES_APP_PASSWORD", "LITELLM_DB_PASSWORD"):
+        assert services["postgres"]["environment"][name].startswith("${" + name + ":?")
     assert services["minio"]["environment"]["MINIO_ROOT_PASSWORD"].startswith(
         "${MINIO_ROOT_PASSWORD:?"
     )
@@ -361,26 +243,19 @@ def test_retired_text_settings_are_not_deployment_inputs() -> None:
 def test_proxy_owns_a_restricted_network_namespace_and_persistent_salt() -> None:
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     proxy = services["litellm"]
-    guard = services["litellm-network"]
-    assert proxy["network_mode"] == "service:litellm-network"
+    assert "network_mode" not in proxy
+    # Docker's root init lacks CAP_KILL after the entrypoint switches user.
+    assert not proxy.get("init")
     assert proxy["cap_drop"] == ["ALL"]
-    assert guard["cap_add"] == ["NET_ADMIN"]
-    assert guard["read_only"] is True
-    assert guard["environment"]["LITELLM_PINNED_HOSTS_FILE"] == "/run/litellm-pins/hosts"
-    assert "litellm_pinned_hosts:/run/litellm-pins" in guard["volumes"]
-    assert {
-        "type": "volume",
-        "source": "litellm_pinned_hosts",
-        "target": "/etc/hosts",
-        "read_only": True,
-        "volume": {"subpath": "hosts"},
-    } in proxy["volumes"]
-    assert proxy["depends_on"]["litellm-network"]["condition"] == "service_healthy"
+    assert set(proxy["cap_add"]) == {"NET_ADMIN", "SETPCAP", "SETUID", "SETGID"}
+    assert proxy["depends_on"]["postgres"]["condition"] == "service_healthy"
+    assert proxy["environment"]["DATABASE_URL"].endswith("@postgres:5432/litellm")
+    assert proxy["environment"]["LITELLM_EGRESS_ALLOWED_ORIGINS"].endswith(":-[]}")
     assert proxy["environment"]["LITELLM_SALT_KEY"].startswith("${LITELLM_SALT_KEY:?")
     assert proxy["environment"]["STORE_MODEL_IN_DB"] == "True"
-    assert "@sha256:" in proxy["image"]
+    assert "@sha256:" in (REPO_ROOT / "infra/litellm/Dockerfile").read_text()
     assert "HTTP_PROXY" not in proxy["environment"]
-    for name in ("api", "worker-default", "worker-heavy", "worker-director"):
+    for name in ("api", "worker"):
         assert "LITELLM_MASTER_KEY" not in services[name]["environment"]
         assert "LITELLM_SALT_KEY" not in services[name]["environment"]
 
@@ -393,11 +268,11 @@ def test_text_dispatchers_get_the_internal_data_plane_and_quality_tests_stay_off
     offline = quality["backend-quality"]["environment"]
     assert offline["AGNES_ENABLED"] == "false"
     assert offline["LITELLM_GATEWAY_URL"] == "" and offline["LITELLM_API_KEY"] == ""
-    director = runtime["worker-director"]["environment"]
-    assert director["AGNES_ENABLED"] == "false" and "LITELLM_MODEL_ADMIN_KEY" not in director
+    director = runtime["worker"]["environment"]
+    assert "LITELLM_MODEL_ADMIN_KEY" not in director
     for key in ("BYOK_FERNET_KEY", "BYOK_KEYRING", "BYOK_PRIMARY_KEY_VERSION"):
         assert director[key] == runtime["api"]["environment"][key]
-    for name in ("api", "worker-default", "worker-heavy", "worker-director"):
+    for name in ("api", "worker"):
         env = runtime[name]["environment"]
         assert env["LITELLM_GATEWAY_URL"] == "${LITELLM_GATEWAY_URL:-http://litellm:4000}"
         assert env["LITELLM_API_KEY"] == "${LITELLM_API_KEY:-}"

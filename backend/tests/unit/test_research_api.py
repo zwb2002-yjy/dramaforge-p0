@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from app.api.v1 import project_files
+from app.api.v1 import knowledge as project_files
 from app.shared.security import CSRF_HEADER
 from app.storage.minio_store import InMemoryObjectStore
 from app.workers.project_files import process_project_files

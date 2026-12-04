@@ -574,7 +574,7 @@ def test_batch_preview_and_todo_fail_closed_before_dispatch(
 
 
 def test_batch_dispatch_contract_bounds_operation_count_without_money() -> None:
-    from app.api.v1.batch_production import BatchProductionDispatchBody
+    from app.api.v1.production import BatchProductionDispatchBody
     from pydantic import ValidationError
 
     common = {

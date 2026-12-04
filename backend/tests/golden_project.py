@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import UUID
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Scene, Shot
 from app.assets.script_import import import_script
@@ -34,7 +35,6 @@ from app.production.models import (
     definition_hash,
 )
 from app.production.repair_service import RepairService
-from app.shared.db import set_rls_context
 from app.shared.security import hash_password
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -207,7 +207,7 @@ async def seed_golden_project(session: AsyncSession, *, suffix: str) -> GoldenPr
     workspace = Workspace(owner_user_id=user.id, name=f"Golden {suffix}")
     session.add(workspace)
     await session.flush()
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
     project = Project(
         workspace_id=workspace.id,
         name=f"Golden Professional Project {suffix}",
@@ -216,7 +216,7 @@ async def seed_golden_project(session: AsyncSession, *, suffix: str) -> GoldenPr
     )
     session.add(project)
     await session.flush()
-    await set_rls_context(
+    await select_access_scope(
         session, user_id=user.id, workspace_id=workspace.id, project_id=project.id
     )
 

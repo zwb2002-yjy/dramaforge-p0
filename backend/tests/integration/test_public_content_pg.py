@@ -12,9 +12,7 @@ from app.assets.public_assets import (
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import SourceUseRevision
 from app.execution.models import Artifact
-from app.shared.db import set_rls_context
 from app.storage.minio_store import reset_object_store_for_tests
-from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
@@ -181,13 +179,12 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
                 archived = await db.get(Project, source.id)
                 archived.deleted_at = datetime.now(UTC)
                 await db.commit()
-        # Prove the positive response did not rely on the API role seeing private artifacts.
-        async with agent.factory() as db:
-            assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
-            await set_rls_context(
-                db, user_id=owner.id, workspace_id=dest.workspace_id, project_id=dest.id
-            )
-            assert await db.scalar(select(Artifact.id).where(Artifact.id == artifact.id)) is None
+        private_url = f"/api/v1/projects/{dest.id}/artifacts/{artifact.id}/content"
+        before = list(accesses)
+        for private_headers in (headers, {**headers, "Range": "bytes=1-3"}):
+            private = await agent.client.get(private_url, headers=private_headers)
+            assert private.status_code == 404 and "object_key" not in private.text
+        assert accesses == before
         for url in paths:
             head = await agent.client.head(url, headers=headers)
             assert head.status_code == 200 and head.headers["Content-Length"] == str(len(payload))

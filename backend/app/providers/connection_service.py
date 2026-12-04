@@ -11,10 +11,12 @@ from uuid import UUID
 
 import httpx
 from PIL import Image, UnidentifiedImageError
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import ProjectAccessGuard, require_workspace_scope
 from app.access.models import Project, User
+from app.access.work_scopes import select_artifact_scope
 from app.config import Settings, get_settings
 from app.consistency.identity_policy import identity_evidence_policy_snapshot
 from app.execution.models import Artifact, GraphEdge, GraphNode, NodeRun, ProviderOperation
@@ -49,7 +51,6 @@ from app.security.credentials import (
     store_credential,
 )
 from app.security.models import EncryptedProviderCredential
-from app.shared.db import set_artifact_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.storage.minio_store import get_object_store
 
@@ -103,6 +104,7 @@ class ProviderConnectionService:
         base_url: str | None = None,
         auth_mode: str = "bearer",
     ) -> ProviderConnection:
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         plugin = _resolve_plugin(provider_type, protocol_profile)
         secret = (api_key or "").strip()
         if auth_mode not in plugin.auth_modes or (auth_mode == "none" and secret):
@@ -151,6 +153,7 @@ class ProviderConnectionService:
         return connection
 
     async def list_connections(self, *, workspace_id: UUID) -> list[ProviderConnection]:
+        require_workspace_scope(self._session, workspace_id)
         return list(
             (
                 await self._session.execute(
@@ -170,6 +173,7 @@ class ProviderConnectionService:
         connection_id: UUID,
         for_update: bool = False,
     ) -> ProviderConnection:
+        require_workspace_scope(self._session, workspace_id)
         statement = select(ProviderConnection).where(
             ProviderConnection.id == connection_id,
             ProviderConnection.workspace_id == workspace_id,
@@ -289,6 +293,7 @@ class ProviderConnectionService:
         base_url: str | None = None,
         protocol_profile: str | None = None,
     ) -> ProviderConnection:
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         connection = await self.get_connection(
             workspace_id=workspace_id,
             connection_id=connection_id,
@@ -385,6 +390,7 @@ class ProviderConnectionService:
         actor: User,
         api_key: str,
     ) -> ProviderConnection:
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         connection = await self.get_connection(
             workspace_id=workspace_id,
             connection_id=connection_id,
@@ -548,6 +554,7 @@ class ProviderConnectionService:
         remote_task_id: str | None = None,
         remote_query_kind: str | None = None,
     ) -> ProviderCapabilityEvidence:
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         scoped_connection = await self.get_connection(
             workspace_id=workspace_id, connection_id=connection_id
         )
@@ -957,7 +964,7 @@ class ProviderConnectionService:
         workspace_id: UUID,
         artifact_id: UUID,
     ) -> tuple[Artifact, bytes]:
-        scope = await set_artifact_rls_context(
+        scope = await select_artifact_scope(
             self._session,
             artifact_id=artifact_id,
             expected_workspace_id=workspace_id,
@@ -1049,6 +1056,7 @@ class ProviderConnectionService:
         enabled: bool,
         capability_contract_id: UUID | None = None,
     ) -> ProviderModelBinding:
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         connection = await self.get_connection(
             workspace_id=workspace_id, connection_id=connection_id
         )
@@ -1193,7 +1201,7 @@ class ProviderConnectionService:
         """Read successful, materialized results on this exact current revision.
 
         Directory/probe/quality flags never substitute actual production facts.
-        Reuse project RLS for each owned project; no separate truth writer or privileged reader.
+        The evidence query is bounded to projects in the authorized workspace.
         """
         connection = await self.get_connection(
             workspace_id=workspace_id, connection_id=connection_id
@@ -1241,37 +1249,7 @@ class ProviderConnectionService:
             )
             .distinct()
         )
-        if self._session.get_bind().dialect.name != "postgresql":
-            return revision.id, set(await self._session.scalars(statement))
-        # Production facts are project-scoped even on a workspace settings page.
-        # Enumerate only projects already visible to this request's user/workspace
-        # and vary only project_id; never replace its user/workspace or bypass RLS.
-        project_ids = list(
-            await self._session.scalars(
-                select(Project.id).where(
-                    Project.workspace_id == workspace_id, Project.deleted_at.is_(None)
-                )
-            )
-        )
-        original_project = await self._session.scalar(
-            text("SELECT current_setting('app.current_project_id', true)")
-        )
-        verified: set[UUID] = set()
-        try:
-            for project_id in project_ids:
-                await self._session.execute(
-                    text("SELECT set_config('app.current_project_id', :project, true)"),
-                    {"project": str(project_id)},
-                )
-                verified.update(
-                    await self._session.scalars(statement.where(Project.id == project_id))
-                )
-        finally:
-            await self._session.execute(
-                text("SELECT set_config('app.current_project_id', :project, true)"),
-                {"project": original_project or ""},
-            )
-        return revision.id, verified
+        return revision.id, set(await self._session.scalars(statement))
 
     async def list_capability_evidence(
         self,
@@ -1407,6 +1385,7 @@ class ProviderConnectionService:
         artifact_id: UUID,
         actor: User,
     ) -> ProviderQualityEvidence:
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         await self.get_connection(
             workspace_id=workspace_id,
             connection_id=connection_id,
@@ -1435,6 +1414,7 @@ class ProviderConnectionService:
             or node is None
             or project is None
             or project.workspace_id != workspace_id
+            or project.deleted_at is not None
             or run.status not in {"completed", "cached"}
             or run.result_artifact_id != artifact.id
             or artifact.project_id != run.project_id

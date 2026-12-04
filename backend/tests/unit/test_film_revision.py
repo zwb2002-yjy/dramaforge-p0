@@ -26,7 +26,12 @@ def base() -> FilmRevisionBase:
 async def test_approved_story_updates_write_only_changed_fields_and_preserve_original_receipts(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.api.v1.scripts import ShotCanvasUpdateBody, update_shot_canvas
+    from app.api.schemas.storyboard import (
+        ShotCanvasUpdateBody,
+    )
+    from app.api.v1.storyboard import (
+        update_shot_canvas,
+    )
     from app.assets.models import ScriptDocument
     from app.contracts.film_story_updates import FilmStoryUpdate, ShotStoryText
     from app.director.agent_sources import AgentSourceBasis, read_formal_story_refs

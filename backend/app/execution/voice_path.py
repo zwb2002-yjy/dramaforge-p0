@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.work_scopes import select_node_run_scope
 from app.assets.voice import VoiceExecutionSpec
 from app.contracts.production_film import PlannedMediaSourceProof
 from app.execution.artifact_lineage import get_or_create_artifact
@@ -25,7 +26,6 @@ from app.execution.branches import is_retired_experiment_run
 from app.execution.models import GraphNode, NodeRun, ProviderOperation
 from app.providers.voice_config import voice_identity
 from app.providers.voice_runtime import get_voice_adapter
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import AppError, ProviderTaskCancelledError, ValidationAppError
 from app.storage.minio_store import ObjectStore
 
@@ -151,7 +151,7 @@ async def execute_voice_node_run(
     # The worker establishes the node-run scope with SET LOCAL.  That scope is
     # cleared by the operation commit, so restore it before inserting the WAV
     # Artifact and updating the operation/run lineage.
-    if await set_node_run_rls_context(session, node_run_id=run.id) is None:
+    if await select_node_run_scope(session, node_run_id=run.id) is None:
         raise ValidationAppError("voice node ownership context unavailable")
 
     # A cancellation committed while the operation row was being written wins

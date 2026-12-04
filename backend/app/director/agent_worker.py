@@ -14,13 +14,13 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.work_scopes import resolve_agent_turn_scope
 from app.config import Settings, get_settings
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_service import DirectorAgentService
 from app.director.runtime.checkpoint import scoped_checkpointer
-from app.shared.db import resolve_agent_turn_rls_scope
 
 ACCEPTED_STATUSES = frozenset({"queued"})
 
@@ -37,7 +37,7 @@ async def execute_accepted_agent_turn(
     """Execute one accepted Turn, or report why it is not this worker's to run."""
 
     async with factory() as session:
-        scope = await resolve_agent_turn_rls_scope(session, turn_id=turn_id)
+        scope = await resolve_agent_turn_scope(session, turn_id=turn_id)
     if scope is None:
         return {"status": "missing", "turn_id": str(turn_id)}
     service = DirectorAgentService(

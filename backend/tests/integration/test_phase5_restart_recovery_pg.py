@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import User, Workspace
 from app.access.projects import ProjectService
 from app.config import Settings, clear_settings_cache
@@ -57,7 +58,6 @@ from app.providers.runtime import (
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.runtime.scheduler import NodeRunScheduler, WorkerRuntime
 from app.security.credentials import store_credential
-from app.shared.db import set_rls_context
 from app.shared.enums import OutboxStatus
 from app.shared.security import hash_password
 from app.storage.minio_store import reset_object_store_for_tests
@@ -113,7 +113,7 @@ async def _project(session: AsyncSession) -> tuple[User, UUID, UUID]:
     workspace = Workspace(owner_user_id=user.id, name=f"P5Org-{suffix}")
     session.add(workspace)
     await session.flush()
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
     project = await ProjectService(session).create_project(
         work_type="serial_comic",
         workspace_id=workspace.id,
@@ -122,7 +122,7 @@ async def _project(session: AsyncSession) -> tuple[User, UUID, UUID]:
         actor=user,
     )
     await session.commit()
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=user.id,
         workspace_id=workspace.id,
@@ -527,7 +527,7 @@ async def test_worker_restart_requeues_resumable_unified_run_pg(
 
     # Re-open a fresh session: admission must preserve the running facts and identity.
     async with factory() as observer:
-        await set_rls_context(
+        await select_access_scope(
             observer,
             user_id=user.id,
             workspace_id=workspace_id,
@@ -580,9 +580,7 @@ async def test_api_restart_outbox_reenqueues_pending_node_run_pg(
     redis_url = os.environ["TEST_DIRECTOR_REDIS_URL"]
     await _create_database(dbname)
     admin = create_async_engine(_async_url(dbname))
-    runtime = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    runtime = create_async_engine(_async_url(dbname))
     factory = async_sessionmaker(runtime, expire_on_commit=False)
     redis = None
     job_id = None
@@ -610,7 +608,7 @@ async def test_api_restart_outbox_reenqueues_pending_node_run_pg(
             await seeder.commit()
         scope = dict(user_id=user.id, workspace_id=workspace_id, project_id=project_id)
         async with factory() as api_session:
-            await set_rls_context(api_session, **scope)
+            await select_access_scope(api_session, **scope)
             with monkeypatch.context() as interrupted:
                 endpoint_enqueue = AsyncMock(side_effect=asyncio.CancelledError)
                 interrupted.setattr(NodeRunScheduler, "_enqueue_node_run", endpoint_enqueue)
@@ -620,7 +618,7 @@ async def test_api_restart_outbox_reenqueues_pending_node_run_pg(
         assert await redis.zscore(queue_name, job_id) is None
 
         async with factory() as observer:
-            await set_rls_context(observer, **scope)
+            await select_access_scope(observer, **scope)
             original = (await observer.scalars(select(OutboxEvent).where(
                 OutboxEvent.topic == "node_run.enqueue",
                 OutboxEvent.payload["node_run_id"].as_string() == str(run_id),
@@ -632,7 +630,7 @@ async def test_api_restart_outbox_reenqueues_pending_node_run_pg(
         await dispatch_once(worker_id="phase5-test-dispatcher")
 
         async with factory() as observer:
-            await set_rls_context(observer, **scope)
+            await select_access_scope(observer, **scope)
             published = await observer.get(OutboxEvent, event_row_id)
             assert published is not None and published.event_id == event_id
             assert published.status == OutboxStatus.PUBLISHED.value and published.attempt_count == 1

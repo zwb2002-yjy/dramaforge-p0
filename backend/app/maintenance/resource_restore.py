@@ -93,7 +93,9 @@ def _bucket_client(target: BucketTarget, owner: str) -> Minio:
 _CLAIM_KEY = ".dramaforge-restore-claim"
 
 
-def _runtime_posture(dsn: str, expected_db: str, admin: psycopg.Cursor[Any]) -> RolePosture:
+def _runtime_posture(
+    dsn: str, expected_db: str, proxy_db: str | None, admin: psycopg.Cursor[Any]
+) -> RolePosture:
     # An unprivileged app role cannot normally read pg_control_system().
     # Match its live backend PID + random application name in the already verified target DB.
     nonce = f"df-restore-{uuid4().hex}"
@@ -114,34 +116,28 @@ def _runtime_posture(dsn: str, expected_db: str, admin: psycopg.Cursor[Any]) -> 
         ):
             raise fail("RESTORE_RUNTIME_TARGET_MISMATCH")
         flags = admin.execute(
-            """
-            SELECT bool_or(rolsuper),bool_or(rolbypassrls) FROM pg_roles
-            WHERE pg_has_role(%s,oid,'MEMBER')
-        """,
-            (role,),
+            "SELECT bool_or(rolsuper OR rolcreatedb OR rolcreaterole) FROM pg_roles "
+            "WHERE pg_has_role(%s,oid,'MEMBER')", (role,),
         ).fetchone()
-        owns = admin.execute(
-            r"""
-            SELECT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            WHERE c.relkind IN ('r','p') AND n.nspname NOT LIKE 'pg\_%%'
-            AND n.nspname!='information_schema'
-            AND pg_has_role(%s,c.relowner,'MEMBER'))
-        """,
-            (role,),
+        owner = admin.execute(
+            "SELECT pg_has_role(%s, datdba, 'MEMBER') FROM pg_database WHERE datname=%s",
+            (role, expected_db),
         ).fetchone()
-        if not flags or not owns:
+        if not flags or not owner:
             raise fail("RESTORE_ROLE_UNKNOWN")
-        # Exercise the actual runtime grants, with no project selected.
-        hidden = runtime.execute("SELECT EXISTS (SELECT FROM projects)").fetchone()
-        if hidden != (False,):
-            raise fail("RESTORE_RUNTIME_RLS_FAILED")
-        return RolePosture(
-            role=role,
-            is_superuser=bool(flags[0]),
-            bypass_rls=bool(flags[1]),
-            owns_tables=bool(owns[0]),
-        )
-
+        if (
+            proxy_db
+            and runtime.execute(
+                "SELECT has_database_privilege(current_user, %s, 'CONNECT')", (proxy_db,)
+            ).fetchone() != (False,)
+        ):
+            raise fail("RESTORE_PROXY_DB_EXPOSED")
+        # Verify table access with the running application's credential before
+        # performing the separate admin-only integrity inspection.
+        runtime.execute("SELECT id FROM projects LIMIT 1")
+        runtime.execute("SELECT id FROM node_runs LIMIT 1")
+        runtime.execute("SELECT 1 FROM director_runtime_checkpoints.checkpoints LIMIT 1")
+        return RolePosture(role=role, cluster_admin=bool(flags[0]), database_owner=bool(owner[0]))
 
 async def _verify_runtime_db(
     dsn: str,
@@ -180,7 +176,7 @@ async def _verify_runtime_db(
             recovery = await drill_recovery_state(session)
             if not recovery.passed:
                 raise fail("RESTORE_RECOVERY_STATE_FAILED")
-            return [*state.checked, "runtime_rls", *recovery.checks]
+            return [*state.checked, *recovery.checks]
     finally:
         await engine.dispose()
 
@@ -384,9 +380,13 @@ def restore_resources(
         checks = []
         if config.runtime_credential_ref:
             primary = mapped["primary"]
+            proxy = mapped["proxy"]
             posture = _runtime_posture(
                 _credential(config.runtime_credential_ref),
                 primary.target_database,
+                proxy.target_database
+                if proxy.target_server_identity == primary.target_server_identity
+                else None,
                 connections[primary.target_key],
             )
             checks = asyncio.run(

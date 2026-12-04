@@ -7,8 +7,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.work_scopes import select_node_run_scope
 from app.execution.models import Artifact, NodeRun
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import (
     ValidationAppError,
 )
@@ -49,7 +49,7 @@ async def _commit_terminal_failure(
     }
     await session.flush()
     await session.commit()
-    await set_node_run_rls_context(session, node_run_id=run.id)
+    await select_node_run_scope(session, node_run_id=run.id)
 
 
 async def _completed_result(

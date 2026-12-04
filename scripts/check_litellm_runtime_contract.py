@@ -73,11 +73,8 @@ def main() -> None:
 
         proxy = container("litellm-policy-quality")
         database = container("litellm-db-quality")
-        guard = container("litellm-policy-network-quality")
-        before_namespace = json.loads(run(["docker", "inspect", proxy]))[0]["HostConfig"][
-            "NetworkMode"
-        ]
-        assert before_namespace == f"container:{guard}"
+        before_namespace = run(["docker", "exec", proxy, "readlink", "/proc/self/ns/net"])
+
         identifier = str(uuid.uuid4())
         remote_dump = f"/tmp/quality-recovery-{identifier}.dump"
         alias = "quality-recovery-" + identifier
@@ -204,18 +201,12 @@ def main() -> None:
                 "--no-build",
                 "--force-recreate",
                 "--wait",
-                "litellm-policy-network-quality",
                 "litellm-policy-quality",
             ]
         )
         proxy = container("litellm-policy-quality")
-        guard = container("litellm-policy-network-quality")
-        after_namespace = json.loads(run(["docker", "inspect", proxy]))[0]["HostConfig"][
-            "NetworkMode"
-        ]
-        assert (
-            after_namespace == f"container:{guard}" and after_namespace != before_namespace
-        )
+        after_namespace = run(["docker", "exec", proxy, "readlink", "/proc/self/ns/net"])
+        assert after_namespace != before_namespace
         recreated = verify(proxy)
         assert [
             item["matching_upstream_requests"] for item in (original, restored, recreated)
