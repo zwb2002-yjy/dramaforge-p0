@@ -1334,6 +1334,26 @@ async def prepare_media_submission(
             "媒体任务没有可用的方案授权检查",
             details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
         )
+    if workbench_plan is not None and workbench_plan.shot_id is not None:
+        from app.director.story_media_sources import (
+            STORY_MEDIA_SOURCES,
+            read_story_media_sources,
+            require_story_media_sources,
+        )
+
+        semantic = workbench_plan.semantic_intent
+        frozen_story = semantic.get(STORY_MEDIA_SOURCES)
+        if frozen_story is None and "scene_version" in semantic and await read_story_media_sources(
+            session, project=project, actor_id=run.created_by,
+            shot_id=workbench_plan.shot_id, semantic=semantic,
+        ):
+            raise ValidationAppError(
+                "本次执行未冻结制作正文来源，请重新预览",
+                details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+            )
+        await require_story_media_sources(
+            session, project=project, actor_id=run.created_by, raw=frozen_story,
+        )
     admission = await require_media_egress(
         session,
         project=project,

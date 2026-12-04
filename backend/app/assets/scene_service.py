@@ -474,6 +474,7 @@ class SceneStructureService:
         )
         scene, target = state.scene, state.target
         assert target
+        absorbed = _story_identity(target)
         history = SceneMergeHistory(
             project_id=project_id,
             episode_id=scene.episode_id,
@@ -503,4 +504,10 @@ class SceneStructureService:
                     row.version += 1
                 await self._session.flush()
         await self._session.flush()
+        await self._record_derivations(
+            project_id=project_id, actor_id=actor.id,
+            receipts=[StoryDerivationReceipt(
+                operation="scene_merge", source=absorbed, target=_story_identity(scene),
+            )],
+        )
         return scene, history.id

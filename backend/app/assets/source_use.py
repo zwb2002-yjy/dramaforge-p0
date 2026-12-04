@@ -428,6 +428,7 @@ async def vision_source_revisions(
 ) -> list[str]:
     """Freeze current declared uses of every private source of every attachment."""
     from app.assets.private_edit_media import _bounded_private_graph, _render_inputs
+    from app.director.story_media_sources import STORY_MEDIA_SOURCES, require_story_media_sources
 
     revisions: set[str] = set()
     if file_revision_ids:
@@ -487,6 +488,20 @@ async def vision_source_revisions(
             edges = [edge for edge in edges if edge.source_access_kind == "private"]
             originals = await read_media_origin_snapshots(session, project_id, frontier)
             original_runs.update(originals)
+            for _, snapshot in originals.values():
+                stored_plan = snapshot.get("workbench_plan") if snapshot else None
+                semantic = (
+                    stored_plan.get("semantic_intent") if isinstance(stored_plan, dict) else None
+                )
+                if isinstance(semantic, dict) and STORY_MEDIA_SOURCES in semantic:
+                    scope = await project_source_scope(session, project_id)
+                    project = await session.get(Project, project_id)
+                    if project is None:
+                        raise _vision_denied()
+                    await require_story_media_sources(
+                        session, project=project, actor_id=scope.user_id,
+                        raw=semantic[STORY_MEDIA_SOURCES],
+                    )
             derived = {edge.artifact_id for edge in protected}
             derived.update(
                 artifact_id for artifact_id, (_, snapshot) in originals.items()

@@ -25,7 +25,7 @@ class StoryEntityVersion(BaseModel):
 class StoryDerivationReceipt(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    operation: Literal["scene_copy", "scene_split"]
+    operation: Literal["scene_copy", "scene_split", "scene_merge"]
     source: StoryEntityVersion
     target: StoryEntityVersion
 
@@ -34,7 +34,7 @@ class StoryDerivationReceipt(BaseModel):
         if (
             self.source.id == self.target.id or self.source.kind != self.target.kind
             or self.target.kind == "episode"
-            or (self.operation == "scene_split" and self.target.kind != "scene")
+            or (self.operation in {"scene_split", "scene_merge"} and self.target.kind != "scene")
         ):
             raise ValueError("Story derivation must join distinct entities of the same kind")
         return self

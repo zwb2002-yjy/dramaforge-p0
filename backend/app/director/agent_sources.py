@@ -173,40 +173,53 @@ async def _story_derivations(
     session: AsyncSession, *, project: Project, actor_id: UUID,
     members: Sequence[StoryEntityVersion],
 ) -> list[StoryPath]:
-    """Follow committed copy/split edges without consulting matching prose."""
-    paths: list[StoryPath] = [[(member, ())] for member in members]
-    pending = set(range(len(members)))
+    """Follow committed structural edges while retaining both sides of a merge."""
+    paths: list[StoryPath] = []
+    pending: list[StoryPath] = [[(member, ())] for member in members]
     for _ in range(MAX_STORY_DERIVATION_DEPTH + 1):
         if not pending:
             return paths
         events = list(await session.scalars(select(EventLog).where(
             EventLog.project_id == project.id,
             EventLog.event_type == STORY_CONTENT_DERIVED_EVENT,
-            EventLog.aggregate_id.in_({paths[index][-1][0].id for index in pending}),
-        ).limit(2 * len(pending) + 1)))
-        by_target = {row.aggregate_id: row for row in events}
-        if len(by_target) != len(events):
+            EventLog.aggregate_id.in_({path[-1][0].id for path in pending}),
+        ).order_by(EventLog.event_id).limit(1025)))
+        if len(events) > 1024:
             raise _unproven()
-        following = set()
-        for index in pending:
-            target, path = paths[index][-1]
-            row = by_target.get(target.id)
-            if row is None:
-                continue
-            try:
-                edge = StoryDerivationReceipt.model_validate(row.payload)
-            except ValidationError as exc:
-                raise _unproven() from exc
-            if (
-                row.schema_version != 1 or row.actor_id != actor_id
-                or row.aggregate_type != target.kind
-                or (edge.target.kind, edge.target.id) != (target.kind, target.id)
-                or edge.target.version > target.version or row.event_id in path
-                or len(path) >= MAX_STORY_DERIVATION_DEPTH
-            ):
-                raise _unproven()
-            paths[index].append((edge.source, (*path, row.event_id)))
-            following.add(index)
+        by_target: dict[UUID, list[EventLog]] = {}
+        for row in events:
+            by_target.setdefault(row.aggregate_id, []).append(row)
+        following: list[StoryPath] = []
+        for chain in pending:
+            target, path = chain[-1]
+            copied = False
+            for row in by_target.get(target.id, []):
+                try:
+                    edge = StoryDerivationReceipt.model_validate(row.payload)
+                except ValidationError as exc:
+                    raise _unproven() from exc
+                if (
+                    row.schema_version != 1 or row.actor_id != actor_id
+                    or row.aggregate_type != target.kind
+                    or (edge.target.kind, edge.target.id) != (target.kind, target.id)
+                ):
+                    raise _unproven()
+                if edge.operation == "scene_merge" and edge.target.version > target.version:
+                    continue
+                if (
+                    edge.target.version > target.version or row.event_id in path
+                    or len(path) >= MAX_STORY_DERIVATION_DEPTH
+                ):
+                    raise _unproven()
+                if edge.operation != "scene_merge":
+                    if copied:
+                        raise _unproven()
+                    copied = True
+                following.append([*chain, (edge.source, (*path, row.event_id))])
+            if not copied:
+                paths.append(chain)
+        if len(paths) + len(following) > 1024:
+            raise _unproven()
         pending = following
     raise _unproven()
 
@@ -744,8 +757,10 @@ async def read_formal_story_refs(
     if not members:
         return ()
     paths = await _story_derivations(session, project=project, actor_id=actor_id, members=members)
-    roots = [path[-1] for path in paths]
-    expected = {(root.kind, root.id): root for root, _ in roots}
+    vertices = (member for path in paths for member, _ in path)
+    expected = {
+        (vertex.kind, vertex.id): vertex for vertex in sorted(vertices, key=lambda row: row.version)
+    }
     attempts = list(await session.scalars(select(DirectorBusinessFlowStepAttempt).where(
         DirectorBusinessFlowStepAttempt.project_id == project.id,
         DirectorBusinessFlowStepAttempt.action_key == "complete_film.apply_story",
@@ -827,11 +842,14 @@ async def read_formal_story_refs(
         raise _unproven()
     applied_refs = tuple(
         ref.model_copy(update={"observed": member, "derivation_event_ids": path})
-        for member, (root, path) in zip(members, roots, strict=True)
-        for ref in origins.get((root.kind, root.id), [])
+        for chain in paths
+        for member, _ in chain[:1]
+        for vertex, path in chain
+        for ref in origins.get((vertex.kind, vertex.id), [])
+        if ref.applied.version <= vertex.version
     )
     generated = await _story_event_sources(session, project=project, actor_id=actor_id, paths=paths)
-    return (*applied_refs, *generated)
+    return tuple(dict.fromkeys((*applied_refs, *generated)))
 
 
 async def require_formal_story_refs(
@@ -989,11 +1007,13 @@ async def _require_vision_source(
 
 async def _origin_snapshots(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
-    thread_id: UUID, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
+    thread_id: UUID | None, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
     if not basis.origins:
         return []
     direct = [source for source in basis.origins if source.formal_read is None]
+    if direct and thread_id is None:
+        raise _unproven()
     required = {source.turn_id for source in direct}
     turns = {turn.id: turn for turn in await session.scalars(select(DirectorTurn).where(
         DirectorTurn.id.in_(required), DirectorTurn.project_id == project.id,
@@ -1254,7 +1274,7 @@ async def _media_vision_inputs(
 
 async def freeze_media_context_sources(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
-    thread_id: UUID, purpose: Literal["provider", "render"] = "provider",
+    thread_id: UUID | None, purpose: Literal["provider", "render"] = "provider",
 ) -> tuple[MediaContextSourceGrant, ...]:
     """Check media uses under the Project fence without reading bodies or sending images."""
     grants: list[MediaContextSourceGrant] = []
