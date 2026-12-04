@@ -49,7 +49,7 @@ from app.assets.source_use_models import USE_PURPOSES
 from app.shared.errors import AppError, NotFoundError, ValidationAppError
 
 MAX_SOURCE_LINKS = 20
-DEFAULT_LIBRARY_USES = ["research", "creation", "external_processing", "library_reference"]
+DEFAULT_LIBRARY_USES = ["research", "creation", "external_processing", "export", "library_reference"]
 
 
 class KnowledgeConflictError(AppError):
