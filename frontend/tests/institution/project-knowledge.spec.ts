@@ -56,15 +56,22 @@ test("跨工作区检索并固定知识，重开项目仍读原版本，撤回�
     consumer,
   );
   await page.goto("/knowledge");
-  const keyword = page.getByRole("textbox", { name: "知识关键词" });
+  const keyword = page.getByRole("searchbox", { name: "搜索资料" });
   await keyword.fill("没有匹配的合成条目");
-  await page.getByRole("button", { name: "检索知识" }).click();
-  await expect(page.getByText("未找到匹配的知识", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await expect(page.getByText("没有找到相关片段。", { exact: true })).toBeVisible();
   await keyword.fill("三座桥");
   await keyword.press("Enter");
-  await expect(page.getByRole("heading", { name: snapshot.title, exact: true })).toBeVisible();
-  await page.goto(`/projects/${pid}/research`);
-  const open = () => page.getByText("知识库引用", { exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "资料目录" }).getByRole("button", {
+      name: new RegExp(snapshot.title),
+    }),
+  ).toBeVisible();
+  await page.goto(`/projects/${pid}?tool=materials`);
+  const open = async () => {
+    await page.getByRole("button", { name: "研究与校订", exact: true }).click();
+    await page.getByText("知识库引用", { exact: true }).click();
+  };
   await open();
   await page.getByRole("textbox", { name: "已发布知识关键词" }).fill("三座桥");
   await page.getByRole("button", { name: "检索已发布知识" }).click();

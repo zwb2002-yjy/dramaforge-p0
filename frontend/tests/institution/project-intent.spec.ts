@@ -138,9 +138,13 @@ for (const [kind, label, episodes] of [
       else expect(saved.episodes[0]).toEqual(firstEpisode);
       if (kind !== "serial_comic" || episode === 2) {
         await page.getByRole("button", { name: `打开第 ${episode} 集第 1 场分镜` }).click();
-        await expect(page).toHaveURL(new RegExp(`/projects/${created.id}/scenes/${scene.id}`));
+        await expect(page).toHaveURL(
+          (url) =>
+            url.pathname === `/projects/${created.id}` &&
+            url.searchParams.get("sceneId") === scene.id,
+        );
         await expect(page.getByTestId("scene-workspace")).toBeVisible();
-        await page.goto(`/projects/${created.id}/edit`);
+        await page.goto(`/projects/${created.id}?tool=editing`);
         if (kind === "serial_comic") {
           await expect(page.getByTestId("create-edit-session")).toBeDisabled();
           await page.getByRole("combobox", { name: "剪辑范围" }).click();

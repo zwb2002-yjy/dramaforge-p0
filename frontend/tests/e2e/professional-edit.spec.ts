@@ -79,7 +79,7 @@ test("export voices are previewed and confirmed per operation after selecting a 
       json: { node_run_ids: [], preparation_fingerprint: materialFingerprint },
     });
   });
-  await page.goto(`/projects/${PROJECT_ID}/edit`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
   await page.getByTestId("create-edit-session").click();
   await page.getByText("本次导出配音", { exact: true }).click();
   await page.getByRole("combobox", { name: "本次语音模型" }).click();
@@ -130,7 +130,7 @@ function clone<T>(value: T): T {
 
 test("Final Film export prepares and renders the exact persisted timeline", async ({ page }) => {
   const state = await installProfessionalMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/edit`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
   await page.getByTestId("create-edit-session").click();
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
 
@@ -195,12 +195,12 @@ test("professional edit: formal manifest → persisted session → proposal-only
   };
 
   // The production monitor consumes the current formal OpenCut v2 contract.
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await expect(page.getByRole("heading", { name: "剪辑成片" })).toHaveCount(0);
 
   // No session yet: the edit page is a read-only formal manifest preview.
-  await page.goto(`/projects/${PROJECT_ID}/edit`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
   await expect(page.getByTestId("editing-workspace")).toBeVisible();
   await expect(page.getByRole("heading", { name: "剪辑成片" })).toBeVisible();
   await expect(page.getByTestId("editing-read-only")).toBeVisible();
@@ -223,7 +223,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
 
   // Creation is explicit and unique: one CSRF fetch followed by one POST.
   await page.getByTestId("create-edit-session").click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
   await expect(page.getByTestId("edit-session-version")).toHaveText("v1");
   await expect(page.getByTestId("edit-session-lineage")).toContainText("lineage_readonly");

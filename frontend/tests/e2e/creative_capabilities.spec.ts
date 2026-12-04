@@ -158,7 +158,7 @@ test("creative capabilities panel reads and freezes effective intent with proven
   await installMock(page, (body) => {
     freezeBody = body;
   });
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "导演手法", exact: true }).click();
   await page
     .getByRole("radiogroup", { name: "修改范围", exact: true })
@@ -204,7 +204,7 @@ test("scene creative capabilities freeze the shared configuration the Shots inhe
     },
     { scenes: true },
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "导演手法", exact: true }).click();
 
   const scenePanel = page.getByTestId("creative-capabilities-panel").filter({ visible: true });

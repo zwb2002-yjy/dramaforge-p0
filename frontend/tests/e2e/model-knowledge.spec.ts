@@ -81,7 +81,7 @@ test("knowledge browsing explains blockers and stays read-only with a verified a
       ],
     }),
   );
-  await page.goto("/settings/models");
+  await page.goto("/?settings=models");
   await page.getByRole("button", { name: "管理 Fixture Provider" }).click();
   const detail = page.getByTestId("provider-detail");
   const row = detail.getByTestId(`provider-model-${binding.id}`);

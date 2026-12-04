@@ -101,7 +101,7 @@ test("Prompt @Assets persist, rename and delete through the existing binding and
       });
     },
   );
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   const inspector = page.getByTestId("shot-inspector");
   await inspector.getByTestId("shot-design-prompts").getByRole("button").first().click();
   const prompt = inspector.getByRole("textbox", { name: "图片提示词", exact: true });

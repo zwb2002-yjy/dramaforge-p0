@@ -4,7 +4,7 @@ import { PROJECT_ID, SCENE_ID } from "./professional-mocks";
 import { installShotJourneyMock, JOURNEY_SHOT_IDS } from "./shot-journey-mocks";
 
 type Journey = Awaited<ReturnType<typeof installShotJourneyMock>>;
-const sceneUrl = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`;
+const sceneUrl = `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`;
 const productionWrites = (state: Journey) =>
   state.requests.filter((item) =>
     /\/(executions|formal-keyframe|formal-video|review-decisions)$/.test(item.path),
@@ -54,7 +54,7 @@ test("Shot model options persist through Save, refresh, inspect and one confirme
       },
     }),
   );
-  await page.goto(`${sceneUrl}?shotId=${JOURNEY_SHOT_IDS[0]}`);
+  await page.goto(`${sceneUrl}&shotId=${JOURNEY_SHOT_IDS[0]}`);
   const options = page.getByTestId("shot-generation-settings-video");
   await options.getByRole("button", { name: "视频生成参数", exact: true }).click();
   await expect(options).toContainText("model-b · 测试连接");
@@ -105,7 +105,7 @@ test("an unavailable model precheck explains the blocker and opens settings with
       },
     }),
   );
-  await page.goto(`${sceneUrl}?shotId=${JOURNEY_SHOT_IDS[0]}`);
+  await page.goto(`${sceneUrl}&shotId=${JOURNEY_SHOT_IDS[0]}`);
   await page.getByTestId("inspect-shot-plan").click();
   const error = page.getByRole("alert");
   await expect(error).toContainText("当前模型版本不可用于生成");
@@ -115,7 +115,12 @@ test("an unavailable model precheck explains the blocker and opens settings with
     .getByRole("button", { name: "去设置模型", exact: true })
     .click();
   await expect(page.getByTestId("shot-preflight-drawer")).toBeHidden();
-  await expect(page).toHaveURL(/\/settings\/projects\/[^?]+\?returnTo=/);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/projects/${PROJECT_ID}` &&
+      url.searchParams.get("settings") === "models" &&
+      url.searchParams.get("settingsProject") === "true",
+  );
   await expect(page.getByTestId("project-settings-page")).toBeVisible();
   await expect(page.getByTestId("model-settings-panel")).toHaveCount(0);
   expect(productionWrites(state)).toEqual([]);
@@ -126,7 +131,7 @@ test("prompt deep links open the library panel and its controls stay operable", 
 }) => {
   const state = await installShotJourneyMock(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(`${sceneUrl}?shotId=${JOURNEY_SHOT_IDS[0]}&tool=prompts`);
+  await page.goto(`${sceneUrl}&shotId=${JOURNEY_SHOT_IDS[0]}&focus=prompts`);
   const panel = page.getByTestId("shot-design-prompts");
   const prompt = panel.getByRole("textbox", { name: "图片提示词", exact: true });
   await expect(prompt).toBeVisible();
@@ -165,7 +170,10 @@ async function reviewCandidate(
   await expect(candidate.getByTestId(`shot-candidate-confirm-${artifact}`)).toHaveCount(0);
   await candidate.getByRole("button", { name: "就地审查", exact: true }).click();
   await expect(page.getByTestId("shot-inline-review")).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`/scenes/${SCENE_ID}`));
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/projects/${PROJECT_ID}` && url.searchParams.get("sceneId") === SCENE_ID,
+  );
   await page.getByTestId(`review-request-evidence-${kind}`).click();
   const reason = page.getByLabel(
     `${stage === "video" ? "视频漂移审查" : "关键帧身份审查"}判断理由`,
@@ -205,7 +213,7 @@ test("three Shots retain saved drafts through preflight, candidate, human review
   test.setTimeout(90_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}`);
   await page.getByRole("link", { name: "编辑镜头 1", exact: true }).click();
   await expect(page.getByTestId("shot-inspector")).toBeVisible({ timeout: 15_000 });
   for (let index = 0; index < 3; index += 1) {

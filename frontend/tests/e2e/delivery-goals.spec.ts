@@ -589,7 +589,7 @@ async function installFilmConversation(
       return route.fallback();
     },
   );
-  return state;
+  return Object.assign(state, { project });
 }
 
 function composer(page: Page) {
@@ -618,6 +618,58 @@ async function confirmPlan(page: Page, subject: ReturnType<Page["getByRole"]>, l
   await dialog.getByRole("button", { name: label, exact: true }).click();
   await expect(dialog).toBeHidden();
 }
+
+test("a newly created project expands from the centered Director to production when a plan arrives", async ({
+  page,
+}) => {
+  const title = "馆藏灯影的首次制作";
+  const state = await installFilmConversation(page, "single_comic", title);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route("**/api/v1/workspaces", (route) =>
+    route.fulfill({ json: [{ id: WORKSPACE_ID, name: "创作空间" }] }),
+  );
+  await page.route(`**${projectPath}/scenes`, (route) => route.fulfill({ json: [] }));
+  await page.route(`**${projectPath}/shots`, (route) => route.fulfill({ json: [] }));
+  await page.route(`**${projectPath}/script`, (route) =>
+    route.fulfill({ json: { document: null, episodes: [], proposals: [] } }),
+  );
+  const creations: unknown[] = [];
+  await page.route("**/api/v1/projects", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    creations.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: state.project });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "项目大厅", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "新建单集漫剧", exact: true }).click();
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
+  expect(creations).toEqual([
+    expect.objectContaining({ work_type: "single_comic", workspace_id: WORKSPACE_ID }),
+  ]);
+
+  const workspace = page.getByTestId("project-workspace");
+  const director = composer(page);
+  const screening = page.getByRole("region", { name: "作品放映台" });
+  await expect(workspace).toHaveAttribute("data-layout", "initial");
+  await expect(screening).toBeHidden();
+  await expect(workspace.getByRole("button", { name: "单集漫剧", exact: true })).toBeVisible();
+  const initialBounds = (await director.boundingBox())!;
+  expect(Math.abs(initialBounds.x + initialBounds.width / 2 - 720)).toBeLessThan(30);
+
+  await startFilm(page, title);
+  await expect(workspace).toHaveAttribute("data-layout", "expanded");
+  await expect(screening).toBeVisible();
+  await expect
+    .poll(async () => {
+      const left = (await director.boundingBox())!;
+      const right = (await screening.boundingBox())!;
+      return left.x + left.width <= right.x + 1 && left.width < right.width;
+    })
+    .toBe(true);
+  expect(state.writes).toEqual(["create_goal"]);
+  expect(state.confirmations).toEqual([]);
+  expect(state.productionWrites).toEqual([]);
+});
 
 const cases: { workType: WorkType; title: string; episodeCount: number; output: string }[] = [
   { workType: "animation_promo", title: "水巷宣传片", episodeCount: 1, output: "MP4" },
@@ -667,7 +719,7 @@ for (const { workType, title, episodeCount, output } of cases) {
     await expect(first.getByRole("link", { name: "下载本集 MP4" })).toHaveAttribute("href", video);
     await expect(first.getByRole("link", { name: "查看本集成片与剪辑" })).toHaveAttribute(
       "href",
-      new RegExp(`/projects/${PROJECT_ID}/edit\\?sessionId=film-cut-1`),
+      `/projects/${PROJECT_ID}?tool=editing&sessionId=film-cut-1`,
     );
     if (workType === "animation_promo") {
       await expect(first.getByRole("link", { name: "下载本集字幕" })).toHaveCount(0);

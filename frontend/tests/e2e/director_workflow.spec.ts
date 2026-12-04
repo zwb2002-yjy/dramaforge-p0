@@ -7,9 +7,9 @@ test("contextual design uses the project workbench without a separate experiment
 }) => {
   const state = await installProfessionalMock(page);
   const suggestion = await installContextualDirectorMock(page, state);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await exerciseContextualDirector(page, state, suggestion);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByRole("tab", { name: "版本尝试" })).toHaveCount(0);
 });

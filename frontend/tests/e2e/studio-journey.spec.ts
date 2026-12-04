@@ -5,7 +5,7 @@ test("the overview keeps engine details behind one disclosure and one project na
   page,
 }) => {
   await installProfessionalMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByRole("heading", { name: "制作进度", exact: true })).toBeVisible();
   // Only one project navigation exists; there is no second in-page step map.
   await expect(page.getByRole("navigation", { name: "创作流程" })).toHaveCount(0);
@@ -45,7 +45,7 @@ test("the studio uses the shared institution canvas and fits visible desktop wor
 }) => {
   await installProfessionalMock(page);
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.locator(".qc-project-canvas")).toBeVisible();
   await expect(page.locator("#project-chat-rail")).toBeVisible();
   const values = await page.evaluate(() => {

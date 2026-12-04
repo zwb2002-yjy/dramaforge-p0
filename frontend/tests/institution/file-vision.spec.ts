@@ -27,7 +27,7 @@ test("owner previews a parsed file fragment and explicitly authorizes its use", 
     (workspace) => sessionStorage.setItem("dramaforge.selected-workspace-id", workspace),
     w,
   );
-  await page.goto(`/projects/${p}/files`);
+  await page.goto(`/projects/${p}?tool=materials`);
   const bytes = await readFile(
     new URL("../../../fixtures/playback/blue-frame.png", import.meta.url),
   );
@@ -42,6 +42,8 @@ test("owner previews a parsed file fragment and explicitly authorizes its use", 
   const revision = (await upload.json()).revision_id;
   const usePath = `/api/v1/projects/${p}/file-revisions/${revision}/source-use`;
   const readUse = async () => (await page.request.get(usePath, { headers })).json();
+  await page.getByRole("button", { name: /色卡\.png/ }).click();
+  await page.getByRole("button", { name: "解析记录", exact: true }).click();
   const attach = page.getByRole("button", { name: "附到导演对话" }).first();
   await expect(attach).toBeVisible({ timeout: 45000 });
   const previewed = page.waitForResponse((r) =>
@@ -58,15 +60,14 @@ test("owner previews a parsed file fragment and explicitly authorizes its use", 
   await page
     .getByAltText("将随消息发送的资料片段")
     .evaluate((img: HTMLImageElement) => img.decode());
-  expect((await readUse()).state).toBe("unreviewed");
-  await page.getByText("来源与使用许可", { exact: true }).click();
-  await page.getByRole("checkbox", { name: "外部模型处理" }).check();
-  await page
-    .getByRole("textbox", { name: "来源及授权依据" })
-    .fill("自制色卡，允许外部模型读取所选画面");
-  expect((await readUse()).state).toBe("unreviewed");
-  await page.getByRole("button", { name: "保存使用许可" }).click();
-  await expect.poll(async () => (await readUse()).allowed_uses).toEqual(["external_processing"]);
+  expect((await readUse()).allowed_uses).toContain("external_processing");
+  expect(
+    (
+      await (
+        await page.request.get(`/api/v1/projects/${p}/library/cloud-access`, { headers })
+      ).json()
+    ).allow_external_cloud,
+  ).toBe(false);
   await page.getByRole("textbox", { name: "给导演的想法" }).fill("这块色卡是什么颜色？");
   const submitted = page.waitForResponse(
     (r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/messages"),

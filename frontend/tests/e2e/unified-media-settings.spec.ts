@@ -145,7 +145,7 @@ test("two configured no-key Images services share one contract and switch only t
     };
     await route.fulfill({ json: profile });
   });
-  await page.goto("/settings/models");
+  await page.goto("/?settings=models");
   for (const label of ["alpha", "beta"]) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByTestId("add-provider").click();
@@ -170,7 +170,7 @@ test("two configured no-key Images services share one contract and switch only t
     await expect(page.getByText("真实生成待验证", { exact: true })).toBeVisible();
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/settings/projects/${PROJECT_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?settings=models&settingsProject=true`);
   const image = page.getByRole("combobox", { name: "图片默认", exact: true });
   for (const label of ["beta", "alpha"]) {
     await selectValue(image, `binding-${label}`);
