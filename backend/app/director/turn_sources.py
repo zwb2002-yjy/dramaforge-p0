@@ -115,7 +115,7 @@ class TurnSources:
         ):
             raise self.unproven_tool_source()
         basis = read_source_basis(record.get("source_basis"))
-        if not set(asset_reads(name, receipt)).issubset(basis.asset_reads):
+        if not set(asset_reads(name, receipt, turn_id=turn.id)).issubset(basis.asset_reads):
             raise self.unproven_tool_source()
         if name not in FORMAL_STORY_READ_TOOLS:
             return basis

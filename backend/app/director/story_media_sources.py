@@ -16,9 +16,9 @@ from app.director.agent_sources import (
     require_formal_story_refs,
 )
 from app.shared.errors import ValidationAppError
+from app.shared.production_source_evidence import STORY_MEDIA_SOURCES as STORY_MEDIA_SOURCES
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
-STORY_MEDIA_SOURCES = "formal_story_media_sources"
 _STORY_READS = TypeAdapter(tuple[StorySourceReadRef, ...])
 
 

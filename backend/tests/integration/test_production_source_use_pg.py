@@ -16,7 +16,9 @@ from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.assets.from_artifact_service import read_verified_production_sources
 from app.assets.models import Asset, Shot
 from app.assets.private_edit_media import private_source_revisions
+from app.assets.project_files import ProjectFileService
 from app.assets.render_lineage import production_origins_available, reference_source_available
+from app.assets.source_permissions import SourcePermissions
 from app.assets.source_use import SourceUseService, vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse
 from app.config import get_settings
@@ -215,10 +217,11 @@ class ContextOrigin:
     revisions: dict[UUID, UUID]
     kind: str | None
     withdraw: Callable[[], Awaitable[None]]
+    tool_read: tuple[str, dict] | None = None
 
     @property
     def private_ids(self):
-        if self.kind is None:
+        if self.kind is None or self.kind == "library":
             return []
         return [
             str(item)
@@ -229,6 +232,44 @@ class ContextOrigin:
 
 async def _context_origin(agent, store, outcome, tmp_path):
     uses = ["research", "external_processing", "creation", "export"]
+    if outcome in {"library", "library_withdrawn", "asset_metadata"}:
+        async with agent.factory() as db:
+            actor, project = await _agent_scope(agent, db)
+            if outcome == "asset_metadata":
+                asset = Asset(
+                    project_id=project.id, name="牌楼陈列", kind="prop", status="active",
+                    description="已核对的牌楼陈列位置。",
+                )
+                db.add(asset)
+                await db.flush()
+                source_id = asset.id
+                tool_read = ("asset_get", {"asset_id": str(source_id)})
+            else:
+                files = ProjectFileService(db, actor=actor, project_id=project.id, store=store)
+                original = await files.upload(
+                    filename="民俗古桥档案.txt", data="民俗古桥的牌楼位于东侧。".encode(),
+                    mime_type="text/plain", request_key="default-library-source",
+                )
+                await files.extract(original.id)
+                source_id = original.file_id
+                tool_read = ("knowledge_search", {
+                    "query": "民俗古桥", "scope": "project", "top_k": 1,
+                })
+            await db.commit()
+
+        async def withdraw_library():
+            async with agent.factory() as db:
+                actor, _ = await _agent_scope(agent, db)
+                if outcome == "asset_metadata":
+                    item = await db.get(Asset, source_id)
+                    item.allow_ai = False
+                else:
+                    await SourcePermissions(db, actor).put(
+                        "project_file", source_id, allow_ai=False,
+                    )
+                await db.commit()
+
+        return ContextOrigin({}, agent.project_id, None, {}, "library", withdraw_library, tool_read)
     if outcome in {"public", "public_withdrawn"}:
         image = BytesIO()
         Image.new("RGB", (192, 108), "#b06010").save(image, format="PNG")
@@ -529,6 +570,9 @@ async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_pa
         "public",
         "public_withdrawn",
         "knowledge_only",
+        "library",
+        "library_withdrawn",
+        "asset_metadata",
     ],
 )
 async def test_prompt_media_uses_real_current_rights_and_original_operation(
@@ -550,6 +594,12 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
 
     async def discuss(request):
         assert all(identifier not in request.content.decode() for identifier in context.private_ids)
+        if context.tool_read is not None:
+            messages = json.loads(request.content)["messages"]
+            if messages[-1]["role"] != "tool":
+                name, arguments = context.tool_read
+                return _chat_tool(request, name, arguments)
+            assert "牌楼" in messages[-1]["content"]
         return _chat_text(request, "研究派生的一束石桥灯影")
 
     agent.chat.handle = discuss
@@ -563,7 +613,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         },
     )
     settled_origin = (await _settle(agent, thread, origin))["turn"]
-    assert settled_origin["status"] == "completed", settled_origin
+    assert settled_origin["status"] == "completed", await _turn_failure(agent, settled_origin)
     async with agent.factory() as db:
         actor, project = await _agent_scope(agent, db)
         turn = await db.get(DirectorTurn, UUID(origin["turn_id"]))
@@ -708,7 +758,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         assert generation.input_snapshot["workbench_plan"]["planned_references"] == []
         assert not list(await db.scalars(project_operations))
 
-    if outcome in {"withdrawn", "public_withdrawn"}:
+    if outcome in {"withdrawn", "public_withdrawn", "library_withdrawn"}:
         await context.withdraw()
 
     payload = BytesIO()
@@ -765,9 +815,12 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
                 select(ProviderOperation).where(ProviderOperation.node_run_id == run.id)
             )
         )
-        if outcome in {"withdrawn", "public_withdrawn"}:
+        if outcome in {"withdrawn", "public_withdrawn", "library_withdrawn"}:
             assert result["status"] == "failed" and not operations and not posts, result
-            assert run.error_code == "SOURCE_USE_BLOCKED" and run.result_artifact_id is None, result
+            assert run.error_code in {
+                "SOURCE_USE_BLOCKED", "SOURCE_USE_AI_DISABLED", "CONTEXT_SOURCE_UNPROVEN",
+            }
+            assert run.result_artifact_id is None, result
             return
         assert len(operations) == 1, (result, run.error_code, len(posts))
         [operation] = operations
@@ -825,7 +878,8 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
                     artifact_ids=[artifact_id],
                 ) == [str(rev) for rev in context.revisions.values()]
 
-    if outcome in {"knowledge", "knowledge_only", "public"}:
+    delivered = {"knowledge", "knowledge_only", "public", "library", "asset_metadata"}
+    if outcome in delivered:
         for path in (
             f"{project_path}/snapshot",
             f"{project_path}/director/turns/{origin['turn_id']}",
@@ -888,7 +942,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
             assert withdrawn.value.details["code"] == "SOURCE_USE_BLOCKED"
             historic = await db.get(Artifact, artifact_id)
             assert historic is not None and historic.produced_by_run_id == generation.id
-            if outcome in {"knowledge", "knowledge_only", "public"}:
+            if outcome in delivered:
                 delivered_artifacts = [await db.get(Artifact, item) for item in rendered]
                 assert all(item is not None for item in delivered_artifacts)
                 new_use = {

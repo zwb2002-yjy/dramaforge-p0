@@ -28,15 +28,18 @@ INTERNAL_PRODUCTION_SOURCE_FIELDS = frozenset({
 })
 MAX_PRODUCTION_INPUTS = 1000
 MAX_MEDIA_CONTEXT_SOURCES = 128
+STORY_MEDIA_SOURCES = "formal_story_media_sources"
 EMPTY_AGENT_SOURCE_BASIS_HASH = "e0c6f245713f314ef06a5c1f26d39fafccaf1ecf94cd03d6b373c256c4d2364b"
 SOURCE_ADMISSION_FAILURES = frozenset({
     "CONTEXT_SOURCE_UNPROVEN",
+    "EGRESS_EXTERNAL_CLOUD_DISABLED",
     "MEDIA_CONTEXT_DESTINATION_UNAVAILABLE",
     "MEDIA_CONTEXT_SOURCE_UNSUPPORTED",
     "MEDIA_CONTEXT_SOURCE_UNAVAILABLE",
     "PRODUCTION_SOURCE_EVIDENCE_INVALID",
     "RENDER_CONTEXT_SOURCE_CHANGED",
     "RENDER_CONTEXT_SOURCE_UNAVAILABLE",
+    "SOURCE_USE_AI_DISABLED",
     "SOURCE_USE_BLOCKED",
     "SOURCE_USE_CONTEXT_UNPROVEN",
 })
@@ -111,12 +114,15 @@ class LibraryContextAccess(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["library"] = "library"
-    source_kind: Literal["knowledge", "public_asset", "project_file", "research"]
+    source_kind: Literal["knowledge", "public_asset", "project_file", "research", "asset"]
     scope: Literal["institution", "project"]
     doc_id: UUID
     revision_id: UUID
     chunk_id: UUID | None = None
     content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    asset_version: int | None = Field(
+        default=None, strict=True, ge=1, exclude_if=lambda value: value is None,
+    )
     source_projects: dict[UUID, UUID] = Field(default_factory=dict, max_length=0)
 
     @model_validator(mode="after")
@@ -125,6 +131,11 @@ class LibraryContextAccess(BaseModel):
             raise ValueError("A library passage needs both an identity and hash")
         if (self.scope == "institution") != (self.source_kind in {"knowledge", "public_asset"}):
             raise ValueError("The library source kind must match its scope")
+        if self.source_kind == "asset":
+            if self.asset_version is None or self.doc_id != self.revision_id or self.chunk_id:
+                raise ValueError("Asset metadata must name its original asset and version")
+        elif self.asset_version is not None:
+            raise ValueError("Only project asset metadata has an asset version")
         return self
 
 
@@ -218,6 +229,10 @@ def context_source_edges(
 
 def has_external_context(snapshot: Mapping[str, object]) -> bool:
     """Detect original external proofs even when no physical declaration edge exists."""
+    plan = snapshot.get("workbench_plan")
+    semantic = plan.get("semantic_intent") if isinstance(plan, dict) else None
+    if isinstance(semantic, dict) and semantic.get(STORY_MEDIA_SOURCES):
+        return True
     for key, field in (
         (MEDIA_CONTEXT_SOURCE_EVIDENCE, "sources"), (RENDER_CONTEXT_SOURCE_EVIDENCE, "grants"),
     ):

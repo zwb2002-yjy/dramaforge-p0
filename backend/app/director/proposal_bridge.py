@@ -594,9 +594,9 @@ class ProposalBridge:
                 try:
                     read_sources = merge_source_bases(
                         read_source_basis(turn.response_summary.get("source_basis")), read_sources,
-                        AgentSourceBasis(asset_reads=tuple(sorted(set(
-                            asset_reads(call.name, read_result.model_dump(mode="json"))
-                        )))),
+                        AgentSourceBasis(asset_reads=asset_reads(
+                            call.name, read_result.model_dump(mode="json"), turn_id=turn.id,
+                        )),
                     )
                     project = await self._sessions.reader(session).project()
                     if story_refs is not None:

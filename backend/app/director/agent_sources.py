@@ -28,7 +28,7 @@ from app.contracts.film_story_updates import (
     ShotStoryText,
     film_story_text_hash,
 )
-from app.director.asset_sources import require_asset_reads
+from app.director.asset_sources import AssetSourceRead, asset_source_key, require_asset_reads
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.library_citations import LibraryReference, validate_library_references
@@ -114,7 +114,7 @@ class AgentSourceBasis(BaseModel):
     library_refs: tuple[LibraryReference, ...] = Field(
         default=(), max_length=128, exclude_if=lambda refs: not refs,
     )
-    asset_reads: tuple[UUID, ...] = Field(
+    asset_reads: tuple[AssetSourceRead, ...] = Field(
         default=(), max_length=128, exclude_if=lambda ids: not ids,
     )
 
@@ -133,7 +133,7 @@ class AgentSourceBasis(BaseModel):
         library_ids = [_library_key(ref) for ref in self.library_refs]
         if library_ids != sorted(set(library_ids)):
             raise ValueError("Library references must be unique and in canonical order")
-        if self.asset_reads != tuple(sorted(set(self.asset_reads))):
+        if self.asset_reads != tuple(sorted(set(self.asset_reads), key=asset_source_key)):
             raise ValueError("Asset reads must be unique and in canonical order")
         hashes: dict[tuple[UUID, SourceKind], str] = {}
         for source in self.origins:
@@ -163,7 +163,7 @@ def read_source_basis(raw: object) -> AgentSourceBasis:
 def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
     origins: dict[tuple[UUID, SourceKind, str], AgentSourceOrigin] = {}
     library: dict[tuple[str, str, UUID, UUID, str], LibraryReference] = {}
-    assets: set[UUID] = set()
+    assets: set[AssetSourceRead] = set()
     for basis in bases:
         assets.update(basis.asset_reads)
         for source in basis.origins:
@@ -182,7 +182,7 @@ def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
         return AgentSourceBasis(
             origins=tuple(origins[key] for key in sorted(origins)),
             library_refs=tuple(library[ref_key] for ref_key in sorted(library)),
-            asset_reads=tuple(sorted(assets)),
+            asset_reads=tuple(sorted(assets, key=asset_source_key)),
         )
     except ValidationError as exc:
         raise _unproven() from exc
@@ -1333,8 +1333,9 @@ async def freeze_media_context_sources(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
         library_uses=uses | {"research"},
     )
-    if basis.library_refs:
-        origin_ids = {ref.origin_turn_id for ref in basis.library_refs}
+    if basis.library_refs or basis.asset_reads:
+        origin_ids = ({ref.origin_turn_id for ref in basis.library_refs}
+                      | {ref.origin_turn_id for ref in basis.asset_reads})
         origin_bases = {
             turn.id: read_source_basis(turn.response_summary.get("source_basis"))
             for turn in await session.scalars(select(DirectorTurn).where(
@@ -1360,6 +1361,21 @@ async def freeze_media_context_sources(
                 access=LibraryContextAccess(
                     doc_id=ref.doc_id, revision_id=ref.revision_id, source_kind=ref.kind,
                     scope=ref.scope, chunk_id=ref.chunk_id, content_hash=ref.content_hash,
+                ),
+            ))
+        for asset in basis.asset_reads:
+            if (
+                asset.origin_turn_id not in origin_bases
+                or asset not in origin_bases[asset.origin_turn_id].asset_reads
+            ):
+                raise _unproven()
+            origin_hash = content_hash(asset.model_dump(mode="json", exclude={"origin_turn_id"}))
+            grants.append(MediaContextSourceGrant(
+                origin_turn_id=asset.origin_turn_id, origin_snapshot_hash=origin_hash,
+                content_hash=origin_hash, input_role=f"context:{len(grants)}", source_revisions={},
+                access=LibraryContextAccess(
+                    doc_id=asset.asset_id, revision_id=asset.asset_id, source_kind="asset",
+                    scope="project", asset_version=asset.asset_version,
                 ),
             ))
     for origin, snapshot in snapshots:

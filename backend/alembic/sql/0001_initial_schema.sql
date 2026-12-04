@@ -263,6 +263,7 @@ CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, 
       AND p_selection->>'native_producer_run_id' IS NULL
       AND p_selection->'source_revisions'='{}'::jsonb
       AND access->'source_projects'='{}'::jsonb
+      AND (access->>'source_kind'='asset' OR access->>'asset_version' IS NULL)
       AND CASE WHEN access->>'chunk_id' IS NULL THEN
         access->>'content_hash' IS NULL AND p_selection->>'content_hash'=p_selection->>'origin_snapshot_hash'
       ELSE p_selection->>'content_hash'=access->>'content_hash' AND EXISTS (
@@ -336,7 +337,17 @@ CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, 
             item.current_revision_id=revision.id
             AND app.library_research_permitted(item.project_id,revision.id,p_purposes)
           ))
-      ) ELSE false END
+      )
+      WHEN 'asset' THEN access->>'scope'='project' AND access->>'chunk_id' IS NULL
+        AND access->>'doc_id'=access->>'revision_id' AND EXISTS (
+          SELECT 1 FROM public.assets item
+          WHERE item.id::text=access->>'doc_id' AND item.project_id=scope.id
+            AND CASE WHEN jsonb_typeof(access->'asset_version')='number'
+                         AND access->>'asset_version' ~ '^[1-9][0-9]*$'
+                     THEN item.version >= (access->>'asset_version')::numeric ELSE false END
+            AND (NOT p_live OR (item.allow_ai AND item.status<>'recycled'))
+        )
+      ELSE false END
   )
 $$;
 
