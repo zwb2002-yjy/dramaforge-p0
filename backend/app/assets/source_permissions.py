@@ -66,13 +66,17 @@ class SourcePermissions:
         )):
             raise NotFoundError("source not found")
         query = _statement(kind, source_id, self._actor.id)
+        selected = self._session.info.get("selected_workspace_id")
         if lock:
+            if selected is not None and kind == "knowledge":
+                query = query.where(KnowledgeEntry.workspace_id == selected)
+            elif selected is not None and kind == "public_asset":
+                query = query.where(PublicAssetPublication.workspace_id == selected)
             query = query.with_for_update()
         item = await self._session.scalar(query.execution_options(populate_existing=True))
         if not isinstance(item, (KnowledgeEntry, ProjectFile, ResearchResult, Asset)):
             raise NotFoundError("source not found")
         scope = current_access_scope(self._session)
-        selected = self._session.info.get("selected_workspace_id")
         if isinstance(item, (ProjectFile, ResearchResult)):
             if scope is not None and scope.project_id not in {None, item.project_id}:
                 raise NotFoundError("source not found")

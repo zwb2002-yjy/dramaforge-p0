@@ -651,6 +651,9 @@ class PublicAssetService:
         )
         if publication is None:
             raise NotFoundError("public asset not found")
+        selected = self.session.info.get("selected_workspace_id")
+        if selected is not None and selected != publication.workspace_id:
+            raise NotFoundError("public asset not found")
         if publication.revision != expected_revision:
             raise PublicAssetConflictError(
                 "PUBLIC_ASSET_STALE_REVISION", "Publication changed; reload before deciding"

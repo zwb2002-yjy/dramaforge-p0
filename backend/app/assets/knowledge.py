@@ -49,7 +49,9 @@ from app.assets.source_use_models import USE_PURPOSES
 from app.shared.errors import AppError, NotFoundError, ValidationAppError
 
 MAX_SOURCE_LINKS = 20
-DEFAULT_LIBRARY_USES = ["research", "creation", "external_processing", "export", "library_reference"]
+DEFAULT_LIBRARY_USES = [
+    "research", "creation", "external_processing", "export", "library_reference",
+]
 
 
 class KnowledgeConflictError(AppError):
@@ -157,7 +159,13 @@ class KnowledgeService:
         )
         return int(current or 0) + 1
 
+    def _require_edit_workspace(self, workspace_id: UUID) -> None:
+        selected = self.session.info.get("selected_workspace_id")
+        if selected is not None and selected != workspace_id:
+            raise NotFoundError("knowledge entry not found")
+
     async def _workspace(self, workspace_id: UUID) -> Workspace:
+        self._require_edit_workspace(workspace_id)
         workspace = await self.session.scalar(
             select(Workspace).where(
                 Workspace.id == workspace_id, Workspace.owner_user_id == self.actor.id
@@ -221,7 +229,7 @@ class KnowledgeService:
         canonical = canonical_body(kind, body)
         uses = _validate_uses(
             allowed_uses if allowed_uses is not None else
-            DEFAULT_LIBRARY_USES if not source_links and allow_ai is not False else [],
+            DEFAULT_LIBRARY_USES if not source_links else [],
         )
         notes = _validate_notes(public_source_notes or [])
         tags = _validate_tags(tags)
@@ -310,9 +318,7 @@ class KnowledgeService:
         if not 1 <= len(title) <= 240 or not 1 <= len(request_key) <= 160 or not public_text(title):
             raise ValidationAppError("Knowledge title or request key is invalid")
         entry = await self._entry(entry_id)
-        selected = self.session.info.get("selected_workspace_id")
-        if selected is not None and selected != entry.workspace_id:
-            raise NotFoundError("knowledge entry not found")
+        self._require_edit_workspace(entry.workspace_id)
         canonical = canonical_body(entry.kind, body)
         requested_uses = _validate_uses(allowed_uses) if allowed_uses is not None else None
         requested_notes = (
@@ -426,6 +432,7 @@ class KnowledgeService:
         if not 1 <= len(request_key) <= 160:
             raise ValidationAppError("Invalid knowledge request key")
         entry = await self._entry(entry_id, lock=True)
+        self._require_edit_workspace(entry.workspace_id)
         current = (
             await self.session.get(KnowledgeRevision, entry.current_revision_id)
             if entry.current_revision_id is not None
