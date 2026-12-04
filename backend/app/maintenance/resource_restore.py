@@ -380,11 +380,13 @@ def restore_resources(
         checks = []
         if config.runtime_credential_ref:
             primary = mapped["primary"]
+            proxy = mapped["proxy"]
             posture = _runtime_posture(
                 _credential(config.runtime_credential_ref),
                 primary.target_database,
-                (mapped["proxy"].target_database
-                 if mapped["proxy"].target_server_identity == primary.target_server_identity else None),
+                proxy.target_database
+                if proxy.target_server_identity == primary.target_server_identity
+                else None,
                 connections[primary.target_key],
             )
             checks = asyncio.run(
