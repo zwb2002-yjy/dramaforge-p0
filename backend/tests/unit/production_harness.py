@@ -15,6 +15,7 @@ from io import BytesIO
 from uuid import uuid4
 
 import httpx
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import (
     Asset,
@@ -414,6 +415,9 @@ async def dispatch_stage(
     reference: ShotReferenceIntent | None = None,
 ):
     """Plan, prove the compiler wire, then queue one production-stage NodeRun."""
+    await select_access_scope(
+        session, user_id=user_id, workspace_id=project.workspace_id, project_id=project.id,
+    )
     workbench = WorkbenchExecutionService(session, user_id=user_id)
     command = stage_input(
         project, shot=shot, binding_id=binding_id, stage=stage, reference=reference
