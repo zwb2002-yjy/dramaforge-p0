@@ -1119,11 +1119,13 @@ async def _origin_snapshots(
 async def require_source_basis(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID, model_resolution: dict[str, object],
+    library_uses: frozenset[str] = frozenset({"research"}),
 ) -> list[dict[str, object]]:
     """Restore origin metadata and decide current permission without sending source media."""
     admissions = []
     for source, snapshot in await _origin_snapshots(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
+        library_uses=library_uses,
     ):
         if source.kind == "research":
             proof = await require_discussion_source(

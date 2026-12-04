@@ -68,12 +68,16 @@ class TurnSources:
 
     async def check_turn_sources(
         self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
-        basis: AgentSourceBasis,
+        basis: AgentSourceBasis, external_processing: bool = False,
     ) -> list[dict[str, object]]:
         assert turn.thread_id is not None
         return await require_source_basis(
             session, basis=basis, project=project, actor_id=self._sessions.actor_id,
             thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
+            library_uses=(
+                frozenset({"research", "external_processing"})
+                if external_processing else frozenset({"research"})
+            ),
         )
 
     @staticmethod

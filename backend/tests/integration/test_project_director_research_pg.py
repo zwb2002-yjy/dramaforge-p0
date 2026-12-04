@@ -717,6 +717,72 @@ async def _read_formal(agent, thread, key, name, arguments, *, text=None, reply=
     return result
 
 
+@pytest.mark.parametrize(
+    ("location", "allow_external"), [("external", False), ("external", True), ("local", False)],
+)
+async def test_library_tool_text_is_rechecked_at_the_remote_model_marker(
+    http_agent, agent_destinations, location, allow_external,
+):
+    agent = http_agent
+    if location == "local":
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            profile = (await db.scalars(select(ProductionModelProfile).where(
+                ProductionModelProfile.project_id == agent.project_id,
+            ))).one()
+            slot = str(ModelSlot.PLANNING_SCRIPT)
+            profile.bindings = {**profile.bindings, slot: {
+                **profile.bindings[slot], "model_id": agent_destinations[1][1]["model_id"],
+            }}
+            await db.commit()
+    can_send = location == "local" or allow_external
+    marker = "Stone Gable Conservation Notes"
+    created = await agent.client.post("/api/v1/knowledge/entries", headers=agent.headers, json={
+        "workspace_id": str(agent.workspace_id), "kind": "summary", "title": "馆藏手记",
+        "body": {"text": marker}, "request_key": "remote-library-source",
+        "allowed_uses": ["research", "external_processing"] if allow_external else ["research"],
+    })
+    assert created.status_code == 201, created.text
+    entry_id = created.json()["entry_id"]
+    requests = []
+
+    async def model(request):
+        body = json.loads(request.content)
+        requests.append(body["messages"])
+        if len(requests) == 1:
+            assert marker not in str(body["messages"])
+            return _chat_tool(request, "knowledge_read_chunk", {
+                "doc_id": entry_id, "chunk_range": {"start": 0, "end": 0},
+            })
+        assert can_send and marker in str(body["messages"])
+        return _chat_text(request, "已核对馆藏手记。")
+
+    agent.chat.handle = model
+    thread = await _open_thread(agent, project_scope=True)
+    accepted = await _accept(agent, thread, {
+        "content": "阅读馆藏手记", "request_key": "library-read",
+    })
+    turn_id = UUID(accepted["turn_id"])
+    turn = (await _settle(agent, thread, accepted))["turn"]
+    assert len(requests) == (2 if can_send else 1), await _turn_failure(agent, turn)
+    assert turn["status"] == ("completed" if can_send else "stale"), (
+        await _turn_failure(agent, turn)
+    )
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        calls = list(await db.scalars(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == turn_id,
+        )))
+        assert len(calls) == 1 and calls[0].result["ok"] is True
+        assert marker in str(calls[0].result["data"])
+        invoked = list(await db.scalars(select(DirectorInvocation.invocation_key).where(
+            DirectorInvocation.turn_id == turn_id,
+            DirectorInvocation.invocation_key.startswith("agent:model:"),
+        )))
+        expected = ["agent:model:1", "agent:model:2"] if can_send else ["agent:model:1"]
+        assert sorted(invoked) == expected
+
+
 @pytest.mark.asyncio
 async def test_formal_story_pg_retains_origins_across_threads_and_edits(formal_story_world):
     world = formal_story_world

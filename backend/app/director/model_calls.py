@@ -327,9 +327,7 @@ class AgentModelCalls:
                     library_refs=sources.library_refs,
                     asset_reads=sources.asset_reads,
                 )
-                source_admissions = await self._sources.check_turn_sources(
-                    session, turn=turn, project=project, basis=inherited,
-                )
+                source_admissions: list[dict[str, object]] = []
                 attached = AgentSourceBasis()
                 frozen_research = turn.intent_snapshot.get("research")
                 if isinstance(frozen_research, dict):
@@ -379,6 +377,12 @@ class AgentModelCalls:
                         resolution=dict(turn.model_resolution),
                         vision=bool(prepared),
                     )
+                if not admission.allowed:
+                    raise AgentHalt(admission.reason_code)
+                source_admissions[:0] = await self._sources.check_turn_sources(
+                    session, turn=turn, project=project, basis=inherited,
+                    external_processing=admission.processing_location != "local",
+                )
                 if prepared:
                     for part, _frame in prepared:
                         await resolve_visual_source(
@@ -409,8 +413,6 @@ class AgentModelCalls:
                 sources = merge_source_bases(sources, attached)
             except (AppError, ValueError) as exc:
                 raise AgentHalt("context_stale") from exc
-            if not admission.allowed:
-                raise AgentHalt(admission.reason_code)
             prepared_request = None
             budget_evidence = None
             if isinstance(model, ResolvedAgentTextModel):
