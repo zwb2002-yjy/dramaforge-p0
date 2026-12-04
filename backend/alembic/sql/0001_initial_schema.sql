@@ -2383,6 +2383,7 @@ CREATE TABLE public.asset_versions (
 -- next statement
 
 CREATE TABLE public.assets (
+    allow_ai boolean DEFAULT true NOT NULL,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     project_id uuid NOT NULL,
     kind character varying(40) NOT NULL,
@@ -3094,6 +3095,7 @@ CREATE TABLE public.key_rotation_audits (
 -- next statement
 
 CREATE TABLE public.knowledge_entries (
+    allow_ai boolean DEFAULT true NOT NULL,
     id uuid NOT NULL,
     owner_user_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
@@ -3112,6 +3114,7 @@ CREATE TABLE public.knowledge_entries (
 -- next statement
 
 CREATE TABLE public.knowledge_revisions (
+    tags jsonb DEFAULT '[]'::jsonb NOT NULL,
     id uuid NOT NULL,
     owner_user_id uuid NOT NULL,
     entry_id uuid NOT NULL,
@@ -3364,6 +3367,7 @@ CREATE TABLE public.project_file_revisions (
 -- next statement
 
 CREATE TABLE public.project_files (
+    allow_ai boolean DEFAULT true NOT NULL,
     id uuid NOT NULL,
     project_id uuid NOT NULL,
     filename character varying(260) NOT NULL,
@@ -3426,6 +3430,7 @@ CREATE TABLE public.project_public_asset_links (
 -- next statement
 
 CREATE TABLE public.projects (
+    allow_external_cloud boolean DEFAULT false NOT NULL,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     workspace_id uuid NOT NULL,
     name character varying(160) NOT NULL,
@@ -3842,6 +3847,7 @@ CREATE TABLE public.research_result_revisions (
 -- next statement
 
 CREATE TABLE public.research_results (
+    allow_ai boolean DEFAULT true NOT NULL,
     id uuid NOT NULL,
     project_id uuid NOT NULL,
     kind character varying(24) NOT NULL,
@@ -7347,3 +7353,82 @@ INSERT INTO public.provider_model_catalog_entries (id, provider_type, protocol_p
 -- next statement
 
 INSERT INTO public.provider_model_catalog_entries (id, provider_type, protocol_profile, model_id, model_revision, display_name, media_kind, lifecycle, catalog_source, capability_manifest_json, option_schema_json, pricing_snapshot_json, documented_at, contract_manifest_hash, created_at, updated_at) VALUES ('371d5f08-6e22-4f3a-af8e-79342681bf28', 'openai_compatible_media', 'openai_speech_v1', '@contract/openai-speech-wav', 'v1', '通用语音合成：文本转 WAV', 'voice', 'active', 'protocol_contract', '{"catalog_source": "protocol_contract", "display_name": "\u901a\u7528\u8bed\u97f3\u5408\u6210\uff1a\u6587\u672c\u8f6c WAV", "documented_at": "2026-11-24", "evidence": {"protocol_fixture": {"checked_at": "2026-11-24", "source_type": "contract_fixture", "source_url": "repository:backend/tests/unit/test_speech_runtime.py"}}, "implementation_status": "contract_tested", "lifecycle": "active", "manifest_version": "2026-11-24", "media_kind": "voice", "model_id": "@contract/openai-speech-wav", "model_revision": "v1", "operations": {"voice.generate": {"capabilities": ["voice.generate"], "exclusive_groups": [], "operation": "voice.generate", "output_constraints": {"response_format": "wav"}, "reference_constraints": {}}}, "option_schema": {"namespace": "", "options": {}}, "protocol_profile": "openai_speech_v1", "provider_type": "openai_compatible_media"}', '{"namespace": "", "options": {}}', '{}', '2026-11-24', 'e4fbf65a2fa0bb84e92b6a41e4c954906157178a769db8f63a00cdc18510856b', '2026-12-04 03:08:27.372472+00', '2026-12-04 03:08:27.372472+00');
+
+-- next statement
+
+CREATE TABLE public.knowledge_originals (
+    revision_id uuid PRIMARY KEY REFERENCES public.knowledge_revisions(id) ON DELETE RESTRICT,
+    filename character varying(260) NOT NULL,
+    mime_type character varying(160) NOT NULL,
+    byte_size integer NOT NULL,
+    content_hash character(64) NOT NULL,
+    object_key text NOT NULL,
+    parser_version character varying(80) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_knowledge_original_size CHECK (byte_size > 0)
+);
+
+-- next statement
+
+CREATE TRIGGER protect_retained_row BEFORE UPDATE OR DELETE ON public.knowledge_originals
+    FOR EACH ROW EXECUTE FUNCTION app.protect_retained_row();
+
+-- next statement
+
+CREATE TRIGGER protect_retained_truncate BEFORE TRUNCATE ON public.knowledge_originals
+    FOR EACH STATEMENT EXECUTE FUNCTION app.protect_retained_row();
+
+-- next statement
+
+CREATE TABLE public.library_search_chunks (
+    id uuid PRIMARY KEY,
+    owner_id uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+    project_id uuid REFERENCES public.projects(id) ON DELETE RESTRICT,
+    kind character varying(24) NOT NULL,
+    source_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    extraction_id uuid REFERENCES public.source_extractions(id) ON DELETE RESTRICT,
+    ordinal integer NOT NULL,
+    title character varying(260) NOT NULL,
+    tags jsonb NOT NULL,
+    locator jsonb NOT NULL,
+    content_hash character(64) NOT NULL,
+    text_content text NOT NULL,
+    search_text text NOT NULL,
+    CONSTRAINT ck_library_search_chunk_scope CHECK (
+        (project_id IS NULL AND kind IN ('knowledge', 'public_asset'))
+        OR (project_id IS NOT NULL AND kind IN ('project_file', 'research'))
+    ),
+    CONSTRAINT ck_library_search_chunk_extraction CHECK (
+        (extraction_id IS NOT NULL) = (kind = 'project_file')
+    ),
+    CONSTRAINT ck_library_search_chunk_ordinal CHECK (ordinal >= 0)
+);
+
+-- next statement
+
+CREATE INDEX ix_library_search_owner_project ON public.library_search_chunks (owner_id, project_id, kind);
+
+-- next statement
+
+CREATE INDEX ix_library_search_revision ON public.library_search_chunks (source_id, revision_id, ordinal);
+
+-- next statement
+
+CREATE INDEX ix_library_search_trgm ON public.library_search_chunks USING gin (search_text public.gin_trgm_ops);
+
+-- next statement
+
+CREATE TABLE public.library_search_embeddings (
+    chunk_id uuid REFERENCES public.library_search_chunks(id) ON DELETE CASCADE,
+    model_key character varying(200) NOT NULL,
+    dimensions integer NOT NULL,
+    "values" real[] NOT NULL,
+    PRIMARY KEY (chunk_id, model_key),
+    CONSTRAINT ck_library_embedding_dimensions CHECK (dimensions BETWEEN 1 AND 16000)
+);
+
+-- next statement
+
+CREATE INDEX ix_library_embedding_model
+    ON public.library_search_embeddings (model_key, dimensions, chunk_id);

@@ -139,6 +139,9 @@ class KnowledgeRevision(Base):
     entry_id: Mapped[UUID] = mapped_column(nullable=False)
     number: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(String(240), nullable=False)
+    tags: Mapped[list[str]] = mapped_column(
+        JSON_DOCUMENT, nullable=False, default=list, server_default="[]",
+    )
     body: Mapped[dict[str, object]] = mapped_column(JSON_DOCUMENT, nullable=False)
     content_hash: Mapped[str] = mapped_column(HASH_64, nullable=False)
     allowed_uses: Mapped[list[object]] = mapped_column(JSON_DOCUMENT, nullable=False)
