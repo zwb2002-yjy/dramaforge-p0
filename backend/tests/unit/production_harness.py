@@ -158,6 +158,7 @@ async def seed_project(
         name=f"P-{suffix}",
         aspect_ratio="9:16",
         budget_limit=0,
+        allow_external_cloud=True,
         work_type=work_type,
         planned_episode_count=planned,
     )

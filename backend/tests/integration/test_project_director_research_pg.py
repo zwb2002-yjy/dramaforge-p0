@@ -12,10 +12,17 @@ import pytest
 from app.access.models import ProjectCreativeProfile
 from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
-from app.assets.models import AssetVersionReference, ScriptDocument, Shot
+from app.assets.models import (
+    AssetVersionReference,
+    ProjectFileRevision,
+    Scene,
+    ScriptDocument,
+    Shot,
+)
 from app.assets.project_files import ProjectFileService
 from app.assets.research import CitationInput, ResearchService
 from app.assets.research_models import ResearchResultRevision
+from app.assets.source_permissions import SourcePermissions
 from app.assets.source_use import SourceUseService
 from app.config import get_settings
 from app.director.agent_sources import (
@@ -38,6 +45,7 @@ from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.model_calls import AgentModelCalls
 from app.director.research_discussion import require_discussion_source
 from app.director.runtime.models import DirectorRuntimeWakeup
+from app.director.story_media_sources import read_story_media_sources, require_story_media_sources
 from app.director.turn_models import DirectorTurn
 from app.execution.models import Artifact
 from app.providers.model_profiles.orm import ProductionModelProfile
@@ -121,8 +129,16 @@ async def test_discussion_requires_the_exact_current_research_and_eligible_sourc
     ).json()
     msg = {"content": "解释所选研究", "research_ref": ref, "request_key": "research-discussion"}
     path = f"{a.threads_path}/{thread['id']}"
+    async with a.factory() as db:
+        actor, _ = await _agent_scope(a, db)
+        await SourcePermissions(db, actor).put("project_file", f.file_id, allow_ai=False)
+        await db.commit()
     denied = await a.client.post(path + "/messages", headers=a.headers, json=msg)
     assert denied.status_code == 422 and not a.chat.requests
+    async with a.factory() as db:
+        actor, _ = await _agent_scope(a, db)
+        await SourcePermissions(db, actor).put("project_file", f.file_id, allow_ai=True)
+        await db.commit()
     await _set_file_use(a, f.id, allowed_uses=["research", "external_processing"])
     acc = await _accept(a, thread["id"], msg)
     calls = []
@@ -444,6 +460,9 @@ async def formal_story_world(http_agent, agent_destinations, formal_checkpoint, 
             )
         ).one()
         actor, project = await _agent_scope(agent, db)
+        await ProjectDataPolicy(db, actor=actor, project=project).set_allow_external_cloud(
+            allow_external_cloud=True,
+        )
         db.add(
             ProductionModelProfile(
                 workspace_id=agent.workspace_id,
@@ -611,6 +630,89 @@ def _formal_reader(agent, name, arguments, *, text=None, reply="已核对正式�
 
     agent.chat.handle = read
     return calls
+
+
+async def test_current_ai_permission_fences_formal_copies_and_the_cloud_marker(formal_story_world):
+    world = formal_story_world
+    agent = world.agent
+    path = f"/api/v1/projects/{agent.project_id}"
+    copied = await agent.client.post(f"{path}/scenes/{world.scene}/copy", headers=agent.headers)
+    assert copied.status_code == 201, copied.text
+    copy_path = f"{path}/scenes/{copied.json()['id']}"
+    split_args = {"at_shot_number": 2, "location_name": "材料分场", "time_of_day": "day"}
+    preview = await agent.client.post(
+        f"{copy_path}/split-preview", headers=agent.headers, json=split_args,
+    )
+    split = await agent.client.post(f"{copy_path}/split", headers=agent.headers, json={
+        **split_args, "preview_fingerprint": preview.json()["preview_fingerprint"],
+    })
+    assert split.status_code == 201, split.text
+    derived = split.json()["id"]
+    await _read_formal(
+        agent, world.thread, "ai-source-allowed", "scene_get", {"scene_id": derived},
+        text="FORMAL-PG-SCENE",
+    )
+
+    async with agent.factory() as db:
+        actor, project = await _agent_scope(agent, db)
+        source = await db.get(ProjectFileRevision, world.source_file)
+        original = await db.get(DirectorTurn, UUID(world.source_turn))
+        research_ref = original.intent_snapshot["research"]["ref"]
+        scene = await db.get(Scene, UUID(derived))
+        shot = (await db.scalars(select(Shot).where(Shot.scene_id == scene.id))).one()
+        frozen = await read_story_media_sources(
+            db, project=project, actor_id=actor.id, shot_id=shot.id, semantic={
+                "scene_id": str(scene.id), "scene_version": scene.version,
+                "shot_id": str(shot.id), "shot_version": shot.version,
+            },
+        )
+        assert frozen
+        await require_story_media_sources(db, project=project, actor_id=actor.id, raw=frozen)
+        await db.commit()
+    async with agent.factory() as db:
+        actor, _ = await _agent_scope(agent, db)
+        await SourcePermissions(db, actor).put("project_file", source.file_id, allow_ai=False)
+        await db.commit()
+
+    calls = []
+
+    async def no_provider(request):
+        calls.append(json.loads(request.content))
+        pytest.fail("Protected context must be stopped before the model request")
+
+    agent.chat.handle = no_provider
+    incoming = f"{agent.threads_path}/{world.thread}/messages"
+    refused = await agent.client.post(incoming, headers=agent.headers, json={
+        "content": "核对已归档的资料", "request_key": "archived-direct",
+        "research_ref": research_ref,
+    })
+    assert refused.status_code == 422 and calls == []
+    for target in (world.scene, copied.json()["id"], derived):
+        observed = _formal_reader(agent, "scene_get", {"scene_id": target})
+        pending = await _accept(agent, world.thread, {
+            "content": "读取指定的场景", "request_key": f"archived-{target}",
+        })
+        await _settle(agent, world.thread, pending)
+        assert observed and "FORMAL-PG-SCENE" not in str(observed)
+    async with agent.factory() as db:
+        actor, project = await _agent_scope(agent, db)
+        with pytest.raises(AppError):
+            await require_story_media_sources(db, project=project, actor_id=actor.id, raw=frozen)
+
+    # With the source enabled again, the independent cloud switch still stops the POST.
+    async with agent.factory() as db:
+        actor, project = await _agent_scope(agent, db)
+        await SourcePermissions(db, actor).put("project_file", source.file_id, allow_ai=True)
+        await ProjectDataPolicy(db, actor=actor, project=project).set_allow_external_cloud(
+            allow_external_cloud=False,
+        )
+        await db.commit()
+    agent.chat.handle = no_provider
+    refused = await agent.client.post(incoming, headers=agent.headers, json={
+        "content": "核对资料", "request_key": "cloud-closed", "research_ref": research_ref,
+    })
+    assert refused.status_code == 422 and "EGRESS_EXTERNAL_CLOUD_DISABLED" in refused.text
+    assert calls == []
 
 
 async def _read_formal(agent, thread, key, name, arguments, *, text=None, reply="已核对正式版本。"):

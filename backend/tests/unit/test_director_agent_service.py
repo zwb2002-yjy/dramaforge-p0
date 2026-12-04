@@ -620,10 +620,12 @@ async def agent_world() -> AsyncIterator[AgentWorld]:
         session.add(workspace)
         await session.flush()
         project = Project(
-            workspace_id=workspace.id, name="Old bridge", aspect_ratio="16:9", budget_limit=0
+            workspace_id=workspace.id, name="Old bridge", aspect_ratio="16:9", budget_limit=0,
+            allow_external_cloud=True,
         )
         other = Project(
-            workspace_id=workspace.id, name="Other work", aspect_ratio="16:9", budget_limit=0
+            workspace_id=workspace.id, name="Other work", aspect_ratio="16:9", budget_limit=0,
+            allow_external_cloud=True,
         )
         session.add_all([project, other])
         await session.flush()

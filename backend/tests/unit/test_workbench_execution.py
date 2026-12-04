@@ -47,6 +47,7 @@ async def _seed(
         name=f"P-{uuid4().hex[:8]}",
         aspect_ratio="9:16",
         budget_limit=0,
+        allow_external_cloud=True,
     )
     session.add(project)
     await session.flush()
