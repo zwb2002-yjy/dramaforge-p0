@@ -45,10 +45,12 @@ def checkpoint_dsn(settings: Settings) -> str:
             "Director database options must be runtime-owned",
             details={"code": "DIRECTOR_CHECKPOINT_OPTIONS_FORBIDDEN"},
         )
-    parameters["sslmode"] = "require" if settings.database_ssl else "disable"
-    parameters["application_name"] = "dramaforge-director-checkpoint"
-    parameters["options"] = f"-c search_path={CHECKPOINT_SCHEMA}"
-    return make_conninfo(**parameters)
+    return make_conninfo(
+        url,
+        sslmode="require" if settings.database_ssl else "disable",
+        application_name="dramaforge-director-checkpoint",
+        options=f"-c search_path={CHECKPOINT_SCHEMA}",
+    )
 
 
 class ProjectCheckpointer(BaseCheckpointSaver[str]):

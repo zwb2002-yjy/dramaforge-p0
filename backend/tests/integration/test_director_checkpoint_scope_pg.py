@@ -29,6 +29,7 @@ from app.director.runtime.wakeups import (
 )
 from app.director.turn_service import DirectorTurnService
 from app.shared.errors import NotFoundError, ValidationAppError
+from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
@@ -340,3 +341,22 @@ def test_checkpoint_dsn_rejects_invalid_or_caller_owned_options():
             database_url="postgresql://user:pass@localhost/db?options=-c%20search_path%3Dpublic"
         ))
     assert forbidden.value.details["code"] == "DIRECTOR_CHECKPOINT_OPTIONS_FORBIDDEN"
+
+
+def test_checkpoint_dsn_keeps_database_identity_and_tls_configuration():
+    dsn = checkpoint_dsn(Settings(
+        database_url=(
+            "postgresql+asyncpg://application:safe%2Bpassword@postgres/workbench"
+            "?application_name=api"
+        ),
+        database_ssl=True,
+    ))
+    assert conninfo_to_dict(dsn) == {
+        "user": "application",
+        "password": "safe+password",
+        "host": "postgres",
+        "dbname": "workbench",
+        "sslmode": "require",
+        "application_name": "dramaforge-director-checkpoint",
+        "options": "-c search_path=director_runtime_checkpoints",
+    }
