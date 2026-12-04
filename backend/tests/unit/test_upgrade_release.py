@@ -59,7 +59,7 @@ def test_signal_is_selected_for_the_existing_container(upgrade, monkeypatch):
     sent = []
     monkeypatch.setattr(upgrade.cold, "_docker", lambda *args: sent.append(args))
     assert upgrade.cold._stop_writer({"service": "worker", "id": "old-live-id"}) == {0, 143}
-    assert sent == [("stop", "--time", "75", "old-live-id")]
+    assert sent == [("stop", "--timeout", "75", "old-live-id")]
     assert 137 not in upgrade.cold._stop_writer({"service": "api", "id": "other-id"})
 
 
