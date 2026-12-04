@@ -544,7 +544,5 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
             return {"status": "failed", "error": str(exc)[:300]}
 
 
-# Outbox dispatch is a resident process (``app.workers.dispatcher``), not an
-# Arq job. Keeping only executable NodeRun work here prevents a registered but
-# never-enqueued maintenance job from becoming a second dispatch path.
+# The resident dispatcher owns Outbox dispatch. This registry contains NodeRun jobs.
 JOB_FUNCTIONS = [execute_node_run]

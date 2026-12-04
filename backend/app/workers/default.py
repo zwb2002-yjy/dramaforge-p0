@@ -5,7 +5,6 @@ from __future__ import annotations
 from arq.connections import RedisSettings
 
 from app.config import get_settings
-from app.runtime.resources import shutdown_runtime_resources
 from app.shared.runtime_admission import record_ready
 from app.workers.jobs import JOB_FUNCTIONS
 
@@ -24,7 +23,6 @@ class WorkerSettings:
 
     functions = JOB_FUNCTIONS
     on_startup = startup
-    on_shutdown = shutdown_runtime_resources
     redis_settings = _redis_settings()
     queue_name = get_settings().arq_default_queue_name
     max_jobs = 10

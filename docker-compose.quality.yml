@@ -200,6 +200,10 @@ services:
   institution-worker-quality:
     <<: *institution-runtime
     init: true
+    environment:
+      <<: *institution-environment
+      DB_POOL_SIZE: "8"
+      DB_MAX_OVERFLOW: "12"
     command: ["/workspace/backend/.venv/bin/python", "-m", "app.workers.supervisor"]
     healthcheck:
       test: ["CMD", "/workspace/backend/.venv/bin/python", "-m", "app.workers.healthcheck"]

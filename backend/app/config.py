@@ -63,11 +63,7 @@ class Settings(BaseSettings):
         default=False,
         description="Enable TLS for PostgreSQL connections; local Compose defaults to false",
     )
-    # Connection-pool sizing per process (backend-review 1.4): every container
-    # shares one PostgreSQL, so each role states its own ceiling. The Compose
-    # services set these per role (api 20+10, worker-default 10+5,
-    # worker-heavy 5+5, dispatcher 3+2); the sum stays well under the
-    # PostgreSQL max_connections budget.
+    # Compose sets separate PostgreSQL connection budgets for the API and worker.
     db_pool_size: int = Field(
         default=5,
         ge=1,
