@@ -658,7 +658,11 @@ async def list_fragments(
 
 @router.get("/projects/{project_id}/file-revisions/{revision_id}/original")
 async def download_source(
-    project_id: UUID, revision_id: UUID, user: CurrentUser, session: SessionDep, preview: bool = False,
+    project_id: UUID,
+    revision_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    preview: bool = False,
 ) -> Response:
     service = ProjectFileService(
         session, store=get_object_store(), actor=user, project_id=project_id
