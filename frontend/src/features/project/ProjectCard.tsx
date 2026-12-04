@@ -33,7 +33,7 @@ export function ProjectCard({
         ) : (
           <span className="df-project-placeholder">
             <Clapperboard size={32} strokeWidth={1.2} aria-hidden="true" />
-            <small>尚无正式画面</small>
+            <small>{cover ? "封面暂时无法显示" : "尚无正式画面"}</small>
           </span>
         )}
         <span className="project-kind">

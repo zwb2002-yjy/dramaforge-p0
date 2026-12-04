@@ -360,6 +360,7 @@ class ProjectService:
                 and_(
                     Artifact.id == Shot.formal_video_artifact_id,
                     Artifact.project_id == Shot.project_id,
+                    Artifact.mime_type.like("video/%"),
                     Artifact.deleted_at.is_(None),
                     usable,
                 ),
