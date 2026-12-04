@@ -77,7 +77,9 @@ async def test_bounded_production_reads_on_postgresql():
             assert all(
                 not stage.status_counts for stage in summary.stages if stage.node_key != "keyframe"
             )
-            for read in (service.summary, service.runs, service.artifacts, service.candidate_branches):
+            for read in (
+                service.summary, service.runs, service.artifacts, service.candidate_branches,
+            ):
                 with pytest.raises(NotFoundError):
                     await read(project_id=foreign_project.id)
             with pytest.raises(NotFoundError):
