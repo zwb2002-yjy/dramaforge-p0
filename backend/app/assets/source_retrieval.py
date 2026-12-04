@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Subquery
 
 from app.access.guard import ProjectAccessGuard
+from app.access.models import User
 from app.assets.knowledge_models import KnowledgeEntry, KnowledgeRevision
 from app.assets.knowledge_public import public_text
 from app.assets.library_contracts import (
@@ -37,10 +38,9 @@ from app.assets.library_index import lexical_match, search_form
 from app.assets.library_models import KnowledgeOriginalRecord, LibrarySearchChunk
 from app.assets.library_vectors import fuse_ranks, rank_vectors
 from app.assets.models import Asset, ProjectFile, ProjectFileRevision
-from app.assets.public_asset_models import PublicAssetPublication, PublicAssetPublicationItem
+from app.assets.public_asset_models import PublicAssetPublication
 from app.assets.research_models import ResearchResult, ResearchResultRevision
 from app.assets.source_permissions import require_source_ai
-from app.execution.models import Artifact
 from app.shared.db_types import JSON_DOCUMENT
 from app.shared.errors import NotFoundError, ValidationAppError
 
@@ -109,16 +109,6 @@ class SourceRetrieval:
                     KnowledgeEntry.current_revision_id == KnowledgeRevision.id,
                     KnowledgeEntry.publication_status == "published",
                 )
-            preview = (
-                select(PublicAssetPublicationItem.id)
-                .join(Artifact, Artifact.id == PublicAssetPublicationItem.artifact_id)
-                .where(
-                    PublicAssetPublicationItem.publication_id == PublicAssetPublication.id,
-                    Artifact.storage_state == "available", Artifact.deleted_at.is_(None),
-                )
-                .order_by(PublicAssetPublicationItem.created_at, PublicAssetPublicationItem.id)
-                .limit(1)
-            )
             publication = (
                 select(
                     PublicAssetPublication.id, PublicAssetPublication.source_asset_version_id,
@@ -129,8 +119,7 @@ class SourceRetrieval:
                     ),
                     Asset.allow_ai,
                     PublicAssetPublication.status, PublicAssetPublication.revision,
-                    preview.with_only_columns(Artifact.mime_type).scalar_subquery(),
-                    literal(False), preview.scalar_subquery(), none_id,
+                    none_text, literal(False), none_id, none_id,
                     PublicAssetPublication.workspace_id == self._workspace_id,
                 )
                 .select_from(PublicAssetPublication)
@@ -214,7 +203,7 @@ class SourceRetrieval:
             ))
             page = await self._session.execute(select_items.limit(limit).offset(offset))
             rows = page.mappings()
-            return [_item(row) for row in rows], int(count or 0)
+            return [await self._view_item(row) for row in rows], int(count or 0)
 
         # Permission inheritance can deny a SQL candidate. Never count denied rows.
         items: list[LibraryItem] = []
@@ -224,9 +213,27 @@ class SourceRetrieval:
             for row in batch:
                 if await self._director_allows(row):
                     if offset <= matches < offset + limit:
-                        items.append(_item(row))
+                        items.append(await self._view_item(row))
                     matches += 1
         return items, matches
+
+    async def _view_item(self, row: RowMapping) -> LibraryItem:
+        item = _item(row)
+        if item.kind != "public_asset":
+            return item
+
+        from app.assets.public_assets import PublicAssetService
+
+        actor = await self._session.get(User, self._actor_id)
+        if actor is None:
+            raise NotFoundError("library owner not found")
+        media = await PublicAssetService(self._session, actor=actor).read(item.source_id)
+        preview = next((part for part in media.items if part.preview_available), None)
+        return item.model_copy(update={
+            "status": media.status,
+            "media_type": preview.mime_type if preview else None,
+            "preview_item_id": preview.id if preview else None,
+        })
 
     async def project_reference_list(
         self, *, audience: LibraryAudience = "library", limit: int = 50, offset: int = 0,
