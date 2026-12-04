@@ -206,6 +206,23 @@
   color: var(--df-text-muted);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .project-studio-right {
+    animation: reveal-project-screen 180ms ease-out;
+  }
+
+  @keyframes reveal-project-screen {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
 @media (max-width: 980px) {
   .project-studio[data-layout="expanded"] .project-studio-grid {
     grid-template-columns: minmax(0, 1fr);
