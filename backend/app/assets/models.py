@@ -29,6 +29,11 @@ from app.assets.knowledge_models import (  # noqa: F401  (registration only)
     KnowledgeSourceLink,
     ProjectKnowledgeReference,
 )
+from app.assets.library_models import (  # noqa: F401  (registration only)
+    KnowledgeOriginalRecord,
+    LibrarySearchChunk,
+    LibrarySearchEmbedding,
+)
 
 # Same-domain leaf module for immutable extraction snapshots; imported here so a
 # single models entry registers every asset table for metadata and migrations.
