@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.config import Settings
 from app.contracts.director_runtime import (
     ResumeSignal,
@@ -33,7 +34,6 @@ from app.director.runtime.projector import DirectorRuntimeProjector
 from app.director.runtime.versions import WORKFLOW_V2, bound_state
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES, DirectorTurnService
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError
 
 
@@ -444,7 +444,7 @@ class DirectorRuntimeExecutor:
         return turn
 
     async def _restore_scope(self, scope: RuntimeScope) -> None:
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=scope.actor_id,
             workspace_id=scope.workspace_id,

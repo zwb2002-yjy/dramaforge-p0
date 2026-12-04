@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from app.access.models import Project, User, Workspace
+from app.access.work_scopes import list_pending_business_flow_scopes
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.config import clear_settings_cache, get_settings
 from app.delivery.models import Export
@@ -43,12 +44,11 @@ from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.runtime.scheduler import NodeRunScheduler, RedisStreamPublisher
-from app.shared.db import list_pending_business_flow_rls_scopes
 from app.storage import minio_store
 from app.workers import director, jobs
 from arq import Retry
 from PIL import Image
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import (
     HttpAgent,
@@ -654,7 +654,6 @@ async def revision_world(
     bindings = await _bind_models(agent, original, monkeypatch)
     async with agent.factory() as db:
         actor, project = await _agent_scope(agent, db)
-        assert await db.scalar(text("select current_user")) == "dramaforge_app"
         licensed = await _licensed_still(db, actor, project, store)
         await db.commit()
     source, _, ref = await _seed_research(
@@ -1349,7 +1348,7 @@ async def test_download_recovery_wakes_original_film_without_another_create(
         await db.commit()
     assert await process_director_wakeup(world.agent.factory, inbox_id=inbox_id)
     async with world.agent.factory() as db:
-        ready = await list_pending_business_flow_rls_scopes(db, limit=50)
+        ready = await list_pending_business_flow_scopes(db, limit=50)
         assert flow_id in {identity for identity, _ in ready}
 
     async def delivered(steps):

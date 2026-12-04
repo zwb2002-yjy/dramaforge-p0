@@ -13,6 +13,13 @@ from redis.asyncio import Redis, from_url
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
+from app.access.work_scopes import (
+    ProjectScope,
+    list_pending_outbox_event_scopes,
+    list_queued_node_run_scopes,
+    select_node_run_scope,
+)
 from app.config import get_settings
 from app.contracts.production_film import PlannedMediaSourceProof
 from app.events.outbox import OutboxDispatcher, StreamPublisher
@@ -21,13 +28,6 @@ from app.execution.scheduling import (
     due_node_runs,
     node_run_dispatch_generation,
     provider_retry_delay,
-)
-from app.shared.db import (
-    NodeRunRlsScope,
-    list_pending_outbox_event_rls_scopes,
-    list_queued_node_run_rls_scopes,
-    set_node_run_rls_context,
-    set_rls_context,
 )
 from app.shared.errors import (
     AppError,
@@ -148,18 +148,14 @@ class NodeRunScheduler:
     ) -> int:
         """Claim outbox + enqueue Arq jobs for queued NodeRuns (no Adapter here)."""
         count = 0
-        event_scopes = await list_pending_outbox_event_rls_scopes(
+        event_scopes = await list_pending_outbox_event_scopes(
             self._session,
             limit=20,
             project_id=project_id,
         )
         for event_scope in event_scopes:
-            await set_rls_context(
-                self._session,
-                user_id=event_scope.user_id,
-                workspace_id=event_scope.workspace_id,
-                project_id=event_scope.project_id,
-            )
+            # Outbox delivery uses the durable event identity. A pending notice can
+            # outlive access to a project and must still leave the delivery queue.
             event = await self._dispatcher.claim_one_by_event_id(
                 event_id=event_scope.event_id,
                 worker_id=worker_id,
@@ -181,7 +177,7 @@ class NodeRunScheduler:
                 except Exception:  # noqa: BLE001
                     await self._session.rollback()
 
-        candidates = await list_queued_node_run_rls_scopes(
+        candidates = await list_queued_node_run_scopes(
             self._session,
             limit=50,
             project_id=project_id,
@@ -189,7 +185,7 @@ class NodeRunScheduler:
         )
         for run_id, node_run_scope in candidates:
             try:
-                await set_rls_context(
+                await select_access_scope(
                     self._session,
                     user_id=node_run_scope.user_id,
                     workspace_id=node_run_scope.workspace_id,
@@ -197,7 +193,11 @@ class NodeRunScheduler:
                 )
                 candidate = await self._session.scalar(
                     select(NodeRun)
-                    .where(NodeRun.id == run_id, due_node_runs(datetime.now(UTC)))
+                    .where(
+                        NodeRun.id == run_id,
+                        NodeRun.project_id == node_run_scope.project_id,
+                        due_node_runs(datetime.now(UTC)),
+                    )
                     .with_for_update(skip_locked=True)
                     .execution_options(populate_existing=True)
                 )
@@ -210,7 +210,7 @@ class NodeRunScheduler:
                 count += 1
             except Exception as exc:  # noqa: BLE001
                 await self._session.rollback()
-                await set_rls_context(
+                await select_access_scope(
                     self._session,
                     user_id=node_run_scope.user_id,
                     workspace_id=node_run_scope.workspace_id,
@@ -221,7 +221,7 @@ class NodeRunScheduler:
         return count
 
     async def stage_node_run_enqueue(self, run: NodeRun) -> None:
-        """Stage durable dispatch in the caller's transaction and current RLS scope."""
+        """Stage durable dispatch in the caller's project transaction."""
         from uuid import uuid4
 
         from app.events.models import OutboxEvent
@@ -279,7 +279,7 @@ class NodeRunScheduler:
         the queue transition. On enqueue failure, NodeRun is marked failed with
         QUEUE_UNAVAILABLE (no silent 200+queued).
         """
-        if await set_node_run_rls_context(self._session, node_run_id=node_run_id) is None:
+        if await select_node_run_scope(self._session, node_run_id=node_run_id) is None:
             raise NotFoundError("node_run not found")
         run = await self._session.get(NodeRun, node_run_id)
         if run is None:
@@ -292,7 +292,7 @@ class NodeRunScheduler:
         await self._session.commit()
         try:
             if (
-                await set_node_run_rls_context(
+                await select_node_run_scope(
                     self._session,
                     node_run_id=node_run_id,
                 )
@@ -301,7 +301,7 @@ class NodeRunScheduler:
                 raise NotFoundError("node_run not found")
             job_id = await self._enqueue_node_run(node_run_id)
         except Exception as exc:
-            await set_node_run_rls_context(
+            await select_node_run_scope(
                 self._session,
                 node_run_id=node_run_id,
             )
@@ -403,7 +403,7 @@ class WorkerRuntime:
 
     async def _defer_rejected_create(self, run_id: UUID, error: ProviderRateLimitedError) -> None:
         await self._rollback_if_active()
-        if await set_node_run_rls_context(self._session, node_run_id=run_id) is None:
+        if await select_node_run_scope(self._session, node_run_id=run_id) is None:
             return
         run = await self._session.get(NodeRun, run_id)
         if run is not None and run.status == "running":
@@ -427,16 +427,16 @@ class WorkerRuntime:
             fail_run_for_dependency,
         )
 
-        candidates = await list_queued_node_run_rls_scopes(self._session, limit=limit)
+        candidates = await list_queued_node_run_scopes(self._session, limit=limit)
         n = 0
         deferred = candidates
         while deferred:
-            next_deferred: list[tuple[UUID, NodeRunRlsScope]] = []
+            next_deferred: list[tuple[UUID, ProjectScope]] = []
             progressed = False
             for run_id, scope in deferred:
                 current: NodeRun | None = None
                 try:
-                    await set_rls_context(
+                    await select_access_scope(
                         self._session,
                         user_id=scope.user_id,
                         workspace_id=scope.workspace_id,
@@ -502,7 +502,7 @@ class WorkerRuntime:
                         await self._commit_if_active()
                     else:
                         await self._rollback_if_active()
-                    if await set_node_run_rls_context(self._session, node_run_id=run_id) is None:
+                    if await select_node_run_scope(self._session, node_run_id=run_id) is None:
                         continue
                     current = await self._session.get(NodeRun, run_id)
                     if current is not None and current.status in {"queued", "running"}:
@@ -535,7 +535,7 @@ class WorkerRuntime:
             fail_run_for_dependency,
         )
 
-        if await set_node_run_rls_context(self._session, node_run_id=node_run_id) is None:
+        if await select_node_run_scope(self._session, node_run_id=node_run_id) is None:
             raise NotFoundError("node_run not found")
         current = await self._session.get(NodeRun, node_run_id)
         if current is None:

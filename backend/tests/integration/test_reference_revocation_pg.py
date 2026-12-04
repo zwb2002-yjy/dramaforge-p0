@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
 from app.api.v1.models import provider_reference_get, provider_reference_head
@@ -12,10 +13,8 @@ from app.execution.models import Artifact
 from app.providers.destinations import DestinationService
 from app.providers.models import ProviderConnectionRevision
 from app.providers.reference_delivery import issue_artifact_reference, resolve_public_reference
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 from app.storage.minio_store import get_object_store
-from sqlalchemy import text
 from starlette.requests import Request
 from test_phase5_restart_recovery_pg import pg_session as pg_session
 from test_phase5_restart_recovery_pg import pytestmark as pytestmark
@@ -103,7 +102,7 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         )
         await db.flush()
         db.info["selected_workspace_id"] = project.workspace_id
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner.id, workspace_id=project.workspace_id, project_id=project.id,
         )
         publication = await PublicAssetService(db, actor=owner).publish(
@@ -146,7 +145,6 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
     def req(method):
         return Request({"type": "http", "method": method, "path": "/reference", "headers": []})
 
-    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
     assert (await provider_reference_get(token, req("GET"), db)).body == data
     await db.commit()
     assert reads == [blob.object_key]
@@ -159,7 +157,6 @@ async def test_token_rechecks_source_lineage_before_object_io(pg_session, monkey
         request_key="withdraw",
     )
     await db.commit()
-    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
     for method, handler in [("GET", provider_reference_get), ("HEAD", provider_reference_head)]:
         with pytest.raises(NotFoundError):
             await handler(token, req(method), db)
@@ -209,21 +206,17 @@ async def test_token_rechecks_current_policy_and_original_destination_pg(pg_sess
         processing_location=location, allowed=True,
     )
     await db.commit()
-    await db.execute(text("SET LOCAL ROLE dramaforge_app"))
-    await set_rls_context(db, user_id=owner.id, workspace_id=workspace.id, project_id=project.id)
+    await select_access_scope(
+        db, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
+    )
     grant = await issue_artifact_reference(
         db, artifact=artifact, project=project, run=seed.run, authority=seed.authority,
         settings=Settings(app_env="test", reference_public_base_url="https://references.example"),
     )
     token = grant.url.rsplit("/", 1)[1]
-    assert not await db.scalar(text("""
-        SELECT has_function_privilege('dramaforge_app',
-                   'app.pre0139_artifact_reference_for_token(text)', 'EXECUTE')
-    """))
     await db.commit()
 
     async def redeem():
-        await db.execute(text("SET LOCAL ROLE dramaforge_app"))
         try:
             return await resolve_public_reference(db, token=token)
         finally:

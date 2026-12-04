@@ -14,12 +14,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 
 from app.access.models import Project
+from app.access.work_scopes import select_node_run_scope
 from app.config import get_settings
 from app.runtime.provider_recovery import provider_attempt_is_active
 from app.runtime.provider_recovery import (
     recover_interrupted_provider_jobs as _recover_provider_jobs,
 )
-from app.shared.db import get_session_factory, set_node_run_rls_context
+from app.shared.db import get_session_factory
 from app.shared.errors import (
     AppError,
     NodeRunAlreadyClaimedError,
@@ -99,12 +100,10 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
     never invokes a text model, creates a NodeRun, or submits media.
     """
 
+    from app.access.guard import select_access_scope
+    from app.access.work_scopes import list_recoverable_director_turn_scopes
     from app.director.agent_service import recover_expired
     from app.director.turn_service import DirectorTurnService
-    from app.shared.db import (
-        list_recoverable_director_turn_rls_scopes,
-        set_rls_context,
-    )
 
     # ARQ shallow-copies its context per job; initialize shared sweep state at
     # startup so cursor updates survive across cron invocations in this worker.
@@ -113,9 +112,9 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
     recovered = 0
     unchanged = 0
     async with factory() as session:
-        candidates = await list_recoverable_director_turn_rls_scopes(session, limit=50)
+        candidates = await list_recoverable_director_turn_scopes(session, limit=50)
         for turn_id, scope in candidates:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=scope.user_id,
                 workspace_id=scope.workspace_id,
@@ -163,12 +162,10 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
 async def reconcile_waiting_director_turns(ctx: dict[str, Any]) -> dict[str, int]:
     """Low-rate, browser-independent reconciliation for runtime-bound Director turns."""
 
+    from app.access.guard import select_access_scope
+    from app.access.work_scopes import list_reconcilable_director_turn_scopes
     from app.director.runtime.reconcile import DirectorRuntimeFactReconciler
     from app.director.turn_service import ACTIVE_TURN_STATUSES, DirectorTurnService
-    from app.shared.db import (
-        list_reconcilable_director_turn_rls_scopes,
-        set_rls_context,
-    )
     from app.shared.errors import ConflictError
 
     factory = get_session_factory()
@@ -178,14 +175,14 @@ async def reconcile_waiting_director_turns(ctx: dict[str, Any]) -> dict[str, int
     async with factory() as session:
         scan_state = ctx.setdefault("director_scan_state", {"cursor": None})
         cursor = scan_state["cursor"]
-        candidates = await list_reconcilable_director_turn_rls_scopes(
+        candidates = await list_reconcilable_director_turn_scopes(
             session, limit=50, after_turn_id=UUID(cursor) if cursor else None
         )
         # Stable keyset pagination advances past unchanged or invalid turns.
         # Restart begins a new sweep; reconciliation itself is idempotent.
         scan_state["cursor"] = str(candidates[-1][0]) if candidates else None
         for turn_id, scope in candidates:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=scope.user_id,
                 workspace_id=scope.workspace_id,
@@ -263,7 +260,7 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
             mode = get_settings().runtime_admission_mode
             if mode == "maintenance":
                 return {"status": "maintenance", "node_run_id": node_run_id}
-            scope = await set_node_run_rls_context(session, node_run_id=run_uuid)
+            scope = await select_node_run_scope(session, node_run_id=run_uuid)
             if scope is None:
                 return {"status": "failed", "error": "node_run not found"}
             # Serialize admission with recovery and other queue generations.
@@ -341,7 +338,7 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
                 # timestamp. Persist this attempt's lease before polling/I/O.
                 run.started_at = datetime.now(UTC)
                 await session.commit()
-                await set_node_run_rls_context(session, node_run_id=run_uuid)
+                await select_node_run_scope(session, node_run_id=run_uuid)
             claimed_started_at = run.started_at
             from app.workers.planned_dispatch import require_node_run_dispatch
 
@@ -400,7 +397,7 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
             # Retry-After (plan §11.2: 429 follows Retry-After, new attempt).
             try:
                 async with factory() as s2:
-                    if await set_node_run_rls_context(s2, node_run_id=run_uuid) is not None:
+                    if await select_node_run_scope(s2, node_run_id=run_uuid) is not None:
                         run2 = await s2.get(NodeRun, run_uuid)
                         if run2 is not None and run2.status == "running":
                             run2.status = "queued"
@@ -428,7 +425,7 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
             # trigger a duplicate submission.
             try:
                 async with factory() as s2:
-                    if await set_node_run_rls_context(s2, node_run_id=run_uuid) is None:
+                    if await select_node_run_scope(s2, node_run_id=run_uuid) is None:
                         return {"status": "failed", "error": str(exc)[:300]}
                     # Serialize terminal writes with a local render's commit / expiry sweep.
                     # The DB-error branch below uses its own skip-locked recovery decision.

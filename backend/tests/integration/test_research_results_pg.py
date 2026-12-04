@@ -6,10 +6,10 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.research import ResearchConflictError, ResearchService
 from app.assets.research_models import ResearchResultRevision
-from app.shared.db import set_rls_context
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -49,8 +49,7 @@ async def test_research_rls_append_only_and_current_pointer_guard():
 
         async def create(project: object, key: str, name: str):
             async with factory() as session:
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-                await set_rls_context(
+                await select_access_scope(
                     session, user_id=actor_id, workspace_id=workspace_id, project_id=project
                 )
                 session.info["selected_workspace_id"] = workspace_id
@@ -71,38 +70,31 @@ async def test_research_rls_append_only_and_current_pointer_guard():
         await create(other_project, "place-other", "西岸码头")
 
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id
             )
             session.info["selected_workspace_id"] = workspace_id
             owner = await session.get(User, actor_id)
             assert owner is not None
             service = ResearchService(session, actor=owner, project_id=project_id)
-            # RLS hides the other project's result even with an unscoped select.
-            assert await session.scalar(select(ResearchResultRevision)) is not None
             results, total = await service.list_results()
             assert total == 1 and results[0].id == created.result_id
             found, total = await service.list_results(query="渡口")
             assert total == 1 and found[0].id == created.result_id
             # Appending is append-only: updating a revision is denied by the grant.
-            with pytest.raises(DBAPIError, match="permission denied"):
+            with pytest.raises(DBAPIError):
                 async with session.begin_nested():
                     await session.execute(
                         update(ResearchResultRevision)
                         .where(ResearchResultRevision.project_id == project_id)
                         .values(verification="corroborated")
                     )
-            # Cross-project write is refused by the RLS WITH CHECK.
-            with pytest.raises(DBAPIError, match="row-level security"):
-                async with session.begin_nested():
-                    await session.execute(
-                        text(
-                            "INSERT INTO research_results (id, project_id, kind, version) "
-                            "VALUES (gen_random_uuid(), :project, 'summary', 1)"
-                        ),
-                        {"project": other_project},
-                    )
+            foreign_rows = await session.scalars(select(ResearchResultRevision.id).where(
+                ResearchResultRevision.project_id == other_project,
+            ))
+            from app.shared.errors import NotFoundError
+            with pytest.raises(NotFoundError):
+                await service.read_revision(foreign_rows.one())
             await session.rollback()
 
         # The current pointer may only name an applied revision of the same result.
@@ -145,8 +137,7 @@ async def test_research_rls_append_only_and_current_pointer_guard():
         # Concurrent corrections from the same base: exactly one wins the CAS.
         async def correct(key: str):
             async with factory() as session:
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-                await set_rls_context(
+                await select_access_scope(
                     session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id
                 )
                 session.info["selected_workspace_id"] = workspace_id

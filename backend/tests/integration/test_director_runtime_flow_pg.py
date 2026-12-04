@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import ProjectCreativeProfile
 from app.config import Settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
@@ -27,7 +28,6 @@ from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.application.events import append_production_notice
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.workbench_execution import WorkbenchExecutionService
-from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -77,7 +77,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
             actor_id=actor.id,
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -155,7 +155,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
         assert await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -209,7 +209,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
             database_url=_async_url(dbname),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -302,7 +302,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
         else:
             assert await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -358,7 +358,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(runtime_wakeup_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -415,7 +415,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(detached_start_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -457,7 +457,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(detached_resume_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -507,7 +507,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             database_url=_async_url(dbname),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -578,7 +578,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 session=session,
                 _csrf="controlled",
             )
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -598,7 +598,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                     _csrf="controlled",
                 )
             assert replay.id == accepted.id
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -632,7 +632,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         started = await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
         assert started
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -706,7 +706,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         # Deliver Formal first. It stays canonical but must not enter a graph
         # that is still interrupted on the production-fact checkpoint.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -719,7 +719,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -740,7 +740,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             await session.commit()
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -753,7 +753,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -774,7 +774,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             str(terminal_wakeup.id),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -816,7 +816,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         reconciliation = await jobs.reconcile_waiting_director_turns({})
         assert reconciliation["reconciled"] >= 1
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -834,7 +834,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             await session.commit()
         assert await director.execute_director_runtime_wakeup({}, str(formal_wakeup.id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,

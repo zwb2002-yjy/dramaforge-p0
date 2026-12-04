@@ -2,11 +2,11 @@
 
 from uuid import UUID, uuid4
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.director.assistant_models import DirectorThread
 from app.director.business_flows import BusinessFlowService
 from app.director.master_runs import MasterRunService
-from app.shared.db import set_rls_context
 from sqlalchemy.orm import Session
 from test_business_flows_pg import REGISTRY, _flow_spec, _plan
 from test_director_agent_http_pg import http_agent as http_agent
@@ -23,7 +23,7 @@ async def test_paged_steps_hide_raw_receipts_and_inaccessible_result_refs(http_a
     assert created.status_code == 201, created.text
     inaccessible = str(uuid4())
     async with a.factory() as db:
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner, workspace_id=a.workspace_id, project_id=a.project_id
         )
         db.info["selected_workspace_id"] = a.workspace_id

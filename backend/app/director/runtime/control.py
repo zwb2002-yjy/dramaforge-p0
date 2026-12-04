@@ -10,6 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import require_project_scope
 from app.contracts.director_runtime import ResumeSignal
 from app.director.agent_audit import fingerprint
 from app.director.runtime.checkpoint_refs import CheckpointRef, validate_reference
@@ -74,6 +75,7 @@ class DirectorRuntimeControlService:
         engine_version: str,
         state_schema_version: str,
     ) -> DirectorRuntimeControl:
+        require_project_scope(self._session, project_id)
         if not engine_version or not state_schema_version:
             raise ValidationAppError("Director engine binding requires exact versions")
         turn = await self._session.scalar(
@@ -432,6 +434,7 @@ class DirectorRuntimeControlService:
     async def _get(
         self, *, project_id: UUID, runtime_execution_id: UUID, lock: bool,
     ) -> DirectorRuntimeControl:
+        require_project_scope(self._session, project_id)
         statement = select(DirectorRuntimeControl).where(
             DirectorRuntimeControl.runtime_execution_id == runtime_execution_id,
             DirectorRuntimeControl.project_id == project_id,

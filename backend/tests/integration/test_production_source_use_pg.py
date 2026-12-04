@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.assets.from_artifact_service import read_verified_production_sources
 from app.assets.models import Asset, Shot
@@ -50,7 +51,6 @@ from app.providers.models import (
     ProviderModelBinding,
 )
 from app.providers.workspace_credentials import configured_byok_keyring
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ValidationAppError
 from app.shared.production_source_evidence import (
     MEDIA_CONTEXT_SOURCE_EVIDENCE,
@@ -1007,15 +1007,11 @@ async def test_result_and_frozen_source_use_edges_are_one_transaction(
         db.add(pending)
         await db.commit()
 
-    engine = create_async_engine(
-        _async_url(http_database.name),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    engine = create_async_engine(_async_url(http_database.name))
     app = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with app() as db:
-            assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
-            await set_rls_context(
+            await select_access_scope(
                 db, user_id=owner.id, workspace_id=project.workspace_id, project_id=project.id
             )
             chosen = await freeze_media_production_sources(
@@ -1083,7 +1079,7 @@ async def test_result_and_frozen_source_use_edges_are_one_transaction(
             await db.commit()
 
         async with app() as db:
-            await set_rls_context(
+            await select_access_scope(
                 db,
                 user_id=owner.id,
                 workspace_id=project.workspace_id,
@@ -1122,7 +1118,7 @@ async def test_result_and_frozen_source_use_edges_are_one_transaction(
         )
         for rollback in (True, False):
             async with app() as db:
-                await set_rls_context(
+                await select_access_scope(
                     db,
                     user_id=owner.id,
                     workspace_id=project.workspace_id,
@@ -1177,7 +1173,7 @@ async def test_result_and_frozen_source_use_edges_are_one_transaction(
                 )
                 assert (visible is None) == rollback
         async with app() as db:
-            await set_rls_context(
+            await select_access_scope(
                 db,
                 user_id=owner.id,
                 workspace_id=project.workspace_id,

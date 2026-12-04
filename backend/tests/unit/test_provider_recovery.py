@@ -485,7 +485,7 @@ async def test_remote_identity_resumes_interrupted_download_with_zero_create(
 
 
 def test_recovery_bounds_outlive_heavy_attempt_and_arq_result_retention():
-    from app.shared.rls_scopes import PROVIDER_RECOVERY_LEASE
+    from app.access.work_scopes import PROVIDER_RECOVERY_LEASE
 
     assert PROVIDER_RECOVERY_LEASE.total_seconds() >= (
         heavy.WorkerSettings.job_timeout + max(60, heavy.WorkerSettings.keep_result)

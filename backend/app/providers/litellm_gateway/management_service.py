@@ -16,6 +16,7 @@ from uuid import UUID, uuid5
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import User, Workspace
 from app.config import Settings, get_settings
 from app.providers.connection_service import ProviderConnectionService
@@ -33,7 +34,6 @@ from app.providers.litellm_gateway.management import (
 from app.providers.models import ProviderConnection, ProviderConnectionRevision
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.security.credentials import read_credential_by_id, store_credential
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 
@@ -84,7 +84,7 @@ class GatewayModelService:
 
     async def _commit(self, actor: User, workspace_id: UUID) -> None:
         await self.session.commit()
-        await set_rls_context(self.session, user_id=actor.id, workspace_id=workspace_id)
+        await select_access_scope(self.session, user_id=actor.id, workspace_id=workspace_id)
 
     async def _reject_historical_request(self, connection_id: UUID, request_id: UUID) -> None:
         references = await self.session.scalars(

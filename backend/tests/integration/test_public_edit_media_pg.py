@@ -6,7 +6,9 @@ from copy import deepcopy
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
+from app.access.work_scopes import select_node_run_scope
 from app.assets.models import Shot
 from app.assets.public_assets import (
     ProjectPublicAssetLinkService,
@@ -20,10 +22,9 @@ from app.editing.models import EditSession
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.edit_session_render import execute_edit_session_render
 from app.production.typed_film import freeze_typed_film
-from app.shared.db import set_node_run_rls_context, set_rls_context
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
@@ -96,13 +97,13 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
                     artifact_id=media.id, allowed_uses=["library_reference"],
                     statement="Synthetic library license", request_key="base",
                 )
-            await set_rls_context(
+            await select_access_scope(
                 db, project_id=source.id, user_id=owner.id, workspace_id=source.workspace_id,
             )
             publication = await PublicAssetService(db, actor=owner).publish(
                 version.id, display=PublicDisplay(name="Clip", description="", style_labels=[]),
             )
-            await set_rls_context(
+            await select_access_scope(
                 db, project_id=dest.id, user_id=owner.id, workspace_id=dest.workspace_id,
             )
             link, _ = await ProjectPublicAssetLinkService(
@@ -229,8 +230,7 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
 
         async def execute(task):
             async with agent.factory() as db:
-                assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
-                await set_node_run_rls_context(db, node_run_id=task)
+                await select_node_run_scope(db, node_run_id=task)
                 assert await db.scalar(select(Artifact.id).where(Artifact.id == media.id)) is None
                 run = await db.get(NodeRun, task)
                 node = await db.get(GraphNode, run.graph_node_id)
@@ -252,8 +252,7 @@ async def test_edit_public_material_rechecks_at_each_entry(http_agent, monkeypat
 
         async def freeze_saved_sources():
             async with agent.factory() as db:
-                assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
-                await set_rls_context(
+                await select_access_scope(
                     db, project_id=dest.id, user_id=owner.id, workspace_id=dest.workspace_id,
                 )
                 assert await db.scalar(select(Artifact.id).where(Artifact.id == media.id)) is None

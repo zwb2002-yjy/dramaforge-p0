@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.config import Settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeInput, RuntimeScope
 from app.director.assistant_models import DirectorThread
@@ -27,7 +28,6 @@ from app.director.runtime.wakeups import (
     process_runtime_wakeup,
 )
 from app.director.turn_service import DirectorTurnService
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError, ValidationAppError
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -136,7 +136,7 @@ async def test_executor_recovers_committed_signal_and_projects_once(state_schema
         tools = FakeRuntimeTools(project_id=project.id)
 
         async with app_factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -202,7 +202,7 @@ async def test_executor_recovers_committed_signal_and_projects_once(state_schema
             ),
         )
         async with app_factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -234,7 +234,7 @@ async def test_executor_recovers_committed_signal_and_projects_once(state_schema
             expected_revision=waiting_revision,
         )
         async with app_factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -254,7 +254,7 @@ async def test_executor_recovers_committed_signal_and_projects_once(state_schema
                 )
                 async with scoped_checkpointer(settings, project_id=project.id) as saver:
                     await fork_committed_checkpoint(saver, first_ref, thread_id=crashed_thread)
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -268,7 +268,7 @@ async def test_executor_recovers_committed_signal_and_projects_once(state_schema
             await session.commit()
 
         async with app_factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -310,7 +310,7 @@ async def test_executor_recovers_committed_signal_and_projects_once(state_schema
                 assert outcome.lease_epoch == crashed.epoch
 
         async with app_factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,

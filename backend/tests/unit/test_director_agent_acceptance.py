@@ -438,17 +438,17 @@ async def test_worker_scan_finds_queued_work_without_any_published_wakeup(
         assert event is not None and event.status == "pending"
         await session.delete(event)
         await session.commit()
-    from app.shared.db import list_pending_agent_turn_rls_scopes
+    from app.access.work_scopes import list_pending_agent_turn_scopes
 
     async with world.factory() as session:
-        found = await list_pending_agent_turn_rls_scopes(session, limit=10)
+        found = await list_pending_agent_turn_scopes(session, limit=10)
     assert [turn_id for turn_id, _scope in found] == [acceptance.turn_id]
 
     model = ScriptedModel(AgentModelResponse(text="Executed from the durable scan."))
     result = await execute(world, acceptance, model=model)
     assert result.status == "completed" and len(model.calls) == 1
     async with world.factory() as session:
-        assert await list_pending_agent_turn_rls_scopes(session, limit=10) == []
+        assert await list_pending_agent_turn_scopes(session, limit=10) == []
 
 
 async def test_acceptance_keeps_the_frozen_tool_contract_for_later_execution(

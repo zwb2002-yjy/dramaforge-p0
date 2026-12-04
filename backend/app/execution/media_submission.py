@@ -16,6 +16,7 @@ from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
+from app.access.work_scopes import select_node_run_scope
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.production_film import PlannedMediaSourceProof
 from app.execution.models import Artifact, NodeRun, ProviderOperation
@@ -71,7 +72,6 @@ from app.providers.runtime import (
 )
 from app.providers.selection import SelectionPlan
 from app.providers.workbench_contract import select_workbench_contract
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import (
     ValidationAppError,
 )
@@ -1470,7 +1470,7 @@ async def prepare_media_submission(
         op.resume_token = None
     await session.flush()
     await session.commit()
-    await set_node_run_rls_context(session, node_run_id=run.id)
+    await select_node_run_scope(session, node_run_id=run.id)
 
     return PreparedMediaSubmission(
         operation=op,

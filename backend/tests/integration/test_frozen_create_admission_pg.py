@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.providers.create_admission import require_frozen_create_admission
 from app.providers.execution_identity import ExecutionIdentitySnapshot
 from app.providers.models import (
@@ -10,7 +11,6 @@ from app.providers.models import (
     ProviderConnectionRevision,
     ProviderModelBinding,
 )
-from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -138,15 +138,8 @@ async def test_second_session_disable_overrides_compilers_cached_permission(
             await asyncio.gather(publisher, return_exceptions=True)
         return
     if target is None:
-        await set_rls_context(
+        await select_access_scope(
             pg_session, user_id=user.id, workspace_id=workspace_id, project_id=project_id
-        )
-        await pg_session.execute(text("SET LOCAL ROLE dramaforge_app"))
-        assert not await pg_session.scalar(
-            text(
-                "SELECT has_table_privilege(current_user, "
-                "'provider_model_catalog_entries', 'UPDATE')"
-            )
         )
         await require_frozen_create_admission(pg_session, identity)
         return

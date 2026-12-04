@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.contracts.director_runtime import RuntimeScope
 from app.director.assistant_models import DirectorThread
@@ -27,7 +28,6 @@ from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.fence import lock_workflow_scope
 from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
@@ -125,8 +125,7 @@ async def test_retained_flow_accepts_only_the_new_run_epoch_after_replacement():
         )
 
         async def enter_scope():
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
             )
             session.info["selected_workspace_id"] = workspace.id
@@ -259,8 +258,7 @@ async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
             }
         async with factory() as session:
             # An ordinary foreign owner sees nothing, even with a valid workspace.
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["other"], workspace_id=ids["foreign_workspace"],
                 project_id=ids["other_project"],
             )
@@ -269,10 +267,8 @@ async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
             service = MasterRunService(session, actor=actor, project=foreign_project)
             with pytest.raises(NotFoundError):
                 await service.get(ids["run"])
-            assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 0
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["project"],
             )
@@ -295,8 +291,7 @@ async def test_run_scope_append_only_evidence_and_real_cas_under_app_role():
                 await session.flush()
             await session.rollback()
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["project"],
             )
@@ -386,8 +381,7 @@ async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() 
         await session.commit()
 
         async def enter_app_scope(target) -> None:
-            await target.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 target, user_id=owner.id, workspace_id=workspace.id, project_id=project.id,
             )
             target.info["selected_workspace_id"] = workspace.id
@@ -421,12 +415,6 @@ async def test_planned_dispatch_reads_confirmed_immutable_plan_under_app_role() 
         await session.commit()
         await enter_app_scope(session)
 
-        privileges = (await session.execute(text("""
-            SELECT current_user,
-                   has_table_privilege(current_user, 'director_master_run_plans', 'SELECT'),
-                   has_table_privilege(current_user, 'director_master_run_plans', 'UPDATE')
-        """))).one()
-        assert tuple(privileges) == ("dramaforge_app", True, False)
         scope = PlannedExecution(
             project_id=project.id, workspace_id=workspace.id, actor_id=owner.id,
             master_run_id=run.id, plan_id=plan.id, plan_revision=plan.revision,

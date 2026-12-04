@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import app.director.wakeup as director_wakeup
 import pytest
+from app.access.guard import select_access_scope
 from app.api.v1.projects import create_execution_plan
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.inbox import receive_production_event
@@ -19,7 +20,6 @@ from app.director.wakeup_replay import replay_failed_wakeup
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun
 from app.production.application.commands import ProductionCommands
-from app.shared.db import set_rls_context
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -33,10 +33,7 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
     dbname = f"dramaforge_d2_wakeup_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin = async_sessionmaker(engine, expire_on_commit=False)
@@ -48,7 +45,7 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
         # Run both confirmation steps with the restricted application role, just as HTTP does.
         # The preview endpoint establishes the project scope before reading source eligibility.
         async with factory() as session:
-            await set_rls_context(session, user_id=actor.id, workspace_id=project.workspace_id)
+            await select_access_scope(session, user_id=actor.id, workspace_id=project.workspace_id)
             request = _input(
                 project_id=project.id,
                 shot_id=shot.id,
@@ -72,7 +69,7 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
             assert compiler.wire_fingerprint is not None
 
         async with factory() as session:
-            await set_rls_context(session, user_id=actor.id, workspace_id=project.workspace_id)
+            await select_access_scope(session, user_id=actor.id, workspace_id=project.workspace_id)
             receipt = await ProductionCommands(session).submit_user_execution(
                 actor=actor,
                 project_id=project.id,
@@ -93,7 +90,7 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
             await session.commit()
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -181,7 +178,7 @@ print("worker-ready", flush=True)
 async def main():
     engine = create_async_engine(
         os.environ["DATABASE_URL"],
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
+
     )
     factory = async_sessionmaker(engine, expire_on_commit=False)
     await wakeup_module.process_director_wakeup(

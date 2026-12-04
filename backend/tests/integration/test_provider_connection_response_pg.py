@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from app.access.guard import select_access_scope
 from app.access.models import Workspace
 from app.api.schemas.models import (
     ConnectionCreate,
@@ -16,7 +17,6 @@ from app.api.v1.models import (
     put_connection_credential,
 )
 from app.providers.models import ProviderConnection
-from app.shared.db import set_rls_context
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -34,15 +34,13 @@ async def test_connection_create_patch_and_credential_responses_survive_transact
         user, project_id, workspace_id = await _project(pg_session)
         workspace = await pg_session.get(Workspace, workspace_id)
         assert workspace is not None
-    engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}}
-    )
+    engine = create_async_engine(_async_url(dbname))
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as db:
 
             async def scope():
-                await set_rls_context(
+                await select_access_scope(
                     db, user_id=user.id, workspace_id=workspace_id, project_id=project_id
                 )
 

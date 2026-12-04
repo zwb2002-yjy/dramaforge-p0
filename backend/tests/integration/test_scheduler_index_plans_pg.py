@@ -9,7 +9,6 @@ indexes, runs EXPLAIN on the exact claim queries and asserts index plans.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -243,20 +242,6 @@ async def _explain(engine, query: str) -> str:
         return "\n".join(str(row[0]) for row in rows)
 
 
-async def _dispatch_sql(engine) -> str:
-    async with engine.connect() as conn:
-        definition = await conn.scalar(
-            text(
-                "SELECT pg_get_functiondef("
-                "'app.queued_node_run_contexts(integer,uuid,text)'::regprocedure)"
-            )
-        )
-    body = definition.split("AS $function$", 1)[1].split("$function$", 1)[0]
-    for name, value in (("p_limit", "20"), ("p_project_id", "NULL"), ("p_source_commit", "NULL")):
-        body = re.sub(r"\b" + name + r"\b", value, body)
-    return body
-
-
 @pytest.mark.asyncio
 async def test_scheduler_hot_paths_use_partial_indexes(record_property):
     dbname = f"dramaforge_ix_{uuid4().hex[:8]}"
@@ -282,7 +267,16 @@ async def test_scheduler_hot_paths_use_partial_indexes(record_property):
         assert "Seq Scan on node_runs" not in node_run, node_run
         assert "idx_node_runs_queued_order" in node_run
 
-        dispatch = await _explain(engine, await _dispatch_sql(engine))
+        from app.access.work_scopes import queued_work_query
+
+        def dispatch_query(limit=20, project_id=None, source_commit=None):
+            return queued_work_query(
+                limit=limit, project_id=project_id, source_commit=source_commit,
+            )
+
+        dispatch = await _explain(engine, str(dispatch_query().compile(
+            dialect=engine.sync_engine.dialect, compile_kwargs={"literal_binds": True}
+        )))
         record_property("current_dispatch_explain", dispatch)
         record_property(
             "hot_path_explain",
@@ -291,32 +285,22 @@ async def test_scheduler_hot_paths_use_partial_indexes(record_property):
         assert "Seq Scan on node_runs" not in dispatch, dispatch
         assert "idx_node_runs_queued_order" in dispatch, dispatch
         async with engine.connect() as conn:
-            query = text("""
-                SELECT * FROM app.queued_node_run_contexts(:limit, :project_id, :source_commit)
-            """)
-            rows = (await conn.execute(query, {
-                "limit": 20, "project_id": None, "source_commit": None,
-            })).all()
-            identities = [row.node_run_id for row in rows]
+            rows = (await conn.execute(dispatch_query())).all()
+            identities = [row[0] for row in rows]
             # Equal arrival times retain the UUID tie-breaker. A queued retry
             # remains eligible even with a prior started_at; a started cancel does not.
             assert len(rows) == 20
             assert identities[:2] == sorted(seeded.eligible)
             assert set(identities).isdisjoint(seeded.excluded)
-            assert all((row.owner_user_id, row.workspace_id, row.project_id) == (
+            assert all(tuple(row[1:]) == (
                 seeded.owner_id, seeded.workspace_id, seeded.project_id,
             ) for row in rows)
-            scoped = (await conn.execute(query, {
-                "limit": 20, "project_id": seeded.project_id,
-                "source_commit": "dispatch-index-fixture",
-            })).all()
-            assert [row.node_run_id for row in scoped] == sorted(seeded.eligible)
-            assert (await conn.execute(query, {
-                "limit": 20, "project_id": uuid4(), "source_commit": None,
-            })).all() == []
-            assert (await conn.execute(query, {
-                "limit": 0, "project_id": seeded.project_id, "source_commit": None,
-            })).all() == []
+            scoped = (await conn.execute(dispatch_query(
+                project_id=seeded.project_id, source_commit="dispatch-index-fixture",
+            ))).all()
+            assert [row[0] for row in scoped] == sorted(seeded.eligible)
+            assert (await conn.execute(dispatch_query(project_id=uuid4()))).all() == []
+            assert (await conn.execute(dispatch_query(limit=0))).all() == []
     finally:
         await engine.dispose()
         await _drop_database(dbname)

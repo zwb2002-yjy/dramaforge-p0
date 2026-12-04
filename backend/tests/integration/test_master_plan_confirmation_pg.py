@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowInstance, DirectorBusinessFlowStep
@@ -10,8 +11,7 @@ from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import PLAN_COMMAND, MasterRunService
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
 from app.director.proposal_models import DirectorProposalItem
-from app.shared.db import set_rls_context
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
@@ -33,14 +33,13 @@ from tests.unit.test_master_runs import _plan, _plan_proposal, _turn
 async def test_confirm_frozen_master_plan_via_authenticated_apply(http_agent, case):
     agent = http_agent
     async with agent.factory() as db:
-        assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
         # The owner is authenticated by the HTTP fixture. Use its identity to
         # build the candidate through the product service in that same scope.
         from sqlalchemy.orm import Session
 
         with Session(agent.database.engine) as seed:
             owner_id = seed.get(Workspace, agent.workspace_id).owner_user_id
-        await set_rls_context(
+        await select_access_scope(
             db,
             user_id=owner_id,
             workspace_id=agent.workspace_id,
@@ -148,7 +147,7 @@ async def test_confirm_frozen_master_plan_via_authenticated_apply(http_agent, ca
             }[case]
         )
     async with agent.factory() as db:
-        await set_rls_context(
+        await select_access_scope(
             db,
             user_id=owner_id,
             workspace_id=agent.workspace_id,

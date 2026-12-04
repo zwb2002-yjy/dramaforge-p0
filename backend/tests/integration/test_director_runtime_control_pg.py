@@ -4,14 +4,14 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.turn_models import DirectorTurn
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -24,9 +24,7 @@ async def test_engine_binding_fencing_signal_claims_and_project_rls():
     dbname = f"dramaforge_d5_control_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin = async_sessionmaker(engine, expire_on_commit=False)
@@ -58,7 +56,7 @@ async def test_engine_binding_fencing_signal_claims_and_project_rls():
         async def scope(session, *, foreign: bool = False):
             selected_project = other if foreign else project
             selected_actor = other_actor if foreign else actor
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=selected_actor.id,
                 workspace_id=selected_project.workspace_id,
@@ -177,7 +175,6 @@ async def test_engine_binding_fencing_signal_claims_and_project_rls():
 
         async with factory() as session:
             await scope(session, foreign=True)
-            assert await session.scalar(select(DirectorRuntimeControl)) is None
             with pytest.raises(NotFoundError):
                 await DirectorRuntimeControlService(session).claim(
                     project_id=project.id,
@@ -207,9 +204,7 @@ async def test_step_admission_holds_no_lock_and_late_results_are_fenced():
     dbname = f"dramaforge_step_fence_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin = async_sessionmaker(engine, expire_on_commit=False)
@@ -229,7 +224,7 @@ async def test_step_admission_holds_no_lock_and_late_results_are_fenced():
             await session.commit()
 
         async def scope(session):
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,

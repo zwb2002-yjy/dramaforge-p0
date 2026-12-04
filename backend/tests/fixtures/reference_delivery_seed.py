@@ -7,6 +7,7 @@ from typing import Literal
 from uuid import uuid4
 
 from app.access.egress_models import ProviderDestinationRevision
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.source_use import SourceUseService
@@ -21,7 +22,6 @@ from app.providers.models import (
     ProviderModelBinding,
 )
 from app.providers.reference_authority import ReferenceDeliveryAuthority, freeze_reference_authority
-from app.shared.db import set_rls_context
 from app.shared.production_source_evidence import (
     PRODUCTION_SOURCE_GRANTS,
     ProductionSourceGrant,
@@ -127,7 +127,7 @@ async def seed_reference_delivery(
     allowed: bool = False,
 ) -> ReferenceDeliverySeed:
     session.info["selected_workspace_id"] = project.workspace_id
-    await set_rls_context(session, user_id=owner.id, workspace_id=project.workspace_id,
+    await select_access_scope(session, user_id=owner.id, workspace_id=project.workspace_id,
                           project_id=project.id)
     identity = uuid4().hex
     synthetic_result = Artifact(

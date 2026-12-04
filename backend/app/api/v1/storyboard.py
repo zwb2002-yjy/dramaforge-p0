@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import Field
 from sqlalchemy import func, select
 
+from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
@@ -128,7 +129,6 @@ from app.production.shot_reference_bindings import (
     ShotReferenceBindingRead,
     ShotReferenceService,
 )
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.workbench.scene_service import SceneWorkspaceService
 from app.workbench.scene_summary import SceneSummaryService
@@ -205,7 +205,7 @@ async def create_project_story_proposal(
     await session.commit()
     # The request RLS scope is transaction-local.  Re-bind it after commit so
     # the response can read the proposal items under the application role.
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=user.id,
         workspace_id=project.workspace_id,
@@ -236,7 +236,7 @@ async def generate_project_story_proposal(
     )
     # Generation commits the turn and proposal. Restore transaction-local RLS
     # before reading items; otherwise PostgreSQL hides the persisted operations.
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=user.id,
         workspace_id=project.workspace_id,

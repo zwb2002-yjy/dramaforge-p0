@@ -4,6 +4,7 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
@@ -19,10 +20,9 @@ from app.providers.contracts.text import (
 )
 from app.providers.model_profiles.slots import ModelSlot
 from app.providers.registry import ModelRegistry
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from pydantic import BaseModel
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -60,10 +60,7 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
     dbname = f"dramaforge_d3_invocation_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin = async_sessionmaker(engine, expire_on_commit=False)
@@ -96,7 +93,7 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
         )
 
         async def scope(session):
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id
             )
 
@@ -177,23 +174,18 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
                     )
                 await session.rollback()
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=other_actor.id,
                 workspace_id=other.workspace_id,
                 project_id=other.id,
             )
-            assert await session.scalar(select(DirectorInvocation)) is None
             with pytest.raises(NotFoundError):
                 await InvocationService(session).get(project_id=project.id, invocation_id=first)
-            result = await session.execute(
-                update(DirectorInvocation)
-                .where(
-                    DirectorInvocation.id == first,
+            with pytest.raises(NotFoundError):
+                await InvocationService(session).mark_unknown(
+                    project_id=project.id, invocation_id=first,
                 )
-                .values(status="failed")
-            )
-            assert result.rowcount == 0
             await session.rollback()
         # Even a privileged insert cannot attach a project's invocation to a
         # different project's turn: the composite foreign key is authoritative.
@@ -218,10 +210,7 @@ async def test_transport_recovers_completed_journal_and_never_replays_uncertain_
     dbname = f"dramaforge_d3_transport_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin = async_sessionmaker(engine, expire_on_commit=False)
@@ -231,7 +220,7 @@ async def test_transport_recovers_completed_journal_and_never_replays_uncertain_
             await session.commit()
 
         async def scope(session):
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -422,9 +411,7 @@ async def test_strict_preflight_and_generation_release_transactions_then_restore
     dbname = f"dramaforge_context_scope_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
         admin = async_sessionmaker(engine, expire_on_commit=False)
@@ -452,28 +439,20 @@ async def test_strict_preflight_and_generation_release_transactions_then_restore
             await session.commit()
 
         async def scope(session):
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
             )
 
         async def assert_actual_scope(session):
-            identity = (await session.execute(text(
-                "SELECT current_user, current_setting('app.current_user_id', true), "
-                "current_setting('app.current_workspace_id', true), "
-                "current_setting('app.current_project_id', true)"
-            ))).one()
-            assert tuple(identity) == (
-                "dramaforge_app", str(actor.id), str(project.workspace_id), str(project.id),
+            from app.access.guard import AccessScope, ProjectAccessGuard, current_access_scope
+            from app.shared.errors import ForbiddenError
+            assert current_access_scope(session) == AccessScope(
+                actor.id, project.workspace_id, project.id,
             )
-            assert await session.scalar(select(Project.id).where(
-                Project.id == project.id,
-            )) == project.id
-            assert await session.scalar(select(Project.id).where(Project.id == other.id)) is None
+            with pytest.raises(ForbiddenError):
+                await ProjectAccessGuard(session).project(other.id, actor.id)
             assert await session.scalar(select(DirectorTurn.id).where(
-                DirectorTurn.id == turn.id,
-            )) == turn.id
-            assert await session.scalar(select(DirectorTurn.id).where(
-                DirectorTurn.id == foreign_turn.id,
+                DirectorTurn.id == foreign_turn.id, DirectorTurn.project_id == project.id
             )) is None
 
         async with factory() as session:
@@ -568,11 +547,12 @@ async def test_strict_preflight_and_generation_release_transactions_then_restore
             assert saved.request_snapshot["context_budget"]["input_tokens"] == 200
             assert "proof" not in saved.request_snapshot["context_budget"]
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=other_actor.id, workspace_id=other.workspace_id,
                 project_id=other.id,
             )
-            assert await session.scalar(select(DirectorInvocation)) is None
+            with pytest.raises(NotFoundError):
+                await InvocationService(session).get(project_id=project.id, invocation_id=saved.id)
     finally:
         await app_engine.dispose()
         await engine.dispose()

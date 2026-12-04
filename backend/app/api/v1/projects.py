@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 from sqlalchemy import select
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, ProjectCreativeProfile
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact
 from app.access.projects import ProjectService
@@ -68,7 +69,6 @@ from app.production.workbench_execution import (
     WorkbenchExecutionService,
 )
 from app.providers.voice_config import voice_options_for_project
-from app.shared.db import set_rls_context
 from app.shared.enums import ProjectStage
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.workbench.scene_service import ShotWorkbenchService
@@ -163,7 +163,7 @@ async def create_project(
     await session.commit()
     # ``SET LOCAL`` RLS context is cleared by commit.  Re-apply the new
     # project's scope before reading the profile for the response.
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=user.id,
         workspace_id=project.workspace_id,
@@ -186,7 +186,7 @@ async def list_workspace_projects(
         # A workspace-wide profile query therefore sees zero rows. Rebind the
         # project context for each already-authorized Project before reading
         # its profile; never weaken the database policy for lobby convenience.
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=user.id,
             workspace_id=workspace_id,
@@ -232,7 +232,7 @@ async def update_project(
             notice=ProjectChanged(project_id=project.id, project_version=project.version),
         )
     await session.commit()
-    await set_rls_context(
+    await select_access_scope(
         session, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
     )
     return _project_read(project, await _profile_for_project(session, project.id))

@@ -14,9 +14,10 @@ from functools import partial
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select, text, true
+from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.project_files import ProjectFileService
@@ -28,7 +29,7 @@ from app.director.fixed_file_flows import (
     source_flow_for_attempt,
 )
 from app.director.master_run_models import DirectorMasterRun
-from app.shared.db import set_rls_context
+from app.shared.runtime_admission import require_new_work
 from app.storage.minio_store import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -88,51 +89,41 @@ async def process_project_files(
     limit: int = 5,
     cursor: SourceScanCursor | None = None,
 ) -> dict[str, int]:
+    require_new_work()
     if not 1 <= limit <= 100:
         raise ValueError("Invalid source batch size")
     scan = cursor if cursor is not None else SourceScanCursor()
     async with asyncio.timeout(10), factory() as session:
-        if session.get_bind().dialect.name == "postgresql":
-            rows = list(
-                (
-                    await session.execute(
-                        text("SELECT * FROM app.pending_project_file_contexts(:limit, :after)"),
-                        {"limit": limit, "after": scan.after_revision_id},
+        rows = list(
+            (
+                await session.execute(
+                    select(
+                        ProjectFileRevision.id.label("revision_id"),
+                        Workspace.owner_user_id.label("owner_user_id"),
+                        Workspace.id.label("workspace_id"),
+                        Project.id.label("project_id"),
+                        ProjectFileRevision.attempt,
                     )
-                ).mappings()
-            )
-        else:
-            # Portable test database, never a fallback for failed PostgreSQL RLS.
-            rows = list(
-                (
-                    await session.execute(
-                        select(
-                            ProjectFileRevision.id.label("revision_id"),
-                            Workspace.owner_user_id.label("owner_user_id"),
-                            Workspace.id.label("workspace_id"),
-                            Project.id.label("project_id"),
-                            ProjectFileRevision.attempt,
-                        )
-                        .join(ProjectFile, ProjectFile.id == ProjectFileRevision.file_id)
-                        .join(Project, Project.id == ProjectFile.project_id)
-                        .join(Workspace, Workspace.id == Project.workspace_id)
-                        .join(User, User.id == Workspace.owner_user_id)
-                        .where(
-                            ProjectFileRevision.status == "pending",
-                            ProjectFile.detached_at.is_(None),
-                            Project.deleted_at.is_(None),
-                            User.is_active.is_(True),
-                        )
-                        .where(
-                            true()
-                            if scan.after_revision_id is None
-                            else ProjectFileRevision.id > scan.after_revision_id
-                        )
-                        .order_by(ProjectFileRevision.id)
-                        .limit(limit)
+                    .join(ProjectFile, ProjectFile.id == ProjectFileRevision.file_id)
+                    .join(Project, Project.id == ProjectFile.project_id)
+                    .join(Workspace, Workspace.id == Project.workspace_id)
+                    .join(User, User.id == Workspace.owner_user_id)
+                    .where(
+                        ProjectFileRevision.status == "pending",
+                        ProjectFile.detached_at.is_(None),
+                        Project.deleted_at.is_(None),
+                        User.is_active.is_(True),
                     )
-                ).mappings()
-            )
+                    .where(
+                        true()
+                        if scan.after_revision_id is None
+                        else ProjectFileRevision.id > scan.after_revision_id
+                    )
+                    .order_by(ProjectFileRevision.id)
+                    .limit(limit)
+                )
+            ).mappings()
+        )
     counts = {"processed": 0, "failed": 0}
     if not rows:
         scan.after_revision_id = None
@@ -141,7 +132,7 @@ async def process_project_files(
         scan.after_revision_id = scope["revision_id"]
         try:
             async with factory() as session:
-                await set_rls_context(
+                await select_access_scope(
                     session,
                     user_id=scope["owner_user_id"],
                     workspace_id=scope["workspace_id"],
@@ -194,7 +185,7 @@ async def process_project_files(
             counts["failed"] += 1
             try:
                 async with asyncio.timeout(FAILURE_RECEIPT_TIMEOUT_SECONDS), factory() as session:
-                    await set_rls_context(
+                    await select_access_scope(
                         session,
                         user_id=scope["owner_user_id"],
                         workspace_id=scope["workspace_id"],

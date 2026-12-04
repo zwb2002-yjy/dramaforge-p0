@@ -6,9 +6,9 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.project_files import ProjectFileService
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy import text
@@ -62,7 +62,7 @@ async def test_app_role_reads_only_its_project_and_cannot_rewrite_snapshots():
             store = InMemoryObjectStore()
             extractions = []
             for project_id, body in ((first.id, b"alpha\n\nbeta"), (second.id, b"other project")):
-                await set_rls_context(
+                await select_access_scope(
                     session, user_id=owner.id, workspace_id=workspace.id, project_id=project_id,
                 )
                 session.info["selected_workspace_id"] = workspace.id
@@ -78,8 +78,7 @@ async def test_app_role_reads_only_its_project_and_cannot_rewrite_snapshots():
                 extractions.append((project_id, revision.current_extraction_id))
             await session.commit()
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids[0], workspace_id=ids[1], project_id=ids[2],
             )
             session.info["selected_workspace_id"] = ids[1]

@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
+from app.access.work_scopes import select_node_run_scope
 from app.consistency.identity_policy import (
     validate_identity_evidence_policy,
 )
@@ -29,7 +30,6 @@ from app.execution.run_state import ExecuteNodeResult as ExecuteNodeResult
 from app.execution.run_state import _commit_terminal_failure, _completed_result
 from app.execution.scheduling import due_node_runs, node_run_is_due
 from app.production.application.events import append_production_notice
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import (
     NodeRunAlreadyClaimedError,
     ValidationAppError,
@@ -111,7 +111,7 @@ async def claim_media_node_run(
                     raise NodeRunAlreadyClaimedError()
                 run.started_at = datetime.now(UTC)
                 await session.commit()
-                await set_node_run_rls_context(session, node_run_id=run.id)
+                await select_node_run_scope(session, node_run_id=run.id)
                 return run
             raise NodeRunAlreadyClaimedError()
         raise ValidationAppError(f"node_run cannot execute from status={run.status}")
@@ -127,7 +127,7 @@ async def claim_media_node_run(
             notice=ExecutionStarted(node_run_id=run.id),
         )
     await session.commit()
-    await set_node_run_rls_context(session, node_run_id=run.id)
+    await select_node_run_scope(session, node_run_id=run.id)
     await session.refresh(run)
     return run
 
@@ -287,7 +287,7 @@ async def execute_media_node_run(
     project = await session.scalar(select(Project).where(Project.id == run.project_id))
     if project is None:
         raise ValidationAppError("project not found for node run")
-    if await set_node_run_rls_context(session, node_run_id=run.id) is None:
+    if await select_node_run_scope(session, node_run_id=run.id) is None:
         raise ValidationAppError("node_run ownership context unavailable")
 
     _unified_op = await session.scalar(

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import (
@@ -22,7 +23,6 @@ from app.director.business_flows import (
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
 from app.director.turn_models import DirectorTurn
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -197,25 +197,23 @@ async def test_flow_tables_are_project_scoped_append_only_and_cross_project_safe
 
         # A foreign project's scope cannot see these rows under the app role.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
                 project_id=ids["other_project_id"],
             )
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
             assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 0
             assert await session.scalar(select(func.count(DirectorBusinessFlowStep.id))) == 0
             await session.rollback()
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
                 project_id=ids["project_id"],
             )
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
             assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 1
             # Runtime role may update progress but never delete evidence.
             with pytest.raises(DBAPIError):
@@ -291,7 +289,7 @@ async def test_only_one_active_attempt_per_step_even_after_local_cancel():
     async with flow_database() as (_name, _engine, factory):
         ids = await _apply_first_plan(factory)
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -348,7 +346,7 @@ async def test_plan_change_requires_dispositions_and_unknown_keeps_its_slot():
     async with flow_database() as (_name, _engine, factory):
         ids = await _apply_first_plan(factory)
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -393,7 +391,7 @@ async def test_plan_change_requires_dispositions_and_unknown_keeps_its_slot():
 
         # Retain keeps the original instance; a changed input cannot retain.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -447,7 +445,7 @@ async def test_plan_change_requires_dispositions_and_unknown_keeps_its_slot():
 
         # An unknown submission keeps the step's only slot.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["owner_id"],
                 workspace_id=ids["workspace_id"],
@@ -545,10 +543,7 @@ async def test_worker_advances_flow_through_real_tool_registry():
             instance_id = await session.scalar(select(DirectorBusinessFlowInstance.id))
         assert instance_id is not None
 
-        app_engine = create_async_engine(
-            _async_url(name),
-            connect_args={"server_settings": {"role": "dramaforge_app"}},
-        )
+        app_engine = create_async_engine(_async_url(name))
         app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
         try:
             from app.director.business_flow_worker import execute_business_flow

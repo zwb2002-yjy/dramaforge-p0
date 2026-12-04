@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.access.guard import select_access_scope
 from app.api.schemas.review_editing import (
     EditingSuggestionRejectBody,
 )
@@ -17,8 +18,7 @@ from app.director.wakeup import process_director_wakeup
 from app.editing.models import EditSession
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
-from app.shared.db import set_rls_context
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_phase5_restart_recovery_pg import _project
 from test_phase5_restart_recovery_pg import pg_session as pg_session
@@ -89,8 +89,7 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
     assert result.status == "rejected"
     factory = async_sessionmaker(db.bind, expire_on_commit=False)
     async with factory() as before_delivery:
-        await before_delivery.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
+        await select_access_scope(
             before_delivery, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         persisted = await before_delivery.get(DirectorTurn, turn.id)
@@ -108,8 +107,7 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
 
     assert await process_director_wakeup(factory, inbox_id=inbox_id)
     async with factory() as reader:
-        await reader.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
+        await select_access_scope(
             reader, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         persisted = await reader.get(DirectorTurn, turn.id)

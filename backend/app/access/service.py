@@ -8,16 +8,15 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import ProjectAccessGuard
 from app.access.models import User, Workspace
 from app.access.repository import AccessRepository
-from app.shared.db import set_rls_context
 from app.shared.errors import (
     AppError,
-    ForbiddenError,
-    NotFoundError,
     UnauthorizedError,
     ValidationAppError,
 )
+from app.shared.runtime_admission import require_new_work
 from app.shared.security import hash_password, verify_password
 
 DEFAULT_WORKSPACE_NAME = "我的创作空间"
@@ -45,6 +44,7 @@ class AccessService:
         display_name: str,
         public_registration_enabled: bool = False,
     ) -> User:
+        require_new_work()
         # Serialize first-Owner creation on PostgreSQL. The transaction-scoped
         # advisory lock prevents two different emails from both observing an
         # empty users table during a clean-instance bootstrap race.
@@ -74,10 +74,6 @@ class AccessService:
             password_hash=hash_password(password),
             is_active=True,
         )
-        # INSERT ... RETURNING is also subject to the users SELECT policy.
-        # Bind the preallocated identity before the insert so the runtime role
-        # can see only the row it is creating.
-        await set_rls_context(self._session, user_id=user.id)
         user = await self._repo.add_user(user)
         await self._repo.add_workspace(
             Workspace(owner_user_id=user.id, name=DEFAULT_WORKSPACE_NAME)
@@ -85,9 +81,6 @@ class AccessService:
         if not owner_initialized:
             await self._repo.set_bootstrap_owner(user.id)
         await self._session.commit()
-        # SET LOCAL is cleared by commit; restore the self scope before the
-        # refresh performed under the restricted runtime role.
-        await set_rls_context(self._session, user_id=user.id)
         await self._session.refresh(user)
         return user
 
@@ -107,15 +100,11 @@ class AccessService:
         return user
 
     async def create_workspace(self, *, name: str, owner: User) -> Workspace:
+        require_new_work()
         workspace = await self._repo.add_workspace(
             Workspace(owner_user_id=owner.id, name=name)
         )
         await self._session.commit()
-        await set_rls_context(
-            self._session,
-            user_id=owner.id,
-            workspace_id=workspace.id,
-        )
         await self._session.refresh(workspace)
         return workspace
 
@@ -125,32 +114,22 @@ class AccessService:
     async def get_workspace_for_owner(
         self, *, workspace_id: UUID, user: User
     ) -> Workspace:
-        workspace = await self._repo.get_workspace(workspace_id)
-        if workspace is None:
-            raise NotFoundError("workspace not found")
-        if workspace.owner_user_id != user.id:
-            raise ForbiddenError("workspace belongs to another user")
-        return workspace
+        return await ProjectAccessGuard(self._session).workspace(workspace_id, user.id)
 
     async def rename_workspace(
         self, *, workspace_id: UUID, name: str, actor: User
     ) -> Workspace:
-        workspace = await self.get_workspace_for_owner(
-            workspace_id=workspace_id, user=actor
+        workspace = await ProjectAccessGuard(self._session).workspace(
+            workspace_id, actor.id, action="write",
         )
         workspace.name = name
         await self._session.commit()
-        await set_rls_context(
-            self._session,
-            user_id=actor.id,
-            workspace_id=workspace.id,
-        )
         await self._session.refresh(workspace)
         return workspace
 
     async def delete_workspace(self, *, workspace_id: UUID, actor: User) -> None:
-        workspace = await self.get_workspace_for_owner(
-            workspace_id=workspace_id, user=actor
+        workspace = await ProjectAccessGuard(self._session).workspace(
+            workspace_id, actor.id, action="write",
         )
         if await self._repo.count_projects(workspace_id=workspace_id):
             raise ValidationAppError("workspace must be empty before deletion")

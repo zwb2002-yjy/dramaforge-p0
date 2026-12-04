@@ -5,6 +5,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.project_files import ProjectFileService
 from app.assets.research import CitationInput, ResearchService
@@ -17,7 +18,6 @@ from app.director.agent_sources import (
 from app.director.invocation_models import DirectorInvocation
 from app.director.research_discussion import require_discussion_source
 from app.director.turn_models import DirectorTurn
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError
 from app.storage.minio_store import InMemoryObjectStore
 from sqlalchemy import select
@@ -45,7 +45,7 @@ async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revoca
         seed.commit()
 
     async def context(db):
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner, workspace_id=a.other_workspace_id, project_id=origin
         )
         db.info["selected_workspace_id"] = a.other_workspace_id

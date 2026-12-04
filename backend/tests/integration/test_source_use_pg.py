@@ -6,10 +6,10 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import ArtifactSourceUse, SourceUseRevision, SourceUseSubject
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import ProgrammingError
@@ -68,17 +68,17 @@ async def test_declarations_are_project_scoped_append_only_and_versioned():
             await session.commit()
             declared_id = declared.id
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["second"],
             )
-            assert await session.scalar(select(func.count(SourceUseSubject.id))) == 0
-            assert await session.scalar(select(func.count(SourceUseRevision.id))) == 0
+            service = SourceUseService(session, actor=await session.get(User, ids["owner"]),
+                                       project=await session.get(Project, ids["second"]))
+            assert await service.list_subjects() == []
+            assert await service.find_subject(file_revision_id=file_revision) is None
             await session.rollback()
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["first"],
             )

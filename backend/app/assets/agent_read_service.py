@@ -7,11 +7,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User
 from app.access.projects import ProjectService
 from app.assets.asset_card_service import AssetCardReadService
 from app.assets.models import Asset, Episode, Scene, Shot
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 
 
@@ -34,7 +34,7 @@ class AgentReadService:
 
     async def project(self) -> Project:
         self._session.info["selected_workspace_id"] = self._workspace_id
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=self._actor_id,
             workspace_id=self._workspace_id,

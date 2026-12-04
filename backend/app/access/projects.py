@@ -12,12 +12,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.creative_direction import StoryDirectionComparison
+from app.access.guard import ProjectAccessGuard, select_access_scope
 from app.access.models import (
     Project,
     ProjectCreativeProfile,
     User,
     UserProjectPreference,
-    Workspace,
 )
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact, WorkType
 from app.assets.models import Episode
@@ -25,11 +25,9 @@ from app.delivery.models import Export
 from app.director.creative_capabilities.creative_compiler import CreativeCapabilityCompiler
 from app.director.creative_capabilities.freeze import serialize_compiled_creative_intent
 from app.director.creative_capabilities.packs_library import GENRE_PROFILES, STYLE_PACKS
-from app.shared.db import set_rls_context
 from app.shared.enums import ProjectStage
 from app.shared.errors import (
     ConflictError,
-    ForbiddenError,
     NotFoundError,
     ValidationAppError,
 )
@@ -75,27 +73,6 @@ class ProjectService:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    def _selected_workspace_id(self) -> UUID | None:
-        value = self._session.info.get("selected_workspace_id")
-        return value if isinstance(value, UUID) else None
-
-    def _require_selected_workspace_match(self, workspace_id: UUID) -> None:
-        selected_workspace_id = self._selected_workspace_id()
-        if selected_workspace_id is not None and selected_workspace_id != workspace_id:
-            # Hide projects/workspaces outside the active personal workspace,
-            # including other workspaces owned by the same account.
-            raise NotFoundError("workspace not found")
-
-    async def _get_owned_workspace(self, *, workspace_id: UUID, actor: User) -> Workspace:
-        self._require_selected_workspace_match(workspace_id)
-        result = await self._session.execute(select(Workspace).where(Workspace.id == workspace_id))
-        workspace = result.scalar_one_or_none()
-        if workspace is None:
-            raise NotFoundError("workspace not found")
-        if workspace.owner_user_id != actor.id:
-            raise ForbiddenError("workspace belongs to another user")
-        return workspace
-
     async def create_project(
         self,
         *,
@@ -139,7 +116,7 @@ class ProjectService:
             raise ValidationAppError("不支持的创作类型")
         if style_key is not None and style is None:
             raise ValidationAppError("不支持的画面风格")
-        await self._get_owned_workspace(workspace_id=workspace_id, actor=actor)
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         existing_project_id = await self._session.scalar(
             select(Project.id).where(
                 Project.workspace_id == workspace_id,
@@ -171,7 +148,7 @@ class ProjectService:
                 raise
             await self._session.rollback()
             raise _project_name_conflict(name) from exc
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=actor.id,
             workspace_id=workspace_id,
@@ -231,7 +208,7 @@ class ProjectService:
         comparison: StoryDirectionComparison | None,
     ) -> tuple[int, str]:
         """CAS one explicit direction note; never rewrites other strategy facts."""
-        await self.get_project_for_owner(project_id=project_id, actor=actor)
+        await ProjectAccessGuard(self._session).project(project_id, actor.id, action="write")
         project = await self._session.scalar(
             select(Project.id).where(Project.id == project_id, Project.deleted_at.is_(None))
             .with_for_update()
@@ -271,7 +248,7 @@ class ProjectService:
         updates: dict[str, object],
     ) -> Project:
         """CAS metadata update; never relabel or remove existing production facts."""
-        await self.get_project_for_owner(project_id=project_id, actor=actor)
+        await ProjectAccessGuard(self._session).project(project_id, actor.id, action="write")
         project = await self._session.scalar(
             select(Project).where(Project.id == project_id, Project.deleted_at.is_(None))
             .with_for_update().execution_options(populate_existing=True)
@@ -360,24 +337,10 @@ class ProjectService:
                 raise _project_name_conflict(name)
 
     async def get_project_for_owner(self, *, project_id: UUID, actor: User) -> Project:
-        result = await self._session.execute(
-            select(Project).where(Project.id == project_id, Project.deleted_at.is_(None))
-        )
-        project = result.scalar_one_or_none()
-        if project is None:
-            raise NotFoundError("project not found")
-        self._require_selected_workspace_match(project.workspace_id)
-        await self._get_owned_workspace(workspace_id=project.workspace_id, actor=actor)
-        await set_rls_context(
-            self._session,
-            user_id=actor.id,
-            workspace_id=project.workspace_id,
-            project_id=project.id,
-        )
-        return project
+        return await ProjectAccessGuard(self._session).project(project_id, actor.id)
 
     async def list_projects_for_owner(self, *, workspace_id: UUID, actor: User) -> list[Project]:
-        await self._get_owned_workspace(workspace_id=workspace_id, actor=actor)
+        await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id)
         result = await self._session.execute(
             select(Project)
             .where(Project.workspace_id == workspace_id, Project.deleted_at.is_(None))
@@ -392,7 +355,7 @@ class ProjectService:
         actor: User,
         expected_version: int,
     ) -> Project:
-        await self.get_project_for_owner(project_id=project_id, actor=actor)
+        await ProjectAccessGuard(self._session).project(project_id, actor.id, action="write")
         project = await self._session.scalar(
             select(Project)
             .where(Project.id == project_id, Project.deleted_at.is_(None))

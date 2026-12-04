@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, ProjectCreativeProfile, User
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown
@@ -25,7 +26,6 @@ from app.director.text_transport import (
 )
 from app.director.turn_models import DirectorTurn
 from app.providers.model_profiles.slots import ModelSlot
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, ValidationAppError
 from app.shared.story_provenance import StoryEntityVersion
 
@@ -419,7 +419,7 @@ class StoryGenerationService:
         project_id = project.id
         actor_id = actor.id
         await self._session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=actor_id,
             workspace_id=workspace_id,

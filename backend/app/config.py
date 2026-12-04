@@ -98,12 +98,6 @@ class Settings(BaseSettings):
     )
     director_runtime_lease_seconds: int = Field(default=300, ge=45, le=300)
     director_runtime_heartbeat_seconds: int = Field(default=30, ge=5, le=60)
-    byok_rotation_database_url: str = Field(
-        default="",
-        description=(
-            "Dedicated maintenance DSN for BYOK key rotation; never used by the API or workers"
-        ),
-    )
     redis_url: str = Field(default="redis://localhost:6379/0")
     minio_endpoint: str = Field(default="http://localhost:9000")
     minio_access_key: str = Field(default="minioadmin")

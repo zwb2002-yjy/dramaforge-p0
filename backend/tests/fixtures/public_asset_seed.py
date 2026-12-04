@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID, uuid4
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode, Scene, Shot
 from app.assets.voice import VoiceExecutionSpec
@@ -20,7 +21,6 @@ from app.providers.models import (
     ProviderModelBinding,
 )
 from app.security.models import EncryptedProviderCredential
-from app.shared.db import set_rls_context
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,7 +93,7 @@ async def _seed_asset(
             asset_id=asset.id,
         )
     await session.commit()
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=owner.id,
         workspace_id=project.workspace_id,

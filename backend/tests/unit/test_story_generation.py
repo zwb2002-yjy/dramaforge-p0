@@ -788,7 +788,7 @@ async def test_generate_route_rebinds_transaction_scope_before_reading_items(
     async def bind(_session, **kwargs):
         scope.update(kwargs)
 
-    monkeypatch.setattr(route, "set_rls_context", bind)
+    monkeypatch.setattr(route, "select_access_scope", bind)
     original_read = route._proposal_read
 
     async def scoped_read(_session, **kwargs):

@@ -7,16 +7,16 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.project_files import ProjectFileService, current_processor_profile
 from app.events.models import OutboxEvent
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError
 from app.storage.minio_store import InMemoryObjectStore
 from app.workers.project_files import process_project_files
-from sqlalchemy import func, insert, select, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy import func, insert, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
     _alembic,
@@ -55,8 +55,7 @@ async def test_concurrent_source_admission_and_rls_at_migration_head():
 
         async def admit(key, *, file_id=None, expected_version=None, data=b"Local original"):
             async with factory() as session:
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-                await set_rls_context(
+                await select_access_scope(
                     session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id
                 )
                 session.info["selected_workspace_id"] = workspace_id
@@ -89,7 +88,6 @@ async def test_concurrent_source_admission_and_rls_at_migration_head():
         @asynccontextmanager
         async def worker_factory():
             async with factory() as session:
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
                 yield session
 
         assert await process_project_files(worker_factory, store=store) == {
@@ -131,8 +129,7 @@ async def test_concurrent_source_admission_and_rls_at_migration_head():
 
         async def retry():
             async with factory() as session:
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-                await set_rls_context(
+                await select_access_scope(
                     session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id
                 )
                 session.info["selected_workspace_id"] = workspace_id
@@ -168,26 +165,20 @@ async def test_concurrent_source_admission_and_rls_at_migration_head():
         async with factory() as session:
             assert await session.scalar(select(func.count(ProjectFileRevision.id))) == 4
             assert await session.scalar(select(func.count(OutboxEvent.id))) in {4, 5}
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=actor_id, workspace_id=workspace_id, project_id=other_project
             )
-            assert list(await session.scalars(select(ProjectFile))) == []
-            assert list(await session.scalars(select(ProjectFileRevision))) == []
-            await set_rls_context(
+            owner = await session.get(User, actor_id)
+            foreign_service = ProjectFileService(
+                session, store=store, actor=owner, project_id=other_project,
+            )
+            assert await foreign_service.list_files() == []
+            from app.shared.errors import NotFoundError
+            with pytest.raises(NotFoundError):
+                await foreign_service.unlink(file_id, expected_version=4)
+            await select_access_scope(
                 session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id
             )
-            with pytest.raises(DBAPIError, match="row-level security"):
-                async with session.begin_nested():
-                    await session.execute(
-                        insert(ProjectFile).values(
-                            id=uuid4(),
-                            project_id=other_project,
-                            filename="forbidden.txt",
-                            content_version=1,
-                            version=1,
-                        )
-                    )
             owner = await session.get(User, actor_id)
             assert owner is not None
             session.info["selected_workspace_id"] = workspace_id

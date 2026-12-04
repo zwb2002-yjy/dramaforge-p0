@@ -11,7 +11,7 @@ from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.service import GraphService
 from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select
 from test_asset_adoption_pg import _counts, _display, _eligibility, _from_artifact, _media
 from test_asset_adoption_pg import http_database as http_database
 from test_asset_adoption_pg import pytestmark as pytestmark
@@ -33,18 +33,6 @@ async def test_adoption_and_editing_allow_new_use_only_while_original_sources_ar
     w = world
     result = await _media(w)
     async with w.admin() as db:
-        privileges = (
-            await db.execute(text("""
-                SELECT
-                    has_function_privilege('dramaforge_app',
-                        'app.artifact_reference_for_token(text)', 'EXECUTE'),
-                    has_function_privilege('dramaforge_app',
-                        'app.pre0140_artifact_reference_for_token(text)', 'EXECUTE'),
-                    has_function_privilege('dramaforge_app',
-                        'app.production_origins_current(uuid,text[])', 'EXECUTE')
-            """))
-        ).one()
-        assert tuple(privileges) == (True, False, False)
         identity = uuid4().hex
         original = Artifact(
             project_id=w.project.id,

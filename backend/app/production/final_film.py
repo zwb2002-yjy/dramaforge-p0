@@ -2568,9 +2568,9 @@ async def execute_final_film_node_run(
     ) = None,
 ) -> ExecuteNodeResult:
     """Worker-only Final Film execution after NodeRun claim."""
+    from app.access.work_scopes import select_node_run_scope
     from app.execution.product_path import ExecuteNodeResult
     from app.production.final_film_uploads import lock_active_render
-    from app.shared.db import set_node_run_rls_context
 
     snapshot = dict(run.input_snapshot or {})
     edit_session_id = snapshot.get("edit_session_id")
@@ -2669,7 +2669,7 @@ async def execute_final_film_node_run(
     read_render_context(run, operation)
     await session.flush()
     await session.commit()
-    if await set_node_run_rls_context(session, node_run_id=run.id) is None:
+    if await select_node_run_scope(session, node_run_id=run.id) is None:
         raise ValidationAppError(
             "Final Film ownership context unavailable",
             details={"code": "FINAL_FILM_RLS_CONTEXT_MISSING"},
@@ -2720,7 +2720,7 @@ async def execute_final_film_node_run(
         if typed:
             from app.production.typed_film import render_typed_film
 
-            await set_node_run_rls_context(session, node_run_id=run_id)
+            await select_node_run_scope(session, node_run_id=run_id)
             rendered, lineage, clips = await render_typed_film(
                 session,
                 run.project_id,
@@ -2752,7 +2752,7 @@ async def execute_final_film_node_run(
         upload_prefix = f"projects/{run.project_id}/final-film/{run.id}/{uuid4()}"
         object_key = f"{upload_prefix}.mp4"
         subtitle_key = f"{upload_prefix}.srt"
-        await set_node_run_rls_context(session, node_run_id=run_id)
+        await select_node_run_scope(session, node_run_id=run_id)
         await lock_current_render()
         operation.request_summary = {
             **(operation.request_summary or {}),
@@ -2772,7 +2772,7 @@ async def execute_final_film_node_run(
                 mime_type="application/x-subrip",
             )
         uploads_finished = True
-        await set_node_run_rls_context(session, node_run_id=run_id)
+        await select_node_run_scope(session, node_run_id=run_id)
         await lock_current_render()
         await session.refresh(operation, with_for_update=True)
         if operation.status != "submission_started":
@@ -2811,7 +2811,7 @@ async def execute_final_film_node_run(
         # Neither deliverable may become an available Artifact when the pair
         # failed before the Export transaction committed.
         await session.rollback()
-        await set_node_run_rls_context(session, node_run_id=run_id)
+        await select_node_run_scope(session, node_run_id=run_id)
         await session.refresh(run, with_for_update=True)
         operation = await session.get(
             ProviderOperation, operation_id, populate_existing=True, with_for_update=True

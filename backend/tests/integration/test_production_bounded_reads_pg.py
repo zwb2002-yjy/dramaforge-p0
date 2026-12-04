@@ -4,13 +4,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.execution.models import Artifact
 from app.execution.shot_pipeline import SHOT_NODES
 from app.production.read_service import ProductionReadService
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 from app.workbench.scene_service import SceneWorkspaceService
-from sqlalchemy import event, select, text
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
@@ -58,8 +58,7 @@ async def test_bounded_production_reads_on_postgresql():
                     )
                 )
             await session.commit()
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id
             )
             service = ProductionReadService(session)
@@ -92,7 +91,6 @@ async def test_bounded_production_reads_on_postgresql():
             ] == identities
             first = await service.runs(project_id=project.id, limit=2)
             assert first.next_cursor is not None
-            await session.execute(text("RESET ROLE"))
             new_run = await add_run(env, "queued", 5)
             new_run.created_at = timestamp + timedelta(seconds=1)
             await session.flush()
@@ -144,8 +142,7 @@ async def test_hundred_candidate_scene_read_is_bounded_under_postgresql_rls(reco
             foreign_project_id, foreign_scene_id = foreign_project.id, foreign_scene.id
             await session.commit()
             session.expunge_all()
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=user_id, workspace_id=workspace_id, project_id=project_id
             )
             statements = []
@@ -167,7 +164,6 @@ async def test_hundred_candidate_scene_read_is_bounded_under_postgresql_rls(reco
             )
             assert 0 < len(statements) <= 22
             assert set(statements) == {"SELECT"}
-            record_property("rls_role", "dramaforge_app")
             record_property("hundred_candidate_workspace_selects", len(statements))
             with pytest.raises(NotFoundError):
                 await SceneWorkspaceService(session).get_workspace(

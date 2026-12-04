@@ -29,9 +29,9 @@ from app.execution.models import NodeRun, ProviderOperation
 from app.shared.errors import ConflictError
 from app.shared.model_registry import load_all_models
 from langgraph.checkpoint.memory import MemorySaver
-from sqlalchemy import create_engine, delete, event, func, insert, select, text, update
-from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -96,22 +96,6 @@ def _tool(tenant: Tenant, **changes) -> DirectorToolCall:
         "status": "completed",
     }
     return DirectorToolCall(**{**values, **changes})
-
-
-def _app_scope(connection: Connection, tenant: Tenant) -> None:
-    connection.execute(text("SET LOCAL ROLE dramaforge_app"))
-    connection.execute(
-        text(
-            "SELECT set_config('app.current_user_id', :user, true), "
-            "set_config('app.current_workspace_id', :workspace, true), "
-            "set_config('app.current_project_id', :project, true)"
-        ),
-        {
-            "user": str(tenant.actor_id),
-            "workspace": str(tenant.workspace_id),
-            "project": str(tenant.project_id),
-        },
-    )
 
 
 @pytest.fixture(scope="module")
@@ -248,74 +232,28 @@ def test_duplicate_request_call_and_message_identity_cannot_create_second_fact(
         session.rollback()
 
 
-def test_tool_audit_rls_allows_owned_crud_and_blocks_other_project(
-    agent_database: AgentDatabase,
-) -> None:
+async def test_tool_read_is_scoped_to_its_own_project_and_turn(agent_database):
+    from app.access.guard import ProjectAccessGuard
+    from app.shared.errors import ForbiddenError
+
     own, other = agent_database.tenants
-    with agent_database.engine.connect() as connection, connection.begin():
-        enabled, forced = connection.execute(
-            text(
-                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
-                "WHERE oid = 'director_tool_calls'::regclass"
-            )
-        ).one()
-        assert enabled and forced
-        _app_scope(connection, own)
-        visible = connection.execute(select(DirectorToolCall.id)).scalars().all()
-        assert visible == [own.tool_id]
-        for command in (
-            update(DirectorToolCall)
-            .where(DirectorToolCall.id == other.tool_id)
-            .values(status="failed"),
-            delete(DirectorToolCall).where(DirectorToolCall.id == other.tool_id),
-        ):
-            assert connection.execute(command).rowcount == 0
-        inserted = uuid4()
-        values = dict(
-            id=inserted,
-            project_id=own.project_id,
-            turn_id=own.turn_id,
-            step=2,
-            call_id="app-insert",
-            tool_name="project_get",
-            tool_version="1",
-            schema_hash="b" * 64,
-            args_hash="c" * 64,
-            arguments={},
-            result={},
-            status="pending",
-        )
-        connection.execute(insert(DirectorToolCall).values(**values))
-        assert (
-            connection.execute(
-                update(DirectorToolCall)
-                .where(DirectorToolCall.id == inserted)
-                .values(status="completed", result={"ok": True})
-            ).rowcount
-            == 1
-        )
-        assert (
-            connection.execute(
-                delete(DirectorToolCall).where(DirectorToolCall.id == inserted)
-            ).rowcount
-            == 1
-        )
-        with pytest.raises(DBAPIError) as denied, connection.begin_nested():
-            connection.execute(
-                insert(DirectorToolCall).values(
-                    **{
-                        **values,
-                        "id": uuid4(),
-                        "project_id": other.project_id,
-                        "turn_id": other.turn_id,
-                        "call_id": "foreign-insert",
-                    }
-                )
-            )
-        assert denied.value.orig.sqlstate == "42501"
+    engine = create_async_engine(_async_url(agent_database.engine.url.database))
+    try:
+        async with AsyncSession(engine) as session:
+            guard = ProjectAccessGuard(session)
+            await guard.project(own.project_id, own.actor_id)
+            with pytest.raises(ForbiddenError):
+                await guard.project(other.project_id, own.actor_id)
+            rows = await session.scalars(select(DirectorToolCall.id).where(
+                DirectorToolCall.project_id == own.project_id,
+                DirectorToolCall.turn_id == own.turn_id,
+            ))
+            assert set(rows) == {own.tool_id}
+    finally:
+        await engine.dispose()
 
 
-def test_recovery_scans_include_agent_lease_expiry_and_keep_function_permissions(
+async def test_recovery_scans_include_agent_lease_expiry_and_scope_every_turn(
     agent_database: AgentDatabase,
 ) -> None:
     own = agent_database.tenants[0]
@@ -378,39 +316,27 @@ def test_recovery_scans_include_agent_lease_expiry_and_keep_function_permissions
         session.refresh(legacy)
         assert legacy.turn_kind == "workflow" and legacy.agent_control_epoch == 0
         assert legacy.thread_id is None and legacy.runtime_execution_id is None
-    with agent_database.engine.connect() as connection, connection.begin():
-        _app_scope(connection, own)
-        scans = {
-            "recoverable": text(
-                "SELECT turn_id FROM app.recoverable_director_turn_contexts("
-                "50, CAST(:stale AS timestamptz))"
-            ),
-            "reconcilable": text(
-                "SELECT turn_id FROM app.reconcilable_director_turn_contexts(50, NULL)"
-            ),
-        }
-        for name, query in scans.items():
-            actual = set(connection.execute(query, {"stale": expired}).scalars())
-            assert expected[name] <= actual
-            assert not actual.intersection(excluded)
-            assert leased.id not in actual and queued.id not in actual
-        for signature in (
-            "app.recoverable_director_turn_contexts(integer,timestamptz)",
-            "app.reconcilable_director_turn_contexts(integer,uuid)",
-        ):
-            security = connection.execute(
-                text(
-                    "SELECT p.prosecdef, r.rolname, "
-                    "NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, "
-                    "acldefault('f', p.proowner))) a WHERE a.grantee = 0 "
-                    "AND a.privilege_type = 'EXECUTE') AS no_public "
-                    "FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner "
-                    "WHERE p.oid = CAST(:signature AS regprocedure)"
+    from app.access.work_scopes import (
+        list_reconcilable_director_turn_scopes,
+        list_recoverable_director_turn_scopes,
+    )
+
+    engine = create_async_engine(_async_url(agent_database.engine.url.database))
+    try:
+        async with AsyncSession(engine) as session:
+            scans = {
+                "recoverable": await list_recoverable_director_turn_scopes(
+                    session, limit=50, stale_before=expired,
                 ),
-                {"signature": signature},
-            ).one()
-            assert security.prosecdef and security.no_public
-            assert security.rolname == "dramaforge_worker_resolver"
+                "reconcilable": await list_reconcilable_director_turn_scopes(session, limit=50),
+            }
+            for name, rows in scans.items():
+                actual = {turn for turn, scope in rows if scope.project_id == own.project_id}
+                assert expected[name] <= actual
+                assert not actual.intersection(excluded)
+                assert leased.id not in actual and queued.id not in actual
+    finally:
+        await engine.dispose()
 
 
 @dataclass(frozen=True)
@@ -456,10 +382,7 @@ async def agent_runtime(agent_database: AgentDatabase) -> AsyncIterator[AgentRun
         session.commit()
     dbname = agent_database.engine.url.database
     assert dbname is not None
-    engine = create_async_engine(
-        _async_url(dbname),
-        connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    engine = create_async_engine(_async_url(dbname))
     factory = async_sessionmaker(engine, expire_on_commit=False)
     service = DirectorAgentService(
         factory,
@@ -469,8 +392,6 @@ async def agent_runtime(agent_database: AgentDatabase) -> AsyncIterator[AgentRun
     )
     try:
         thread = await service.open_thread(AgentThreadCreate())
-        async with factory() as app_session:
-            assert await app_session.scalar(text("SELECT current_user")) == "dramaforge_app"
         yield AgentRuntime(
             agent_database,
             engine,

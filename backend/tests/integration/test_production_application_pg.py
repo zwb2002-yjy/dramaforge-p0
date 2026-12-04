@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import ProjectCreativeProfile, User
 from app.api.v1.projects import create_execution_plan
 from app.assets.models import Shot
@@ -16,7 +17,6 @@ from app.production.application.authorization import ProductionAuthorizations
 from app.production.application.commands import ProductionCommands
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.workbench_execution import WorkbenchExecutionService
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -42,8 +42,7 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
             project, binding, actor = await _seed(session)
             shot, _artifact = await _seed_video_shot(session, project=project, user=actor)
             await session.commit()
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(session, user_id=actor.id, workspace_id=project.workspace_id)
+            await select_access_scope(session, user_id=actor.id, workspace_id=project.workspace_id)
             request = _input(
                 project_id=project.id,
                 shot_id=shot.id,
@@ -93,8 +92,7 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
 
         async def submit(payload):
             async with factory() as session:
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-                await set_rls_context(
+                await select_access_scope(
                     session,
                     user_id=actor_id,
                     workspace_id=workspace_id,
@@ -227,8 +225,7 @@ async def test_application_duplicate_acceptance_needs_no_director(monkeypatch):
         async def submit_grant(grant_id):
             async with factory() as session:
                 submitting_pids[grant_id] = await session.scalar(text("SELECT pg_backend_pid()"))
-                await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-                await set_rls_context(
+                await select_access_scope(
                     session,
                     user_id=actor_id,
                     workspace_id=workspace_id,
@@ -401,8 +398,7 @@ async def test_expired_grant_and_cross_project_rls_cannot_create_production():
             baseline_runs = set((await session.scalars(select(NodeRun.id))).all())
 
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=owner_scope[0],
                 workspace_id=owner_scope[1],
@@ -417,8 +413,7 @@ async def test_expired_grant_and_cross_project_rls_cannot_create_production():
                 )
             assert expired.value.details["code"] == "PRODUCTION_AUTHORIZATION_INVALID"
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=other_scope[0],
                 workspace_id=other_scope[1],

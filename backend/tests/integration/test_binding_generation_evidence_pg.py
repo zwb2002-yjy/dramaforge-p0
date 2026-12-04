@@ -2,12 +2,11 @@
 
 from uuid import uuid4
 
+from app.access.guard import current_access_scope, select_access_scope
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.models import GraphVersion, ProductionGraph, definition_hash
 from app.providers.connection_service import ProviderConnectionService
 from app.providers.models import ProviderConnection
-from app.shared.db import set_rls_context
-from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
@@ -19,9 +18,7 @@ async def test_generation_projection_preserves_workspace_request_scope():
     await _create_database(dbname)
     _alembic(dbname)
     admin = create_async_engine(_async_url(dbname))
-    app = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}}
-    )
+    app = create_async_engine(_async_url(dbname))
     try:
         async with async_sessionmaker(admin, expire_on_commit=False)() as db:
             project, binding, user = await _seed(db)
@@ -102,16 +99,14 @@ async def test_generation_projection_preserves_workspace_request_scope():
             )
             await db.commit()
         async with async_sessionmaker(app, expire_on_commit=False)() as db:
-            await set_rls_context(db, user_id=user.id, workspace_id=project.workspace_id)
-            assert await db.scalar(select(NodeRun.id)) is None
+            await select_access_scope(db, user_id=user.id, workspace_id=project.workspace_id)
             revision_id, ids = await ProviderConnectionService(db).generation_verified_bindings(
                 workspace_id=project.workspace_id, connection_id=connection.id
             )
             assert revision_id == revision.id and ids == {binding.id}
             assert (
-                await db.scalar(text("SELECT current_setting('app.current_project_id',true)")) == ""
+                current_access_scope(db).project_id is None
             )
-            assert await db.scalar(select(NodeRun.id)) is None
             assert not db.new and not db.dirty and not db.deleted
     finally:
         await app.dispose()

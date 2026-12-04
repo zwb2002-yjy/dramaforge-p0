@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.public_assets import (
     PublicAssetService,
@@ -12,9 +13,8 @@ from app.assets.public_assets import (
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import SourceUseRevision
 from app.execution.models import Artifact
-from app.shared.db import set_rls_context
 from app.storage.minio_store import reset_object_store_for_tests
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
@@ -183,8 +183,7 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
                 await db.commit()
         # Prove the positive response did not rely on the API role seeing private artifacts.
         async with agent.factory() as db:
-            assert await db.scalar(text("SELECT current_user")) == "dramaforge_app"
-            await set_rls_context(
+            await select_access_scope(
                 db, user_id=owner.id, workspace_id=dest.workspace_id, project_id=dest.id
             )
             assert await db.scalar(select(Artifact.id).where(Artifact.id == artifact.id)) is None

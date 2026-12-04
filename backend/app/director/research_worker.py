@@ -14,7 +14,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User
+from app.access.work_scopes import (
+    ProjectScope,
+    resolve_research_turn_scope,
+)
 from app.contracts.domain_events import ResearchAnalysisSettled
 from app.director.business_flows import RESEARCH_IMPORT_V1, BusinessFlowService
 from app.director.fixed_file_flows import (
@@ -26,12 +31,7 @@ from app.director.master_run_notices import append_master_run_notice
 from app.director.research_import import ResearchImportService
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError
-from app.shared.rls_scopes import (
-    DirectorTurnRlsScope,
-    resolve_research_turn_rls_scope,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +40,11 @@ async def execute_research_analysis(
     factory: Callable[[], AsyncSession], *, turn_id: UUID
 ) -> dict[str, object]:
     async with factory() as probe:
-        scope = await resolve_research_turn_rls_scope(probe, turn_id=turn_id)
+        scope = await resolve_research_turn_scope(probe, turn_id=turn_id)
     if scope is None:
         return {"status": "skipped", "reason": "unknown_research_turn"}
     async with factory() as session:
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=scope.user_id,
             workspace_id=scope.workspace_id,
@@ -90,7 +90,7 @@ async def execute_research_analysis(
             await session.rollback()
             return {"status": "not_claimable", "code": exc.code}
         await session.commit()
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=scope.user_id,
             workspace_id=scope.workspace_id,
@@ -126,12 +126,12 @@ async def _record_failure(
     factory: Callable[[], AsyncSession],
     *,
     turn_id: UUID,
-    scope: DirectorTurnRlsScope,
+    scope: ProjectScope,
     error: str,
     observed_control_epoch: int | None,
 ) -> None:
     async with factory() as session:
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=scope.user_id,
             workspace_id=scope.workspace_id,

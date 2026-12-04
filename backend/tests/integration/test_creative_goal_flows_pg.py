@@ -2,13 +2,13 @@
 
 from uuid import UUID, uuid4
 
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.director.business_flow_worker import execute_business_flow
 from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposalItem
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
-from app.shared.db import set_rls_context
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from test_director_agent_http_pg import http_agent as http_agent
@@ -29,7 +29,7 @@ async def test_retired_film_scope_keeps_history_but_blocks_apply_resume_and_work
         owner_id = inspect.get(Workspace, agent.workspace_id).owner_user_id
 
     async def set_scope(db):
-        await set_rls_context(
+        await select_access_scope(
             db, user_id=owner_id, workspace_id=agent.workspace_id, project_id=agent.project_id,
         )
 

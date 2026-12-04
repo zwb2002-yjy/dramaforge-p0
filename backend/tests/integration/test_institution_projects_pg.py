@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.api.schemas.projects import (
@@ -19,9 +20,8 @@ from app.assets.models import Episode, ScriptDocument
 from app.assets.script_import import import_script
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
 from app.events.models import EventLog, OutboxEvent
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import (
     _alembic,
@@ -65,8 +65,7 @@ async def project_database():
 
 
 async def app_scope(session, user_id, workspace_id, project_id):
-    await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=user_id,
         workspace_id=workspace_id,

@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
+from app.access.work_scopes import select_node_run_scope
 from app.config import get_settings
 from app.consistency.identity_policy import (
     identity_evidence_policy_snapshot,
@@ -46,7 +47,6 @@ from app.execution.synchronous_results import (
     synchronous_image_receipt,
 )
 from app.providers.runtime import PROVIDER_CONTENT_URI, require_resume_token_identity
-from app.shared.db import set_node_run_rls_context
 from app.shared.errors import (
     NodeRunAlreadyClaimedError,
     ProviderTaskCancelledError,
@@ -189,7 +189,7 @@ async def _commit_provider_cancelled(
     }
     await session.flush()
     await session.commit()
-    await set_node_run_rls_context(session, node_run_id=run.id)
+    await select_node_run_scope(session, node_run_id=run.id)
 
 
 async def _request_remote_cancellation_once(
@@ -238,7 +238,7 @@ async def _request_remote_cancellation_once(
     if claimed is None:
         return True, (operation.response_summary or {}).get("cancel_result_status") == "cancelled"
     await session.commit()
-    await set_node_run_rls_context(session, node_run_id=run.id)
+    await select_node_run_scope(session, node_run_id=run.id)
     try:
         cancel = await runtime.cancel_video(resume)  # type: ignore[attr-defined]
         cancel_status = str(getattr(cancel, "status", "unknown"))
@@ -252,7 +252,7 @@ async def _request_remote_cancellation_once(
     summary["cancel_result_status"] = cancel_status[:80]
     operation.response_summary = summary
     await session.commit()
-    await set_node_run_rls_context(session, node_run_id=run.id)
+    await select_node_run_scope(session, node_run_id=run.id)
     return True, cancel_status == "cancelled"
 
 
@@ -302,7 +302,7 @@ async def _execute_unified_media_node_run(
     project = await session.scalar(select(Project).where(Project.id == run.project_id))
     if project is None:
         raise ValidationAppError("project not found for node run")
-    if await set_node_run_rls_context(session, node_run_id=run.id) is None:
+    if await select_node_run_scope(session, node_run_id=run.id) is None:
         raise ValidationAppError("node_run ownership context unavailable")
 
     op = await latest_primary_media_operation(session, run.id)
@@ -630,7 +630,7 @@ async def _execute_unified_media_node_run(
         }
         await session.flush()
         await session.commit()
-        await set_node_run_rls_context(session, node_run_id=run.id)
+        await select_node_run_scope(session, node_run_id=run.id)
 
     if runtime is None:
         raise ValidationAppError("unified runtime was not resolved")

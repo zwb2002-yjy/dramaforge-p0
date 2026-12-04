@@ -15,6 +15,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.api.v1.review_editing import opencut_manifest
 from app.assets.models import Asset, AssetVersionReference
 from app.delivery.models import Export
@@ -23,7 +24,6 @@ from app.director.proposal_models import DirectorProposalItem
 from app.editing.models import EditSession
 from app.execution.models import Artifact, NodeRun
 from app.production.models import ExperimentBranch
-from app.shared.db import set_rls_context
 from pg_support import available, database_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -55,7 +55,7 @@ async def pg_session() -> AsyncGenerator[AsyncSession, None]:
 @pytest.mark.asyncio
 async def test_golden_professional_project_covers_p10_06_pg(pg_session: AsyncSession) -> None:
     golden = await seed_golden_project(pg_session, suffix=uuid4().hex[:8])
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=golden.user.id,
         workspace_id=golden.workspace.id,
@@ -166,7 +166,7 @@ async def test_golden_professional_project_covers_p10_06_pg(pg_session: AsyncSes
 async def test_opencut_manifest_uses_formal_video_pointer_pg(pg_session: AsyncSession) -> None:
     """A successful video -> formal command -> GET manifest chain stays formal-only."""
     golden = await seed_golden_project(pg_session, suffix=uuid4().hex[:8])
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=golden.user.id,
         workspace_id=golden.workspace.id,

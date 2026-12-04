@@ -674,25 +674,25 @@ async def test_worker_executor_maps_tool_receipts_and_failures(
 async def test_worker_scan_finds_only_instances_with_actionable_steps(
     session: AsyncSession,
 ) -> None:
-    from app.shared.db import list_pending_business_flow_rls_scopes
+    from app.access.work_scopes import list_pending_business_flow_scopes
 
     _service, project, user, _thread, run, _plan_row = await _run_with_plan(session)
     flows = BusinessFlowService(session, actor=user, project=project, registry=REGISTRY)
     instance = await session.scalar(select(DirectorBusinessFlowInstance))
     assert instance is not None
     async with session.begin_nested():
-        found = await list_pending_business_flow_rls_scopes(session, limit=10)
+        found = await list_pending_business_flow_scopes(session, limit=10)
     assert [item_id for item_id, _scope in found] == [instance.id]
     await flows.cancel_run(run, reason="cancelled")
     async with session.begin_nested():
-        assert await list_pending_business_flow_rls_scopes(session, limit=10) == []
+        assert await list_pending_business_flow_scopes(session, limit=10) == []
 
 
 async def test_dispatch_skips_a_retired_page_and_reaches_the_next_current_flow(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.access import work_scopes
     from app.director.proposal_models import DirectorProposalItem
-    from app.shared import db
     from app.workers import director
     from tests.fixtures.persisted_delivery_plans import seed_persisted_flow, seed_persisted_plan
 
@@ -711,7 +711,7 @@ async def test_dispatch_skips_a_retired_page_and_reaches_the_next_current_flow(
     retired_run.status = "waiting"
     retired_run.wait_reason = "production_pending"
     retired, _ = await seed_persisted_flow(session, retired_plan, "story_development_v1")
-    scope = await db.resolve_business_flow_rls_scope(session, instance_id=retired.id)
+    scope = await work_scopes.resolve_business_flow_scope(session, instance_id=retired.id)
     assert scope is not None and scope.project_id == project.id
     seen: list[UUID | None] = []
 
@@ -733,7 +733,7 @@ async def test_dispatch_skips_a_retired_page_and_reaches_the_next_current_flow(
     redis = SimpleNamespace(enqueue_job=enqueue)
     ctx = {"redis": redis}
     monkeypatch.setattr(director, "get_session_factory", lambda: borrow_session)
-    monkeypatch.setattr(db, "list_pending_business_flow_rls_scopes", page)
+    monkeypatch.setattr(work_scopes, "list_pending_business_flow_scopes", page)
 
     assert await director.dispatch_business_flows(ctx) == 0
     enqueue.assert_not_awaited()
@@ -741,7 +741,7 @@ async def test_dispatch_skips_a_retired_page_and_reaches_the_next_current_flow(
     assert enqueue.await_args.args == ("execute_business_flow", str(current.id))
     assert await director.dispatch_business_flows(ctx) == 0
     assert seen == [None, retired.id, current.id]
-    assert await db.resolve_business_flow_rls_scope(session, instance_id=retired.id) == scope
+    assert await work_scopes.resolve_business_flow_scope(session, instance_id=retired.id) == scope
     await session.refresh(retired)
     assert retired.status == "pending"
 

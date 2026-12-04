@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import User, Workspace
 from app.access.projects import ProjectService
 from app.assets.asset_card_service import AssetCardReadService
@@ -31,7 +32,6 @@ from app.production.shot_reference_bindings import (
     BindingCreate,
     ShotReferenceService,
 )
-from app.shared.db import set_rls_context
 from app.shared.security import hash_password
 from pg_support import available, database_url
 from sqlalchemy import select
@@ -83,7 +83,7 @@ async def _project(session: AsyncSession):
         actor=user,
     )
     await session.commit()
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
     return user, project.id, workspace.id
 
 

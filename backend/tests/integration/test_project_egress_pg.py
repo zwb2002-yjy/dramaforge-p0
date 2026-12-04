@@ -11,9 +11,9 @@ from app.access.egress_models import (
     ProjectEgressPolicyRevision,
     ProviderDestinationRevision,
 )
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
-from app.shared.db import set_rls_context
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -75,8 +75,7 @@ async def test_policy_scope_append_only_grants_and_head_composite_fk():
             await session.commit()
             revision_id = revision.id
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["second"],
             )
@@ -84,8 +83,7 @@ async def test_policy_scope_append_only_grants_and_head_composite_fk():
             assert await session.scalar(select(func.count(ProjectEgressPolicyHead.project_id))) == 0
             await session.rollback()
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["owner"], workspace_id=ids["workspace"],
                 project_id=ids["first"],
             )
@@ -142,19 +140,19 @@ async def test_destination_workspace_scope_and_append_only():
                 "destination": row.id,
             }
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=ids["other"], workspace_id=ids["foreign_workspace"],
-                project_id=uuid4(),
+
             )
             assert await session.scalar(
-                select(func.count(ProviderDestinationRevision.id))
+                select(func.count(ProviderDestinationRevision.id)).where(
+                    ProviderDestinationRevision.workspace_id == ids["foreign_workspace"]
+                )
             ) == 0
             await session.rollback()
         async with factory() as session:
-            await session.execute(text("SET LOCAL ROLE dramaforge_app"))
-            await set_rls_context(
-                session, user_id=ids["owner"], workspace_id=ids["workspace"], project_id=uuid4(),
+            await select_access_scope(
+                session, user_id=ids["owner"], workspace_id=ids["workspace"],
             )
             assert await session.scalar(
                 select(func.count(ProviderDestinationRevision.id))
@@ -196,8 +194,7 @@ async def test_director_submission_cannot_overtake_uncommitted_local_policy():
             allowed_destination_revision_ids=[],
             allowed_purposes=[],
         )
-        await reader.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
+        await select_access_scope(
             reader, user_id=owner.id, workspace_id=workspace.id, project_id=project.id
         )
         visible = await reader.get(Project, project.id)

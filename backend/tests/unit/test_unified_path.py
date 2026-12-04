@@ -32,7 +32,7 @@ async def test_media_dispatch_preserves_identity_and_requires_ownership(
     session.get.side_effect = [run, node]
     session.scalar.side_effect = [Project(id=project_id), None]
     ownership = AsyncMock(return_value=project_id if ownership_available else None)
-    monkeypatch.setattr(product_path, "set_node_run_rls_context", ownership)
+    monkeypatch.setattr(product_path, "select_node_run_scope", ownership)
     expected = object()
     runtime = AsyncMock(return_value=expected)
     monkeypatch.setattr(product_path, "_execute_unified_media_node_run", runtime)

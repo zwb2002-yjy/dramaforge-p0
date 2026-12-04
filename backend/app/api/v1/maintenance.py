@@ -8,6 +8,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header
 
+from app.access.guard import select_access_scope
+from app.access.work_scopes import resolve_node_run_scope
 from app.api.deps import CsrfDep, CurrentUser, SessionDep
 from app.api.schemas.maintenance import (
     DirectorWakeupReplayRequest,
@@ -21,7 +23,6 @@ from app.api.schemas.maintenance import (
 from app.config import get_settings
 from app.maintenance import recovery_service
 from app.runtime.scheduler import WorkerRuntime
-from app.shared.db import resolve_node_run_rls_scope, set_rls_context
 from app.shared.errors import ForbiddenError, NotFoundError
 from app.workers.planned_dispatch import require_node_run_dispatch
 
@@ -112,10 +113,10 @@ async def replay_media_node_run(
     _csrf: CsrfDep,
 ) -> RecoveryReplayRead:
     """Resume one failed media generation over the remote task it already created."""
-    scope = await resolve_node_run_rls_scope(session, node_run_id=node_run_id)
+    scope = await resolve_node_run_scope(session, node_run_id=node_run_id)
     if scope is None or scope.user_id != user.id or scope.project_id != body.project_id:
         raise NotFoundError("node run not found")
-    await set_rls_context(
+    await select_access_scope(
         session, user_id=user.id, workspace_id=scope.workspace_id, project_id=scope.project_id,
     )
     applied = await recovery_service.replay_media_node_run(

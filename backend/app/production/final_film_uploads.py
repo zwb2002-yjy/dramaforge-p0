@@ -10,9 +10,10 @@ from uuid import UUID
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.work_scopes import select_node_run_scope
 from app.delivery.models import Export
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
-from app.shared.db import get_session_factory, set_node_run_rls_context
+from app.shared.db import get_session_factory
 from app.shared.errors import ValidationAppError
 from app.shared.observability import FINAL_FILM_CLEANUP_FAILURES
 from app.storage.minio_store import ObjectStore, get_object_store
@@ -59,7 +60,7 @@ async def lock_active_render(session: AsyncSession, run: NodeRun) -> None:
 
 
 async def reconcile_local_render(session: AsyncSession, run_id: UUID) -> None:
-    if await set_node_run_rls_context(session, node_run_id=run_id) is None:
+    if await select_node_run_scope(session, node_run_id=run_id) is None:
         await session.rollback()
         return
     run = await session.scalar(
@@ -122,7 +123,7 @@ async def cleanup_final_film_uploads(
     does not prove its storage write stopped: keep its keys until the writer
     confirms every put returned, so a late remote write remains discoverable.
     """
-    if await set_node_run_rls_context(session, node_run_id=node_run_id) is None:
+    if await select_node_run_scope(session, node_run_id=node_run_id) is None:
         await session.rollback()
         return 0
     run = await session.scalar(
@@ -199,7 +200,7 @@ async def cleanup_final_film_uploads(
             FINAL_FILM_CLEANUP_FAILURES.inc()
             logger.warning("final_film_upload_cleanup_failed run=%s", node_run_id, exc_info=True)
             failures.append(key)
-    await set_node_run_rls_context(session, node_run_id=node_run_id)
+    await select_node_run_scope(session, node_run_id=node_run_id)
     await session.refresh(operation, with_for_update=True)
     if uploads_finished:
         cleared = set(safe_keys) - set(failures)

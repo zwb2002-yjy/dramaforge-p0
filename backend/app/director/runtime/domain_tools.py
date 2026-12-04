@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.guard import select_access_scope
 from app.access.models import User
 from app.contracts.director_runtime import ResumeSignal, RuntimeInput, RuntimeScope
 from app.contracts.production_commands import ExecutionReceipt
@@ -23,7 +24,6 @@ from app.events.models import EventLog
 from app.production.application.authorization import ProductionAuthorizations
 from app.production.application.facts import ProductionFacts
 from app.production.command_models import ProductionCommandAuthorization
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 
@@ -266,7 +266,7 @@ class DirectorDomainRuntimeTools:
         return turn
 
     async def _set_scope(self, session: AsyncSession) -> None:
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=self._scope.actor_id,
             workspace_id=self._scope.workspace_id,

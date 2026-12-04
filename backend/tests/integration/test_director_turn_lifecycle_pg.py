@@ -11,8 +11,8 @@ from pathlib import Path
 
 import asyncpg
 import pytest
+from app.access.guard import select_access_scope
 from app.director.turn_service import DirectorTurnService
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
 from pg_support import env_target
 from sqlalchemy import create_engine, text
@@ -173,7 +173,7 @@ async def test_only_one_postgres_worker_claims_and_restart_recovery_is_fail_stop
 
         async def claim() -> str:
             async with factory() as session:
-                await set_rls_context(
+                await select_access_scope(
                     session,
                     user_id=ids["user"],
                     workspace_id=ids["workspace"],
@@ -204,7 +204,7 @@ async def test_only_one_postgres_worker_claims_and_restart_recovery_is_fail_stop
         assert recovery == {"recovered": 1, "unchanged": 0}
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=ids["user"],
                 workspace_id=ids["workspace"],
