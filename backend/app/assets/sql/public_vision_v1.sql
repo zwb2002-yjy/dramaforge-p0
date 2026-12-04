@@ -14,6 +14,8 @@ WITH RECURSIVE candidate AS (
     JOIN {schema}public_asset_publication_items i ON i.publication_id = p.id AND i.id = {item}
     JOIN {schema}artifacts a ON a.id = i.artifact_id
     JOIN {schema}asset_versions v ON v.id = p.source_asset_version_id
+    JOIN {schema}assets source_asset ON source_asset.id = p.source_asset_id
+      AND source_asset.project_id = p.source_project_id AND source_asset.allow_ai
     WHERE l.id = {link} AND l.project_id = {project} AND EXISTS ({permitted})
     {row_lock}
 ), media(id, depth) AS (

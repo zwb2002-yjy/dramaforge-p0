@@ -13,6 +13,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -24,6 +25,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     text,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -65,6 +67,9 @@ class ResearchResult(Base):
         ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False,
     )
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    allow_ai: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true(),
+    )
     current_revision_id: Mapped[UUID | None] = mapped_column(nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

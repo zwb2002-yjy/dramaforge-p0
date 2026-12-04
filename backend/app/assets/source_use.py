@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -24,6 +25,7 @@ from app.assets.from_artifact_service import (
     read_verified_production_sources,
     verified_native_edit_media,
 )
+from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.render_lineage import (
     context_origins_available,
     project_source_scope,
@@ -52,6 +54,27 @@ def _canonical(value: object) -> str:
 
 def _hash(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+async def ai_file_revisions(
+    session: AsyncSession, project_id: UUID, revision_ids: Collection[UUID], *, lock: bool = False,
+) -> set[UUID]:
+    if not revision_ids:
+        return set()
+    query = (
+        select(ProjectFileRevision.id)
+        .join(ProjectFile, ProjectFile.id == ProjectFileRevision.file_id)
+        .where(
+            ProjectFileRevision.id.in_(revision_ids),
+            ProjectFileRevision.project_id == project_id,
+            ProjectFile.project_id == project_id,
+            ProjectFile.detached_at.is_(None), ProjectFile.allow_ai.is_(True),
+        )
+        .order_by(ProjectFile.id)
+    )
+    if lock:
+        query = query.with_for_update(read=True, of=ProjectFile)
+    return set(await session.scalars(query))
 
 
 @lru_cache(maxsize=1)
@@ -269,9 +292,13 @@ class SourceUseService:
         """Return which inputs may be used for the required purposes right now."""
         required = sorted({str(value) for value in required_uses})
         blocked: list[dict[str, object]] = []
+        permitted = await ai_file_revisions(self._session, self._project.id, file_revision_ids)
         allowed_subjects: list[UUID] = []
         allowed_revisions: list[UUID] = []
         for revision_id in file_revision_ids:
+            if revision_id not in permitted:
+                blocked.append({"file_revision_id": str(revision_id), "code": "AI_DISABLED"})
+                continue
             subject = await self._subject(file_revision_id=revision_id, artifact_id=None)
             if subject is None or subject.current_revision_id is None:
                 blocked.append({"file_revision_id": str(revision_id), "code": "UNDECLARED"})
@@ -404,6 +431,10 @@ async def vision_source_revisions(
 
     revisions: set[str] = set()
     if file_revision_ids:
+        if await ai_file_revisions(session, project_id, file_revision_ids, lock=True) != set(
+            file_revision_ids
+        ):
+            raise _vision_denied()
         rows = (
             await session.execute(
                 select(SourceUseSubject.file_revision_id, SourceUseRevision)
@@ -495,6 +526,9 @@ async def vision_source_revisions(
                 )
             )
             if len(subjects) > 1024 or required.difference(subject.id for subject in subjects):
+                raise _vision_denied()
+            files = {subject.file_revision_id for subject in subjects if subject.file_revision_id}
+            if await ai_file_revisions(session, project_id, files, lock=True) != files:
                 raise _vision_denied()
             rows = list(
                 await session.scalars(

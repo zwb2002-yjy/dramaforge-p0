@@ -147,9 +147,26 @@ class EgressAdmission:
         # The source declaration gate is independent of destination policy.
         if source_decision and not source_decision.get("allowed", True):
             return decision(False, "SOURCE_USE_BLOCKED", location=processing_location)
+        destination = await self._destination(project, destination_id)
+        observed_location = processing_location
+        if destination is not None and (
+            destination.processing_location != "local" or observed_location is None
+        ):
+            observed_location = destination.processing_location
+        external_cloud_allowed = await self._session.scalar(
+            select(Project.allow_external_cloud).where(
+                Project.id == project.id, Project.deleted_at.is_(None),
+            ).with_for_update(read=True)
+        )
+        if external_cloud_allowed is None or (
+            not external_cloud_allowed and observed_location != "local"
+        ):
+            return decision(
+                False, "EGRESS_EXTERNAL_CLOUD_DISABLED", destination=destination,
+                location=observed_location,
+            )
         if mode == "current":
             return decision(True, "legacy_current", location=processing_location)
-        destination = await self._destination(project, destination_id)
         if mode == "local_only":
             # The caller's observed hop wins; a declared remote destination can
             # never be relabelled local by passing a local hint.

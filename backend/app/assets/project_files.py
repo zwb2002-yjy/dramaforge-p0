@@ -244,6 +244,7 @@ class ProjectFileService:
         request_key: str,
         file_id: UUID | None = None,
         expected_version: int | None = None,
+        allow_ai: bool | None = None,
     ) -> ProjectFileRevision:
         await self._authorize(action="write")
         if (
@@ -275,6 +276,7 @@ class ProjectFileService:
                 request_key=request_key,
                 file_id=file_id,
                 expected_version=expected_version,
+                allow_ai=allow_ai,
             )
 
     async def _admit_upload(
@@ -286,11 +288,13 @@ class ProjectFileService:
         request_key: str,
         file_id: UUID | None,
         expected_version: int | None,
+        allow_ai: bool | None,
     ) -> ProjectFileRevision:
         content_hash = original.content_hash
         request_hash = hashlib.sha256(
             json.dumps(
-                [filename, content_hash, mime_type, str(file_id), expected_version],
+                [filename, content_hash, mime_type, str(file_id), expected_version,
+                 *([allow_ai] if allow_ai is not None else [])],
                 ensure_ascii=False,
                 separators=(",", ":"),
             ).encode()
@@ -329,7 +333,7 @@ class ProjectFileService:
             raise ValidationAppError("Source storage integrity mismatch")
         # Serialize upload admission, not parsing or storage. Concurrent retries
         # return the same revision and enqueue exactly one extraction event.
-        await self.session.scalar(
+        project = await self.session.scalar(
             select(Project)
             .where(
                 Project.id == self.project_id,
@@ -337,6 +341,8 @@ class ProjectFileService:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
+        if project is None:
+            raise NotFoundError("project not found")
         await self._authorize(action="write")
         if previous := await replay():
             return previous
@@ -345,6 +351,7 @@ class ProjectFileService:
                 id=uuid4(),
                 project_id=self.project_id,
                 filename=filename,
+                allow_ai=True if allow_ai is None else allow_ai,
                 content_version=1,
                 version=1,
             )
@@ -357,6 +364,8 @@ class ProjectFileService:
             item.content_version += 1
             item.version += 1
             item.filename = filename
+            if allow_ai is not None:
+                item.allow_ai = allow_ai
         revision = ProjectFileRevision(
             id=uuid4(),
             project_id=self.project_id,
@@ -374,6 +383,13 @@ class ProjectFileService:
         )
         self.session.add(revision)
         await self.session.flush()
+        from app.assets.source_use import SourceUseService
+
+        await SourceUseService(self.session, actor=self.actor, project=project).declare(
+            file_revision_id=revision.id, request_key=f"upload-ai:{revision.id}",
+            allowed_uses=["research", "creation", "external_processing"],
+            statement="项目资料默认用途。AI 引用仍按资料当前授权和项目外发设置执行。",
+        )
         event = await self._enqueue(
             revision,
             action="upload",
