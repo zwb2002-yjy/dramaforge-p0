@@ -20,6 +20,7 @@ from app.access.egress_admission import AdmissionDecision, EgressAdmission
 from app.access.guard import select_access_scope
 from app.access.models import Project, User
 from app.contracts.agent import AgentMessage, AgentModelResponse
+from app.director.answer_stream import AnswerDeltaDecoder
 from app.director.context_builder import DirectorContextBuilder
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
@@ -28,7 +29,12 @@ from app.director.text_model import CapabilityTextModel, TextModelPort
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import ACTIVE_TURN_STATUSES, DirectorTurnService
 from app.providers.capabilities import Capability
-from app.providers.contracts.common import ExecutionContext, GenerationStatus, ProviderCreateResult
+from app.providers.contracts.common import (
+    ExecutionContext,
+    GenerationStatus,
+    ProviderCreateResult,
+    TextDelta,
+)
 from app.providers.contracts.text import (
     TEXT_CONTEXT_BUDGET_ERRORS,
     TextContextBudgetReceipt,
@@ -108,8 +114,11 @@ class PreparedAgentTextRequest:
         whole-object comparison — is what equals, and it can be recorded in
         durable facts alongside the projection hash.
         """
+        wire = self.payload.model_dump()
+        if self.payload.estimate_context:
+            wire["estimate_context"] = True
         return hashlib.sha256(json.dumps(
-            self.payload.model_dump(), sort_keys=True, ensure_ascii=False,
+            wire, sort_keys=True, ensure_ascii=False,
             separators=(",", ":"), allow_nan=False,
         ).encode()).hexdigest()
 
@@ -137,7 +146,7 @@ class ResolvedAgentTextModel:
 
     def prepare_request(
         self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
-        images: tuple[bytes, ...] = (),
+        images: tuple[bytes, ...] = (), estimate_context: bool = False,
     ) -> PreparedAgentTextRequest:
         wire = []
         for message in messages:
@@ -158,6 +167,7 @@ class ResolvedAgentTextModel:
             parallel_tool_calls=False if tools else None,
             max_tokens=self.context_budget.reserved_output_tokens,
             native_options=self.native_options,
+            estimate_context=estimate_context,
         ))
 
     async def preflight_context(
@@ -172,17 +182,28 @@ class ResolvedAgentTextModel:
         project_id: UUID, workspace_id: UUID, actor_id: UUID,
         turn_id: UUID, invocation_id: UUID, images: tuple[bytes, ...] = (),
         prepared_request: PreparedAgentTextRequest | None = None,
+        on_answer_delta: TextDelta | None = None,
     ) -> AgentModelResponse:
+        context = ExecutionContext(
+            trace_id=str(turn_id), operation_id=f"director-invocation:{invocation_id}",
+            project_id=str(project_id), workspace_id=str(workspace_id),
+            user_id=str(actor_id), idempotency_key=f"director-invocation:{invocation_id}",
+        )
+        if on_answer_delta is not None:
+            decoder = AnswerDeltaDecoder()
+
+            async def receive(fragment: str) -> None:
+                answer = decoder.feed(fragment)
+                if answer:
+                    await on_answer_delta(answer)
+
+            context.with_text_delta(receive)
         result = await self.text_model.generate(
             request=(prepared_request or self.prepare_request(
                 messages=messages, tools=tools, images=images,
             )).payload,
             model_id=self.model_id,
-            context=ExecutionContext(
-                trace_id=str(turn_id), operation_id=f"director-invocation:{invocation_id}",
-                project_id=str(project_id), workspace_id=str(workspace_id),
-                user_id=str(actor_id), idempotency_key=f"director-invocation:{invocation_id}",
-            ),
+            context=context,
         )
         if result.status != GenerationStatus.SUCCEEDED:
             raise ValidationAppError(

@@ -193,7 +193,8 @@ def test_token_refit_uses_original_groups_and_preserves_required_memory_and_tool
     assert (
         first.original_request_json == second.original_request_json == final.original_request_json
     )
-    assert "discarded-first-sentinel" not in final.request_json
+    assert notice["history_compaction"]["summarized_turns"][0]["user"] == "discarded-first-sentinel"
+    assert "old-read" not in final.request_json
     assert "discarded-first-sentinel" not in repr(final)
     final.original_messages[0].content = "mutated accessor"
     assert final.original_messages[0].content == "Safety and saved facts"

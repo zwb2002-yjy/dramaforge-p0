@@ -23,8 +23,78 @@ from app.director.agent_context import (
     AgentContextOverflow,
     fit_agent_context,
 )
+from app.director.answer_stream import public_answer
 from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
 from app.director.runtime.versions import AGENT_V2
+from app.director.stream_emitter import TurnStreamEmitter
+
+LIMIT_SUMMARY_REASONS = frozenset({"model_call_limit", "tool_call_limit"})
+
+
+def next_step_for_limit(reason: str | None) -> str | None:
+    if reason in LIMIT_SUMMARY_REASONS:
+        return "继续当前讨论，先整理已经核对的结果，再列出最值得补充的一项。"
+    return None
+
+
+def _limit_answer(answer: str, messages: list[dict[str, Any]], tool_calls: int) -> str:
+    start = max((index for index, row in enumerate(messages) if row["role"] == "user"), default=0)
+    facts: list[str] = []
+    numbered = {
+        "shot_get": ("shot_number", "镜头"),
+        "scene_get": ("scene_number", "场"),
+        "episode_get": ("episode_number", "集"),
+    }
+    labels = {"project_get": "核对了项目状态和画幅", "assets_list": "查看了项目素材"}
+    for row in messages[start:]:
+        if row["role"] != "tool":
+            continue
+        try:
+            result = json.loads(row["content"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            continue
+        data, provenance = result.get("data"), result.get("provenance")
+        if not isinstance(data, dict) or not isinstance(provenance, dict):
+            continue
+        tool = provenance.get("tool")
+        if not isinstance(tool, str):
+            continue
+        if tool in numbered:
+            number_key, label = numbered[tool]
+            number = data.get(number_key)
+            if type(number) is int and 0 < number <= 100_000:
+                facts.append(f"查看了第 {number} {label}")
+        elif tool in labels:
+            facts.append(labels[tool])
+        elif tool in {"shot_prompt_propose", "project_delivery_plan_propose"} and isinstance(
+            data.get("proposal_ids"), list
+        ) and data["proposal_ids"]:
+            facts.append("已有提案等待采纳")
+    status = (
+        f"本轮先到这里。{'、'.join(list(dict.fromkeys(facts))[:5])}。"
+        if facts else f"本轮先到这里，已取得 {tool_calls} 项工具结果。"
+    )
+    return f"{answer.strip()[:1400]}\n\n{status}" if answer.strip() else status
+
+
+def _summary_messages(
+    messages: list[dict[str, Any]], unexecuted: set[str],
+) -> list[AgentMessage]:
+    """Keep completed call pairs. Unexecuted placeholders belong to the checkpoint."""
+    projected = []
+    for value in messages:
+        message = AgentMessage.model_validate(value)
+        if message.tool_call_id in unexecuted:
+            continue
+        if message.role == "assistant" and message.tool_calls:
+            calls = [call for call in message.tool_calls if call.call_id not in unexecuted]
+            if not calls and not message.content:
+                continue
+            message = message.model_copy(update={"tool_calls": calls})
+        projected.append(message)
+    return projected
 
 
 class AgentLimits(BaseModel):
@@ -69,12 +139,21 @@ class DirectorAgentHarness:
         tool: Callable[[AgentToolCall, int], Awaitable[dict[str, Any]]],
         guard: Callable[[], Awaitable[None]],
         tools: list[dict[str, Any]] | None = None,
+        stream: TurnStreamEmitter | None = None,
+        summarize: Callable[[list[AgentMessage], int], Awaitable[AgentModelResponse]] | None = None,
     ) -> None:
         self._limits = limits
         self._model = model
         self._tool = tool
         self._guard = guard
         self._tools = tools or []
+        self._stream = stream
+        self._public_tools = {
+            function["name"] for spec in self._tools
+            if isinstance((function := spec.get("function")), dict)
+            and isinstance(function.get("name"), str)
+        }
+        self._summarize = summarize
         self.last_context: AgentContext | None = None
         graph = StateGraph(AgentState)
         graph.add_node("model", self._model_step)
@@ -138,6 +217,8 @@ class DirectorAgentHarness:
             )
             self.last_context = projection
             count += 1
+            if self._stream:
+                await self._stream.thinking(count)
             response = await self._model(
                 list(projection.messages),
                 count,
@@ -155,16 +236,19 @@ class DirectorAgentHarness:
                 # or be presented as a completed answer, even when its JSON parses.
                 raise AgentHalt("model_stop_unsupported")
             reply = parse_director_reply(response.text)
+            answer = public_answer(reply.answer) or ""
+            if not answer and not response.tool_calls:
+                raise AgentHalt("model_output_blocked")
             message = AgentMessage(
                 role="assistant",
-                content=reply.answer,
+                content=answer,
                 tool_calls=response.tool_calls,
             )
             return {
                 "messages": [*state["messages"], message.model_dump(mode="json")],
                 "model_calls": count,
                 "pending": [call.model_dump(mode="json") for call in response.tool_calls],
-                "answer": reply.answer,
+                "answer": answer,
                 "memory_update": reply.memory,
                 "memory_status": reply.memory_status,
                 "memory_model_step": count,
@@ -172,6 +256,17 @@ class DirectorAgentHarness:
             }
         except AgentHalt as exc:
             # A late stop must not pretend the preceding model request never ran.
+            if exc.reason in LIMIT_SUMMARY_REASONS:
+                answer = _limit_answer(state["answer"], state["messages"], state["tool_calls"])
+                return {
+                    "stop_reason": exc.reason,
+                    "model_calls": count,
+                    "answer": answer,
+                    "messages": [
+                        *state["messages"],
+                        AgentMessage(role="assistant", content=answer).model_dump(mode="json"),
+                    ],
+                }
             return {"stop_reason": exc.reason, "model_calls": count}
         except (AgentContextInvalid, AgentContextOverflow) as exc:
             return {"stop_reason": exc.reason, "model_calls": count}
@@ -192,7 +287,12 @@ class DirectorAgentHarness:
                 call = AgentToolCall.model_validate(raw)
                 count += 1
                 attempted.add(call.call_id)
+                name = call.name if call.name in self._public_tools else "unknown_tool"
+                if self._stream:
+                    await self._stream.tool_call(count, name)
                 result = await self._tool(call, count)
+                if self._stream:
+                    await self._stream.tool_result(count, name, ok=result.get("ok") is True)
                 fingerprint = json.dumps(
                     [call.name, call.arguments, result.get("observed_versions", {})],
                     sort_keys=True,
@@ -210,11 +310,15 @@ class DirectorAgentHarness:
                 error = result.get("error")
                 if isinstance(error, dict) and error.get("code") == "ToolPermissionDenied":
                     raise AgentHalt("permission_denied")
+                if isinstance(error, dict) and error.get("code") == "ProposalTargetChanged":
+                    raise AgentHalt("proposal_target_changed")
                 if isinstance(error, dict) and error.get("retry_class") == "refresh_context":
                     raise AgentHalt("context_stale")
                 data = result.get("data")
                 proposal_ids = data.get("proposal_ids") if isinstance(data, dict) else None
                 if result.get("ok") is True and isinstance(proposal_ids, list) and proposal_ids:
+                    if self._stream:
+                        await self._stream.proposal_ready(proposal_ids)
                     # The trusted proposal port has committed actual pending rows.
                     # No further tool/model call may follow that user decision gate.
                     reason = "completed"
@@ -224,11 +328,16 @@ class DirectorAgentHarness:
                     raise AgentHalt("repeated_tool_call")
         except AgentHalt as exc:
             reason = exc.reason
+        if not reason and count >= self._limits.tool_calls:
+            reason = "tool_call_limit"
+        model_calls = state["model_calls"]
         if reason:
+            unexecuted: set[str] = set()
             for raw in state["pending"]:
                 call = AgentToolCall.model_validate(raw)
                 if call.call_id in answered:
                     continue
+                unexecuted.add(call.call_id)
                 was_attempted = call.call_id in attempted
                 result = {
                     "call_id": call.call_id,
@@ -253,7 +362,36 @@ class DirectorAgentHarness:
                         tool_call_id=call.call_id,
                     ).model_dump(mode="json")
                 )
-            if reason == "completed":
+            if reason in LIMIT_SUMMARY_REASONS:
+                answer = _limit_answer(answer, messages, count)
+                if self._summarize is not None and model_calls < self._limits.model_calls:
+                    try:
+                        await self._guard()
+                        self.last_context = fit_agent_context(
+                            messages=[
+                                AgentMessage(
+                                    role="system",
+                                    content="用面向用户的简短文字总结本轮已经核对的事实，"
+                                    "并给一个具体的后续建议。不要再调用工具，不要回显原始数据。",
+                                ),
+                                *_summary_messages(messages, unexecuted),
+                            ],
+                            tools=[], max_bytes=self._limits.context_bytes,
+                        )
+                        model_calls += 1
+                        final = await self._summarize(list(self.last_context.messages), model_calls)
+                        await self._guard()
+                        if not final.tool_calls and final.stop_reason in {None, "stop", "end_turn"}:
+                            answer = parse_director_reply(final.text).answer or answer
+                    except (AgentContextInvalid, AgentContextOverflow):
+                        pass
+                    except AgentHalt as exc:
+                        if exc.reason not in {
+                            "master_run_call_limit", "context_limit", "model_failed",
+                            "DIRECTOR_TOKEN_COUNT_UNAVAILABLE",
+                        }:
+                            reason = exc.reason
+            if reason == "completed" or reason in LIMIT_SUMMARY_REASONS:
                 messages.append(
                     AgentMessage(
                         role="assistant",
@@ -263,6 +401,7 @@ class DirectorAgentHarness:
         return {
             "messages": messages,
             "tool_calls": count,
+            "model_calls": model_calls,
             "pending": [],
             "repeated": repeated,
             "stop_reason": reason,

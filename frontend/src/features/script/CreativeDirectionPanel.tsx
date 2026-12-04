@@ -55,6 +55,7 @@ import {
 } from "../director/agentPanelLabels";
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
+import { useDirectorTurnStream } from "../director/useDirectorTurnStream";
 import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
 import { queryKeys } from "../../lib/queryKeys";
 import {
@@ -65,7 +66,7 @@ import {
   sendDirectorAgentMessage,
   stopDirectorAgentTurn,
   retryDirectorAgentTurn,
-  acknowledgeUnknownDirectorAgentTurn,
+  isDirectorTargetChanged,
 } from "../director/api";
 import { fetchCurrentUser } from "../access/api";
 import {
@@ -128,6 +129,40 @@ function readDeliveryDraft(key: string | null): GoalDeliveryRevision | null {
 function readPendingMessage(key: string): ConversationInput | null {
   try {
     return JSON.parse(sessionStorage.getItem(`${key}:body`) ?? "null") as ConversationInput | null;
+  } catch {
+    return null;
+  }
+}
+
+interface PendingDirectorRetry {
+  workspace: string | null;
+  owner: string;
+  thread: string;
+  turn: string;
+  key: string;
+  revision: number;
+  confirmUnknown: boolean;
+}
+
+function storedRetry(
+  key: string,
+  request: string | null,
+  thread: string | null,
+  owner: string | undefined,
+  workspace: string | null,
+): PendingDirectorRetry | null {
+  if (!thread || !request) return null;
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key + ":retry") ?? "null");
+    return value?.thread === thread &&
+      value.key === request &&
+      value.owner === owner &&
+      value.workspace === workspace &&
+      typeof value.turn === "string" &&
+      Number.isInteger(value.revision) &&
+      typeof value.confirmUnknown === "boolean"
+      ? value
+      : null;
   } catch {
     return null;
   }
@@ -473,7 +508,6 @@ export function CreativeDirectionPanel({
     queryFn: ({ signal }) => readDirectorAgentThread(projectId, threadId!, undefined, signal),
     enabled: threadId !== null,
     retry: false,
-    refetchInterval: pendingRequest ? 2000 : false,
   });
   const olderThread = useQuery({
     queryKey: ["direction-thread-history", projectId, threadId, historyOffset],
@@ -540,10 +574,6 @@ export function CreativeDirectionPanel({
     queryFn: () => getDirectorTurn(projectId, lastTurnId!),
     enabled: !!lastTurnId && !pendingRequest,
     retry: false,
-    refetchInterval: (q) =>
-      q.state.data && ["queued", "thinking", "awaiting_execution"].includes(q.state.data.status)
-        ? 1800
-        : false,
   });
   const observed = previous.data?.thread_id === threadId ? previous.data : null;
   const observedReceipt = useQuery({
@@ -621,30 +651,33 @@ export function CreativeDirectionPanel({
     queryFn: ({ signal }) => getDirectorAgentRequest(projectId, threadId!, pendingRequest!, signal),
     enabled: !!threadId && !!pendingRequest && !submitting,
     retry: false,
-    refetchInterval: (query) => (pendingRequest && !query.state.error ? 1800 : false),
+    refetchInterval: (query) =>
+      pendingRequest && !query.state.data?.turn && !query.state.error ? 3000 : false,
   });
   useEffect(() => {
-    const state = receipt.data?.turn.status;
+    if (!pendingRequest || receipt.data?.acceptance?.request_key !== pendingRequest) return;
+    const state = receipt.data.turn?.status;
     if (
       pendingRequest &&
       state &&
       ["failed", "cancelled", "completed", "awaiting_user", "stale", "rejected"].includes(state)
     ) {
+      const original =
+        sentText.current ??
+        readPendingMessage(pendingKey)?.content ??
+        thread.data?.messages.find((item) => item.id === receipt.data?.acceptance?.user_message_id)
+          ?.content;
       if (indeterminateTransport(receipt.data?.turn.transport_status)) {
-        setError("模型提交结果未知。请核对原任务的回执后再决定下一步。");
+        if (original) setQuestion((current) => (current.trim() === original.trim() ? "" : current));
+        setError("模型还没有返回确定结果，可以查看这条消息的状态。");
       } else if (state === "completed" || state === "awaiting_user") {
-        const original =
-          sentText.current ??
-          thread.data?.messages.find(
-            (item) => item.id === receipt.data?.acceptance?.user_message_id,
-          )?.content;
         if (original) setQuestion((current) => (current.trim() === original.trim() ? "" : current));
       } else if (state === "failed") {
         setError(agentTurnFailureMessage(receipt.data?.turn.stop_reason));
       } else if (state === "stale" || state === "cancelled" || state === "rejected") {
         setError(
           state === "stale"
-            ? "本轮依据已变化，请重新选择讨论内容。"
+            ? "要修改的内容已更新，可以按最新版本重新生成。"
             : "本轮已结束，未产生新的回复。",
         );
       }
@@ -666,6 +699,7 @@ export function CreativeDirectionPanel({
         sessionStorage.removeItem(pendingKey);
       sessionStorage.removeItem(pendingKey + ":body");
       sessionStorage.removeItem(pendingKey + ":intent");
+      sessionStorage.removeItem(pendingKey + ":retry");
       setPendingRequest(null);
       void queryClient.invalidateQueries({
         queryKey: ["direction-thread", projectId],
@@ -733,6 +767,7 @@ export function CreativeDirectionPanel({
       sentText.current = input.content;
       sessionStorage.setItem(pendingKey, requestKey);
       if (!reuseKey) {
+        sessionStorage.removeItem(pendingKey + ":retry");
         sessionStorage.setItem(pendingKey + ":body", JSON.stringify(input));
         sessionStorage.setItem(pendingKey + ":intent", input.intent ?? "conversation");
       }
@@ -838,6 +873,43 @@ export function CreativeDirectionPanel({
   const turnSummary = receipt.data?.turn ?? observedReceipt.data?.turn;
   const activityTurnId =
     activeTurn && ("turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id);
+  const streamTurnId = pendingRequest
+    ? (acceptedPending?.turn_id ?? receipt.data?.turn.turn_id)
+    : (activityTurnId ?? lastTurnId);
+  const live = useDirectorTurnStream({
+    projectId,
+    workspaceId,
+    userId,
+    turnId: streamTurnId,
+    active: Boolean(threadId && awaitingReply && workspaceMatches),
+    read(reason) {
+      if (reason === "activity" || reason === "fallback" || reason === "terminal")
+        void queryClient.invalidateQueries({
+          queryKey: ["project-director-activity", projectId, streamTurnId],
+        });
+      if (reason === "activity") return;
+      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId, threadId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-director-receipt", projectId, threadId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-conversation-last-turn", projectId, threadId],
+      });
+      if (reason === "proposal" || reason === "terminal")
+        void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
+    },
+  });
+  const [confirmNewFor, setConfirmNewFor] = useState<string | null>(null);
+  const indeterminate =
+    !awaitingReply &&
+    observed &&
+    ["failed", "cancelled"].includes(turnSummary?.status ?? observed.status) &&
+    indeterminateTransport(turnSummary?.transport_status ?? observed.transport_status);
+  const hasSavedReply = messages.some(
+    (item) => item.role === "assistant" && item.turn_id === streamTurnId,
+  );
+  const nextStep = turnSummary?.next_step;
+  const visibleProposalIds = [...new Set([...shotProposalIds, ...(live?.proposalIds ?? [])])];
   const stopTurn = useMutation({
     retry: false,
     mutationFn: () => {
@@ -862,49 +934,105 @@ export function CreativeDirectionPanel({
       });
     },
   });
+  const pendingRetry = storedRetry(pendingKey, pendingRequest, threadId, userId, workspaceId);
   const retryTurn = useMutation({
     retry: false,
-    mutationFn: async () => {
-      if (!observed || awaitingReply) throw new Error("请先核对当前轮次是否可以重试。");
-      const key = `retry:${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-      return retryDirectorAgentTurn(projectId, observed.id, {
-        expected_revision: observed.revision,
-        request_key: key,
+    mutationFn: async (intent: PendingDirectorRetry) => {
+      return retryDirectorAgentTurn(projectId, intent.turn, {
+        expected_revision: intent.revision,
+        confirm_unknown_submission: intent.confirmUnknown,
+        request_key: intent.key,
       });
     },
-    onSuccess: (accepted) => {
-      if (!mounted.current || accepted.thread_id !== threadId) return;
-      sessionStorage.setItem(pendingKey, accepted.request_key);
-      sessionStorage.removeItem(pendingKey + ":body");
-      sessionStorage.removeItem(pendingKey + ":intent");
-      setPendingRequest(accepted.request_key);
+    onSuccess: (accepted, intent) => {
+      if (
+        !mounted.current ||
+        intent.workspace !== getSelectedWorkspaceId() ||
+        accepted.thread_id !== intent.thread ||
+        accepted.request_key !== intent.key
+      )
+        return;
+      setConfirmNewFor(null);
       setError(null);
       void queryClient.invalidateQueries({
-        queryKey: ["direction-thread", projectId],
+        queryKey: ["direction-thread", projectId, intent.thread],
       });
     },
-  });
-  const acknowledgeUnknown = useMutation({
-    retry: false,
-    mutationFn: async () => {
-      if (!observed) throw new Error("请先核对当前轮次状态。");
-      return acknowledgeUnknownDirectorAgentTurn(projectId, observed.id, {
-        expected_revision: observed.revision,
-        request_key: `ack-unknown:${observed.id}:${observed.revision}`,
+    onError: async (cause, intent) => {
+      if (
+        !mounted.current ||
+        intent.workspace !== getSelectedWorkspaceId() ||
+        sessionStorage.getItem(pendingKey) !== intent.key
+      )
+        return;
+      if (
+        agentErrorCode(cause) === "DIRECTOR_AGENT_RETRY_ALREADY_ACCEPTED" &&
+        cause instanceof ApiError &&
+        typeof cause.details.turn_id === "string"
+      ) {
+        try {
+          const existing = await getDirectorTurn(projectId, cause.details.turn_id);
+          if (mounted.current && existing.thread_id === intent.thread && existing.request_key) {
+            sessionStorage.setItem(pendingKey, existing.request_key);
+            sessionStorage.removeItem(pendingKey + ":retry");
+            setPendingRequest(existing.request_key);
+            return;
+          }
+        } catch {
+          /* The original key remains available for a read-only receipt lookup. */
+        }
+      }
+      if (
+        cause instanceof ApiError &&
+        cause.status >= 400 &&
+        cause.status < 500 &&
+        agentErrorCode(cause) !== "DIRECTOR_AGENT_RETRY_ALREADY_ACCEPTED"
+      ) {
+        sessionStorage.removeItem(pendingKey);
+        sessionStorage.removeItem(pendingKey + ":retry");
+        setPendingRequest(null);
+      }
+      setError(agentErrorMessage(cause));
+      void queryClient.invalidateQueries({
+        queryKey: ["project-conversation-last-turn", projectId, intent.thread],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-director-receipt", projectId, intent.thread],
       });
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["project-conversation-last-turn", projectId],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["project-director-receipt", projectId],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["direction-thread", projectId],
-      });
+      submitLock.current = false;
+      if (mounted.current) setSubmitting(false);
     },
   });
+
+  function startRetry(confirmUnknown: boolean, existing?: PendingDirectorRetry) {
+    if (submitLock.current || !composerReady || !workspaceMatches || !threadId || !userId) return;
+    if (!existing && (!observed || awaitingReply || observed.thread_id !== threadId)) return;
+    const intent = existing ?? {
+      workspace: workspaceId,
+      owner: userId,
+      thread: threadId,
+      turn: observed!.id,
+      revision: observed!.revision,
+      confirmUnknown,
+      key:
+        "retry:" +
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join(""),
+    };
+    if (intent.thread !== threadId || intent.owner !== userId || intent.workspace !== workspaceId)
+      return;
+    submitLock.current = true;
+    sessionStorage.setItem(pendingKey + ":retry", JSON.stringify(intent));
+    sessionStorage.removeItem(pendingKey + ":body");
+    sessionStorage.removeItem(pendingKey + ":intent");
+    sessionStorage.setItem(pendingKey, intent.key);
+    setSubmitting(true);
+    setPendingRequest(intent.key);
+    retryTurn.mutate(intent);
+  }
 
   function submitMessage(
     reuseKey?: string,
@@ -941,6 +1069,18 @@ export function CreativeDirectionPanel({
       (awaitingReply && !action)
     )
       return;
+    if (
+      indeterminate &&
+      messages.some(
+        (item) =>
+          item.role === "user" &&
+          item.turn_id === observed.id &&
+          item.content.trim() === question.trim(),
+      )
+    ) {
+      setConfirmNewFor(observed.id);
+      return;
+    }
     const delivery = action === undefined ? deliveredRevision : null;
     if (delivery && delivery.source_thread_id !== threadId) {
       setError("无法核对这版成片所在的项目对话，请重新选择。");
@@ -1018,6 +1158,39 @@ export function CreativeDirectionPanel({
     setModelSetup(false);
     setError(null);
     send.mutate({ input });
+  }
+
+  function regenerateShotSuggestion() {
+    if (
+      !shotScope ||
+      shotScope.shot.id !== scopedShot ||
+      shotScope.dirty ||
+      submitLock.current ||
+      awaitingReply ||
+      !composerReady ||
+      scopePending
+    )
+      return;
+    const shot = shotScope.shot;
+    const original = [...messages]
+      .reverse()
+      .find((item) => item.turn_id === activityTurnId && item.role === "user")?.content;
+    const prompt = "请根据这条镜头最新保存的内容重新拟定修改建议。";
+    const content =
+      original && prompt.length + original.length + 1 <= 16000
+        ? prompt + "\n" + original
+        : (original ?? prompt);
+    submitLock.current = true;
+    followLatest.current = true;
+    setError(null);
+    send.mutate({
+      input: {
+        intent: "conversation",
+        content,
+        ui_context: { ...subject?.context, selected_refs: [{ kind: "shot", id: shot.id }] },
+        expected_versions: { [`shot:${shot.id}`]: shot.version },
+      },
+    });
   }
 
   function fillPrompt(prompt: string) {
@@ -1431,6 +1604,17 @@ export function CreativeDirectionPanel({
             </div>
           </article>
         ))}
+        {historyOffset === null && live && !hasSavedReply && (live.text || live.message) && (
+          <article className="studio-chat-row" data-role="assistant" aria-label="导演正在回复">
+            <span className="studio-chat-avatar" aria-hidden="true">
+              <Sparkle size={15} />
+            </span>
+            <div className="studio-chat-bubble">
+              {live.message && !live.finished && <small role="status">{live.message}</small>}
+              {live.text && <p>{live.text}</p>}
+            </div>
+          </article>
+        )}
         {visibleGoalId && threadId && !goalsOpen && (
           <ConversationGoalCard
             key={`${projectId}:${threadId}:${visibleGoalId}`}
@@ -1478,42 +1662,56 @@ export function CreativeDirectionPanel({
           </article>
         )}
         {!compactMediaContext && currentMediaCard}
-        {!pendingRequest && !error && observed?.status === "failed" && (
+        {!pendingRequest && !error && observed?.status === "failed" && !indeterminate && (
           <p role="alert">
-            {indeterminateTransport(observed.transport_status)
-              ? "上次模型提交结果未知，请核对原任务回执。"
-              : `上次对话未完成：${observed.last_error || "请检查项目文本模型"}。`}
+            {agentTurnFailureMessage(turnSummary?.stop_reason ?? observed.wait_reason)}
           </p>
         )}
-        {!pendingRequest &&
-          !error &&
-          observed?.status === "cancelled" &&
-          indeterminateTransport(observed.transport_status) && (
-            <p role="alert">这一轮停止时模型提交结果未知，请核对原任务回执。</p>
-          )}
-        {!awaitingReply && observedReceipt.data?.turn?.retry_candidate && (
-          <Button disabled={retryTurn.isPending} onClick={() => retryTurn.mutate()}>
-            按原要求重试这一轮
+        {indeterminate && (
+          <section className="studio-context-card" aria-label="请求结果待核对">
+            <p role="status">
+              {turnSummary?.submission_check === "verified"
+                ? "已找到原请求的处理回执。这条对话已经结束。"
+                : turnSummary?.submission_check === "unverifiable"
+                  ? "模型暂未提供可查询的结果。你可以继续讨论，也可以重新发起这条要求。"
+                  : "模型还没有返回确定结果，正在核对原请求。你可以继续讨论。"}
+            </p>
+            <div className="df-section-actions">
+              <Button
+                onClick={() => {
+                  void observedReceipt.refetch();
+                  void previous.refetch();
+                }}
+              >
+                查看状态
+              </Button>
+              {turnSummary?.retry_candidate && confirmNewFor !== observed.id && (
+                <Button onClick={() => setConfirmNewFor(observed.id)}>重新发起</Button>
+              )}
+            </div>
+            {turnSummary?.retry_candidate && confirmNewFor === observed.id && (
+              <div>
+                <p>上一次请求可能已被模型处理。确认后会单独发送一次，产生新的模型调用。</p>
+                <Button disabled={retryTurn.isPending} onClick={() => startRetry(true)}>
+                  确认重新发起
+                </Button>
+                <Button tone="ghost" onClick={() => setConfirmNewFor(null)}>
+                  取消
+                </Button>
+              </div>
+            )}
+          </section>
+        )}
+        {!awaitingReply && !indeterminate && turnSummary?.retry_candidate && (
+          <Button disabled={retryTurn.isPending} onClick={() => startRetry(false)}>
+            {isDirectorTargetChanged(observed?.status)
+              ? "基于最新版本重新生成"
+              : "按原要求重试这一轮"}
           </Button>
         )}
-        {retryTurn.isError && <p role="alert">{retryTurn.error.message}</p>}
-        {!awaitingReply &&
-          (observed?.status === "failed" || observed?.status === "cancelled") &&
-          indeterminateTransport(observed.transport_status) &&
-          !observedReceipt.data?.turn?.unknown_acknowledged && (
-            <Button
-              data-testid="director-acknowledge-unknown"
-              disabled={acknowledgeUnknown.isPending}
-              onClick={() => acknowledgeUnknown.mutate()}
-            >
-              我已人工核对，结束这一轮（不会重发）
-            </Button>
-          )}
-        {observedReceipt.data?.turn?.unknown_acknowledged && (
-          <p role="status">这一轮已按人工核对结束；原始提交仍记为结果未知，不会重发或重试。</p>
-        )}
-        {acknowledgeUnknown.isError && (
-          <p role="alert">{agentErrorMessage(acknowledgeUnknown.error)}</p>
+        {retryTurn.isError && <p role="alert">{agentErrorMessage(retryTurn.error)}</p>}
+        {!awaitingReply && nextStep && (
+          <Button onClick={() => fillPrompt(nextStep)}>{nextStep}</Button>
         )}
         {turnSummary && (
           <Disclosure title="本轮上下文与用量">
@@ -1541,13 +1739,12 @@ export function CreativeDirectionPanel({
             key={activityTurnId}
             projectId={projectId}
             turnId={activityTurnId}
-            active={awaitingReply}
           />
         )}
-        {awaitingReply && (
+        {awaitingReply && !live?.text && !live?.message && (
           <p role="status">
             {receipt.data === null
-              ? "服务器暂未找到这条消息。可重新核对，也可使用原请求键再次发送。"
+              ? "暂未找到这条消息。可以再查一次，也可以继续发送原消息。"
               : receipt.isError
                 ? "暂未确认本次消息的处理状态。"
                 : receipt.data?.turn.queued_reason === "waiting_predecessor"
@@ -1558,7 +1755,7 @@ export function CreativeDirectionPanel({
         {shotScope &&
           shotScope.shot.id === scopedShot &&
           threadId &&
-          shotProposalIds.map((proposalId) => (
+          visibleProposalIds.map((proposalId) => (
             <AgentProposalCard
               key={`${scopedShot}:${proposalId}`}
               proposalId={proposalId}
@@ -1569,6 +1766,11 @@ export function CreativeDirectionPanel({
               queryPrefix={["direction-thread", projectId, threadId, "shot-proposal"]}
               enabled
               hideOtherScopes
+              onRegenerate={
+                !awaitingReply && !scopePending && composerReady
+                  ? regenerateShotSuggestion
+                  : undefined
+              }
               onApplied={shotScope.onApplied}
               onReadRefresh={async () => {
                 await queryClient.invalidateQueries({
@@ -1589,13 +1791,20 @@ export function CreativeDirectionPanel({
           {pendingRequest && receipt.data === null && !receipt.isFetching && !submitting && (
             <Button
               tone="ghost"
-              disabled={!question.trim() || (!!previewUrl && loadedPreview !== previewUrl)}
-              onClick={() => submitMessage(pendingRequest)}
+              disabled={
+                !pendingRetry &&
+                (!question.trim() || (!!previewUrl && loadedPreview !== previewUrl))
+              }
+              onClick={() =>
+                pendingRetry
+                  ? startRetry(pendingRetry.confirmUnknown, pendingRetry)
+                  : submitMessage(pendingRequest)
+              }
             >
-              按原请求键重发原要求与附件
+              {pendingRetry ? "继续提交这次已确认的请求" : "继续发送原消息"}
             </Button>
           )}
-          {error && (
+          {error && !indeterminate && (
             <p role="alert">
               {error}
               {modelSetup && (

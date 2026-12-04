@@ -10,6 +10,8 @@ describe("agent turn failure labels", () => {
   });
 
   it("keeps the generic fallback for a reason without a label", () => {
-    expect(agentTurnFailureMessage("SOMETHING_NEW")).toContain("SOMETHING_NEW");
+    const message = agentTurnFailureMessage("SOMETHING_NEW");
+    expect(message).toContain("导演未能完成这条要求");
+    expect(message).not.toContain("SOMETHING_NEW");
   });
 });

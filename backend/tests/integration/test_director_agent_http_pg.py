@@ -24,7 +24,6 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.config import clear_settings_cache, get_settings
 from app.director import agent_worker
-from app.director.agent_service import DirectorAgentService
 from app.director.agent_sources import (
     freeze_media_context_sources,
     read_source_basis,
@@ -33,8 +32,11 @@ from app.director.agent_sources import (
 from app.director.agent_tools import ToolExecutor
 from app.director.agent_worker import execute_accepted_agent_turn
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
+from app.director.context_assembler import ContextAssembler
 from app.director.invocation_models import DirectorInvocation
 from app.director.master_runs import MasterRunService
+from app.director.model_calls import AgentModelCalls
+from app.director.proposal_bridge import ProposalBridge
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime import checkpoint
 from app.director.runtime.control import DirectorRuntimeControlService
@@ -493,9 +495,16 @@ async def agent_destinations(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPa
 
         return run
 
-    for method in ("_execution_inputs", "_model_step", "_tool_step"):
-        handler = getattr(DirectorAgentService, method)
-        monkeypatch.setattr(DirectorAgentService, method, observed(method, handler))
+    monkeypatch.setattr(
+        ContextAssembler, "execution_inputs",
+        observed("execution_inputs", ContextAssembler.execution_inputs),
+    )
+    monkeypatch.setattr(
+        AgentModelCalls, "model_step", observed("model_step", AgentModelCalls.model_step),
+    )
+    monkeypatch.setattr(
+        ProposalBridge, "tool_step", observed("tool_step", ProposalBridge.tool_step),
+    )
     monkeypatch.setattr(
         MasterRunService,
         "propose_complete_film",
@@ -1960,9 +1969,9 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
         )
         assert withdrawn.status_code == 200, withdrawn.text
     if case == "public_after_decode":
-        from app.director import agent_service
+        from app.director import turn_lifecycle
 
-        prepare = agent_service.prepare_vision_frame
+        prepare = turn_lifecycle.prepare_vision_frame
 
         async def change_after_decode(source, media_part, store):
             frame = await prepare(source, media_part, store)
@@ -1974,7 +1983,7 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
             assert changed.status_code == 200, changed.text
             return frame
 
-        monkeypatch.setattr(agent_service, "prepare_vision_frame", change_after_decode)
+        monkeypatch.setattr(turn_lifecycle, "prepare_vision_frame", change_after_decode)
     result = await _execute(agent, accepted["turn_id"])
     if case in {
         "withdrawn", "reparsed", "public_revoked", "public_changed", "public_detached",

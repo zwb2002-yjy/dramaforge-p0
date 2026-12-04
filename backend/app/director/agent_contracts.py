@@ -1,0 +1,380 @@
+"""Director Agent requests and projections of durable turn facts."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Literal, Self
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.assets.agent_read_service import AgentReadService
+from app.assets.from_artifact_service import read_media_shot_id, read_media_source
+from app.assets.models import Episode
+from app.contracts.delivered_film import DeliveredFilmBase
+from app.director.agent_harness import (
+    AgentLimits,
+    next_step_for_limit,
+)
+from app.director.creative_capabilities.agent_skills import SkillProduct
+from app.director.research_discussion import (
+    KnowledgeDiscussionRef,
+    ResearchDiscussionRef,
+)
+from app.director.submission_review import SubmissionCheck, submission_check
+from app.director.turn_models import DirectorTurn
+from app.shared.errors import NotFoundError
+from app.shared.vision import (
+    MAX_VISION_PARTS,
+    SourceMediaInput,
+)
+
+
+class SelectedReference(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: Literal["artifact", "shot", "scene", "asset"]
+    id: UUID
+
+
+class AgentUIContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    episode_id: UUID | None = None
+    selected_refs: list[SelectedReference] = Field(default_factory=list, max_length=20)
+
+    async def validate_scope(
+        self,
+        session: AsyncSession,
+        *,
+        project_id: UUID,
+        reader: AgentReadService,
+        scope_type: str,
+        scope_entity_id: UUID,
+    ) -> None:
+        if self.episode_id is not None:
+            episode = await session.scalar(
+                select(Episode.id).where(
+                    Episode.id == self.episode_id, Episode.project_id == project_id
+                )
+            )
+            if episode is None:
+                raise NotFoundError("Director context not found")
+        shots = {ref.id for ref in self.selected_refs if ref.kind == "shot"}
+        scenes = {ref.id for ref in self.selected_refs if ref.kind == "scene"}
+        for ref in self.selected_refs:
+            if ref.kind == "artifact":
+                media = await read_media_source(session, artifact_id=ref.id)
+                if (
+                    media is None
+                    or media.project_id != project_id
+                    or media.storage_state != "available"
+                ):
+                    raise NotFoundError("Director context not found")
+                if shots or scenes or self.episode_id or scope_type != "project":
+                    shot_id = await read_media_shot_id(
+                        session, project_id=project_id, artifact_id=ref.id
+                    )
+                    if (
+                        not shot_id
+                        or (shots and shot_id not in shots)
+                        or (scope_type == "shot" and shot_id != scope_entity_id)
+                    ):
+                        raise NotFoundError("Director context not found")
+                    producer_shot = await reader.shot(shot_id)
+                    scene = await reader.scene(producer_shot.scene_id)
+                    if (
+                        (scenes and scene.id not in scenes)
+                        or (self.episode_id and self.episode_id != scene.episode_id)
+                        or (scope_type == "scene" and scene.id != scope_entity_id)
+                    ):
+                        raise NotFoundError("Director context not found")
+            elif ref.kind == "asset":
+                await reader.asset(ref.id)
+            else:
+                shot = await reader.shot(ref.id) if ref.kind == "shot" else None
+                scene = await reader.scene(shot.scene_id if shot else ref.id)
+                if (
+                    (self.episode_id and self.episode_id != scene.episode_id)
+                    or (scope_type == "scene" and scene.id != scope_entity_id)
+                    or (scope_type == "shot" and (not shot or shot.id != scope_entity_id))
+                ):
+                    raise NotFoundError("Director context not found")
+
+
+class AgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=16000)
+    request_key: str = Field(min_length=1, max_length=160)
+    intent: Literal["conversation", "create_goal", "continue_goal", "supplement", "revise_goal"] = (
+        "conversation"
+    )
+    master_run_id: UUID | None = None
+    delivered_film_base: DeliveredFilmBase | None = None
+    predecessor_turn_id: UUID | None = None
+    expected_run_revision: int | None = Field(default=None, ge=1, strict=True)
+    purpose: Literal["discussion"] | None = None
+    ui_context: AgentUIContext | None = None
+    research_ref: ResearchDiscussionRef | None = None
+    knowledge_ref: KnowledgeDiscussionRef | None = None
+    media_parts: list[SourceMediaInput] = Field(default_factory=list, max_length=MAX_VISION_PARTS)
+    expected_versions: dict[str, StrictInt] = Field(default_factory=dict, max_length=100)
+    skill_ids: list[str] | None = Field(default=None, max_length=20)
+    limits: AgentLimits = Field(default_factory=AgentLimits)
+
+    def hash_input(self) -> dict[str, Any]:
+        # Preserve old text-only request hashes across upgrades.
+        omit = set()
+        if self.ui_context is None:
+            omit.add("ui_context")
+        if self.knowledge_ref is None:
+            omit.add("knowledge_ref")
+        if self.research_ref is None:
+            omit.add("research_ref")
+        if not self.media_parts:
+            omit.add("media_parts")
+        if self.predecessor_turn_id is None:
+            omit.add("predecessor_turn_id")
+        if self.expected_run_revision is None:
+            omit.add("expected_run_revision")
+        if self.purpose is None:
+            omit.add("purpose")
+        if self.delivered_film_base is None:
+            omit.add("delivered_film_base")
+        return self.model_dump(exclude=omit)
+
+    @field_validator("expected_versions")
+    @classmethod
+    def validate_versions(cls, value: dict[str, int]) -> dict[str, int]:
+        for key, version_number in value.items():
+            kind, _, identity = key.partition(":")
+            if kind not in {"project", "episode", "scene", "shot", "asset"} or version_number < 1:
+                raise ValueError("Invalid observed version")
+            UUID(identity)
+        return value
+
+    @model_validator(mode="after")
+    def validate_intent_binding(self) -> Self:
+        if self.research_ref is not None and self.knowledge_ref is not None:
+            raise ValueError("Select one discussion source")
+        if self.knowledge_ref and (self.intent != "conversation" or self.media_parts):
+            raise ValueError("Knowledge discussion requires a standalone conversation input")
+        if self.research_ref and (
+            self.intent not in {"conversation", "create_goal"} or self.media_parts
+        ):
+            raise ValueError("Research requires a conversation or an explicit new story goal")
+        if (self.intent in {"continue_goal", "revise_goal"}) != (self.master_run_id is not None):
+            raise ValueError("Existing goals must be bound explicitly")
+        if self.delivered_film_base is not None and self.intent != "create_goal":
+            raise ValueError("An existing delivery requires a new goal")
+        if self.purpose is not None and self.intent != "continue_goal":
+            raise ValueError("Discussion purpose requires an explicit existing goal")
+        if self.intent == "revise_goal" and self.expected_run_revision is None:
+            raise ValueError("Goal revision requires an expected run revision")
+        if (
+            self.expected_run_revision is not None
+            and self.intent != "revise_goal"
+            and self.purpose != "discussion"
+        ):
+            raise ValueError("Only explicit revision or discussion may name a goal version")
+        if self.intent == "supplement" and self.predecessor_turn_id is None:
+            raise ValueError("A supplement requires its predecessor turn")
+        if self.predecessor_turn_id is not None and self.intent not in {
+            "supplement",
+            "revise_goal",
+        }:
+            raise ValueError("Only an explicit supplement or revision can name the predecessor")
+        return self
+
+
+class AgentContextUsage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_bytes: int | None = None
+    compacted_history_groups: int | None = None
+    retained_history_groups: int | None = None
+    window_omitted_groups: int
+    excluded_incomplete_turns: int
+    excluded_protected_turns: int = 0
+
+
+class AgentTurnResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: UUID
+    thread_id: UUID
+    master_run_id: UUID | None = None
+    status: str
+    transport_status: str
+    assistant_message_id: UUID | None = None
+    proposal_ids: list[UUID] = Field(default_factory=list)
+    proposal_item_ids: list[UUID] = Field(default_factory=list)
+    plan_id: UUID | None = None
+    predecessor_turn_id: UUID | None = None
+    queued_reason: str | None = None
+    retry_of_turn_id: UUID | None = None
+    retry_candidate: bool = False
+    submission_check: SubmissionCheck | None = None
+    next_step: str | None = None
+    stop_reason: str | None = None
+    usage: dict[str, Any] = Field(default_factory=dict)
+    model_calls: int = 0
+    tool_calls: int = 0
+    model_call_limit: int | None = None
+    tool_call_limit: int | None = None
+    context_usage: AgentContextUsage | None = None
+    memory_status: Literal["updated", "invalid", "missing"] | None = None
+    version: int
+
+
+class AgentAcceptance(BaseModel):
+    """Immutable admission fact for one accepted Agent request.
+
+    ``status`` stays ``queued`` after completion: this object describes what was
+    accepted, never how the Turn later finished. Current progress is read from
+    the Turn receipt (``AgentRequestState.turn``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: UUID
+    turn_id: UUID
+    user_message_id: UUID
+    master_run_id: UUID | None = None
+    status: Literal["queued"] = "queued"
+    accepted_revision: int
+    predecessor_turn_id: UUID | None = None
+    queued_reason: str | None = None
+    retry_of_turn_id: UUID | None = None
+    read_url: str
+    request_key: str
+
+
+class AgentRequestState(BaseModel):
+    """The durable acceptance plus the current Turn receipt for one request key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    acceptance: AgentAcceptance
+    turn: AgentTurnResult
+
+
+class AgentSkillProductReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: UUID
+    call_id: str
+    result_hash: str
+    product: SkillProduct
+
+
+class AgentThreadCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope_type: Literal["project", "scene", "shot"] = "project"
+    scope_entity_id: UUID | None = None
+
+
+def fingerprint(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode()
+    ).hexdigest()
+
+
+def retry_candidate(turn: DirectorTurn) -> bool:
+    return (
+        (
+            (turn.status in {"failed", "cancelled"} and submission_check(turn) is not None)
+            or (turn.status == "stale" and turn.wait_reason == "proposal_target_changed")
+            or (
+                turn.status in {"failed", "stale"}
+                and turn.transport_status not in {"unknown_submission", "submission_started"}
+                and turn.wait_reason not in {"unknown_submission", "PROVIDER_SUBMISSION_UNKNOWN"}
+                and not turn.token_usage
+            )
+        )
+        and turn.proposal_id is None
+        and not turn.output_snapshot.get("proposal_ids")
+        and isinstance(turn.request_summary.get("request"), dict)
+    )
+
+
+def _count(values: dict[str, object], key: str) -> int | None:
+    value = values.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _context_usage(summary: dict[str, object]) -> AgentContextUsage | None:
+    history = summary.get("history_selection")
+    projected = summary.get("context")
+    if not isinstance(history, dict):
+        return None
+    window_omitted = _count(history, "window_omitted_groups")
+    incomplete = _count(history, "excluded_incomplete_turns")
+    if window_omitted is None or incomplete is None:
+        return None
+    projection = projected if isinstance(projected, dict) else {}
+    return AgentContextUsage(
+        request_bytes=_count(projection, "request_bytes"),
+        compacted_history_groups=_count(projection, "omitted_history_groups"),
+        retained_history_groups=_count(projection, "retained_history_groups"),
+        window_omitted_groups=window_omitted,
+        excluded_incomplete_turns=incomplete,
+        excluded_protected_turns=_count(history, "excluded_protected_turns") or 0,
+    )
+
+
+def turn_result(turn: DirectorTurn) -> AgentTurnResult:
+    assert turn.thread_id is not None
+    usage = _context_usage(turn.response_summary)
+    limits = turn.request_summary.get("limits")
+    bounds = limits if isinstance(limits, dict) else {}
+    memory = turn.response_summary.get("memory_update")
+    memory_status = memory.get("status") if isinstance(memory, dict) else None
+    if turn.status != "completed" or memory_status not in {"updated", "invalid", "missing"}:
+        memory_status = None
+    return AgentTurnResult.model_validate(
+        {
+            "turn_id": turn.id,
+            "thread_id": turn.thread_id,
+            "master_run_id": turn.master_run_id,
+            "status": turn.status,
+            "transport_status": turn.transport_status,
+            "assistant_message_id": turn.output_snapshot.get("assistant_message_id"),
+            "proposal_ids": turn.output_snapshot.get("proposal_ids", []),
+            "proposal_item_ids": turn.output_snapshot.get("proposal_item_ids", []),
+            "plan_id": turn.output_snapshot.get("plan_id"),
+            "predecessor_turn_id": turn.intent_snapshot.get("predecessor_turn_id"),
+            "queued_reason": turn.wait_reason if turn.status == "queued" else None,
+            "retry_of_turn_id": turn.intent_snapshot.get("retry_of_turn_id"),
+            "retry_candidate": retry_candidate(turn),
+            "submission_check": submission_check(turn),
+            "next_step": (
+                next_step_for_limit(turn.wait_reason) if turn.status == "completed" else None
+            ),
+            "stop_reason": turn.wait_reason,
+            "usage": turn.token_usage,
+            "model_calls": turn.response_summary.get("model_calls", 0),
+            "tool_calls": turn.response_summary.get("tool_calls", 0),
+            "model_call_limit": _count(bounds, "model_calls"),
+            "tool_call_limit": _count(bounds, "tool_calls"),
+            "context_usage": usage,
+            "memory_status": memory_status,
+            "version": turn.revision,
+        }
+    )

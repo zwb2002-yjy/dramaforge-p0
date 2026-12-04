@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+
+TextDelta = Callable[[str], Awaitable[None]]
 
 
 class GenerationStatus(StrEnum):
@@ -64,6 +67,15 @@ class ExecutionContext(BaseModel):
     user_id: str | None = None
     credential_id: str | None = None
     idempotency_key: str | None = None
+    _text_delta: TextDelta | None = PrivateAttr(default=None)
+
+    def with_text_delta(self, receive: TextDelta) -> Self:
+        self._text_delta = receive
+        return self
+
+    @property
+    def text_delta(self) -> TextDelta | None:
+        return self._text_delta
 
 
 class ProviderCreateResult(BaseModel):

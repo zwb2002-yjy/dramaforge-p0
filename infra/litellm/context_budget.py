@@ -1,8 +1,8 @@
-"""Exact text counting through the same controlled vLLM Chat renderer.
+"""Count text requests at the Proxy and bind a single-use budget receipt.
 
-This module is loaded only by the existing Proxy. It never generates, follows
-redirects, chooses another destination, or treats local token estimates as proof.
-The supported renderer is vLLM 0.24.0, commit ee0da84ab9e04ac7610e28580af62c365e898389.
+Strict requests use the controlled vLLM Chat renderer. Agent discussions can
+use the bundled offline tokenizer plus a margin. Each receipt binds the complete
+wire request and the selected deployment's context contract.
 """
 
 import hashlib
@@ -10,6 +10,9 @@ import json
 import secrets
 import time
 from copy import deepcopy
+from functools import lru_cache
+from importlib.util import find_spec
+from pathlib import Path
 
 import httpx
 from fastapi import HTTPException
@@ -18,6 +21,7 @@ PROFILE = "vllm_chat_render_text_v1"
 VERSION = "vllm-0.24.0:ee0da84ab9e04ac7610e28580af62c365e898389"
 ROUTE = "/utils/dramaforge/context-check"
 PROOF_KEY = "dramaforge_context_budget"
+ESTIMATE_KEY = "dramaforge_context_estimate"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 # The bounded strict profile accepts exactly these request fields. This set is a
 # copy of the backend text contract (`TEXT_STRICT_WIRE_KEYS` in
@@ -191,11 +195,7 @@ def _prepare_request(body, entry, value, request_transform):
     return base, request_transform(deepcopy(wire), entry)
 
 
-async def check_request(body, entry, *, request_transform):
-    value = contract(entry)
-    if value.get("mode") != "strict":
-        fail("DIRECTOR_TOKEN_COUNTER_UNVERIFIED")
-    base, wire = _prepare_request(body, entry, value, request_transform)
+async def _count_rendered_input(base, wire, entry, value):
     headers = {"Authorization": "Bearer " + entry["litellm_params"]["api_key"]}
     async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client:
         await _verify_deployment(client, base, wire, headers, value)
@@ -211,20 +211,61 @@ async def check_request(body, entry, *, request_transform):
             or not isinstance(params, dict)
             or type(params.get("max_tokens")) is not int):
         fail("DIRECTOR_TOKEN_COUNT_UNAVAILABLE", 503)
+    return len(tokens), params["max_tokens"]
+
+
+def _estimates_context(body):
+    return (body.get("metadata") or {}).get(ESTIMATE_KEY) is True
+
+
+@lru_cache(maxsize=1)
+def _offline_tokenizer():
+    """Load only the tokenizer bundled in the pinned Proxy wheel."""
+    try:
+        from tokenizers import Tokenizer
+
+        package = find_spec("litellm")
+        if package is None or package.origin is None:
+            return None
+        vocabulary = Path(package.origin).parent / "litellm_core_utils" / "tokenizers"
+        return Tokenizer.from_file(str(vocabulary / "anthropic_tokenizer.json"))
+    except Exception:
+        return None
+
+
+def _estimate_input(wire):
+    text = json.dumps(wire, ensure_ascii=False, separators=(",", ":"))
+    tokenizer = _offline_tokenizer()
+    if tokenizer is not None:
+        return 4 + len(tokenizer.encode(text).ids), "litellm-bundled-tokenizer-v1"
+    return 4 + (len(text.encode("utf-8")) + 2) // 3, "utf8-estimate-v1"
+
+
+async def check_request(body, entry, *, request_transform):
+    value = contract(entry)
+    if value.get("mode") != "strict":
+        fail("DIRECTOR_TOKEN_COUNTER_UNVERIFIED")
+    base, wire = _prepare_request(body, entry, value, request_transform)
+    estimated = _estimates_context(body)
     reserve = value["reserved_output_tokens"]
-    count = len(tokens)
-    if (count + reserve > value["context_window_tokens"]
-            or (value.get("max_input_tokens") is not None and count > value["max_input_tokens"])):
-        # The measured count lets the caller derive how much context to shed
-        # instead of probing one history group per counting round.
-        fail("DIRECTOR_TOKEN_CONTEXT_LIMIT", input_tokens=count)
-    if params["max_tokens"] != reserve:
+    if estimated:
+        count, counter_version = _estimate_input(wire)
+        max_tokens = reserve
+    else:
+        count, max_tokens = await _count_rendered_input(base, wire, entry, value)
+        counter_version = VERSION
+    margin = max(128, (count + 4) // 5) if estimated else 0
+    if (count + margin + reserve > value["context_window_tokens"]
+            or (value.get("max_input_tokens") is not None
+                and count + margin > value["max_input_tokens"])):
+        fail("DIRECTOR_TOKEN_CONTEXT_LIMIT", input_tokens=count + margin)
+    if max_tokens != reserve:
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     receipt = {
-        "counting_mode": "exact", "contract_hash": digest(value),
+        "counting_mode": "estimated" if estimated else "exact", "contract_hash": digest(value),
         "request_hash": request_hash(body), "input_tokens": count,
         "reserved_output_tokens": reserve, "context_window_tokens": value["context_window_tokens"],
-        "counter_version": VERSION,
+        "counter_version": counter_version,
     }
     now = time.monotonic()
     for key, (_, expiry) in list(_proofs.items()):
@@ -246,8 +287,18 @@ async def consume_proof(body, entry):
     if found is None or found[1] < time.monotonic():
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     receipt = found[0]
+    # Response framing cannot change the rendered input. Accept only the fixed
+    # streaming controls, then verify the original content hash as usual.
+    if ("stream" in body and type(body["stream"]) is not bool) or (
+        "stream_options" in body
+        and (body.get("stream") is not True or body["stream_options"] != {"include_usage": True})
+    ):
+        fail("DIRECTOR_TOKEN_CONTENT_UNSUPPORTED")
+    body = {key: item for key, item in body.items() if key not in {"stream", "stream_options"}}
     if receipt["request_hash"] != request_hash(body) or receipt["contract_hash"] != digest(value):
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
+    if receipt["counting_mode"] == "estimated":
+        return
     base, wire = upstream_request(body, entry, value)
     headers = {"Authorization": "Bearer " + entry["litellm_params"]["api_key"]}
     async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client:
@@ -257,7 +308,7 @@ async def consume_proof(body, entry):
 async def prewarm_verification(body, entry, *, request_transform):
     """Warm static facts for an authorized counting request before acquiring its lock."""
     value = contract(entry)
-    if value.get("mode") != "strict":
+    if value.get("mode") != "strict" or _estimates_context(body):
         return
     params = entry["litellm_params"]
     base = str(params.get("api_base", "")).rstrip("/")

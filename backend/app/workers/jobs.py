@@ -102,7 +102,8 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
 
     from app.access.guard import select_access_scope
     from app.access.work_scopes import list_recoverable_director_turn_scopes
-    from app.director.agent_service import recover_expired
+    from app.director.submission_review import review_pending_submissions
+    from app.director.turn_lifecycle import recover_expired
     from app.director.turn_service import DirectorTurnService
 
     # ARQ shallow-copies its context per job; initialize shared sweep state at
@@ -156,6 +157,8 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
             except Exception:  # noqa: BLE001 - one turn cannot block sibling recovery
                 await session.rollback()
                 logger.exception("Unable to recover DirectorTurn %s", turn_id)
+        await review_pending_submissions(session)
+        await session.commit()
     return {"recovered": recovered, "unchanged": unchanged}
 
 

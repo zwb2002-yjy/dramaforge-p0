@@ -1,3 +1,4 @@
+import { useDirectorTurnStream } from "./useDirectorTurnStream";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -263,12 +264,6 @@ function AgentPanelScope({
     queryFn: ({ signal }) => listDirectorTurns(projectId, "shot", shot.id, 10, signal),
     enabled,
     retry: false,
-    refetchInterval: (query) =>
-      enabled &&
-      (recovery.pending ||
-        query.state.data?.some((turn) => turn.turn_kind === "agent" && ACTIVE.has(turn.status)))
-        ? 3000
-        : false,
   });
   const agentTurns = (turns.data ?? []).filter(
     (turn) => turn.turn_kind === "agent" && turn.thread_id,
@@ -286,7 +281,7 @@ function AgentPanelScope({
     retry: false,
     refetchInterval: (query) => {
       const turn = query.state.data?.turn;
-      return enabled && recovery.pending && (!turn || !TERMINAL.has(turn.status)) ? 3000 : false;
+      return enabled && recovery.pending && !turn && !query.state.error ? 3000 : false;
     },
   });
   const thread = useQuery({
@@ -321,11 +316,26 @@ function AgentPanelScope({
     queryFn: ({ signal }) => listDirectorAgentActivity(projectId, turnId!, activityOffset, signal),
     enabled: enabled && scopeVerified && toolsOpen && Boolean(turnId),
     retry: false,
-    refetchInterval: enabled && toolsOpen && active ? 3000 : false,
+  });
+  const live = useDirectorTurnStream({
+    projectId,
+    workspaceId,
+    userId,
+    turnId,
+    active: enabled && active && scopeVerified,
+    read(reason) {
+      if (reason !== "activity") {
+        void turns.refetch();
+        if (lastRequest) void receipt.refetch();
+        if (threadId) void thread.refetch();
+      }
+      if (toolsOpen) void activity.refetch();
+    },
   });
   const proposalIds = scopeVerified
     ? [
         ...new Set([
+          ...(live?.proposalIds ?? []),
           ...ids(receiptTurn?.proposal_ids),
           ...agentTurns
             .filter((turn) => turn.thread_id === threadId)
@@ -465,6 +475,11 @@ function AgentPanelScope({
         {Boolean(status && TERMINAL.has(status) && submissionUnknown) &&
           " 提交状态待核实，请勿重复发送。"}
       </p>
+      {scopeVerified &&
+        live?.text &&
+        !thread.data?.messages.some(
+          (row) => row.role === "assistant" && row.turn_id === turnId,
+        ) && <p className="studio-chat-bubble">{live.text}</p>}
       {status === "completed" &&
         !submissionUnknown &&
         agentMemoryStatusLabel(receiptTurn?.memory_status) && (
@@ -577,6 +592,7 @@ export function AgentProposalCard({
   enabled,
   onApplied,
   onReadRefresh,
+  onRegenerate,
   hideOtherScopes = false,
 }: {
   proposalId: string;
@@ -588,6 +604,7 @@ export function AgentProposalCard({
   enabled: boolean;
   onApplied: () => void;
   onReadRefresh: () => Promise<void>;
+  onRegenerate?: () => void;
   hideOtherScopes?: boolean;
 }) {
   const client = useQueryClient();
@@ -730,6 +747,11 @@ export function AgentProposalCard({
       {stale && (
         <p role="status" data-testid="director-agent-stale">
           镜头版本已变化，请重新核对建议。
+          {onRegenerate && (
+            <Button disabled={!enabled || dirty || decide.isPending} onClick={onRegenerate}>
+              基于最新版本重新生成
+            </Button>
+          )}
         </p>
       )}
       {unverified.length > 0 && (

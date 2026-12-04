@@ -8,24 +8,35 @@ proposal-only text turns and never mutates Shot design or Formal media.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from datetime import datetime
 from typing import Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from redis.asyncio import Redis
 from sqlalchemy import String, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.access.models import Project
 from app.access.projects import ProjectService
-from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.deps import (
+    CsrfDep,
+    CurrentUser,
+    SelectedWorkspace,
+    SessionDep,
+    SettingsDep,
+    require_selected_workspace,
+)
 from app.api.public_metadata import public_source_metadata
 from app.config import get_settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.production_commands import ExecutionBody
-from app.director.agent_service import (
+from app.director.agent_contracts import (
     AgentAcceptance,
     AgentRequest,
     AgentRequestState,
@@ -33,8 +44,8 @@ from app.director.agent_service import (
     AgentThreadCreate,
     AgentTurnResult,
     AgentUIContext,
-    DirectorAgentService,
 )
+from app.director.agent_service import DirectorAgentService
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import PLAN_COMMAND
@@ -52,6 +63,8 @@ from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.runtime.routing import DirectorEngineRouter
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
+from app.director.stream_emitter import TurnStreamScope, TurnStreamSnapshot, stream_turn
+from app.director.stream_read import read_turn_stream_snapshot
 from app.director.suggestion import (
     ShotDirectorSuggestion,
     ShotDirectorSuggestionRequest,
@@ -59,10 +72,12 @@ from app.director.suggestion import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
+from app.events.sse import format_sse
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.shared.security import SESSION_COOKIE, parse_session_token
 from app.shared.vision import SourceMediaInput
 
 router = APIRouter(tags=["director"], dependencies=[Depends(require_selected_workspace)])
@@ -267,6 +282,10 @@ class DirectorAgentStopBody(BaseModel):
 
     expected_revision: int = Field(ge=1)
     request_key: str = Field(min_length=1, max_length=160, pattern=r"\S")
+
+
+class DirectorAgentRetryBody(DirectorAgentStopBody):
+    confirm_unknown_submission: bool = False
 
 
 class DirectorAgentProposalItemRead(BaseModel):
@@ -544,25 +563,6 @@ async def stop_director_agent_turn(
 
 
 @router.post(
-    "/projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown",
-    response_model=AgentTurnResult,
-)
-async def acknowledge_unknown_director_agent_turn(
-    project_id: UUID,
-    turn_id: UUID,
-    body: DirectorAgentStopBody,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> AgentTurnResult:
-    """Close an indeterminate submission after manual review; never resubmits."""
-    service = await _agent_service(project_id, user, session)
-    return await service.acknowledge_unknown(
-        turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
-    )
-
-
-@router.post(
     "/projects/{project_id}/director/agent/turns/{turn_id}/retry",
     response_model=AgentAcceptance,
     status_code=status.HTTP_202_ACCEPTED,
@@ -570,17 +570,18 @@ async def acknowledge_unknown_director_agent_turn(
 async def retry_director_agent_turn(
     project_id: UUID,
     turn_id: UUID,
-    body: DirectorAgentStopBody,
+    body: DirectorAgentRetryBody,
     user: CurrentUser,
     session: SessionDep,
     response: Response,
     _csrf: CsrfDep,
 ) -> AgentAcceptance:
-    """Accept one new turn using the persisted intent of a definitively failed turn."""
+    """Accept a distinct request from the recorded intent and observed turn revision."""
     require_director_runtime_available(get_settings())
     service = await _agent_service(project_id, user, session)
     acceptance, created = await service.retry_failed(
         turn_id, expected_revision=body.expected_revision, request_key=body.request_key,
+        confirm_unknown_submission=body.confirm_unknown_submission,
     )
     if not created:
         response.status_code = status.HTTP_200_OK
@@ -765,6 +766,67 @@ async def get_director_turn(
         service = await _agent_service(project_id, user, session)
         turn = await service.read_turn(turn_id)
     return DirectorTurnRead.from_model(turn)
+
+
+@router.get(
+    "/projects/{project_id}/director/turns/{turn_id}/stream",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+)
+async def stream_director_turn(
+    project_id: UUID,
+    turn_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+    settings: SettingsDep,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+) -> StreamingResponse:
+    scope = TurnStreamScope(project_id, turn_id)
+    actor_id, workspace_id = user.id, workspace.id
+    token = request.cookies.get(SESSION_COOKIE, "")
+    initial = await read_turn_stream_snapshot(
+        session, scope=scope, actor_id=actor_id, workspace_id=workspace_id,
+    )
+    factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
+    await session.close()
+    cursor = None
+    if (
+        last_event_id and len(last_event_id) <= 16
+        and last_event_id.isascii() and last_event_id.isdigit()
+    ):
+        cursor = int(last_event_id)
+
+    async def snapshot() -> TurnStreamSnapshot:
+        async with factory() as reader:
+            return await read_turn_stream_snapshot(
+                reader, scope=scope, actor_id=actor_id, workspace_id=workspace_id,
+            )
+
+    async def generate() -> AsyncIterator[str]:
+        try:
+            async with Redis.from_url(
+                settings.redis_url, decode_responses=True, socket_connect_timeout=1,
+            ) as redis:
+                stream = stream_turn(
+                    redis, scope, initial=initial, read_snapshot=snapshot, cursor=cursor,
+                )
+                async with aclosing(stream):
+                    async for envelope in stream:
+                        if await request.is_disconnected():
+                            return
+                        if parse_session_token(token, secret=settings.session_secret) != actor_id:
+                            return
+                        yield ": keepalive\n\n" if envelope is None else format_sse(envelope)
+        except (AppError, ValueError):
+            # A live stream closes when the session or project authorization ends.
+            return
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+    })
 
 
 

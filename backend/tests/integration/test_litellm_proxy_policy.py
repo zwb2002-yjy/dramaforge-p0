@@ -96,8 +96,12 @@ def _managed_payload(contract_profile: object, *, scenario: str = "tools") -> tu
     return body, frozen
 
 
-@pytest.mark.parametrize("served_model", [None, "o1", "gpt-5"])
-def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(proxy, served_model):
+@pytest.mark.parametrize(
+    ("served_model", "stream"), [(None, False), (None, True), ("o1", False), ("gpt-5", False)],
+)
+def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(
+    proxy, served_model, stream,
+):
     from app.providers.contracts.text import TextContextContract
     from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
 
@@ -189,8 +193,13 @@ def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(prox
     receipt = counted.json()
     assert receipt["counting_mode"] == "exact" and receipt["input_tokens"] == 100
     wire["metadata"]["dramaforge_context_budget"] = receipt["proof"]
+    if stream:
+        wire.update(stream=True, stream_options={"include_usage": True})
     result = proxy.post("/v1/chat/completions", json=wire, headers=headers)
     assert result.status_code == 200, result.text
+    if stream:
+        assert result.headers["content-type"].startswith("text/event-stream")
+        assert "data: [DONE]" in result.text
     assert proxy.post("/v1/chat/completions", json=wire, headers=headers).status_code == 409
     events = httpx.get(os.environ["LITELLM_MOCK_URL"] + "/events", trust_env=False).json()
     calls = [event for event in events if event["model"] == upstream]

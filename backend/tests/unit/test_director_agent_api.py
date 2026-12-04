@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.api.v1 import director
-from app.director.agent_service import AgentAcceptance, AgentRequestState, AgentTurnResult
+from app.director.agent_contracts import AgentAcceptance, AgentRequestState, AgentTurnResult
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.shared.security import CSRF_HEADER
 from test_director_turn_api import _csrf, _project, _register

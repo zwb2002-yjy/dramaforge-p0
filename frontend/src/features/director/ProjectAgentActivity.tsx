@@ -3,25 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Button, Disclosure } from "../../components/ui";
 import { listDirectorAgentActivity } from "./api";
 
-const names: Record<string, string> = {
-  project_get: "读取项目",
-  project_intent_get: "理解创作要求",
-  goal_state_get: "读取制作目标",
-  director_ledger_get: "核对已作决定",
-  director_history_read: "回读之前的对话",
-  scenes_list: "查看场景",
-  scene_get: "读取场景",
-  shots_list: "查看镜头",
-  shot_get: "读取镜头",
-  assets_list: "查看项目素材",
-  asset_get: "读取素材",
-  film_materials_list: "核对可用素材",
-  creative_skill_list: "发现可用工作方法",
-  creative_skill_prepare: "准备创作方法",
-  creative_skill_run: "组合工作方法",
-  shot_prompt_propose: "提出镜头修改",
-  project_delivery_plan_propose: "制定制作方案",
-};
+import { directorToolLabel } from "./agentPanelLabels";
+
 const states: Record<string, string> = {
   requested: "已请求",
   running: "进行中",
@@ -32,15 +15,7 @@ const states: Record<string, string> = {
   unknown_submission: "结果待核对",
 };
 
-export function ProjectAgentActivity({
-  projectId,
-  turnId,
-  active,
-}: {
-  projectId: string;
-  turnId: string;
-  active: boolean;
-}) {
+export function ProjectAgentActivity({ projectId, turnId }: { projectId: string; turnId: string }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState(0);
   const activity = useQuery({
@@ -48,7 +23,6 @@ export function ProjectAgentActivity({
     queryFn: ({ signal }) => listDirectorAgentActivity(projectId, turnId, offset, signal),
     enabled: open && Boolean(turnId),
     retry: false,
-    refetchInterval: open && active ? 3000 : false,
   });
   const received = activity.data && activity.data.turn_id === turnId ? activity.data.tools : null;
   const rows = Array.isArray(received)
@@ -69,7 +43,7 @@ export function ProjectAgentActivity({
       <ol>
         {rows.map((row, index) => (
           <li key={typeof row.call_id === "string" ? row.call_id : index}>
-            {typeof row.name === "string" ? (names[row.name] ?? "项目操作") : "待核对操作"}
+            {typeof row.name === "string" ? directorToolLabel(row.name) : "待核对操作"}
             {" · "}
             {row.status === "completed" && row.ok === false
               ? "操作未完成"

@@ -132,14 +132,11 @@ async def create_agent_shot_proposal(
         raise ValidationAppError(
             "Shot is outside the current scope", details={"code": "ToolPermissionDenied"}
         )
-    if shot.version != inputs.expected_version or any(
-        context.expected_versions[key] != version
-        for key, version in observed.items()
-        if key in context.expected_versions
-    ):
+    accepted_version = context.expected_versions.get(f"shot:{shot.id}", inputs.expected_version)
+    if shot.version != inputs.expected_version or shot.version != accepted_version:
         raise ConflictError(
-            "Context changed; read the target again",
-            details={"code": "ContextStale"},
+            "The target changed; reread it before proposing an edit",
+            details={"code": "PROPOSAL_TARGET_CHANGED"},
         )
     field = "image_prompt" if inputs.image_prompt is not None else "video_prompt"
     prompt = inputs.image_prompt if inputs.image_prompt is not None else inputs.video_prompt
