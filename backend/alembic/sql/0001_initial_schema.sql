@@ -168,6 +168,14 @@ CREATE FUNCTION app.context_knowledge_file(p_consumer uuid, p_access jsonb, p_so
   )
   SELECT (SELECT count(*) FROM reachable) BETWEEN 1 AND 1024
     AND p_file IN (SELECT file_revision_id FROM associated)
+    AND (NOT p_live OR NOT EXISTS (
+      SELECT 1 FROM reachable
+      LEFT JOIN public.research_result_revisions revision ON revision.id=reachable.id
+        AND revision.project_id=p_source
+      LEFT JOIN public.research_results result ON result.id=revision.result_id
+        AND result.project_id=p_source
+      WHERE result.allow_ai IS NOT TRUE OR result.archived_at IS NOT NULL
+    ))
     AND EXISTS (
       SELECT 1 FROM pair
       JOIN public.projects source ON source.id=p_source
@@ -176,7 +184,7 @@ CREATE FUNCTION app.context_knowledge_file(p_consumer uuid, p_access jsonb, p_so
       JOIN public.project_files file ON file.id=revision.file_id AND file.project_id=p_source
       WHERE app.context_knowledge_pins(p_consumer,p_access,pair.owner_id,p_live,
         ARRAY['creation','external_processing'])
-      AND (NOT p_live OR (file.detached_at IS NULL
+      AND (NOT p_live OR (file.detached_at IS NULL AND file.allow_ai
         AND pair.pinned_uses @> to_jsonb(p_purposes) AND pair.head_uses @> to_jsonb(p_purposes)
         AND (NOT ('export'=ANY(p_purposes)) OR EXISTS (
           SELECT 1 FROM public.project_knowledge_references ref
@@ -241,7 +249,7 @@ CREATE FUNCTION app.context_knowledge_pair(p_consumer uuid, p_access jsonb, p_li
     AND pinned.content_hash=p_access->>'knowledge_content_hash'
     AND pinned.publication_status='published' AND head.publication_status='published'
     AND (NOT p_live OR (consumer.deleted_at IS NULL AND entry.publication_status='published'
-      AND entry.current_revision_id=head.id))
+      AND entry.current_revision_id=head.id AND entry.allow_ai))
 $$;
 
 -- next statement
@@ -320,6 +328,9 @@ CREATE FUNCTION app.context_public_origin(p_consumer uuid, p_access jsonb, p_liv
              THEN (p_access->>'publication_revision')::numeric BETWEEN 1 AND publication.revision ELSE false END
     AND (NOT p_live OR (consumer.deleted_at IS NULL AND link.detached_at IS NULL
       AND publication.status='available' AND publication.withdrawn_at IS NULL AND version.status='formal'
+      AND EXISTS (SELECT 1 FROM public.assets asset
+        WHERE asset.id=publication.source_asset_id AND asset.project_id=publication.source_project_id
+          AND asset.allow_ai)
       AND artifact.deleted_at IS NULL AND artifact.storage_state='available'))
 $$;
 
@@ -335,6 +346,12 @@ CREATE FUNCTION app.context_source_access_current(p_consumer uuid, p_subject uui
       AND revision.subject_id=subject.id AND revision.project_id=subject.project_id
     WHERE p_purposes IS NOT NULL AND subject.id=p_subject AND subject.project_id=p_source_project
       AND revision.state='declared'
+      AND (subject.file_revision_id IS NULL OR EXISTS (
+        SELECT 1 FROM public.project_file_revisions original
+        JOIN public.project_files item ON item.id=original.file_id AND item.project_id=original.project_id
+        WHERE original.id=subject.file_revision_id AND original.project_id=subject.project_id
+          AND item.detached_at IS NULL AND item.allow_ai
+      ))
       AND CASE p_kind
         WHEN 'public_asset' THEN revision.allowed_uses @> to_jsonb(array_append(p_purposes,'library_reference'))
           AND subject.id=ANY(app.media_context_public_subjects(app.media_context_public_artifacts(
@@ -1300,7 +1317,7 @@ AND NOT EXISTS (
                 ))
                 OR (s.value->'access'->>'kind' IS NULL AND s.value->>'file_revision_id' IS NOT NULL AND (
                     f.id IS NULL OR f.project_id<>s.project_id OR attached.id IS NULL
-                    OR attached.detached_at IS NOT NULL
+                    OR attached.detached_at IS NOT NULL OR attached.allow_ai IS NOT TRUE
                     OR f.content_hash IS DISTINCT FROM s.value->>'content_hash'
                     OR (SELECT count(*) FROM declarations d
                         WHERE d.id=s.id AND d.role=s.value->>'input_role')<>1
@@ -1589,6 +1606,7 @@ SELECT (SELECT count(*) FROM bounded)<=1024
            OR file_source.content_hash IS DISTINCT FROM p.selection->>'content_hash'
            OR (p_purposes IS NOT NULL AND (
                attached_file.id IS NULL OR attached_file.detached_at IS NOT NULL
+               OR attached_file.allow_ai IS NOT TRUE
            ))
            OR (SELECT count(*) FROM required_revisions q
                WHERE q.id=p.id AND q.role=p.selection->>'input_role') <> 1
@@ -1793,8 +1811,9 @@ BEGIN
       JOIN public.public_asset_publications pub ON pub.id=l.publication_id
       JOIN public.public_asset_publication_items item ON item.publication_id=pub.id
       JOIN public.asset_versions version ON version.id=pub.source_asset_version_id
+      JOIN public.assets asset ON asset.id=pub.source_asset_id AND asset.project_id=pub.source_project_id
       WHERE l.id=p_link AND l.project_id=p_project AND item.id=p_item AND item.artifact_id=root_id
-      FOR SHARE OF l,pub,version;
+      FOR SHARE OF l,pub,version,asset;
     PERFORM a.id FROM public.artifacts a WHERE a.id=ANY(artifacts) ORDER BY a.id FOR SHARE;
     PERFORM subject.id FROM public.source_use_subjects subject
       WHERE subject.id=ANY(subjects) ORDER BY subject.id FOR SHARE;
@@ -1848,14 +1867,19 @@ CREATE FUNCTION app.public_render_grant(p_project uuid, p_link uuid, p_publicati
           JOIN public.projects p ON a.project_id=p.id
           JOIN public.public_asset_publications pub ON pub.id=p_publication AND pub.source_project_id=p.id
           JOIN public.asset_versions v ON v.id=pub.source_asset_version_id
+          JOIN public.assets asset ON asset.id=pub.source_asset_id AND asset.project_id=pub.source_project_id
           JOIN public.project_public_asset_links l ON l.id=p_link AND l.publication_id=pub.id
           WHERE a.id=p_artifact
-          FOR SHARE OF a,pub,v,l;
+          FOR SHARE OF a,pub,v,l,asset;
           RETURN QUERY
             SELECT s.project_id,s.id,r.id FROM app.public_edit_media(p_project,p_link,p_publication,p_item,'export', p_actor, p_workspace, p_active_project) m
             JOIN public.source_use_subjects s ON s.artifact_id=m.id AND s.project_id=m.project_id
             JOIN public.source_use_revisions r ON r.id=s.current_revision_id AND r.subject_id=s.id
             WHERE m.id=p_artifact AND m.content_hash=p_hash AND m.artifact_type=p_kind
+              AND EXISTS (SELECT 1 FROM public.public_asset_publications publication
+                JOIN public.assets asset ON asset.id=publication.source_asset_id
+                  AND asset.project_id=publication.source_project_id
+                WHERE publication.id=p_publication AND asset.allow_ai)
               AND r.state='declared' AND r.allowed_uses @> '["library_reference","export"]'::jsonb;
         END $$;
 
@@ -1878,8 +1902,10 @@ WITH RECURSIVE candidate AS (
     JOIN public.public_asset_publication_items i ON i.publication_id = p.id AND i.id = p_item
     JOIN public.artifacts a ON a.id = i.artifact_id
     JOIN public.asset_versions v ON v.id = p.source_asset_version_id
+    JOIN public.assets source_asset ON source_asset.id=p.source_asset_id
+      AND source_asset.project_id=p.source_project_id AND source_asset.allow_ai
     WHERE l.id = p_link AND l.project_id = p_project AND EXISTS (SELECT 1 FROM app.public_item_content(NULL, p_item, p_project, p_link, p_actor, p_workspace, p_active_project))
-    FOR SHARE OF l,p,a,v
+    FOR SHARE OF l,p,a,v,source_asset
 ), media(id, depth) AS (
     SELECT id, 0 FROM candidate
     UNION
@@ -1929,6 +1955,8 @@ WITH RECURSIVE candidate AS (
     JOIN public.public_asset_publication_items i ON i.publication_id = p.id AND i.id = p_item
     JOIN public.artifacts a ON a.id = i.artifact_id
     JOIN public.asset_versions v ON v.id = p.source_asset_version_id
+    JOIN public.assets source_asset ON source_asset.id=p.source_asset_id
+      AND source_asset.project_id=p.source_project_id AND source_asset.allow_ai
     WHERE l.id = p_link AND l.project_id = p_project AND EXISTS (SELECT 1 FROM app.public_item_content(NULL, p_item, p_project, p_link, p_actor, p_workspace, p_active_project))
 
 ), media(id, depth) AS (
