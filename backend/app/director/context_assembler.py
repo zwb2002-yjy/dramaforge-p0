@@ -56,8 +56,6 @@ from app.director.master_runs import (
     latest_pending_film_plan,
     pending_film_basis_matches,
 )
-from app.director.research_discussion import (
-)
 from app.director.runtime.control import database_time
 from app.director.text_transport import (
     ResolvedAgentTextModel,
