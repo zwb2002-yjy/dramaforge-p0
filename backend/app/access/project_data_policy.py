@@ -66,7 +66,8 @@ class ProjectDataPolicy:
         if scope is not None and scope.project_id is not None:
             require_project_scope(self._session, self._project.id)
         await ProjectAccessGuard(self._session).project(
-            self._project.id, self._actor.id, workspace_id=self._project.workspace_id, action=action,
+            self._project.id, self._actor.id,
+            workspace_id=self._project.workspace_id, action=action,
         )
 
     async def head(self) -> ProjectEgressPolicyHead | None:

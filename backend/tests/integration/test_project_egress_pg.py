@@ -159,7 +159,8 @@ async def test_destination_workspace_scope_and_append_only():
             with pytest.raises(NotFoundError):
                 await destinations.get_destination(row.id)
             with pytest.raises(ForbiddenError):
-                await DestinationService(session, actor=other, workspace=workspace).list_destinations()
+                foreign_view = DestinationService(session, actor=other, workspace=workspace)
+                await foreign_view.list_destinations()
             await session.rollback()
         async with factory() as session:
             await select_access_scope(
