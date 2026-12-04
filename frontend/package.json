@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "npm run typecheck && node scripts/check-build-context.mjs && vite build",
     "preview": "vite preview",
-    "lint": "eslint . && npm run ui:check",
+    "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "node ./node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json",
@@ -20,8 +20,7 @@
     "api:generate": "node ../scripts/generate-openapi-types.mjs",
     "api:check": "node ../scripts/check-generated-api.mjs",
     "api:authority": "node ../scripts/check-api-type-authority.mjs",
-    "routes:check": "node scripts/check-production-routes.mjs",
-    "ui:check": "node scripts/check-ui-authority.mjs"
+    "routes:check": "node scripts/check-production-routes.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.8",

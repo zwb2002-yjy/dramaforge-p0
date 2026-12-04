@@ -48,11 +48,6 @@ export const LazyProductionPage = lazyRouteComponent(
   "ProductionPage",
 );
 
-export const LazyDesignPreviewPage = lazyRouteComponent(
-  () => import("./design-preview-page"),
-  "DesignPreviewPage",
-);
-
 export const LazyAccountSettingsPage = lazyRouteComponent(
   () => import("./settings-page"),
   "AccountSettingsPage",

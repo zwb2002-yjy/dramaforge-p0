@@ -55,8 +55,12 @@ test("real creation, model and script forms use one control recipe across lazy r
       ],
     }),
   );
-  await page.goto("/design-preview");
-  const cardRecipe = await surfaceStyle(page.locator(".df-card").first());
+  await page.route(`**/api/v1/workspaces/${WORKSPACE_ID}/projects`, (route) =>
+    route.fulfill({ json: [] }),
+  );
+  await page.goto("/");
+  const emptyProjectsCard = page.getByRole("article").filter({ hasText: "当前空间暂无项目。" });
+  const cardRecipe = await surfaceStyle(emptyProjectsCard);
   await page.goto("/?create=true");
   const creation = page.getByRole("region", { name: "新建项目" });
   const input = creation.getByLabel("项目名", { exact: true });
