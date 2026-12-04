@@ -100,6 +100,7 @@ function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true, hasC
     if (!sessionValid() && url.includes("/api/v1/projects/")) {
       return Promise.resolve(Response.json({ code: "UNAUTHORIZED" }, { status: 401 }));
     }
+    if (url.includes("/execution-models/preflight?")) return json({ stages: [] });
     if (url.endsWith("/health")) return json({ status: "ok", db: "up" });
     if (url.endsWith("/api/v1/auth/bootstrap-status")) {
       return json({ owner_initialized: true, registration_available: false });
@@ -114,7 +115,10 @@ function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true, hasC
       url.endsWith("/model-profiles") ||
       url.endsWith("/api/v1/models") ||
       url.endsWith("/provider-connections") ||
-      url.endsWith("/provider-plugins")
+      url.endsWith("/provider-plugins") ||
+      url.endsWith("/provider-bindings") ||
+      url.endsWith("/model-bindings/effective") ||
+      url.endsWith("/model-slots")
     )
       return json([]);
     if (url.includes("/api/v1/workspaces/workspace-1/projects")) {
