@@ -14,6 +14,7 @@ from app.access.models import Project, User, Workspace
 from app.assets.knowledge import KnowledgeService
 from app.assets.knowledge_models import KnowledgeEntry
 from app.assets.models import Episode, Scene, Shot
+from app.assets.source_retrieval import SourceRetrieval
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentTurnResult
@@ -30,7 +31,7 @@ from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
-from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.model_registry import load_all_models
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import create_engine, event, func, select
@@ -531,6 +532,37 @@ async def test_director_cites_only_current_authorized_chinese_library_passages(a
             session, basis=original, project=project, actor_id=runtime.actor_id,
             thread_id=runtime.thread_id, purpose="render",
         ) == (grant,)
+
+    async with runtime.factory() as session, session.begin():
+        entry = await session.get(KnowledgeEntry, entries[0])
+        actor = await session.get(User, runtime.actor_id)
+        assert entry is not None and actor is not None
+        await KnowledgeService(session, actor=actor).append_revision(
+            entry.id, expected_version=entry.version, title="老桥修葺新目录",
+            body={"text": public_text}, tags=["桥梁"], allowed_uses=None,
+            public_source_notes=None, source_links=[], operation="publish",
+            request_key="director-library-title-and-tags-edit",
+        )
+    old_citation = model.passage
+    assert (await service.read_thread(runtime.thread_id))["messages"][-1]["citations"] == [
+        old_citation,
+    ]
+    async with runtime.factory() as session:
+        library = SourceRetrieval(
+            session, actor_id=runtime.actor_id, workspace_id=runtime.workspace_id,
+            project_id=runtime.project_id,
+        )
+        old_id = UUID(old_citation["chunk_id"])
+        original = await library.read_cited_chunk(
+            old_id, expected_hash=old_citation["content_hash"],
+        )
+        assert original.text == public_text
+        assert str(original.revision_id) == old_citation["revision_id"]
+        [current] = await library.search("老桥", scope="institution", audience="director")
+        assert current.title == "老桥修葺新目录"
+        assert current.chunk_id != old_id
+        with pytest.raises(NotFoundError):
+            await library.read_chunk(old_id, audience="director")
 
     async with runtime.factory() as session, session.begin():
         entry = await session.get(KnowledgeEntry, entries[0])

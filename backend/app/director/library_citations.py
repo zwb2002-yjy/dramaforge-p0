@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.library_contracts import LibraryKind, LibraryScope, SearchHit
+from app.assets.library_locators import library_locator_label
 from app.shared.errors import AppError, ValidationAppError
 
 MAX_CITATIONS = 12
@@ -56,19 +57,10 @@ class LibraryCitation(BaseModel):
 
     @classmethod
     def from_hit(cls, hit: SearchHit) -> LibraryCitation:
-        location = hit.locator
-        page = location.get("page")
-        heading = location.get("heading")
-        locator = []
-        if type(page) is int:
-            locator.append(f"第 {page} 页")
-        if isinstance(heading, str) and heading.strip():
-            locator.append(heading.strip())
-        if not locator:
-            locator.append(f"第 {hit.chunk_index + 1} 段")
+        locator = library_locator_label(hit.locator) or f"第 {hit.chunk_index + 1} 段"
         return cls(
             **LibraryReference.passage(hit).model_dump(),
-            title=hit.title, locator=" · ".join(locator) or "正文",
+            title=hit.title, locator=locator,
         )
 
 
@@ -105,20 +97,32 @@ async def visible_citations(
     session: AsyncSession, *, actor_id: UUID, workspace_id: UUID, project_id: UUID,
     stored: object,
 ) -> list[dict[str, Any]]:
+    from app.assets.source_retrieval import SourceRetrieval
+
     if not isinstance(stored, list):
         return []
-    refs = []
+    retrieval = SourceRetrieval(
+        session, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
+    )
+    chosen = []
+    seen = set()
     for value in stored[:MAX_CITATIONS]:
         try:
             citation = LibraryCitation.model_validate(value)
-            refs.append(LibraryReference.model_validate(
+            if citation.chunk_id in seen:
+                continue
+            ref = LibraryReference.model_validate(
                 citation.model_dump(exclude={"title", "locator"}),
-            ))
-        except ValidationError:
+            )
+            hit = await retrieval.read_cited_chunk(
+                citation.chunk_id, expected_hash=citation.content_hash,
+            )
+        except (AppError, ValidationError):
             continue
-    return await select_citations(
-        session, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id, refs=refs,
-    )
+        if ref.matches_passage(hit):
+            chosen.append(LibraryCitation.from_hit(hit).model_dump(mode="json"))
+            seen.add(citation.chunk_id)
+    return chosen
 
 
 async def validate_library_references(
