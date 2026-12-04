@@ -22,11 +22,11 @@ test("closing the provider dialog returns keyboard focus to its opening action",
       ],
     }),
   );
-  await page.goto("/settings/models");
+  await page.goto("/?settings=models");
   const trigger = page.getByTestId("add-provider");
   for (const close of ["escape", "cancel", "button"]) {
     await trigger.click();
-    const dialog = page.getByRole("dialog");
+    const dialog = page.getByTestId("add-provider-dialog");
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("服务地址").focus();
     if (close === "escape") await page.keyboard.press("Escape");
@@ -123,6 +123,21 @@ test("a submitted creation form freezes popup choices and retains its draft afte
   ]);
 });
 
+test("settings Escape restores the fixed trigger on five successive opens", async ({ page }) => {
+  await installProfessionalMock(page);
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const trigger = page.getByRole("button", { name: "设置", exact: true });
+  const drawer = page.getByTestId("global-settings-drawer");
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await trigger.click();
+    await expect(drawer).toBeVisible();
+    await drawer.getByRole("button", { name: "模型", exact: true }).focus();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(trigger).toBeFocused();
+  }
+});
+
 test("model and story confirmation actions use the library's primary variant", async ({ page }) => {
   await installProfessionalMock(page);
   await page.route("**/api/v1/model-slots", (route) =>
@@ -135,7 +150,7 @@ test("model and story confirmation actions use the library's primary variant", a
       })),
     }),
   );
-  await page.goto(`/settings/projects/${PROJECT_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?settings=models&settingsProject=true`);
   await expect(page.getByRole("button", { name: "保存媒体默认", exact: true })).toHaveClass(
     /ant-btn-primary/,
   );
@@ -143,7 +158,7 @@ test("model and story confirmation actions use the library's primary variant", a
   await expect(page.getByRole("button", { name: "保存语言模型", exact: true })).toHaveClass(
     /ant-btn-primary/,
   );
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await expect(page.getByTestId("story-proposal-create")).toHaveClass(/ant-btn-primary/);
 });
