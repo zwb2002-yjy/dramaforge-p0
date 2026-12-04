@@ -190,8 +190,28 @@ export async function fetchCsrf(): Promise<string> {
   return r.csrf_token;
 }
 
+function artifactContentPath(projectId: string, artifactId: string): string {
+  return `/api/v1/projects/${projectId}/artifacts/${artifactId}/content`;
+}
+
 export function artifactContentUrl(projectId: string, artifactId: string): string {
-  return workspaceScopedUrl(`/api/v1/projects/${projectId}/artifacts/${artifactId}/content`);
+  return workspaceScopedUrl(artifactContentPath(projectId, artifactId));
+}
+
+export async function fetchArtifactText(
+  projectId: string,
+  artifactId: string,
+  workspaceId: string | null,
+  signal: AbortSignal,
+): Promise<string> {
+  const path = artifactContentPath(projectId, artifactId);
+  const response = await fetch(workspaceScopedUrl(path, workspaceId), {
+    credentials: "include",
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw await parseError(response, path);
+  return response.text();
 }
 
 export function publicItemContentUrl(publicationId: string, itemId: string): string {

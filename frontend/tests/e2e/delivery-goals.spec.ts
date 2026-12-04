@@ -871,17 +871,17 @@ test("宣传片从一句要求到播放和下载，查看原因、恢复、审�
     .toBeGreaterThan(0);
   const track = player.locator("track[kind='subtitles']");
   await expect(track).toHaveAttribute("src", /^blob:/);
-  await track.evaluate((element) => {
-    (element as HTMLTrackElement).track.mode = "showing";
-  });
   await expect
     .poll(() =>
       track.evaluate((element) => {
-        const cue = (element as HTMLTrackElement).track.cues?.[0];
-        return cue instanceof VTTCue ? [cue.startTime, cue.endTime, cue.text] : null;
+        const textTrack = (element as HTMLTrackElement).track;
+        const cue = textTrack.cues?.[0];
+        return cue instanceof VTTCue
+          ? [textTrack.mode, cue.startTime, cue.endTime, cue.text]
+          : null;
       }),
     )
-    .toEqual([0, 3, "桥头灯廊，延续旧街的灯俗。"]);
+    .toEqual(["showing", 0, 3, "桥头灯廊，延续旧街的灯俗。"]);
   for (const [label, filename] of [
     ["下载本集 MP4", "episode-1.mp4"],
     ["下载本集字幕", "episode-1.srt"],

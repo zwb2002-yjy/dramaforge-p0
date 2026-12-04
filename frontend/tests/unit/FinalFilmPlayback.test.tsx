@@ -29,7 +29,7 @@ it("converts CRLF and BOM, keeps multiline text, and escapes WebVTT cue markup",
 
 it("authenticates the precise workspace artifact and releases its track when the pair changes", async () => {
   setSelectedWorkspaceId("studio");
-  const read = vi.fn(async (input: string, _init: RequestInit) => {
+  const read = vi.fn<(input: string, init: RequestInit) => Promise<Response>>(async (input) => {
     return input.includes("old-srt")
       ? new Response(subtitles)
       : new Response(null, { status: 404 });
@@ -52,6 +52,7 @@ it("authenticates the precise workspace artifact and releases its track when the
   const view = render(mount("old-video", "old-srt"));
   const track = () => screen.getByLabelText("成片播放器").querySelector("track");
   await waitFor(() => expect(track()).toHaveAttribute("src", "blob:old-track"));
+  expect(track()).toHaveAttribute("default");
   expect(read).toHaveBeenCalledWith(
     "/api/v1/projects/project/artifacts/old-srt/content?workspace_id=studio",
     expect.objectContaining({
@@ -87,11 +88,17 @@ it("leaves the MP4 operable when the browser rejects the subtitle track", async 
   );
   const view = render(
     <UiProvider>
-      <FinalFilmPlayback projectId="project" artifactId="video" subtitleArtifactId="srt" />
+      <FinalFilmPlayback
+        projectId="project"
+        artifactId="video"
+        subtitleArtifactId="srt"
+        subtitlesBurned
+      />
     </UiProvider>,
   );
   const video = screen.getByLabelText("成片播放器");
   await waitFor(() => expect(video.querySelector("track")).not.toBeNull());
+  expect(video.querySelector("track")).not.toHaveAttribute("default");
   fireEvent.error(video.querySelector("track")!);
   expect(await screen.findByText("独立字幕加载失败，成片仍可播放。")).toBeVisible();
   expect(screen.getByRole("button", { name: "播放成片" })).toBeEnabled();
