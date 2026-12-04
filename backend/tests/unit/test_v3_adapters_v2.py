@@ -21,7 +21,7 @@ from app.providers.adapters_v2 import (
     submission_status_to_v3,
 )
 from app.providers.capabilities import Capability
-from app.providers.catalog_loader import ModelCatalogLoader, active_manifests_for
+from app.providers.catalog_loader import active_manifests_for
 from app.providers.contracts import (
     ArtifactRef,
     ExecutionContext,
@@ -49,6 +49,7 @@ from app.providers.runtime import (
     ResolvedReference,
     SubmissionResult,
 )
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def _frame() -> ResolvedArtifact:
@@ -71,11 +72,7 @@ def _bridge_for(provider_type: str, media: str) -> ProviderAdapterBridge:
     # the active catalog must not be indexed positionally (the agnes active
     # list is image-only since the schema-1 video contract retired).
     if provider_type == "agnes" and media == "video":
-        raw = next(
-            item.as_dict()
-            for item in ModelCatalogLoader().load()
-            if item.identity[2] == "agnes-video-v2.0"
-        )
+        raw = compiler_input("agnes-video-v2.0")
     else:
         seed = active_manifests_for(provider_type=provider_type)
         media_index = 0 if media == "image" else 1
@@ -321,11 +318,7 @@ def _runtime_bridge(
 ) -> tuple[ProviderAdapterBridge, _FakeRuntime]:
     """Bridge with a wired fake runtime (so create/poll actually execute)."""
     if provider_type == "agnes" and media == "video":
-        raw = next(
-            item.as_dict()
-            for item in ModelCatalogLoader().load()
-            if item.identity[2] == "agnes-video-v2.0"
-        )
+        raw = compiler_input("agnes-video-v2.0")
     else:
         seed = active_manifests_for(provider_type=provider_type)
         media_index = 0 if media == "image" else 1
@@ -398,11 +391,7 @@ class _RecordingVideoCompiler:
 def _ordered_bridge(
     *, runtime: _FakeRuntime | None = None, resolver: object | None = None
 ) -> tuple[ProviderAdapterBridge, _RecordingVideoCompiler, _FakeRuntime | None]:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == "agnes-video-v2.0"
-    )
+    raw = compiler_input("agnes-video-v2.0")
     manifest = ModelCapabilityManifest.model_validate(raw)
     v3 = to_v3_model_manifest(manifest, transport_profile_id="agnes-video-v1")
     compiler = _RecordingVideoCompiler()

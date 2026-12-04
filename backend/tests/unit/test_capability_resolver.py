@@ -12,7 +12,7 @@ from app.providers.capability_resolver import (
     ProductCapabilityPolicy,
     ReferenceMetadata,
 )
-from app.providers.catalog_loader import CATALOG_MODELS, ModelCatalogLoader
+from app.providers.catalog_loader import CATALOG_MODELS
 from app.providers.intents import (
     ArtifactReferenceIntent,
     ModelSelectionIntent,
@@ -20,6 +20,7 @@ from app.providers.intents import (
     VideoOutputIntent,
 )
 from app.providers.manifest import ModelCapabilityManifest
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def _manifest() -> ModelCapabilityManifest:
@@ -148,11 +149,7 @@ def test_resolver_rejects_frame_reference_conflict_and_count_overflow() -> None:
 
 
 def test_seedance_25_preview_contract_records_official_reference_limits() -> None:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == "doubao-seedance-2-5-260628"
-    )
+    raw = compiler_input("doubao-seedance-2-5-260628")
     manifest = ModelCapabilityManifest.model_validate(raw)
     assert manifest.lifecycle == "preview"
     video_a, video_b = uuid4(), uuid4()

@@ -28,12 +28,11 @@ from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.catalog_service import ModelCatalogService
 from app.providers.manifest import (
     ModelCapabilityManifest,
-    read_catalog_manifest,
     to_v3_model_manifest,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-BACKEND = Path(__file__).resolve().parents[2]
+BACKEND = Path(__file__).resolve().parents[3]
 CONTRACTS_DIR = BACKEND.parent / "fixtures" / "providers" / "contracts"
 FROZEN_SEEDS_PATH = BACKEND / "alembic" / "_seeds_0015.py"
 CATALOG_DIR = BACKEND / "app" / "providers" / "model_catalog"
@@ -218,37 +217,17 @@ def test_preview_catalog_requires_explicit_implementation_status(tmp_path: Path)
     assert ModelCatalogLoader(tmp_path).load()[0].publication_lifecycle == "preview"
 
 
-def test_packaged_preview_catalog_has_model_evidence_and_no_active_collision() -> None:
-    loaded = ModelCatalogLoader().load()
-    previews = [item for item in loaded if item.publication_lifecycle == "preview"]
-    assert previews
-    active = {item.identity for item in loaded if item.publication_lifecycle == "active"}
-    for item in previews:
-        assert item.identity not in active
-        manifest = read_catalog_manifest(item.as_dict())
-        assert manifest.lifecycle == "preview"
-        if not isinstance(manifest, ModelCapabilityManifest):
-            from app.providers.knowledge_projection import project_model_knowledge
-
-            report = project_model_knowledge(item.as_dict())
-            assert report.product_open is False
-            assert report.implementation_status == "not_implemented"
-            assert report.blockers
-            continue
-        assert manifest.implementation_status in {"discovered", "documented", "contract_tested"}
-        assert manifest.evidence
-        for evidence in manifest.evidence.values():
-            if evidence.source_url.startswith("repository:"):
-                # Protocol contracts prove a reproducible wire shape, not an
-                # upstream model's capabilities. Repository evidence is part
-                # of that current contract and must resolve to a real file.
-                assert manifest.catalog_source == "protocol_contract"
-                assert evidence.source_type in {"contract_fixture", "quality_evidence"}
-                root = Path(__file__).resolve().parents[3]
-                source = (root / evidence.source_url.removeprefix("repository:")).resolve()
-                assert source.is_relative_to(root) and source.is_file()
+def test_packaged_models_are_active_implemented_and_have_reproducible_evidence() -> None:
+    for entry in ModelCatalogLoader().load():
+        assert entry.publication_lifecycle == "active"
+        raw = entry.as_dict()
+        assert raw.get("implementation_status") == "contract_tested"
+        for evidence in raw["evidence"].values():
+            url = evidence["source_url"]
+            if url.startswith("repository:"):
+                assert (BACKEND.parent / url.removeprefix("repository:")).exists()
             else:
-                assert evidence.source_url.startswith("https://")
+                assert url.startswith("https://")
 
 
 def test_unknown_protocol_profile_fails_registry_bootstrap() -> None:
@@ -410,5 +389,8 @@ def test_single_authority_head_seeds_exact_current_explicit_contracts() -> None:
         for manifest in (item.as_dict() for item in ModelCatalogLoader().load())
         if "current_contract" in manifest.get("evidence", {})
     }
-    assert {_identity(manifest): manifest for manifest in seeded} == current
+    assert {
+        _identity(manifest): manifest for manifest in seeded
+        if manifest["model_id"] not in {"agnes-video-v2.0", "@contract/agnes-video-openai-async-v2"}
+    } == current
     assert all(manifest["implementation_status"] == "contract_tested" for manifest in seeded)

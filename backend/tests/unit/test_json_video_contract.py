@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 import pytest
 from app.config import Settings
-from app.providers.catalog_loader import ModelCatalogLoader
+from app.providers.catalog_loader import ModelCatalogLoader, hash_manifest
 from app.providers.catalog_publication import catalog_new_create_blocker
 from app.providers.compiled_options import (
     compiled_generation_evidence,
@@ -29,13 +29,14 @@ from app.providers.openai_compatible_media import (
 )
 from app.providers.registry import get_plugin
 from app.providers.runtime import CompiledVideoRequest, ProviderResumeToken, ResolvedReference
+from tests.fixtures.compiler_inputs import compiler_input
 
 PROFILE = "openai_json_video_v1"
 CONTRACT = "@contract/json-video-t2v-v1"
 
 
 def _manifest() -> ModelCapabilityManifest:
-    raw = next(m.as_dict() for m in ModelCatalogLoader().load() if m.identity[2] == CONTRACT)
+    raw = compiler_input(CONTRACT)
     assert raw["lifecycle"] == "preview" and raw["implementation_status"] == "documented"
     assert "output.media_conformance_unverified" in raw["documented_features"]
     return ModelCapabilityManifest.model_validate(raw)
@@ -139,16 +140,12 @@ async def test_contract_revision_profile_and_mode_cannot_fall_back() -> None:
 
 
 def test_preview_cannot_become_a_production_contract_from_discovery() -> None:
-    item = next(m for m in ModelCatalogLoader().load() if m.identity[2] == CONTRACT)
-    assert (
-        catalog_new_create_blocker(
-            *item.identity,
-            item.manifest_hash,
-            lifecycle=item.publication_lifecycle,
-            catalog_source="protocol_contract",
-        )
-        == "MODEL_LIFECYCLE_INACTIVE"
-    )
+    assert CONTRACT not in {item.identity[2] for item in ModelCatalogLoader().load()}
+    raw = compiler_input(CONTRACT)
+    assert catalog_new_create_blocker(
+        raw["provider_type"], PROFILE, CONTRACT, raw["model_revision"], hash_manifest(raw),
+        lifecycle=raw["lifecycle"], catalog_source=raw["catalog_source"],
+    ) == "MODEL_LIFECYCLE_INACTIVE"
 
 
 @pytest.mark.asyncio

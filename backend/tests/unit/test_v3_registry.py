@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from app.providers.bootstrap import build_v3_registry
 from app.providers.capabilities import Capability
-from app.providers.catalog_loader import CATALOG_MODELS, ModelCatalogLoader, active_manifests_for
+from app.providers.catalog_loader import CATALOG_MODELS, active_manifests_for
 from app.providers.contracts.common import ExecutionContext
 from app.providers.manifest import (
     ModelCapabilityManifest,
@@ -20,16 +20,13 @@ from app.providers.transport_registry import (
     DuplicateTransportError,
     TransportRegistry,
 )
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 @pytest.fixture()
 def agnes_video_manifest() -> ModelCapabilityManifest:
     return ModelCapabilityManifest.model_validate(
-        next(
-            item.as_dict()
-            for item in ModelCatalogLoader().load()
-            if item.identity[2] == "agnes-video-v2.0"
-        )
+        compiler_input("agnes-video-v2.0")
     )
 
 
@@ -147,11 +144,7 @@ class TestModelRegistry:
     def test_duplicate_model_rejected(self) -> None:
         registry = ModelRegistry()
         manifest = ModelCapabilityManifest.model_validate(
-            next(
-                item.as_dict()
-                for item in ModelCatalogLoader().load()
-                if item.identity[2] == "agnes-video-v2.0"
-            )
+            compiler_input("agnes-video-v2.0")
         )
         v3 = to_v3_model_manifest(manifest, transport_profile_id="t1")
 

@@ -11,7 +11,7 @@ import httpx
 import pytest
 from app.config import Settings
 from app.providers.capability_resolver import ProductCapabilityPolicy
-from app.providers.catalog_loader import CATALOG_MODELS, ModelCatalogLoader
+from app.providers.catalog_loader import CATALOG_MODELS
 from app.providers.intents import (
     ArtifactReferenceIntent,
     ImageGenerationIntent,
@@ -23,6 +23,7 @@ from app.providers.manifest import ModelCapabilityManifest
 from app.providers.normalizer import normalize_image
 from app.providers.runtime import CompiledVideoRequest, ProviderResumeToken, ResolvedReference
 from app.providers.volcengine import ArkImageCompiler, ArkRuntime, ArkVideoCompiler
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def _video_manifest() -> ModelCapabilityManifest:
@@ -98,11 +99,7 @@ def _contract_video_manifest() -> ModelCapabilityManifest:
 
 
 def _seedance_25_preview_manifest() -> ModelCapabilityManifest:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == "doubao-seedance-2-5-260628"
-    )
+    raw = compiler_input("doubao-seedance-2-5-260628")
     return ModelCapabilityManifest.model_validate(raw)
 
 
@@ -208,11 +205,7 @@ async def test_ark_image_contract_compiles_ordered_multi_reference_array() -> No
 
 @pytest.mark.asyncio
 async def test_seedream_5_pro_preview_uses_the_same_ark_image_compiler() -> None:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == "doubao-seedream-5-0-pro-260628"
-    )
+    raw = compiler_input("doubao-seedream-5-0-pro-260628")
     manifest = ModelCapabilityManifest.model_validate(raw)
     assert manifest.lifecycle == "preview"  # Pure wire check; no Binding or Provider call.
     ids = [uuid4(), uuid4()]

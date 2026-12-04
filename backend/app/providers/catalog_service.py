@@ -8,9 +8,10 @@ from __future__ import annotations
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.providers.catalog_loader import CATALOG_MODELS
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.catalog_publication import effective_publication_lifecycle
 
@@ -29,7 +30,23 @@ class ModelCatalogService:
         media_kind: str | None = None,
         lifecycle: str | None = None,
     ) -> list[ModelCatalogEntry]:
-        stmt = select(ModelCatalogEntry)
+        # Historical database rows can still be addressed by frozen operation ID.
+        # The configuration picker only offers revisions shipped by this build.
+        identities = [
+            (
+                item["provider_type"], item["protocol_profile"],
+                item["model_id"], item["model_revision"],
+            )
+            for item in CATALOG_MODELS
+        ]
+        stmt = select(ModelCatalogEntry).where(
+            tuple_(
+                ModelCatalogEntry.provider_type,
+                ModelCatalogEntry.protocol_profile,
+                ModelCatalogEntry.model_id,
+                ModelCatalogEntry.model_revision,
+            ).in_(identities)
+        )
         if provider_type is not None:
             stmt = stmt.where(ModelCatalogEntry.provider_type == provider_type)
         if protocol_profile is not None:
