@@ -123,9 +123,9 @@ from app.production.models import (
 )
 from app.production.shot_reference_bindings import (
     BindingCreate,
-    ShotReferenceBindingRead,
     BindingUpdate,
     ResolvedReferenceRead,
+    ShotReferenceBindingRead,
     ShotReferenceService,
 )
 from app.shared.db import set_rls_context

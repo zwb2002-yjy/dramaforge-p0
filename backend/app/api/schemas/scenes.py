@@ -15,7 +15,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.schemas.common import ArtifactSummaryRead
-from app.api.schemas.workbench import WorkbenchBindingRead, ShotLiteRead
+from app.api.schemas.workbench import ShotLiteRead, WorkbenchBindingRead
 
 
 class SceneSummaryRead(BaseModel):
