@@ -17,6 +17,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings, get_settings
+from app.providers.contracts.common import TextDelta
 from app.providers.contracts.text import TEXT_CONTEXT_BUDGET_ERRORS, TextContextBudgetReceipt
 from app.providers.errors import ProviderError, SubmissionOutcomeUnknownError
 from app.providers.litellm_gateway.errors import (
@@ -26,6 +27,7 @@ from app.providers.litellm_gateway.errors import (
 from app.providers.litellm_gateway.metadata import (
     parse_allowlisted_headers,
 )
+from app.providers.litellm_gateway.stream import read_chat_stream
 from app.shared.errors import ValidationAppError
 
 # Proxy retries/fallbacks are disabled. Only DF→Proxy proven pre-send failures
@@ -229,6 +231,7 @@ class LiteLLMGatewayClient:
         model: str,
         payload: dict[str, Any],
         extra_headers: dict[str, str] | None = None,
+        on_text_delta: TextDelta | None = None,
     ) -> GatewayResponse:
         """Submit once, with at most one retry proven before DF→Proxy send.
 
@@ -238,8 +241,11 @@ class LiteLLMGatewayClient:
         - HTTP error (401/403/404/429/5xx, ...)     → :class:`ProviderError` via ``classify_http``
         """
         body = {**payload, "model": model}
+        if on_text_delta is not None:
+            body.update(stream=True, stream_options={"include_usage": True})
         headers = {**self._headers(), **(extra_headers or {})}
         attempt = 0
+        headers_received = False
 
         def failure(error: ProviderError, phase: str) -> ProviderError:
             error.details = {
@@ -253,14 +259,58 @@ class LiteLLMGatewayClient:
             async with self._client(self._timeout_s) as client:
                 for attempt in range(2):
                     try:
-                        resp = await client.post(self.chat_url(), headers=headers, json=body)
+                        request = client.build_request(
+                            "POST", self.chat_url(), headers=headers, json=body,
+                        )
+                        resp = await client.send(request, stream=True)
+                        headers_received = True
                         break
                     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
                         # Only this boundary is proven pre-send. This does not
                         # infer anything from a Proxy response about upstream.
                         if attempt:
                             raise
+                try:
+                    if on_text_delta is None or resp.status_code >= 400:
+                        await resp.aread()
+                    if resp.status_code == 408:
+                        raise failure(
+                            SubmissionOutcomeUnknownError(
+                                "Proxy timeout may follow upstream execution",
+                            ),
+                            "proxy_response",
+                        )
+                    if resp.is_redirect:
+                        raise failure(
+                            gateway_unavailable(
+                                "LiteLLM redirect rejected; no redirected request was sent",
+                            ),
+                            "proxy_response",
+                        )
+                    if resp.status_code >= 400:
+                        raise failure(
+                            classify_http(resp.status_code, _error_message(resp)), "proxy_response",
+                        )
+                    if on_text_delta is None:
+                        data = _json_body(resp)
+                    else:
+                        try:
+                            data = await read_chat_stream(resp, on_text_delta)
+                        except (ValueError, RecursionError) as exc:
+                            raise failure(
+                                SubmissionOutcomeUnknownError(
+                                    "LiteLLM stream ended without a complete response",
+                                ),
+                                "df_proxy_possible_send",
+                            ) from exc
+                finally:
+                    await resp.aclose()
         except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
+            if headers_received:
+                raise failure(
+                    SubmissionOutcomeUnknownError("LiteLLM connection failed after response headers"),
+                    "df_proxy_possible_send",
+                ) from exc
             raise failure(
                 gateway_unavailable("LiteLLM pre-send connection failed"), "df_proxy_pre_send"
             ) from exc
@@ -274,19 +324,6 @@ class LiteLLMGatewayClient:
                 SubmissionOutcomeUnknownError("LiteLLM transport failed after possible submission"),
                 "df_proxy_possible_send",
             ) from exc
-        if resp.status_code == 408:
-            raise failure(
-                SubmissionOutcomeUnknownError("Proxy timeout may follow upstream execution"),
-                "proxy_response",
-            )
-        if resp.is_redirect:
-            raise failure(
-                gateway_unavailable("LiteLLM redirect rejected; no redirected request was sent"),
-                "proxy_response",
-            )
-        if resp.status_code >= 400:
-            raise failure(classify_http(resp.status_code, _error_message(resp)), "proxy_response")
-        data = _json_body(resp)
         metadata = parse_allowlisted_headers(resp.headers)
         metadata["df_proxy_transport_attempts"] = attempt + 1
         metadata["df_proxy_failure_phase"] = None

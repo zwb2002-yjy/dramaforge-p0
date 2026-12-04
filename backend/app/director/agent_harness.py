@@ -25,6 +25,7 @@ from app.director.agent_context import (
 )
 from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
 from app.director.runtime.versions import AGENT_V2
+from app.director.stream_emitter import TurnStreamEmitter
 
 LIMIT_SUMMARY_REASONS = frozenset({"model_call_limit", "tool_call_limit"})
 
@@ -82,12 +83,19 @@ class DirectorAgentHarness:
         tool: Callable[[AgentToolCall, int], Awaitable[dict[str, Any]]],
         guard: Callable[[], Awaitable[None]],
         tools: list[dict[str, Any]] | None = None,
+        stream: TurnStreamEmitter | None = None,
     ) -> None:
         self._limits = limits
         self._model = model
         self._tool = tool
         self._guard = guard
         self._tools = tools or []
+        self._stream = stream
+        self._public_tools = {
+            function["name"] for spec in self._tools
+            if isinstance((function := spec.get("function")), dict)
+            and isinstance(function.get("name"), str)
+        }
         self.last_context: AgentContext | None = None
         graph = StateGraph(AgentState)
         graph.add_node("model", self._model_step)
@@ -151,6 +159,8 @@ class DirectorAgentHarness:
             )
             self.last_context = projection
             count += 1
+            if self._stream:
+                await self._stream.thinking(count)
             response = await self._model(
                 list(projection.messages),
                 count,
@@ -216,7 +226,12 @@ class DirectorAgentHarness:
                 call = AgentToolCall.model_validate(raw)
                 count += 1
                 attempted.add(call.call_id)
+                name = call.name if call.name in self._public_tools else "unknown_tool"
+                if self._stream:
+                    await self._stream.tool_call(count, name)
                 result = await self._tool(call, count)
+                if self._stream:
+                    await self._stream.tool_result(count, name, ok=result.get("ok") is True)
                 fingerprint = json.dumps(
                     [call.name, call.arguments, result.get("observed_versions", {})],
                     sort_keys=True,
@@ -239,6 +254,8 @@ class DirectorAgentHarness:
                 data = result.get("data")
                 proposal_ids = data.get("proposal_ids") if isinstance(data, dict) else None
                 if result.get("ok") is True and isinstance(proposal_ids, list) and proposal_ids:
+                    if self._stream:
+                        await self._stream.proposal_ready(proposal_ids)
                     # The trusted proposal port has committed actual pending rows.
                     # No further tool/model call may follow that user decision gate.
                     reason = "completed"

@@ -223,6 +223,7 @@ class LiteLLMModelAdapter:
             response = await self._client.chat_completion(
                 model=self._backend.gateway_model,
                 payload=payload,
+                on_text_delta=context.text_delta,
             )
         except Exception as exc:  # noqa: BLE001 - classified below
             # SUBMIT_UNKNOWN must win over the generic ProviderError branch:

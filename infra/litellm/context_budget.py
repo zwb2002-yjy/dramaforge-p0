@@ -260,6 +260,14 @@ async def consume_proof(body, entry):
     if found is None or found[1] < time.monotonic():
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     receipt = found[0]
+    # Response framing cannot change the rendered input. Accept only the fixed
+    # streaming controls, then verify the original content hash as usual.
+    if ("stream" in body and type(body["stream"]) is not bool) or (
+        "stream_options" in body
+        and (body.get("stream") is not True or body["stream_options"] != {"include_usage": True})
+    ):
+        fail("DIRECTOR_TOKEN_CONTENT_UNSUPPORTED")
+    body = {key: item for key, item in body.items() if key not in {"stream", "stream_options"}}
     if receipt["request_hash"] != request_hash(body) or receipt["contract_hash"] != digest(value):
         fail("DIRECTOR_CONTEXT_CONTRACT_STALE", 409)
     if receipt["counting_mode"] == "estimated":

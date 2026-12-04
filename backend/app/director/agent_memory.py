@@ -427,8 +427,11 @@ def memory_message(selected: MemorySelection, labels: dict[str, SourceLabel]) ->
             "user/assistant messages in chronological message order; current_user is this request. "
             "r labels expose only the shown original quote. "
             "current_answer names your final answer, "
-            "not a tool result. To update notes, use a JSON response content with protocol "
-            "dramaforge_reply_v1, answer, and memory_update {version:1, items:[], forget:[]}. "
+            "not a tool result. Return a single JSON object, no Markdown and no reasoning. "
+            "Write the keys protocol and answer first, in this exact order: "
+            '{"protocol":"dramaforge_reply_v1","answer":"<user-facing answer>"}. '
+            "Use an empty answer for tool-only calls. The optional final key is "
+            "memory_update {version:1, items:[], forget:[]}. "
             "Each item has kind (preference, constraint, rejection, "
             "accepted_discussion, suggestion, "
             "open_question), evidence [{source:label,quote:exact original text}], and optional "
@@ -437,7 +440,7 @@ def memory_message(selected: MemorySelection, labels: dict[str, SourceLabel]) ->
             "item_id and evidence of the current user's explicit forgetting request. Preserve "
             "unmentioned notes. Never store Formal, model bindings, execution status or authority. "
             "The same response content may accompany a proposal tool call; no extra model call "
-            "is allowed for note maintenance. Ordinary text is valid but records no note update."
+            "is allowed for note maintenance."
         ),
     }))
 

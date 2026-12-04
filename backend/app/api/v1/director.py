@@ -8,19 +8,30 @@ proposal-only text turns and never mutates Shot design or Formal media.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from datetime import datetime
 from typing import Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from redis.asyncio import Redis
 from sqlalchemy import String, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.access.models import Project
 from app.access.projects import ProjectService
-from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.deps import (
+    CsrfDep,
+    CurrentUser,
+    SelectedWorkspace,
+    SessionDep,
+    SettingsDep,
+    require_selected_workspace,
+)
 from app.api.public_metadata import public_source_metadata
 from app.config import get_settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
@@ -57,12 +68,16 @@ from app.director.suggestion import (
     ShotDirectorSuggestionRequest,
     ShotDirectorSuggestionService,
 )
+from app.director.stream_emitter import TurnStreamScope, TurnStreamSnapshot, stream_turn
+from app.director.stream_read import read_turn_stream_snapshot
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
+from app.events.sse import format_sse
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.shared.security import SESSION_COOKIE, parse_session_token
 from app.shared.vision import SourceMediaInput
 
 router = APIRouter(tags=["director"], dependencies=[Depends(require_selected_workspace)])
@@ -765,6 +780,63 @@ async def get_director_turn(
         service = await _agent_service(project_id, user, session)
         turn = await service.read_turn(turn_id)
     return DirectorTurnRead.from_model(turn)
+
+
+@router.get(
+    "/projects/{project_id}/director/turns/{turn_id}/stream",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+)
+async def stream_director_turn(
+    project_id: UUID,
+    turn_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    workspace: SelectedWorkspace,
+    session: SessionDep,
+    settings: SettingsDep,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+) -> StreamingResponse:
+    scope = TurnStreamScope(project_id, turn_id)
+    actor_id, workspace_id = user.id, workspace.id
+    token = request.cookies.get(SESSION_COOKIE, "")
+    initial = await read_turn_stream_snapshot(
+        session, scope=scope, actor_id=actor_id, workspace_id=workspace_id,
+    )
+    factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
+    await session.close()
+    cursor = None
+    if last_event_id and len(last_event_id) <= 16 and last_event_id.isascii():
+        if last_event_id.isdigit():
+            cursor = int(last_event_id)
+
+    async def snapshot() -> TurnStreamSnapshot:
+        async with factory() as reader:
+            return await read_turn_stream_snapshot(
+                reader, scope=scope, actor_id=actor_id, workspace_id=workspace_id,
+            )
+
+    async def generate() -> AsyncIterator[str]:
+        try:
+            async with Redis.from_url(
+                settings.redis_url, decode_responses=True, socket_connect_timeout=1,
+            ) as redis:
+                stream = stream_turn(redis, scope, initial=initial, read_snapshot=snapshot, cursor=cursor)
+                async with aclosing(stream):
+                    async for envelope in stream:
+                        if await request.is_disconnected():
+                            return
+                        if parse_session_token(token, secret=settings.session_secret) != actor_id:
+                            return
+                        yield ": keepalive\n\n" if envelope is None else format_sse(envelope)
+        except (AppError, ValueError):
+            # A live stream closes when the session or project authorization ends.
+            return
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+    })
 
 
 
