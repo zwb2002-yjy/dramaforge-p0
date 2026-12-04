@@ -47,7 +47,9 @@ def lexical_match(query: str, *, postgresql: bool) -> ColumnElement[bool]:
     needle = search_form(query)
     column = LibrarySearchChunk.search_text
     if postgresql and len(needle) >= 3:
-        return column.bool_op("%>")(needle)
+        # Inside a long unspaced CJK word, exact substrings can score below the fuzzy threshold.
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return column.bool_op("%>")(needle) | column.like(f"%{escaped}%", escape="\\")
     contains = func.strpos if postgresql else func.instr
     return contains(column, needle) > 0
 
