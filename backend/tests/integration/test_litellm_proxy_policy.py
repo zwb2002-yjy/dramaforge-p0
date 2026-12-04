@@ -30,6 +30,42 @@ def proxy() -> httpx.Client:
         yield client
 
 
+async def test_configured_embedding_uses_one_pinned_local_deployment(proxy):
+    from app.assets.retrieval_embedding import configured_embedding
+    from app.config import Settings
+
+    model = "quality-local-embedding"
+    revision = "0f044438-7aa4-4269-85f6-d1b7d49264ef"
+    key = f"sk-quality-embedding-{uuid.uuid4().hex}"
+    created = proxy.post("/model/new", json={
+        "model_name": model,
+        "model_info": {"mode": "embedding", "id": revision},
+        "litellm_params": {
+            "model": "openai/fixture-embedding",
+            "api_base": "http://litellm-mock-quality:9000/embedding/v1",
+            "api_key": "synthetic-key",
+        },
+    })
+    assert created.status_code == 200, created.text
+    issued = proxy.post("/key/generate", json={
+        "key": key, "models": [model],
+        "allowed_routes": ["/utils/dramaforge/embedding", "/v1/embeddings"],
+    })
+    assert issued.status_code == 200, issued.text
+    runtime = configured_embedding(Settings(
+        litellm_gateway_url=str(proxy.base_url), litellm_api_key=key,
+        litellm_embedding_model=model, litellm_embedding_revision=revision,
+        litellm_embedding_dimensions=3,
+    ))
+    assert runtime is not None and runtime.local_only
+    assert await runtime.embed(["古桥碑记"]) == [[1.0, 4.0, 0.0]]
+    rejected = proxy.post(
+        "/v1/embeddings", headers={"Authorization": f"Bearer {key}"},
+        json={"model": model, "input": ["未核验请求"], "encoding_format": "float"},
+    )
+    assert rejected.status_code == 409
+
+
 def deployment(
     proxy: httpx.Client,
     scenario: str = "success",

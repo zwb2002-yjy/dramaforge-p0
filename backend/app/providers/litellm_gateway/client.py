@@ -137,6 +137,31 @@ class LiteLLMGatewayClient:
             headers["Authorization"] = f"Bearer {key}"
         return headers
 
+    async def embedding_configuration(self) -> dict[str, Any]:
+        """Read the configured deployment identity without sending model input."""
+        base = self.chat_url().removesuffix("/chat/completions").removesuffix("/v1")
+        async with self._client(SHORT_TIMEOUT_S) as client:
+            response = await client.get(
+                f"{base}/utils/dramaforge/embedding",
+                headers=self._headers(),
+            )
+            response.raise_for_status()
+            return _json_body(response)
+
+    async def embeddings(
+        self, *, model: str, inputs: list[str], fingerprint: str,
+    ) -> dict[str, Any]:
+        """Send a single scoped embedding request, with no automatic replay."""
+        base = self.chat_url().removesuffix("/chat/completions")
+        async with self._client(SHORT_TIMEOUT_S) as client:
+            response = await client.post(
+                f"{base}/embeddings",
+                headers={**self._headers(), "X-DramaForge-Embedding-Fingerprint": fingerprint},
+                json={"model": model, "input": inputs, "encoding_format": "float"},
+            )
+            response.raise_for_status()
+            return _json_body(response)
+
     def _client(self, timeout_s: float) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             timeout=timeout_s,

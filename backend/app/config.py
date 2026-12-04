@@ -233,6 +233,11 @@ class Settings(BaseSettings):
         default="", repr=False, exclude=True, description="LiteLLM data key"
     )
     litellm_model_admin_key: str = Field(default="", repr=False, exclude=True)
+    litellm_embedding_model: str = ""
+    litellm_embedding_revision: str = ""
+    litellm_embedding_dimensions: int = Field(default=0, ge=0, le=2000)
+    litellm_embedding_location: Literal["local", "external"] = "local"
+    litellm_embedding_destination_revision_id: str = ""
     # Logical alias the ``litellm/script-quality`` bootstrap bridge sends to the
     # gateway (fix spec §32/§33). DramaForge
     # requests the logical group, the LiteLLM Router picks the deployment.

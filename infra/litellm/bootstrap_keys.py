@@ -9,6 +9,7 @@ import urllib.request
 
 CHAT_DATA_ROUTES = ["/v1/models", "/models", "/v1/chat/completions", "/chat/completions"]
 DATA_ROUTES = [*CHAT_DATA_ROUTES, "/utils/dramaforge/context-check"]
+EMBEDDING_ROUTES = ["/v1/embeddings", "/embeddings", "/utils/dramaforge/embedding"]
 # 1.96.0 virtual-key auth supports prefix matching, not {model_id} templates.
 # Keep this within model management; the proxy policy constrains mutations.
 ADMIN_ROUTES = ["/model/*"]
@@ -31,6 +32,11 @@ def main():
         raise RuntimeError("management, data and master credentials must be distinct")
     root = os.environ.get("LITELLM_BOOTSTRAP_PROXY_URL", "http://127.0.0.1:4000").rstrip("/")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    embedding_enabled = all(
+        os.environ.get(name, "").strip()
+        for name in ("LITELLM_EMBEDDING_MODEL", "LITELLM_EMBEDDING_REVISION")
+    )
+    data_routes = [*DATA_ROUTES, *EMBEDDING_ROUTES] if embedding_enabled else DATA_ROUTES
 
     def call(path, body=None):
         request = urllib.request.Request(root + path,
@@ -44,7 +50,7 @@ def main():
             return exc.code, None
 
     for key, routes, alias, user_id in (
-        (data_key, DATA_ROUTES, "dramaforge-data", None),
+        (data_key, data_routes, "dramaforge-data", None),
         (admin_key, ADMIN_ROUTES, "dramaforge-model-admin", MANAGER_USER),
     ):
         key_hash = hashlib.sha256(key.encode()).hexdigest()
@@ -56,9 +62,23 @@ def main():
         if rows:
             permitted = [set(routes)]
             if user_id is None:
-                # Existing keys keep their explicit permissions. Unverified Chat
-                # remains usable; strict checking requires operator key provisioning.
-                permitted.append(set(CHAT_DATA_ROUTES))
+                base_routes = [set(DATA_ROUTES), set(CHAT_DATA_ROUTES)]
+                embedded_routes = [base | set(EMBEDDING_ROUTES) for base in base_routes]
+                permitted = [*base_routes, *embedded_routes]
+                current = set(rows[0].get("allowed_routes") or [])
+                if (
+                    embedding_enabled and len(rows) == 1 and current in base_routes
+                    and rows[0].get("key_alias") == alias + "-" + key_hash[:12]
+                    and rows[0].get("user_id") is None
+                ):
+                    updated = sorted(current | set(EMBEDDING_ROUTES))
+                    status, _ = call("/key/update", {"key": key, "allowed_routes": updated})
+                    if status != 200:
+                        raise RuntimeError("cannot extend the managed data key to embeddings")
+                    status, listed = call("/key/list?" + query)
+                    rows = listed.get("keys", []) if status == 200 and isinstance(listed, dict) else []
+                    if len(rows) != 1 or set(rows[0].get("allowed_routes") or []) != set(updated):
+                        raise RuntimeError("embedding routes were not verified on the data key")
             if len(rows) != 1 or set(rows[0].get("allowed_routes") or []) not in permitted:
                 raise RuntimeError("existing service key permissions require operator review")
             if user_id is not None and rows[0].get("user_id") != user_id:

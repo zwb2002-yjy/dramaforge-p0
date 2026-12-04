@@ -5,8 +5,11 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
+import socket
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import Depends, HTTPException
@@ -85,8 +88,61 @@ def _deployment(model):
     return entries[0]
 
 
+def _embedding_configuration():
+    alias = os.environ.get("LITELLM_EMBEDDING_MODEL", "").strip()
+    revision = os.environ.get("LITELLM_EMBEDDING_REVISION", "").strip()
+    location = os.environ.get("LITELLM_EMBEDDING_LOCATION", "local")
+    if not alias or not revision or location not in {"local", "external"}:
+        raise HTTPException(404, "Embedding is not configured")
+    entry = _deployment(alias)
+    info = entry.get("model_info", {})
+    params = entry.get("litellm_params", {})
+    if info.get("id") != revision or info.get("mode") != "embedding":
+        raise HTTPException(409, "Embedding deployment identity changed")
+    if params.get("silent_model"):
+        raise HTTPException(409, "Shadow embedding requests are forbidden")
+    try:
+        target = urlsplit(params["api_base"])
+        host = target.hostname
+        port = target.port
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(409, "Embedding requires an explicit upstream origin") from None
+    if (
+        not host or target.scheme not in {"http", "https"}
+        or target.username or target.password or target.query or target.fragment
+    ):
+        raise HTTPException(409, "Embedding requires an explicit upstream origin")
+    if location == "external" and target.scheme != "https":
+        raise HTTPException(409, "External embedding requires HTTPS")
+    if location == "local":
+        try:
+            addresses = {
+                ipaddress.ip_address(answer[4][0])
+                for answer in socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+            }
+        except (ValueError, OSError):
+            raise HTTPException(409, "Local embedding deployment address is unavailable") from None
+        if not addresses or not all(
+            ip.is_private and not (
+                ip.is_link_local or ip.is_loopback or ip.is_reserved or ip.is_unspecified
+            )
+            for ip in addresses
+        ):
+            raise HTTPException(409, "Local embedding requires a private upstream address")
+    hostname = f"[{host}]" if ":" in host else host
+    suffix = "" if port in (None, 443 if target.scheme == "https" else 80) else f":{port}"
+    return {
+        "model": alias, "revision": revision, "origin": f"{target.scheme}://{hostname}{suffix}",
+        "fingerprint": _physical_hash(params), "location": location,
+    }
+
+
 def _validate_chat_request(body, entry, identifier, authorization):
     info = entry.get("model_info", {})
+    if info.get("mode") == "embedding" or entry.get("model_name") == os.environ.get(
+        "LITELLM_EMBEDDING_MODEL"
+    ):
+        raise HTTPException(422, "Embedding deployment does not accept chat input")
     _check_visual_parts(body.get("messages", []), info)
     if not info.get("df_managed"):
         # Retained aliases require a separately held trusted recovery context.
@@ -205,6 +261,28 @@ def _install_creation_boundary():
             # response, including streaming. Key rotation acquires this lock.
             yield
 
+    async def embedding_boundary(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"model", "input", "encoding_format"}:
+            raise HTTPException(422, "Unexpected embedding input fields")
+        texts = body["input"]
+        if (
+            not isinstance(texts, list) or not 1 <= len(texts) <= 32
+            or any(not isinstance(text, str) or not 1 <= len(text) <= 16000 for text in texts)
+            or body["encoding_format"] != "float"
+        ):
+            raise HTTPException(422, "Expected bounded text embedding inputs")
+        revision = os.environ.get("LITELLM_EMBEDDING_REVISION", "").strip()
+        async with model_lock(revision):
+            configured = _embedding_configuration()
+            if (
+                body["model"] != configured["model"]
+                or request.headers.get("x-dramaforge-embedding-fingerprint")
+                != configured["fingerprint"]
+            ):
+                raise HTTPException(409, "Embedding deployment was not verified")
+            yield
+
     async def model_mutation(request: Request):
         body = await request.json()
         if not isinstance(body, dict) or (body.get("model_info") is not None and not isinstance(body["model_info"], dict)):
@@ -263,6 +341,19 @@ def _install_creation_boundary():
     from litellm.proxy.auth.auth_checks import can_key_call_model
     from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 
+    @app.get("/utils/dramaforge/embedding")
+    async def embedding_configuration(authenticated: UserAPIKeyAuth = Depends(user_api_key_auth)):
+        from litellm.proxy.proxy_server import llm_router
+
+        revision = os.environ.get("LITELLM_EMBEDDING_REVISION", "").strip()
+        async with model_lock(revision):
+            configured = _embedding_configuration()
+            await can_key_call_model(
+                model=configured["model"], llm_model_list=llm_router.model_list,
+                valid_token=authenticated, llm_router=llm_router,
+            )
+            return configured
+
     @app.post(ROUTE)
     async def context_check(
         request: Request, authenticated: UserAPIKeyAuth = Depends(user_api_key_auth),
@@ -296,6 +387,12 @@ def _install_creation_boundary():
             "/chat/completions", "/v1/chat/completions", "/completions", "/v1/completions"
         } and hasattr(route, "dependant"):
             route.dependant.dependencies.append(get_dependant(path=route.path, call=chat_boundary))
+        if getattr(route, "path", None) in {"/embeddings", "/v1/embeddings"} and hasattr(
+            route, "dependant"
+        ):
+            route.dependant.dependencies.append(
+                get_dependant(path=route.path, call=embedding_boundary)
+            )
         if getattr(route, "path", None) in {
             "/model/update", "/model/delete", "/model/{model_id}/update"
         } and hasattr(route, "dependant"):

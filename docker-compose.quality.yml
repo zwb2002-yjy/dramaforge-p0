@@ -349,6 +349,9 @@ services:
       LITELLM_EGRESS_ALLOWED_ORIGINS: '["http://litellm-mock-quality:9000","http://litellm-quality:4000"]'
       LITELLM_EGRESS_TRUSTED_NETWORKS: '["172.16.0.0/12","192.168.0.0/16","10.0.0.0/8"]'
       LITELLM_MASTER_KEY: sk-quality-policy-master-key
+      LITELLM_EMBEDDING_MODEL: quality-local-embedding
+      LITELLM_EMBEDDING_REVISION: 0f044438-7aa4-4269-85f6-d1b7d49264ef
+      LITELLM_EMBEDDING_LOCATION: local
       LITELLM_SALT_KEY: sk-quality-policy-stable-salt
       STORE_MODEL_IN_DB: "True"
       ENFORCE_PRISMA_MIGRATION_CHECK: "true"
