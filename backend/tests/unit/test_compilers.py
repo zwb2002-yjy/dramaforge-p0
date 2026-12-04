@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from app.providers.agnes import AgnesImageCompiler, AgnesVideoCompiler
 from app.providers.capability_resolver import ProductCapabilityPolicy
-from app.providers.catalog_loader import CATALOG_MODELS, ModelCatalogLoader
+from app.providers.catalog_loader import CATALOG_MODELS
 from app.providers.intents import (
     ArtifactReferenceIntent,
     ImageGenerationIntent,
@@ -18,14 +18,11 @@ from app.providers.intents import (
 )
 from app.providers.manifest import ModelCapabilityManifest
 from app.providers.runtime import ResolvedReference
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def _video_manifest() -> ModelCapabilityManifest:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == "agnes-video-v2.0"
-    )
+    raw = compiler_input("agnes-video-v2.0")
     return ModelCapabilityManifest.model_validate(raw)
 
 
@@ -35,11 +32,7 @@ def _image_manifest() -> ModelCapabilityManifest:
 
 
 def _candidate_image_manifest() -> ModelCapabilityManifest:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == "agnes-image-2.5-flash"
-    )
+    raw = compiler_input("agnes-image-2.5-flash")
     # Compiler fixture only: catalog publication and execution eligibility remain preview.
     raw["lifecycle"] = "active"
     raw["implementation_status"] = "contract_tested"
@@ -52,9 +45,7 @@ def _candidate_image_manifest() -> ModelCapabilityManifest:
 
 
 def _candidate_video_manifest(model_id: str = "agnes-video-2.5") -> ModelCapabilityManifest:
-    raw = next(
-        item.as_dict() for item in ModelCatalogLoader().load() if item.identity[2] == model_id
-    )
+    raw = compiler_input(model_id)
     raw["lifecycle"] = "active"
     raw["implementation_status"] = "contract_tested"
     raw["evidence"]["synthetic_contract_fixture"] = {

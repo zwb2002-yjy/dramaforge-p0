@@ -21,15 +21,12 @@ from app.providers.models import (
 from app.security.models import EncryptedProviderCredential
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def unit_video_manifest() -> dict:
     """A controlled test model, independent of real supplier retirement."""
-    manifest = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == "agnes-video-v2.0"
-    )
+    manifest = compiler_input("agnes-video-v2.0")
     manifest["model_id"] = "unit-agnes-video"
     manifest["model_revision"] = "v1"
     manifest["display_name"] = "Controlled unit video"

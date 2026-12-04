@@ -6,6 +6,7 @@ from app.providers.catalog_publication import (
     effective_publication_lifecycle,
     publication_events,
 )
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def test_official_retirement_is_independent_of_old_manifest_and_revisions():
@@ -13,19 +14,10 @@ def test_official_retirement_is_independent_of_old_manifest_and_revisions():
     assert event.model_id == "agnes-video-v2.0"
     assert event.source_url and event.captured_content_sha256 and event.reviewed_by
     assert event.reviewed_statement.endswith("（已下线）")
-    for item in ModelCatalogLoader().load():
-        if item.identity[:3] == (event.provider_type, event.protocol_profile, event.model_id):
-            assert item.publication_lifecycle == "retired"
-            raw = item.as_dict()
-            if raw.get("schema_version", "1") != "1":
-                assert raw["lifecycle"] == "preview"
-                continue
-            assert raw["lifecycle"] == "active"
-            assert item.manifest_hash == hash_manifest(raw)
-            assert (
-                item.manifest_hash
-                == "93eee37ddff1d2e35d272ef43cf39b32a738738dd1d065c7752bcde8f9d12738"
-            )
+    assert event.model_id not in {item.identity[2] for item in ModelCatalogLoader().load()}
+    raw = compiler_input(event.model_id)
+    assert raw["lifecycle"] == "active"
+    assert hash_manifest(raw) == "93eee37ddff1d2e35d272ef43cf39b32a738738dd1d065c7752bcde8f9d12738"
 
 
 def test_retirement_never_spreads_to_other_models_or_protocols():

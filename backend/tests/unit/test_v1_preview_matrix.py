@@ -38,6 +38,7 @@ from app.providers.intents import (
     VideoOutputIntent,
 )
 from app.providers.manifest import ModelCapabilityManifest, to_v3_model_manifest
+from tests.fixtures.compiler_inputs import compiler_input
 
 _VIDEO_ROLES = {
     "first_frame": ["first_frame"],
@@ -609,28 +610,15 @@ def test_every_active_workbench_model_has_a_compilable_case() -> None:
 
 
 async def test_retired_agnes_video_contract_remains_blocked_and_absent_from_active_catalog():
-    import hashlib
-
-    from app.providers.catalog_loader import active_manifests_for
+    from app.providers.catalog_loader import hash_manifest
 
     model_id = "@contract/agnes-video-openai-async-v2"
-    entry = next(
-        entry
-        for entry in ModelCatalogLoader().load()
-        if entry.identity[2] == model_id and entry.as_dict().get("schema_version", "1") == "1"
-    )
-    assert entry.publication_lifecycle == "retired"
-    assert entry.as_dict()["lifecycle"] == "active"  # Frozen source stays unchanged.
-    assert entry.manifest_hash == "a9bdcc31a87f7daced274a3f8271683029de83d3b9717223f65757feb22fe6c2"
-    assert hashlib.sha256(entry.source_path.read_bytes()).hexdigest() == (
-        "c1ff27ef577b047ee5319d0ff2a0c112dfb12bb9519e8d28925258f432ccd25b"
-    )
-    assert model_id not in {
-        manifest["model_id"] for manifest in active_manifests_for(provider_type="agnes")
-    }
+    assert model_id not in {entry.identity[2] for entry in ModelCatalogLoader().load()}
+    raw = compiler_input(model_id)
+    assert hash_manifest(raw) == "a9bdcc31a87f7daced274a3f8271683029de83d3b9717223f65757feb22fe6c2"
     intent, references = _video_intent("agnes", "first_frame", with_reference=True)
     preview = await preview_compile(
-        manifest=ModelCapabilityManifest.model_validate(entry.as_dict()),
+        manifest=ModelCapabilityManifest.model_validate(raw),
         invoke_model_value=model_id,
         intent=intent,
         references=references,

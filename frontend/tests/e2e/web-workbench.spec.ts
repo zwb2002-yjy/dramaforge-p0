@@ -35,7 +35,6 @@ const scenarios = [
   ["模型设置", "/settings/models"],
   ["账号", "/settings/account"],
   ["项目模型", `/settings/projects/${PROJECT_ID}`],
-  ["组件预览", "/design-preview"],
   ...["script", "assets", "scenes", "production", "review", "edit"].map((v) => [
     v,
     `/projects/${PROJECT_ID}/${v}`,

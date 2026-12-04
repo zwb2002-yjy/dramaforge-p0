@@ -21,6 +21,7 @@ from app.providers.intents import (
 from app.providers.manifest import ModelCapabilityManifest
 from app.providers.minimax import MiniMaxImageCompiler, MiniMaxRuntime, MiniMaxVideoCompiler
 from app.providers.runtime import CompiledVideoRequest, ProviderResumeToken, ResolvedReference
+from tests.fixtures.compiler_inputs import compiler_input
 
 
 def _manifest(model_id: str, revision: str | None = None) -> ModelCapabilityManifest:
@@ -542,11 +543,7 @@ def test_h3_text_video_rejects_first_frame_and_adaptive_ratio() -> None:
 
 
 def _preview_manifest(model_id: str) -> ModelCapabilityManifest:
-    raw = next(
-        item.as_dict()
-        for item in ModelCatalogLoader().load()
-        if item.identity[2] == model_id and item.as_dict()["lifecycle"] == "preview"
-    )
+    raw = compiler_input(model_id)
     return ModelCapabilityManifest.model_validate(raw)
 
 

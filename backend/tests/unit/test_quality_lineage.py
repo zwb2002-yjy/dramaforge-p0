@@ -282,7 +282,7 @@ async def test_quality_evidence_rejects_other_model_binding(
         session,
         workspace,
         user,
-        model_id="agnes-video-v2.0",
+        model_id="agnes-video-2.5-flash",
         media_type="video",
         purpose="video",
     )

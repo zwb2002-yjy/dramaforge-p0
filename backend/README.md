@@ -56,9 +56,4 @@ ready line, then starts `arq app.workers.<kind>.WorkerSettings`.
 
 ## Quality
 
-The Docker quality gate runs directory and canonical-surface scans, ruff, mypy,
-unit tests, PostgreSQL migration and integration tests, and exports the OpenAPI
-contract before the frontend gate. Provider authority and the generated model-support
-matrix are checked alongside the catalog. The single migration head and the preserved
-model-system/local-media parent chains are documented in
-[DATA_MODEL.md](../docs/DATA_MODEL.md); runtime cutover remains a separate gate.
+See the [development checks](../README.md#开发与验证) for the locked container toolchain. Alembic defines the schema and the API exports the OpenAPI contract.

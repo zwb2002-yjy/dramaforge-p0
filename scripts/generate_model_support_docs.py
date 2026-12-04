@@ -149,7 +149,7 @@ def render_model_support(*, binding_snapshot: Path | None = None) -> str:
         "Generated from `backend/app/providers/model_catalog/` and optional redacted "
         "Binding status.",
         "Provider capabilities are recorded independently of the Workbench product subset.",
-        "A documented preview cannot execute. A verified Binding is workspace-specific.",
+        "A verified Binding and quality evidence are workspace-specific.",
         "",
         "| Provider | Model / revision | Lifecycle | Media | References | Duration | "
         "Resolution / size | Account | Executable | Certified |",
