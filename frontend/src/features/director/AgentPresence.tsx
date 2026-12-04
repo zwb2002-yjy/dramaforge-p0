@@ -1,7 +1,7 @@
 import { Button } from "../../components/ui";
 import { CircleCheck, CirclePause, Radio, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import "./resonance.css";
+import "./scene-discussion.css";
 
 export function AgentPresence({ status, label }: { status: string; label: string }) {
   const [sound, setSound] = useState(false);

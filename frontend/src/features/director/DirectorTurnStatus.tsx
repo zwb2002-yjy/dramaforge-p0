@@ -1,6 +1,6 @@
 import { Disclosure, Button } from "../../components/ui";
 import type { DirectorTurnRead } from "./suggestion-types";
-import { AgentPresence } from "../resonance/AgentPresence";
+import { AgentPresence } from "./AgentPresence";
 
 type DirectorTurnStatusProps = {
   turns: DirectorTurnRead[];

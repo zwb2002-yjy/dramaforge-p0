@@ -6,11 +6,15 @@ import { nodeRunStatusKind } from "../../lib/runLabels";
 import { shotTypeLabel } from "../../lib/shotLabels";
 import type { ShotLite } from "./api";
 
+type TimelineShot = Pick<ShotLite, "id" | "shot_number" | "shot_type" | "duration_seconds"> &
+  Partial<Pick<ShotLite, "formal_keyframe_artifact_id" | "formal_video_artifact_id">>;
+
 type ShotStripProps = {
   projectId?: string;
-  shots: ShotLite[];
+  shots: TimelineShot[];
   selectedShotId: string | null;
   onSelectShot: (shotId: string) => void;
+  label?: string;
   traceByShot?: Record<string, unknown[]>;
   /**
    * V2 Canvas-first (UI-1): compact (default) is a navigation strip —
@@ -45,7 +49,7 @@ const ShotStripCard = memo(function ShotStripCard({
   onSelectShot,
 }: {
   projectId?: string;
-  shot: ShotLite;
+  shot: TimelineShot;
   selected: boolean;
   risk: boolean;
   expanded: boolean;
@@ -57,7 +61,8 @@ const ShotStripCard = memo(function ShotStripCard({
         type="button"
         className={selected ? "active" : undefined}
         aria-current={selected ? "true" : undefined}
-        aria-label={`#${shot.shot_number} ${shotTypeLabel(shot.shot_type)} ${durationLabel(shot.duration_seconds)}`}
+        aria-pressed={selected}
+        aria-label={`第${shot.shot_number}镜 ${shotTypeLabel(shot.shot_type)} ${durationLabel(shot.duration_seconds)}`}
         onClick={() => onSelectShot(shot.id)}
         data-testid={`shot-strip-card-${shot.id}`}
       >
@@ -66,6 +71,7 @@ const ShotStripCard = memo(function ShotStripCard({
             <img
               src={artifactContentUrl(projectId, shot.formal_keyframe_artifact_id)}
               alt={`#${shot.shot_number} 正式关键帧`}
+              loading="lazy"
             />
           ) : (
             <span aria-hidden="true">镜{String(shot.shot_number).padStart(2, "0")}</span>
@@ -99,6 +105,7 @@ export function ShotStrip({
   selectedShotId,
   onSelectShot,
   traceByShot = {},
+  label = "镜头时间条",
   expanded = false,
   onToggleExpanded,
 }: ShotStripProps) {
@@ -113,7 +120,7 @@ export function ShotStrip({
       className={`qc-shot-strip-panel${expanded ? " is-expanded" : " is-compact"}`}
       data-testid="shot-strip-panel"
       data-expanded={expanded ? "true" : "false"}
-      aria-label="镜头时间条"
+      aria-label={label}
     >
       <header className="qc-shot-strip-header">
         <div>

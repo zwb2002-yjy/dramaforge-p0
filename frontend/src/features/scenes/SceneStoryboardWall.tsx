@@ -19,7 +19,7 @@ import {
   type SceneMediaFilter,
 } from "./sceneOverviewState";
 import { SCENE_ACTIVE_REFETCH_MS } from "../production";
-import "../resonance/resonance.css";
+import "../director/scene-discussion.css";
 import "./scene-wall-surface.css";
 
 import { queryKeys } from "../../lib/queryKeys";

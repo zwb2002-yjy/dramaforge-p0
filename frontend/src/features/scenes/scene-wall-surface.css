@@ -10,7 +10,7 @@
    The resonance stylesheet is lazy-loaded with the Scenes route chunk, so it
    arrives *after* the global `styles/index.css`: an override placed there loses
    the cascade regardless of intent. This file is therefore imported by
-   `SceneStoryboardWall` right after `../resonance/resonance.css`, and the
+   `SceneStoryboardWall` right after `../director/scene-discussion.css`, and the
    doubled class raises specificity above `.rs-scene-world .qc-scene-card`
    (0,3,0 > 0,2,0) without `!important`.
 

@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } 
 import { artifactContentUrl } from "../../lib/api";
 import type { ShotLite } from "../shots/api";
 import type { BindingLite } from "../scenes/api";
-import "./resonance.css";
+import "./scene-discussion.css";
 import { DirectorCompanion } from "./DirectorCompanion";
 
 type Props = {
@@ -31,7 +31,7 @@ function position(index: number): Point {
 
 /** Spatial attention is local UI state. Only the explicit request in the
  * existing Director panel can invoke an Agent; these gestures never write facts. */
-export function ResonanceStage({
+export function SceneDiscussionStage({
   projectId,
   shots,
   selectedShotId,
