@@ -1,22 +1,19 @@
-"""Exercise Heavy's Arq CLI and Redis job pipeline with in-memory streams."""
+"""Exercise the heavy worker's Redis job pipeline with in-memory streams."""
 
 from __future__ import annotations
 
 import asyncio
-import sys
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import hiredis
 import pytest
-from arq.cli import cli
 from arq.connections import ArqRedis, RedisSettings
 from arq.constants import in_progress_key_prefix, job_key_prefix
 from arq.jobs import serialize_job
 from arq.utils import timestamp_ms
 from arq.worker import Worker, func
-from click.testing import CliRunner
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 JOB = "node-run:fixture:heavy"
@@ -127,7 +124,7 @@ class _RedisWriter:
         ("cancel", 1, 0, False, asyncio.CancelledError),
     ],
 )
-def test_heavy_cli_reconnects_only_before_sending_job_commands(
+async def test_heavy_worker_reconnects_only_before_sending_job_commands(
     monkeypatch: pytest.MonkeyPatch,
     fault: str,
     dials: int,
@@ -135,7 +132,7 @@ def test_heavy_cli_reconnects_only_before_sending_job_commands(
     completed: bool,
     failure: type[BaseException] | None,
 ) -> None:
-    from app.workers import heavy, jobs
+    from app.workers import heavy, jobs, supervisor
 
     wire = _RedisWire(fault)
     calls: list[tuple[str, int, str]] = []
@@ -163,17 +160,21 @@ def test_heavy_cli_reconnects_only_before_sending_job_commands(
     monkeypatch.setattr(jobs, "record_ready", ready)
     monkeypatch.setattr(heavy.WorkerSettings, "redis_settings", RedisSettings(database=14))
     monkeypatch.setattr(heavy.WorkerSettings, "functions", [func(local_job, name="local_job")])
-    monkeypatch.setattr(heavy.WorkerSettings, "on_shutdown", AsyncMock())
-    monkeypatch.setattr(heavy.WorkerSettings, "handle_signals", False, raising=False)
-    monkeypatch.setattr(heavy.WorkerSettings, "max_burst_jobs", 1, raising=False)
     monkeypatch.setattr(Worker, "_poll_iteration", poll_one_job)
     monkeypatch.setattr(asyncio, "open_connection", wire.open_connection)
-    monkeypatch.setattr("arq.cli.logging.config.dictConfig", Mock())
-    monkeypatch.setattr(sys, "path", sys.path.copy())
 
-    with asyncio.Runner() as runner:
-        runner.get_loop()
-        result = CliRunner().invoke(cli, ["app.workers.heavy.WorkerSettings", "--burst"])
+    worker = supervisor.create_workers()["worker-heavy"]
+    worker.burst = True
+    worker.max_burst_jobs = 1
+    try:
+        if failure is None:
+            await worker.async_run()
+        else:
+            with pytest.raises(failure) as raised:
+                await worker.async_run()
+            assert raised.value is outcomes[0]
+    finally:
+        await worker.close()
 
     ready.assert_called_once_with("worker-heavy")
     assert wire.commands.count((b"PING",)) == 1
@@ -184,13 +185,10 @@ def test_heavy_cli_reconnects_only_before_sending_job_commands(
     assert wire.commands.count((b"INCRBY", ("arq:retry:" + JOB).encode(), b"1")) == job_reads
     assert calls == ([(JOB, 1, NODE_RUN)] if completed else [])
     if failure is None:
-        assert result.exit_code == 0, result.output
         assert outcomes == []
     else:
         assert len(outcomes) == 1
         assert isinstance(outcomes[0], failure)
-        if failure is not asyncio.CancelledError:
-            assert result.exception is outcomes[0]
 
 
 async def test_heavy_tcp_pool_preserves_redis_options_and_limit() -> None:

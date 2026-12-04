@@ -1,49 +1,98 @@
-"""Run all queues and the outbox dispatcher under a single Compose service."""
+"""Run three independent ARQ workers and the dispatcher on one event loop."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 import signal
-import sys
-from contextlib import suppress
-from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from arq.worker import Worker
 
 ROLES = ("dispatcher", "worker-default", "worker-heavy", "worker-director")
+HEARTBEAT_INTERVAL_SECONDS = 10
+
+logger = logging.getLogger(__name__)
+
+
+def create_workers() -> dict[str, Worker]:
+    from arq.worker import create_worker
+
+    from app.workers.default import WorkerSettings as Default
+    from app.workers.director import WorkerSettings as Director
+    from app.workers.heavy import WorkerSettings as Heavy
+
+    workers = {
+        role: create_worker(
+            dict(vars(settings)),
+            handle_signals=False,
+            health_check_interval=HEARTBEAT_INTERVAL_SECONDS,
+        )
+        for role, settings in zip(ROLES[1:], (Default, Heavy, Director), strict=True)
+    }
+    if len({worker.queue_name for worker in workers.values()}) != len(workers):
+        raise ValueError("Worker queues must have distinct names")
+    return workers
+
+
+async def supervise(workers: dict[str, Worker], stop: asyncio.Event) -> int:
+    from app.runtime.resources import close_runtime_resources
+    from app.shared.runtime_admission import clear_ready
+    from app.workers.dispatcher import run_forever
+
+    tasks = {"dispatcher": asyncio.create_task(run_forever(), name="dispatcher")}
+    tasks.update({
+        role: asyncio.create_task(worker.async_run(), name=role)
+        for role, worker in workers.items()
+    })
+    stopping = asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait([stopping, *tasks.values()], return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        try:
+            for role in tasks:
+                clear_ready(role)
+        finally:
+            stopping.cancel()
+            for task in tasks.values():
+                task.cancel()
+            results = await asyncio.gather(stopping, *tasks.values(), return_exceptions=True)
+            # ARQ settles in-flight jobs and closes each worker's Redis pool.
+            # Jobs can use shared HTTP and enqueue pools through that cleanup.
+            try:
+                closures = await asyncio.gather(
+                    *(worker.close() for worker in workers.values()), return_exceptions=True,
+                )
+            finally:
+                await close_runtime_resources()
+
+    failed = not stop.is_set()
+    for role, result in zip(tasks, results[1:], strict=True):
+        if isinstance(result, Exception):
+            failed = True
+            logger.error("%s stopped unexpectedly", role, exc_info=result)
+    for role, result in zip(workers, closures, strict=True):
+        if isinstance(result, Exception):
+            failed = True
+            logger.error("%s failed to close", role, exc_info=result)
+    return int(failed)
 
 
 async def run() -> int:
-    stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    for signum in (signal.SIGTERM, signal.SIGINT):
+    stop = asyncio.Event()
+    signals = (signal.SIGTERM, signal.SIGINT)
+    for signum in signals:
         loop.add_signal_handler(signum, stop.set)
-
-    children: dict[str, asyncio.subprocess.Process] = {}
-    waits: list[asyncio.Task[int]] = []
-    stopping = asyncio.create_task(stop.wait())
     try:
-        for role in ROLES:
-            if stop.is_set():
-                return 0
-            if role == "dispatcher":
-                args = [sys.executable, "-m", "app.workers.dispatcher"]
-            else:
-                module = f"app.workers.{role.removeprefix('worker-')}.WorkerSettings"
-                args = [str(Path(sys.executable).with_name("arq")), module]
-            child = await asyncio.create_subprocess_exec(*args)
-            children[role] = child
-            waits.append(asyncio.create_task(child.wait()))
-
-        await asyncio.wait([stopping, *waits], return_when=asyncio.FIRST_COMPLETED)
-        return 0 if stop.is_set() else 1
+        return await supervise(create_workers(), stop)
     finally:
-        stopping.cancel()
-        for role, child in children.items():
-            if child.returncode is None:
-                with suppress(ProcessLookupError):
-                    # asyncio.run unwinds the dispatcher's tasks on SIGINT.
-                    child.send_signal(signal.SIGINT if role == "dispatcher" else signal.SIGTERM)
-        await asyncio.gather(stopping, *waits, return_exceptions=True)
+        for signum in signals:
+            loop.remove_signal_handler(signum)
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(run()))
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    raise SystemExit(asyncio.run(run()))

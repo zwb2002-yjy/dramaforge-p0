@@ -24,7 +24,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 默认网关监听本机 8080。从工作台创建第一个 Owner 账号，之后由机构管理成员。检查网关用 `/gateway-health`，检查 API 和数据库用 `/health`。浏览器和 Nginx 共用一个入口。部署外部 HTTPS 时使用反向代理，并设置实际的 `DRAMAFORGE_PUBLIC_ORIGIN`、`APP_ENV=production` 和 `SESSION_COOKIE_SECURE=true`。
 
-默认 Compose 启动七个服务。PostgreSQL 在同一实例中为工作台和 LiteLLM 创建独立数据库及账号。API 启动前运行迁移与模型目录同步，Worker 在 API 就绪后启动任务分发与三个队列。只有前端网关发布宿主机端口。文本上游通过内部 LiteLLM 接入，部署时按受信网络配置放行。[Proxy 配置](infra/litellm/README.md)
+默认 Compose 启动七个服务。PostgreSQL 在同一实例中为工作台和 LiteLLM 创建独立数据库及账号。API 启动前运行迁移与模型目录同步。Worker 在一个 Python 进程中运行任务分发和三个独立队列，各队列保留并发与心跳设置。只有前端网关发布宿主机端口。文本上游通过内部 LiteLLM 接入，部署时按受信网络配置放行。[Proxy 配置](infra/litellm/README.md)
 
 并行试用须使用独立目录、Compose 项目名、网关端口、镜像标签和数据卷。例如在新目录设置 `DRAMAFORGE_PORT=18080` 和独立的 `DRAMAFORGE_BACKEND_IMAGE`、`DRAMAFORGE_FRONTEND_IMAGE`、`DRAMAFORGE_PROXY_IMAGE` 后，以 `docker compose -p dramaforge-trial` 指定试用实例。保管好该实例生成的 .env、加密密钥及备份密码。
 

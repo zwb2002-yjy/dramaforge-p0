@@ -25,7 +25,6 @@ from app.director.wakeup import process_director_wakeup
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
-from app.runtime.resources import shutdown_runtime_resources
 from app.shared.db import get_session_factory
 from app.shared.model_registry import load_all_models
 from app.shared.runtime_admission import record_ready, require_new_work
@@ -278,8 +277,6 @@ async def hold_director_job(ctx: dict[str, Any], *args: object) -> dict[str, str
 
 
 class WorkerSettings:
-    on_shutdown = shutdown_runtime_resources
-
     _normal_jobs = [
         execute_director_wakeup,
         execute_director_runtime_wakeup,
