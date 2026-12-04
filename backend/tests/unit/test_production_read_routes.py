@@ -10,6 +10,7 @@ from app.execution.shot_pipeline import SHOT_NODES
 from app.main import create_app
 from app.shared.db import get_session
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from tests.unit.test_production_bounded_reads import add_run
 from tests.unit.test_scene_workspace_snapshot import _make_env, _seed
 
@@ -24,11 +25,13 @@ async def http_env():
     other_run = await add_run((engine, session, foreign, other_project, other_shot))
     other_workspace = Workspace(owner_user_id=user.id, name="Another owned workspace")
     session.add(other_workspace)
-    await session.flush()
+    await session.commit()
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
     app = create_app(get_settings())
 
     async def get_test_session():
-        yield session
+        async with sessions() as request_session:
+            yield request_session
 
     app.dependency_overrides[get_session] = get_test_session
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
