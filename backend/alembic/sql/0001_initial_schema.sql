@@ -268,22 +268,32 @@ CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, 
         access->>'content_hash' IS NULL AND p_selection->>'content_hash'=p_selection->>'origin_snapshot_hash'
       ELSE p_selection->>'content_hash'=access->>'content_hash' AND EXISTS (
         SELECT 1 FROM public.library_search_chunks chunk
-        WHERE chunk.id::text=access->>'chunk_id' AND chunk.owner_id=scope.owner_user_id
+        WHERE chunk.id::text=access->>'chunk_id'
           AND chunk.kind=access->>'source_kind' AND chunk.source_id::text=access->>'doc_id'
           AND chunk.revision_id::text=access->>'revision_id'
           AND chunk.content_hash=access->>'content_hash'
-          AND (chunk.project_id=scope.id AND access->>'scope'='project'
+          AND (chunk.project_id=scope.id AND chunk.owner_id=scope.owner_user_id
+                 AND access->>'scope'='project'
             OR chunk.project_id IS NULL AND access->>'scope'='institution')
       ) END
       AND CASE access->>'source_kind'
       WHEN 'knowledge' THEN access->>'scope'='institution' AND EXISTS (
         SELECT 1 FROM public.knowledge_entries item
+        JOIN public.users owner ON owner.id=item.owner_user_id
         JOIN public.knowledge_revisions revision ON revision.entry_id=item.id
           AND revision.owner_user_id=item.owner_user_id
-        WHERE item.id::text=access->>'doc_id' AND item.owner_user_id=scope.owner_user_id
+        WHERE item.id::text=access->>'doc_id'
           AND revision.id::text=access->>'revision_id'
+          AND (item.owner_user_id=scope.owner_user_id OR (
+            access->>'chunk_id' IS NOT NULL AND revision.publication_status='published'
+          ))
+          AND (access->>'chunk_id' IS NULL OR EXISTS (
+            SELECT 1 FROM public.library_search_chunks chunk
+            WHERE chunk.id::text=access->>'chunk_id' AND chunk.owner_id=item.owner_user_id
+          ))
           AND (NOT p_live OR (
-            item.allow_ai AND item.publication_status<>'withdrawn'
+            owner.is_active AND item.allow_ai AND item.publication_status='published'
+            AND revision.publication_status='published'
             AND item.current_revision_id=revision.id
             AND revision.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
             AND NOT EXISTS (
@@ -300,11 +310,17 @@ CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, 
       )
       WHEN 'public_asset' THEN access->>'scope'='institution' AND EXISTS (
         SELECT 1 FROM public.public_asset_publications publication
+        JOIN public.users owner ON owner.id=publication.owner_user_id
         JOIN public.assets item ON item.id=publication.source_asset_id
           AND item.project_id=publication.source_project_id
-        WHERE publication.id::text=access->>'doc_id' AND publication.owner_user_id=scope.owner_user_id
+        WHERE publication.id::text=access->>'doc_id'
           AND publication.source_asset_version_id::text=access->>'revision_id'
-          AND (NOT p_live OR (item.allow_ai AND publication.status='available'))
+          AND (publication.owner_user_id=scope.owner_user_id OR access->>'chunk_id' IS NOT NULL)
+          AND (access->>'chunk_id' IS NULL OR EXISTS (
+            SELECT 1 FROM public.library_search_chunks chunk
+            WHERE chunk.id::text=access->>'chunk_id' AND chunk.owner_id=publication.owner_user_id
+          ))
+          AND (NOT p_live OR (owner.is_active AND item.allow_ai AND publication.status='available'))
       )
       WHEN 'project_file' THEN access->>'scope'='project' AND EXISTS (
         SELECT 1 FROM public.project_files item
@@ -746,12 +762,12 @@ BEGIN
   ) OR EXISTS (
     SELECT 1 FROM app.context_logical_source_access(artifacts) logical
     JOIN public.knowledge_entries entry ON entry.id::text=logical.access->>'doc_id'
-      AND entry.owner_user_id=p_actor
     JOIN public.knowledge_revisions revision ON revision.entry_id=entry.id
       AND revision.owner_user_id=entry.owner_user_id
     JOIN public.knowledge_source_links link ON link.knowledge_revision_id=revision.id
       AND link.owner_user_id=entry.owner_user_id
     WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='knowledge'
+      AND logical.access->>'scope'='institution'
       AND link.project_id=project.id
   ) ORDER BY project.id FOR SHARE;
 
@@ -769,7 +785,8 @@ BEGIN
   ) OR EXISTS (
     SELECT 1 FROM app.context_logical_source_access(artifacts) logical
     WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='public_asset'
-      AND logical.access->>'doc_id'=publication.id::text AND publication.owner_user_id=p_actor
+      AND logical.access->>'scope'='institution'
+      AND logical.access->>'doc_id'=publication.id::text
   ) ORDER BY publication.id FOR SHARE;
   PERFORM item.id FROM public.assets item WHERE EXISTS (
     SELECT 1 FROM app.context_logical_source_access(artifacts) logical
@@ -780,7 +797,7 @@ BEGIN
         SELECT 1 FROM public.public_asset_publications publication
         WHERE publication.id::text=logical.access->>'doc_id'
           AND publication.source_asset_id=item.id AND publication.source_project_id=item.project_id
-          AND publication.owner_user_id=p_actor
+          AND logical.access->>'scope'='institution'
       ))
     )
   ) ORDER BY item.id FOR SHARE;
@@ -816,7 +833,7 @@ BEGIN
   ) OR EXISTS (SELECT 1 FROM app.context_logical_source_access(artifacts) logical
     WHERE logical.access->>'knowledge_entry_id'=entry.id::text
       OR (logical.access->>'kind'='library' AND logical.access->>'source_kind'='knowledge'
-        AND logical.access->>'doc_id'=entry.id::text AND entry.owner_user_id=p_actor))
+        AND logical.access->>'scope'='institution' AND logical.access->>'doc_id'=entry.id::text))
   ORDER BY entry.id FOR SHARE;
   PERFORM ref.id FROM public.project_knowledge_references ref WHERE EXISTS (
     SELECT 1 FROM public.artifact_source_uses edge

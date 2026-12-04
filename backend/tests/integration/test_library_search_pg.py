@@ -1,12 +1,15 @@
 """Search the new library through a disposable migrated PostgreSQL database."""
 
+import json
 from collections.abc import Sequence
 from uuid import uuid4
 
-from app.access.models import User, Workspace
+from app.access.models import Project, User, Workspace
 from app.assets.library_models import LibrarySearchChunk, LibrarySearchEmbedding
 from app.assets.library_service import LibraryService
+from app.assets.source_permissions import SourcePermissions
 from app.assets.source_retrieval import SourceRetrieval
+from app.shared.production_source_evidence import LibraryContextAccess, MediaContextSourceGrant
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
@@ -157,6 +160,73 @@ async def test_late_semantic_passage_is_indexed_across_read_only_sessions():
             stored = await session.scalar(select(func.count()).select_from(LibrarySearchEmbedding))
             assert stored is not None and stored > 128
             assert await session.get(LibrarySearchEmbedding, (target_id, embedding.model_key))
+    finally:
+        await engine.dispose()
+        await _drop_database(dbname)
+
+
+async def test_shared_knowledge_is_rechecked_in_other_owners_production_context():
+    dbname = f"library_sharing_{uuid4().hex[:12]}"
+    await _create_database(dbname)
+    engine = create_async_engine(_async_url(dbname))
+    try:
+        _alembic(dbname)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            owner, reader = [
+                User(email=f"library-share-{uuid4()}@example.test", display_name=name,
+                     password_hash="x")
+                for name in ("馆员", "编剧")
+            ]
+            session.add_all([owner, reader])
+            await session.flush()
+            source, target = [
+                Workspace(name=name, owner_user_id=actor.id)
+                for name, actor in [("馆藏", owner), ("制作", reader)]
+            ]
+            session.add_all([source, target])
+            await session.flush()
+            consumer = Project(
+                workspace_id=target.id, name="制作项目", aspect_ratio="16:9", budget_limit=0,
+            )
+            session.add(consumer)
+            await session.flush()
+            library = LibraryService(session, actor=owner, workspace_id=source.id)
+            document = await library.save_knowledge(
+                title="机构石桥史料", text="两次维修的是同一座石桥。", request_key="share",
+            )
+            lookup = SourceRetrieval(
+                session, actor_id=reader.id, workspace_id=target.id, project_id=consumer.id,
+            )
+            [hit] = await lookup.search("石桥", scope="institution", audience="director")
+            assert hit.source_id == document.source_id
+            frozen = MediaContextSourceGrant(
+                origin_turn_id=uuid4(), origin_snapshot_hash="a" * 64,
+                content_hash=hit.content_hash, input_role="context:0", source_revisions={},
+                access=LibraryContextAccess(
+                    source_kind="knowledge", scope="institution", doc_id=hit.source_id,
+                    revision_id=hit.revision_id, chunk_id=hit.chunk_id,
+                    content_hash=hit.content_hash,
+                ),
+            )
+
+            async def allowed(*, live: bool):
+                return await session.scalar(text("""
+                    SELECT app.context_library_matches(
+                        :consumer, CAST(:selection AS jsonb), :live, ARRAY['creation','export']
+                    )
+                """), {
+                    "consumer": consumer.id,
+                    "selection": json.dumps(frozen.model_dump(mode="json")),
+                    "live": live,
+                })
+
+            assert await allowed(live=True)
+            await SourcePermissions(session, owner).put(
+                "knowledge", document.source_id, allow_ai=False,
+            )
+            assert await lookup.search("石桥", scope="institution", audience="director") == []
+            assert not await allowed(live=True)
+            assert await allowed(live=False)
     finally:
         await engine.dispose()
         await _drop_database(dbname)
