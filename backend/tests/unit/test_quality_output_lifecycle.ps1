@@ -482,18 +482,19 @@ try {
     $sourceId = 'a' * 40
     $global:InstallerBackendId = 'sha256:' + ('b' * 64)
     $global:InstallerFrontendId = 'sha256:' + ('f' * 64)
+    $global:InstallerProxyId = 'sha256:' + ('c' * 64)
     $global:InstallerSourceId = $sourceId
     $global:InstallerCalls = [Collections.Generic.List[string]]::new()
     $global:InstallerFailure = ''
     Set-Content -LiteralPath (Join-Path $installRoot 'release.env') -Value @(
         'DRAMAFORGE_VERSION=fixture', "DRAMAFORGE_SOURCE_COMMIT=$sourceId",
-        'DRAMAFORGE_BACKEND_IMAGE=backend:fixture', 'DRAMAFORGE_FRONTEND_IMAGE=frontend:fixture',
-        "DRAMAFORGE_BACKEND_IMAGE_ID=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE_ID=$global:InstallerFrontendId")
-    New-Item -ItemType Directory -Path (Join-Path $installRoot 'scripts'), (Join-Path $installRoot 'infra/litellm') -Force | Out-Null
+        'DRAMAFORGE_BACKEND_IMAGE=backend:fixture', 'DRAMAFORGE_FRONTEND_IMAGE=frontend:fixture', 'DRAMAFORGE_PROXY_IMAGE=proxy:fixture',
+        "DRAMAFORGE_BACKEND_IMAGE_ID=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE_ID=$global:InstallerFrontendId", "DRAMAFORGE_PROXY_IMAGE_ID=$global:InstallerProxyId")
+    New-Item -ItemType Directory -Path (Join-Path $installRoot 'scripts'), (Join-Path $installRoot 'infra/litellm'), (Join-Path $installRoot 'infra/postgres') -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $installRoot 'docker-compose.yml') -Value 'name: fixture'
     foreach ($member in @('release-manifest.json', '.env.example', 'docker-compose.offline.yml', 'images.tar.gz',
         'scripts/release_contract.py', 'scripts/maintenance_cold_backup.py', 'scripts/upgrade_release.py', 'scripts/p0_backup_restore.py', 'scripts/evidence_context.py',
-        'infra/litellm/config.yaml', 'infra/litellm/proxy_policy.py', 'infra/litellm/context_budget.py', 'infra/litellm/transport_policy.py', 'infra/litellm/bootstrap_keys.py')) {
+        'infra/litellm/config.yaml', 'infra/litellm/proxy_policy.py', 'infra/litellm/context_budget.py', 'infra/litellm/transport_policy.py', 'infra/postgres/init.sql')) {
         Set-Content -LiteralPath (Join-Path $installRoot $member) -Value 'fixture'
     }
     $checksums = Get-ChildItem -LiteralPath $installRoot -Recurse -File -Force | ForEach-Object {
@@ -511,7 +512,7 @@ try {
         if ($command.StartsWith('image inspect ')) {
             if ($global:InstallerFailure -eq 'missing-image') { $global:LASTEXITCODE = 8; return }
             $backend = $args[-1] -in @('backend:fixture', $global:InstallerBackendId)
-            $id = if ($backend) { $global:InstallerBackendId } else { $global:InstallerFrontendId }
+            $id = if ($backend) { $global:InstallerBackendId } elseif ($args[-1] -in @('proxy:fixture', $global:InstallerProxyId)) { $global:InstallerProxyId } else { $global:InstallerFrontendId }
             if ($global:InstallerFailure -eq 'wrong-image') { $id = 'sha256:' + ('e' * 64) }
             "$id $global:InstallerSourceId fixture"
             return
@@ -523,17 +524,18 @@ try {
             if ($global:InstallerFailure -eq 'wrong-manifest') { $global:LASTEXITCODE = 10 }
             return
         }
-        if ($command -match ' --profile maintenance config --format json$') { '{}'; return }
+        if ($command -match ' config --format json$') { '{}'; return }
         if ($args[0] -eq 'run' -and '--check-compose' -in $args) {
-            if ($args[7] -cne $global:InstallerBackendId -or $args[-1] -cne $global:InstallerFrontendId) {
+            if ($args[7] -cne $global:InstallerBackendId -or $args[-3] -cne $global:InstallerFrontendId -or $args[-1] -cne $global:InstallerProxyId) {
                 throw 'Installer checked Compose using the wrong images.'
             }
             if ($global:InstallerFailure -eq 'wrong-config') { $global:LASTEXITCODE = 9 }
             return
         }
-        if ($command -match ' up -d --no-build --pull never$') {
+        if ($command -match ' up -d --no-build --pull never --wait --wait-timeout 180$') {
             if ($env:DRAMAFORGE_BACKEND_IMAGE -cne $global:InstallerBackendId -or
-                $env:DRAMAFORGE_FRONTEND_IMAGE -cne $global:InstallerFrontendId) {
+                $env:DRAMAFORGE_FRONTEND_IMAGE -cne $global:InstallerFrontendId -or
+                $env:DRAMAFORGE_PROXY_IMAGE -cne $global:InstallerProxyId) {
                 throw 'Installer attempted startup with unverified image values.'
             }
         }
@@ -560,7 +562,7 @@ try {
     } finally { Pop-Location }
     $updated = Get-Content -LiteralPath $envPath
     foreach ($line in @('SESSION_SECRET=synthetic-secret', 'DRAMAFORGE_VERSION=fixture', "DRAMAFORGE_SOURCE_COMMIT=$sourceId",
-        "DRAMAFORGE_BACKEND_IMAGE=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE=$global:InstallerFrontendId")) {
+        "DRAMAFORGE_BACKEND_IMAGE=$global:InstallerBackendId", "DRAMAFORGE_FRONTEND_IMAGE=$global:InstallerFrontendId", "DRAMAFORGE_PROXY_IMAGE=$global:InstallerProxyId")) {
         if ($line -notin $updated) { throw 'Installer lost settings or release identity.' }
     }
     if (@(Get-ChildItem -LiteralPath $installRoot -Filter '.env.updating.*' -Force).Count) { throw 'Installer retained temporary secrets.' }
