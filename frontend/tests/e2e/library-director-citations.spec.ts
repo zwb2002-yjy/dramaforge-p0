@@ -81,6 +81,7 @@ test("uploaded Chinese sources lead to exact Director citations with internal so
           permission,
           status: "published",
           version: 2,
+          permission_revision: 1,
           has_original: true,
           media_type: "text/plain",
           can_edit: true,
@@ -313,7 +314,6 @@ test("uploaded Chinese sources lead to exact Director citations with internal so
     planned_episode_count: null,
     provider_dispatch_frozen: false,
     version: 1,
-    permission_revision: 1,
     creative_profile: {
       id: "profile-professional",
       project_id: PROJECT_ID,
