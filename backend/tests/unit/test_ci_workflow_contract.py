@@ -291,7 +291,7 @@ def test_litellm_isolated_integration_reuses_built_environment_without_network_s
     services = yaml.safe_load(quality_compose.read_text(encoding="utf-8"))["services"]
     integration = services["litellm-integration-quality"]
     assert integration["image"] == services["backend-quality"]["image"]
-    assert integration["network_mode"] == "service:litellm-policy-network-quality"
+    assert integration["network_mode"] == "service:litellm-policy-quality"
     command = integration["command"]
     assert command[:2] == ["sh", "-c"]
     assert "cd /workspace/backend;" in command[2]

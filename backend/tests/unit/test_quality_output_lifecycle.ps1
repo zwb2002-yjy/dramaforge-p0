@@ -8,6 +8,7 @@ if ($Scenario) {
     $env:COMPOSE_PROJECT_NAME = 'df-quality-lifecycle-test'
     $env:QUALITY_BACKEND_IMAGE = 'prior-backend'
     $env:QUALITY_FRONTEND_IMAGE = 'prior-frontend'
+    $env:QUALITY_PROXY_IMAGE = 'prior-proxy'
     $env:QUALITY_CONTRACT_DIR = Join-Path $ScenarioRoot 'tmp/output'
     $global:QualityLifecycleOutputPath = $env:QUALITY_CONTRACT_DIR
     $global:QualityLifecycleCallsPath = Join-Path $ScenarioRoot 'calls.txt'
@@ -105,6 +106,7 @@ if ($Scenario) {
     if ($Scenario.StartsWith('smoke-')) {
         $env:QUALITY_BACKEND_IMAGE = 'sha256:' + ('a' * 64)
         $env:QUALITY_FRONTEND_IMAGE = 'sha256:' + ('b' * 64)
+        $env:QUALITY_PROXY_IMAGE = 'sha256:' + ('d' * 64)
         $spec = 'frontend/tests/institution/journey.spec.ts'
         New-Item -ItemType Directory -Path (Join-Path $ScenarioRoot 'frontend/tests/institution') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $ScenarioRoot $spec) -Value '// fixture'
@@ -238,11 +240,13 @@ if ($Scenario) {
             }
             if ($args[0] -eq 'build') {
                 $root = Join-Path $global:QualityLifecycleOutputPath 'candidate-source'
-                if ($args[-1] -cne $root -or "org.opencontainers.image.revision=$global:QualityLifecycleCandidate" -notin $args -or
+                $proxy = $command -match 'infra[\\/]litellm[\\/]Dockerfile'
+                $context = if ($proxy) { Join-Path $root 'infra/litellm' } else { $root }
+                if ($args[-1] -cne $context -or "org.opencontainers.image.revision=$global:QualityLifecycleCandidate" -notin $args -or
                     (Get-Content -LiteralPath (Join-Path $root 'input.txt')) -cne 'candidate bytes' -or
                     (Test-Path -LiteralPath (Join-Path $root '.env'))) { throw 'Candidate build consumed caller content.' }
                 $iidIndex = [Array]::IndexOf($args, '--iidfile')
-                $digit = if ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
+                $digit = if ($proxy) { 'd' } elseif ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
                 Set-Content -LiteralPath $args[$iidIndex + 1] -Value ('sha256:' + ($digit * 64)) -NoNewline
                 return
             }
@@ -268,8 +272,8 @@ if ($Scenario) {
                 Set-Content -LiteralPath (Join-Path $env:QUALITY_CONTRACT_DIR 'openapi.json') -Value '{}'
             }
             if ($command -match ' exec -T institution-api-quality ') {
-                if ($command -notmatch 'dramaforge_director_checkpoint' -or $command -notmatch 'rolbypassrls') {
-                    throw 'Candidate omitted the application and checkpoint role checks.'
+                if ($command -notmatch 'pg_has_role' -or $command -notmatch 'has_database_privilege') {
+                    throw 'Candidate omitted the database ownership and isolation checks.'
                 }
                 if ($global:QualityLifecycleScenario -eq 'candidate-db-failed') { $global:LASTEXITCODE = 37 }
                 else { '{"role":"fixture"}' }
@@ -321,7 +325,8 @@ if ($Scenario) {
             $iidIndex = [Array]::IndexOf($args, '--iidfile')
             if ($iidIndex -lt 0) { throw 'A build must return its own immutable image ID.' }
             if ("org.opencontainers.image.revision=$('f' * 40)" -notin $args) { throw 'Default Full did not bind caller HEAD.' }
-            $digit = if ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
+            $digit = if ($command -match 'infra[\\/]litellm[\\/]Dockerfile') { 'd' }
+                elseif ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
             $identity = if ($global:QualityLifecycleScenario -eq 'invalid-id') { 'not-an-image' } else { 'sha256:' + ($digit * 64) }
             Set-Content -LiteralPath $args[$iidIndex + 1] -Value $identity -NoNewline
             Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'openapi.json') -Value '{}'
@@ -360,7 +365,8 @@ if ($Scenario) {
     if ($Scenario.StartsWith('candidate-')) {
         $candidate = if ($Scenario -eq 'candidate-missing') { 'c' * 40 } else { $global:QualityLifecycleCandidate }
         & (Join-Path $ScenarioRoot 'scripts/run_quality_in_docker.ps1') -Stage Full -Candidate $candidate
-        if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend') {
+        if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend' -or
+            $env:QUALITY_PROXY_IMAGE -ne 'prior-proxy') {
             throw 'Candidate did not restore caller image configuration.'
         }
         exit $LASTEXITCODE
@@ -397,7 +403,8 @@ if ($Scenario) {
     $runner = Join-Path $ScenarioRoot 'scripts/run_quality_in_docker.ps1'
     if ($Scenario -eq 'keep') { & $runner -Stage Full -KeepArtifacts }
     else { & $runner -Stage Full }
-    if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend') {
+    if ($env:QUALITY_BACKEND_IMAGE -ne 'prior-backend' -or $env:QUALITY_FRONTEND_IMAGE -ne 'prior-frontend' -or
+        $env:QUALITY_PROXY_IMAGE -ne 'prior-proxy') {
         throw 'Caller image configuration was not restored.'
     }
     exit $LASTEXITCODE

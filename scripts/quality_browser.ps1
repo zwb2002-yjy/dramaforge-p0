@@ -78,8 +78,7 @@ function Start-QualityInstitution([string[]]$Compose, [string]$Project, [string]
         upstream = $up + 'institution-upstream-quality'
         proxy = $up + 'institution-litellm-quality'
         gateway = $once + 'institution-gateway-bootstrap-quality'
-        institution_start = $up + @('institution-api-quality', 'institution-dispatcher-quality',
-            'institution-worker-default-quality', 'institution-worker-director-quality', 'institution-worker-heavy-quality')
+        institution_start = $up + @('institution-api-quality', 'institution-worker-quality')
     }
     foreach ($name in $commands.Keys) {
         $Stages[$name] = Invoke-QualityBrowserCompose $Compose $commands[$name] $Log
@@ -95,16 +94,17 @@ import json
 from os import environ
 import psycopg
 
-checks = {}
-for key, role in (("DATABASE_URL", "dramaforge_app"),
-                  ("DIRECTOR_CHECKPOINT_DATABASE_URL", "dramaforge_director_checkpoint")):
-    url = environ[key].replace("postgresql+asyncpg://", "postgresql://", 1)
-    with psycopg.connect(url) as db:
-        row = db.execute("""SELECT current_user, current_database(), rolsuper, rolbypassrls
-                            FROM pg_roles WHERE rolname = current_user""").fetchone()
-        if row != (role, "dramaforge_institution", False, False):
-            raise RuntimeError("Institution database role or RLS boundary differs")
-    checks[key] = {"role": row[0], "database": row[1], "superuser": row[2], "bypass_rls": row[3]}
+url = environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+with psycopg.connect(url) as db:
+    row = db.execute("""SELECT current_user, current_database(), rolsuper OR rolcreatedb OR rolcreaterole,
+                         pg_has_role(current_user, datdba, 'MEMBER'),
+                         has_database_privilege(current_user, 'litellm_institution', 'CONNECT')
+                         FROM pg_roles, pg_database
+                         WHERE rolname = current_user AND datname = current_database()""").fetchone()
+    if row != ("dramaforge_app", "dramaforge_institution", False, True, False):
+        raise RuntimeError("Institution fixture database ownership differs")
+checks = {"role": row[0], "database": row[1], "cluster_admin": row[2], "database_owner": row[3],
+          "proxy_access": row[4]}
 print(json.dumps(checks))
 '@
     $Stages.institution_db_role = Invoke-QualityBrowserCompose $Compose @('exec', '-T', 'institution-api-quality',
@@ -122,7 +122,8 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
     if (Test-Path -LiteralPath $output) { throw 'Browser attempt output already exists.' }
     New-Item -ItemType Directory -Path $output | Out-Null
     $attempt = [ordered]@{ number = $Number; project = $scope; output = $folder; stages = [ordered]@{};
-        image_ids = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE };
+        image_ids = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE;
+            proxy = $env:QUALITY_PROXY_IMAGE };
         browser_started = $false; browser_exit = $null; browser_last_line = $null; passed = 0; container = $null;
         memory_checks = @(); environment_reasons = @(); cleanup_exit = $null; outcome = 'execution_failed'; exit = 1 }
     $priorOutput = $env:QUALITY_CONTRACT_DIR
@@ -240,7 +241,8 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
 function Invoke-QualityBrowserGroup([string]$Kind, [string]$Project, [string]$SourceRoot,
     [string]$OutputRoot, [string]$CallerRoot, [string]$CallerHead, [string[]]$Command = @()) {
     $attempts = @()
-    $images = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE }
+    $images = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE;
+        proxy = $env:QUALITY_PROXY_IMAGE }
     foreach ($number in 1, 2) {
         if ($number -eq 2) {
             $caller = @{ head = $CallerHead }
@@ -250,7 +252,8 @@ function Invoke-QualityBrowserGroup([string]$Kind, [string]$Project, [string]$So
                     caller_state_error = $_.Exception.Message; retry_caller = $caller }
             }
         }
-        if ($env:QUALITY_BACKEND_IMAGE -cne $images.backend -or $env:QUALITY_FRONTEND_IMAGE -cne $images.frontend) {
+        if ($env:QUALITY_BACKEND_IMAGE -cne $images.backend -or $env:QUALITY_FRONTEND_IMAGE -cne $images.frontend -or
+            $env:QUALITY_PROXY_IMAGE -cne $images.proxy) {
             return @{ outcome = 'image_identity_changed'; exit = 1; attempts = $attempts;
                 image_state_error = 'Frozen browser image IDs changed before retry.'; image_ids = $images }
         }

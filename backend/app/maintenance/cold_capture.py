@@ -82,7 +82,7 @@ async def capture(spec: dict[str, Any]) -> dict[str, Any]:
     if not any(repo.path.iterdir()):
         repo.initialize_empty()
     primary = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
-    checkpoint = os.environ["MAINTENANCE_CHECKPOINT_DATABASE_URL"]
+    checkpoint = primary
     proxy = os.environ["MAINTENANCE_PROXY_DATABASE_URL"]
     endpoint = urlsplit(os.environ["MINIO_ENDPOINT"])
     if (

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 import yaml
@@ -23,22 +23,26 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_compose_director_healthcheck_is_lean() -> None:
+def test_compose_runs_healthcheck_with_the_worker_supervisor() -> None:
     services = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())["services"]
-    director = services["worker-director"]
-    assert director["healthcheck"] == {
-        "test": ["CMD", "python", "-m", "app.workers.healthcheck"],
-        "interval": "15s",
-        "timeout": "5s",
-        "retries": 5,
-    }
-    assert director["command"] == ["arq", "app.workers.director.WorkerSettings"]
-    assert "REDIS_URL" in director["environment"]
-    assert "DIRECTOR_QUEUE_NAME" in director["environment"]
+    worker = services["worker"]
+    assert worker["healthcheck"]["test"] == ["CMD", "python", "-m", "app.workers.healthcheck"]
+    assert worker["command"] == ["python", "-m", "app.workers.supervisor"]
+    assert "REDIS_URL" in worker["environment"]
+    assert "DIRECTOR_QUEUE_NAME" in worker["environment"]
 
 
 @pytest.fixture
-def redis_factory(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+def ready_reader(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    from app.shared import runtime_admission
+
+    reader = MagicMock()
+    monkeypatch.setattr(runtime_admission, "read_ready", reader)
+    return reader
+
+
+@pytest.fixture
+def redis_factory(monkeypatch: pytest.MonkeyPatch, ready_reader: MagicMock) -> MagicMock:
     factory = MagicMock()
     client = factory.return_value.__enter__.return_value
     client.pipeline.return_value.__enter__.return_value.execute.return_value = [b"alive", 1000]
@@ -46,6 +50,24 @@ def redis_factory(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setenv("REDIS_URL", "redis://unused:6379/2")
     monkeypatch.setenv("DIRECTOR_QUEUE_NAME", "custom:director")
     return factory
+
+
+def test_cli_requires_every_worker_role(
+    ready_reader: MagicMock, redis_factory: MagicMock,
+) -> None:
+    from app.workers import healthcheck
+
+    assert healthcheck.main() == 0
+    assert ready_reader.call_args_list == [
+        call("dispatcher"),
+        call("worker-default"),
+        call("worker-heavy"),
+        call("worker-director"),
+    ]
+    redis_factory.reset_mock()
+    ready_reader.side_effect = FileNotFoundError("dispatcher readiness missing")
+    assert healthcheck.main() == 1
+    redis_factory.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -237,13 +259,16 @@ def test_arq_heartbeat_contract_has_not_drifted(
 
 def test_cli_does_not_import_business_modules_and_unreachable_redis_fails() -> None:
     code = """
-import importlib.abc, runpy, sys
+import importlib.abc, runpy, sys, types
 class Guard(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.startswith(('arq', 'sqlalchemy', 'app.config', 'app.director',
                                 'app.providers', 'app.workers.director', 'app.workers.jobs')):
             raise AssertionError('business import: ' + fullname)
 sys.meta_path.insert(0, Guard())
+module = types.ModuleType('app.shared.runtime_admission')
+module.read_ready = lambda role: None
+sys.modules[module.__name__] = module
 runpy.run_module('app.workers.healthcheck', run_name='__main__')
 """
     start = time.monotonic()
