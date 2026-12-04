@@ -179,7 +179,12 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
                 archived = await db.get(Project, source.id)
                 archived.deleted_at = datetime.now(UTC)
                 await db.commit()
-        await denied(f"/api/v1/projects/{dest.id}/artifacts/{artifact.id}/content")
+        private_url = f"/api/v1/projects/{dest.id}/artifacts/{artifact.id}/content"
+        before = list(accesses)
+        for private_headers in (headers, {**headers, "Range": "bytes=1-3"}):
+            private = await agent.client.get(private_url, headers=private_headers)
+            assert private.status_code == 404 and "object_key" not in private.text
+        assert accesses == before
         for url in paths:
             head = await agent.client.head(url, headers=headers)
             assert head.status_code == 200 and head.headers["Content-Length"] == str(len(payload))
