@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -153,6 +154,10 @@ class Project(Base):
     budget_limit: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
     budget_currency: Mapped[str] = mapped_column(CURRENCY_CODE, nullable=False, default="USD")
     provider_dispatch_frozen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allow_external_cloud: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false(),
+    )
+    external_cloud_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

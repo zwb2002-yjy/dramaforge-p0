@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, defaultParseSearch, useRouter, useRouterState } from "@tanstack/react-router";
 import {
   ArrowLeft,
-  BookOpen,
   CheckCheck,
   ChevronRight,
   Clapperboard,
@@ -435,7 +434,6 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
   const returnSearch = defaultParseSearch(returnUrl.search);
   const creationView = creationViewFromPath(pathname);
   const storyActive = creationView === "script";
-  const publicAssetsActive = creationView === "assets" && location.search.scope === "public";
   // Return links use a stable parent (or the validated settings origin), not
   // browser history, so they also work after a refresh or a direct visit.
   let backTarget: {
@@ -675,15 +673,9 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                   />
                   <ContextLink
                     active={creationView === "files"}
-                    label="资料"
+                    label="项目资料"
                     to={`/projects/${projectId}/files`}
                     icon={FileText}
-                  />
-                  <ContextLink
-                    active={creationView === "research"}
-                    label="研究"
-                    to={`/projects/${projectId}/research`}
-                    icon={BookOpen}
                   />
                   <ContextLink
                     active={storyActive}
@@ -692,11 +684,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     icon={Layers}
                   />
                   <ContextLink
-                    active={
-                      creationView === "assets" &&
-                      typeof location.search.kind !== "string" &&
-                      !publicAssetsActive
-                    }
+                    active={creationView === "assets" && typeof location.search.kind !== "string"}
                     label="素材"
                     to={`/projects/${projectId}/assets`}
                     icon={Image}
@@ -722,11 +710,7 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                   ].map(([kind, label]) => (
                     <ContextLink
                       key={kind}
-                      active={
-                        creationView === "assets" &&
-                        !publicAssetsActive &&
-                        location.search.kind === kind
-                      }
+                      active={creationView === "assets" && location.search.kind === kind}
                       label={label}
                       to={`/projects/${projectId}/assets`}
                       search={{ kind }}
@@ -734,10 +718,10 @@ export function WorkstationShell({ children }: WorkstationShellProps) {
                     />
                   ))}
                   <ContextLink
-                    active={publicAssetsActive}
-                    label="公共资产"
-                    to={`/projects/${projectId}/assets`}
-                    search={{ scope: "public" }}
+                    active={false}
+                    label="文化知识库"
+                    to="/knowledge"
+                    search={{ project: projectId }}
                     icon={Library}
                   />
                   <Disclosure compact title="制作工具">

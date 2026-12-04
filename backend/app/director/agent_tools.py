@@ -66,6 +66,16 @@ from app.director.creative_capabilities.agent_skills import (
     compile_skill_product,
 )
 from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
+from app.director.library_tools import (
+    LIBRARY_TOOLS,
+    KnowledgeReadInput,
+    KnowledgeSearchInput,
+    LibraryPassages,
+    LibraryRead,
+    LibraryReferences,
+    LibraryRequest,
+    ReferenceListInput,
+)
 from app.shared.errors import AppError
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
@@ -386,6 +396,23 @@ class _Definition:
 
 
 _DEFINITIONS = (
+    _Definition(
+        "knowledge_search",
+        "Search authorized institutional culture passages or current project references. "
+        "Use this first for requests about documents, historical facts or source material.",
+        KnowledgeSearchInput, LibraryPassages,
+    ),
+    _Definition(
+        "knowledge_read_chunk",
+        "Read one to four authorized consecutive passages of a known document. "
+        "Use a zero-based inclusive range and the exact doc_id from a library tool.",
+        KnowledgeReadInput, LibraryPassages,
+    ),
+    _Definition(
+        "project_reference_list",
+        "List the project's AI-referenceable documents without reading their text.",
+        ReferenceListInput, LibraryReferences,
+    ),
     _Definition(
         "project_get", "Read the current project's identity and version.", EmptyInput, ProjectRead
     ),
@@ -708,6 +735,9 @@ class ToolExecutor:
         formal_story_reader: FormalStoryReader | None = None,
         execution_diagnostics_reader: ExecutionDiagnosticsReader | None = None,
         goal_film_plan_reader: GoalFilmPlanReader | None = None,
+        library_reader: Callable[
+            [AsyncSession, ToolContext, LibraryRequest], Awaitable[LibraryRead],
+        ] | None = None,
     ) -> None:
         self._factory = factory
         self._model_tools = model_tools
@@ -719,6 +749,7 @@ class ToolExecutor:
         self._formal_story_reader = formal_story_reader
         self._execution_diagnostics_reader = execution_diagnostics_reader
         self._goal_film_plan_reader = goal_film_plan_reader
+        self._library_reader = library_reader
 
     async def execute(
         self,
@@ -765,7 +796,7 @@ class ToolExecutor:
                     output = await self._read(definition, inputs, context, observed)
                 except DBAPIError as exc:
                     sqlstate = getattr(exc.orig, "sqlstate", None)
-                    if recheck is None or not (
+                    if name in LIBRARY_TOOLS or recheck is None or not (
                         exc.connection_invalidated or sqlstate in {"40001", "40P01", "55P03"}
                     ):
                         raise
@@ -870,7 +901,7 @@ class ToolExecutor:
             await self._formal_story_reader(session, context, project, refs)
         elif refs and (await formal_story_source_basis(
             session, project=project, actor_id=context.actor_id, refs=refs,
-        )).origins:
+        )).has_sources:
             raise _failure("ToolPermissionDenied", "Formal story source checks are unavailable.")
 
     async def _read(
@@ -945,6 +976,10 @@ class ToolExecutor:
                 )
             if definition.name == "project_intent_get":
                 return project_intent_fact(project)
+            if isinstance(inputs, (KnowledgeSearchInput, KnowledgeReadInput, ReferenceListInput)):
+                if self._library_reader is None:
+                    raise _failure("ToolPermissionDenied", "Library reads are unavailable.")
+                return await self._library_reader(session, context, inputs)
             if isinstance(inputs, GoalStateInput):
                 goal = await read_goal_state(
                     session,

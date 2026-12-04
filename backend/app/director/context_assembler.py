@@ -45,10 +45,12 @@ from app.director.agent_tools import (
     ToolContext,
     ToolRegistry,
 )
+from app.director.asset_sources import ASSET_READ_TOOLS
 from app.director.assistant_models import DirectorThread, DirectorToolCall
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.skill_library import WORK_METHODS
+from app.director.library_tools import LIBRARY_TOOLS
 from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import (
     can_revise_film_plan,
@@ -369,7 +371,9 @@ class ContextAssembler:
         async def check_record(turn: DirectorTurn, basis: AgentSourceBasis) -> None:
             records = list(await session.scalars(select(DirectorToolCall).where(
                 DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
-                DirectorToolCall.tool_name.in_(FORMAL_STORY_READ_TOOLS),
+                DirectorToolCall.tool_name.in_(
+                    FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS | ASSET_READ_TOOLS
+                ),
                 DirectorToolCall.status == "completed",
             ).limit(13)))
             if len(records) > 12:
@@ -379,8 +383,14 @@ class ContextAssembler:
                     session, project=project, turn=turn, name=record.tool_name,
                     call_id=record.call_id, receipt=record.result,
                 )
-                if any(origin.formal_read is not None and origin not in basis.origins
-                       for origin in read_basis.origins):
+                if (
+                    any(origin.formal_read is not None and origin not in basis.origins
+                        for origin in read_basis.origins)
+                    or any(
+                        not basis.includes_library_reference(ref) for ref in read_basis.library_refs
+                    )
+                    or any(asset not in basis.asset_reads for asset in read_basis.asset_reads)
+                ):
                     raise self._sources.unproven_tool_source()
 
         return await load_agent_history(

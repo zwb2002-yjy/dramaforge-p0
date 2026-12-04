@@ -6,6 +6,13 @@
 - **图片、视频与配音**。先选择服务协议，填写服务地址和认证方式，再读取远端模型目录。支持手填 ID 的协议也可填写精确模型名。把该模型与相应的本地合同绑定，在项目里为关键帧、视频或配音选定具体绑定。通用 Images 使用 `openai_images_v2`，通用 WAV 配音使用 `openai_speech_v1`。
 - **凭据**。需要认证的连接应保存工作区自己的密钥。只有明确支持匿名访问的协议才可选无认证。出站访问按连接目的地和资料权限校验。日志、诊断及共享证据应仅使用脱敏字段。
 
+资料库默认使用离线全文检索。语义检索可配置已登记为 embedding 的 LiteLLM 部署，
+在同一 `.env` 设置 `LITELLM_EMBEDDING_MODEL`、`LITELLM_EMBEDDING_REVISION`、
+`LITELLM_EMBEDDING_DIMENSIONS` 和 `LITELLM_EMBEDDING_LOCATION`。工作台复用现有受限
+Proxy 数据凭据，并核验部署身份。新安装的 PostgreSQL 会自动启用镜像自带的 pgvector，
+缺少扩展或模型时继续使用全文。外部部署另须绑定 `LITELLM_EMBEDDING_DESTINATION_REVISION_ID`
+所指的登记目的地，且项目和资料均已允许外发。
+
 ## 自检与模型准入
 
 连接自检使用 `auth_models` 读取远端目录。可用目录记录具体连接修订、请求结果及精确返回的模型 ID。目录为空、请求失败或没有该 ID 时，请核对服务地址、协议、凭据及账号可见范围。

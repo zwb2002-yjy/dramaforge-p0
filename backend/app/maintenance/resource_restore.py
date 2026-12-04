@@ -260,11 +260,28 @@ def restore_resources(
                     raise fail("RESTORE_DB_BUSY")
                 connections[target.target_key] = cursor
             dirty = cursor.execute(r"""
+                WITH RECURSIVE bundled_vector AS (
+                    SELECT dep.classid, dep.objid
+                    FROM pg_depend AS dep JOIN pg_extension AS ext ON ext.oid=dep.refobjid
+                    WHERE dep.refclassid='pg_extension'::regclass AND dep.deptype='e'
+                        AND ext.extname='vector' AND ext.extversion='0.8.7'
+                        AND ext.extnamespace='public'::regnamespace
+                        AND ext.extowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+                    UNION
+                    SELECT dep.classid, dep.objid
+                    FROM pg_depend AS dep JOIN bundled_vector AS parent
+                        ON dep.refclassid=parent.classid AND dep.refobjid=parent.objid
+                    WHERE dep.deptype='i'
+                )
                 SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT LIKE 'pg\_%'
                                AND nspname NOT IN ('information_schema','public'))
                     OR EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
-                    OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace)
-                    OR EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace)
+                    OR EXISTS (SELECT FROM pg_proc AS p WHERE p.pronamespace='public'::regnamespace
+                        AND NOT EXISTS (SELECT FROM bundled_vector AS v WHERE v.objid=p.oid
+                                        AND v.classid='pg_proc'::regclass))
+                    OR EXISTS (SELECT FROM pg_type AS t WHERE t.typnamespace='public'::regnamespace
+                        AND NOT EXISTS (SELECT FROM bundled_vector AS v WHERE v.objid=t.oid
+                                        AND v.classid='pg_type'::regclass))
                     OR EXISTS (SELECT FROM pg_largeobject_metadata)
             """).fetchone()
             if dirty != (False,):

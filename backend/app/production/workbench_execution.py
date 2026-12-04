@@ -1264,6 +1264,21 @@ class WorkbenchExecutionService:
             project=project,
             execution_input=execution_input,
         )
+        from app.director.story_media_sources import (
+            STORY_MEDIA_SOURCES,
+            read_story_media_sources,
+            require_story_media_sources,
+        )
+
+        story_sources = await read_story_media_sources(
+            self._session, project=project, actor_id=self._user_id,
+            shot_id=execution_input.shot_id, semantic=semantic_intent,
+        )
+        if story_sources:
+            await require_story_media_sources(
+                self._session, project=project, actor_id=self._user_id, raw=story_sources,
+            )
+            semantic_intent[STORY_MEDIA_SOURCES] = cast(JsonValue, story_sources)
         references = await self._hydrate_and_validate_references(
             project=project,
             shot_id=execution_input.shot_id,

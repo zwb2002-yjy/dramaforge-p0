@@ -65,6 +65,8 @@ export async function uploadSource(
     filename: string;
     data: Blob;
     requestKey: string;
+    allowAi?: boolean;
+    workspaceId?: string;
     fileId?: string;
     expectedVersion?: number;
   },
@@ -73,6 +75,7 @@ export async function uploadSource(
     filename: input.filename,
     request_key: input.requestKey,
   });
+  if (input.allowAi !== undefined) params.set("allow_ai", String(input.allowAi));
   if (input.fileId) params.set("file_id", input.fileId);
   if (input.expectedVersion !== undefined) {
     params.set("expected_version", String(input.expectedVersion));
@@ -83,6 +86,7 @@ export async function uploadSource(
     input.data,
     csrf,
     input.data.type || "application/octet-stream",
+    input.workspaceId,
   );
 }
 
@@ -137,7 +141,6 @@ export function sourceOriginalUrl(projectId: string, revisionId: string): string
   );
 }
 export type SourceUseRead = components["schemas"]["SourceUseRead"];
-export type SourceUseWrite = components["schemas"]["SourceUseWrite"];
 export type SourceUseReceipt = components["schemas"]["SourceUseReceipt"];
 
 export function readFileUse(projectId: string, revisionId: string): Promise<SourceUseRead> {
@@ -156,18 +159,5 @@ export function readFileUseImpact(
     `/api/v1/projects/${projectId}/source-use-subjects/${subjectId}/impact?${query}`,
     undefined,
     signal,
-  );
-}
-
-export async function saveFileUse(
-  projectId: string,
-  revisionId: string,
-  body: SourceUseWrite,
-): Promise<SourceUseReceipt> {
-  return apiSend(
-    "PUT",
-    `/api/v1/projects/${projectId}/file-revisions/${revisionId}/source-use`,
-    body,
-    await fetchCsrf(),
   );
 }

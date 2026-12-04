@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
@@ -50,6 +51,7 @@ class DirectorReply:
     answer: str
     memory: object | None = None
     memory_status: str = "missing"
+    citation_chunk_ids: tuple[UUID, ...] = ()
 
 
 def parse_director_reply(text: str) -> DirectorReply:
@@ -63,11 +65,21 @@ def parse_director_reply(text: str) -> DirectorReply:
     answer = value.get("answer")
     if not isinstance(answer, str):
         return DirectorReply(text, memory_status="invalid")
-    if set(value) - {"protocol", "answer", "memory_update"}:
-        return DirectorReply(answer, memory_status="invalid")
+    citations = []
+    raw_citations = value.get("citations")
+    if isinstance(raw_citations, list):
+        for raw in raw_citations[:12]:
+            if isinstance(raw, str):
+                try:
+                    citations.append(UUID(raw))
+                except ValueError:
+                    continue
+    ids = tuple(dict.fromkeys(citations))
+    if set(value) - {"protocol", "answer", "memory_update", "citations"}:
+        return DirectorReply(answer, memory_status="invalid", citation_chunk_ids=ids)
     if "memory_update" not in value:
-        return DirectorReply(answer)
-    return DirectorReply(answer, value["memory_update"], "candidate")
+        return DirectorReply(answer, citation_chunk_ids=ids)
+    return DirectorReply(answer, value["memory_update"], "candidate", ids)
 
 
 class AgentToolCall(BaseModel):

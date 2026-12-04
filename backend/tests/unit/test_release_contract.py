@@ -187,7 +187,7 @@ def test_release_workflow_packages_installable_online_and_offline_bundles() -> N
     assert "docker save --output" not in workflow
     assert 'if [[ "${#runtime_images[@]}" -ne "${#expected_images[@]}" ]]' in workflow
     for image in (
-        "postgres:15-alpine",
+        "pgvector/pgvector:0.8.7-pg15-bookworm",
         "redis:7-alpine",
         "quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z",
         '"$PROXY_IMAGE:$IMAGE_TAG"',

@@ -168,6 +168,14 @@ CREATE FUNCTION app.context_knowledge_file(p_consumer uuid, p_access jsonb, p_so
   )
   SELECT (SELECT count(*) FROM reachable) BETWEEN 1 AND 1024
     AND p_file IN (SELECT file_revision_id FROM associated)
+    AND (NOT p_live OR NOT EXISTS (
+      SELECT 1 FROM reachable
+      LEFT JOIN public.research_result_revisions revision ON revision.id=reachable.id
+        AND revision.project_id=p_source
+      LEFT JOIN public.research_results result ON result.id=revision.result_id
+        AND result.project_id=p_source
+      WHERE result.allow_ai IS NOT TRUE OR result.archived_at IS NOT NULL
+    ))
     AND EXISTS (
       SELECT 1 FROM pair
       JOIN public.projects source ON source.id=p_source
@@ -176,7 +184,7 @@ CREATE FUNCTION app.context_knowledge_file(p_consumer uuid, p_access jsonb, p_so
       JOIN public.project_files file ON file.id=revision.file_id AND file.project_id=p_source
       WHERE app.context_knowledge_pins(p_consumer,p_access,pair.owner_id,p_live,
         ARRAY['creation','external_processing'])
-      AND (NOT p_live OR (file.detached_at IS NULL
+      AND (NOT p_live OR (file.detached_at IS NULL AND file.allow_ai
         AND pair.pinned_uses @> to_jsonb(p_purposes) AND pair.head_uses @> to_jsonb(p_purposes)
         AND (NOT ('export'=ANY(p_purposes)) OR EXISTS (
           SELECT 1 FROM public.project_knowledge_references ref
@@ -186,6 +194,196 @@ CREATE FUNCTION app.context_knowledge_file(p_consumer uuid, p_access jsonb, p_so
             AND ref.detached_at IS NULL
         ))))
     )
+$$;
+
+-- next statement
+
+CREATE FUNCTION app.library_research_permitted(p_project uuid, p_revision uuid, p_purposes text[]) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH RECURSIVE origins(id) AS (
+    SELECT p_revision
+    UNION
+    SELECT coalesce(revision.restores_revision_id,revision.accepts_revision_id,revision.base_revision_id)
+    FROM origins JOIN public.research_result_revisions revision
+      ON revision.id=origins.id AND revision.project_id=p_project
+    WHERE coalesce(revision.restores_revision_id,revision.accepts_revision_id,revision.base_revision_id)
+      IS NOT NULL
+  ), checked AS (SELECT id FROM origins LIMIT 1025), associated(id) AS (
+    SELECT citation.file_revision_id FROM checked
+    JOIN public.research_citations citation ON citation.research_revision_id=checked.id
+      AND citation.project_id=p_project
+    UNION
+    SELECT analysis.file_revision_id FROM checked
+    JOIN public.research_analysis_results finding ON finding.research_revision_id=checked.id
+      AND finding.project_id=p_project
+    JOIN public.research_analyses analysis ON analysis.id=finding.analysis_id
+      AND analysis.project_id=p_project
+  )
+  SELECT (SELECT count(*) FROM checked) BETWEEN 1 AND 1024
+    AND NOT EXISTS (
+      SELECT 1 FROM checked
+      LEFT JOIN public.research_result_revisions revision ON revision.id=checked.id
+        AND revision.project_id=p_project
+      LEFT JOIN public.research_results result ON result.id=revision.result_id
+        AND result.project_id=p_project
+      WHERE result.allow_ai IS NOT TRUE OR result.archived_at IS NOT NULL
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM associated WHERE NOT EXISTS (
+        SELECT 1 FROM public.project_file_revisions revision
+        JOIN public.project_files item ON item.id=revision.file_id AND item.project_id=p_project
+        JOIN public.source_use_subjects subject ON subject.file_revision_id=revision.id
+          AND subject.project_id=p_project
+        JOIN public.source_use_revisions declaration ON declaration.id=subject.current_revision_id
+          AND declaration.subject_id=subject.id AND declaration.project_id=p_project
+        WHERE revision.id=associated.id AND revision.project_id=p_project
+          AND item.allow_ai AND item.detached_at IS NULL AND declaration.state='declared'
+          AND declaration.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+      )
+    )
+$$;
+
+-- next statement
+
+CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, p_live boolean, p_purposes text[]) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH scope AS (
+    SELECT project.id,workspace.owner_user_id,p_selection->'access' AS access
+    FROM public.projects project JOIN public.workspaces workspace ON workspace.id=project.workspace_id
+    WHERE project.id=p_consumer AND (NOT p_live OR project.deleted_at IS NULL)
+  )
+  SELECT EXISTS (
+    SELECT 1 FROM scope
+    WHERE access->>'kind'='library'
+      AND p_selection->>'artifact_id' IS NULL AND p_selection->>'file_revision_id' IS NULL
+      AND p_selection->>'native_producer_run_id' IS NULL
+      AND p_selection->'source_revisions'='{}'::jsonb
+      AND access->'source_projects'='{}'::jsonb
+      AND (access->>'source_kind'='asset' OR access->>'asset_version' IS NULL)
+      AND CASE WHEN access->>'chunk_id' IS NULL THEN
+        access->>'content_hash' IS NULL AND p_selection->>'content_hash'=p_selection->>'origin_snapshot_hash'
+      ELSE p_selection->>'content_hash'=access->>'content_hash' AND EXISTS (
+        SELECT 1 FROM public.library_search_chunks chunk
+        WHERE chunk.id::text=access->>'chunk_id'
+          AND chunk.kind=access->>'source_kind' AND chunk.source_id::text=access->>'doc_id'
+          AND chunk.revision_id::text=access->>'revision_id'
+          AND chunk.content_hash=access->>'content_hash'
+          AND (chunk.project_id=scope.id AND chunk.owner_id=scope.owner_user_id
+                 AND access->>'scope'='project'
+            OR chunk.project_id IS NULL AND access->>'scope'='institution')
+      ) END
+      AND CASE access->>'source_kind'
+      WHEN 'knowledge' THEN access->>'scope'='institution' AND EXISTS (
+        SELECT 1 FROM public.knowledge_entries item
+        JOIN public.users owner ON owner.id=item.owner_user_id
+        JOIN public.knowledge_revisions revision ON revision.entry_id=item.id
+          AND revision.owner_user_id=item.owner_user_id
+        LEFT JOIN public.knowledge_revisions active_version ON active_version.id=item.current_revision_id
+          AND active_version.entry_id=item.id AND active_version.owner_user_id=item.owner_user_id
+        LEFT JOIN public.knowledge_originals frozen_original ON frozen_original.revision_id=revision.id
+        LEFT JOIN public.knowledge_originals active_original ON active_original.revision_id=active_version.id
+        WHERE item.id::text=access->>'doc_id'
+          AND revision.id::text=access->>'revision_id'
+          AND (item.owner_user_id=scope.owner_user_id OR (
+            access->>'chunk_id' IS NOT NULL AND revision.publication_status='published'
+          ))
+          AND (access->>'chunk_id' IS NULL OR EXISTS (
+            SELECT 1 FROM public.library_search_chunks chunk
+            WHERE chunk.id::text=access->>'chunk_id' AND chunk.owner_id=item.owner_user_id
+          ))
+          AND (NOT p_live OR (
+            owner.is_active AND item.allow_ai AND item.publication_status='published'
+            AND revision.publication_status='published' AND active_version.publication_status='published'
+            AND active_version.number>=revision.number
+            AND revision.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+            AND active_version.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+            AND (active_version.id=revision.id OR (
+              active_version.content_hash=revision.content_hash
+              AND active_original.content_hash IS NOT DISTINCT FROM frozen_original.content_hash
+              AND (access->>'chunk_id' IS NULL OR EXISTS (
+                SELECT 1 FROM public.library_search_chunks frozen_chunk
+                JOIN public.library_search_chunks active_chunk ON active_chunk.revision_id=active_version.id
+                  AND active_chunk.owner_id=item.owner_user_id AND active_chunk.source_id=item.id
+                  AND active_chunk.kind='knowledge' AND active_chunk.project_id IS NULL
+                  AND active_chunk.ordinal=frozen_chunk.ordinal
+                  AND active_chunk.locator=frozen_chunk.locator
+                  AND active_chunk.content_hash=frozen_chunk.content_hash
+                WHERE frozen_chunk.id::text=access->>'chunk_id'
+              ))
+            ))
+            AND NOT EXISTS (
+              SELECT 1 FROM public.knowledge_source_links link
+              JOIN public.knowledge_revisions previous ON previous.id=link.knowledge_revision_id
+                AND previous.entry_id=item.id AND previous.owner_user_id=item.owner_user_id
+              JOIN public.projects source ON source.id=link.project_id
+              JOIN public.workspaces owner ON owner.id=source.workspace_id
+                AND owner.owner_user_id=item.owner_user_id
+              WHERE link.owner_user_id=item.owner_user_id AND previous.number<=active_version.number
+                AND NOT app.library_research_permitted(source.id,link.research_revision_id,p_purposes)
+            )
+          ))
+      )
+      WHEN 'public_asset' THEN access->>'scope'='institution' AND EXISTS (
+        SELECT 1 FROM public.public_asset_publications publication
+        JOIN public.users owner ON owner.id=publication.owner_user_id
+        JOIN public.assets item ON item.id=publication.source_asset_id
+          AND item.project_id=publication.source_project_id
+        WHERE publication.id::text=access->>'doc_id'
+          AND publication.source_asset_version_id::text=access->>'revision_id'
+          AND (publication.owner_user_id=scope.owner_user_id OR access->>'chunk_id' IS NOT NULL)
+          AND (access->>'chunk_id' IS NULL OR EXISTS (
+            SELECT 1 FROM public.library_search_chunks chunk
+            WHERE chunk.id::text=access->>'chunk_id' AND chunk.owner_id=publication.owner_user_id
+          ))
+          AND (NOT p_live OR (owner.is_active AND item.allow_ai AND publication.status='available'))
+      )
+      WHEN 'project_file' THEN access->>'scope'='project' AND EXISTS (
+        SELECT 1 FROM public.project_files item
+        JOIN public.project_file_revisions revision ON revision.file_id=item.id
+          AND revision.project_id=item.project_id
+        WHERE item.id::text=access->>'doc_id' AND item.project_id=scope.id
+          AND revision.id::text=access->>'revision_id'
+          AND (NOT p_live OR (
+            item.allow_ai AND item.detached_at IS NULL AND item.content_version=revision.number
+            AND (access->>'chunk_id' IS NULL OR EXISTS (
+              SELECT 1 FROM public.library_search_chunks chunk WHERE chunk.id::text=access->>'chunk_id'
+              AND chunk.extraction_id=revision.current_extraction_id
+            )) AND EXISTS (
+              SELECT 1 FROM public.source_use_subjects subject
+              JOIN public.source_use_revisions declaration ON declaration.id=subject.current_revision_id
+                AND declaration.subject_id=subject.id AND declaration.project_id=subject.project_id
+              WHERE subject.file_revision_id=revision.id AND subject.project_id=scope.id
+                AND declaration.state='declared'
+                AND declaration.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+            )
+          ))
+      )
+      WHEN 'research' THEN access->>'scope'='project' AND EXISTS (
+        SELECT 1 FROM public.research_results item
+        JOIN public.research_result_revisions revision ON revision.result_id=item.id
+          AND revision.project_id=item.project_id
+        WHERE item.id::text=access->>'doc_id' AND item.project_id=scope.id
+          AND revision.id::text=access->>'revision_id'
+          AND (NOT p_live OR (
+            item.current_revision_id=revision.id
+            AND app.library_research_permitted(item.project_id,revision.id,p_purposes)
+          ))
+      )
+      WHEN 'asset' THEN access->>'scope'='project' AND access->>'chunk_id' IS NULL
+        AND access->>'doc_id'=access->>'revision_id' AND EXISTS (
+          SELECT 1 FROM public.assets item
+          WHERE item.id::text=access->>'doc_id' AND item.project_id=scope.id
+            AND CASE WHEN jsonb_typeof(access->'asset_version')='number'
+                         AND access->>'asset_version' ~ '^[1-9][0-9]*$'
+                     THEN item.version >= (access->>'asset_version')::numeric ELSE false END
+            AND (NOT p_live OR (item.allow_ai AND item.status<>'recycled'))
+        )
+      ELSE false END
+  )
 $$;
 
 -- next statement
@@ -241,7 +439,7 @@ CREATE FUNCTION app.context_knowledge_pair(p_consumer uuid, p_access jsonb, p_li
     AND pinned.content_hash=p_access->>'knowledge_content_hash'
     AND pinned.publication_status='published' AND head.publication_status='published'
     AND (NOT p_live OR (consumer.deleted_at IS NULL AND entry.publication_status='published'
-      AND entry.current_revision_id=head.id))
+      AND entry.current_revision_id=head.id AND entry.allow_ai))
 $$;
 
 -- next statement
@@ -274,7 +472,7 @@ $$;
 
 -- next statement
 
-CREATE FUNCTION app.context_logical_knowledge_access(p_artifacts uuid[]) RETURNS TABLE(project_id uuid, access jsonb)
+CREATE FUNCTION app.context_logical_source_access(p_artifacts uuid[]) RETURNS TABLE(project_id uuid, access jsonb)
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -285,8 +483,11 @@ CREATE FUNCTION app.context_logical_knowledge_access(p_artifacts uuid[]) RETURNS
     (run.input_snapshot->'render_context_source_evidence'->'grants')) facts(body)
   CROSS JOIN jsonb_array_elements(CASE WHEN jsonb_typeof(facts.body)='array'
     THEN facts.body ELSE '[]'::jsonb END) s(source)
-  WHERE artifact.id=ANY(p_artifacts) AND s.source->'access'->>'kind'='published_knowledge'
-    AND s.source->'access'->>'source_kind'='knowledge_only'
+  WHERE artifact.id=ANY(p_artifacts) AND (
+    s.source->'access'->>'kind'='library'
+    OR (s.source->'access'->>'kind'='published_knowledge'
+      AND s.source->'access'->>'source_kind'='knowledge_only')
+  )
 $$;
 
 -- next statement
@@ -320,6 +521,9 @@ CREATE FUNCTION app.context_public_origin(p_consumer uuid, p_access jsonb, p_liv
              THEN (p_access->>'publication_revision')::numeric BETWEEN 1 AND publication.revision ELSE false END
     AND (NOT p_live OR (consumer.deleted_at IS NULL AND link.detached_at IS NULL
       AND publication.status='available' AND publication.withdrawn_at IS NULL AND version.status='formal'
+      AND EXISTS (SELECT 1 FROM public.assets asset
+        WHERE asset.id=publication.source_asset_id AND asset.project_id=publication.source_project_id
+          AND asset.allow_ai)
       AND artifact.deleted_at IS NULL AND artifact.storage_state='available'))
 $$;
 
@@ -335,6 +539,12 @@ CREATE FUNCTION app.context_source_access_current(p_consumer uuid, p_subject uui
       AND revision.subject_id=subject.id AND revision.project_id=subject.project_id
     WHERE p_purposes IS NOT NULL AND subject.id=p_subject AND subject.project_id=p_source_project
       AND revision.state='declared'
+      AND (subject.file_revision_id IS NULL OR EXISTS (
+        SELECT 1 FROM public.project_file_revisions original
+        JOIN public.project_files item ON item.id=original.file_id AND item.project_id=original.project_id
+        WHERE original.id=subject.file_revision_id AND original.project_id=subject.project_id
+          AND item.detached_at IS NULL AND item.allow_ai
+      ))
       AND CASE p_kind
         WHEN 'public_asset' THEN revision.allowed_uses @> to_jsonb(array_append(p_purposes,'library_reference'))
           AND subject.id=ANY(app.media_context_public_subjects(app.media_context_public_artifacts(
@@ -564,6 +774,22 @@ BEGIN
   artifacts := app.media_context_public_artifacts(p_artifact);
   IF artifacts IS NULL THEN RETURN false; END IF;
 
+  -- A logical library reference has no physical declaration edge to lock.
+  PERFORM project.id FROM public.projects project WHERE EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND logical.project_id=project.id
+  ) OR EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    JOIN public.knowledge_entries entry ON entry.id::text=logical.access->>'doc_id'
+    JOIN public.knowledge_revisions revision ON revision.entry_id=entry.id
+      AND revision.owner_user_id=entry.owner_user_id
+    JOIN public.knowledge_source_links link ON link.knowledge_revision_id=revision.id
+      AND link.owner_user_id=entry.owner_user_id
+    WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='knowledge'
+      AND logical.access->>'scope'='institution'
+      AND link.project_id=project.id
+  ) ORDER BY project.id FOR SHARE;
+
   -- Match the existing public and knowledge writers on the rows they mutate.
   PERFORM link.id FROM public.project_public_asset_links link WHERE EXISTS (
     SELECT 1 FROM public.artifact_source_uses edge
@@ -575,7 +801,25 @@ BEGIN
     JOIN public.project_public_asset_links link ON link.id::text=edge.access_basis->>'public_asset_link_id'
     WHERE edge.artifact_id=ANY(artifacts) AND edge.source_access_kind='public_asset'
       AND publication.id=link.publication_id
+  ) OR EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='public_asset'
+      AND logical.access->>'scope'='institution'
+      AND logical.access->>'doc_id'=publication.id::text
   ) ORDER BY publication.id FOR SHARE;
+  PERFORM item.id FROM public.assets item WHERE EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND (
+      (logical.access->>'source_kind'='asset' AND logical.project_id=item.project_id
+        AND logical.access->>'doc_id'=item.id::text)
+      OR (logical.access->>'source_kind'='public_asset' AND EXISTS (
+        SELECT 1 FROM public.public_asset_publications publication
+        WHERE publication.id::text=logical.access->>'doc_id'
+          AND publication.source_asset_id=item.id AND publication.source_project_id=item.project_id
+          AND logical.access->>'scope'='institution'
+      ))
+    )
+  ) ORDER BY item.id FOR SHARE;
   PERFORM version.id FROM public.asset_versions version WHERE EXISTS (
     SELECT 1 FROM public.artifact_source_uses edge
     JOIN public.project_public_asset_links link ON link.id::text=edge.access_basis->>'public_asset_link_id'
@@ -594,6 +838,10 @@ BEGIN
     JOIN public.project_file_revisions revision ON revision.id=subject.file_revision_id
       AND revision.project_id=subject.project_id
     WHERE subject.id=ANY(subjects) AND revision.file_id=file.id AND revision.project_id=file.project_id
+  ) OR EXISTS (
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'kind'='library' AND logical.access->>'source_kind'='project_file'
+      AND logical.project_id=file.project_id AND logical.access->>'doc_id'=file.id::text
   ) ORDER BY file.id FOR SHARE;
   PERFORM subject.id FROM public.source_use_subjects subject
     WHERE subject.id=ANY(subjects) ORDER BY subject.id FOR SHARE;
@@ -601,8 +849,10 @@ BEGIN
     SELECT 1 FROM public.artifact_source_uses edge
     WHERE edge.artifact_id=ANY(artifacts) AND edge.source_access_kind='published_knowledge'
       AND edge.access_basis->>'knowledge_entry_id'=entry.id::text
-  ) OR EXISTS (SELECT 1 FROM app.context_logical_knowledge_access(artifacts) logical
-    WHERE logical.access->>'knowledge_entry_id'=entry.id::text)
+  ) OR EXISTS (SELECT 1 FROM app.context_logical_source_access(artifacts) logical
+    WHERE logical.access->>'knowledge_entry_id'=entry.id::text
+      OR (logical.access->>'kind'='library' AND logical.access->>'source_kind'='knowledge'
+        AND logical.access->>'scope'='institution' AND logical.access->>'doc_id'=entry.id::text))
   ORDER BY entry.id FOR SHARE;
   PERFORM ref.id FROM public.project_knowledge_references ref WHERE EXISTS (
     SELECT 1 FROM public.artifact_source_uses edge
@@ -614,7 +864,7 @@ BEGIN
         AND ref.knowledge_entry_id::text=edge.access_basis->>'knowledge_entry_id'
         AND ref.knowledge_revision_id::text=edge.access_basis->>'knowledge_revision_id'))
   ) OR EXISTS (
-    SELECT 1 FROM app.context_logical_knowledge_access(artifacts) logical
+    SELECT 1 FROM app.context_logical_source_access(artifacts) logical
     CROSS JOIN jsonb_each(CASE WHEN jsonb_typeof(logical.access->'pins')='object'
       THEN logical.access->'pins' ELSE '{}'::jsonb END) pin
     WHERE pin.value->>'id'=ref.id::text OR ('export'=ANY(p_purposes)
@@ -1287,6 +1537,9 @@ AND NOT EXISTS (
                         OR CAST(s.value->'source_revisions' AS jsonb) IS DISTINCT FROM '{}'
                         OR CAST(s.value->'access'->'source_projects' AS jsonb) IS DISTINCT FROM '{}'
                         OR NOT (app.context_knowledge_only_matches(r.project_id,CAST(s.value AS jsonb),true,ARRAY['creation','export']))
+                   WHEN s.value->'access'->>'kind'='library'
+                   THEN NOT app.context_library_matches(
+                        r.project_id,CAST(s.value AS jsonb),true,ARRAY['creation','export'])
                    ELSE (s.value->>'artifact_id' IS NULL)=(s.value->>'file_revision_id' IS NULL)
                         OR NOT EXISTS (
                             SELECT 1 FROM declarations d
@@ -1300,7 +1553,7 @@ AND NOT EXISTS (
                 ))
                 OR (s.value->'access'->>'kind' IS NULL AND s.value->>'file_revision_id' IS NOT NULL AND (
                     f.id IS NULL OR f.project_id<>s.project_id OR attached.id IS NULL
-                    OR attached.detached_at IS NOT NULL
+                    OR attached.detached_at IS NOT NULL OR attached.allow_ai IS NOT TRUE
                     OR f.content_hash IS DISTINCT FROM s.value->>'content_hash'
                     OR (SELECT count(*) FROM declarations d
                         WHERE d.id=s.id AND d.role=s.value->>'input_role')<>1
@@ -1476,6 +1729,10 @@ SELECT (SELECT count(*) FROM bounded)<=1024
            p.ref_count NOT BETWEEN 0 AND 1000
            OR (p.grants IS NULL AND p.ref_count<>0)
            OR (p.grants IS NOT NULL AND p.grant_count<>p.ref_count)
+           OR (p.context IS NULL AND jsonb_array_length(CASE
+               WHEN jsonb_typeof(p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources')='array'
+               THEN p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+               ELSE '[]' END)>0)
            OR (p.context IS NOT NULL AND (
                 jsonb_typeof(p.context) IS DISTINCT FROM 'object'
                 OR p.context_count NOT BETWEEN 0 AND 128
@@ -1484,14 +1741,26 @@ SELECT (SELECT count(*) FROM bounded)<=1024
                 OR CAST(p.context->>'version' AS text) IS DISTINCT FROM '1'
                 OR replace(p.context->>'node_run_id','-','')
                    IS DISTINCT FROM replace(CAST(p.run_id AS text),'-','')
-                OR p.context->>'plan_id' IS NULL
-                OR p.context->>'plan_id' IS DISTINCT FROM p.input_snapshot->'planned_execution'->>'plan_id'
-                OR p.context->>'plan_revision' IS NULL
-                OR p.context->>'plan_revision' IS DISTINCT FROM
-                   p.input_snapshot->'planned_execution'->>'plan_revision'
-                OR p.context->>'plan_hash' IS NULL
-                OR p.context->>'plan_hash' IS DISTINCT FROM
-                   p.input_snapshot->'planned_execution'->>'plan_hash'
+                OR (CASE WHEN p.input_snapshot->>'planned_execution' IS NOT NULL THEN
+                     p.context->>'workbench_plan_fingerprint' IS NULL
+                     AND p.context->>'plan_id' IS NOT NULL
+                     AND p.context->>'plan_id'=p.input_snapshot->'planned_execution'->>'plan_id'
+                     AND p.context->>'plan_revision'=p.input_snapshot->'planned_execution'->>'plan_revision'
+                     AND p.context->>'plan_hash'=p.input_snapshot->'planned_execution'->>'plan_hash'
+                   ELSE
+                     p.context_count>0
+                     AND length(p.context->>'workbench_plan_fingerprint')=64
+                     AND p.context->>'workbench_plan_fingerprint'=p.input_snapshot->>'plan_fingerprint'
+                     AND p.context->>'workbench_plan_fingerprint'=
+                         p.input_snapshot->'workbench_plan'->>'plan_fingerprint'
+                     AND p.context->>'plan_id' IS NULL
+                     AND p.context->>'plan_revision' IS NULL
+                     AND p.context->>'plan_hash' IS NULL
+                     AND jsonb_array_length(CASE
+                         WHEN jsonb_typeof(p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources')='array'
+                         THEN p.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                         ELSE '[]' END)>0
+                   END) IS NOT TRUE
                 OR length(p.context->>'source_basis_hash') IS DISTINCT FROM 64
                 OR length(p.context->>'execution_identity_hash') IS DISTINCT FROM 64
            ))
@@ -1535,7 +1804,7 @@ SELECT (SELECT count(*) FROM bounded)<=1024
        OR length(p.selection->>'origin_snapshot_hash') IS DISTINCT FROM 64
        OR jsonb_typeof(p.selection->'source_revisions') IS DISTINCT FROM 'object'
        OR (p.selection->'access' IS NOT NULL AND jsonb_typeof(p.selection->'access')<>'null'
-          AND (p.access_kind IS NULL OR p.access_kind NOT IN ('public_asset','published_knowledge')))
+          AND (p.access_kind IS NULL OR p.access_kind NOT IN ('public_asset','published_knowledge','library')))
        OR CASE WHEN p.selection->>'native_producer_run_id' IS NOT NULL THEN
            p.selection->>'file_revision_id' IS NOT NULL OR p.selection->>'access' IS NOT NULL
            OR CAST(p.selection->'source_revisions' AS jsonb) IS DISTINCT FROM '{}'
@@ -1565,6 +1834,11 @@ SELECT (SELECT count(*) FROM bounded)<=1024
                      ))
                     OR (native.input_snapshot->>'planned_execution' IS NULL
                         AND native.input_snapshot->>'plan_control' IS NULL
+                                    AND native.input_snapshot->>'production_context_source_evidence' IS NULL
+                                    AND jsonb_array_length(CASE WHEN jsonb_typeof(
+                                        native.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                                    )='array' THEN native.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                                    ELSE '[]' END)=0
                         AND CAST(native.input_snapshot->'professional_unified' AS jsonb)='true'
                         AND length(native.input_snapshot->>'workbench_request_hash')=64
                         AND length(native.input_snapshot->>'plan_fingerprint')=64)
@@ -1573,6 +1847,8 @@ SELECT (SELECT count(*) FROM bounded)<=1024
          WHEN p.access_kind='published_knowledge' AND p.selection->'access'->>'source_kind'='knowledge_only'
          THEN NOT (app.context_knowledge_only_matches(p.project_id,p.selection,
             p_purposes IS NOT NULL,p_purposes))
+         WHEN p.access_kind='library'
+         THEN NOT app.context_library_matches(p.project_id,p.selection,p_purposes IS NOT NULL,p_purposes)
          ELSE (p.selection->>'artifact_id' IS NULL)=(p.selection->>'file_revision_id' IS NULL)
            OR NOT EXISTS (SELECT 1 FROM required_revisions q
              WHERE q.id=p.id AND q.role=p.selection->>'input_role')
@@ -1589,6 +1865,7 @@ SELECT (SELECT count(*) FROM bounded)<=1024
            OR file_source.content_hash IS DISTINCT FROM p.selection->>'content_hash'
            OR (p_purposes IS NOT NULL AND (
                attached_file.id IS NULL OR attached_file.detached_at IS NOT NULL
+               OR attached_file.allow_ai IS NOT TRUE
            ))
            OR (SELECT count(*) FROM required_revisions q
                WHERE q.id=p.id AND q.role=p.selection->>'input_role') <> 1
@@ -1793,8 +2070,9 @@ BEGIN
       JOIN public.public_asset_publications pub ON pub.id=l.publication_id
       JOIN public.public_asset_publication_items item ON item.publication_id=pub.id
       JOIN public.asset_versions version ON version.id=pub.source_asset_version_id
+      JOIN public.assets asset ON asset.id=pub.source_asset_id AND asset.project_id=pub.source_project_id
       WHERE l.id=p_link AND l.project_id=p_project AND item.id=p_item AND item.artifact_id=root_id
-      FOR SHARE OF l,pub,version;
+      FOR SHARE OF l,pub,version,asset;
     PERFORM a.id FROM public.artifacts a WHERE a.id=ANY(artifacts) ORDER BY a.id FOR SHARE;
     PERFORM subject.id FROM public.source_use_subjects subject
       WHERE subject.id=ANY(subjects) ORDER BY subject.id FOR SHARE;
@@ -1848,14 +2126,19 @@ CREATE FUNCTION app.public_render_grant(p_project uuid, p_link uuid, p_publicati
           JOIN public.projects p ON a.project_id=p.id
           JOIN public.public_asset_publications pub ON pub.id=p_publication AND pub.source_project_id=p.id
           JOIN public.asset_versions v ON v.id=pub.source_asset_version_id
+          JOIN public.assets asset ON asset.id=pub.source_asset_id AND asset.project_id=pub.source_project_id
           JOIN public.project_public_asset_links l ON l.id=p_link AND l.publication_id=pub.id
           WHERE a.id=p_artifact
-          FOR SHARE OF a,pub,v,l;
+          FOR SHARE OF a,pub,v,l,asset;
           RETURN QUERY
             SELECT s.project_id,s.id,r.id FROM app.public_edit_media(p_project,p_link,p_publication,p_item,'export', p_actor, p_workspace, p_active_project) m
             JOIN public.source_use_subjects s ON s.artifact_id=m.id AND s.project_id=m.project_id
             JOIN public.source_use_revisions r ON r.id=s.current_revision_id AND r.subject_id=s.id
             WHERE m.id=p_artifact AND m.content_hash=p_hash AND m.artifact_type=p_kind
+              AND EXISTS (SELECT 1 FROM public.public_asset_publications publication
+                JOIN public.assets asset ON asset.id=publication.source_asset_id
+                  AND asset.project_id=publication.source_project_id
+                WHERE publication.id=p_publication AND asset.allow_ai)
               AND r.state='declared' AND r.allowed_uses @> '["library_reference","export"]'::jsonb;
         END $$;
 
@@ -1878,8 +2161,10 @@ WITH RECURSIVE candidate AS (
     JOIN public.public_asset_publication_items i ON i.publication_id = p.id AND i.id = p_item
     JOIN public.artifacts a ON a.id = i.artifact_id
     JOIN public.asset_versions v ON v.id = p.source_asset_version_id
+    JOIN public.assets source_asset ON source_asset.id=p.source_asset_id
+      AND source_asset.project_id=p.source_project_id AND source_asset.allow_ai
     WHERE l.id = p_link AND l.project_id = p_project AND EXISTS (SELECT 1 FROM app.public_item_content(NULL, p_item, p_project, p_link, p_actor, p_workspace, p_active_project))
-    FOR SHARE OF l,p,a,v
+    FOR SHARE OF l,p,a,v,source_asset
 ), media(id, depth) AS (
     SELECT id, 0 FROM candidate
     UNION
@@ -1929,6 +2214,8 @@ WITH RECURSIVE candidate AS (
     JOIN public.public_asset_publication_items i ON i.publication_id = p.id AND i.id = p_item
     JOIN public.artifacts a ON a.id = i.artifact_id
     JOIN public.asset_versions v ON v.id = p.source_asset_version_id
+    JOIN public.assets source_asset ON source_asset.id=p.source_asset_id
+      AND source_asset.project_id=p.source_project_id AND source_asset.allow_ai
     WHERE l.id = p_link AND l.project_id = p_project AND EXISTS (SELECT 1 FROM app.public_item_content(NULL, p_item, p_project, p_link, p_actor, p_workspace, p_active_project))
 
 ), media(id, depth) AS (
@@ -2383,6 +2670,8 @@ CREATE TABLE public.asset_versions (
 -- next statement
 
 CREATE TABLE public.assets (
+    allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     project_id uuid NOT NULL,
     kind character varying(40) NOT NULL,
@@ -3094,6 +3383,8 @@ CREATE TABLE public.key_rotation_audits (
 -- next statement
 
 CREATE TABLE public.knowledge_entries (
+    allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid NOT NULL,
     owner_user_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
@@ -3112,6 +3403,7 @@ CREATE TABLE public.knowledge_entries (
 -- next statement
 
 CREATE TABLE public.knowledge_revisions (
+    tags jsonb DEFAULT '[]'::jsonb NOT NULL,
     id uuid NOT NULL,
     owner_user_id uuid NOT NULL,
     entry_id uuid NOT NULL,
@@ -3364,6 +3656,8 @@ CREATE TABLE public.project_file_revisions (
 -- next statement
 
 CREATE TABLE public.project_files (
+    allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid NOT NULL,
     project_id uuid NOT NULL,
     filename character varying(260) NOT NULL,
@@ -3426,6 +3720,8 @@ CREATE TABLE public.project_public_asset_links (
 -- next statement
 
 CREATE TABLE public.projects (
+    allow_external_cloud boolean DEFAULT false NOT NULL,
+    external_cloud_revision integer DEFAULT 1 NOT NULL,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     workspace_id uuid NOT NULL,
     name character varying(160) NOT NULL,
@@ -3842,6 +4138,8 @@ CREATE TABLE public.research_result_revisions (
 -- next statement
 
 CREATE TABLE public.research_results (
+    allow_ai boolean DEFAULT true NOT NULL,
+    ai_permission_revision integer DEFAULT 1 NOT NULL,
     id uuid NOT NULL,
     project_id uuid NOT NULL,
     kind character varying(24) NOT NULL,
@@ -7347,3 +7645,89 @@ INSERT INTO public.provider_model_catalog_entries (id, provider_type, protocol_p
 -- next statement
 
 INSERT INTO public.provider_model_catalog_entries (id, provider_type, protocol_profile, model_id, model_revision, display_name, media_kind, lifecycle, catalog_source, capability_manifest_json, option_schema_json, pricing_snapshot_json, documented_at, contract_manifest_hash, created_at, updated_at) VALUES ('371d5f08-6e22-4f3a-af8e-79342681bf28', 'openai_compatible_media', 'openai_speech_v1', '@contract/openai-speech-wav', 'v1', '通用语音合成：文本转 WAV', 'voice', 'active', 'protocol_contract', '{"catalog_source": "protocol_contract", "display_name": "\u901a\u7528\u8bed\u97f3\u5408\u6210\uff1a\u6587\u672c\u8f6c WAV", "documented_at": "2026-11-24", "evidence": {"protocol_fixture": {"checked_at": "2026-11-24", "source_type": "contract_fixture", "source_url": "repository:backend/tests/unit/test_speech_runtime.py"}}, "implementation_status": "contract_tested", "lifecycle": "active", "manifest_version": "2026-11-24", "media_kind": "voice", "model_id": "@contract/openai-speech-wav", "model_revision": "v1", "operations": {"voice.generate": {"capabilities": ["voice.generate"], "exclusive_groups": [], "operation": "voice.generate", "output_constraints": {"response_format": "wav"}, "reference_constraints": {}}}, "option_schema": {"namespace": "", "options": {}}, "protocol_profile": "openai_speech_v1", "provider_type": "openai_compatible_media"}', '{"namespace": "", "options": {}}', '{}', '2026-11-24', 'e4fbf65a2fa0bb84e92b6a41e4c954906157178a769db8f63a00cdc18510856b', '2026-12-04 03:08:27.372472+00', '2026-12-04 03:08:27.372472+00');
+
+-- next statement
+
+CREATE TABLE public.knowledge_originals (
+    revision_id uuid PRIMARY KEY REFERENCES public.knowledge_revisions(id) ON DELETE RESTRICT,
+    filename character varying(260) NOT NULL,
+    mime_type character varying(160) NOT NULL,
+    byte_size integer NOT NULL,
+    content_hash character(64) NOT NULL,
+    object_key text NOT NULL,
+    parser_version character varying(80) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_knowledge_original_size CHECK (byte_size > 0)
+);
+
+-- next statement
+
+CREATE TRIGGER protect_retained_row BEFORE UPDATE OR DELETE ON public.knowledge_originals
+    FOR EACH ROW EXECUTE FUNCTION app.protect_retained_row();
+
+-- next statement
+
+CREATE TRIGGER protect_retained_truncate BEFORE TRUNCATE ON public.knowledge_originals
+    FOR EACH STATEMENT EXECUTE FUNCTION app.protect_retained_row();
+
+-- next statement
+
+CREATE TABLE public.library_search_chunks (
+    id uuid PRIMARY KEY,
+    owner_id uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+    project_id uuid REFERENCES public.projects(id) ON DELETE RESTRICT,
+    kind character varying(24) NOT NULL,
+    source_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    extraction_id uuid REFERENCES public.source_extractions(id) ON DELETE RESTRICT,
+    ordinal integer NOT NULL,
+    title character varying(260) NOT NULL,
+    tags jsonb NOT NULL,
+    locator jsonb NOT NULL,
+    content_hash character(64) NOT NULL,
+    text_content text NOT NULL,
+    search_text text NOT NULL,
+    CONSTRAINT ck_library_search_chunk_scope CHECK (
+        (project_id IS NULL AND kind IN ('knowledge', 'public_asset'))
+        OR (project_id IS NOT NULL AND kind IN ('project_file', 'research'))
+    ),
+    CONSTRAINT ck_library_search_chunk_extraction CHECK (
+        (extraction_id IS NOT NULL) = (kind = 'project_file')
+    ),
+    CONSTRAINT ck_library_search_chunk_ordinal CHECK (ordinal >= 0)
+);
+
+-- next statement
+
+CREATE INDEX ix_library_search_owner_project ON public.library_search_chunks (owner_id, project_id, kind);
+
+-- next statement
+
+CREATE INDEX ix_library_search_revision ON public.library_search_chunks (source_id, revision_id, ordinal);
+
+-- next statement
+
+CREATE INDEX ix_library_search_trgm ON public.library_search_chunks USING gin (search_text public.gin_trgm_ops);
+
+-- next statement
+
+CREATE TABLE public.library_search_embeddings (
+    chunk_id uuid REFERENCES public.library_search_chunks(id) ON DELETE CASCADE,
+    model_key character varying(200) NOT NULL,
+    dimensions integer NOT NULL,
+    "values" real[] NOT NULL,
+    PRIMARY KEY (chunk_id, model_key),
+    CONSTRAINT ck_library_embedding_dimensions CHECK (dimensions BETWEEN 1 AND 16000)
+);
+
+-- next statement
+
+CREATE INDEX ix_library_embedding_model
+    ON public.library_search_embeddings (model_key, dimensions, chunk_id);
+
+-- next statement
+
+CREATE TABLE public.library_embedding_cursors (
+    id uuid PRIMARY KEY,
+    after_chunk_id uuid
+);

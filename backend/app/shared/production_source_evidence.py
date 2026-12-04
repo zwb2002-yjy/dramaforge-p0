@@ -28,15 +28,18 @@ INTERNAL_PRODUCTION_SOURCE_FIELDS = frozenset({
 })
 MAX_PRODUCTION_INPUTS = 1000
 MAX_MEDIA_CONTEXT_SOURCES = 128
+STORY_MEDIA_SOURCES = "formal_story_media_sources"
 EMPTY_AGENT_SOURCE_BASIS_HASH = "e0c6f245713f314ef06a5c1f26d39fafccaf1ecf94cd03d6b373c256c4d2364b"
 SOURCE_ADMISSION_FAILURES = frozenset({
     "CONTEXT_SOURCE_UNPROVEN",
+    "EGRESS_EXTERNAL_CLOUD_DISABLED",
     "MEDIA_CONTEXT_DESTINATION_UNAVAILABLE",
     "MEDIA_CONTEXT_SOURCE_UNSUPPORTED",
     "MEDIA_CONTEXT_SOURCE_UNAVAILABLE",
     "PRODUCTION_SOURCE_EVIDENCE_INVALID",
     "RENDER_CONTEXT_SOURCE_CHANGED",
     "RENDER_CONTEXT_SOURCE_UNAVAILABLE",
+    "SOURCE_USE_AI_DISABLED",
     "SOURCE_USE_BLOCKED",
     "SOURCE_USE_CONTEXT_UNPROVEN",
 })
@@ -105,6 +108,37 @@ class KnowledgeContextAccess(BaseModel):
         return self
 
 
+class LibraryContextAccess(BaseModel):
+    """A frozen text source used for production, without a wire media input."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["library"] = "library"
+    source_kind: Literal["knowledge", "public_asset", "project_file", "research", "asset"]
+    scope: Literal["institution", "project"]
+    doc_id: UUID
+    revision_id: UUID
+    chunk_id: UUID | None = None
+    content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    asset_version: int | None = Field(
+        default=None, strict=True, ge=1, exclude_if=lambda value: value is None,
+    )
+    source_projects: dict[UUID, UUID] = Field(default_factory=dict, max_length=0)
+
+    @model_validator(mode="after")
+    def exact_passage(self) -> Self:
+        if (self.chunk_id is None) != (self.content_hash is None):
+            raise ValueError("A library passage needs both an identity and hash")
+        if (self.scope == "institution") != (self.source_kind in {"knowledge", "public_asset"}):
+            raise ValueError("The library source kind must match its scope")
+        if self.source_kind == "asset":
+            if self.asset_version is None or self.doc_id != self.revision_id or self.chunk_id:
+                raise ValueError("Asset metadata must name its original asset and version")
+        elif self.asset_version is not None:
+            raise ValueError("Only project asset metadata has an asset version")
+        return self
+
+
 class MediaContextSourceGrant(BaseModel):
     """A genuine input to the provider prompt, distinct from a wire reference."""
 
@@ -121,11 +155,20 @@ class MediaContextSourceGrant(BaseModel):
     input_role: str = Field(pattern=r"^context:[0-9]{1,3}$")
     source_revisions: dict[UUID, UUID] = Field(max_length=1024)
     access: Annotated[
-        PublicContextAccess | KnowledgeContextAccess, Field(discriminator="kind")
+        PublicContextAccess | KnowledgeContextAccess | LibraryContextAccess,
+        Field(discriminator="kind"),
     ] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def one_source(self) -> Self:
+        if isinstance(self.access, LibraryContextAccess):
+            if (
+                self.artifact_id is not None or self.file_revision_id is not None
+                or self.native_producer_run_id is not None or self.source_revisions
+                or self.content_hash != (self.access.content_hash or self.origin_snapshot_hash)
+            ):
+                raise ValueError("A library text input names only its immutable source")
+            return self
         if self.native_producer_run_id is not None:
             if (
                 self.artifact_id is None or self.file_revision_id is not None
@@ -171,6 +214,8 @@ def context_source_edges(
     edges: dict[tuple[str, UUID], ContextSourceEdge] = {}
     for grant in grants:
         access = grant.access
+        if isinstance(access, LibraryContextAccess):
+            continue
         basis = access.model_dump(mode="json", exclude={"source_projects"}) if access else {}
         for subject_id, revision_id in grant.source_revisions.items():
             edges[(grant.input_role, subject_id)] = ContextSourceEdge(
@@ -184,6 +229,10 @@ def context_source_edges(
 
 def has_external_context(snapshot: Mapping[str, object]) -> bool:
     """Detect original external proofs even when no physical declaration edge exists."""
+    plan = snapshot.get("workbench_plan")
+    semantic = plan.get("semantic_intent") if isinstance(plan, dict) else None
+    if isinstance(semantic, dict) and semantic.get(STORY_MEDIA_SOURCES):
+        return True
     for key, field in (
         (MEDIA_CONTEXT_SOURCE_EVIDENCE, "sources"), (RENDER_CONTEXT_SOURCE_EVIDENCE, "grants"),
     ):
@@ -204,11 +253,12 @@ class MediaContextSourceEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     version: Literal[1] = 1
-    plan_id: UUID
-    plan_revision: int = Field(strict=True, ge=1)
-    plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    episode_number: int = Field(strict=True, ge=1)
-    generation_key: str = Field(min_length=1, max_length=80)
+    plan_id: UUID | None = None
+    plan_revision: int | None = Field(default=None, strict=True, ge=1)
+    plan_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    episode_number: int | None = Field(default=None, strict=True, ge=1)
+    generation_key: str | None = Field(default=None, min_length=1, max_length=80)
+    workbench_plan_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     node_run_id: UUID
     source_basis_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     execution_identity_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -219,6 +269,13 @@ class MediaContextSourceEvidence(BaseModel):
 
     @model_validator(mode="after")
     def ordered_grants(self) -> Self:
+        planned = (self.plan_id, self.plan_revision, self.plan_hash,
+                   self.episode_number, self.generation_key)
+        if self.workbench_plan_fingerprint is None:
+            if any(part is None for part in planned):
+                raise ValueError("Media context requires its approved plan identity")
+        elif any(part is not None for part in planned) or not self.sources:
+            raise ValueError("Workbench context requires its own frozen plan and sources")
         if (
             [grant.input_role for grant in self.sources]
             != [f"context:{index}" for index in range(len(self.sources))]
@@ -320,14 +377,27 @@ def media_context_completion_evidence(
         raise production_source_error() from exc
     identity = run_input.get("execution_identity")
     scope = run_input.get("planned_execution")
+    if evidence.workbench_plan_fingerprint is None:
+        scope_matches = (
+            isinstance(scope, dict)
+            and scope.get("plan_id") == str(evidence.plan_id)
+            and scope.get("plan_revision") == evidence.plan_revision
+            and scope.get("plan_hash") == evidence.plan_hash
+        )
+    else:
+        workbench = run_input.get("workbench_plan")
+        semantic = workbench.get("semantic_intent") if isinstance(workbench, dict) else None
+        scope_matches = (
+            scope is None and isinstance(workbench, dict) and isinstance(semantic, dict)
+            and bool(semantic.get(STORY_MEDIA_SOURCES))
+            and workbench.get("plan_fingerprint") == evidence.workbench_plan_fingerprint
+            and run_input.get("plan_fingerprint") == evidence.workbench_plan_fingerprint
+        )
     if (
         evidence.node_run_id != node_run_id
         or not isinstance(identity, dict)
         or evidence.execution_identity_hash != media_execution_hash(identity)
-        or not isinstance(scope, dict)
-        or scope.get("plan_id") != str(evidence.plan_id)
-        or scope.get("plan_revision") != evidence.plan_revision
-        or scope.get("plan_hash") != evidence.plan_hash
+        or not scope_matches
         or evidence.egress != operation_request.get("egress_admission")
     ):
         raise production_source_error()
@@ -356,9 +426,13 @@ def source_free_native_authorization(
         return context is not None and all(
             source.native_producer_run_id is not None for source in context.sources
         )
+    workbench = run_input.get("workbench_plan")
+    semantic = workbench.get("semantic_intent") if isinstance(workbench, dict) else None
     request_hashes = (run_input.get("workbench_request_hash"), run_input.get("plan_fingerprint"))
     return (
-        run_input.get("plan_control") is None
+        context is None
+        and not (isinstance(semantic, dict) and semantic.get(STORY_MEDIA_SOURCES))
+        and run_input.get("plan_control") is None
         and run_input.get("professional_unified") is True
         and all(
             isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")

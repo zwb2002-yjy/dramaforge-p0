@@ -94,7 +94,7 @@ foreach ($file in $litellmFiles) {
 
 $runtimeImages = @(
     $backendImage, $frontendImage, $proxyImage,
-    "postgres:15-alpine", "redis:7-alpine",
+    "pgvector/pgvector:0.8.7-pg15-bookworm", "redis:7-alpine",
     "quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z"
 )
 foreach ($image in $runtimeImages) {

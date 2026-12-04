@@ -7,6 +7,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -19,6 +20,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     text,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -28,6 +30,12 @@ from app.assets.knowledge_models import (  # noqa: F401  (registration only)
     KnowledgeRevision,
     KnowledgeSourceLink,
     ProjectKnowledgeReference,
+)
+from app.assets.library_models import (  # noqa: F401  (registration only)
+    KnowledgeOriginalRecord,
+    LibraryEmbeddingCursor,
+    LibrarySearchChunk,
+    LibrarySearchEmbedding,
 )
 
 # Same-domain leaf module for immutable extraction snapshots; imported here so a
@@ -297,6 +305,10 @@ class Asset(Base):
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
+    allow_ai: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true(),
+    )
+    ai_permission_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     metadata_json: Mapped[dict[str, object]] = mapped_column(
         "metadata", JSON_DOCUMENT, nullable=False, default=dict
     )
@@ -550,6 +562,10 @@ class ProjectFile(Base):
         ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False,
     )
     filename: Mapped[str] = mapped_column(String(260), nullable=False)
+    allow_ai: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true(),
+    )
+    ai_permission_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     content_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     detached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

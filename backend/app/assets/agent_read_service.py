@@ -96,7 +96,7 @@ class AgentReadService:
         await self.project()
         rows = await self._session.scalars(
             select(Asset)
-            .where(Asset.project_id == self._project_id, Asset.status != "recycled")
+            .where(Asset.project_id == self._project_id, Asset.status != "recycled", Asset.allow_ai)
             .order_by(Asset.kind, Asset.name, Asset.id)
             .offset(offset)
             .limit(limit)
@@ -105,6 +105,11 @@ class AgentReadService:
 
     async def asset(self, asset_id: UUID) -> dict[str, object]:
         await self.project()
+        if not await self._session.scalar(select(Asset.id).where(
+            Asset.id == asset_id, Asset.project_id == self._project_id,
+            Asset.status != "recycled", Asset.allow_ai,
+        )):
+            raise NotFoundError("asset not found")
         actor = await self._session.get(User, self._actor_id)
         if actor is None:
             raise NotFoundError("actor not found")

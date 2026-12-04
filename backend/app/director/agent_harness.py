@@ -119,6 +119,7 @@ class AgentState(TypedDict):
     memory_update: Any
     memory_status: str
     memory_model_step: int
+    citation_chunk_ids: list[str]
 
 
 class AgentHalt(Exception):
@@ -192,6 +193,7 @@ class DirectorAgentHarness:
             "memory_update": None,
             "memory_status": "missing",
             "memory_model_step": 0,
+            "citation_chunk_ids": [],
         }
         # Admission owns once-only execution. Re-entering HTTP reads the receipt;
         # it never uses a checkpoint to replay external side effects.
@@ -252,6 +254,7 @@ class DirectorAgentHarness:
                 "memory_update": reply.memory,
                 "memory_status": reply.memory_status,
                 "memory_model_step": count,
+                "citation_chunk_ids": [str(value) for value in reply.citation_chunk_ids],
                 "stop_reason": "" if response.tool_calls else "completed",
             }
         except AgentHalt as exc:

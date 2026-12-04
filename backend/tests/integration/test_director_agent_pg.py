@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -10,11 +11,19 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
+from app.assets.knowledge import KnowledgeService
+from app.assets.knowledge_models import KnowledgeEntry
 from app.assets.models import Episode, Scene, Shot
+from app.assets.source_retrieval import SourceRetrieval
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentTurnResult
 from app.director.agent_service import DirectorAgentService
+from app.director.agent_sources import (
+    freeze_media_context_sources,
+    read_source_basis,
+    require_source_basis,
+)
 from app.director.agent_tools import ToolExecutor
 from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
@@ -22,7 +31,7 @@ from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.model_registry import load_all_models
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import create_engine, event, func, select
@@ -441,6 +450,141 @@ async def _submit(
         model=model,
         checkpointer=MemorySaver(),
     )
+
+
+async def test_director_cites_only_current_authorized_chinese_library_passages(agent_runtime):
+    runtime = agent_runtime
+    public_text = "老桥志记载，石拱桥每年春末由镇民合力修缮。"
+    private_text = "老桥老桥老桥禁止送入模型的内部档案内容。"
+    async with runtime.factory() as session, session.begin():
+        actor = await session.get(User, runtime.actor_id)
+        project = await session.get(Project, runtime.project_id)
+        assert actor is not None and project is not None
+        project.allow_external_cloud = True  # The synthetic model exercises the cloud path.
+        knowledge = KnowledgeService(session, actor=actor)
+        entries = []
+        for allowed, text in ((True, public_text), (False, private_text)):
+            title = "老桥修缮纪要" if allowed else "只供本地查看的老桥档案"
+            receipt = await knowledge.create_entry(
+                workspace_id=runtime.workspace_id, kind="summary", title=title,
+                body={"text": text}, allowed_uses=None,
+                public_source_notes=[], source_links=[], operation="publish",
+                request_key=f"director-library-{'public' if allowed else 'private'}",
+                allow_ai=allowed,
+            )
+            entries.append(receipt.entry_id)
+
+    class LibraryModel:
+        resolution = BarrierModel.resolution
+        calls = 0
+        passage = None
+        tool_result = None
+        instructed = False
+
+        async def generate(self, *, messages, tools, **_kwargs):
+            self.calls += 1
+            assert any(tool["function"]["name"] == "knowledge_search" for tool in tools)
+            assert all(private_text not in message.content for message in messages)
+            if self.calls == 1:
+                self.instructed = any(
+                    "first call knowledge_search" in message.content for message in messages
+                )
+                return AgentModelResponse(tool_calls=[AgentToolCall(
+                    call_id="find-bridge", name="knowledge_search",
+                    arguments={"query": "老桥", "scope": "institution", "top_k": 4},
+                )])
+            assert messages[-1].role == "tool"
+            self.tool_result = json.loads(messages[-1].content)
+            [item] = self.tool_result["data"]["items"]
+            assert item["text"] == public_text
+            self.passage = item["citation"]
+            return AgentModelResponse(text=json.dumps({
+                "protocol": "dramaforge_reply_v1",
+                "answer": "石拱桥每年春末由镇民合力修缮。",
+                "citations": [self.passage["chunk_id"], str(uuid4())],
+            }, ensure_ascii=False))
+
+    model = LibraryModel()
+    service = runtime.service()
+    result = await _submit(service, runtime.thread_id, AgentRequest(
+        content="查查资料，老桥是什么时候修缮的？",
+        request_key="director-library-search",
+    ), model=model)
+    assert result.status == "completed", (result.stop_reason, model.calls, model.tool_result)
+    assert model.calls == 2 and model.instructed
+    assert model.passage["doc_id"] == str(entries[0])
+    assert model.passage["locator"] == "第 1 段"
+    thread = await service.read_thread(runtime.thread_id)
+    assert thread["messages"][-1]["citations"] == [model.passage]
+    async with runtime.factory() as session, session.begin():
+        turn = await session.get(DirectorTurn, result.turn_id)
+        project = await session.get(Project, runtime.project_id)
+        assert turn is not None and project is not None
+        original = read_source_basis(turn.response_summary["source_basis"])
+        [grant] = await freeze_media_context_sources(
+            session, basis=original, project=project, actor_id=runtime.actor_id,
+            thread_id=runtime.thread_id,
+        )
+        assert grant.origin_turn_id == result.turn_id
+        assert grant.access is not None and grant.access.kind == "library"
+        assert str(grant.access.chunk_id) == model.passage["chunk_id"]
+        assert await freeze_media_context_sources(
+            session, basis=original, project=project, actor_id=runtime.actor_id,
+            thread_id=runtime.thread_id, purpose="render",
+        ) == (grant,)
+
+    async with runtime.factory() as session, session.begin():
+        entry = await session.get(KnowledgeEntry, entries[0])
+        actor = await session.get(User, runtime.actor_id)
+        assert entry is not None and actor is not None
+        await KnowledgeService(session, actor=actor).append_revision(
+            entry.id, expected_version=entry.version, title="老桥修葺新目录",
+            body={"text": public_text}, tags=["桥梁"], allowed_uses=None,
+            public_source_notes=None, source_links=[], operation="publish",
+            request_key="director-library-title-and-tags-edit",
+        )
+    old_citation = model.passage
+    assert (await service.read_thread(runtime.thread_id))["messages"][-1]["citations"] == [
+        old_citation,
+    ]
+    async with runtime.factory() as session:
+        library = SourceRetrieval(
+            session, actor_id=runtime.actor_id, workspace_id=runtime.workspace_id,
+            project_id=runtime.project_id,
+        )
+        old_id = UUID(old_citation["chunk_id"])
+        original = await library.read_cited_chunk(
+            old_id, expected_hash=old_citation["content_hash"],
+        )
+        assert original.text == public_text
+        assert str(original.revision_id) == old_citation["revision_id"]
+        [current] = await library.search("老桥", scope="institution", audience="director")
+        assert current.title == "老桥修葺新目录"
+        assert current.chunk_id != old_id
+        with pytest.raises(NotFoundError):
+            await library.read_chunk(old_id, audience="director")
+
+    async with runtime.factory() as session, session.begin():
+        entry = await session.get(KnowledgeEntry, entries[0])
+        assert entry is not None
+        entry.allow_ai = False
+    assert (await service.read_thread(runtime.thread_id))["messages"][-1]["citations"] == []
+    async with runtime.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        project = await session.get(Project, runtime.project_id)
+        assert turn is not None and project is not None
+        basis = read_source_basis(turn.response_summary["source_basis"])
+        assert basis.library_refs[0].doc_id == entries[0]
+        with pytest.raises(ValidationAppError):
+            await freeze_media_context_sources(
+                session, basis=basis, project=project, actor_id=runtime.actor_id,
+                thread_id=runtime.thread_id,
+            )
+        with pytest.raises(ValidationAppError):
+            await require_source_basis(
+                session, basis=basis, project=project, actor_id=runtime.actor_id,
+                thread_id=runtime.thread_id, model_resolution=turn.model_resolution,
+            )
 
 
 @pytest.mark.asyncio

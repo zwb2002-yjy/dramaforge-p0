@@ -305,19 +305,6 @@ export function listProjectKnowledgeReferences(
   );
 }
 
-export function createKnowledgeReference(
-  projectId: string,
-  body: components["schemas"]["ReferenceWrite"],
-  workspaceId: string,
-) {
-  return send<KnowledgeReference>(
-    "POST",
-    `/api/v1/projects/${projectId}/knowledge-references`,
-    body,
-    workspaceId,
-  );
-}
-
 export function setKnowledgeReferenceAttached(
   projectId: string,
   reference: KnowledgeReference,

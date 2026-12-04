@@ -31,6 +31,7 @@ from app.director.agent_sources import (
 from app.director.agent_tools import (
     FORMAL_STORY_READ_TOOLS,
 )
+from app.director.asset_sources import asset_reads
 from app.director.assistant_models import DirectorToolCall
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ValidationAppError
@@ -67,12 +68,16 @@ class TurnSources:
 
     async def check_turn_sources(
         self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
-        basis: AgentSourceBasis,
+        basis: AgentSourceBasis, external_processing: bool = False,
     ) -> list[dict[str, object]]:
         assert turn.thread_id is not None
         return await require_source_basis(
             session, basis=basis, project=project, actor_id=self._sessions.actor_id,
             thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
+            library_uses=(
+                frozenset({"research", "external_processing"})
+                if external_processing else frozenset({"research"})
+            ),
         )
 
     @staticmethod
@@ -114,6 +119,8 @@ class TurnSources:
         ):
             raise self.unproven_tool_source()
         basis = read_source_basis(record.get("source_basis"))
+        if not set(asset_reads(name, receipt, turn_id=turn.id)).issubset(basis.asset_reads):
+            raise self.unproven_tool_source()
         if name not in FORMAL_STORY_READ_TOOLS:
             return basis
         data, versions = receipt.get("data"), receipt.get("observed_versions")
@@ -144,7 +151,11 @@ class TurnSources:
         recorded = await formal_story_source_basis(
             session, project=project, actor_id=self._sessions.actor_id, refs=refs,
         )
-        if any(origin not in basis.origins for origin in recorded.origins):
+        if (
+            any(origin not in basis.origins for origin in recorded.origins)
+            or any(not basis.includes_library_reference(ref) for ref in recorded.library_refs)
+            or any(asset not in basis.asset_reads for asset in recorded.asset_reads)
+        ):
             raise self.unproven_tool_source()
         return basis
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, cast
 from uuid import UUID
@@ -28,9 +29,15 @@ from app.access.egress_models import (
 )
 from app.access.guard import ProjectAccessGuard, current_access_scope, require_project_scope
 from app.access.models import Project, User
-from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 _MAX_ITEMS = 100
+
+
+@dataclass(frozen=True)
+class ProjectCloudState:
+    allow_external_cloud: bool
+    permission_revision: int
 
 
 def _canonical(value: object) -> str:
@@ -73,6 +80,47 @@ class ProjectDataPolicy:
     async def head(self) -> ProjectEgressPolicyHead | None:
         await self._authorize("read")
         return await self._head()
+
+    async def get_allow_external_cloud(self) -> bool:
+        return (await self.get_cloud_state()).allow_external_cloud
+
+    async def get_cloud_state(self) -> ProjectCloudState:
+        await self._authorize("read")
+        value = (await self._session.execute(select(
+            Project.allow_external_cloud, Project.external_cloud_revision,
+        ).where(Project.id == self._project.id, Project.deleted_at.is_(None)))).one_or_none()
+        if value is None:
+            raise NotFoundError("project not found")
+        return ProjectCloudState(*value)
+
+    async def set_allow_external_cloud(self, *, allow_external_cloud: bool) -> bool:
+        current = await self.get_cloud_state()
+        state = await self.set_cloud_state(
+            allow_external_cloud=allow_external_cloud,
+            expected_permission_revision=current.permission_revision,
+        )
+        return state.allow_external_cloud
+
+    async def set_cloud_state(
+        self, *, allow_external_cloud: bool, expected_permission_revision: int,
+    ) -> ProjectCloudState:
+        await self._authorize("write")
+        project = await self._session.scalar(
+            select(Project).where(Project.id == self._project.id, Project.deleted_at.is_(None))
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if project is None:
+            raise NotFoundError("project not found")
+        if project.allow_external_cloud != allow_external_cloud:
+            if project.external_cloud_revision != expected_permission_revision:
+                raise ConflictError(
+                    "项目外发设置已变化，请刷新后再修改",
+                    details={"permission_revision": project.external_cloud_revision},
+                )
+            project.allow_external_cloud = allow_external_cloud
+            project.external_cloud_revision += 1
+            await self._session.flush()
+        return ProjectCloudState(project.allow_external_cloud, project.external_cloud_revision)
 
     async def _head(self) -> ProjectEgressPolicyHead | None:
         return cast(

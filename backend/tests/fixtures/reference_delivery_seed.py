@@ -174,8 +174,11 @@ async def seed_reference_delivery(
     await select_access_scope(
         session, user_id=owner.id, workspace_id=project.workspace_id, project_id=project.id,
     )
+    policy = ProjectDataPolicy(session, actor=owner, project=project)
+    if processing_location == "external":
+        await policy.set_allow_external_cloud(allow_external_cloud=True)
     if allowed:
-        await ProjectDataPolicy(session, actor=owner, project=project).put(
+        await policy.put(
             expected_revision=0, mode="allowlisted",
             allowed_destination_revision_ids=[str(destination.id)],
             allowed_purposes=["image_generation", "reference_delivery"],

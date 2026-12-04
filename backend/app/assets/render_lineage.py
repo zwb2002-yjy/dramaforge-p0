@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import AccessScope, current_access_scope, require_project_scope
 from app.access.models import Project, User, Workspace
-from app.shared.errors import NotFoundError
+from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.production_source_evidence import STORY_MEDIA_SOURCES
 
 
 async def project_source_scope(session: AsyncSession, project_id: UUID) -> AccessScope:
@@ -131,6 +132,10 @@ async def _production_origins_available(
              "purposes": purposes, "check_render": check_render,
              **source_scope_parameters(scope)},
         ))
+    if purposes is not None and not await _workbench_story_available(
+        session, project_id, artifact_id, scope.user_id,
+    ):
+        return False
     query = sqlite_production_lineage(":artifact", ":purposes")
     if check_render:
         query = "SELECT (" + sqlite_render_lineage(":artifact") + ") AND (" + query + ")"
@@ -146,6 +151,8 @@ async def render_origins_available(
     session: AsyncSession, project_id: UUID, artifact_id: UUID
 ) -> bool:
     scope = await project_source_scope(session, project_id)
+    if not await _workbench_story_available(session, project_id, artifact_id, scope.user_id):
+        return False
     if session.get_bind().dialect.name == "postgresql":
         return bool(
             await session.scalar(
@@ -184,3 +191,35 @@ async def context_origins_available(
     return await _production_origins_available(
         session, project_id, artifact_id, purposes=purposes, check_render=True,
     )
+
+
+async def _workbench_story_available(
+    session: AsyncSession, project_id: UUID, artifact_id: UUID, actor_id: UUID,
+) -> bool:
+    from app.director.story_media_sources import require_story_media_sources
+    from app.execution.models import Artifact, NodeRun
+
+    semantic = NodeRun.input_snapshot["workbench_plan"]["semantic_intent"]
+    raw = await session.scalar(
+        select(semantic[STORY_MEDIA_SOURCES])
+        .select_from(Artifact)
+        .join(NodeRun, NodeRun.id == Artifact.produced_by_run_id)
+        .where(
+            Artifact.id == artifact_id, Artifact.project_id == project_id,
+            NodeRun.project_id == project_id,
+        )
+    )
+    if raw is None:
+        return True
+    if session.get_bind().dialect.name == "postgresql":
+        return await _production_origins_available(
+            session, project_id, artifact_id, purposes=["creation"], check_render=False,
+        )
+    project = await session.get(Project, project_id)
+    if project is None:
+        return False
+    try:
+        await require_story_media_sources(session, project=project, actor_id=actor_id, raw=raw)
+    except (NotFoundError, ValidationAppError):
+        return False
+    return True

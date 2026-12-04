@@ -292,7 +292,8 @@ async def http_agent(
             session.add_all([workspace, other_workspace])
             await session.flush()
             project = Project(
-                workspace_id=workspace.id, name="Bridge film", aspect_ratio="16:9", budget_limit=0
+                workspace_id=workspace.id, name="Bridge film", aspect_ratio="16:9", budget_limit=0,
+                allow_external_cloud=True,
             )
             session.add(project)
             await session.flush()

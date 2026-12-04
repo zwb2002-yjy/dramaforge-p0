@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import UUID, uuid4
@@ -18,14 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard
 from app.access.models import Project, User, Workspace
+from app.assets.library_index import IndexedSource, SourcePart, index_source
 from app.assets.models import ProjectFile, ProjectFileRevision
-from app.assets.source_blocks import BlockSource, parse_media_with_blocks, parse_pdf_with_blocks
+from app.assets.source_blocks import BlockSource, parse_original
 from app.assets.source_models import SourceExtraction, SourceFragment
 from app.assets.source_parser import (
     ParsedSource,
     SourceParseError,
-    detect_format,
-    parse_source,
     processor_profile_revision,
     source_upload_limit,
 )
@@ -244,6 +242,7 @@ class ProjectFileService:
         request_key: str,
         file_id: UUID | None = None,
         expected_version: int | None = None,
+        allow_ai: bool | None = None,
     ) -> ProjectFileRevision:
         await self._authorize(action="write")
         if (
@@ -256,6 +255,8 @@ class ProjectFileService:
             raise ValidationAppError("Invalid source upload metadata or size")
         if (file_id is None) != (expected_version is None):
             raise ValidationAppError("File updates require an expected version")
+        if file_id is not None and allow_ai is not None:
+            raise ValidationAppError("替换资料只更新内容。请使用资料权限开关修改授权。")
         with TemporaryDirectory(prefix="df-source-") as work:
             try:
                 original = await materialize_stream(
@@ -275,6 +276,7 @@ class ProjectFileService:
                 request_key=request_key,
                 file_id=file_id,
                 expected_version=expected_version,
+                allow_ai=allow_ai,
             )
 
     async def _admit_upload(
@@ -286,11 +288,13 @@ class ProjectFileService:
         request_key: str,
         file_id: UUID | None,
         expected_version: int | None,
+        allow_ai: bool | None,
     ) -> ProjectFileRevision:
         content_hash = original.content_hash
         request_hash = hashlib.sha256(
             json.dumps(
-                [filename, content_hash, mime_type, str(file_id), expected_version],
+                [filename, content_hash, mime_type, str(file_id), expected_version,
+                 *([allow_ai] if allow_ai is not None else [])],
                 ensure_ascii=False,
                 separators=(",", ":"),
             ).encode()
@@ -329,7 +333,7 @@ class ProjectFileService:
             raise ValidationAppError("Source storage integrity mismatch")
         # Serialize upload admission, not parsing or storage. Concurrent retries
         # return the same revision and enqueue exactly one extraction event.
-        await self.session.scalar(
+        project = await self.session.scalar(
             select(Project)
             .where(
                 Project.id == self.project_id,
@@ -337,6 +341,8 @@ class ProjectFileService:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
+        if project is None:
+            raise NotFoundError("project not found")
         await self._authorize(action="write")
         if previous := await replay():
             return previous
@@ -345,6 +351,7 @@ class ProjectFileService:
                 id=uuid4(),
                 project_id=self.project_id,
                 filename=filename,
+                allow_ai=True if allow_ai is None else allow_ai,
                 content_version=1,
                 version=1,
             )
@@ -374,6 +381,13 @@ class ProjectFileService:
         )
         self.session.add(revision)
         await self.session.flush()
+        from app.assets.source_use import SourceUseService
+
+        await SourceUseService(self.session, actor=self.actor, project=project).declare(
+            file_revision_id=revision.id, request_key=f"upload-ai:{revision.id}",
+            allowed_uses=["research", "creation", "external_processing", "export"],
+            statement="项目资料可用于 AI 和经用户确认的作品交付，仍遵循项目外发设置。",
+        )
         event = await self._enqueue(
             revision,
             action="upload",
@@ -674,24 +688,10 @@ class ProjectFileService:
         max_new_blocks: int | None,
         on_block: Callable[[dict[str, object]], None] | None,
     ) -> ParsedSource | None:
-        with original.open("rb") as stream:
-            format_kind = detect_format(revision.filename, stream.read(12))
-        if format_kind == "pdf":
-            return await parse_pdf_with_blocks(
-                original, store=self.store, source=source, check_source=check_source,
-                block_deadline=block_deadline, max_new_blocks=max_new_blocks,
-                on_block=on_block,
-            )
-        if format_kind in {"audio", "video"}:
-            return await parse_media_with_blocks(
-                original, extension=PurePosixPath(revision.filename).suffix.lower(),
-                store=self.store, source=source, check_source=check_source,
-                block_deadline=block_deadline, max_new_blocks=max_new_blocks,
-                on_block=on_block,
-            )
-        data = await asyncio.to_thread(original.read_bytes)
-        return await asyncio.to_thread(
-            parse_source, filename=revision.filename, data=data
+        return await parse_original(
+            original, filename=revision.filename, store=self.store, source=source,
+            check_source=check_source, block_deadline=block_deadline, max_new_blocks=max_new_blocks,
+            on_block=on_block,
         )
 
     async def _append_extraction(
@@ -720,8 +720,7 @@ class ProjectFileService:
         )
         self.session.add(extraction)
         await self.session.flush()
-        self.session.add_all(
-            [
+        fragments = [
                 SourceFragment(
                     project_id=self.project_id,
                     extraction_id=extraction.id,
@@ -736,9 +735,23 @@ class ProjectFileService:
                     evidence_meta=fragment.evidence_meta,
                 )
                 for fragment in parsed.fragments
-            ]
-        )
+        ]
+        self.session.add_all(fragments)
         await self.session.flush()
+        await index_source(
+            self.session,
+            IndexedSource(
+                owner_id=self.actor.id, kind="project_file", source_id=item.id,
+                revision_id=revision.id, title=revision.filename, project_id=self.project_id,
+                extraction_id=extraction.id,
+            ),
+            [SourcePart(fragment.text_content, {
+                **fragment.locator, "fragment_id": str(fragment.id),
+                "extraction_id": str(extraction.id), "file_revision_id": str(revision.id),
+                **({"section": fragment.evidence_meta["section"]}
+                   if "section" in fragment.evidence_meta else {}),
+            }) for fragment in fragments],
+        )
         return extraction
 
     async def read_extraction(self, extraction_id: UUID) -> SourceExtraction:

@@ -1636,7 +1636,7 @@ class MasterRunService:
                 ):
                     raise ValidationAppError("同镜头的两阶段生成须绑定到明确的首帧来源。")
         # Freeze the actual media destinations before acquiring the source declaration locks.
-        if new_generations and sources.origins:
+        if new_generations and sources.has_sources:
             for facts in new_generations.values():
                 egress = facts.egress
                 if (
@@ -1671,7 +1671,7 @@ class MasterRunService:
         self, run: DirectorMasterRun, film: CompleteFilmPlanInput, carried: FilmReceipts,
         sources: AgentSourceBasis,
     ) -> list[dict[str, object]]:
-        if not sources.origins or all(
+        if not sources.has_sources or all(
             "deliver" in carried.get(film_episode_key(episode.episode_number), {})
             for episode in film.episodes
         ):

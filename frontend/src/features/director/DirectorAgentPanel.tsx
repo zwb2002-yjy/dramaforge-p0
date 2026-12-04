@@ -1,3 +1,4 @@
+import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import { useDirectorTurnStream } from "./useDirectorTurnStream";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -687,6 +688,7 @@ export function AgentProposalCard({
   return (
     <section data-testid="director-agent-proposal" aria-label="待采纳建议">
       <SectionHeader title="待采纳建议" />
+      <CitationLinks citations={value?.citations} projectId={projectId} />
       <RecordList>
         {pending.map((item) => {
           const label = COMMAND_LABELS.get(item.command) ?? item.command;

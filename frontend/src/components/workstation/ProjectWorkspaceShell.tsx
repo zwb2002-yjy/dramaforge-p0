@@ -12,15 +12,7 @@ import "./project-shell.css";
 import "./project-shell-visual.css";
 
 export type ProjectWorkspaceView =
-  | "overview"
-  | "files"
-  | "research"
-  | "script"
-  | "assets"
-  | "scenes"
-  | "production"
-  | "review"
-  | "edit";
+  "overview" | "files" | "script" | "assets" | "scenes" | "production" | "review" | "edit";
 
 type ProjectWorkspaceShellProps = {
   projectId: string;

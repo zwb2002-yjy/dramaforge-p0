@@ -231,6 +231,11 @@ AND NOT EXISTS (
                                   ))
                                  OR (native.input_snapshot->>'planned_execution' IS NULL
                                     AND native.input_snapshot->>'plan_control' IS NULL
+                                    AND native.input_snapshot->>'production_context_source_evidence' IS NULL
+                                    AND {length}(CASE WHEN {json_type}(
+                                        native.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                                    )='array' THEN native.input_snapshot->'workbench_plan'->'semantic_intent'->'formal_story_media_sources'
+                                    ELSE '[]' END)=0
                                     AND CAST(native.input_snapshot->'professional_unified' AS {document})='true'
                                     AND length(native.input_snapshot->>'workbench_request_hash')=64
                                     AND length(native.input_snapshot->>'plan_fingerprint')=64)

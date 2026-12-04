@@ -20,6 +20,7 @@ from app.access.egress_admission import EgressAdmission
 from app.access.models import Project, User
 from app.access.projects import ProjectService
 from app.assets.domain_events import emit
+from app.assets.library_index import index_research_revision
 from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.research import CitationInput, ResearchService
 from app.assets.research_analysis_models import (
@@ -686,6 +687,7 @@ class ResearchAnalysisService:
         result.current_revision_id = row.id
         result.version = 2
         await self.session.flush()
+        await index_research_revision(self.session, self.actor.id, result, row)
         return row
 
     async def _prepare_citations(

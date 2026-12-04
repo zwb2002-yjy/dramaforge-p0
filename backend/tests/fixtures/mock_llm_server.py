@@ -152,6 +152,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if self.path == "/embedding/v1/embeddings":
+            inputs = body.get("input")
+            if not isinstance(inputs, list) or not all(isinstance(value, str) for value in inputs):
+                self.respond(422, {"error": "expected synthetic embedding inputs"})
+                return
+            self.respond(200, {
+                "object": "list",
+                "model": body.get("model"),
+                "data": [
+                    {"object": "embedding", "index": idx, "embedding": [1.0, float(len(item)), 0.0]}
+                    for idx, item in enumerate(inputs)
+                ],
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            })
+            return
         self.stream_chat = body.get("stream") is True
         if self.path.startswith("/context-budget/"):
             # This response is a deterministic protocol fixture, not tokenizer evidence.

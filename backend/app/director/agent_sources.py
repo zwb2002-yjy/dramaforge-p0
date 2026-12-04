@@ -28,8 +28,10 @@ from app.contracts.film_story_updates import (
     ShotStoryText,
     film_story_text_hash,
 )
+from app.director.asset_sources import AssetSourceRead, asset_source_key, require_asset_reads
 from app.director.assistant_models import DirectorThread
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.library_citations import LibraryReference, validate_library_references
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.research_discussion import (
@@ -45,6 +47,7 @@ from app.shared.production_source_evidence import (
     MAX_MEDIA_CONTEXT_SOURCES,
     PLAN_SOURCE_BASIS,
     KnowledgeContextAccess,
+    LibraryContextAccess,
     MediaContextSourceGrant,
 )
 from app.shared.story_provenance import (
@@ -99,17 +102,39 @@ def _source_key(origin: AgentSourceOrigin) -> tuple[UUID, SourceKind, str]:
     )
 
 
+def _library_key(ref: LibraryReference) -> tuple[str, str, UUID, UUID, str]:
+    return (ref.scope, ref.kind, ref.doc_id, ref.revision_id, str(ref.chunk_id or ""))
+
+
 class AgentSourceBasis(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     version: Literal["agent_source_basis_v1"] = SOURCE_BASIS_VERSION
     origins: tuple[AgentSourceOrigin, ...] = Field(default=(), max_length=128)
+    library_refs: tuple[LibraryReference, ...] = Field(
+        default=(), max_length=128, exclude_if=lambda refs: not refs,
+    )
+    asset_reads: tuple[AssetSourceRead, ...] = Field(
+        default=(), max_length=128, exclude_if=lambda ids: not ids,
+    )
+
+    @property
+    def has_sources(self) -> bool:
+        return bool(self.origins or self.library_refs or self.asset_reads)
+
+    def includes_library_reference(self, ref: LibraryReference) -> bool:
+        return any(current.same_source(ref) for current in self.library_refs)
 
     @model_validator(mode="after")
     def canonical_origins(self) -> Self:
         identities = [_source_key(source) for source in self.origins]
         if identities != sorted(set(identities)):
             raise ValueError("Sources must be unique and in canonical order")
+        library_ids = [_library_key(ref) for ref in self.library_refs]
+        if library_ids != sorted(set(library_ids)):
+            raise ValueError("Library references must be unique and in canonical order")
+        if self.asset_reads != tuple(sorted(set(self.asset_reads), key=asset_source_key)):
+            raise ValueError("Asset reads must be unique and in canonical order")
         hashes: dict[tuple[UUID, SourceKind], str] = {}
         for source in self.origins:
             if hashes.setdefault((source.turn_id, source.kind), source.snapshot_hash) != (
@@ -127,7 +152,7 @@ def _unproven() -> ValidationAppError:
 
 def read_source_basis(raw: object) -> AgentSourceBasis:
     # An explicit empty record is a fact. A missing record cannot certify a historical reply.
-    if not isinstance(raw, dict) or set(raw) != {"version", "origins"}:
+    if not isinstance(raw, dict) or not {"version", "origins"} <= raw.keys():
         raise _unproven()
     try:
         return AgentSourceBasis.model_validate(raw)
@@ -137,14 +162,28 @@ def read_source_basis(raw: object) -> AgentSourceBasis:
 
 def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
     origins: dict[tuple[UUID, SourceKind, str], AgentSourceOrigin] = {}
+    library: dict[tuple[str, str, UUID, UUID, str], LibraryReference] = {}
+    assets: set[AssetSourceRead] = set()
     for basis in bases:
+        assets.update(basis.asset_reads)
         for source in basis.origins:
             key = _source_key(source)
             if key in origins and origins[key] != source:
                 raise _unproven()
             origins[key] = source
+        for ref in basis.library_refs:
+            ref_key = _library_key(ref)
+            prior = library.get(ref_key)
+            if prior is not None and prior.content_hash != ref.content_hash:
+                raise _unproven()
+            if prior is None or prior.origin_turn_id is None:
+                library[ref_key] = ref
     try:
-        return AgentSourceBasis(origins=tuple(origins[key] for key in sorted(origins)))
+        return AgentSourceBasis(
+            origins=tuple(origins[key] for key in sorted(origins)),
+            library_refs=tuple(library[ref_key] for ref_key in sorted(library)),
+            asset_reads=tuple(sorted(assets, key=asset_source_key)),
+        )
     except ValidationError as exc:
         raise _unproven() from exc
 
@@ -173,40 +212,53 @@ async def _story_derivations(
     session: AsyncSession, *, project: Project, actor_id: UUID,
     members: Sequence[StoryEntityVersion],
 ) -> list[StoryPath]:
-    """Follow committed copy/split edges without consulting matching prose."""
-    paths: list[StoryPath] = [[(member, ())] for member in members]
-    pending = set(range(len(members)))
+    """Follow committed structural edges while retaining both sides of a merge."""
+    paths: list[StoryPath] = []
+    pending: list[StoryPath] = [[(member, ())] for member in members]
     for _ in range(MAX_STORY_DERIVATION_DEPTH + 1):
         if not pending:
             return paths
         events = list(await session.scalars(select(EventLog).where(
             EventLog.project_id == project.id,
             EventLog.event_type == STORY_CONTENT_DERIVED_EVENT,
-            EventLog.aggregate_id.in_({paths[index][-1][0].id for index in pending}),
-        ).limit(2 * len(pending) + 1)))
-        by_target = {row.aggregate_id: row for row in events}
-        if len(by_target) != len(events):
+            EventLog.aggregate_id.in_({path[-1][0].id for path in pending}),
+        ).order_by(EventLog.event_id).limit(1025)))
+        if len(events) > 1024:
             raise _unproven()
-        following = set()
-        for index in pending:
-            target, path = paths[index][-1]
-            row = by_target.get(target.id)
-            if row is None:
-                continue
-            try:
-                edge = StoryDerivationReceipt.model_validate(row.payload)
-            except ValidationError as exc:
-                raise _unproven() from exc
-            if (
-                row.schema_version != 1 or row.actor_id != actor_id
-                or row.aggregate_type != target.kind
-                or (edge.target.kind, edge.target.id) != (target.kind, target.id)
-                or edge.target.version > target.version or row.event_id in path
-                or len(path) >= MAX_STORY_DERIVATION_DEPTH
-            ):
-                raise _unproven()
-            paths[index].append((edge.source, (*path, row.event_id)))
-            following.add(index)
+        by_target: dict[UUID, list[EventLog]] = {}
+        for row in events:
+            by_target.setdefault(row.aggregate_id, []).append(row)
+        following: list[StoryPath] = []
+        for chain in pending:
+            target, path = chain[-1]
+            copied = False
+            for row in by_target.get(target.id, []):
+                try:
+                    edge = StoryDerivationReceipt.model_validate(row.payload)
+                except ValidationError as exc:
+                    raise _unproven() from exc
+                if (
+                    row.schema_version != 1 or row.actor_id != actor_id
+                    or row.aggregate_type != target.kind
+                    or (edge.target.kind, edge.target.id) != (target.kind, target.id)
+                ):
+                    raise _unproven()
+                if edge.operation == "scene_merge" and edge.target.version > target.version:
+                    continue
+                if (
+                    edge.target.version > target.version or row.event_id in path
+                    or len(path) >= MAX_STORY_DERIVATION_DEPTH
+                ):
+                    raise _unproven()
+                if edge.operation != "scene_merge":
+                    if copied:
+                        raise _unproven()
+                    copied = True
+                following.append([*chain, (edge.source, (*path, row.event_id))])
+            if not copied:
+                paths.append(chain)
+        if len(paths) + len(following) > 1024:
+            raise _unproven()
         pending = following
     raise _unproven()
 
@@ -744,8 +796,10 @@ async def read_formal_story_refs(
     if not members:
         return ()
     paths = await _story_derivations(session, project=project, actor_id=actor_id, members=members)
-    roots = [path[-1] for path in paths]
-    expected = {(root.kind, root.id): root for root, _ in roots}
+    vertices = (member for path in paths for member, _ in path)
+    expected = {
+        (vertex.kind, vertex.id): vertex for vertex in sorted(vertices, key=lambda row: row.version)
+    }
     attempts = list(await session.scalars(select(DirectorBusinessFlowStepAttempt).where(
         DirectorBusinessFlowStepAttempt.project_id == project.id,
         DirectorBusinessFlowStepAttempt.action_key == "complete_film.apply_story",
@@ -827,11 +881,14 @@ async def read_formal_story_refs(
         raise _unproven()
     applied_refs = tuple(
         ref.model_copy(update={"observed": member, "derivation_event_ids": path})
-        for member, (root, path) in zip(members, roots, strict=True)
-        for ref in origins.get((root.kind, root.id), [])
+        for chain in paths
+        for member, _ in chain[:1]
+        for vertex, path in chain
+        for ref in origins.get((vertex.kind, vertex.id), [])
+        if ref.applied.version <= vertex.version
     )
     generated = await _story_event_sources(session, project=project, actor_id=actor_id, paths=paths)
-    return (*applied_refs, *generated)
+    return tuple(dict.fromkeys((*applied_refs, *generated)))
 
 
 async def require_formal_story_refs(
@@ -946,6 +1003,10 @@ async def formal_story_source_basis(
             attached.append(AgentSourceBasis(
                 origins=(origin.model_copy(update={"formal_read": ref}),),
             ))
+        if basis.library_refs or basis.asset_reads:
+            attached.append(AgentSourceBasis(
+                library_refs=basis.library_refs, asset_reads=basis.asset_reads,
+            ))
     return merge_source_bases(*attached)
 
 
@@ -989,11 +1050,22 @@ async def _require_vision_source(
 
 async def _origin_snapshots(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
-    thread_id: UUID, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
+    thread_id: UUID | None, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
+    library_uses: frozenset[str] = frozenset({"research"}),
+    frozen_render: bool = False,
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
+    await require_asset_reads(session, project.id, basis.asset_reads)
+    if basis.library_refs:
+        await validate_library_references(
+            session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
+            refs=basis.library_refs, required_uses=library_uses,
+            frozen_render=frozen_render,
+        )
     if not basis.origins:
         return []
     direct = [source for source in basis.origins if source.formal_read is None]
+    if direct and thread_id is None:
+        raise _unproven()
     required = {source.turn_id for source in direct}
     turns = {turn.id: turn for turn in await session.scalars(select(DirectorTurn).where(
         DirectorTurn.id.in_(required), DirectorTurn.project_id == project.id,
@@ -1033,7 +1105,8 @@ async def _origin_snapshots(
             raise _unproven()
         inherited = await _origin_snapshots(
             session, basis=original, project=project, actor_id=actor_id,
-            thread_id=origin_thread, ancestry=ancestry | {key},
+            thread_id=origin_thread, ancestry=ancestry | {key}, library_uses=library_uses,
+            frozen_render=frozen_render,
         )
         for source, snapshot in inherited:
             identity = (source.turn_id, source.kind)
@@ -1049,11 +1122,13 @@ async def _origin_snapshots(
 async def require_source_basis(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID, model_resolution: dict[str, object],
+    library_uses: frozenset[str] = frozenset({"research"}),
 ) -> list[dict[str, object]]:
     """Restore origin metadata and decide current permission without sending source media."""
     admissions = []
     for source, snapshot in await _origin_snapshots(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
+        library_uses=library_uses,
     ):
         if source.kind == "research":
             proof = await require_discussion_source(
@@ -1254,14 +1329,57 @@ async def _media_vision_inputs(
 
 async def freeze_media_context_sources(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
-    thread_id: UUID, purpose: Literal["provider", "render"] = "provider",
+    thread_id: UUID | None, purpose: Literal["provider", "render"] = "provider",
 ) -> tuple[MediaContextSourceGrant, ...]:
     """Check media uses under the Project fence without reading bodies or sending images."""
     grants: list[MediaContextSourceGrant] = []
     uses = _CONTEXT_USES[purpose]
-    for origin, snapshot in await _origin_snapshots(
+    snapshots = await _origin_snapshots(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
-    ):
+        library_uses=uses | {"research"}, frozen_render=purpose == "render",
+    )
+    if basis.library_refs or basis.asset_reads:
+        origin_ids = ({ref.origin_turn_id for ref in basis.library_refs}
+                      | {ref.origin_turn_id for ref in basis.asset_reads})
+        origin_bases = {
+            turn.id: read_source_basis(turn.response_summary.get("source_basis"))
+            for turn in await session.scalars(select(DirectorTurn).where(
+                DirectorTurn.id.in_(origin_ids),
+                DirectorTurn.project_id == project.id,
+                DirectorTurn.workspace_id == project.workspace_id,
+                DirectorTurn.actor_id == actor_id,
+                DirectorTurn.turn_kind == "agent",
+            ))
+        }
+        for ref in basis.library_refs:
+            if (
+                ref.origin_turn_id is None or ref.origin_turn_id not in origin_bases
+                or not origin_bases[ref.origin_turn_id].includes_library_reference(ref)
+            ):
+                raise _unproven()
+            identity = ref.model_dump(mode="json", exclude={"origin_turn_id"})
+            origin_hash = content_hash(identity)
+            grants.append(MediaContextSourceGrant(
+                origin_turn_id=ref.origin_turn_id, origin_snapshot_hash=origin_hash,
+                content_hash=ref.content_hash or origin_hash, input_role=f"context:{len(grants)}",
+                source_revisions={}, access=ref.production_access(),
+            ))
+        for asset in basis.asset_reads:
+            if (
+                asset.origin_turn_id not in origin_bases
+                or asset not in origin_bases[asset.origin_turn_id].asset_reads
+            ):
+                raise _unproven()
+            origin_hash = content_hash(asset.model_dump(mode="json", exclude={"origin_turn_id"}))
+            grants.append(MediaContextSourceGrant(
+                origin_turn_id=asset.origin_turn_id, origin_snapshot_hash=origin_hash,
+                content_hash=origin_hash, input_role=f"context:{len(grants)}", source_revisions={},
+                access=LibraryContextAccess(
+                    doc_id=asset.asset_id, revision_id=asset.asset_id, source_kind="asset",
+                    scope="project", asset_version=asset.asset_version,
+                ),
+            ))
+    for origin, snapshot in snapshots:
         raw_ref = snapshot.get("ref")
         if origin.kind == "vision":
             grants.extend(await _media_vision_inputs(

@@ -14,9 +14,11 @@ import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
 from app.assets.from_artifact_service import read_verified_production_sources
-from app.assets.models import Asset, Shot
+from app.assets.models import Asset, ProjectFileRevision, Shot
 from app.assets.private_edit_media import private_source_revisions
+from app.assets.project_files import ProjectFileService
 from app.assets.render_lineage import production_origins_available, reference_source_available
+from app.assets.source_permissions import SourcePermissions
 from app.assets.source_use import SourceUseService, vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse
 from app.config import get_settings
@@ -55,8 +57,10 @@ from app.shared.errors import AppError, ValidationAppError
 from app.shared.production_source_evidence import (
     MEDIA_CONTEXT_SOURCE_EVIDENCE,
     PRODUCTION_SOURCE_GRANTS,
+    STORY_MEDIA_SOURCES,
     MediaContextSourceEvidence,
     media_completion_grants,
+    media_context_completion_evidence,
 )
 from app.storage import minio_store
 from app.storage.minio_store import StoredObject
@@ -89,6 +93,8 @@ from test_project_director_research_pg import (
     _seed_research,
     _set_file_use,
 )
+from test_project_director_research_pg import formal_checkpoint as formal_checkpoint
+from test_project_director_research_pg import formal_story_world as formal_story_world
 from tests.unit import model_infra_fixture
 from tests.unit.model_infra_fixture import seed_model_infra
 
@@ -194,17 +200,135 @@ async def _context_media_binding(agent, monkeypatch):
         )
         # The lightweight HTTP fixture starts with a bare Project. Preserve the
         # normal creation defaults so the genuine authorization gate can run.
-        db.add(
-            ProjectCreativeProfile(
-                project_id=agent.project_id,
-                version=1,
-                selected_style_ids=[],
-                asset_slot_requirements={"required": [], "optional": []},
-                strategy_snapshot={},
+        if await db.scalar(select(ProjectCreativeProfile.id).where(
+            ProjectCreativeProfile.project_id == agent.project_id,
+        )) is None:
+            db.add(
+                ProjectCreativeProfile(
+                    project_id=agent.project_id,
+                    version=1,
+                    selected_style_ids=[],
+                    asset_slot_requirements={"required": [], "optional": []},
+                    strategy_snapshot={},
+                )
             )
-        )
         await db.commit()
         return binding_id, admitted.id
+
+
+async def test_manual_workbench_persists_story_sources_for_later_reuse(
+    formal_story_world, monkeypatch,
+):
+    world = formal_story_world
+    agent = world.agent
+    binding_id, _ = await _context_media_binding(agent, monkeypatch)
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        shot = await db.get(Shot, UUID(world.shots[0]))
+        assert shot is not None
+        body = {
+            "stage": "image_keyframe", "mode_id": "text_to_image",
+            "prompt": shot.image_prompt or shot.visual_description,
+            "requested_binding_id": str(binding_id), "expected_shot_version": shot.version,
+        }
+
+    path = f"/api/v1/projects/{agent.project_id}/shots/{world.shots[0]}"
+    preview = await agent.client.post(f"{path}/execution-plan", headers=agent.headers, json=body)
+    assert preview.status_code == 200, preview.text
+    prepared = preview.json()
+    assert prepared["plan"]["semantic_intent"][STORY_MEDIA_SOURCES]
+    compiler = prepared["compiler_contract_preview"]
+    assert compiler["readiness"] == "contract_validated" and compiler["wire_fingerprint"]
+    created = await agent.client.post(f"{path}/executions", headers=agent.headers, json={
+        **body, "plan_fingerprint": prepared["plan_fingerprint"],
+        "compiler_wire_fingerprint": compiler["wire_fingerprint"],
+    })
+    assert created.status_code == 200, created.text
+    run_id = UUID(created.json()["node_run_id"])
+    graph_version_id = UUID(created.json()["graph_version_id"])
+
+    payload = BytesIO()
+    Image.new("RGB", (192, 108), "#406020").save(payload, format="PNG")
+    result_url = "https://8.8.8.8/workbench-fixture/result.png"
+    posts = []
+
+    async def create_image(request):
+        assert request.method == "POST" and request.url.path == agnes.AGNES_IMAGE_PATH
+        posts.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": [{"url": result_url}]})
+
+    async def download_image(request):
+        assert request.method == "GET" and str(request.url) == result_url
+        return httpx.Response(
+            200, headers={"Content-Type": "image/png"}, content=payload.getvalue(),
+        )
+
+    original_runtime = agnes.AgnesRuntime.__init__
+    original_download = media_io._download_provider_media
+
+    def inject_runtime(self, **kwargs):
+        original_runtime(self, **{**kwargs, "transport": httpx.MockTransport(create_image)})
+
+    async def inject_download(**kwargs):
+        return await original_download(
+            **{**kwargs, "transport": httpx.MockTransport(download_image)}
+        )
+
+    monkeypatch.setattr(agnes.AgnesRuntime, "__init__", inject_runtime)
+    monkeypatch.setattr(media_io, "_download_provider_media", inject_download)
+    monkeypatch.setattr(jobs, "get_session_factory", lambda: agent.factory)
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        prompt = await db.scalar(select(NodeRun.id).where(
+            NodeRun.graph_version_id == graph_version_id,
+            NodeRun.input_snapshot["node_key"].as_string() == "prompt",
+            NodeRun.status == "queued",
+        ))
+    if prompt is not None:
+        await jobs.execute_node_run({}, str(prompt))
+    result = await jobs.execute_node_run({}, str(run_id))
+    assert result["status"] == "completed" and len(posts) == 1, result
+    assert "FORMAL-PG-ORIGINAL-RESEARCH" not in str(posts[0])
+
+    origins = text("SELECT app.production_origins_current(:artifact, ARRAY['export'])")
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        run = await db.get(NodeRun, run_id)
+        assert run is not None and run.result_artifact_id is not None
+        artifact_id = run.result_artifact_id
+        operation = await db.scalar(select(ProviderOperation).where(
+            ProviderOperation.node_run_id == run_id,
+        ))
+        assert operation is not None and operation.status == "succeeded"
+        evidence = media_context_completion_evidence(
+            run.input_snapshot, operation.request_summary, node_run_id=run_id,
+        )
+        assert evidence is not None and evidence.sources
+        assert evidence.workbench_plan_fingerprint == prepared["plan_fingerprint"]
+        assert run.input_snapshot[MEDIA_CONTEXT_SOURCE_EVIDENCE] == (
+            operation.request_summary[MEDIA_CONTEXT_SOURCE_EVIDENCE]
+        )
+        assert await db.scalar(origins, {"artifact": artifact_id}) is True
+        assert await reference_source_available(db, agent.project_id, artifact_id, public=False)
+
+    async with agent.factory() as db:
+        actor, _ = await _agent_scope(agent, db)
+        source = await db.get(ProjectFileRevision, world.source_file)
+        assert source is not None
+        await SourcePermissions(db, actor).put("project_file", source.file_id, allow_ai=False)
+        await db.commit()
+
+    async with agent.factory() as db:
+        await _agent_scope(agent, db)
+        assert await db.scalar(origins, {"artifact": artifact_id}) is False
+        assert not await production_origins_available(
+            db, agent.project_id, artifact_id, purpose="export",
+        )
+        assert not await reference_source_available(db, agent.project_id, artifact_id, public=False)
+        assert await db.scalar(text(
+            "SELECT app.production_origins_current(:artifact, NULL)"
+        ), {"artifact": artifact_id}) is True
+    assert len(posts) == 1
 
 
 @dataclass
@@ -215,10 +339,12 @@ class ContextOrigin:
     revisions: dict[UUID, UUID]
     kind: str | None
     withdraw: Callable[[], Awaitable[None]]
+    tool_read: tuple[str, dict] | None = None
+    relabel: Callable[[], Awaitable[UUID]] | None = None
 
     @property
     def private_ids(self):
-        if self.kind is None:
+        if self.kind is None or self.kind == "library":
             return []
         return [
             str(item)
@@ -229,6 +355,77 @@ class ContextOrigin:
 
 async def _context_origin(agent, store, outcome, tmp_path):
     uses = ["research", "external_processing", "creation", "export"]
+    if outcome == "library_relabel":
+        result = await agent.client.post(
+            "/api/v1/library/originals", headers=agent.headers,
+            params={"filename": "民俗档案.txt", "request_key": "original-library-source"},
+            content="民俗古桥的牌楼位于东侧。".encode(),
+        )
+        assert result.status_code == 201, result.text
+        source = result.json()
+        source_id = UUID(source["source_id"])
+
+        async def relabel_original():
+            result = await agent.client.post(
+                f"/api/v1/knowledge/entries/{source_id}/revisions", headers=agent.headers,
+                json={
+                    "expected_version": source["version"], "request_key": "relabel-original",
+                    "title": "民俗古桥的档案新名", "tags": ["牌楼"],
+                    "body": {"text": "机构资料原件"},
+                },
+            )
+            assert result.status_code == 201, result.text
+            return UUID(result.json()["revision_id"])
+
+        async def withdraw_original():
+            async with agent.factory() as db:
+                actor, _ = await _agent_scope(agent, db)
+                await SourcePermissions(db, actor).put("knowledge", source_id, allow_ai=False)
+                await db.commit()
+
+        return ContextOrigin(
+            {}, agent.project_id, None, {}, "library", withdraw_original,
+            ("knowledge_search", {"query": "民俗古桥", "scope": "institution", "top_k": 1}),
+            relabel_original,
+        )
+    if outcome in {"library", "library_withdrawn", "asset_metadata"}:
+        async with agent.factory() as db:
+            actor, project = await _agent_scope(agent, db)
+            if outcome == "asset_metadata":
+                asset = Asset(
+                    project_id=project.id, name="牌楼陈列", kind="prop", status="active",
+                    description="已核对的牌楼陈列位置。",
+                )
+                db.add(asset)
+                await db.flush()
+                source_id = asset.id
+                tool_read = ("asset_get", {"asset_id": str(source_id)})
+            else:
+                files = ProjectFileService(db, actor=actor, project_id=project.id, store=store)
+                original = await files.upload(
+                    filename="民俗古桥档案.txt", data="民俗古桥的牌楼位于东侧。".encode(),
+                    mime_type="text/plain", request_key="default-library-source",
+                )
+                await files.extract(original.id)
+                source_id = original.file_id
+                tool_read = ("knowledge_search", {
+                    "query": "民俗古桥", "scope": "project", "top_k": 1,
+                })
+            await db.commit()
+
+        async def withdraw_library():
+            async with agent.factory() as db:
+                actor, _ = await _agent_scope(agent, db)
+                if outcome == "asset_metadata":
+                    item = await db.get(Asset, source_id)
+                    item.allow_ai = False
+                else:
+                    await SourcePermissions(db, actor).put(
+                        "project_file", source_id, allow_ai=False,
+                    )
+                await db.commit()
+
+        return ContextOrigin({}, agent.project_id, None, {}, "library", withdraw_library, tool_read)
     if outcome in {"public", "public_withdrawn"}:
         image = BytesIO()
         Image.new("RGB", (192, 108), "#b06010").save(image, format="PNG")
@@ -529,6 +726,10 @@ async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_pa
         "public",
         "public_withdrawn",
         "knowledge_only",
+        "library",
+        "library_relabel",
+        "library_withdrawn",
+        "asset_metadata",
     ],
 )
 async def test_prompt_media_uses_real_current_rights_and_original_operation(
@@ -550,6 +751,12 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
 
     async def discuss(request):
         assert all(identifier not in request.content.decode() for identifier in context.private_ids)
+        if context.tool_read is not None:
+            messages = json.loads(request.content)["messages"]
+            if messages[-1]["role"] != "tool":
+                name, arguments = context.tool_read
+                return _chat_tool(request, name, arguments)
+            assert "牌楼" in messages[-1]["content"]
         return _chat_text(request, "研究派生的一束石桥灯影")
 
     agent.chat.handle = discuss
@@ -563,7 +770,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         },
     )
     settled_origin = (await _settle(agent, thread, origin))["turn"]
-    assert settled_origin["status"] == "completed", settled_origin
+    assert settled_origin["status"] == "completed", await _turn_failure(agent, settled_origin)
     async with agent.factory() as db:
         actor, project = await _agent_scope(agent, db)
         turn = await db.get(DirectorTurn, UUID(origin["turn_id"]))
@@ -708,7 +915,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
         assert generation.input_snapshot["workbench_plan"]["planned_references"] == []
         assert not list(await db.scalars(project_operations))
 
-    if outcome in {"withdrawn", "public_withdrawn"}:
+    if outcome in {"withdrawn", "public_withdrawn", "library_withdrawn"}:
         await context.withdraw()
 
     payload = BytesIO()
@@ -765,9 +972,12 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
                 select(ProviderOperation).where(ProviderOperation.node_run_id == run.id)
             )
         )
-        if outcome in {"withdrawn", "public_withdrawn"}:
+        if outcome in {"withdrawn", "public_withdrawn", "library_withdrawn"}:
             assert result["status"] == "failed" and not operations and not posts, result
-            assert run.error_code == "SOURCE_USE_BLOCKED" and run.result_artifact_id is None, result
+            assert run.error_code in {
+                "SOURCE_USE_BLOCKED", "SOURCE_USE_AI_DISABLED", "CONTEXT_SOURCE_UNPROVEN",
+            }
+            assert run.result_artifact_id is None, result
             return
         assert len(operations) == 1, (result, run.error_code, len(posts))
         [operation] = operations
@@ -825,7 +1035,10 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
                     artifact_ids=[artifact_id],
                 ) == [str(rev) for rev in context.revisions.values()]
 
-    if outcome in {"knowledge", "knowledge_only", "public"}:
+    delivered = {
+        "knowledge", "knowledge_only", "public", "library", "library_relabel", "asset_metadata",
+    }
+    if outcome in delivered:
         for path in (
             f"{project_path}/snapshot",
             f"{project_path}/director/turns/{origin['turn_id']}",
@@ -833,10 +1046,28 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
             response = await agent.client.get(path)
             assert response.status_code == 200, response.text
             assert all(identifier not in response.text for identifier in context.private_ids)
+        if context.relabel is not None:
+            latest_revision = await context.relabel()
+            assert sources[0].access.revision_id != latest_revision
+            async with agent.factory() as db:
+                await _agent_scope(agent, db)
+                original = await db.get(NodeRun, generation.id)
+                assert original is not None
+                frozen = MediaContextSourceEvidence.model_validate(
+                    original.input_snapshot[MEDIA_CONTEXT_SOURCE_EVIDENCE],
+                )
+                assert frozen.sources == sources
         rendered = await _finish_context_film(
             agent, monkeypatch, flows, context, output_store, tmp_path, planned
         )
         assert len(posts) == 1
+        if context.relabel is not None:
+            async with agent.factory() as db:
+                await _agent_scope(agent, db)
+                for item in rendered:
+                    assert await production_origins_available(
+                        db, agent.project_id, item, purpose="export",
+                    )
     if outcome in {"knowledge", "knowledge_only"}:
         apparent = source.model_dump(mode="json")
         apparent.update(
@@ -888,7 +1119,7 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
             assert withdrawn.value.details["code"] == "SOURCE_USE_BLOCKED"
             historic = await db.get(Artifact, artifact_id)
             assert historic is not None and historic.produced_by_run_id == generation.id
-            if outcome in {"knowledge", "knowledge_only", "public"}:
+            if outcome in delivered:
                 delivered_artifacts = [await db.get(Artifact, item) for item in rendered]
                 assert all(item is not None for item in delivered_artifacts)
                 new_use = {

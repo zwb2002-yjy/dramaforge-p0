@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -24,6 +25,7 @@ from app.assets.from_artifact_service import (
     read_verified_production_sources,
     verified_native_edit_media,
 )
+from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.render_lineage import (
     context_origins_available,
     project_source_scope,
@@ -52,6 +54,27 @@ def _canonical(value: object) -> str:
 
 def _hash(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+async def ai_file_revisions(
+    session: AsyncSession, project_id: UUID, revision_ids: Collection[UUID], *, lock: bool = False,
+) -> set[UUID]:
+    if not revision_ids:
+        return set()
+    query = (
+        select(ProjectFileRevision.id)
+        .join(ProjectFile, ProjectFile.id == ProjectFileRevision.file_id)
+        .where(
+            ProjectFileRevision.id.in_(revision_ids),
+            ProjectFileRevision.project_id == project_id,
+            ProjectFile.project_id == project_id,
+            ProjectFile.detached_at.is_(None), ProjectFile.allow_ai.is_(True),
+        )
+        .order_by(ProjectFile.id)
+    )
+    if lock:
+        query = query.with_for_update(read=True, of=ProjectFile)
+    return set(await session.scalars(query))
 
 
 @lru_cache(maxsize=1)
@@ -269,9 +292,13 @@ class SourceUseService:
         """Return which inputs may be used for the required purposes right now."""
         required = sorted({str(value) for value in required_uses})
         blocked: list[dict[str, object]] = []
+        permitted = await ai_file_revisions(self._session, self._project.id, file_revision_ids)
         allowed_subjects: list[UUID] = []
         allowed_revisions: list[UUID] = []
         for revision_id in file_revision_ids:
+            if revision_id not in permitted:
+                blocked.append({"file_revision_id": str(revision_id), "code": "AI_DISABLED"})
+                continue
             subject = await self._subject(file_revision_id=revision_id, artifact_id=None)
             if subject is None or subject.current_revision_id is None:
                 blocked.append({"file_revision_id": str(revision_id), "code": "UNDECLARED"})
@@ -401,9 +428,14 @@ async def vision_source_revisions(
 ) -> list[str]:
     """Freeze current declared uses of every private source of every attachment."""
     from app.assets.private_edit_media import _bounded_private_graph, _render_inputs
+    from app.director.story_media_sources import STORY_MEDIA_SOURCES, require_story_media_sources
 
     revisions: set[str] = set()
     if file_revision_ids:
+        if await ai_file_revisions(session, project_id, file_revision_ids, lock=True) != set(
+            file_revision_ids
+        ):
+            raise _vision_denied()
         rows = (
             await session.execute(
                 select(SourceUseSubject.file_revision_id, SourceUseRevision)
@@ -456,6 +488,20 @@ async def vision_source_revisions(
             edges = [edge for edge in edges if edge.source_access_kind == "private"]
             originals = await read_media_origin_snapshots(session, project_id, frontier)
             original_runs.update(originals)
+            for _, snapshot in originals.values():
+                stored_plan = snapshot.get("workbench_plan") if snapshot else None
+                semantic = (
+                    stored_plan.get("semantic_intent") if isinstance(stored_plan, dict) else None
+                )
+                if isinstance(semantic, dict) and STORY_MEDIA_SOURCES in semantic:
+                    scope = await project_source_scope(session, project_id)
+                    project = await session.get(Project, project_id)
+                    if project is None:
+                        raise _vision_denied()
+                    await require_story_media_sources(
+                        session, project=project, actor_id=scope.user_id,
+                        raw=semantic[STORY_MEDIA_SOURCES],
+                    )
             derived = {edge.artifact_id for edge in protected}
             derived.update(
                 artifact_id for artifact_id, (_, snapshot) in originals.items()
@@ -495,6 +541,9 @@ async def vision_source_revisions(
                 )
             )
             if len(subjects) > 1024 or required.difference(subject.id for subject in subjects):
+                raise _vision_denied()
+            files = {subject.file_revision_id for subject in subjects if subject.file_revision_id}
+            if await ai_file_revisions(session, project_id, files, lock=True) != files:
                 raise _vision_denied()
             rows = list(
                 await session.scalars(

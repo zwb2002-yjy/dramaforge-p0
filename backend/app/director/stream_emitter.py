@@ -75,6 +75,7 @@ class TurnStreamSnapshot:
     message: str | None
     proposal_ids: tuple[str, ...] = ()
     transport_status: str | None = None
+    citations: tuple[dict[str, Any], ...] = ()
 
     @property
     def terminal(self) -> bool:
@@ -90,6 +91,7 @@ class TurnStreamSnapshot:
             status=self.status, text=self.text if self.terminal else live_answer,
             message=self.message, proposal_ids=self.proposal_ids,
             transport_status=self.transport_status,
+            citations=self.citations,
         ))
 
 

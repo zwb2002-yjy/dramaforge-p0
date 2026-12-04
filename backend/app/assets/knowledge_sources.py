@@ -93,6 +93,7 @@ class KnowledgeSources:
         explicit: Iterable[SourceLinkInput] = (),
         grant_revisions: dict[str, str] | None = None,
         media_files: dict[UUID, KnowledgeMediaFile] | None = None,
+        require_declarations: bool = False,
     ) -> dict[UUID, UUID]:
         grouped: dict[UUID, set[UUID]] = defaultdict(set)
         for link in links:
@@ -109,7 +110,7 @@ class KnowledgeSources:
             q = select(Project.id).where(
                 Project.id == project, Project.workspace_id == scopes[project]
             )
-            if project in explicit_projects:
+            if require_declarations or project in explicit_projects:
                 q = q.where(Project.deleted_at.is_(None))
             if lock and media_files is None:
                 q = q.with_for_update(read=True)
@@ -129,18 +130,20 @@ class KnowledgeSources:
                     "研究来源不可用", details={"code": "KNOWLEDGE_SOURCE_UNKNOWN"}
                 )
             if uses is not None:
-                current = await research_source_permissions(
-                    self.session, project, ids, uses, lock=lock
-                )
-                if current is None:
-                    raise ValidationAppError(
-                        "研究来源未允许本次用途",
-                        details={"code": "KNOWLEDGE_SOURCE_USE_RESTRICTED"},
+                groups = [{revision} for revision in sorted(ids)] if require_declarations else [ids]
+                for group in groups:
+                    current = await research_source_permissions(
+                        self.session, project, group, uses, lock=lock,
                     )
-                if grant_revisions is not None:
-                    grant_revisions.update(current)
-                if media_files is not None:
-                    media_files.update(await self._media_files(project, current))
+                    if current is None or (require_declarations and not current):
+                        raise ValidationAppError(
+                            "研究来源未允许本次用途",
+                            details={"code": "KNOWLEDGE_SOURCE_USE_RESTRICTED"},
+                        )
+                    if grant_revisions is not None:
+                        grant_revisions.update(current)
+                    if media_files is not None:
+                        media_files.update(await self._media_files(project, current))
         return scopes
 
     async def _media_files(

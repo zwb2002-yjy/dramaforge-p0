@@ -47,6 +47,7 @@ from app.director.agent_contracts import (
 )
 from app.director.agent_service import DirectorAgentService
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.library_citations import LibraryCitation, visible_citations
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import PLAN_COMMAND
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
@@ -136,7 +137,9 @@ class DirectorTurnRead(BaseModel):
         model_metadata = public_source_metadata(turn.model_resolution)
         request = public_source_metadata(turn.request_summary)
         response = public_source_metadata(turn.response_summary)
-        output = public_source_metadata(turn.output_snapshot)
+        output = public_source_metadata({
+            key: value for key, value in turn.output_snapshot.items() if key != "proposal_citations"
+        })
         intent, resolution = intent_metadata.values, model_metadata.values
         redacted = any(item.source_evidence_redacted for item in (
             intent_metadata, model_metadata, request, response, output,
@@ -259,6 +262,7 @@ class DirectorAgentMessageRead(BaseModel):
     knowledge_ref: KnowledgeDiscussionRef | None = None
     context: AgentUIContext | None = None
     media_parts: list[SourceMediaInput] = Field(default_factory=list)
+    citations: list[LibraryCitation] = Field(default_factory=list)
     model_config = ConfigDict(extra="forbid")
 
     id: UUID
@@ -313,6 +317,7 @@ class DirectorAgentProposalRead(BaseModel):
     scope_entity_id: UUID
     status: str
     items: list[DirectorAgentProposalItemRead]
+    citations: list[LibraryCitation] = Field(default_factory=list)
 
 
 async def _director_proposal(
@@ -392,17 +397,27 @@ async def _director_proposal(
 async def read_director_agent_proposal(
     project_id: UUID, proposal_id: UUID, user: CurrentUser, session: SessionDep,
 ) -> DirectorAgentProposalRead:
-    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     proposal = await _director_proposal(session, project_id=project_id, proposal_id=proposal_id)
     items = list(await session.scalars(select(DirectorProposalItem).where(
         DirectorProposalItem.proposal_id == proposal.id,
         DirectorProposalItem.project_id == project_id,
     ).order_by(DirectorProposalItem.created_at, DirectorProposalItem.id)))
+    snapshot = await session.scalar(select(DirectorTurn.output_snapshot).where(
+        DirectorTurn.project_id == project.id,
+        DirectorTurn.thread_id == proposal.thread_id,
+        DirectorTurn.proposal_id == proposal.id,
+    ).order_by(DirectorTurn.created_at.desc()).limit(1))
+    citations = await visible_citations(
+        session, actor_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
+        stored=snapshot.get("proposal_citations") if isinstance(snapshot, dict) else None,
+    )
     return DirectorAgentProposalRead(
         id=proposal.id, project_id=project_id, thread_id=proposal.thread_id,
         scope_type=proposal.scope_type, scope_entity_id=proposal.scope_entity_id,
         status=proposal.status,
         items=[DirectorAgentProposalItemRead.model_validate(item) for item in items],
+        citations=[LibraryCitation.model_validate(item) for item in citations],
     )
 
 

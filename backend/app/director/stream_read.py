@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.guard import select_access_scope
 from app.director.answer_stream import public_answer
 from app.director.assistant_models import DirectorMessage
+from app.director.library_citations import visible_citations
 from app.director.stream_emitter import TurnStreamScope, TurnStreamSnapshot
 from app.director.turn_service import DirectorTurnService
 from app.shared.errors import NotFoundError
@@ -28,16 +29,21 @@ async def read_turn_stream_snapshot(
         raise NotFoundError("Director Agent turn not found")
 
     text = None
+    citations = []
     if turn.status == "completed":
-        message = await session.scalar(select(DirectorMessage.content).where(
+        assistant = await session.scalar(select(DirectorMessage).where(
             DirectorMessage.project_id == scope.project_id,
             DirectorMessage.turn_id == scope.turn_id,
             DirectorMessage.thread_id == turn.thread_id,
             DirectorMessage.role == "assistant",
             DirectorMessage.ordinal == 1,
         ))
-        if message is not None:
-            text = public_answer(message)
+        if assistant is not None:
+            text = public_answer(assistant.content)
+            citations = await visible_citations(
+                session, actor_id=actor_id, workspace_id=workspace_id, project_id=scope.project_id,
+                stored=(assistant.metadata_json or {}).get("citations"),
+            )
 
     raw_ids = turn.output_snapshot.get("proposal_ids")
     proposal_ids = []
@@ -59,5 +65,5 @@ async def read_turn_stream_snapshot(
     if turn.transport_status == "unknown_submission":
         message = "正在核对模型请求的结果"
     return TurnStreamSnapshot(
-        turn.status, text, message, tuple(proposal_ids), turn.transport_status,
+        turn.status, text, message, tuple(proposal_ids), turn.transport_status, tuple(citations),
     )
