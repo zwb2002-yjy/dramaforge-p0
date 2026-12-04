@@ -7,6 +7,7 @@ from app.assets.library_service import LibraryService
 from app.assets.project_files import ProjectFileService
 from app.assets.public_assets import PublicAssetService, PublicDisplay
 from app.assets.research import ResearchService
+from app.assets.source_permissions import SourcePermissions
 from app.assets.source_retrieval import SourceRetrieval
 from app.assets.source_use import SourceUseService
 from app.shared.errors import NotFoundError
@@ -35,7 +36,7 @@ async def library_world(session):
 
 
 async def test_library_saves_searchable_versions_and_open_historical_citations(library_world):
-    library, retrieval, _, _ = library_world
+    library, retrieval, files, _ = library_world
     saved = await library.save_knowledge(
         title="水乡古桥", text="东岸有一座明代古石桥。" * 78,
         tags=["桥梁"], request_key="first",
@@ -47,9 +48,15 @@ async def test_library_saves_searchable_versions_and_open_historical_citations(l
     assert 400 <= len(old.text) <= 600
     newer = await library.save_knowledge(
         entry_id=saved.source_id, expected_version=saved.version,
-        title="水乡古桥", text="新校文字", permission="internal_only", request_key="second",
+        title="水乡古桥", text="新校文字", request_key="second",
     )
     assert newer.tags == ["桥梁"]
+    permissions = SourcePermissions(files.session, files.actor)
+    observed = await permissions.get_state("knowledge", saved.source_id)
+    await permissions.put_state(
+        "knowledge", saved.source_id, allow_ai=False,
+        expected_permission_revision=observed.permission_revision,
+    )
     assert await retrieval.search("水乡", audience="director") == []
     assert (await retrieval.read_chunk(old.chunk_id)).text == old.text
     with pytest.raises(NotFoundError):
