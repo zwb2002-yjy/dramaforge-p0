@@ -1,10 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clapperboard, Film, LayoutTemplate, Upload } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { Suspense, useContext, useMemo, useRef, useState } from "react";
 import {
+  AttachToProjectDirector,
+  StudioSelection,
   StudioSubjectContext,
+  type StudioAttachment,
   type StudioSubject,
 } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { Button, Drawer } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import type { ProjectSearch } from "../../lib/workspaceRoutes";
@@ -67,12 +71,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
   const projectId = project.id;
   const client = useQueryClient();
+  const showAttachment = useContext(StudioSelection)?.showAttachment;
   const fileInput = useRef<HTMLInputElement>(null);
   const templateSequence = useRef(0);
   const [templateDraft, setTemplateDraft] = useState<{ id: number; text: string } | null>(null);
   const [planReady, setPlanReady] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [filmOpen, setFilmOpen] = useState(false);
+  const [returnToDirector, setReturnToDirector] = useState(false);
   const shots = useQuery({
     queryKey: queryKeys.shot.list(projectId),
     queryFn: () => fetchProjectShots(projectId),
@@ -86,12 +92,19 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
     queryFn: () => fetchScriptWorkspace(projectId),
     enabled: shots.data?.length === 0 && !planReady,
   });
-  const selectedShot = shots.data?.find((shot) => shot.id === search.shotId);
+  const timeline = useMemo(() => {
+    const order = new Map(scenes.data?.map((scene, index) => [scene.id, index]));
+    return [...(shots.data ?? [])].sort(
+      (left, right) =>
+        (order.get(left.scene_id) ?? order.size) - (order.get(right.scene_id) ?? order.size),
+    );
+  }, [scenes.data, shots.data]);
+  const selectedShot = timeline.find((shot) => shot.id === search.shotId);
   const sceneId = selectedShot?.scene_id ?? search.sceneId;
   const scene = scenes.data?.find((row) => row.id === sceneId);
   const previewShot = search.shotId
     ? selectedShot
-    : (shots.data?.find((shot) => shot.scene_id === sceneId) ?? shots.data?.[0]);
+    : (timeline.find((shot) => shot.scene_id === sceneId) ?? timeline[0]);
   const previewShotId = previewShot?.id;
   const preview = useQuery({
     queryKey: queryKeys.shot.workbench(projectId, previewShotId),
@@ -192,6 +205,11 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
       ...patch,
     });
   const closeTool = () => onNavigate({ tool: undefined, focus: undefined });
+  function attachToDirector(value: StudioAttachment) {
+    showAttachment?.(value);
+    setReturnToDirector(true);
+    closeTool();
+  }
 
   return (
     <section
@@ -365,12 +383,13 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
               onSelectSession={(sessionId) => onNavigate({ sessionId })}
             />
             {shots.isError && <p role="alert">镜头列表加载失败。</p>}
-            {Boolean(shots.data?.length) && (
+            {timeline.length > 0 && (
               <ShotStrip
                 projectId={projectId}
-                shots={shots.data ?? []}
+                shots={timeline}
                 selectedShotId={search.shotId ?? null}
                 label="镜头时间轴"
+                showProgress
                 onSelectShot={(shotId) => {
                   const next = shots.data?.find((item) => item.id === shotId);
                   if (!next) return;
@@ -392,14 +411,21 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
         title={tool ? tools[tool] : "项目工具"}
         size="wide"
         onClose={closeTool}
+        onRestoreFocus={
+          returnToDirector
+            ? () => {
+                setReturnToDirector(false);
+                focusProjectDirector();
+              }
+            : undefined
+        }
       >
         {tool && (
-          <ProjectToolContent
-            project={project}
-            search={search}
-            onNavigate={onNavigate}
-            onClose={closeTool}
-          />
+          <AttachToProjectDirector.Provider value={showAttachment ? attachToDirector : null}>
+            <Suspense fallback={<p role="status">正在打开项目工具…</p>}>
+              <ProjectToolContent project={project} search={search} onNavigate={onNavigate} />
+            </Suspense>
+          </AttachToProjectDirector.Provider>
         )}
       </Drawer>
     </section>
