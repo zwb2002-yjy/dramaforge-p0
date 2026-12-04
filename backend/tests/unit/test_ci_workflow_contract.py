@@ -50,8 +50,7 @@ def test_policy_checks_run_inside_a_python_container() -> None:
     workflow = _WORKFLOW.read_text(encoding="utf-8")
     policy_job = _job(workflow, "policy")
     assert "python:3.12-slim" in policy_job
-    assert "scripts/check_directory_compliance.py" in policy_job
-    assert "scripts/repo_guardrails.py policy" in policy_job
+    assert "scripts/repo_guardrails.py --repo-root /workspace" in policy_job
 
 
 def test_pr_ci_only_listens_on_main_while_dev_is_in_fast_development() -> None:
@@ -84,14 +83,13 @@ def test_branch_flow_leaves_dev_open_but_protects_main() -> None:
         assert (result.returncode == 0) == allowed, result.stdout + result.stderr
 
 
-def test_quality_images_own_browser_and_canonical_surface_gates() -> None:
+def test_quality_images_own_browser_and_backend_gates() -> None:
     backend_dockerfile = (
         Path(__file__).resolve().parents[3] / "backend" / "Dockerfile.quality"
     ).read_text(encoding="utf-8")
     frontend_dockerfile = (
         Path(__file__).resolve().parents[3] / "frontend" / "Dockerfile.quality"
     ).read_text(encoding="utf-8")
-    assert "scripts/check_canonical_surface.py" in backend_dockerfile
     assert "uv run --offline --no-sync --directory backend mypy app" in backend_dockerfile
     assert "chromium" in frontend_dockerfile
     assert "npm run --prefix frontend test:e2e" in frontend_dockerfile

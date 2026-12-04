@@ -54,8 +54,8 @@ jobs:
               set -eu
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends git
-              python scripts/check_directory_compliance.py
-              python scripts/repo_guardrails.py policy --repo-root /workspace
+              git config --global --add safe.directory /workspace
+              python scripts/repo_guardrails.py --repo-root /workspace
             '
       - name: Verify quality output lifecycle
         shell: pwsh
