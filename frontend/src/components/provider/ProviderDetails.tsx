@@ -164,15 +164,20 @@ function LegacyProviderDetails({
   });
   const readCatalog = useMutation({
     retry: false,
-    mutationFn: () => runProviderProbe(workspaceId, connection.id, { capability: "auth_models" }),
+    mutationFn: (_selectModels: boolean) =>
+      runProviderProbe(workspaceId, connection.id, { capability: "auth_models" }),
     onMutate: feedback,
-    onSuccess: async (probe) => {
+    onSuccess: async (probe, selectModels) => {
       await refresh();
       if (probe.status === "passed") {
         setChoices(new Map());
         setLastRead(probe);
-        if (!isText) setPicking(true);
-        setMessage(`已读取 ${probe.discovered_model_ids.length} 个模型。`);
+        if (selectModels && !isText) setPicking(true);
+        setMessage(
+          selectModels
+            ? `已读取 ${probe.discovered_model_ids.length} 个模型。`
+            : `连接正常，返回 ${probe.discovered_model_ids.length} 个模型。`,
+        );
       } else {
         setError(catalogFailureText(probe));
       }
@@ -359,7 +364,7 @@ function LegacyProviderDetails({
                   tone={isText ? "ghost" : "default"}
                   disabled={busy || !connection.enabled}
                   data-testid="provider-read-models"
-                  onClick={() => readCatalog.mutate()}
+                  onClick={() => readCatalog.mutate(true)}
                 >
                   {isText ? (
                     <RefreshCw size={16} aria-hidden="true" />
@@ -367,6 +372,12 @@ function LegacyProviderDetails({
                     <Plus size={16} aria-hidden="true" />
                   )}
                   {readCatalog.isPending ? "正在读取…" : isText ? "重新读取" : "添加模型"}
+                </Button>
+                <Button
+                  disabled={busy || !connection.enabled}
+                  onClick={() => readCatalog.mutate(false)}
+                >
+                  连通自检
                 </Button>
                 {plugin?.manual_model_ids && (
                   <Button disabled={busy || !connection.enabled} onClick={() => setPicking(true)}>

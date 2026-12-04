@@ -4,6 +4,7 @@ import { Badge, Disclosure } from "../../components/ui";
 import { nodeRunStatusLabel } from "../../lib/runLabels";
 import { zhErrorParts, zhNode } from "../../lib/zh";
 import type { ProductionSummary } from "./api";
+import type { ProjectSearch } from "../../lib/workspaceRoutes";
 import "./production-flow.css";
 
 // Navigation and wording only. Execution order, prerequisites and state remain
@@ -20,11 +21,11 @@ const stages = [
   { key: "continuity_review", destination: "edit", action: "查看成片交付" },
 ] as const;
 
-const destinations = {
-  scenes: "/projects/$projectId/scenes",
-  review: "/projects/$projectId/review",
-  edit: "/projects/$projectId/edit",
-} as const;
+const destinations: Record<(typeof stages)[number]["destination"], ProjectSearch> = {
+  scenes: { tool: "production", focus: "structure" },
+  review: { tool: "review" },
+  edit: { tool: "editing" },
+};
 
 type ProductionFlowOverviewProps = {
   projectId: string;
@@ -82,14 +83,22 @@ export function ProductionFlowOverview({
                 </div>
                 {failure && <p className="production-flow-blocker">阻塞原因：{reason}</p>}
                 <div className="production-flow-actions">
-                  <Link to={destinations[step.destination]} params={{ projectId }}>
+                  <Link
+                    to="/projects/$projectId"
+                    params={{ projectId }}
+                    search={destinations[step.destination]}
+                  >
                     {step.action}
                   </Link>
                   {failedShot && (
                     <Link
-                      to="/projects/$projectId/scenes/$sceneId"
-                      params={{ projectId, sceneId: failedShot.scene_id }}
-                      search={{ shotId: failedShot.id, tool: undefined }}
+                      to="/projects/$projectId"
+                      params={{ projectId }}
+                      search={{
+                        sceneId: failedShot.scene_id,
+                        shotId: failedShot.id,
+                        focus: undefined,
+                      }}
                     >
                       查看失败镜头
                     </Link>

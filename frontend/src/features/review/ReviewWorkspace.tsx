@@ -268,9 +268,9 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
           shot && (
             <ActionLink
               tone="default"
-              to="/projects/$projectId/scenes/$sceneId"
-              params={{ projectId, sceneId: shot.scene_id }}
-              search={{ shotId: shot.id, tool: undefined }}
+              to="/projects/$projectId"
+              params={{ projectId }}
+              search={{ sceneId: shot.scene_id, shotId: shot.id, focus: undefined }}
             >
               返回此镜头选择正式版本
             </ActionLink>
@@ -445,9 +445,10 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
                     key={candidate.artifactId}
                     tone="default"
                     className="review-candidate-link"
-                    to="/projects/$projectId/review"
+                    to="/projects/$projectId"
                     params={{ projectId }}
                     search={{
+                      tool: "review",
                       ...origin,
                       shotId: shot.id,
                       artifactId: candidate.artifactId,

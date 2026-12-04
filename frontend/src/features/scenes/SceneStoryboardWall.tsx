@@ -302,12 +302,14 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
                 onDrop={() => onDrop(scene.id)}
               >
                 <div className="scene-heading">
-                  <a
-                    href={"/projects/" + projectId + "/scenes/" + scene.id}
+                  <ActionLink
+                    to="/projects/$projectId"
+                    params={{ projectId }}
+                    search={{ tool: "production", focus: "structure", sceneId: scene.id }}
                     className="qc-scene-enter"
                   >
                     {scene.location_name}
-                  </a>
+                  </ActionLink>
                   <span className="scene-wall-count">
                     {scene.episode_number}.{scene.scene_number} ·{" "}
                     {timeOfDayLabel(scene.time_of_day)} · {scene.shot_count} 镜头 · 画面{" "}
@@ -401,7 +403,12 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
           title="先写下你的故事"
           description="导入剧本并确认分场后，这里会按顺序呈现每一段故事。"
         >
-          <ActionLink tone="primary" to="/projects/$projectId/script" params={{ projectId }}>
+          <ActionLink
+            tone="primary"
+            to="/projects/$projectId"
+            params={{ projectId }}
+            search={{ tool: "script" }}
+          >
             去写剧本
           </ActionLink>
         </EmptyState>

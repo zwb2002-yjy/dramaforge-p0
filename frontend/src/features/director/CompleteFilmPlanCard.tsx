@@ -189,9 +189,9 @@ function FilmDelivery({
       )}
       {typeof editSessionId === "string" && (
         <ActionLink
-          to="/projects/$projectId/edit"
+          to="/projects/$projectId"
           params={{ projectId }}
-          search={{ sessionId: editSessionId }}
+          search={{ tool: "editing", sessionId: editSessionId }}
         >
           查看本集成片与剪辑
         </ActionLink>
