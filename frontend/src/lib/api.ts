@@ -30,14 +30,14 @@ export function workspaceScopedUrl(path: string, workspaceId = getSelectedWorksp
   return apiUrl(`${path}${separator}workspace_id=${encodeURIComponent(workspaceId)}`);
 }
 
-export function eventStreamUrl(workspaceId: string): string {
-  return apiUrl(`/api/v1/events/stream?workspace_id=${encodeURIComponent(workspaceId)}`);
+export function eventStreamUrl(workspaceId: string, path = "/api/v1/events/stream"): string {
+  return workspaceScopedUrl(path, workspaceId);
 }
 
 /** Caller owns listeners and closes the subscription when its scope ends. */
-export function openEventStream(workspaceId: string): EventSource | null {
+export function openEventStream(workspaceId: string, path?: string): EventSource | null {
   if (typeof EventSource === "undefined") return null;
-  return new EventSource(eventStreamUrl(workspaceId), { withCredentials: true });
+  return new EventSource(eventStreamUrl(workspaceId, path), { withCredentials: true });
 }
 
 export class ApiError extends Error {
