@@ -10,11 +10,11 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from app.config import Settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
+from app.director.runtime.checkpoint import scoped_checkpointer
 from app.director.runtime.langgraph_adapter import LangGraphDirectorRuntime
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from test_director_turn_lifecycle_pg import _create_database, _drop_database, _host, _port
+from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.support.langgraph_process_driver import DatabaseClaims, DatabaseTools
 from tests.unit.test_langgraph_director_runtime import (
@@ -36,22 +36,16 @@ def event_loop_policy():
 async def test_postgres_interrupt_survives_connection_replacement_without_resubmission():
     dbname = f"dramaforge_d4_graph_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    from test_director_turn_lifecycle_pg import DB_PASSWORD, DB_USER
-
-    connection_string = (
-        f"postgresql://{DB_USER}:{DB_PASSWORD}@{_host()}:{_port()}/{dbname}"
-    )
+    settings = Settings(database_url=_async_url(dbname))
+    connection_string = settings.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
     scope = RuntimeScope(workspace_id=uuid4(), project_id=uuid4(), actor_id=uuid4())
     turn_id = uuid4()
     request = _request(scope, turn_id)
     tools = FakeRuntimeTools(project_id=scope.project_id)
     claims = FakeResumeClaims()
-    serializer = JsonPlusSerializer(allowed_msgpack_modules=())
     try:
-        async with AsyncPostgresSaver.from_conn_string(
-            connection_string, serde=serializer,
-        ) as saver:
-            await saver.setup()
+        _alembic(dbname)
+        async with scoped_checkpointer(settings, project_id=scope.project_id) as saver:
             first_runtime = LangGraphDirectorRuntime(
                 checkpointer=saver, tools=tools, resume_claims=claims,
             )
@@ -61,9 +55,7 @@ async def test_postgres_interrupt_survives_connection_replacement_without_resubm
 
         decision_ref = uuid4()
         tools.decisions[decision_ref] = "accept"
-        async with AsyncPostgresSaver.from_conn_string(
-            connection_string, serde=serializer,
-        ) as restarted_saver:
+        async with scoped_checkpointer(settings, project_id=scope.project_id) as restarted_saver:
             restarted = LangGraphDirectorRuntime(
                 checkpointer=restarted_saver, tools=tools, resume_claims=claims,
             )
@@ -78,9 +70,7 @@ async def test_postgres_interrupt_survives_connection_replacement_without_resubm
             assert tools.submit_attempts == 1
             assert tools.production_creates == 1
 
-        async with AsyncPostgresSaver.from_conn_string(
-            connection_string, serde=serializer,
-        ) as third_saver:
+        async with scoped_checkpointer(settings, project_id=scope.project_id) as third_saver:
             third = LangGraphDirectorRuntime(
                 checkpointer=third_saver, tools=tools, resume_claims=claims,
             )
@@ -90,9 +80,13 @@ async def test_postgres_interrupt_survives_connection_replacement_without_resubm
 
         connection = await asyncpg.connect(connection_string)
         try:
-            checkpoint_count = await connection.fetchval("SELECT count(*) FROM checkpoints")
+            checkpoint_count = await connection.fetchval(
+                "SELECT count(*) FROM director_runtime_checkpoints.checkpoints"
+            )
             assert checkpoint_count >= 4
-            blob_types = await connection.fetch("SELECT DISTINCT type FROM checkpoint_blobs")
+            blob_types = await connection.fetch(
+                "SELECT DISTINCT type FROM director_runtime_checkpoints.checkpoint_blobs"
+            )
             assert all("pickle" not in str(row["type"]).lower() for row in blob_types)
         finally:
             await connection.close()
@@ -104,16 +98,12 @@ async def test_postgres_interrupt_survives_connection_replacement_without_resubm
 async def test_process_exit_after_each_interrupt_resumes_same_checkpoint_and_receipt():
     dbname = f"dramaforge_d4_process_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    from test_director_turn_lifecycle_pg import DB_PASSWORD, DB_USER
-
-    connection_string = (
-        f"postgresql://{DB_USER}:{DB_PASSWORD}@{_host()}:{_port()}/{dbname}"
-    )
+    settings = Settings(database_url=_async_url(dbname))
+    connection_string = settings.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
     scope = RuntimeScope(workspace_id=uuid4(), project_id=uuid4(), actor_id=uuid4())
     turn_id = uuid4()
     request = _request(scope, turn_id)
     spec: dict[str, object] = {
-        "connection_string": connection_string,
         "request": request.model_dump(mode="json"),
         "proposal_id": str(uuid4()),
         "node_run_id": str(uuid4()),
@@ -122,8 +112,6 @@ async def test_process_exit_after_each_interrupt_resumes_same_checkpoint_and_rec
         "artifact_id": str(uuid4()),
         "decision": "accept",
     }
-    serializer = JsonPlusSerializer(allowed_msgpack_modules=())
-
     def run_driver(
         action: str, signal: ResumeSignal | None = None,
     ) -> subprocess.CompletedProcess[str]:
@@ -133,13 +121,18 @@ async def test_process_exit_after_each_interrupt_resumes_same_checkpoint_and_rec
         return subprocess.run(
             [sys.executable, "-m", "tests.support.langgraph_process_driver"],
             cwd=os.fspath(Path(__file__).resolve().parents[2]),
-            env={**os.environ, "D4_DRIVER_SPEC": json.dumps(payload)},
+            env={
+                **os.environ,
+                "DATABASE_URL": settings.database_url,
+                "D4_DRIVER_SPEC": json.dumps(payload),
+            },
             capture_output=True,
             text=True,
             timeout=30,
         )
 
     try:
+        _alembic(dbname)
         connection = await asyncpg.connect(connection_string)
         try:
             await connection.execute(
@@ -150,16 +143,9 @@ async def test_process_exit_after_each_interrupt_resumes_same_checkpoint_and_rec
             )
         finally:
             await connection.close()
-        async with AsyncPostgresSaver.from_conn_string(
-            connection_string, serde=serializer,
-        ) as saver:
-            await saver.setup()
-
         started = run_driver("start")
         assert started.returncode == 73, started.stderr
-        async with AsyncPostgresSaver.from_conn_string(
-            connection_string, serde=serializer,
-        ) as saver:
+        async with scoped_checkpointer(settings, project_id=scope.project_id) as saver:
             observer = LangGraphDirectorRuntime(
                 checkpointer=saver,
                 tools=DatabaseTools(connection_string, spec),
@@ -177,9 +163,7 @@ async def test_process_exit_after_each_interrupt_resumes_same_checkpoint_and_rec
         )
         submitted = run_driver("resume_decision", decision)
         assert submitted.returncode == 74, submitted.stderr
-        async with AsyncPostgresSaver.from_conn_string(
-            connection_string, serde=serializer,
-        ) as saver:
+        async with scoped_checkpointer(settings, project_id=scope.project_id) as saver:
             observer = LangGraphDirectorRuntime(
                 checkpointer=saver,
                 tools=DatabaseTools(connection_string, spec),
@@ -197,9 +181,7 @@ async def test_process_exit_after_each_interrupt_resumes_same_checkpoint_and_rec
         )
         reconciled = run_driver("resume_fact", fact)
         assert reconciled.returncode == 75, reconciled.stderr
-        async with AsyncPostgresSaver.from_conn_string(
-            connection_string, serde=serializer,
-        ) as saver:
+        async with scoped_checkpointer(settings, project_id=scope.project_id) as saver:
             observer = LangGraphDirectorRuntime(
                 checkpointer=saver,
                 tools=DatabaseTools(connection_string, spec),
