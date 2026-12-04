@@ -162,3 +162,51 @@ it("uploads dropped documents with the chosen restriction and searches their pas
   );
   expect(calls.some((c) => c.url.searchParams.get("q") === "竞渡")).toBe(true);
 });
+
+it("edits the full version and preserves its source constraints when only the title changes", async () => {
+  const writes: Record<string, unknown>[] = [];
+  const fullText = "完整原文".repeat(180);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://local.test");
+      if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "local" });
+      if (url.pathname.endsWith("/library/items"))
+        return json({ items: [item], total: 1, next_offset: null });
+      if (url.pathname.endsWith("/knowledge/entries/doc"))
+        return json({ id: "doc", kind: "summary", current_revision_id: "rev" });
+      if (url.pathname.endsWith("/entries/doc/revisions") && init?.method === "POST") {
+        writes.push(JSON.parse(String(init.body)));
+        return json({ entry_id: "doc", revision_id: "new-rev" }, 201);
+      }
+      if (url.pathname.endsWith("/entries/doc/revisions"))
+        return json({
+          items: [
+            {
+              id: "rev",
+              shared_content_state: "complete",
+              body: { schema_version: 1, text: fullText, evidence_note: "original" },
+            },
+          ],
+          total: 1,
+        });
+      return json({ items: [hit], total: 1, next_offset: null });
+    }),
+  );
+  display(<LibraryWorkspace scope="institution" />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑条目" }));
+  const editor = await screen.findByRole("dialog");
+  const content = await within(editor).findByLabelText("正文");
+  expect(content).toHaveValue(fullText);
+  fireEvent.change(within(editor).getByLabelText("标题"), { target: { value: "修订题名" } });
+  fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({
+    expected_version: 2,
+    title: "修订题名",
+    body: { text: fullText, evidence_note: "original" },
+  });
+  expect(writes[0]).not.toHaveProperty("allow_ai");
+  expect(writes[0]).not.toHaveProperty("allowed_uses");
+  expect(writes[0]).not.toHaveProperty("source_links");
+});

@@ -500,7 +500,9 @@ function LibraryReader({
         )}
         {item.kind === "knowledge" && item.can_edit && <Button onClick={onEdit}>编辑条目</Button>}
         {item.kind === "project_file" && <Button onClick={onFiles}>解析记录</Button>}
-        {item.kind === "public_asset" && projectId && <Button onClick={onMedia}>采用素材</Button>}
+        {item.kind === "public_asset" && item.preview_item_id && projectId && (
+          <Button onClick={onMedia}>采用素材</Button>
+        )}
         {url && (
           <a href={url} target="_blank" rel="noreferrer">
             打开原件

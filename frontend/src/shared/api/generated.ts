@@ -9613,8 +9613,6 @@ export interface components {
             };
             /** Allowed Uses */
             allowed_uses?: string[] | null;
-            /** Allow Ai */
-            allow_ai?: boolean | null;
             /** Tags */
             tags?: string[] | null;
             /** Public Source Notes */
@@ -9858,6 +9856,8 @@ export interface components {
             /** Tags */
             tags?: string[];
             permission: components["schemas"]["LibraryPermission"];
+            /** Permission Revision */
+            permission_revision: number;
             /** Status */
             status: string;
             /** Version */
@@ -9893,7 +9893,14 @@ export interface components {
         /** LibraryPermissionChange */
         LibraryPermissionChange: {
             permission: components["schemas"]["LibraryPermission"];
-            expected_permission: components["schemas"]["LibraryPermission"];
+            /** Expected Permission Revision */
+            expected_permission_revision: number;
+        };
+        /** LibraryPermissionRead */
+        LibraryPermissionRead: {
+            permission: components["schemas"]["LibraryPermission"];
+            /** Permission Revision */
+            permission_revision: number;
         };
         /** @enum {string} */
         LibraryScope: "institution" | "project";
@@ -11313,13 +11320,15 @@ export interface components {
         ProjectCloudAccess: {
             /** Allow External Cloud */
             allow_external_cloud: boolean;
+            /** Permission Revision */
+            permission_revision: number;
         };
         /** ProjectCloudAccessChange */
         ProjectCloudAccessChange: {
             /** Allow External Cloud */
             allow_external_cloud: boolean;
-            /** Expected Allow External Cloud */
-            expected_allow_external_cloud: boolean;
+            /** Expected Permission Revision */
+            expected_permission_revision: number;
         };
         /** ProjectCreate */
         ProjectCreate: {
@@ -18300,6 +18309,7 @@ export interface operations {
     download_source_api_v1_projects__project_id__file_revisions__revision_id__original_get: {
         parameters: {
             query?: {
+                preview?: boolean;
                 workspace_id?: string | null;
             };
             header?: {
@@ -19895,7 +19905,7 @@ export interface operations {
                 filename: string;
                 request_key: string;
                 title?: string | null;
-                tags?: string[];
+                tags?: string[] | null;
                 permission?: "ai_reference" | "internal_only";
                 workspace_id?: string | null;
             };
@@ -20003,7 +20013,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["LibraryPermission"];
+                    "application/json": components["schemas"]["LibraryPermissionRead"];
                 };
             };
             /** @description Validation Error */
