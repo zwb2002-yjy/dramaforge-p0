@@ -1207,7 +1207,9 @@ def test_subject_fingerprint_ignores_shot_version_but_tracks_evidence() -> None:
 
 
 def test_current_review_contract_refuses_the_retired_demo_write():
-    from app.api.v1.review import ReviewDecisionBody
+    from app.api.schemas.review_editing import (
+        ReviewDecisionBody,
+    )
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
@@ -1566,7 +1568,7 @@ async def test_first_send_fences_queued_legacy_binding_and_accepts_current_film(
 ) -> None:
     from types import SimpleNamespace
 
-    from app.api.v1 import worker
+    from app.api.v1 import maintenance as worker
     from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
     from app.director.business_flows import BusinessFlowService, DomainFlowObservation
     from app.director.complete_film_plan import film_media_key

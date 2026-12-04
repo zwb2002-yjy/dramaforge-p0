@@ -764,7 +764,7 @@ async def test_generate_route_rebinds_transaction_scope_before_reading_items(
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.api.v1 import story as route
+    from app.api.v1 import storyboard as route
 
     project, user = await _seed(session)
 

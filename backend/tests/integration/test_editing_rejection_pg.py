@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from app.api.v1.editing import EditingSuggestionRejectBody, reject_editing_suggestion
+from app.api.schemas.review_editing import (
+    EditingSuggestionRejectBody,
+)
+from app.api.v1.review_editing import (
+    reject_editing_suggestion,
+)
 from app.director.assistant_models import DirectorThread
 from app.director.inbox import receive_production_event
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem

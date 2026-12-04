@@ -13,7 +13,12 @@ from uuid import uuid4
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
-from app.api.v1.projects import ProjectUpdate, update_project
+from app.api.schemas.projects import (
+    ProjectUpdate,
+)
+from app.api.v1.projects import (
+    update_project,
+)
 from app.assets.models import Episode, ScriptDocument
 from app.assets.script_import import import_script
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry

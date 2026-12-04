@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import app.director.wakeup as director_wakeup
 import pytest
-from app.api.v1.workbench import create_execution_plan
+from app.api.v1.projects import create_execution_plan
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.inbox import receive_production_event
 from app.director.inbox_models import DirectorWakeup

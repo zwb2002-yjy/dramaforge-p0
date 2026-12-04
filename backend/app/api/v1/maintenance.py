@@ -1,72 +1,34 @@
-"""Owner-only maintenance API: list and replay persisted failures.
-
-Settings lists recovery items and workbench callers can resume an exact failed
-media task. Replays are per item, bind the observed failure, and are audited.
-"""
+"""Maintenance API."""
 
 from __future__ import annotations
 
+import secrets
 from datetime import UTC, datetime
-from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Header
 
 from app.api.deps import CsrfDep, CurrentUser, SessionDep
+from app.api.schemas.maintenance import (
+    DirectorWakeupReplayRequest,
+    MediaNodeRunReplayRequest,
+    OutboxDeadLetterReplayRequest,
+    RecoveryItemRead,
+    RecoveryListRead,
+    RecoveryReplayRead,
+    WorkerTickResponse,
+)
+from app.config import get_settings
 from app.maintenance import recovery_service
+from app.runtime.scheduler import WorkerRuntime
 from app.shared.db import resolve_node_run_rls_scope, set_rls_context
-from app.shared.errors import NotFoundError
+from app.shared.errors import ForbiddenError, NotFoundError
+from app.workers.planned_dispatch import require_node_run_dispatch
 
-router = APIRouter(prefix="/maintenance", tags=["maintenance"])
-
-
-class RecoveryItemRead(BaseModel):
-    """One replayable failure as shown in Settings -> Advanced recovery."""
-
-    kind: Literal["director_wakeup", "outbox_dead_letter", "media_node_run"]
-    id: UUID
-    project_id: UUID | None
-    label: str
-    detail: str
-    attempts: int
-    failed_at: datetime
+router = APIRouter(tags=["maintenance"])
 
 
-class RecoveryListRead(BaseModel):
-    items: list[RecoveryItemRead]
-
-
-class DirectorWakeupReplayRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    project_id: UUID
-    expected_dead_letter_at: datetime
-
-
-class OutboxDeadLetterReplayRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_dead_lettered_at: datetime
-
-
-class MediaNodeRunReplayRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    project_id: UUID
-    expected_failed_at: datetime
-
-
-class RecoveryReplayRead(BaseModel):
-    """Result of one replay; ``applied`` is False when nothing was left to do."""
-
-    kind: Literal["director_wakeup", "outbox_dead_letter", "media_node_run"]
-    id: UUID
-    applied: bool
-    replayed_at: datetime = Field(description="Server time of the accepted replay")
-
-
-@router.get("/recovery", response_model=RecoveryListRead)
+@router.get("/maintenance/recovery", response_model=RecoveryListRead)
 async def list_recovery(
     session: SessionDep,
     user: CurrentUser,
@@ -89,7 +51,7 @@ async def list_recovery(
     )
 
 
-@router.post("/director-wakeups/{inbox_id}/replay", response_model=RecoveryReplayRead)
+@router.post("/maintenance/director-wakeups/{inbox_id}/replay", response_model=RecoveryReplayRead)
 async def replay_director_wakeup(
     inbox_id: UUID,
     body: DirectorWakeupReplayRequest,
@@ -115,7 +77,7 @@ async def replay_director_wakeup(
 
 
 @router.post(
-    "/outbox/dead-letters/{dead_letter_id}/replay",
+    "/maintenance/outbox/dead-letters/{dead_letter_id}/replay",
     response_model=RecoveryReplayRead,
 )
 async def replay_outbox_dead_letter(
@@ -141,7 +103,7 @@ async def replay_outbox_dead_letter(
     )
 
 
-@router.post("/media-node-runs/{node_run_id}/replay", response_model=RecoveryReplayRead)
+@router.post("/maintenance/media-node-runs/{node_run_id}/replay", response_model=RecoveryReplayRead)
 async def replay_media_node_run(
     node_run_id: UUID,
     body: MediaNodeRunReplayRequest,
@@ -170,3 +132,23 @@ async def replay_media_node_run(
         applied=applied,
         replayed_at=datetime.now(UTC),
     )
+
+
+@router.post("/worker/tick", response_model=WorkerTickResponse)
+async def worker_tick(
+    session: SessionDep,
+    x_worker_token: str | None = Header(default=None, alias="X-Worker-Token"),
+) -> WorkerTickResponse:
+    """Process queued NodeRuns (Adapter allowed). Requires worker token."""
+    settings = get_settings()
+    if settings.app_env != "development":
+        raise ForbiddenError("worker tick is only available in development")
+    expected = settings.worker_token.strip()
+    if not expected:
+        raise ForbiddenError("worker tick is disabled because WORKER_TOKEN is not configured")
+    if not secrets.compare_digest(x_worker_token or "", expected):
+        raise ForbiddenError("worker token required")
+    n = await WorkerRuntime(
+        session, before_planned_dispatch=require_node_run_dispatch,
+    ).process_queued(limit=20)
+    return WorkerTickResponse(processed=n)

@@ -140,7 +140,7 @@ def test_retired_and_protocol_contracts_report_product_closed_without_changing_f
 
 
 async def test_plugin_api_lists_only_packaged_revisions_when_historical_rows_exist(session):
-    from app.api.v1.provider_connections import list_provider_plugins
+    from app.api.v1.models import list_provider_plugins
     from app.providers.bootstrap import build_v3_registry
     from app.providers.catalog_sync import sync_model_catalog
 
@@ -175,7 +175,7 @@ async def test_model_list_keeps_connection_facts_but_blocks_activation_for_evide
 ):
     from types import SimpleNamespace
 
-    from app.api.v1.generations import list_models
+    from app.api.v1.models import list_models
     from app.providers.litellm_gateway import workspace_registry
     from app.providers.manifest import to_v3_model_manifest
     from app.providers.registry import ModelRegistry

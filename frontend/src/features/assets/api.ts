@@ -325,7 +325,7 @@ export function fetchAssetVersions(
   return apiGetList<AssetVersionRead>(`/api/v1/projects/${projectId}/assets/${assetId}/versions`);
 }
 
-export type ShotBindingRead = components["schemas"]["app__api__v1__references__BindingRead"];
+export type ShotBindingRead = components["schemas"]["ShotReferenceBindingRead"];
 export type ShotExecutionReference = components["schemas"]["ShotReferenceIntent"];
 export type ResolvedShotReference = components["schemas"]["ResolvedReferenceRead"];
 

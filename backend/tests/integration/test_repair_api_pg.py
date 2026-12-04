@@ -6,10 +6,12 @@ import asyncio
 from uuid import uuid4
 
 import pytest
-from app.api.v1.workbench import (
+from app.api.schemas.projects import (
     RepairCloseBody,
     RepairCreateBody,
     RepairStepExecuteBody,
+)
+from app.api.v1.projects import (
     close_repair,
     create_repair,
     execute_repair_step,

@@ -6,7 +6,6 @@ from decimal import Decimal
 from uuid import uuid4
 
 from app.access.models import Project, User, Workspace
-from app.api.v1.references import BindingCreate, ShotReferenceService
 from app.assets.models import (
     Asset,
     AssetVersion,
@@ -17,6 +16,10 @@ from app.assets.models import (
 )
 from app.assets.version_service import AssetVersionService
 from app.execution.models import Artifact
+from app.production.shot_reference_bindings import (
+    BindingCreate,
+    ShotReferenceService,
+)
 from app.shared.base import Base
 from app.shared.enums import ProjectStage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine

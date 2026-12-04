@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import ProjectCreativeProfile, User
-from app.api.v1.workbench import create_execution_plan
+from app.api.v1.projects import create_execution_plan
 from app.assets.models import Shot
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.turn_models import DirectorTurn

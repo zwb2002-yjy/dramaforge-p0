@@ -858,7 +858,7 @@ def test_editing_director_suggestion_http_returns_exact_persisted_identity(
     )
 
     monkeypatch.setattr(
-        "app.api.v1.editing.EditingDirectorSuggestionService",
+        "app.api.v1.review_editing.EditingDirectorSuggestionService",
         lambda session: EditingDirectorSuggestionService(
             session,
             transport=DeterministicEditingDirectorSuggestionTransport(),

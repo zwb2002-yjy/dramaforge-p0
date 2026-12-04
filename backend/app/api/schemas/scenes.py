@@ -14,8 +14,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.v1.schemas.common import ArtifactSummaryRead
-from app.api.v1.schemas.workbench import BindingRead, ShotLiteRead
+from app.api.schemas.common import ArtifactSummaryRead
+from app.api.schemas.workbench import WorkbenchBindingRead, ShotLiteRead
 
 
 class SceneSummaryRead(BaseModel):
@@ -122,7 +122,7 @@ class SceneWorkspaceRead(BaseModel):
     scene: SceneCoreRead
     shots: list[ShotLiteRead]
     dialogue_tracks: dict[str, AnimaticDialogueTrackRead] = Field(default_factory=dict)
-    references: dict[str, list[BindingRead]]
+    references: dict[str, list[WorkbenchBindingRead]]
     candidates: dict[str, list[object]]
     trace: dict[str, list[object]]
     overview: dict[str, ShotOverviewRead]

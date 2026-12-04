@@ -6,7 +6,7 @@ import asyncio
 from uuid import UUID
 
 from app.access.models import User, Workspace
-from app.api.v1 import project_files
+from app.api.v1 import knowledge as project_files
 from app.assets import project_files as source_service
 from app.assets.project_files import ProjectFileService
 from app.shared.security import CSRF_HEADER

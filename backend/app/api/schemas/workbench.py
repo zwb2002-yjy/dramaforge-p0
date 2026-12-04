@@ -9,10 +9,10 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from app.api.v1.schemas.common import ArtifactSummaryRead
+from app.api.schemas.common import ArtifactSummaryRead
 
 
-class BindingRead(BaseModel):
+class WorkbenchBindingRead(BaseModel):
     id: UUID
     purpose: str
     label: str
@@ -77,7 +77,7 @@ class ShotWorkbenchRead(BaseModel):
     shot: ShotLiteRead | None = None
     scene: ShotSceneRead | None = None
     prompt: ShotPromptRead | None = None
-    references: list[BindingRead] = []
+    references: list[WorkbenchBindingRead] = []
     formal_artifacts: FormalArtifactsRead | None = None
     candidates: list[dict[str, object]] = []
     trace: list[dict[str, object]] = []

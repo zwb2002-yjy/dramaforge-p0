@@ -1,9 +1,4 @@
-"""P2-05/06 ShotReferenceBinding API and @Asset UUID resolution.
-
-Bindings store a business *purpose* (identity/clothing/scene_layout/...), never
-a provider role. Prompt ``@name`` text is human-readable only; execution
-resolution follows the binding's ``resolution_mode`` to a concrete artifact.
-"""
+"""Manage the source, scope and version of shot reference bindings."""
 
 from __future__ import annotations
 
@@ -11,15 +6,18 @@ import re
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import User
 from app.access.projects import ProjectService
-from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
-from app.assets.models import Asset, AssetVersion, AssetVersionReference, Shot
+from app.assets.models import (
+    Asset,
+    AssetVersion,
+    AssetVersionReference,
+    Shot,
+)
 from app.assets.public_asset_models import (
     ProjectPublicAssetLink,
     PublicAssetPublication,
@@ -34,8 +32,6 @@ from app.production.models import (
     ShotReferenceBinding,
 )
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
-
-router = APIRouter(tags=["references"], dependencies=[Depends(require_selected_workspace)])
 
 
 class BindingCreate(BaseModel):
@@ -76,7 +72,7 @@ class BindingUpdate(BaseModel):
     metadata: dict[str, object] | None = None
 
 
-class BindingRead(BaseModel):
+class ShotReferenceBindingRead(BaseModel):
     id: UUID
     project_id: UUID
     shot_id: UUID
@@ -108,28 +104,6 @@ class ResolvedReferenceRead(BaseModel):
     asset_version_id: UUID | None = None
     mime_type: str
     fingerprint: str
-
-
-def _binding_read(binding: ShotReferenceBinding) -> BindingRead:
-    return BindingRead(
-        id=binding.id,
-        project_id=binding.project_id,
-        shot_id=binding.shot_id,
-        stage=binding.stage,
-        public_asset_link_id=binding.public_asset_link_id,
-        publication_item_id=binding.publication_item_id,
-        asset_id=binding.asset_id,
-        asset_version_id=binding.asset_version_id,
-        artifact_id=binding.artifact_id,
-        resolution_mode=binding.resolution_mode,
-        purpose=binding.purpose,
-        label=binding.label,
-        sort_order=binding.sort_order,
-        metadata=dict(binding.metadata_json),
-        version=binding.version,
-        created_at=binding.created_at,
-        updated_at=binding.updated_at,
-    )
 
 
 def _validate_binding_source(
@@ -190,6 +164,7 @@ async def _validate_public_binding_source(
             "public item does not belong to the publication",
             details={"code": "REFERENCE_PUBLIC_ITEM_UNKNOWN"},
         )
+
 
 async def _validate_binding_source_ownership(
     session: AsyncSession,
@@ -668,90 +643,3 @@ class ShotReferenceService:
             for ref in refs
             if ref.artifact_id in artifacts
         ]
-
-
-@router.get(
-    "/projects/{project_id}/shots/{shot_id}/references",
-    response_model=list[BindingRead],
-)
-async def list_shot_references(
-    project_id: UUID,
-    shot_id: UUID,
-    user: CurrentUser,
-    session: SessionDep,
-) -> list[BindingRead]:
-    bindings = await ShotReferenceService(session).list_bindings(
-        project_id=project_id, shot_id=shot_id, actor=user
-    )
-    return [_binding_read(binding) for binding in bindings]
-
-
-@router.post(
-    "/projects/{project_id}/shots/{shot_id}/references",
-    response_model=BindingRead,
-    status_code=201,
-)
-async def create_shot_reference(
-    project_id: UUID,
-    shot_id: UUID,
-    body: BindingCreate,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> BindingRead:
-    binding = await ShotReferenceService(session).create_binding(
-        project_id=project_id, shot_id=shot_id, actor=user, body=body
-    )
-    await session.commit()
-    return _binding_read(binding)
-
-
-@router.patch(
-    "/projects/{project_id}/references/{binding_id}",
-    response_model=BindingRead,
-)
-async def update_shot_reference(
-    project_id: UUID,
-    binding_id: UUID,
-    body: BindingUpdate,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> BindingRead:
-    binding = await ShotReferenceService(session).update_binding(
-        project_id=project_id, binding_id=binding_id, actor=user, body=body
-    )
-    await session.commit()
-    return _binding_read(binding)
-
-
-@router.delete(
-    "/projects/{project_id}/references/{binding_id}",
-    status_code=204,
-)
-async def delete_shot_reference(
-    project_id: UUID,
-    binding_id: UUID,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> None:
-    await ShotReferenceService(session).delete_binding(
-        project_id=project_id, binding_id=binding_id, actor=user
-    )
-    await session.commit()
-
-
-@router.post(
-    "/projects/{project_id}/shots/{shot_id}/references/resolve",
-    response_model=list[ResolvedReferenceRead],
-)
-async def resolve_shot_references(
-    project_id: UUID,
-    shot_id: UUID,
-    user: CurrentUser,
-    session: SessionDep,
-) -> list[ResolvedReferenceRead]:
-    return await ShotReferenceService(session).resolve_shot(
-        project_id=project_id, shot_id=shot_id, actor=user
-    )

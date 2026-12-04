@@ -398,7 +398,7 @@ async def test_story_key_cannot_be_reused_for_a_different_request(
 
 @pytest.mark.asyncio
 async def test_story_apply_rejects_edit_session_scope(session: AsyncSession) -> None:
-    from app.api.v1.story import apply_project_story_proposal
+    from app.api.v1.storyboard import apply_project_story_proposal
     from app.shared.errors import NotFoundError
 
     project, user = await _seed(session)

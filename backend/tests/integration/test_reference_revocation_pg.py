@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
-from app.api.v1.provider_references import provider_reference_get, provider_reference_head
+from app.api.v1.models import provider_reference_get, provider_reference_head
 from app.assets.source_use import SourceUseService
 from app.config import Settings
 from app.execution.models import Artifact

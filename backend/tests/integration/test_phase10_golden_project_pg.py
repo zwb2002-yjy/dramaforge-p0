@@ -15,7 +15,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from app.api.v1.opencut import opencut_manifest
+from app.api.v1.review_editing import opencut_manifest
 from app.assets.models import Asset, AssetVersionReference
 from app.delivery.models import Export
 from app.director.assistant_models import DirectorMessage, DirectorThread

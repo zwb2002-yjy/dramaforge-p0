@@ -25,8 +25,13 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
+from app.api.schemas.storyboard import (
+    StoryProposalCreateBody,
+)
 from app.api.v1.projects import list_workspace_projects
-from app.api.v1.story import StoryProposalCreateBody, create_project_story_proposal
+from app.api.v1.storyboard import (
+    create_project_story_proposal,
+)
 from app.assets.models import Asset, AssetVersion, Shot
 from app.assets.script_import import import_script
 from app.delivery.models import ReviewAnnotation
@@ -739,8 +744,7 @@ async def test_phase10_professional_resolution_no_bypass_pg(pg_session: AsyncSes
 async def test_editing_recovery_reads_obey_runtime_role_and_frozen_scope_pg(
     pg_session: AsyncSession,
 ) -> None:
-    from app.api.v1.editing import list_edit_sessions
-    from app.api.v1.final_film import get_edit_session_final_films
+    from app.api.v1.review_editing import get_edit_session_final_films, list_edit_sessions
     from app.editing.adapter import EditingAdapter
     from app.production.final_film import _ensure_final_graph, list_final_film_jobs
     from app.shared.errors import NotFoundError
@@ -802,8 +806,10 @@ async def test_editing_recovery_reads_obey_runtime_role_and_frozen_scope_pg(
 async def test_asset_mutation_responses_keep_tags_across_commit_pg(
     pg_session: AsyncSession,
 ) -> None:
-    from app.api.v1.assets import (
+    from app.api.schemas.storyboard import (
         AssetFromArtifactBody,
+    )
+    from app.api.v1.storyboard import (
         _asset_tag_names,
         create_asset_from_artifact,
         recycle_asset,

@@ -135,7 +135,12 @@ async def test_repeated_key_returns_the_original_export_after_an_edit(
 async def test_export_route_returns_201_then_200_for_the_same_receipt(
     session: AsyncSession,
 ) -> None:
-    from app.api.v1.editing import EditSessionExportRequest, create_edit_session_export
+    from app.api.schemas.review_editing import (
+        EditSessionExportRequest,
+    )
+    from app.api.v1.review_editing import (
+        create_edit_session_export,
+    )
     from fastapi import Response
 
     project, user, _shot_row, artifact, saved = await _saved_session(session)
@@ -171,7 +176,7 @@ async def test_export_route_returns_201_then_200_for_the_same_receipt(
 
 @pytest.mark.asyncio
 async def test_delivery_download_serves_only_rendered_exports(session: AsyncSession) -> None:
-    from app.api.v1.editing import download_export_content
+    from app.api.v1.review_editing import download_export_content
     from app.delivery.models import Export
     from app.storage.minio_store import reset_object_store_for_tests
 
@@ -261,7 +266,7 @@ async def test_delivery_download_serves_only_rendered_exports(session: AsyncSess
 async def test_delivery_download_rejects_another_projects_export(
     session: AsyncSession,
 ) -> None:
-    from app.api.v1.editing import download_export_content
+    from app.api.v1.review_editing import download_export_content
     from app.shared.errors import ForbiddenError
 
     project, user, _shot_row, _artifact, saved = await _saved_session(session)
@@ -290,7 +295,7 @@ async def test_delivery_download_rejects_another_projects_export(
 async def test_media_format_export_stays_undeliverable_until_rendered(
     session: AsyncSession,
 ) -> None:
-    from app.api.v1.editing import download_export_content
+    from app.api.v1.review_editing import download_export_content
 
     project, user, _shot_row, _artifact, saved = await _saved_session(session)
     service = SessionExports(session)

@@ -5,10 +5,12 @@ from __future__ import annotations
 from uuid import uuid4
 
 from app.access.models import Workspace
-from app.api.v1.provider_connections import (
+from app.api.schemas.models import (
     ConnectionCreate,
     ConnectionPatch,
     CredentialWrite,
+)
+from app.api.v1.models import (
     create_connection,
     patch_connection,
     put_connection_credential,

@@ -276,7 +276,13 @@ async def _project_in_session(session):
 
 
 async def test_project_change_notice_is_typed_and_contains_no_creative_text(session):
-    from app.api.v1.projects import ProjectUpdate, preview_project_update, update_project
+    from app.api.schemas.projects import (
+        ProjectUpdate,
+    )
+    from app.api.v1.projects import (
+        preview_project_update,
+        update_project,
+    )
     from app.contracts.domain_events import ProductionEvent, ProjectChanged
     from app.director.inbox import receive_production_event
     from app.events.models import EventLog, OutboxEvent
@@ -311,7 +317,13 @@ async def test_project_change_notice_is_typed_and_contains_no_creative_text(sess
 
 
 async def test_project_type_preview_reports_delivery_conflict_without_changing_it(session):
-    from app.api.v1.projects import ProjectUpdate, preview_project_update, update_project
+    from app.api.schemas.projects import (
+        ProjectUpdate,
+    )
+    from app.api.v1.projects import (
+        preview_project_update,
+        update_project,
+    )
     from app.delivery.models import Export
     from app.events.models import EventLog
     from app.shared.errors import ConflictError

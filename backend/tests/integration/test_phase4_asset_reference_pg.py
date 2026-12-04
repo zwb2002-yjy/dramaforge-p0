@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 import pytest
 from app.access.models import User, Workspace
 from app.access.projects import ProjectService
-from app.api.v1.references import BindingCreate, ShotReferenceService
 from app.assets.asset_card_service import AssetCardReadService
 from app.assets.models import (
     Asset,
@@ -28,6 +27,10 @@ from app.assets.models import (
 from app.assets.script_import import import_script
 from app.assets.version_service import AssetVersionService
 from app.execution.models import Artifact
+from app.production.shot_reference_bindings import (
+    BindingCreate,
+    ShotReferenceService,
+)
 from app.shared.db import set_rls_context
 from app.shared.security import hash_password
 from pg_support import available, database_url
