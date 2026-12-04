@@ -282,6 +282,10 @@ CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, 
         JOIN public.users owner ON owner.id=item.owner_user_id
         JOIN public.knowledge_revisions revision ON revision.entry_id=item.id
           AND revision.owner_user_id=item.owner_user_id
+        LEFT JOIN public.knowledge_revisions active_version ON active_version.id=item.current_revision_id
+          AND active_version.entry_id=item.id AND active_version.owner_user_id=item.owner_user_id
+        LEFT JOIN public.knowledge_originals frozen_original ON frozen_original.revision_id=revision.id
+        LEFT JOIN public.knowledge_originals active_original ON active_original.revision_id=active_version.id
         WHERE item.id::text=access->>'doc_id'
           AND revision.id::text=access->>'revision_id'
           AND (item.owner_user_id=scope.owner_user_id OR (
@@ -293,9 +297,24 @@ CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, 
           ))
           AND (NOT p_live OR (
             owner.is_active AND item.allow_ai AND item.publication_status='published'
-            AND revision.publication_status='published'
-            AND item.current_revision_id=revision.id
+            AND revision.publication_status='published' AND active_version.publication_status='published'
+            AND active_version.number>=revision.number
             AND revision.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+            AND active_version.allowed_uses @> to_jsonb(array_append(p_purposes,'research'))
+            AND (active_version.id=revision.id OR (
+              active_version.content_hash=revision.content_hash
+              AND active_original.content_hash IS NOT DISTINCT FROM frozen_original.content_hash
+              AND (access->>'chunk_id' IS NULL OR EXISTS (
+                SELECT 1 FROM public.library_search_chunks frozen_chunk
+                JOIN public.library_search_chunks active_chunk ON active_chunk.revision_id=active_version.id
+                  AND active_chunk.owner_id=item.owner_user_id AND active_chunk.source_id=item.id
+                  AND active_chunk.kind='knowledge' AND active_chunk.project_id IS NULL
+                  AND active_chunk.ordinal=frozen_chunk.ordinal
+                  AND active_chunk.locator=frozen_chunk.locator
+                  AND active_chunk.content_hash=frozen_chunk.content_hash
+                WHERE frozen_chunk.id::text=access->>'chunk_id'
+              ))
+            ))
             AND NOT EXISTS (
               SELECT 1 FROM public.knowledge_source_links link
               JOIN public.knowledge_revisions previous ON previous.id=link.knowledge_revision_id
@@ -303,7 +322,7 @@ CREATE FUNCTION app.context_library_matches(p_consumer uuid, p_selection jsonb, 
               JOIN public.projects source ON source.id=link.project_id
               JOIN public.workspaces owner ON owner.id=source.workspace_id
                 AND owner.owner_user_id=item.owner_user_id
-              WHERE link.owner_user_id=item.owner_user_id AND previous.number<=revision.number
+              WHERE link.owner_user_id=item.owner_user_id AND previous.number<=active_version.number
                 AND NOT app.library_research_permitted(source.id,link.research_revision_id,p_purposes)
             )
           ))

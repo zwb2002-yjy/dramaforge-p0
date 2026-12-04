@@ -221,6 +221,24 @@ async def test_shared_knowledge_is_rechecked_in_other_owners_production_context(
                 })
 
             assert await allowed(live=True)
+            relabeled = await library.save_knowledge(
+                entry_id=document.source_id, expected_version=document.version,
+                title="同一史料的新编目", tags=["馆藏古桥"], text="两次维修的是同一座石桥。",
+                request_key="metadata-only",
+            )
+            assert relabeled.revision_id != frozen.access.revision_id
+            [current] = await lookup.search("石桥", scope="institution", audience="director")
+            assert (current.revision_id, current.content_hash) == (
+                relabeled.revision_id, frozen.content_hash,
+            )
+            assert await allowed(live=True)
+            changed = await library.save_knowledge(
+                entry_id=document.source_id, expected_version=relabeled.version,
+                title=relabeled.title, text="正文已经校正为三次维修。", request_key="changed-body",
+            )
+            assert changed.revision_id != relabeled.revision_id
+            assert not await allowed(live=True)
+            assert await allowed(live=False)
             await SourcePermissions(session, owner).put(
                 "knowledge", document.source_id, allow_ai=False,
             )

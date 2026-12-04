@@ -340,6 +340,7 @@ class ContextOrigin:
     kind: str | None
     withdraw: Callable[[], Awaitable[None]]
     tool_read: tuple[str, dict] | None = None
+    relabel: Callable[[], Awaitable[UUID]] | None = None
 
     @property
     def private_ids(self):
@@ -354,6 +355,39 @@ class ContextOrigin:
 
 async def _context_origin(agent, store, outcome, tmp_path):
     uses = ["research", "external_processing", "creation", "export"]
+    if outcome == "library_relabel":
+        result = await agent.client.post(
+            "/api/v1/library/originals", headers=agent.headers,
+            params={"filename": "民俗档案.txt", "request_key": "original-library-source"},
+            content="民俗古桥的牌楼位于东侧。".encode(),
+        )
+        assert result.status_code == 201, result.text
+        source = result.json()
+        source_id = UUID(source["source_id"])
+
+        async def relabel_original():
+            result = await agent.client.post(
+                f"/api/v1/knowledge/entries/{source_id}/revisions", headers=agent.headers,
+                json={
+                    "expected_version": source["version"], "request_key": "relabel-original",
+                    "title": "民俗古桥的档案新名", "tags": ["牌楼"],
+                    "body": {"text": "机构资料原件"},
+                },
+            )
+            assert result.status_code == 201, result.text
+            return UUID(result.json()["revision_id"])
+
+        async def withdraw_original():
+            async with agent.factory() as db:
+                actor, _ = await _agent_scope(agent, db)
+                await SourcePermissions(db, actor).put("knowledge", source_id, allow_ai=False)
+                await db.commit()
+
+        return ContextOrigin(
+            {}, agent.project_id, None, {}, "library", withdraw_original,
+            ("knowledge_search", {"query": "民俗古桥", "scope": "institution", "top_k": 1}),
+            relabel_original,
+        )
     if outcome in {"library", "library_withdrawn", "asset_metadata"}:
         async with agent.factory() as db:
             actor, project = await _agent_scope(agent, db)
@@ -693,6 +727,7 @@ async def _finish_context_film(agent, monkeypatch, flows, context, store, tmp_pa
         "public_withdrawn",
         "knowledge_only",
         "library",
+        "library_relabel",
         "library_withdrawn",
         "asset_metadata",
     ],
@@ -1000,7 +1035,9 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
                     artifact_ids=[artifact_id],
                 ) == [str(rev) for rev in context.revisions.values()]
 
-    delivered = {"knowledge", "knowledge_only", "public", "library", "asset_metadata"}
+    delivered = {
+        "knowledge", "knowledge_only", "public", "library", "library_relabel", "asset_metadata",
+    }
     if outcome in delivered:
         for path in (
             f"{project_path}/snapshot",
@@ -1009,10 +1046,28 @@ async def test_prompt_media_uses_real_current_rights_and_original_operation(
             response = await agent.client.get(path)
             assert response.status_code == 200, response.text
             assert all(identifier not in response.text for identifier in context.private_ids)
+        if context.relabel is not None:
+            latest_revision = await context.relabel()
+            assert sources[0].access.revision_id != latest_revision
+            async with agent.factory() as db:
+                await _agent_scope(agent, db)
+                original = await db.get(NodeRun, generation.id)
+                assert original is not None
+                frozen = MediaContextSourceEvidence.model_validate(
+                    original.input_snapshot[MEDIA_CONTEXT_SOURCE_EVIDENCE],
+                )
+                assert frozen.sources == sources
         rendered = await _finish_context_film(
             agent, monkeypatch, flows, context, output_store, tmp_path, planned
         )
         assert len(posts) == 1
+        if context.relabel is not None:
+            async with agent.factory() as db:
+                await _agent_scope(agent, db)
+                for item in rendered:
+                    assert await production_origins_available(
+                        db, agent.project_id, item, purpose="export",
+                    )
     if outcome in {"knowledge", "knowledge_only"}:
         apparent = source.model_dump(mode="json")
         apparent.update(

@@ -121,10 +121,6 @@ async def _production_origins_available(
     *, purposes: list[ProductionUse] | None, check_render: bool,
 ) -> bool:
     scope = await project_source_scope(session, project_id)
-    if purposes is not None and not await _workbench_story_available(
-        session, project_id, artifact_id, scope.user_id,
-    ):
-        return False
     if session.get_bind().dialect.name == "postgresql":
         return bool(await session.scalar(
             text(
@@ -136,6 +132,10 @@ async def _production_origins_available(
              "purposes": purposes, "check_render": check_render,
              **source_scope_parameters(scope)},
         ))
+    if purposes is not None and not await _workbench_story_available(
+        session, project_id, artifact_id, scope.user_id,
+    ):
+        return False
     query = sqlite_production_lineage(":artifact", ":purposes")
     if check_render:
         query = "SELECT (" + sqlite_render_lineage(":artifact") + ") AND (" + query + ")"
@@ -183,8 +183,6 @@ async def context_origins_available(
     """Recheck protected derived media without entering any source project scope."""
     if lock and session.get_bind().dialect.name == "postgresql":
         scope = await project_source_scope(session, project_id)
-        if not await _workbench_story_available(session, project_id, artifact_id, scope.user_id):
-            return False
         return bool(await session.scalar(text(
             "SELECT app.lock_project_context_origins(:project,:artifact,CAST(:purposes AS text[]),"
             ":actor,:workspace,:active)"
@@ -213,6 +211,10 @@ async def _workbench_story_available(
     )
     if raw is None:
         return True
+    if session.get_bind().dialect.name == "postgresql":
+        return await _production_origins_available(
+            session, project_id, artifact_id, purposes=["creation"], check_render=False,
+        )
     project = await session.get(Project, project_id)
     if project is None:
         return False

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.library_contracts import LibraryKind, LibraryScope, SearchHit
 from app.assets.library_locators import library_locator_label
 from app.shared.errors import AppError, ValidationAppError
+from app.shared.production_source_evidence import LibraryContextAccess
 
 MAX_CITATIONS = 12
 
@@ -40,6 +43,12 @@ class LibraryReference(BaseModel):
     def same_source(self, other: LibraryReference) -> bool:
         return self.model_dump(exclude={"origin_turn_id"}) == other.model_dump(
             exclude={"origin_turn_id"},
+        )
+
+    def production_access(self) -> LibraryContextAccess:
+        return LibraryContextAccess(
+            doc_id=self.doc_id, revision_id=self.revision_id, source_kind=self.kind,
+            scope=self.scope, chunk_id=self.chunk_id, content_hash=self.content_hash,
         )
 
 
@@ -129,6 +138,7 @@ async def validate_library_references(
     session: AsyncSession, *, actor_id: UUID, workspace_id: UUID, project_id: UUID,
     refs: Sequence[LibraryReference],
     required_uses: frozenset[str] = frozenset({"research"}),
+    frozen_render: bool = False,
 ) -> None:
     from app.assets.source_permissions import require_source_ai
     from app.assets.source_retrieval import SourceRetrieval
@@ -145,7 +155,23 @@ async def validate_library_references(
                 lock=True, required_uses=required_uses,
             )
             checked.add(doc_revision)
-        if ref.chunk_id is None:
+        if (
+            frozen_render and ref.kind == "knowledge" and ref.chunk_id is not None
+            and session.get_bind().dialect.name == "postgresql"
+        ):
+            selection: dict[str, object] = {
+                "content_hash": ref.content_hash, "source_revisions": {},
+                "access": ref.production_access().model_dump(mode="json"),
+            }
+            valid = await session.scalar(text("""
+                SELECT app.context_library_matches(
+                    :project, CAST(:selection AS jsonb), true, CAST(:purposes AS text[])
+                )
+            """), {
+                "project": project_id, "selection": json.dumps(selection),
+                "purposes": sorted(required_uses - {"research"}),
+            })
+        elif ref.chunk_id is None:
             hits, _ = await retrieval.list_chunks(
                 ref.doc_id, ref.revision_id, audience="director", limit=1,
             )

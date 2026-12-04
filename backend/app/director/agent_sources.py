@@ -1052,12 +1052,14 @@ async def _origin_snapshots(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID | None, ancestry: frozenset[tuple[str, UUID]] = frozenset(),
     library_uses: frozenset[str] = frozenset({"research"}),
+    frozen_render: bool = False,
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
     await require_asset_reads(session, project.id, basis.asset_reads)
     if basis.library_refs:
         await validate_library_references(
             session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
             refs=basis.library_refs, required_uses=library_uses,
+            frozen_render=frozen_render,
         )
     if not basis.origins:
         return []
@@ -1104,6 +1106,7 @@ async def _origin_snapshots(
         inherited = await _origin_snapshots(
             session, basis=original, project=project, actor_id=actor_id,
             thread_id=origin_thread, ancestry=ancestry | {key}, library_uses=library_uses,
+            frozen_render=frozen_render,
         )
         for source, snapshot in inherited:
             identity = (source.turn_id, source.kind)
@@ -1333,7 +1336,7 @@ async def freeze_media_context_sources(
     uses = _CONTEXT_USES[purpose]
     snapshots = await _origin_snapshots(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
-        library_uses=uses | {"research"},
+        library_uses=uses | {"research"}, frozen_render=purpose == "render",
     )
     if basis.library_refs or basis.asset_reads:
         origin_ids = ({ref.origin_turn_id for ref in basis.library_refs}
@@ -1359,11 +1362,7 @@ async def freeze_media_context_sources(
             grants.append(MediaContextSourceGrant(
                 origin_turn_id=ref.origin_turn_id, origin_snapshot_hash=origin_hash,
                 content_hash=ref.content_hash or origin_hash, input_role=f"context:{len(grants)}",
-                source_revisions={},
-                access=LibraryContextAccess(
-                    doc_id=ref.doc_id, revision_id=ref.revision_id, source_kind=ref.kind,
-                    scope=ref.scope, chunk_id=ref.chunk_id, content_hash=ref.content_hash,
-                ),
+                source_revisions={}, access=ref.production_access(),
             ))
         for asset in basis.asset_reads:
             if (
