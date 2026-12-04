@@ -170,6 +170,10 @@ async def seed_reference_delivery(
         processing_location=processing_location,
         purposes=["image_generation", "reference_delivery"],
     )
+    # Return to the project after the workspace-scoped destination declaration.
+    await select_access_scope(
+        session, user_id=owner.id, workspace_id=project.workspace_id, project_id=project.id,
+    )
     if allowed:
         await ProjectDataPolicy(session, actor=owner, project=project).put(
             expected_revision=0, mode="allowlisted",
