@@ -144,6 +144,32 @@ async def test_publish_read_withdraw_and_links(world):
     assert total == 1 and active[0].id == link.id
 
 
+async def test_unified_library_only_offers_a_currently_available_media_preview(world):
+    from app.assets.source_retrieval import SourceRetrieval
+    from app.assets.source_use import SourceUseService
+    from app.assets.source_use_models import SourceUseSubject
+
+    session, owner, project = world["session"], world["owner"], world["project"]
+    published = await world["service"].publish(
+        world["version"].id, display=PublicDisplay("古桥影像", "", ["水墨"]),
+    )
+    library = SourceRetrieval(session, actor_id=owner.id, workspace_id=world["workspace"].id)
+    [item], total = await library.list_items(scope="institution", category="水墨")
+    assert total == 1 and item.preview_item_id == published.items[0].id
+    assert item.media_type == "image/png"
+
+    grant = world["grant"]
+    subject = await session.get(SourceUseSubject, grant.subject_id)
+    assert subject is not None and subject.artifact_id is not None
+    await SourceUseService(session, actor=owner, project=project).declare(
+        artifact_id=subject.artifact_id, state="revoked", allowed_uses=[], statement="",
+        request_key="library-preview-revoked", expected_version=grant.result_version,
+    )
+    [updated], _ = await library.list_items(scope="institution", category="水墨")
+    assert updated.status == "restricted"
+    assert updated.preview_item_id is None and updated.media_type is None
+
+
 def test_public_asset_http_reads_and_links(api):
     import asyncio
     from uuid import UUID
