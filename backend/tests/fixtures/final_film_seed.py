@@ -172,6 +172,7 @@ async def _seed_renderable_final_film(
     object_store: ObjectStore | None = None,
 ) -> tuple[Project, User, EditSession, list[Shot], list[Artifact]]:
     project, user = await _seed_project(session)
+    project.allow_external_cloud = True
     await _seed_voice_binding(session, project, user)
     episode = Episode(project_id=project.id, episode_number=1, title="Episode 1", synopsis="")
     session.add(episode)

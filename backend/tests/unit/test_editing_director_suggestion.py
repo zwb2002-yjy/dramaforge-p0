@@ -328,6 +328,7 @@ async def test_editing_text_checks_the_actual_saved_subtitle_scope_before_submis
     from tests.unit.test_director_text_transport import MODEL_ID, _registry
 
     project, edit, user, *_ = await _seed(session)
+    project.allow_external_cloud = True
     session.add(ProductionModelProfile(
         workspace_id=project.workspace_id, project_id=project.id, name="Editing text",
         version=1, is_default=False, created_by=user.id, updated_by=user.id,

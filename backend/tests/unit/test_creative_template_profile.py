@@ -120,7 +120,9 @@ def test_project_api_rejects_retired_template_creation_fields(client: TestClient
     read = client.get(f"/api/v1/projects/{project['id']}")
     listing = client.get(f"/api/v1/workspaces/{workspace_id}/projects")
     assert read.json() == project
-    assert listing.json() == [project]
+    assert listing.json() == [{
+        **project, "cover_artifact_id": None, "shot_count": 0, "formal_video_count": 0,
+    }]
     assert set(project["creative_profile"]).isdisjoint({
         "start_type", "created_from_template_key", "template_version", "template_contract_hash",
     })

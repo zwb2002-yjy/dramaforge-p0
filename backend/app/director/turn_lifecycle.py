@@ -399,7 +399,8 @@ class TurnLifecycle:
 
         async def guard() -> None:
             async with self._sessions.transaction() as session:
-                await self._context.guard(session, turn_id, lease)
+                turn = await self._context.guard(session, turn_id, lease)
+                await self._context.guard_creative_sources(session, turn)
 
         prepared: list[tuple[SourceMediaInput, VisionFrame]] = []
 

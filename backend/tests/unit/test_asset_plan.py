@@ -452,6 +452,8 @@ def test_plan_endpoint_requires_auth_and_an_owned_project(client) -> None:
 async def test_voice_plan_uses_the_project_voice_binding(session, world):
     from app.production.asset_plan import AssetVoicePlanBody, build_asset_voice_plan
 
+    world["project"].allow_external_cloud = True
+    await session.flush()
     body = AssetVoicePlanBody(expected_asset_version=1, text="古桥始建于明代。")
     plan = await build_asset_voice_plan(
         session, project=world["project"], asset_id=world["audio"].id, body=body
@@ -529,6 +531,8 @@ async def test_voice_plan_segments_long_text(session, world):
     from app.production.asset_plan import AssetVoicePlanBody, build_asset_voice_plan
     from app.production.voice_segments import segment_text
 
+    world["project"].allow_external_cloud = True
+    await session.flush()
     long_text = "古桥始建于明代。" * 60
     body = AssetVoicePlanBody(expected_asset_version=1, text=long_text)
     plan = await build_asset_voice_plan(

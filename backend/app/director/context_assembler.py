@@ -529,6 +529,25 @@ class ContextAssembler:
             raise AgentHalt("context_stale") from exc
         return selected
 
+    async def guard_creative_sources(self, session: AsyncSession, turn: DirectorTurn) -> None:
+        """Recheck scoped creative facts while the harness is still producing an answer."""
+        creative = turn.intent_snapshot.get("creative_state")
+        observed = creative.get("observed_versions") if isinstance(creative, dict) else None
+        if not isinstance(observed, dict):
+            return
+        reader = self._sessions.reader(session)
+        for identity, expected in observed.items():
+            kind, _, entity_id = identity.partition(":")
+            if kind not in {"scene", "shot"}:
+                continue
+            try:
+                target = UUID(entity_id)
+                row = await reader.scene(target) if kind == "scene" else await reader.shot(target)
+            except (AppError, ValueError) as exc:
+                raise AgentHalt("context_stale") from exc
+            if row.version != expected:
+                raise AgentHalt("context_stale")
+
     async def guard(
         self, session: AsyncSession, turn_id: UUID, lease: AgentLease,
     ) -> DirectorTurn:
