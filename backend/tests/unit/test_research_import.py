@@ -43,7 +43,10 @@ async def import_world(session, request, monkeypatch):
     workspace = Workspace(name="Accept", owner_user_id=actor.id)
     session.add(workspace)
     await session.flush()
-    project = Project(workspace_id=workspace.id, name="P", aspect_ratio="16:9", budget_limit=0)
+    project = Project(
+        workspace_id=workspace.id, name="P", aspect_ratio="16:9", budget_limit=0,
+        allow_external_cloud=True,
+    )
     session.add(project)
     await session.commit()
     session.info["selected_workspace_id"] = workspace.id
@@ -383,6 +386,13 @@ def test_http_acceptance_creates_turn_and_rejects_drift(api, monkeypatch):
     monkeypatch.setattr("app.api.v1.knowledge.get_object_store", lambda: store)
     workspace = _register(client)
     project = _project(client, workspace, "Accept")
+    cloud_path = f"/api/v1/projects/{project}/library/cloud-access"
+    allowed = client.put(
+        cloud_path,
+        json={"allow_external_cloud": True, "expected_permission_revision": 1},
+        headers={CSRF_HEADER: _csrf(client)},
+    )
+    assert allowed.status_code == 200, allowed.text
 
     async def fake_resolve(session, *, project):
         return _FakeResolved()

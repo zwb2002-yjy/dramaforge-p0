@@ -12,12 +12,16 @@ from test_director_turn_api import _csrf, _project, _register
 from test_director_turn_api import api as api
 
 
-def _research_source(client, project: str, store, factory) -> tuple[str, str, str]:
-    """Upload one TXT through the real entry and return (fragment_id, file_revision_id)."""
+def _research_source(
+    client, project: str, store, factory, *, allow_ai: bool = True,
+) -> tuple[str, str, str]:
+    """Upload and extract one project file, then return its frozen identifiers."""
     path = f"/api/v1/projects/{project}/files"
     response = client.post(
         path,
-        params={"filename": "地方志.txt", "request_key": "research-upload"},
+        params={
+            "filename": "地方志.txt", "request_key": "research-upload", "allow_ai": allow_ai,
+        },
         content="古桥始建于明代。\n桥体为石拱结构。".encode(),
         headers={CSRF_HEADER: _csrf(client)},
     )
@@ -215,7 +219,7 @@ def test_analysis_preview_reports_blockers_without_calling_a_model(api, monkeypa
     workspace = _register(client)
     project = _project(client, workspace, "Preview")
     _fragment_id, file_revision_id, extraction_id = _research_source(
-        client, project, store, factory
+        client, project, store, factory, allow_ai=False,
     )
     path = f"/api/v1/projects/{project}/file-revisions/{file_revision_id}/analysis-preview"
     response = client.post(
@@ -231,6 +235,7 @@ def test_analysis_preview_reports_blockers_without_calling_a_model(api, monkeypa
     ]
     assert "text_model_unavailable" in payload["blockers"]
     assert "source_use_blocked" in payload["blockers"]
+    assert "egress_blocked:SOURCE_USE_BLOCKED" in payload["blockers"]
     assert payload["model_identity"] is None
     assert payload["source_use_summary"]["allowed"] is False
     # Repeating the same preview is stable and still writes nothing.
