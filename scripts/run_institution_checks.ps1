@@ -60,6 +60,7 @@ $elapsed = [Diagnostics.Stopwatch]::StartNew()
 $result = [ordered]@{head = $head; worktree_clean = $caller.worktree_clean;
     end_head = $null; end_worktree_clean = $null;
     spec = $relativeSpec; project = $project; images = $images;
+    product_checks = Get-QualityInstitutionProductChecks @{ attempts = @() }; environment_probes = @();
     passed = 0; browser_exit = $null; cleanup_exit = $null; outcome = 'execution_failed'; attempts = @(); exit = 1}
 
 try {
@@ -77,6 +78,8 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
     $group = Invoke-QualityBrowserGroup 'institution' $project $repoRoot $output $repoRoot $head @(
         'sh', '-ec', $checkSpec, 'institution-smoke', "/workspace/$relativeSpec", $blob, $filter)
     $result.attempts = $group.attempts
+    $result.product_checks = Get-QualityInstitutionProductChecks $group
+    $result.environment_probes = $group.environment_probes
     $result.outcome = $group.outcome
     $result.exit = $group.exit
     if ($group.caller_state_error) { $result.retry_caller_state_error = $group.caller_state_error }
@@ -85,18 +88,17 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
     $result.browser_exit = $last.browser_exit
     $result.cleanup_exit = $last.cleanup_exit
     if ($group.outcome -eq 'passed') { $result.passed = $last.passed }
-    if ($result.exit -eq 0 -and $result.passed -eq 0) {
-        $result.exit = 1
-        throw 'Institution smoke did not report a passing test.'
+    if ($result.exit -eq 0 -and @($result.product_checks.Values | Where-Object { $_.outcome -ne 'passed' }).Count) {
+        throw 'Institution smoke did not complete all product checks.'
     }
 } catch {
-    if ($result.exit -eq 0) { $result.exit = 1 }
+    if ($result.exit -in @(0, 75)) { $result.outcome = 'execution_failed'; $result.exit = 1 }
     $result.error = $_.Exception.Message
     Write-Warning $result.error
 } finally {
     try { Assert-QualityCallerUnchanged $repoRoot $result }
     catch {
-        if ($result.exit -eq 0) { $result.exit = 1 }
+        if ($result.exit -in @(0, 75)) { $result.outcome = 'caller_changed'; $result.exit = 1 }
         $result.caller_state_error = $_.Exception.Message
         Write-Warning $result.caller_state_error
     }
@@ -125,9 +127,9 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
         }
         $result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $output 'summary.json') -Encoding utf8
     } catch {
-        if ($result.exit -eq 0) { $result.exit = 1 }
+        if ($result.exit -in @(0, 75)) { $result.outcome = 'output_failed'; $result.exit = 1 }
         Write-Warning $_.Exception.Message
     }
-    Write-Output "Institution smoke: $($result.passed) passed, $($result.elapsed_seconds)s, exit $($result.exit). $output"
+    Write-Output "Institution smoke: $($result.outcome), $($result.passed) passed, $($result.elapsed_seconds)s, exit $($result.exit). $output"
 }
 exit $result.exit

@@ -11,17 +11,17 @@ function Get-QualityAvailableMemory {
     return @{ available_mib = [long][Math]::Floor([long]$Matches[1] / 1024); source = 'Linux MemAvailable' }
 }
 
-function Test-QualityBrowserMemory([Collections.IDictionary]$Attempt, [string]$Phase) {
+function Test-QualityBrowserMemory([Collections.IDictionary]$Probe, [string]$Phase) {
     try { $reading = Get-QualityAvailableMemory }
     catch {
-        $Attempt.memory_checks += @{ phase = $Phase; error = $_.Exception.Message }
-        $Attempt.environment_reasons += 'memory_probe_failed'
+        $Probe.memory_checks += @{ phase = $Phase; error = $_.Exception.Message }
+        $Probe.reasons += 'memory_probe_failed'
         return $false
     }
-    $Attempt.memory_checks += @{ phase = $Phase; available_mib = $reading.available_mib; source = $reading.source; minimum_mib = 2048 }
+    $Probe.memory_checks += @{ phase = $Phase; available_mib = $reading.available_mib; source = $reading.source; minimum_mib = 2048 }
     Write-Host "Browser memory $Phase $($reading.available_mib) MiB ($($reading.source)); minimum 2048 MiB."
     if ($reading.available_mib -ge 2048) { return $true }
-    $Attempt.environment_reasons += 'memory_below_minimum'
+    $Probe.reasons += 'memory_below_minimum'
     return $false
 }
 
@@ -113,7 +113,7 @@ print(json.dumps(checks))
 }
 
 function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$SourceRoot,
-    [string]$OutputRoot, [int]$Number, [string[]]$Command) {
+    [string]$OutputRoot, [int]$Number, [string[]]$Command, [Collections.IDictionary]$Probe) {
     $institution = $Kind -eq 'institution'
     $scope = if ($institution) { "$Project-institution-$Number" } else { $Project }
     $name = "$scope-$Kind-browser-$Number"
@@ -125,7 +125,7 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
         image_ids = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE;
             proxy = $env:QUALITY_PROXY_IMAGE };
         browser_started = $false; browser_exit = $null; browser_last_line = $null; passed = 0; container = $null;
-        memory_checks = @(); environment_reasons = @(); cleanup_exit = $null; outcome = 'execution_failed'; exit = 1 }
+        cleanup_exit = $null; outcome = 'execution_failed'; exit = 1 }
     $priorOutput = $env:QUALITY_CONTRACT_DIR
     $owned = $false
     $browserOwned = $false
@@ -133,7 +133,7 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
         '-p', $scope, '-f', (Join-Path $SourceRoot 'docker-compose.quality.yml'))
     $startupLog = Join-Path $output 'startup.log'
     $browserLog = Join-Path $output 'browser.log'
-    $started = Test-QualityBrowserMemory $attempt $(if ($institution) { 'before_institution' } else { 'before_browser' })
+    $started = Test-QualityBrowserMemory $Probe $(if ($institution) { 'before_institution' } else { 'before_browser' })
     try {
         if ($started) {
             Set-Content -LiteralPath (Join-Path $output 'isolated.env') -Value '# Isolated browser attempt' -Encoding ascii
@@ -150,7 +150,7 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
             if ($institution) { $attempt.exit = Start-QualityInstitution $compose $scope $startupLog $attempt.stages }
             if (-not $institution -or $attempt.exit -eq 0) {
                 # The healthy services consume memory. Re-sample the host at admission.
-                if (-not $institution -or (Test-QualityBrowserMemory $attempt 'before_browser')) {
+                if (-not $institution -or (Test-QualityBrowserMemory $Probe 'before_browser')) {
                     $existing = @(docker container ls --all --quiet --filter "name=^/${name}$")
                     if ($LASTEXITCODE -ne 0 -or $existing.Count) { throw 'Browser container name is unavailable.' }
                     # Compose must not create this bind root as root:0755. The caller
@@ -171,7 +171,7 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
                         $browserOwned = $true
                         $details = $state.Substring($scope.Length + 1) | ConvertFrom-Json
                         $attempt.container = @{ oom_killed = [bool]$details.OOMKilled; exit = $details.ExitCode; status = $details.Status }
-                        if ($details.OOMKilled -eq $true) { $attempt.environment_reasons += 'container_oom_killed' }
+                        if ($details.OOMKilled -eq $true) { $Probe.reasons += 'container_oom_killed' }
                     } else {
                         $unverified = @(docker container ls --all --quiet --filter "name=^/${name}$")
                         if ($LASTEXITCODE -ne 0 -or $unverified.Count) {
@@ -179,7 +179,10 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
                         }
                         if ($attempt.exit -eq 0) { throw 'Cannot verify the browser container state.' }
                     }
-                    if ($attempt.exit -eq 0) { $attempt.outcome = 'passed' }
+                    if ($attempt.exit -eq 0) {
+                        if ($attempt.passed -eq 0) { throw 'Browser did not report a passing test.' }
+                        $attempt.outcome = 'passed'
+                    }
                     elseif ($attempt.container -and $attempt.container.status -eq 'exited') { $attempt.outcome = 'product_failed' }
                 } else { $attempt.exit = 1 }
             }
@@ -194,14 +197,14 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
                 if ($LASTEXITCODE -eq 0 -and $serviceIds.Count) {
                     $states = @(docker inspect --format '{{.Name}}|{{.State.OOMKilled}}' @serviceIds)
                     if ($LASTEXITCODE -eq 0) {
-                        $attempt.oom_services = @($states | Where-Object { $_ -match '\|true$' } | ForEach-Object { ($_ -split '\|', 2)[0] })
-                        if ($attempt.oom_services.Count) { $attempt.environment_reasons += 'service_oom_killed' }
+                        $Probe.oom_services = @($states | Where-Object { $_ -match '\|true$' } | ForEach-Object { ($_ -split '\|', 2)[0] })
+                        if ($Probe.oom_services.Count) { $Probe.reasons += 'service_oom_killed' }
                     }
                 }
                 try { $null = Invoke-QualityBrowserCompose $compose @('logs', '--no-color', '--tail', '100') (Join-Path $output 'services.log') }
                 catch { Write-Warning 'Cannot collect institution service diagnostics.' }
             }
-            $attempt.environment_reasons += @(Get-QualityBrowserFailureSignals $output)
+            $Probe.reasons += @(Get-QualityBrowserFailureSignals $output)
         } catch {
             $attempt.diagnostics_error = $_.Exception.Message
         } finally {
@@ -228,11 +231,9 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
     if ($attempt.diagnostics_error) {
         $attempt.outcome = 'diagnostics_failed'
         if ($attempt.exit -eq 0) { $attempt.exit = 1 }
-    } elseif ($attempt.environment_reasons.Count) {
-        $attempt.environment_reasons = @($attempt.environment_reasons | Select-Object -Unique)
-        $attempt.outcome = if (@($attempt.environment_reasons | Where-Object { $_ -notin @('memory_probe_failed','memory_below_minimum') }).Count) {
-            'environment_oom'
-        } else { 'environment_preflight_failed' }
+    } elseif ($Probe.reasons.Count) {
+        $Probe.reasons = @($Probe.reasons | Select-Object -Unique)
+        $attempt.outcome = 'inconclusive'
         if ($attempt.exit -eq 0) { $attempt.exit = 1 }
     }
     return $attempt
@@ -240,7 +241,7 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
 
 function Invoke-QualityBrowserGroup([string]$Kind, [string]$Project, [string]$SourceRoot,
     [string]$OutputRoot, [string]$CallerRoot, [string]$CallerHead, [string[]]$Command = @()) {
-    $attempts = @()
+    $group = [ordered]@{ outcome = 'inconclusive'; exit = 75; attempts = @(); environment_probes = @() }
     $images = @{ backend = $env:QUALITY_BACKEND_IMAGE; frontend = $env:QUALITY_FRONTEND_IMAGE;
         proxy = $env:QUALITY_PROXY_IMAGE }
     foreach ($number in 1, 2) {
@@ -248,24 +249,68 @@ function Invoke-QualityBrowserGroup([string]$Kind, [string]$Project, [string]$So
             $caller = @{ head = $CallerHead }
             try { Assert-QualityCallerUnchanged $CallerRoot $caller }
             catch {
-                return @{ outcome = 'caller_changed'; exit = 1; attempts = $attempts;
-                    caller_state_error = $_.Exception.Message; retry_caller = $caller }
+                $group.outcome = 'caller_changed'
+                $group.exit = 1
+                $group.caller_state_error = $_.Exception.Message
+                $group.retry_caller = $caller
+                break
             }
         }
         if ($env:QUALITY_BACKEND_IMAGE -cne $images.backend -or $env:QUALITY_FRONTEND_IMAGE -cne $images.frontend -or
             $env:QUALITY_PROXY_IMAGE -cne $images.proxy) {
-            return @{ outcome = 'image_identity_changed'; exit = 1; attempts = $attempts;
-                image_state_error = 'Frozen browser image IDs changed before retry.'; image_ids = $images }
+            $group.outcome = 'image_identity_changed'
+            $group.exit = 1
+            $group.image_state_error = 'Frozen browser image IDs changed before retry.'
+            $group.image_ids = $images
+            break
         }
-        $last = Invoke-QualityBrowserAttempt $Kind $Project $SourceRoot $OutputRoot $number $Command
-        $attempts += $last
-        if ($last.cleanup_error) { return @{ outcome = 'cleanup_failed'; exit = 1; attempts = $attempts } }
-        if ($last.outcome -notin @('environment_oom', 'environment_preflight_failed')) {
-            return @{ outcome = $last.outcome; exit = $last.exit; attempts = $attempts }
+        $probe = [ordered]@{ attempt = $number; memory_checks = @(); reasons = @() }
+        $last = Invoke-QualityBrowserAttempt $Kind $Project $SourceRoot $OutputRoot $number $Command $probe
+        $group.attempts += $last
+        $group.environment_probes += $probe
+        if ($last.cleanup_error) {
+            $group.outcome = 'cleanup_failed'
+            $group.exit = 1
+            break
+        }
+        if ($last.outcome -ne 'inconclusive') {
+            $group.outcome = $last.outcome
+            $group.exit = if ($last.exit -eq 75) { 1 } else { $last.exit }
+            break
         }
         if ($number -eq 1 -and $env:GITHUB_OUTPUT) {
             Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'browser_environment_retry=true' -Encoding utf8
         }
     }
-    return @{ outcome = 'environment_blocked'; exit = 75; attempts = $attempts }
+    return $group
+}
+
+function Get-QualityCheckResult([int]$Exit) {
+    $outcome = if ($Exit -eq 0) { 'passed' } else { 'failed' }
+    return @{ outcome = $outcome; exit = $Exit }
+}
+
+function Get-QualityBrowserProductCheck([Collections.IDictionary]$Group) {
+    $last = $Group.attempts[-1]
+    if ($last.outcome -in @('passed', 'product_failed')) { return Get-QualityCheckResult $last.browser_exit }
+    if ($last.outcome -eq 'inconclusive') { return @{ outcome = 'inconclusive'; exit = $null } }
+    $outcome = if ($last.browser_started) { 'not_completed' } else { 'not_run' }
+    return @{ outcome = $outcome; exit = $null }
+}
+
+function Get-QualityInstitutionProductChecks([Collections.IDictionary]$Group) {
+    $checks = [ordered]@{}
+    $last = $Group.attempts[-1]
+    foreach ($name in 'institution_internal_network', 'institution_db_role') {
+        if ($last.stages -and $last.stages.Contains($name)) {
+            $checks[$name] = Get-QualityCheckResult $last.stages[$name]
+            if ($last.outcome -eq 'inconclusive' -and $last.stages[$name] -ne 0) {
+                $checks[$name] = @{ outcome = 'inconclusive'; exit = $null }
+            }
+        } else {
+            $checks[$name] = @{ outcome = 'not_run'; exit = $null }
+        }
+    }
+    $checks.institution_browser = Get-QualityBrowserProductCheck $Group
+    return $checks
 }
