@@ -199,6 +199,32 @@ def validate_versions(repo_root: Path, expected_version: str | None = None) -> s
     return version
 
 
+def offline_fixture_manifest() -> dict[str, Any]:
+    """Fixed local verification inputs and the checks that can establish a pass."""
+    return {
+        "inputs": {
+            "bind_address": "127.0.0.1",
+            "entry_port": 8091,
+            "services": ["postgres", "redis", "minio", "litellm", "api", "worker", "frontend"],
+            "bootstrap_status": {
+                "owner_initialized": False,
+                "registration_available": True,
+                "public_registration_enabled": False,
+            },
+        },
+        "contract": [
+            "bundle_identity",
+            "archive_integrity",
+            "entry_port",
+            "installed_image_identity",
+            "service_health",
+            "runtime_identity",
+            "bootstrap_seed",
+        ],
+        "probe": ["memory", "disk", "docker_version", "network"],
+    }
+
+
 def build_manifest(
     *,
     version: str,
@@ -251,6 +277,7 @@ def build_manifest(
         "source_commit": source_commit,
         "migration_head": migration_head,
         "published": published,
+        "offline_fixture": offline_fixture_manifest(),
         "images": {
             "backend": {
                 "name": backend_image,
