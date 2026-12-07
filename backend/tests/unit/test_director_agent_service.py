@@ -722,9 +722,9 @@ async def replay(
     return acceptance, await execute(world, acceptance, model=model)
 
 
-@pytest.mark.parametrize("drops_after_delta", [False, True])
+@pytest.mark.parametrize("failure", [None, "before_delta", "after_delta"])
 async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_passes(
-    agent_world, drops_after_delta,
+    agent_world, failure,
 ):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -741,9 +741,11 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
         async def generate(self, **kwargs):
             result = await super().generate(**kwargs)
             if not result.tool_calls:
+                if failure == "before_delta":
+                    raise OSError("lost stream before receiving text")
                 await kwargs["on_answer_delta"]("私有回复")
                 await kwargs["on_answer_delta"]("第二段")
-                if drops_after_delta:
+                if failure == "after_delta":
                     raise OSError("lost stream after receiving text")
             return result
 
@@ -766,19 +768,22 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
     result = await world.service.execute_queued(
         accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
     )
-    if drops_after_delta:
+    if failure:
         assert result.transport_status == "unknown_submission"
         assert result.stop_reason == "unknown_submission"
     else:
         assert result.status == "completed"
     first, latest = [data["context"] for name, data in frames if name == "metrics"]
     assert "ttfb_ms" not in first and "ttfb_ms" not in latest["passes"][0]
-    assert latest["ttfb_ms"] == latest["passes"][1]["ttfb_ms"] >= 0
+    if failure == "before_delta":
+        assert "ttfb_ms" not in latest and "ttfb_ms" not in latest["passes"][1]
+    else:
+        assert latest["ttfb_ms"] == latest["passes"][1]["ttfb_ms"] >= 0
     assert [row["prompt_tokens"] for row in latest["passes"]] == [
-        150, None if drops_after_delta else 200,
+        150, None if failure else 200,
     ]
-    assert latest["total_prompt_tokens"] == (150 if drops_after_delta else 350)
-    assert latest["total_completion_tokens"] == (None if drops_after_delta else 8)
+    assert latest["total_prompt_tokens"] == (150 if failure else 350)
+    assert latest["total_completion_tokens"] == (None if failure else 8)
     assert latest["passes"][1]["bucket_bytes"]["sources"] > 0
     assert "私有" not in json.dumps(latest, ensure_ascii=False)
     async with world.factory() as session:

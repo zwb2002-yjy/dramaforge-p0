@@ -662,11 +662,10 @@ class AgentModelCalls:
                     _record_first_answer(invocation, ttfb_ms)
                 if lease.runtime is None or await owns_agent_lease(session, failed_turn, lease):
                     failed_turn.transport_status = "failed" if known else "unknown_submission"
-                    if ttfb_ms is not None:
-                        await session.flush()
-                        failure_metrics = await self._project_model_evidence(
-                            session, failed_turn, update_transport=False,
-                        )
+                    await session.flush()
+                    failure_metrics = await self._project_model_evidence(
+                        session, failed_turn, update_transport=False,
+                    )
             if isinstance(exc, asyncio.CancelledError):
                 raise
             if stream is not None and failure_metrics is not None:
