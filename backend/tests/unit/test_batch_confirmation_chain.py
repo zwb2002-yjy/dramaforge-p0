@@ -85,7 +85,12 @@ def _register(client: TestClient) -> str:
 
 
 def _seed_project(
-    client: TestClient, factory: Any, workspace_id: str, *, shots: int = 1
+    client: TestClient,
+    factory: Any,
+    workspace_id: str,
+    *,
+    shots: int = 1,
+    allow_external_cloud: bool = False,
 ) -> tuple[str, str]:
     """Create a project with image-prompt shots; return (project_id, first shot_id)."""
 
@@ -109,6 +114,7 @@ def _seed_project(
         async with factory() as session:
             project = await session.get(Project, UUID(project_id))
             assert project is not None
+            project.allow_external_cloud = allow_external_cloud
             owner = (
                 await session.execute(select(User).order_by(User.created_at.desc()).limit(1))
             ).scalar_one()
@@ -167,7 +173,9 @@ def test_batch_confirmation_chain_end_to_end(
     client, factory = batch_api
     _register(client)
     workspace_id = str(client.headers["X-Workspace-Id"])
-    project_id, shot_id = _seed_project(client, factory, workspace_id)
+    project_id, shot_id = _seed_project(
+        client, factory, workspace_id, allow_external_cloud=True
+    )
 
     # 1) Preview classifies the shot as ready with a per-shot plan fingerprint.
     preview = client.get(
@@ -406,7 +414,9 @@ def test_batch_fill_skips_candidates_formal_and_active_shots(batch_api) -> None:
 
     client, factory = batch_api
     workspace_id = _register(client)
-    project_id, _ = _seed_project(client, factory, workspace_id, shots=4)
+    project_id, _ = _seed_project(
+        client, factory, workspace_id, shots=4, allow_external_cloud=True
+    )
     path = f"/api/v1/projects/{project_id}/batch-production"
     before = client.get(f"{path}/preview", params={"stage": "image_keyframe"}).json()
     assert before["ready_count"] == 4
@@ -482,7 +492,9 @@ def test_batch_fill_reports_rejected_candidates_honestly(batch_api, with_pending
 
     client, factory = batch_api
     workspace_id = _register(client)
-    project_id, _ = _seed_project(client, factory, workspace_id, shots=2)
+    project_id, _ = _seed_project(
+        client, factory, workspace_id, shots=2, allow_external_cloud=True
+    )
     path = f"/api/v1/projects/{project_id}/batch-production"
     before = client.get(f"{path}/preview", params={"stage": "image_keyframe"}).json()
     assert before["ready_count"] == 2
