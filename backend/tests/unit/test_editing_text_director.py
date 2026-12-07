@@ -53,6 +53,7 @@ async def _seed(session: AsyncSession) -> tuple[Project, User, EditSession]:
         style_bible={"pacing": "restrained"},
         budget_limit=Decimal("0"),
         budget_currency="USD",
+        allow_external_cloud=True,
         provider_dispatch_frozen=False,
         version=2,
     )

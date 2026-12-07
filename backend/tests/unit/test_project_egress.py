@@ -347,6 +347,10 @@ async def test_managed_director_destination_uses_upstream_not_proxy(session, mon
         allowed_destination_revision_ids=[str(dest.id)],
         allowed_purposes=["director_text"],
     )
+    if location == "external":
+        refused = await director_egress_decision(session, project=project, resolution=resolution)
+        assert not refused.allowed and refused.reason_code == "EGRESS_EXTERNAL_CLOUD_DISABLED"
+        await policy.set_allow_external_cloud(allow_external_cloud=True)
     allowed = await director_egress_decision(session, project=project, resolution=resolution)
     assert allowed.allowed and allowed.processing_location == location
     connection.gateway_ref = ref.model_copy(update={"key_revision": 2}).model_dump(mode="json")

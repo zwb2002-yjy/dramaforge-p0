@@ -62,7 +62,9 @@ async def test_text_model_port_runs_without_business_session_and_preserves_unkno
     assert len(calls) == 1
 
 
-async def _seed(session: AsyncSession) -> tuple[User, Project, Scene, Shot, Shot]:
+async def _seed(
+    session: AsyncSession, *, allow_external_cloud: bool = True,
+) -> tuple[User, Project, Scene, Shot, Shot]:
     user = User(
         email=f"director-text-{uuid4().hex}@example.com",
         display_name="Director Text Owner",
@@ -81,6 +83,7 @@ async def _seed(session: AsyncSession) -> tuple[User, Project, Scene, Shot, Shot
         style_bible={"tone": "restrained"},
         budget_limit=Decimal("0"),
         budget_currency="USD",
+        allow_external_cloud=allow_external_cloud,
         provider_dispatch_frozen=False,
         version=3,
     )
@@ -943,10 +946,12 @@ async def test_cancelled_structured_network_call_keeps_durable_unknown_identity(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode,code", [
-    ("allowlisted", "EGRESS_DESTINATION_REQUIRED"), ("local_only", "EGRESS_LOCAL_ONLY"),
+    ("allowlisted", "EGRESS_DESTINATION_REQUIRED"),
+    ("local_only", "EGRESS_LOCAL_ONLY"),
+    ("current", "EGRESS_EXTERNAL_CLOUD_DISABLED"),
 ])
 async def test_egress_policy_refusal_sends_zero_requests(session: AsyncSession, mode, code) -> None:
-    user, project, scene, shot, _second = await _seed(session)
+    user, project, scene, shot, _second = await _seed(session, allow_external_cloud=False)
     calls: list[httpx.Request] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
