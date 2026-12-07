@@ -48,6 +48,54 @@ function Test-OfflineResponseFields($Response, [Collections.IDictionary]$Expecte
     return $true
 }
 
+function Get-OfflineComposeState([string]$BundlePath, [string]$ProjectName) {
+    $containerIds = @(docker compose --env-file (Join-Path $BundlePath '.env') -f (Join-Path $BundlePath 'docker-compose.yml') -p $ProjectName ps --all --quiet)
+    if ($LASTEXITCODE -ne 0 -or @($containerIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count) {
+        throw 'Could not identify the verification project containers.'
+    }
+    if (-not $containerIds.Count) { return }
+
+    # Inspect only verification fields and confirm each container belongs to this project.
+    $fields = '{{.Id}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}|{{.State.Status}}|{{with (index .State "Health")}}{{.Status}}{{end}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{if .State.Error}}true{{else}}false{{end}}'
+    $lines = @(docker inspect --type container --format $fields @containerIds)
+    if ($LASTEXITCODE -ne 0 -or $lines.Count -ne $containerIds.Count) {
+        throw 'Could not inspect the verification project containers.'
+    }
+    $rows = foreach ($line in $lines) {
+        $parts = $line -split '\|'
+        $id, $owner, $service, $image, $state, $health, $exitCode, $oom, $engineError = $parts
+        if ($parts.Count -ne 9 -or $id -cnotin $containerIds -or $owner -cne $ProjectName -or
+            $service -cnotmatch '^[a-zA-Z0-9_.-]+$' -or $image -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+            $state -cnotmatch '^[a-z]+$' -or $health -cnotmatch '^[a-z]*$' -or $exitCode -cnotmatch '^\d+$' -or
+            $oom -cnotin @('true', 'false') -or $engineError -cnotin @('true', 'false')) {
+            throw 'Unexpected verification container status.'
+        }
+        [pscustomobject]@{
+            ID = $id; Service = $service; Image = $image; State = $state; Health = $health
+            ExitCode = [int]$exitCode; OOMKilled = $oom -ceq 'true'; EngineError = $engineError -ceq 'true'
+        }
+    }
+    return $rows
+}
+
+function Read-OfflineInstallerFailure([string]$BundlePath, [string]$ProjectName, [Collections.IDictionary]$Evidence) {
+    try { $Evidence.compose_state = @(Get-OfflineComposeState $BundlePath $ProjectName) }
+    catch {
+        $Evidence.compose_state_error = $_.Exception.Message
+        return
+    }
+    $environmentFailure = @($Evidence.compose_state | Where-Object {
+        $_.OOMKilled -or $_.EngineError -or $_.ExitCode -in @(137, 143)
+    })
+    if ($environmentFailure.Count) { return }
+
+    $failed = @($Evidence.compose_state | Where-Object {
+        $Evidence.expected_image_ids[$_.Service] -ceq $_.Image -and
+            ($_.Health -eq 'unhealthy' -or $_.State -in @('exited', 'restarting'))
+    })
+    if ($failed.Count) { $Evidence.product_checks.service_health = $false }
+}
+
 function Write-OfflineEvidence([Collections.IDictionary]$Evidence, [string]$Path) {
     $contractResults = @($Evidence.product_checks.Values)
     $Evidence.outcome = if ($false -in $contractResults) { 'failed' }
@@ -372,7 +420,10 @@ try {
         powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle "install.ps1") -Offline
     }
     $evidence.install_offline_exit = $LASTEXITCODE
-    if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Offline failed with exit $LASTEXITCODE" }
+    if ($evidence.install_offline_exit -ne 0) {
+        Read-OfflineInstallerFailure $bundle $project $evidence
+        throw "install.ps1 -Offline failed with exit $($evidence.install_offline_exit)"
+    }
 } finally {
     $env:COMPOSE_PROJECT_NAME = $PreviousProject
     $env:DRAMAFORGE_BIND_ADDRESS = $previousBindAddress
@@ -389,29 +440,7 @@ $healthy = $false
 $finalState = @()
 $expectedServices = @($fixture.inputs.services)
 while ((Get-Date) -lt $deadline) {
-    $containerIds = @(docker compose --env-file (Join-Path $bundle ".env") -f (Join-Path $bundle "docker-compose.yml") -p $project ps --all --quiet)
-    if ($LASTEXITCODE -ne 0 -or @($containerIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count) {
-        throw "Could not identify the verification project containers"
-    }
-    $finalState = @()
-    if ($containerIds.Count) {
-        # Read only fields used for verification. Compose's display JSON also
-        # carries formatted command text that is unrelated to container health.
-        $fields = '{{.Id}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{with (index .State "Health")}}{{.Status}}{{end}}|{{.State.ExitCode}}'
-        $stateLines = @(docker inspect --type container --format $fields @containerIds)
-        if ($LASTEXITCODE -ne 0 -or $stateLines.Count -ne $containerIds.Count) {
-            throw "Could not inspect the verification project containers"
-        }
-        $finalState = @(foreach ($line in $stateLines) {
-            $parts = $line -split '\|'
-            $id, $service, $state, $health, $exitCode = $parts
-            if ($parts.Count -ne 5 -or $id -cnotin $containerIds -or $service -cnotmatch '^[a-zA-Z0-9_.-]+$' -or
-                $state -cnotmatch '^[a-z]+$' -or $health -cnotmatch '^[a-z]*$' -or $exitCode -cnotmatch '^\d+$') {
-                throw "Unexpected verification container status"
-            }
-            [pscustomobject]@{ ID = $id; Service = $service; State = $state; Health = $health; ExitCode = [int]$exitCode }
-        })
-    }
+    $finalState = @(Get-OfflineComposeState $bundle $project)
     $problems = @($expectedServices | Where-Object { $_ -notin $finalState.Service } | ForEach-Object { "missing service: $_" })
     $problems += @($finalState | Group-Object Service | Where-Object {
         $_.Count -ne 1 -or $_.Name -cnotin $expectedServices
@@ -441,8 +470,7 @@ foreach ($service in $evidence.expected_image_ids.Keys) {
         $checks.installed_image_identity = $false
         throw "Could not identify installed application service: $service"
     }
-    $actual = docker inspect --format '{{.Image}}' $row[0].ID
-    if ($LASTEXITCODE -ne 0) { throw "Could not inspect installed application image: $service" }
+    $actual = $row[0].Image
     $expected = $evidence.expected_image_ids[$service]
     $actualImages[$service] = $actual
     if ($actual -cne $expected) {
