@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from hashlib import sha256
 from typing import Any, Literal, Self
@@ -169,6 +170,29 @@ class TextMessage(BaseModel):
         if self.role == "assistant" and not (self.content or "").strip() and not self.tool_calls:
             raise ValueError("assistant messages require text or tool calls")
         return self
+
+
+def openai_chat_message(message: TextMessage, *, preview: bool = False) -> dict[str, Any]:
+    """Serialize the chat message used by the LiteLLM adapter and prompt metrics."""
+    item: dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.media_parts:
+        parts: list[dict[str, object]] = [{"type": "text", "text": message.content or ""}]
+        for part in message.media_parts:
+            png = part.get_secret_value()
+            if preview:
+                parts.append({"type": "image", "sha256": sha256(png).hexdigest(),
+                              "byte_size": len(png)})
+            else:
+                url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        item["content"] = parts
+    if message.tool_calls:
+        item["tool_calls"] = [call.model_dump(mode="json") for call in message.tool_calls]
+    if message.tool_call_id is not None:
+        item["tool_call_id"] = message.tool_call_id
+    if message.name is not None:
+        item["name"] = message.name
+    return item
 
 
 class TextGenerateRequest(BaseModel):

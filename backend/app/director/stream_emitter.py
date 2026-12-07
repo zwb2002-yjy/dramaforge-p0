@@ -23,6 +23,7 @@ HEARTBEAT_SECONDS = 15.0
 REDIS_DEADLINE_SECONDS = 0.5
 _LIVE_EVENTS = frozenset({
     "thinking_step", "tool_call", "tool_result", "token_delta", "proposal_ready", "turn_snapshot",
+    "metrics",
 })
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "stale"})
 
@@ -130,6 +131,9 @@ class TurnStreamEmitter:
     async def answer_delta(self, text: str) -> None:
         self._has_answer = True
         await self._emit("token_delta", answer_fragment=text, text=text)
+
+    async def context_metrics(self, context: dict[str, object]) -> None:
+        await self._emit("metrics", context=context)
 
     async def _clear_answer(self) -> None:
         if self._has_answer:
