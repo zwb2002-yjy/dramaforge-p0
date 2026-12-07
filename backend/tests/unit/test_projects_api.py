@@ -275,6 +275,68 @@ async def _project_in_session(session):
     return actor, project
 
 
+async def test_project_cards_only_show_current_formal_media_in_their_project(session):
+    from datetime import UTC, datetime
+
+    from app.access.projects import ProjectService
+    from app.api.v1.projects import list_workspace_projects
+    from app.assets.models import Episode, Scene, Shot
+    from app.execution.models import Artifact
+
+    actor, project = await _project_in_session(session)
+    other = await ProjectService(session).create_project(
+        workspace_id=project.workspace_id, actor=actor, name="另一个作品", aspect_ratio="9:16",
+        work_type="single_comic",
+    )
+    episode = Episode(project_id=project.id, episode_number=1, title="开场")
+    session.add(episode)
+    await session.flush()
+    scene = Scene(episode_id=episode.id, scene_number=1, location_name="街道", time_of_day="day")
+    session.add(scene)
+    await session.flush()
+
+    def artifact(project_id, kind, media_type):
+        return Artifact(
+            project_id=project_id, artifact_type=kind, storage_state="available",
+            object_key=str(uuid4()), content_hash=uuid4().hex * 2,
+            mime_type=media_type, byte_size=1,
+        )
+
+    frame = artifact(project.id, "image", "image/png")
+    video = artifact(project.id, "video", "video/mp4")
+    removed = artifact(project.id, "image", "image/png")
+    removed.deleted_at = datetime.now(UTC)
+    foreign = artifact(other.id, "image", "image/png")
+    candidate = artifact(project.id, "image", "image/png")
+    session.add_all([frame, video, removed, foreign, candidate])
+    await session.flush()
+    session.add_all([
+        Shot(
+            project_id=project.id, scene_id=scene.id, shot_number=i, visual_description="镜头",
+            formal_keyframe_artifact_id=cover, formal_video_artifact_id=clip,
+        )
+        for i, (cover, clip) in enumerate(
+            [(removed.id, None), (foreign.id, None), (frame.id, video.id), (None, None)], start=1,
+        )
+    ])
+    await session.flush()
+
+    async def cards():
+        items = await list_workspace_projects(project.workspace_id, actor, session)
+        return {card.id: card for card in items}
+
+    initial = await cards()
+    assert initial[project.id].cover_artifact_id == frame.id
+    assert (initial[project.id].shot_count, initial[project.id].formal_video_count) == (4, 1)
+    assert initial[other.id].cover_artifact_id is None
+    assert (initial[other.id].shot_count, initial[other.id].formal_video_count) == (0, 0)
+    frame.deleted_at = video.deleted_at = datetime.now(UTC)
+    await session.flush()
+    after = (await cards())[project.id]
+    assert after.cover_artifact_id is None
+    assert (after.shot_count, after.formal_video_count) == (4, 0)
+
+
 async def test_project_change_notice_is_typed_and_contains_no_creative_text(session):
     from app.api.schemas.projects import (
         ProjectUpdate,

@@ -25,6 +25,17 @@ async function installMock(
     const path = url.pathname;
     const method = request.method();
     if (path === "/health") return json(route, { status: "ok", db: "up" });
+    if (path === `/api/v1/projects/${PROJECT_ID}` && method === "GET") {
+      return json(route, {
+        id: PROJECT_ID,
+        workspace_id: WORKSPACE_ID,
+        name: "导演手法验收",
+        work_type: "single_comic",
+        aspect_ratio: "16:9",
+        stage: "production",
+        version: 1,
+      });
+    }
     if (path.endsWith("/auth/csrf")) return json(route, { csrf_token: "csrf-e2e" });
     if (path.endsWith("/creative-capabilities/catalog") && method === "GET") {
       const item = (key: string, display_name: string) => ({
@@ -158,7 +169,7 @@ test("creative capabilities panel reads and freezes effective intent with proven
   await installMock(page, (body) => {
     freezeBody = body;
   });
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "导演手法", exact: true }).click();
   await page
     .getByRole("radiogroup", { name: "修改范围", exact: true })
@@ -204,7 +215,7 @@ test("scene creative capabilities freeze the shared configuration the Shots inhe
     },
     { scenes: true },
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "导演手法", exact: true }).click();
 
   const scenePanel = page.getByTestId("creative-capabilities-panel").filter({ visible: true });

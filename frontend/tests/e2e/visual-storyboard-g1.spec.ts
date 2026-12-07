@@ -187,7 +187,7 @@ for (const [width, shots] of [
       },
     });
     await page.setViewportSize({ width, height: 1000 });
-    await page.goto(`/projects/${PROJECT_ID}/scenes`);
+    await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
     const cards = page.getByTestId("scene-shot-card");
     await expect(cards).toHaveCount(shots);
     const thumbnails = page.locator(".scene-shot-thumbnail");
@@ -235,7 +235,7 @@ test("34-shot storyboards locate the sole missing Formal without creating media"
     missingVideoAt: 17,
   });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/projects/" + PROJECT_ID + "/scenes");
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await expect(page.getByLabel("全片制作素材概览").getByText("34 镜头")).toBeVisible();
   await expect(page.getByText("正式视频 33 / 34")).toBeVisible();
   await expect(page.getByTestId("scene-shot-card")).toHaveCount(34);
@@ -243,7 +243,7 @@ test("34-shot storyboards locate the sole missing Formal without creating media"
   await expect(page.getByTestId("scene-shot-card")).toHaveCount(1);
   await expect(page.getByRole("link", { name: "编辑镜头 17" })).toHaveAttribute(
     "href",
-    "/projects/" + PROJECT_ID + "/scenes/scene-large-1?shotId=shot-large-17",
+    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=scene-large-1&shotId=shot-large-17`,
   );
   expect(reads).toHaveLength(1);
   expect(writes).toEqual([]);
@@ -265,7 +265,7 @@ test("scrolling reveals each scene's shots without closing previously viewed sce
     missingVideoAt: 9,
   });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   const first = page.getByTestId("scene-card").nth(0);
   const second = page.getByTestId("scene-card").nth(1);
   await expect(first.getByTestId("scene-shot-card")).toHaveCount(3);
@@ -290,7 +290,7 @@ test("100-shot overview loads visible scenes and restores the last scene used", 
     missingVideoAt: 57,
   });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/projects/" + PROJECT_ID + "/scenes");
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await expect(page.getByTestId("scene-card")).toHaveCount(20);
   await expect(page.getByLabel("全片制作素材概览").getByText("100 镜头")).toBeVisible();
   await expect(page.getByTestId("scene-card").first().getByTestId("scene-shot-card")).toHaveCount(
@@ -314,19 +314,21 @@ test("unsaved shot design blocks return to overview until explicitly discarded",
 }) => {
   const { SCENE_ID } = await import("./professional-mocks");
   await installProfessionalMock(page);
-  await page.goto("/projects/" + PROJECT_ID + "/scenes/" + SCENE_ID);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   const description = page.getByRole("textbox", { name: "画面描述" });
   await expect(description).toBeVisible();
   await description.fill("尚未保存的镜头说明");
   await expect(page.getByTestId("shot-design-dirty").first()).toBeVisible();
   await page.getByRole("link", { name: "返回全片分镜总览" }).click();
   await expect(page.getByRole("dialog", { name: "离开场景前先处理当前草稿" })).toBeVisible();
-  await expect(page).toHaveURL("/projects/" + PROJECT_ID + "/scenes/" + SCENE_ID);
+  await expect(page).toHaveURL(
+    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`,
+  );
   await page.getByRole("button", { name: "返回保存" }).click();
   await expect(description).toHaveValue("尚未保存的镜头说明");
   await page.getByRole("link", { name: "返回全片分镜总览" }).click();
   await page.getByRole("button", { name: "放弃并离开" }).click();
-  await expect(page).toHaveURL("/projects/" + PROJECT_ID + "/scenes");
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
 });
 
 test("pending review, generating, failed and unknown filters use server facts and never create media", async ({
@@ -349,7 +351,7 @@ test("pending review, generating, failed and unknown filters use server facts an
       6: { ...empty, outcome_unknown: true },
     },
   });
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   for (const [label, number] of [
     ["待审镜头", 1],
     ["生成中", 2],
@@ -383,14 +385,14 @@ test("two projects retain independent filters and focused scenes across refresh"
     projectId: secondId,
     installBase: false,
   });
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await expect(page.getByTestId("scene-card")).toHaveCount(20);
   await expect(page.getByTestId("scene-card").first().getByTestId("scene-shot-card")).toHaveCount(
     5,
   );
   await selectSegment(page.getByRole("radio", { name: "缺正式视频", exact: true }));
   await expect(page.getByTestId("scene-shot-card")).toHaveAttribute("data-shot-id", "shot-large-1");
-  await page.goto(`/projects/${secondId}/scenes`);
+  await page.goto(`/projects/${secondId}?tool=production&focus=structure`);
   await expect(page.getByTestId("scene-card")).toHaveCount(2);
   await selectSegment(page.getByRole("radio", { name: "缺正式视频", exact: true }));
   await expect(page.getByTestId("scene-shot-card")).toHaveAttribute(
@@ -402,7 +404,7 @@ test("two projects retain independent filters and focused scenes across refresh"
     "data-shot-id",
     "shot-large-10",
   );
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await expect(page.getByRole("radio", { name: "缺正式视频", exact: true })).toBeChecked();
   await expect(page.getByTestId("scene-shot-card")).toHaveAttribute("data-shot-id", "shot-large-1");
   expect(new Set(first.reads).size).toBeLessThanOrEqual(3);

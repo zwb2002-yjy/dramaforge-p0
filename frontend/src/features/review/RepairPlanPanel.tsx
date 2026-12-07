@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
@@ -478,7 +479,7 @@ function ActiveRepair({
       )}
       {(request.next_action === "wait" || unknown || pending) && (
         <p>
-          <a href={`/projects/${encodeURIComponent(projectId)}/production`}>
+          <a href={projectWorkspaceHref(projectId, { tool: "production" })}>
             前往制作进度，在“生成任务”查看原运行及取消入口
           </a>
         </p>
@@ -659,12 +660,15 @@ function ActiveRepair({
       )}
       {(preview.isError || (displayed && (!matches || !supported) && !pending)) && (
         <p data-testid="repair-configuration-exits">
-          <a href={`/projects/${encodeURIComponent(projectId)}/scenes`}>
-            前往分镜工作台修改镜头引用
-          </a>
+          <a href={projectWorkspaceHref(projectId, { shotId })}>前往分镜工作台修改镜头引用</a>
           {" · "}
           <a
-            href={`/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(`/projects/${projectId}/review?shotId=${shotId}`)}`}
+            href={projectWorkspaceHref(projectId, {
+              tool: "review",
+              shotId,
+              settings: "models",
+              settingsProject: true,
+            })}
           >
             修改本项目模型配置
           </a>

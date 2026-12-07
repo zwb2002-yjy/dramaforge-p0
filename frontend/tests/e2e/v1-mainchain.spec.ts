@@ -118,7 +118,7 @@ test("unified main chain: Story proposal apply reaches the same Scene Workbench"
 }) => {
   await installProfessionalMock(page);
   await installStoryOnProfessionalProject(page);
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await page.getByTestId("story-proposal-composer").waitFor();
   await page.getByLabel("故事方向").fill("双人冲突反转短剧");
   await page.getByRole("button", { name: "手工编辑或导入" }).click();
@@ -133,6 +133,6 @@ test("unified main chain: Story proposal apply reaches the same Scene Workbench"
 
   // Same project URL identity moves into the Scene Workbench backed by the
   // existing shared professional mock, not a second story/scene state.
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
 });

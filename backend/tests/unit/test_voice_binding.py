@@ -27,7 +27,8 @@ async def world(session: AsyncSession):
     session.add(workspace)
     await session.flush()
     project = Project(
-        workspace_id=workspace.id, name=f"P-{suffix}", aspect_ratio="9:16", budget_limit=0
+        workspace_id=workspace.id, name=f"P-{suffix}", aspect_ratio="9:16", budget_limit=0,
+        allow_external_cloud=True,
     )
     session.add(project)
     await session.flush()

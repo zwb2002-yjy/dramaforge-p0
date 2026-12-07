@@ -175,7 +175,7 @@ test("provider rows and explicit protocol mapping stay readable at desktop width
             : [],
       }),
   );
-  await page.goto("/settings/models");
+  await page.goto("/?settings=models");
   const row = page.getByRole("button", { name: "管理 Fixture Provider", exact: true });
   await row.click();
   await page
@@ -308,7 +308,7 @@ for (const contractProfile of ["chat_text_v1", "chat_tools_v1"] as const) {
       } else await route.fulfill({ json: profile ? [profile] : [] });
     });
     await page.route(`**/model-profiles/text-profile`, (route) => route.fulfill({ json: profile }));
-    await page.goto("/settings/models");
+    await page.goto("/?settings=models");
     await page.getByRole("button", { name: "选择 文本服务", exact: true }).click();
     const panel = page.getByRole("region", { name: "LLM 配置", exact: true });
     await expect(panel.getByLabel("服务地址")).toHaveValue("");
@@ -357,8 +357,8 @@ test("supplier settings stay read-only while browsing, show failed evidence, and
   page,
 }) => {
   const { writes } = await setupProviders(page);
-  const origin = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}`;
-  await page.goto(`/settings/models?returnTo=${encodeURIComponent(origin)}`);
+  const origin = `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`;
+  await page.goto(`${origin}&settings=models`);
   const card = page.getByTestId("provider-connection-connection-fixture");
   await expect(card).toContainText("Fixture Provider");
   await expect(card).toContainText("已连接");
@@ -382,9 +382,12 @@ test("supplier settings stay read-only while browsing, show failed evidence, and
   await expect(dialog.getByLabel("服务地址")).toHaveValue("https://saved.invalid");
 
   await expect(page.getByTestId("project-models-disclosure")).toHaveCount(0);
-  await page.goto(`/settings/projects/${PROJECT_ID}?returnTo=${encodeURIComponent(origin)}`);
+  await page.goto(`${origin}&settings=models&settingsProject=true`);
   await expect(page.getByTestId("project-settings-page")).toBeVisible();
-  expect(new URL(page.url()).searchParams.get("returnTo")).toBe(origin);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("sceneId") === SCENE_ID && url.searchParams.get("shotId") === SHOT_ID,
+  );
   await page.getByTestId("project-model-source-disclosure").getByRole("button").first().click();
   const summary = page.getByTestId("project-model-source-summary");
   await expect(summary.getByTestId("model-source-visual.keyframe")).toContainText(
@@ -394,19 +397,10 @@ test("supplier settings stay read-only while browsing, show failed evidence, and
     "工作空间默认方案",
   );
   await expect(summary.getByTestId("model-source-video.shot")).toContainText("未确认");
-  // Project model details return to their settings parent, which owns the
-  // final return to creation. Preserve the exact origin through both links.
-  await page
-    .getByRole("navigation", { name: "页面返回" })
-    .getByRole("link", { name: "返回模型设置", exact: true })
-    .click();
+  await page.getByRole("button", { name: "工作空间连接", exact: true }).click();
   await expect(page.getByTestId("model-settings-page")).toBeVisible();
-  expect(new URL(page.url()).searchParams.get("returnTo")).toBe(origin);
-  const returnToCreation = page
-    .getByRole("navigation", { name: "页面返回" })
-    .getByRole("link", { name: "返回工作台", exact: true });
-  await expect(returnToCreation).toHaveAttribute("href", origin);
-  await returnToCreation.click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("global-settings-drawer")).toBeHidden();
   await expect(page).toHaveURL(origin);
   expect(writes).toEqual([]);
 });
@@ -470,9 +464,7 @@ test("adding models reads the free catalog, then binds only the ticked exact ide
       } else await route.fulfill({ json: bindings });
     },
   );
-  await page.goto(
-    `/settings/models?returnTo=${encodeURIComponent(`/projects/${PROJECT_ID}/production`)}`,
-  );
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&settings=models`);
   await page.getByRole("button", { name: "管理 Fixture Provider" }).click();
   const dialog = page.getByTestId("provider-detail");
   await dialog.getByRole("button", { name: "添加模型", exact: true }).click();

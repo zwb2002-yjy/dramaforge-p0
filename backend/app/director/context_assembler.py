@@ -25,7 +25,13 @@ from app.director.agent_facts import (
 from app.director.agent_harness import (
     AgentHalt,
 )
-from app.director.agent_history import AgentHistory, AgentHistoryInvalid, load_agent_history
+from app.director.agent_history import (
+    AgentHistory,
+    AgentHistoryInvalid,
+    frozen_history_scan,
+    history_scan_groups,
+    load_agent_history,
+)
 from app.director.agent_memory import (
     MemorySelection,
     MemorySelectionCache,
@@ -66,6 +72,7 @@ from app.director.text_transport import (
 from app.director.turn_lifecycle import AgentLease, owns_agent_lease, utc
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
+from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import (
     ArtifactVisionInput,
@@ -225,6 +232,11 @@ class ContextAssembler:
             history = await self.model_history(
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
+                max_turn_groups=history_scan_groups(
+                    request.limits.context_bytes, TextContextContract.model_validate(
+                        model.resolution.get("text_context_budget") or {},
+                    ),
+                ),
             )
         except AgentHistoryInvalid as exc:
             raise ValidationAppError(
@@ -360,7 +372,7 @@ class ContextAssembler:
 
     async def model_history(
         self, session: AsyncSession, *, project: Project, thread_id: UUID,
-        model_resolution: dict[str, object], max_turn_groups: int = 4, offset_groups: int = 0,
+        model_resolution: dict[str, object], max_turn_groups: int, offset_groups: int = 0,
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -417,6 +429,7 @@ class ContextAssembler:
             history = await self.model_history(
                 session, project=project, thread_id=turn.thread_id,
                 model_resolution=dict(turn.model_resolution),
+                max_turn_groups=frozen_history_scan(snapshot),
             )
         except AgentHistoryInvalid as exc:
             raise AgentHalt("history_invalid") from exc

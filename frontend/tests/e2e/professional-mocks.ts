@@ -457,6 +457,9 @@ export async function installProfessionalMock(
     const body = request.postDataJSON?.() ?? {};
     state.editing.requests.push({ method, path, body: clone(body) });
     if (path === "/health") return json(route, { status: "ok", db: "up" });
+    if (path === "/api/v1/library/items" && method === "GET") {
+      return json(route, { items: [], total: 0, next_offset: null });
+    }
     if (path === "/api/v1/auth/csrf") {
       if (method !== "GET") throw new Error("CSRF token fetch must use GET");
       assertExactJson(body, {}, "CSRF token request body");

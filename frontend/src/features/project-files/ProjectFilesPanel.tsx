@@ -1,10 +1,9 @@
 import { FileUsageHistory } from "./FileUsageHistory";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useState } from "react";
 
 import { Alert, Badge, Button, Dialog, MetadataList, SectionHeader } from "../../components/ui";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
-import { focusProjectDirector } from "../../components/workstation/projectNavigation";
+import { AttachToProjectDirector } from "../../components/workstation/StudioSelection";
 import "../../components/workstation/resource-browser.css";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
@@ -92,11 +91,7 @@ export function ProjectFilesPanel({
   });
   const [page, setPage] = useState<{ extraction: string; offset: number } | null>(null);
   const extractionId = revision.data?.extraction?.id ?? null;
-  const showAttachment = useContext(StudioSelection)?.showAttachment;
-  useEffect(
-    () => () => showAttachment?.(null),
-    [showAttachment, selected?.revision_id, extractionId],
-  );
+  const attachToDirector = useContext(AttachToProjectDirector);
   const offset = page?.extraction === extractionId ? page.offset : 0;
   const fragments = useQuery({
     queryKey: queryKeys.source.fragments(projectId, extractionId, offset, ""),
@@ -311,7 +306,7 @@ export function ProjectFilesPanel({
                           引用此段进行研究
                         </Button>
                       )}
-                      {showAttachment &&
+                      {attachToDirector &&
                         selected.source_available &&
                         fragment.source_available &&
                         (fragment.locator_kind === "page_region" ||
@@ -319,7 +314,7 @@ export function ProjectFilesPanel({
                           <Button
                             tone="ghost"
                             onClick={() => {
-                              showAttachment({
+                              attachToDirector({
                                 part: {
                                   kind: "file",
                                   file_revision_id: selected.revision_id,
@@ -331,7 +326,6 @@ export function ProjectFilesPanel({
                                   " · " +
                                   locatorText(fragment.locator, fragment.extraction_schema_version),
                               });
-                              focusProjectDirector();
                             }}
                           >
                             附到导演对话

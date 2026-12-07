@@ -118,9 +118,9 @@ export function PublicVariantForm({
             ）。
           </p>
           <ActionLink
-            to="/projects/$projectId/assets"
+            to="/projects/$projectId"
             params={{ projectId }}
-            search={{ kind: asset.kind }}
+            search={{ tool: "assets", kind: asset.kind }}
             onClick={onClose}
           >
             查看项目素材

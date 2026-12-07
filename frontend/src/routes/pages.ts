@@ -3,9 +3,7 @@ import { lazyRouteComponent } from "@tanstack/react-router";
 /**
  * Lazily imported route page components (V2 perf foundation).
  *
- * Each entry produces its own production chunk. Route definitions in
- * `routes/` keep their code-based identity, paths, params, and search
- * validation untouched; only their components are loaded on demand.
+ * Load tools only when the project or workspace opens them.
  */
 
 export const LazyScriptWorkspace = lazyRouteComponent(
@@ -39,26 +37,11 @@ export const LazyEditingWorkspace = lazyRouteComponent(
 );
 
 export const LazyProductionPage = lazyRouteComponent(
-  () => import("./production-page"),
-  "ProductionPage",
-);
-
-export const LazyAccountSettingsPage = lazyRouteComponent(
-  () => import("./settings-page"),
-  "AccountSettingsPage",
+  () => import("../features/production/ProductionWorkspace"),
+  "ProductionWorkspace",
 );
 
 export const LazyWorkspaceSettingsPage = lazyRouteComponent(
-  () => import("./settings-page"),
+  () => import("../features/settings/SettingsPanels"),
   "WorkspaceSettingsPage",
-);
-
-export const LazyModelConnectionSettingsPage = lazyRouteComponent(
-  () => import("./settings-page"),
-  "ModelConnectionSettingsPage",
-);
-
-export const LazyProjectSettingsPage = lazyRouteComponent(
-  () => import("./settings-page"),
-  "ProjectSettingsPage",
 );

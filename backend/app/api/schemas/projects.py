@@ -70,6 +70,12 @@ class ProjectRead(BaseModel):
     creative_profile: ProjectCreativeProfileRead
 
 
+class ProjectCardRead(ProjectRead):
+    cover_artifact_id: UUID | None
+    shot_count: int
+    formal_video_count: int
+
+
 class CreativeDirectionBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

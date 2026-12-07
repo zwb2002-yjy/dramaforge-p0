@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypedDict, cast
 
 from langchain_core.runnables import RunnableConfig
@@ -29,6 +30,12 @@ from app.director.runtime.versions import AGENT_V2
 from app.director.stream_emitter import TurnStreamEmitter
 
 LIMIT_SUMMARY_REASONS = frozenset({"model_call_limit", "tool_call_limit"})
+# Each tool reads a separately scoped snapshot. Tools that consult live receipts,
+# embedding services, or previous tool results retain their original ordering.
+INDEPENDENT_READS = frozenset({
+    "project_get", "episode_get", "scene_get", "scenes_list", "shot_get", "shots_list",
+    "asset_get", "assets_list",
+})
 
 
 def next_step_for_limit(reason: str | None) -> str | None:
@@ -142,6 +149,7 @@ class DirectorAgentHarness:
         tools: list[dict[str, Any]] | None = None,
         stream: TurnStreamEmitter | None = None,
         summarize: Callable[[list[AgentMessage], int], Awaitable[AgentModelResponse]] | None = None,
+        parallel_reads: frozenset[str] = frozenset(),
     ) -> None:
         self._limits = limits
         self._model = model
@@ -155,6 +163,7 @@ class DirectorAgentHarness:
             and isinstance(function.get("name"), str)
         }
         self._summarize = summarize
+        self._parallel_reads = parallel_reads & INDEPENDENT_READS
         self.last_context: AgentContext | None = None
         graph = StateGraph(AgentState)
         graph.add_node("model", self._model_step)
@@ -274,6 +283,50 @@ class DirectorAgentHarness:
         except (AgentContextInvalid, AgentContextOverflow) as exc:
             return {"stop_reason": exc.reason, "model_calls": count}
 
+    async def _tool_results(
+        self, pending: list[dict[str, Any]], start: int, attempted: set[str],
+    ) -> AsyncIterator[tuple[AgentToolCall, int, dict[str, Any] | BaseException]]:
+        index = 0
+        while index < len(pending):
+            await self._guard()
+            remaining = self._limits.tool_calls - start - index
+            if remaining <= 0:
+                raise AgentHalt("tool_call_limit")
+            first = AgentToolCall.model_validate(pending[index])
+            batch = [first]
+            if first.name in self._parallel_reads:
+                for raw in pending[index + 1:index + min(remaining, 3)]:
+                    following = AgentToolCall.model_validate(raw)
+                    if following.name not in self._parallel_reads or any(
+                        previous.name == following.name
+                        and previous.arguments == following.arguments
+                        for previous in batch
+                    ):
+                        break
+                    batch.append(following)
+            numbered = [(call, start + index + offset)
+                        for offset, call in enumerate(batch, start=1)]
+            for call, step in numbered:
+                attempted.add(call.call_id)
+                if self._stream:
+                    name = call.name if call.name in self._public_tools else "unknown_tool"
+                    await self._stream.tool_call(step, name)
+            if len(numbered) == 1:
+                call, step = numbered[0]
+                try:
+                    result = await self._tool(call, step)
+                except AgentHalt as exc:
+                    yield call, step, exc
+                else:
+                    yield call, step, result
+            else:
+                outcomes = await asyncio.gather(
+                    *(self._tool(call, step) for call, step in numbered), return_exceptions=True,
+                )
+                for (call, step), outcome in zip(numbered, outcomes, strict=True):
+                    yield call, step, outcome
+            index += len(batch)
+
     async def _tool_step(self, state: AgentState) -> dict[str, Any]:
         messages = list(state["messages"])
         repeated = list(state["repeated"])
@@ -283,17 +336,11 @@ class DirectorAgentHarness:
         attempted: set[str] = set()
         answer = state["answer"]
         try:
-            for raw in state["pending"]:
-                await self._guard()
-                if count >= self._limits.tool_calls:
-                    raise AgentHalt("tool_call_limit")
-                call = AgentToolCall.model_validate(raw)
-                count += 1
-                attempted.add(call.call_id)
+            async for call, step, result in self._tool_results(state["pending"], count, attempted):
+                count = step
+                if isinstance(result, BaseException):
+                    raise result
                 name = call.name if call.name in self._public_tools else "unknown_tool"
-                if self._stream:
-                    await self._stream.tool_call(count, name)
-                result = await self._tool(call, count)
                 if self._stream:
                     await self._stream.tool_result(count, name, ok=result.get("ok") is True)
                 fingerprint = json.dumps(

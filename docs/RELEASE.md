@@ -14,6 +14,8 @@
 
 在线包以 release.env 中的 registry digest 取镜像。离线包使用 release-manifest.json 和 release.env 中的目标平台镜像 ID，核验包校验和与加载后的镜像身份。
 
+本地离线验证用 `scripts/verify_offline_install.ps1`。候选 manifest 的 `offline_fixture` 固定回环入口 `127.0.0.1:8091` 和空库首次启动状态，应用容器须使用同一 manifest 中的不可变镜像 ID。`stage15-install-evidence.json` 逐项记录 `product_checks` 和 `environment_probes`。产品检查全部通过才记为 `passed`，明确违反契约记为 `failed`，环境导致缺少检查结果记为 `inconclusive`。内存、工作目录磁盘、Docker 版本和回环网络探针仅供诊断。
+
 ## v1.0.0 发布签收
 
 - [ ] 候选锁定。完整容器门与 1/30/100 镜切换性能门通过，P95 小于 200 ms，重试和 flaky 均为零。

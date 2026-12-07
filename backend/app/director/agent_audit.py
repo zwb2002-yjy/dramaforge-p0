@@ -109,7 +109,9 @@ def _safe_arguments(arguments: dict[str, object]) -> dict[str, object]:
     result: dict[str, object] = {}
     for index, (key, value) in enumerate(sorted(arguments.items())[:32]):
         safe_key = key if _FIELD_NAME.fullmatch(key) else f"redacted_field_{index}"
-        if key in {"project_id", "scene_id", "shot_id", "asset_id"} and isinstance(value, str):
+        if key in {"project_id", "episode_id", "scene_id", "shot_id", "asset_id"} and isinstance(
+            value, str,
+        ):
             try:
                 result[safe_key] = str(UUID(value))
                 continue
@@ -136,7 +138,7 @@ def _observed(value: object) -> dict[str, int]:
         if not isinstance(key, str) or type(version) is not int or version < 1:
             raise ValueError("Invalid observed version")
         kind, _, identity = key.partition(":")
-        if kind not in {"project", "scene", "shot", "asset"}:
+        if kind not in {"project", "episode", "scene", "shot", "asset"}:
             raise ValueError("Invalid observed entity")
         result[f"{kind}:{UUID(identity)}"] = version
     return result

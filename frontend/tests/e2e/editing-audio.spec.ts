@@ -78,7 +78,7 @@ test("editing audio is auditioned, selected by Artifact identity and saved witho
     return route.fulfill({ json: state.editing.session });
   });
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
   expect(reads).toBe(0);
   await page.getByRole("button", { name: "选择镜头 1 配音", exact: true }).click();

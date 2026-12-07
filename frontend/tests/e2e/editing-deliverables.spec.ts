@@ -70,7 +70,7 @@ test("film records keep selection, file details and downloads on the same frozen
       }),
   );
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   const result = page.getByTestId("final-film-result");
   await expect(result.getByRole("heading", { name: "成片 · v2" })).toBeVisible();
   await expect(result.getByLabel("成片摘要")).toHaveText("02:46MP469.1 MB");

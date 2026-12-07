@@ -94,10 +94,16 @@ $SourceRoot = $RepoRoot
 $OwnResources = $false
 $FullExit = 1
 $Clock = [Diagnostics.Stopwatch]::StartNew()
-$Stages = [ordered]@{}
+$ExecutionStages = [ordered]@{}
+$ProductChecks = [ordered]@{}
+foreach ($name in 'backend_quality', 'frontend_quality', 'media_resource', 'auth_gateway', 'litellm_integration',
+    'institution_internal_network', 'institution_db_role', 'institution_browser') {
+    $ProductChecks[$name] = @{ outcome = 'not_run'; exit = $null }
+}
 $inputKind = if ($SealedCandidate) { 'git_archive' } else { 'worktree' }
 $Summary = [ordered]@{project = $QualityProject; candidate = $null; input_kind = $inputKind; image_ids = [ordered]@{};
-    stage_exits = $Stages; browser_groups = [ordered]@{}; institution_last_line = $null;
+    product_checks = $ProductChecks; environment_probes = [ordered]@{};
+    execution_stages = $ExecutionStages; browser_groups = [ordered]@{}; institution_last_line = $null;
     end_head = $null; end_worktree_clean = $null}
 $caller = Get-QualityCallerState $RepoRoot
 if (-not $caller.worktree_clean) { throw 'Full requires a clean worktree (git status --porcelain is not empty).' }
@@ -116,10 +122,29 @@ if ($SealedCandidate) {
 }
 
 function Complete-FullStage([string]$Name, [int]$Code) {
-    $Stages[$Name] = $Code
+    if ($ProductChecks.Contains($Name)) { $ProductChecks[$Name] = Get-QualityCheckResult $Code }
+    else { $ExecutionStages[$Name] = $Code }
     if ($Code -ne 0) {
-        $script:FullExit = $Code
+        $script:FullExit = if ($Code -eq 75) { 1 } else { $Code }
         throw "Full stage $Name failed (exit $Code)."
+    }
+}
+
+function Save-FullBrowserGroup([string]$Kind, [Collections.IDictionary]$Group) {
+    $Summary.environment_probes[$Kind] = $Group.environment_probes
+    $Group.Remove('environment_probes')
+    $Summary.browser_groups[$Kind] = $Group
+    if ($Kind -eq 'institution') {
+        $last = $Group.attempts[-1]
+        $Summary.institution_last_line = $last.browser_last_line
+        $checks = Get-QualityInstitutionProductChecks $Group
+        foreach ($name in $checks.Keys) { $ProductChecks[$name] = $checks[$name] }
+    } else {
+        $ProductChecks.frontend_quality = Get-QualityBrowserProductCheck $Group
+    }
+    if ($Group.outcome -notin @('passed', 'inconclusive')) {
+        $script:FullExit = $Group.exit
+        throw "Full $Kind browser group $($Group.outcome) (exit $($Group.exit))."
     }
 }
 
@@ -130,12 +155,12 @@ function Invoke-FullCompose([string]$Name, [string[]]$Arguments) {
 
 function Close-FullResources {
     docker @Compose down --volumes --remove-orphans
-    $Stages.cleanup = $LASTEXITCODE
+    $ExecutionStages.cleanup = $LASTEXITCODE
     $Summary.remaining_resources = Get-QualityProjectResourceCounts $QualityProject
     if (@($Summary.remaining_resources.Values | Where-Object { $_ -gt 0 }).Count) {
         throw 'Full left resources in its owned Compose project.'
     }
-    if ($Stages.cleanup -ne 0) { throw "Quality resource cleanup failed (exit $($Stages.cleanup))." }
+    if ($ExecutionStages.cleanup -ne 0) { throw "Quality resource cleanup failed (exit $($ExecutionStages.cleanup))." }
     $script:OwnResources = $false
 }
 
@@ -173,12 +198,12 @@ try {
         Complete-FullStage "${target}_build" $LASTEXITCODE
         $imageId = (Get-Content -LiteralPath $iidFile -Raw).Trim()
         if ($imageId -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Build did not produce a valid image ID.' }
-        $Stages["${target}_image_identity"] = 1
+        $ExecutionStages["${target}_image_identity"] = 1
         $identity = [string](docker image inspect --format '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' $imageId)
         if ($LASTEXITCODE -ne 0 -or $identity -cne "$imageId|$Revision") {
             throw "The built $target image ID or OCI revision does not match the Full input."
         }
-        $Stages["${target}_image_identity"] = 0
+        $ExecutionStages["${target}_image_identity"] = 0
         $Summary.image_ids[$target] = $imageId
         if ($target -eq 'backend') { $env:QUALITY_BACKEND_IMAGE = $imageId }
         else { $env:QUALITY_FRONTEND_IMAGE = $imageId }
@@ -195,7 +220,7 @@ try {
     }
     Invoke-FullCompose 'stateful_start' @('up', '-d', 'postgres-quality', 'redis-quality', 'minio-quality')
 
-    $Stages.stateful_ready = 1
+    $ExecutionStages.stateful_ready = 1
     foreach ($service in @("postgres-quality", "redis-quality", "minio-quality")) {
         $dependencyContainer = ([string](docker @Compose ps -q $service)).Trim()
         if ([string]::IsNullOrWhiteSpace($dependencyContainer)) {
@@ -221,8 +246,7 @@ try {
 
     # Frontend consumes the contract only after backend quality has completed.
     $front = Invoke-QualityBrowserGroup 'frontend' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
-    $Summary.browser_groups.frontend = $front
-    Complete-FullStage 'frontend_quality' $front.exit
+    Save-FullBrowserGroup 'frontend' $front
 
     # Real TLS and MinIO SDK streams; isolated synthetic 256MiB fixtures.
     Invoke-FullCompose 'media_resource' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'media-resource-quality', 'media-resource-quality')
@@ -237,12 +261,12 @@ try {
     Complete-FullStage 'proxy_build' $LASTEXITCODE
     $proxyId = (Get-Content -Raw -LiteralPath $proxyIdFile).Trim()
     if ($proxyId -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Proxy build did not produce a valid image ID.' }
-    $Stages.proxy_image_identity = 1
+    $ExecutionStages.proxy_image_identity = 1
     $identity = [string](docker image inspect --format '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' $proxyId)
     if ($LASTEXITCODE -ne 0 -or $identity -cne "$proxyId|$Revision") {
         throw 'The built proxy image ID or OCI revision does not match the Full input.'
     }
-    $Stages.proxy_image_identity = 0
+    $ExecutionStages.proxy_image_identity = 0
     $Summary.image_ids.proxy = $proxyId
     $env:QUALITY_PROXY_IMAGE = $proxyId
     Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
@@ -250,14 +274,15 @@ try {
     # The browser's real writes belong to a fresh institution project on every attempt.
     Close-FullResources
     $institution = Invoke-QualityBrowserGroup 'institution' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
-    $Summary.browser_groups.institution = $institution
-    $last = $institution.attempts[-1]
-    foreach ($name in $last.stages.Keys) {
-        if ($name.StartsWith('institution_')) { $Stages[$name] = $last.stages[$name] }
+    Save-FullBrowserGroup 'institution' $institution
+    if (@($Summary.browser_groups.Values | Where-Object { $_.outcome -eq 'inconclusive' }).Count) {
+        $FullExit = 75
+        Write-Warning 'Full is inconclusive. See environment_probes in summary.json.'
+    } elseif (@($ProductChecks.Values | Where-Object { $_.outcome -ne 'passed' }).Count) {
+        throw 'Full did not complete all product checks.'
+    } else {
+        $FullExit = 0
     }
-    $Summary.institution_last_line = $last.browser_last_line
-    Complete-FullStage 'institution_browser' $institution.exit
-    $FullExit = 0
 } catch {
     $Summary.error = $_.Exception.Message
     Write-Error $Summary.error -ErrorAction Continue
@@ -268,7 +293,7 @@ finally {
             Close-FullResources
         }
     } catch {
-        if ($FullExit -eq 0) { $FullExit = 1 }
+        if ($FullExit -in @(0, 75)) { $FullExit = 1 }
         $Summary.cleanup_error = $_.Exception.Message
         Write-Error $Summary.cleanup_error -ErrorAction Continue
     } finally {
@@ -282,7 +307,7 @@ finally {
     if ($OutputOwner) {
         try { Assert-QualityCallerUnchanged $RepoRoot $Summary }
         catch {
-            if ($FullExit -eq 0) { $FullExit = 1 }
+            if ($FullExit -in @(0, 75)) { $FullExit = 1 }
             $Summary.caller_state_error = $_.Exception.Message
             Write-Error $Summary.caller_state_error -ErrorAction Continue
         }
@@ -300,13 +325,13 @@ finally {
             }
             if ($FullExit -eq 0 -and -not $KeepArtifacts) {
                 $keep = @('summary.json')
-                if (@($Summary.browser_groups.Values.attempts | Where-Object { $_.outcome -like 'environment_*' }).Count) {
+                if (@($Summary.browser_groups.Values.attempts | Where-Object { $_.outcome -eq 'inconclusive' }).Count) {
                     $keep += 'playwright-results'
                 }
                 Clear-QualityOutput $RepoRoot $QualityContractDir $OutputOwner $keep
             }
         } catch {
-            if ($FullExit -eq 0) { $FullExit = 1 }
+            if ($FullExit -in @(0, 75)) { $FullExit = 1 }
             $Summary.output_cleanup_error = $_.Exception.Message
             Write-Error $Summary.output_cleanup_error -ErrorAction Continue
         }
@@ -319,10 +344,15 @@ finally {
                 throw 'Quality summary path has become a link.'
             }
             $Summary.elapsed_seconds = [Math]::Round($Clock.Elapsed.TotalSeconds, 2)
+            $Summary.outcome = switch ($FullExit) {
+                0 { 'passed' }
+                75 { 'inconclusive' }
+                default { 'failed' }
+            }
             $Summary.exit = $FullExit
             $Summary | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $summaryPath -Encoding utf8
         } catch {
-            if ($FullExit -eq 0) { $FullExit = 1 }
+            if ($FullExit -in @(0, 75)) { $FullExit = 1 }
             Write-Error $_.Exception.Message -ErrorAction Continue
         }
     }

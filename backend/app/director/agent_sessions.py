@@ -71,16 +71,16 @@ class AgentSessions:
             raise NotFoundError("Director thread not found")
         return thread
 
-    async def turn(self, session: AsyncSession, turn_id: UUID) -> DirectorTurn:
+    async def turn(
+        self, session: AsyncSession, turn_id: UUID, *, lock: bool = True,
+    ) -> DirectorTurn:
+        statement = select(DirectorTurn).where(
+            DirectorTurn.id == turn_id,
+            DirectorTurn.project_id == self.project_id,
+            DirectorTurn.turn_kind == "agent",
+        ).execution_options(populate_existing=True)
         turn = await session.scalar(
-            select(DirectorTurn)
-            .where(
-                DirectorTurn.id == turn_id,
-                DirectorTurn.project_id == self.project_id,
-                DirectorTurn.turn_kind == "agent",
-            )
-            .with_for_update()
-            .execution_options(populate_existing=True)
+            statement.with_for_update() if lock else statement,
         )
         if turn is None:
             raise NotFoundError("Director Agent turn not found")

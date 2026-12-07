@@ -169,7 +169,7 @@ test("real video, held last frame, image and missing-media playback obey planned
   page,
 }) => {
   const state = await installMedia(page);
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await page.getByRole("button", { name: "播放动态分镜", exact: true }).click();
   const animatic = page.getByTestId("scene-animatic");
   await expect(animatic).toHaveAttribute("data-shot-id", SHOT_ID);
@@ -212,11 +212,15 @@ test("real video, held last frame, image and missing-media playback obey planned
   await expect
     .poll(() => handle!.evaluate((element: HTMLVideoElement) => element.currentTime))
     .toBeGreaterThan(0.1);
+  await page.keyboard.press("Escape");
   await page
-    .getByRole("navigation", { name: "创作导航" })
-    .getByRole("link", { name: "交付", exact: true })
+    .getByRole("navigation", { name: "项目工具" })
+    .getByRole("button", { name: "字幕与剪辑", exact: true })
     .click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT_ID}/edit`));
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/projects/${PROJECT_ID}` && url.searchParams.get("tool") === "editing",
+  );
   await expect(animatic).toHaveCount(0);
   await expect
     .poll(() => handle!.evaluate((element: HTMLVideoElement) => element.paused))
@@ -248,7 +252,7 @@ test("decoded dialogue uses the pinned audio only and stops after its source bec
   page.on("request", (r) => {
     if (r.url().includes("/artifacts/")) loaded.push(new URL(r.url()).pathname);
   });
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await page.getByRole("button", { name: "播放动态分镜", exact: true }).click();
   const panel = page.getByTestId("scene-animatic");
   await selectValue(panel.getByLabel("音频来源"), "dialogue_audio");
@@ -300,7 +304,9 @@ test("continuity comparison reads the preceding video's sampled last frame and l
   page,
 }) => {
   const state = await installMedia(page);
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SECOND_SHOT_ID}`);
+  await page.goto(
+    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SECOND_SHOT_ID}`,
+  );
   await page.getByRole("button", { name: "相邻镜头对照", exact: true }).click();
   const comparison = page.getByTestId("shot-continuity-grid");
   const previous = comparison.getByRole("img", { name: "前镜末帧视频采样帧" });
@@ -329,7 +335,7 @@ test("native candidate selection pauses Formal playback and never changes the ad
   page,
 }) => {
   const state = await installMedia(page, true);
-  await page.goto(`/projects/${PROJECT_ID}/scenes`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await page.getByRole("button", { name: "播放动态分镜", exact: true }).click();
   const animatic = page.getByTestId("scene-animatic");
   const oldVideo = await animatic.getByLabel("动态分镜视频").elementHandle();

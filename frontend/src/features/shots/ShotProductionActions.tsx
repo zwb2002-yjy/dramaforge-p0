@@ -1,9 +1,11 @@
+import type { ProjectSearch } from "../../lib/workspaceRoutes";
+import { useNavigate } from "@tanstack/react-router";
 import { EgressSummary } from "../../components/EgressSummary";
 import { ExecutionBindingSelect } from "../../components/provider/ExecutionBindingSelect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
-import { Button, Disclosure, ExternalLink, Field, Select } from "../../components/ui";
+import { ActionLink, Button, Disclosure, Field, Select } from "../../components/ui";
 
 import { queryKeys } from "../../lib/queryKeys";
 import { ApiError } from "../../lib/api";
@@ -202,6 +204,7 @@ export function ShotProductionActions({
   projectQueries,
   onVideoModeChange,
 }: ShotProductionActionsProps) {
+  const navigate = useNavigate();
   const workspaceId = getSelectedWorkspaceId();
   const queryClient = useQueryClient();
   const savedBindings = useQuery({
@@ -961,13 +964,20 @@ export function ShotProductionActions({
       : references.length
         ? `文字描述 + ${references.length} 个参考`
         : "文字描述";
-  const settingsHref = `/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(
-    `/projects/${projectId}/scenes/${shot.scene_id}?shotId=${shot.id}`,
-  )}`;
+  const settingsSearch = (previous: ProjectSearch): ProjectSearch => ({
+    ...previous,
+    settings: "models",
+    settingsProject: true,
+  });
   const modelSettingsAction = (
-    <ExternalLink type="link" href={settingsHref} role="button">
+    <ActionLink
+      to="/projects/$projectId"
+      params={{ projectId }}
+      search={settingsSearch}
+      role="button"
+    >
       {modelPreflightCopy.configure}
-    </ExternalLink>
+    </ActionLink>
   );
   const inspectionModelReason =
     inspectPlan.error instanceof ApiError &&
@@ -1136,9 +1146,14 @@ export function ShotProductionActions({
           />
         ))}
       </Disclosure>
-      <ExternalLink type="link" href={settingsHref} role="button">
+      <ActionLink
+        to="/projects/$projectId"
+        params={{ projectId }}
+        search={settingsSearch}
+        role="button"
+      >
         选择或更换模型
-      </ExternalLink>
+      </ActionLink>
 
       <Button
         tone="primary"
@@ -1516,7 +1531,11 @@ export function ShotProductionActions({
             <Button
               onClick={() => {
                 setPreflightDrawer(null);
-                window.location.assign(settingsHref);
+                void navigate({
+                  to: "/projects/$projectId",
+                  params: { projectId },
+                  search: settingsSearch,
+                });
               }}
             >
               去设置模型

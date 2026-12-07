@@ -103,14 +103,14 @@ test("real creation, model and script forms use one control recipe across lazy r
     });
   await expect.poll(primaryContrast).toBeGreaterThanOrEqual(4.5);
 
-  await page.goto("/settings/models");
+  await page.goto("/?settings=models");
   await expect(page.getByLabel("文本模型", { exact: true })).toHaveCount(0);
   await page.getByTestId("add-provider").click();
   const address = page.getByTestId("add-provider-dialog").getByLabel("服务地址");
   await expect(address).toHaveClass(/ant-input/);
   await expect.poll(() => controlStyle(address)).toEqual(expected);
   await page.keyboard.press("Escape");
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await expect(page.getByLabel("剧本文档名")).toHaveClass(/ant-input/);
   expect(await controlStyle(page.getByLabel("剧本文档名"))).toEqual(expected);
@@ -127,7 +127,7 @@ test("real creation, model and script forms use one control recipe across lazy r
       },
     }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "导演手法", exact: true }).click();
   const advanced = page.getByTestId("creative-capabilities-panel").filter({ visible: true });
   expect(await controlStyle(advanced.getByLabel("风格", { exact: true }))).toEqual(expected);
@@ -178,13 +178,13 @@ test("page headings use shared typography and keyboard tab navigation retains dr
   for (const [path, title] of [
     ["/", "我的项目"],
     ["/?create=true", "新建项目"],
-    ["/settings/models", "模型设置"],
-    [`/projects/${PROJECT_ID}/script`, "故事剧本"],
-    [`/projects/${PROJECT_ID}/assets`, "项目资产"],
-    [`/projects/${PROJECT_ID}/scenes`, "分镜总览"],
-    [`/projects/${PROJECT_ID}/production`, "制作进度"],
-    [`/projects/${PROJECT_ID}/review`, "审片确认"],
-    [`/projects/${PROJECT_ID}/edit`, "剪辑成片"],
+    ["/?settings=models", "模型设置"],
+    [`/projects/${PROJECT_ID}?tool=script`, "故事剧本"],
+    [`/projects/${PROJECT_ID}?tool=assets`, "项目资产"],
+    [`/projects/${PROJECT_ID}`, "分镜总览"],
+    [`/projects/${PROJECT_ID}?tool=production`, "制作进度"],
+    [`/projects/${PROJECT_ID}?tool=review`, "审片确认"],
+    [`/projects/${PROJECT_ID}?tool=editing`, "剪辑成片"],
   ]) {
     await page.goto(path);
     const heading = page.getByRole("heading", { level: 1, name: title, exact: true });
@@ -207,7 +207,7 @@ test("page headings use shared typography and keyboard tab navigation retains dr
     }, sizeToken);
     expect(actual).toEqual(expected);
   }
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   const tabs = page.getByRole("region", { name: "制作内容", exact: true }).getByRole("tab");
   const first = tabs.filter({ hasText: "作品进度" });
   await first.focus();

@@ -686,7 +686,11 @@ export function AgentProposalCard({
       </section>
     );
   return (
-    <section data-testid="director-agent-proposal" aria-label="待采纳建议">
+    <section
+      className="director-action-card"
+      data-testid="director-agent-proposal"
+      aria-label="待采纳建议"
+    >
       <SectionHeader title="待采纳建议" />
       <CitationLinks citations={value?.citations} projectId={projectId} />
       <RecordList>

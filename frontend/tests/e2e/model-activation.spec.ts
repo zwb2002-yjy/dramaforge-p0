@@ -105,7 +105,7 @@ test("saved LLM connections switch explicitly and survive reload without rewriti
     };
     await route.fulfill({ json: profile });
   });
-  await page.goto("/settings/models");
+  await page.goto("/?settings=models");
   await expect(page.getByRole("button", { name: "已启用 chat", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "管理 LLM B", exact: true }).click();
   await expect(page.getByLabel("服务地址")).toHaveValue("https://b.example.test/v1");

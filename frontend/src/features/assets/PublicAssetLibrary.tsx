@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 
 import { Alert, Badge, Button } from "../../components/ui";
 import { apiGet, apiSend, fetchCsrf, publicItemContentUrl, publicItemHash } from "../../lib/api";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
-import { focusProjectDirector } from "../../components/workstation/projectNavigation";
+import { AttachToProjectDirector } from "../../components/workstation/StudioSelection";
 import { assetKindLabel } from "../../lib/assetLabels";
 import { queryKeys } from "../../lib/queryKeys";
 import type { components } from "../../shared/api/generated";
@@ -31,7 +30,7 @@ function MediaPreview({
   projectId: string;
   link?: Link;
 }) {
-  const showAttachment = useContext(StudioSelection)?.showAttachment;
+  const attachToDirector = useContext(AttachToProjectDirector);
   const player = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
@@ -54,9 +53,9 @@ function MediaPreview({
     retry: false,
   });
   function attach() {
-    if (!link || !showAttachment || !hash.data || !ready || !linked) return;
+    if (!link || !attachToDirector || !hash.data || !ready || !linked) return;
     const time = video ? Math.floor((player.current?.currentTime ?? 0) * 1000) : null;
-    showAttachment({
+    attachToDirector({
       label: publication.safe_name,
       part: {
         kind: "public_asset",
@@ -66,7 +65,6 @@ function MediaPreview({
         transform: { max_edge: 1024, frame_time_ms: time },
       },
     });
-    focusProjectDirector();
   }
   if (failed) return <p role="status">此项素材当前无法预览</p>;
   const onError = () => setFailed(true);
@@ -103,7 +101,7 @@ function MediaPreview({
       ) : (
         <p>此格式没有内嵌预览</p>
       )}
-      {linked && visual && (
+      {attachToDirector && linked && visual && (
         <Button tone="ghost" disabled={!ready || !hash.data || hash.isError} onClick={attach}>
           {video ? "将当前帧附给导演" : "将图片附给导演"}
         </Button>
@@ -121,8 +119,6 @@ export function PublicAssetLibrary({
   publicationId: string;
 }) {
   const client = useQueryClient();
-  const showAttachment = useContext(StudioSelection)?.showAttachment;
-  useEffect(() => () => showAttachment?.(null), [showAttachment]);
   const [variant, setVariant] = useState<{ asset: Publication; link: Link } | null>(null);
   const [opened, setOpened] = useState<string | null>(publicationId);
   const queryKey = ["library-publication", projectId, publicationId];

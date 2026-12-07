@@ -7,9 +7,10 @@ from uuid import uuid4
 import pytest
 from app.access.egress_admission import EgressAdmission
 from app.access.egress_models import ProviderDestinationRevision
-from app.access.models import User, Workspace
+from app.access.models import Project, User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy
 from app.access.projects import ProjectService
+from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import SourceUseRevision, SourceUseSubject
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -46,10 +47,27 @@ def _destination(workspace: Workspace, user: User, *, location: str, purposes: l
     )
 
 
+async def _project_file_revision(
+    session: AsyncSession, *, project: Project, filename: str,
+) -> ProjectFileRevision:
+    file = ProjectFile(project_id=project.id, filename=filename, allow_ai=True)
+    session.add(file)
+    await session.flush()
+    revision = ProjectFileRevision(
+        project_id=project.id, file_id=file.id, number=1, filename=filename,
+        object_key=filename, content_hash="c" * 64, byte_size=8, mime_type="text/plain",
+        request_key=filename, request_hash="d" * 64,
+    )
+    session.add(revision)
+    await session.flush()
+    return revision
+
+
 async def test_source_use_declaration_replay_revocation_and_gate(session: AsyncSession):
-    user, workspace, project = await _seed(session)
+    user, _, project = await _seed(session)
     service = SourceUseService(session, actor=user, project=project)
-    file_revision = uuid4()
+    source = await _project_file_revision(session, project=project, filename="research.txt")
+    file_revision = source.id
     with pytest.raises(ValidationAppError):
         await service.declare(
             file_revision_id=file_revision, allowed_uses=["research"],
@@ -77,7 +95,12 @@ async def test_source_use_declaration_replay_revocation_and_gate(session: AsyncS
     )
     assert strict["allowed"] is False
     assert strict["blocked"][0]["code"] == "USE_NOT_DECLARED"
-    undeclared = await service.gate(file_revision_ids=[uuid4()], required_uses=["research"])
+    undeclared_source = await _project_file_revision(
+        session, project=project, filename="undeclared.txt",
+    )
+    undeclared = await service.gate(
+        file_revision_ids=[undeclared_source.id], required_uses=["research"],
+    )
     assert undeclared["blocked"][0]["code"] == "UNDECLARED"
     revoked = await service.declare(
         file_revision_id=file_revision, allowed_uses=[], statement="来源请求撤回",

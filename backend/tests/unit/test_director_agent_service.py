@@ -32,6 +32,7 @@ from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
+from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.base import Base
@@ -331,7 +332,24 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
         identity = snapshot["context_projection"]["wire_request_identity"]
         assert identity == submitted[0].wire_identity()
         assert len(identity) == 64 and all(c in "0123456789abcdef" for c in identity)
-        assert turn.response_summary["context"] == snapshot["context_projection"]
+        context = turn.response_summary["context"]
+        assert all(context[key] == value for key, value in snapshot["context_projection"].items())
+        submitted_prompt = {key: counted[-1][key] for key in ("messages", "tools")}
+        def compact_bytes(value):
+            return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+        assert context["prompt_bytes"] == compact_bytes(submitted_prompt)
+        assert context["tools_schema_bytes"] == compact_bytes(submitted_prompt["tools"])
+        assert sum(context["bucket_bytes"].values()) == context["prompt_bytes"]
+        assert context["counted_input_tokens"] == 100 and context["counting_mode"] == "estimated"
+        assert context["prompt_tokens"] == 100 and context["completion_tokens"] == 30
+        assert context["utilization"] == 100 / 16384
+        assert context["compaction"]["boundary"] == 2
+        assert context["passes"][0]["reserved_output_tokens"] == 4096
+        public_metrics = json.dumps(call.response_summary["context_metrics"], ensure_ascii=False)
+        assert all(secret not in public_metrics for secret in (
+            "jump-request-proof", "synthetic-data-key", "继续当前方案", "素雅画风",
+        ))
 
 
 @pytest.mark.parametrize("outcome", [
@@ -483,7 +501,11 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
                 "discarded-original-sentinel" not in message["content"]
                 for message in snapshot["messages"] if message["role"] != "system"
             )
-            assert turn.response_summary["context"] == snapshot["context_projection"]
+            context = turn.response_summary["context"]
+            assert all(
+                context[key] == value for key, value in snapshot["context_projection"].items()
+            )
+            assert context["passes"][0]["compaction"]["boundary"] == 1
             original_input_hash = calls[0].input_hash
             original_snapshot = json.dumps(snapshot, sort_keys=True)
         else:
@@ -698,6 +720,75 @@ async def replay(
     acceptance, created = await world.service.accept(thread_id, request, model=model)
     assert not created, "a repeated request key must replay the original acceptance"
     return acceptance, await execute(world, acceptance, model=model)
+
+
+@pytest.mark.parametrize("failure", [None, "before_delta", "after_delta"])
+async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_passes(
+    agent_world, failure,
+):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    frames = []
+
+    class ReplayBus:
+        async def eval(self, _script, _keys, _channel, _answer, event, data, *_args):
+            frames.append((event, json.loads(data)))
+
+        async def publish(self, *_args):
+            pass
+
+    class StreamedModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            result = await super().generate(**kwargs)
+            if not result.tool_calls:
+                if failure == "before_delta":
+                    raise OSError("lost stream before receiving text")
+                await kwargs["on_answer_delta"]("私有回复")
+                await kwargs["on_answer_delta"]("第二段")
+                if failure == "after_delta":
+                    raise OSError("lost stream after receiving text")
+            return result
+
+    model = StreamedModel(
+        AgentModelResponse(
+            tool_calls=[AgentToolCall(call_id="project", name="project_get", arguments={})],
+            usage={"prompt_tokens": 150},
+        ),
+        AgentModelResponse(
+            text="私有回复第二段", usage={"prompt_tokens": 200, "completion_tokens": 8},
+        ),
+    )
+    accepted = await accept_turn(
+        world, thread.id, AgentRequest(content="私有请求：读取项目", request_key="metrics-stream"),
+        model=model,
+    )
+    stream = TurnStreamEmitter(
+        ReplayBus(), TurnStreamScope(world.service._sessions.project_id, accepted.turn_id),
+    )
+    result = await world.service.execute_queued(
+        accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
+    )
+    if failure:
+        assert result.transport_status == "unknown_submission"
+        assert result.stop_reason == "unknown_submission"
+    else:
+        assert result.status == "completed"
+    first, latest = [data["context"] for name, data in frames if name == "metrics"]
+    assert "ttfb_ms" not in first and "ttfb_ms" not in latest["passes"][0]
+    if failure == "before_delta":
+        assert "ttfb_ms" not in latest and "ttfb_ms" not in latest["passes"][1]
+    else:
+        assert latest["ttfb_ms"] == latest["passes"][1]["ttfb_ms"] >= 0
+    assert [row["prompt_tokens"] for row in latest["passes"]] == [
+        150, None if failure else 200,
+    ]
+    assert latest["total_prompt_tokens"] == (150 if failure else 350)
+    assert latest["total_completion_tokens"] == (None if failure else 8)
+    assert latest["passes"][1]["bucket_bytes"]["sources"] > 0
+    assert "私有" not in json.dumps(latest, ensure_ascii=False)
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, accepted.turn_id)
+        assert all(turn.response_summary["context"][key] == value for key, value in latest.items())
 
 
 def _memory_reply(answer, items=(), forget=(), **extra):
@@ -1971,7 +2062,7 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
 
     async def changed_after_graph(
         turn_id, lease, reason, answer, *, checkpoint_ref=None,
-        memory_update=None, memory_status="missing", memory_step=0,
+        memory_update=None, memory_status="missing", memory_step=0, citation_chunk_ids=(),
     ):
         if reason == "completed":
             async with world.factory() as session:
@@ -1983,6 +2074,7 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
         return await finish(
             turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
+            citation_chunk_ids=citation_chunk_ids,
         )
 
     monkeypatch.setattr(world.service._lifecycle, "finish", changed_after_graph)

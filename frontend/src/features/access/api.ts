@@ -60,8 +60,8 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
 
 export function listWorkspaceProjects(
   workspaceId: string,
-): Promise<components["schemas"]["ProjectRead"][]> {
-  return apiGetList<components["schemas"]["ProjectRead"]>(
+): Promise<components["schemas"]["ProjectCardRead"][]> {
+  return apiGetList<components["schemas"]["ProjectCardRead"]>(
     `/api/v1/workspaces/${workspaceId}/projects`,
     workspaceId,
   );

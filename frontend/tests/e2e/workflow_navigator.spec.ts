@@ -225,6 +225,17 @@ async function installMock(page: Page) {
     if (!url.pathname.startsWith("/api/") && url.pathname !== "/health") return route.continue();
     const path = url.pathname;
     if (path === "/health") return json(route, { status: "ok", db: "up" });
+    if (path === `/api/v1/projects/${PROJECT_ID}` && request.method() === "GET") {
+      return json(route, {
+        id: PROJECT_ID,
+        workspace_id: WORKSPACE_ID,
+        name: "WF13 Golden",
+        work_type: "single_comic",
+        aspect_ratio: "16:9",
+        stage: "production",
+        version: 1,
+      });
+    }
     if (path.endsWith("/auth/csrf")) return json(route, { csrf_token: "csrf-e2e" });
     if (path.endsWith("/production-workflow/overview"))
       return json(route, { overview: overviewBody() });
@@ -255,6 +266,8 @@ async function installMock(page: Page) {
       });
     }
     if (path.endsWith("/scenes")) return json(route, []);
+    if (path.endsWith("/script"))
+      return json(route, { document: null, episodes: [], proposals: [] });
     if (path.endsWith("/assets") && request.method() === "GET") return json(route, []);
     if (path.endsWith("/models")) return json(route, []);
     if (path.endsWith("/opencut-manifest"))
@@ -265,7 +278,7 @@ async function installMock(page: Page) {
 
 test("professional page surfaces the wire-visible workflow navigator", async ({ page }) => {
   await installMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("tab", { name: "生成任务", exact: true }).click();
 
   await expect(page.getByTestId("workflow-navigator")).toBeVisible();

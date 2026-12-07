@@ -123,6 +123,52 @@
   background: var(--df-institution-active);
 }
 
+.studio-global-shell {
+  display: block;
+}
+
+.studio-global-header .studio-settings-trigger {
+  margin-inline-start: auto;
+  padding-inline: var(--df-space-3);
+}
+
+.studio-global-header .studio-global-nav {
+  flex-wrap: wrap;
+}
+
+.studio-global-header a[aria-current="page"] {
+  color: var(--df-text-primary);
+  background: var(--df-institution-active);
+}
+
+.studio-settings-drawer .ant-drawer-content-wrapper {
+  max-width: 100vw;
+}
+
+.studio-settings-content,
+.studio-settings-content > * {
+  min-width: 0;
+}
+
+.studio-settings-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--df-space-2);
+  margin-bottom: var(--df-space-4);
+}
+
+.studio-backup-command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .studio-global-header .studio-global-nav {
+    flex-basis: 100%;
+    order: 1;
+  }
+}
+
 .institution-brandbar button:has(> svg) {
   min-width: var(--df-space-8);
   min-height: var(--df-space-8);

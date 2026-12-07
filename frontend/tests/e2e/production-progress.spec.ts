@@ -36,7 +36,7 @@ test("hidden panels perform no reads for 60 seconds and retain an advanced draft
       },
     }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("production-next-step")).toBeVisible();
   await page.clock.install();
   await page.clock.fastForward(60000);
@@ -159,7 +159,7 @@ test("overview keeps primary progress ahead of details and shares aligned choice
   page,
 }) => {
   const { writes, errors } = await installProgressMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   for (const width of [1440, 1024, 760]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(page.getByRole("combobox", { name: "导演参与度" })).toHaveCount(0);
@@ -223,11 +223,11 @@ test("overview keeps primary progress ahead of details and shares aligned choice
 test("narrow desktop exposes incomplete scenes without production writes", async ({ page }) => {
   const { writes, errors } = await installProgressMock(page);
   await page.setViewportSize({ width: 760, height: 730 });
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   const next = page.getByTestId("production-next-step");
   await expect(next).toContainText("还有 1 个镜头未确认正式视频");
   const action = next.getByRole("link", { name: "继续制作", exact: true });
-  await expect(action).toHaveAttribute("href", `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await expect(action).toHaveAttribute("href", `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}`);
   await expect(action).toBeInViewport();
   await expect(page.getByTestId("stat-risks")).toHaveText("0");
   await expect(page.getByTestId(`monitor-scene-${SCENE_ID}`)).toContainText("1 / 2");
@@ -238,7 +238,7 @@ test("narrow desktop exposes incomplete scenes without production writes", async
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await rememberNavigation(page);
   await action.click();
-  await expect(page).toHaveURL(new RegExp(`/scenes/${SCENE_ID}$`));
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expectClientNavigation(page);
   expect(writes).toEqual([]);
@@ -249,7 +249,7 @@ test("production notices refresh formal counts and next step while retaining the
   page,
 }) => {
   const { progress, writes, errors } = await installProgressMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("production-next-step")).toContainText("未确认正式视频");
   await page.getByRole("radio", { name: "未完成", exact: true }).locator("..").click();
   progress.videos = 2;
@@ -273,7 +273,7 @@ test("production notices refresh formal counts and next step while retaining the
   await expect.poll(() => progress.shotReads).toBeGreaterThan(1);
   await rememberNavigation(page);
   await page.getByRole("link", { name: "进入剪辑", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT_ID}/edit$`));
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing`);
   await expectClientNavigation(page);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
@@ -314,7 +314,12 @@ test("failed executions expand on demand and locate the shot without retrying", 
         },
       }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const screening = page.getByRole("region", { name: "作品放映台" });
+  const filmMode = screening.getByRole("button", { name: "成片", exact: true });
+  await filmMode.click();
+  await expect(filmMode).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "制作进度", exact: true }).click();
   await expect(page.getByTestId("stat-failed")).toHaveText("1");
   await expect(page.getByTestId("stat-risks")).toHaveText("0");
   const toggle = page.getByTestId("production-failures-disclosure").getByRole("button").first();
@@ -325,7 +330,12 @@ test("failed executions expand on demand and locate the shot without retrying", 
   await expect(details).toContainText("不会自动重试");
   await rememberNavigation(page);
   await details.getByRole("link", { name: /查看镜头 1/ }).click();
-  await expect(page).toHaveURL(new RegExp(`/scenes/${SCENE_ID}\\?shotId=${SHOT_ID}$`));
+  await expect(page).toHaveURL(
+    `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}&focus=storyboard`,
+  );
+  await expect(page.getByRole("dialog", { name: "制作进度" })).toBeHidden();
+  await expect(page.getByTestId("shot-strip")).toHaveAttribute("data-selected-shot-id", SHOT_ID);
+  await expect(screening.getByRole("heading", { name: "第1镜", exact: true })).toBeVisible();
   await expectClientNavigation(page);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);

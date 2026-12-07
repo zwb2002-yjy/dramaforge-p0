@@ -23,12 +23,7 @@ export function SessionRecovery({ children, live }: { children: ReactNode; live:
       const old = client.getQueryData<UserRead>(queryKeys.auth.currentUser());
       const path = (event as CustomEvent<{ path: string }>).detail?.path;
       // A signed-out lobby checks /me as part of ordinary startup.
-      if (
-        !old &&
-        (window.location.pathname === "/" || window.location.pathname === "/settings/account") &&
-        path === "/api/v1/auth/me"
-      )
-        return;
+      if (!old && window.location.pathname === "/" && path === "/api/v1/auth/me") return;
       if (!old && window.location.pathname === "/") return;
       setGate((previous) => previous ?? { previousId: old?.id ?? null });
       if (old?.email) setEmail((current) => current || old.email);

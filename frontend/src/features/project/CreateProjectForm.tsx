@@ -179,7 +179,7 @@ export function CreateProjectForm({
         {!hasWorkspace && (
           <p role="status">
             请先
-            <ActionLink to="/" search={{ panel: "workspace" }} tone="ghost">
+            <ActionLink to="/" search={{ settings: "workspace" }} tone="ghost">
               创建工作空间
             </ActionLink>
             ，再新建项目。

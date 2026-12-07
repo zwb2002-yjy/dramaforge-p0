@@ -40,7 +40,7 @@ for (const viewport of [
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.setViewportSize(viewport);
-    await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+    await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
     const inspector = page.getByTestId("shot-inspector");
     // Without a formal frame the one primary step is the frame itself.
     await expect(inspector.getByTestId("generate-keyframe")).toBeVisible();
@@ -108,7 +108,7 @@ test("Shot preflight returns focus to its exact opener and respects shot changes
   page,
 }) => {
   const state = await installProfessionalMock(page);
-  const sceneUrl = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`;
+  const sceneUrl = `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`;
   const planUrl = `**/shots/${SHOT_ID}/execution-plan`;
   let releasePlan!: () => void;
   let planReady = new Promise<void>((resolve) => (releasePlan = resolve));
@@ -168,7 +168,7 @@ test("Shot preflight returns focus to its exact opener and respects shot changes
   await expect(drawer).toBeHidden();
 
   state.formalKeyframeArtifactId = "55555555-5555-4555-8555-555555555555";
-  await page.goto(`${sceneUrl}?shotId=${SHOT_ID}`);
+  await page.goto(`${sceneUrl}&shotId=${SHOT_ID}`);
   const secondary = actions.getByTestId("secondary-generate-keyframe");
   holdPlan();
   await secondary.click();
@@ -188,7 +188,7 @@ test("Shot preflight returns focus to its exact opener and respects shot changes
 
 test("delegates one frozen Shot plan only after explicit confirmation", async ({ page }) => {
   const state = await installProfessionalMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   const inspector = page.getByTestId("shot-inspector");
   await inspector.getByTestId("shot-generate-more").getByRole("button").first().click();
   await inspector.getByTestId("delegate-keyframe-to-director").click();
@@ -252,7 +252,7 @@ test("manual professional production: Scene Workbench design → candidate previ
   // Scene Workbench is the authoring surface: read scene, edit shot design,
   // generate the selected Shot, preview a candidate locally, then explicitly
   // confirm it on the formal line. One inspector holds the selected Shot.
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expect(page.getByTestId("shot-strip")).toBeVisible();
   const inspector = page.getByTestId("shot-inspector");
@@ -388,7 +388,7 @@ test("manual professional production: Scene Workbench design → candidate previ
   });
 
   // Production monitor: cross-scene stats + scene row.
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await expect(page.getByTestId("stat-scenes")).toHaveText("1");
   await expect(page.getByTestId("monitor-scene-table")).toBeVisible();
@@ -403,7 +403,7 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
   await installProfessionalMock(page);
   await page.setViewportSize({ width: 910, height: 838 });
 
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
   await expect(page.getByTestId("project-workspace-shell")).toHaveAttribute(
@@ -431,7 +431,7 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
     .toBe(true);
 
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "制作进度" })).toBeVisible();
   await expect(page.getByTestId("production-monitor")).toBeVisible();
@@ -446,7 +446,7 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
   await page.route(`**/api/v1/projects/${PROJECT_ID}/asset-tags`, async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
-  await page.goto(`/projects/${PROJECT_ID}/assets`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=assets`);
   await expect(page.getByTestId("asset-cards-panel")).toBeVisible();
   await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "素材", exact: true })).toHaveAttribute(
@@ -460,7 +460,7 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
 
 test("Scene draft survives collapsing its section and guards route departure", async ({ page }) => {
   const state = await installProfessionalMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
 
   const prompts = page.getByTestId("shot-design-prompts");
@@ -478,14 +478,16 @@ test("Scene draft survives collapsing its section and guards route departure", a
 
   await page.getByTestId("scene-edit-entry").click();
   await expect(page.getByTestId("unsaved-changes-guard")).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`/scenes/${SCENE_ID}$`));
+  await expect(page).toHaveURL(
+    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`,
+  );
 
   await page.getByRole("button", { name: "返回保存" }).click();
   await expect(page.getByTestId("unsaved-changes-guard")).toHaveCount(0);
   await expect(page.getByLabel("图片提示词")).toHaveValue("unsaved guarded keyframe");
   await page.getByTestId("scene-edit-entry").click();
   await page.getByRole("button", { name: "放弃并离开" }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/edit`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing`);
   expect(
     state.editing.requests.filter(
       (request) => request.method === "PATCH" && request.path.endsWith("/design"),
@@ -497,7 +499,7 @@ test("Scene departure resolves with a stalled dialog animation and discards only
   page,
 }) => {
   const state = await installProfessionalMock(page);
-  const sceneUrl = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`;
+  const sceneUrl = `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`;
   const draft = "keep editing this prompt";
   const currentKey = `df:shot-draft:${PROJECT_ID}:${SHOT_ID}`;
   const otherKey = `df:shot-draft:${PROJECT_ID}:${SECOND_SHOT_ID}`;
@@ -536,7 +538,7 @@ test("Scene departure resolves with a stalled dialog animation and discards only
 
   await leave.click();
   await guard.getByRole("button", { name: "放弃并离开" }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/edit`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing`);
   expect(await storedDraft(currentKey)).toBeNull();
   expect(await storedDraft(otherKey)).toBe(otherDraft);
   expect(
@@ -549,7 +551,7 @@ test("Scene departure resolves with a stalled dialog animation and discards only
 
 test("production monitor never surfaces legacy budget UI", async ({ page }) => {
   await installProfessionalMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByRole("tab", { name: "版本尝试", exact: true })).toHaveCount(0);
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await expect(page.getByTestId("production-monitor").getByText(/预算|计费|费用/)).toHaveCount(0);

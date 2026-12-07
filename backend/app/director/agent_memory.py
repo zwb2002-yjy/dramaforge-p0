@@ -131,6 +131,7 @@ class MemorySelection:
     invalidated: int = 0
     suppressed: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     historical_update_restricted: bool = False
+    invalidated_reasons: dict[str, int] = field(default_factory=dict)
 
     @property
     def audit(self) -> dict[str, object]:
@@ -269,11 +270,19 @@ async def select_memory(
         if actual_scope != (project.id, thread_id, actor_id, scope_type, scope_entity_id):
             raise ValueError("memory scope changed")
     except (ValidationError, ValueError):
-        return MemorySelection(message.id, digest, (), 1, historical_update_restricted=True)
+        return MemorySelection(
+            message.id, digest, (), 1, historical_update_restricted=True,
+            invalidated_reasons={"record": 1},
+        )
     reader = AgentReadService(
         session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
     )
     valid = []
+    invalid: dict[str, int] = {}
+
+    def invalidate(reason: str) -> None:
+        invalid[reason] = invalid.get(reason, 0) + 1
+
     version_checks: dict[str, bool] = {}
     root_checks: dict[str, bool] = {}
     source_checks: dict[str, bool] = {}
@@ -295,6 +304,7 @@ async def select_memory(
         if not producers[item.producer_invocation_id] or item.id != _hash(
             item.model_dump(mode="json", exclude={"id"}),
         ):
+            invalidate("producer")
             continue
         version_key = _hash([item.observed_versions, item.profile_version])
         if version_key not in version_checks:
@@ -303,6 +313,7 @@ async def select_memory(
                 project_id=project.id, profile_version=item.profile_version,
             )
         if not version_checks[version_key]:
+            invalidate("entity_or_profile_version")
             continue
         roots_valid = True
         for root in item.roots:
@@ -313,6 +324,7 @@ async def select_memory(
                 ) is not None
             roots_valid &= root_checks[key]
         if not roots_valid:
+            invalidate("quoted_message")
             continue
         source_key = _hash(item.sources.model_dump(mode="json"))
         if source_key not in source_checks:
@@ -325,11 +337,12 @@ async def select_memory(
             except AppError:
                 source_checks[source_key] = False
         if not source_checks[source_key]:
+            invalidate("source_permission")
             continue
         valid.append(item)
     return MemorySelection(
         message.id, digest, tuple(valid), len(record.entries) - len(valid),
-        record.suppressed, record.historical_update_restricted,
+        record.suppressed, record.historical_update_restricted, invalid,
     )
 
 
@@ -521,6 +534,27 @@ class MemoryUpdateResult:
     audit: dict[str, object]
 
 
+def memory_update_observation(selected: MemorySelection) -> dict[str, object]:
+    return {"previous": selected.audit, "invalidated_reason": selected.invalidated_reasons}
+
+
+def memory_entry_versions(
+    versions: dict[str, int], *, kind: str, roots: tuple[MemoryRoot, ...],
+    turn: DirectorTurn, sources: AgentSourceBasis,
+) -> dict[str, int]:
+    """An explicit project preference need not depend on unrelated inventory reads."""
+    if (
+        kind in {"preference", "constraint", "rejection"}
+        and turn.scope_type == "project"
+        and all(root.turn_id == turn.id and root.role == "user" for root in roots)
+        and not sources.has_sources
+        and not any(turn.intent_snapshot.get(key) for key in ("ui_context", "research", "vision"))
+    ):
+        key = f"project:{turn.project_id}"
+        return {key: versions[key]}
+    return versions
+
+
 def invalid_memory_audit(
     reason: MemoryAuditReason, *, previous: dict[str, object] | None = None,
 ) -> MemoryUpdateResult:
@@ -537,7 +571,7 @@ async def complete_memory(
     update_status: str, model_step: int,
 ) -> MemoryUpdateResult:
     """Validate a same-response update; the caller owns the completion transaction."""
-    audit: dict[str, object] = {"status": update_status, "previous": selected.audit}
+    audit: dict[str, object] = {"status": update_status, **memory_update_observation(selected)}
     if turn.thread_id is None:
         return invalid_memory_audit("thread_unavailable", previous=selected.audit)
     if update_status != "candidate":
@@ -651,7 +685,10 @@ async def complete_memory(
             raw = {
                 "kind": item.kind, "roots": [root.model_dump(mode="json") for root in roots],
                 "producer_invocation_id": str(invocation.id), "producer_turn_id": str(turn.id),
-                "observed_versions": entry_versions, "profile_version": profile_version,
+                "observed_versions": memory_entry_versions(
+                    entry_versions, kind=item.kind, roots=roots, turn=turn, sources=entry_sources,
+                ),
+                "profile_version": profile_version,
                 "sources": entry_sources.model_dump(mode="json"),
             }
             entry = MemoryEntry.model_validate({"id": _hash(raw), **raw})

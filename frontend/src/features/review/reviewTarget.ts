@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import type { ReviewDecisionKind, ReviewStage } from "./reviewDecisionApi";
 
 export type ReviewTargetSearch = {
@@ -76,9 +77,5 @@ export function reviewTargetHref(
   target: ReviewTarget,
   origin?: ReviewOrigin,
 ): string {
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries({ ...target, ...origin })) {
-    if (value !== undefined) query.set(key, value);
-  }
-  return `/projects/${encodeURIComponent(projectId)}/review?${query}`;
+  return projectWorkspaceHref(projectId, { ...target, ...origin, tool: "review" });
 }

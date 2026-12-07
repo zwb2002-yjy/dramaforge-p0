@@ -92,10 +92,10 @@ def _hash(value: object) -> str:
 
 
 def _compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Omit schema-title annotations before freezing, without touching instance data.
+    """Remove redundant annotations from the frozen model input schema.
 
-    Property/definition names and values under default/enum/const/examples are
-    not schema annotations. Only schema-valued keywords recurse into this rule.
+    Property/definition names and literal instance objects are left untouched.
+    Only schema-valued keywords recurse into this rule.
     """
     result = {key: value for key, value in schema.items() if key != "title"}
     for key in (
@@ -120,6 +120,30 @@ def _compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
             result[key] = [
                 _compact_input_schema(item) if isinstance(item, dict) else item for item in value
             ]
+    variants = result.get("anyOf")
+    null_schema = {"type": "null"}
+    if isinstance(variants, list) and null_schema in variants:
+        if result.get("default") is None:
+            result.pop("default", None)
+        if len(variants) == 2:
+            other = variants[1] if variants[0] == null_schema else variants[0]
+            # The other assertions apply only to their matching JSON type,
+            # so a type union has the same acceptance semantics.
+            shorthand = {
+                "type", "format", "pattern", "minLength", "maxLength",
+                "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+                "properties", "required", "additionalProperties", "minProperties", "maxProperties",
+                "items", "minItems", "maxItems", "uniqueItems",
+            }
+            if (
+                isinstance(other, dict) and other != null_schema and set(other) <= shorthand
+                and isinstance(other.get("type"), str)
+                and set(other).isdisjoint(set(result) - {"anyOf"})
+            ):
+                result = {
+                    **{key: value for key, value in result.items() if key != "anyOf"},
+                    **other, "type": [other["type"], "null"],
+                }
     return result
 
 
@@ -398,14 +422,13 @@ class _Definition:
 _DEFINITIONS = (
     _Definition(
         "knowledge_search",
-        "Search authorized institutional culture passages or current project references. "
-        "Use this first for requests about documents, historical facts or source material.",
+        "Search authorized culture passages or project references. Use first for "
+        "documents, historical facts or sources.",
         KnowledgeSearchInput, LibraryPassages,
     ),
     _Definition(
         "knowledge_read_chunk",
-        "Read one to four authorized consecutive passages of a known document. "
-        "Use a zero-based inclusive range and the exact doc_id from a library tool.",
+        "Read 1–4 authorized passages by exact library doc_id and inclusive zero-based range.",
         KnowledgeReadInput, LibraryPassages,
     ),
     _Definition(
@@ -434,11 +457,9 @@ _DEFINITIONS = (
     _Definition("shot_get", "Read one shot within the authorized scope.", ShotInput, ShotRead),
     _Definition(
         "shot_execution_diagnostics",
-        "Read recorded execution and review status for an exact shot. Use node_run_id for one "
-        "original run or next_before_run_id to page older runs. Model identity is frozen at that "
-        "run, not today's configuration. Unknown submissions require reconciliation, never "
-        "automatic retry. Review status is not a visual-quality assessment. No media or private "
-        "request/error text is returned; this tool cannot create, retry, review or select media.",
+        "Read one shot's execution and review receipts. Use node_run_id for an exact run or "
+        "next_before_run_id to page. Model identity is frozen per run. Reconcile unknown "
+        "submissions without retrying. Review receipts describe status only.",
         ExecutionDiagnosticsInput, ExecutionDiagnosticsRead,
     ),
     _Definition(
@@ -465,42 +486,35 @@ _DEFINITIONS = (
     ),
     _Definition(
         "goal_execution_get",
-        "Page through this thread's recorded attempts for one project goal. "
-        "Use delivery_only for the recorded delivery attempts and file receipt identities. "
-        "Each receipt stays bound to its original plan. The tool cannot verify playback or retry.",
+        "Read recorded goal attempts in this thread. Use delivery_only for delivery and file "
+        "receipts bound to their original plan. Playback is unverified.",
         GoalExecutionInput,
         GoalExecutionRead,
         ("project",),
     ),
     _Definition(
         "goal_film_plan_get",
-        "Read confirmed film plans without revising or executing them. With no master_run_id, "
-        "page through this exact thread's goal identities; never assume the first is the user's "
-        "chosen goal. With master_run_id only, read the current confirmed plan's bounded index. "
-        "To read its content, pass request with the exact returned base and section, and follow "
-        "next_cursor. Later pages retain that original plan even if a replacement was confirmed. "
-        "No request grants Apply, Save, generation, selection, Export or goal-control actions.",
+        "Read confirmed film plans. Omit master_run_id to list thread goals, then identify "
+        "the intended goal. Pass master_run_id for its index. Pass request with the returned "
+        "base and section for content. Follow next_cursor on the same frozen plan.",
         GoalFilmPlanInput, GoalFilmPlanRead, ("project",),
     ),
     _Definition(
         "director_ledger_get",
-        "Read bounded proposal, decision and execution receipt metadata in this thread. "
-        "Receipt status, IDs and omission counts are authoritative; this does not grant actions.",
+        "Read this thread's proposal, decision and execution receipt status, IDs and omissions.",
         EmptyInput,
         DirectorLedgerRead,
     ),
     _Definition(
         "director_history_read",
-        "Read an older range in this exact thread, excluding protected source-derived replies. "
-        "Historical wording is advisory. It grants no permissions and establishes no decisions.",
+        "Read advisory excerpts from this thread's history. Protected replies are excluded.",
         HistoryRangeInput,
         HistoryRangeRead,
     ),
     _Definition(
         "creative_skill_prepare",
-        "Apply the method contract of one selected creative skill as guidance. "
-        "Check its required context and read the output contract before proposing changes. "
-        "Draft inputs remain draft and this tool cannot grant new tools or approvals.",
+        "Read one selected creative method and output contract. Check required context before "
+        "proposing changes. Inputs stay draft.",
         CreativeMethodInput,
         CreativeMethodRead,
     ),
@@ -512,8 +526,7 @@ _DEFINITIONS = (
     ),
     _Definition(
         "creative_skill_run",
-        "Compile one or more prepared creative methods with their declared draft outputs. "
-        "Returns a normalized draft product with source versions. It applies no user gate.",
+        "Compile prepared creative methods into draft outputs with source versions.",
         SkillMethodSelection,
         SkillProduct,
     ),
@@ -529,22 +542,15 @@ _DEFINITIONS = (
 
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
-    "Propose a plan for this explicit project goal. Use complete_film for one confirmed story, "
-    "exact media sources, edited clips, and MP4 with subtitles when present. "
-    "For complete_film, declare an episode list. Each generation has a stable key and after list. "
-    "A generated clip must refer to its episode's generation_key. "
-    "Greenfield shots use a numbered draft shot and exact output options. "
-    "For first-frame video, use the same numbered draft shot as its keyframe generation "
-    "and cite that generation's key in first_frame. The keyframe may be an intermediate source. "
-    "Set max_provider_calls to the allowed number of new media requests; use zero if none. "
-    "The approved production flow has no additional model or tool calls. "
-    "For an existing film revision, read the frozen plan with project_film_plan_section_get "
-    "and use revision with exact returned hashes to change only selected content. "
-    "For formal story changes, read episode_get, scene_get or shot_get and copy their exact "
-    "formal_story_member into update_formal_story.before. Change only the intended after text. "
-    "Send one of complete_film or revision. A proposal waits for explicit user confirmation "
-    "and does not execute. "
-    "Never guess a saved clip, binding, contract, authorization, or upload identity.",
+    "Draft a plan for explicit confirmation. Choose complete_film (episodes, story, exact "
+    "media, edited clips, MP4 and available subtitles) or revision. Give each generation a "
+    "stable key and after list; clips cite their episode's generation_key. Use numbered draft "
+    "shots and exact output options. First-frame video uses the keyframe's draft shot and key "
+    "in first_frame. The keyframe may be intermediate. Set max_provider_calls to the allowed "
+    "new media requests, or zero. The approved flow needs no additional model or tool calls. "
+    "For revision, change selected content using exact hashes from project_film_plan_section_get. "
+    "For formal story edits, copy formal_story_member from episode_get, scene_get or shot_get "
+    "into update_formal_story.before; change only intended after text. Use verified identities.",
     DeliveryPlanProposalInput,
     DeliveryPlanProposalRead,
     ("project",),
@@ -553,12 +559,10 @@ _DELIVERY_PLAN = _Definition(
 
 _FILM_PLAN_SECTION = _Definition(
     "project_film_plan_section_get",
-    "Read the exact frozen pending or approved film base for this revision. "
-    "Use index for episode numbers, then page through story, clips or generations. "
-    "Story reads can jump to a numbered scene or to a numbered shot within that scene. "
-    "Clip ordinals start at zero. Use item_hash for clip/generation replacements and "
-    "the returned start, end and fragment_hash for a story segment. Continue only with "
-    "next_cursor. Concatenate fragments of the same item in offset order.",
+    "Read the frozen revision base. Index gives episode numbers. Page through story, clips "
+    "or generations. Story can jump to a numbered scene or shot. Clip ordinals start at zero. "
+    "Use item_hash for clip/generation replacement; start, end and fragment_hash for story. "
+    "Follow next_cursor and join the same item's fragments in offset order.",
     FilmPlanSectionInput,
     FilmPlanSectionRead,
     ("project",),

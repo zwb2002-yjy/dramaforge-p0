@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -65,6 +66,41 @@ class FakeTools:
 
 async def _allow() -> None:
     return None
+
+
+async def test_independent_reads_overlap_and_messages_keep_requested_order() -> None:
+    second_started = asyncio.Event()
+    completion_order: list[str] = []
+    calls = [
+        _call("project_get", "read-project"),
+        _call("shot_get", "read-shot"),
+        _call("shot_prompt_propose", "propose"),
+    ]
+    model = FakeModel([
+        AgentModelResponse(tool_calls=calls),
+        AgentModelResponse(text="已读取"),
+    ])
+
+    async def tool(call: AgentToolCall, step: int) -> dict[str, Any]:
+        if call.call_id == "read-project":
+            async with asyncio.timeout(2):
+                await second_started.wait()
+        elif call.call_id == "read-shot":
+            second_started.set()
+        else:
+            assert completion_order == ["read-shot", "read-project"]
+        completion_order.append(call.call_id)
+        return {"call_id": call.call_id, "ok": True, "data": {}}
+
+    harness = DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        parallel_reads=frozenset(call.name for call in calls),
+    )
+    state = await harness.run(messages=_inputs(), checkpoint_key="parallel-read-order")
+    assert state["stop_reason"] == "completed"
+    assert [message.tool_call_id for message in model.inputs[1] if message.role == "tool"] == [
+        "read-project", "read-shot", "propose",
+    ]
 
 
 def _inputs(content: str = "读取当前项目后回答。") -> list[AgentMessage]:

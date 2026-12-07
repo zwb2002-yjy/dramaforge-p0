@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ResonanceStage } from "../../src/features/resonance/ResonanceStage";
+import { SceneDiscussionStage } from "../../src/features/director/SceneDiscussionStage";
 import type { ShotLite } from "../../src/features/shots/api";
 import type { BindingLite } from "../../src/features/scenes/api";
 
@@ -36,7 +36,7 @@ const identity: BindingLite = {
   version: 1,
 };
 
-describe("ResonanceStage", () => {
+describe("SceneDiscussionStage", () => {
   it("takes only explicitly focused identity references to the project director", () => {
     const onDiscussionContext = vi.fn();
     const onOpenDirector = vi.fn();
@@ -44,7 +44,7 @@ describe("ResonanceStage", () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <ResonanceStage
+        <SceneDiscussionStage
           projectId="project-a"
           shots={[shot]}
           selectedShotId={shot.id}
@@ -57,7 +57,7 @@ describe("ResonanceStage", () => {
           onOpenDirector={onOpenDirector}
         >
           作品
-        </ResonanceStage>
+        </SceneDiscussionStage>
       </QueryClientProvider>,
     );
     expect(screen.queryByRole("button", { name: "关注身份参考：温室" })).not.toBeInTheDocument();
@@ -74,7 +74,7 @@ describe("ResonanceStage", () => {
 
   it("does not invent an Agent or accept an intent when no shot exists", () => {
     render(
-      <ResonanceStage
+      <SceneDiscussionStage
         projectId="project-a"
         shots={[]}
         selectedShotId={null}
@@ -82,7 +82,7 @@ describe("ResonanceStage", () => {
         onDiscussionContext={vi.fn()}
       >
         空场景
-      </ResonanceStage>,
+      </SceneDiscussionStage>,
     );
     expect(screen.queryByLabelText("当前镜头身份参考")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();

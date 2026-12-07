@@ -283,7 +283,12 @@ export function StudioOverview({
             <div className="studio-overview-actions">
               <Button onClick={focusProjectDirector}>和导演讨论</Button>
               {noShots && !hasStory && !hasAssets && story.isSuccess && assets.isSuccess && (
-                <ActionLink tone="ghost" to="/projects/$projectId/files" params={{ projectId }}>
+                <ActionLink
+                  tone="ghost"
+                  to="/projects/$projectId"
+                  params={{ projectId }}
+                  search={{ tool: "materials" }}
+                >
                   加入项目资料
                 </ActionLink>
               )}
@@ -342,9 +347,10 @@ export function StudioOverview({
           {selected && shot && (
             <ActionLink
               tone="ghost"
-              to="/projects/$projectId/review"
+              to="/projects/$projectId"
               params={{ projectId }}
               search={{
+                tool: "review",
                 shotId: shot.id,
                 artifactId: selected.artifactId,
                 stage: video ? "formal_video" : "formal_keyframe",
@@ -380,15 +386,20 @@ export function StudioOverview({
         {project.creative_goal && <p>{project.creative_goal}</p>}
         {noShots && !overviewPending && (hasStory || hasAssets) && (
           <div className="studio-overview-actions">
-            <ActionLink tone="ghost" to="/projects/$projectId/files" params={{ projectId }}>
+            <ActionLink
+              tone="ghost"
+              to="/projects/$projectId"
+              params={{ projectId }}
+              search={{ tool: "materials" }}
+            >
               加入项目资料
             </ActionLink>
             {hasStory && (
               <ActionLink
                 tone="ghost"
-                to="/projects/$projectId/script"
+                to="/projects/$projectId"
                 params={{ projectId }}
-                search={{}}
+                search={{ tool: "script" }}
               >
                 查看故事剧本
               </ActionLink>
@@ -396,9 +407,9 @@ export function StudioOverview({
             {hasAssets && (
               <ActionLink
                 tone="ghost"
-                to="/projects/$projectId/assets"
+                to="/projects/$projectId"
                 params={{ projectId }}
-                search={{}}
+                search={{ tool: "assets" }}
               >
                 查看项目素材
               </ActionLink>

@@ -198,10 +198,10 @@ export async function exerciseContextualDirector(
   };
   await expect(page.getByText("补齐动作因果", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/检测到该镜头包含主角/)).toHaveCount(0);
-  const target = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_ID}&tool=director`;
+  const target = `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SHOT_ID}`;
   expect(writes()).toHaveLength(0);
   await openSceneWithWorkspace(page, target);
-  await expect(page).toHaveURL(new RegExp(`${SCENE_ID}\\?shotId=${SHOT_ID}&tool=director$`));
+  await expect(page).toHaveURL(target);
   await expect(page.getByTestId("scene-workspace")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("shot-design-panel")).toHaveAttribute("data-shot-id", SHOT_ID);
   await expect(page.getByTestId("request-shot-director-suggestion")).toBeVisible();

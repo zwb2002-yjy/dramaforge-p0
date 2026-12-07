@@ -4,7 +4,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { routeTree } from "../../src/routeTree.gen";
-import { queryKeys } from "../../src/lib/queryKeys";
+import { getRememberedProjectPath } from "../../src/lib/navigationPreferences";
+
+vi.mock("../../src/features/director/ProjectWorkbench", () => ({
+  ProjectWorkbench: () => <section data-testid="project-workspace" />,
+}));
 
 function json(body: unknown): Promise<Response> {
   return Promise.resolve(
@@ -39,7 +43,13 @@ function mockFetch() {
     if (url.includes("/workspace-state")) return json({ state: { last_view: "production" } });
     if (url.endsWith("/shots")) return json([]);
     if (url.endsWith("/opencut-manifest")) return json({ tracks: [] });
-    if (url.includes("/projects/project-1")) return json({ id: "project-1", name: "作品" });
+    if (url.includes("/projects/project-1"))
+      return json({
+        id: "project-1",
+        name: "作品",
+        workspace_id: "workspace-1",
+        aspect_ratio: "16:9",
+      });
     return json({});
   });
 }
@@ -63,83 +73,52 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it("waits for an expired recovery cache read and keeps the overview available, then recovers only on request", async () => {
-  const fetchMock = mockFetch();
-  const baseFetch = fetchMock.getMockImplementation()!;
-  let failRead!: () => void;
-  const failedRead = new Promise<Response>((resolve) => {
-    failRead = () =>
-      resolve(new Response(JSON.stringify({ detail: "restore failed" }), { status: 500 }));
-  });
-  fetchMock.mockImplementation((input, init) => {
-    if (String(input).endsWith("/workspace-state") && init?.method !== "PATCH") {
-      return failedRead;
-    }
-    return baseFetch(input, init);
-  });
-  const router = renderAt("/projects/project-1", (client) =>
-    client.setQueryData(
-      queryKeys.workspace.state("project-1"),
-      { state: { last_view: "production" } },
-      { updatedAt: Date.now() - 31_000 },
+it("remembers the canonical project location and excludes the settings drawer", async () => {
+  mockFetch();
+  renderAt("/projects/project-1?sceneId=scene-1&shotId=shot-1&settings=account");
+  await screen.findByTestId("project-workspace");
+  await vi.waitFor(() =>
+    expect(getRememberedProjectPath("project-1")).toBe(
+      "/projects/project-1?sceneId=scene-1&shotId=shot-1",
     ),
   );
-  await screen.findByRole("region", { name: "项目概览" });
-  expect(screen.queryByRole("link", { name: "继续上次工作" })).not.toBeInTheDocument();
-  failRead();
-  expect(await screen.findByText("无法读取上次位置", { exact: true })).toBeInTheDocument();
-  fetchMock.mockImplementation(baseFetch);
-  fireEvent.click(screen.getByRole("button", { name: "重试读取上次位置" }));
-  expect(await screen.findByRole("link", { name: "继续上次工作" })).toHaveAttribute(
-    "href",
-    "/projects/project-1/production",
-  );
-  expect(router.state.location.pathname).toBe("/projects/project-1");
 });
 
-/**
- * Regression guard for the permanent L1 entries: leaving a Project route for
- * Settings must not be replaced by the Project's last-view restoration, which
- * used to fire while the outgoing route was still mounted.
- */
-it("keeps the Settings entry reachable from a Project route", async () => {
-  mockFetch();
-  const router = renderAt("/projects/project-1/production");
-  await screen.findByTestId("production-mode");
-
-  fireEvent.click(screen.getByRole("link", { name: "平台设置" }));
-
-  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/models"));
-  expect(await screen.findByTestId("model-settings-page")).toBeInTheDocument();
-});
-
-it("keeps the Project Lobby entry reachable from a Project route", async () => {
-  mockFetch();
-  const router = renderAt("/projects/project-1/production");
-  await screen.findByTestId("production-mode");
-
-  fireEvent.click(screen.getByRole("link", { name: /DramaForge 机构版/ }));
-
+it("keeps an explicit lobby navigation independent of a pending project transition", async () => {
+  const fetchMock = mockFetch();
+  const original = fetchMock.getMockImplementation()!;
+  let finishRead!: () => void;
+  let beginRead!: () => void;
+  const requestStarted = new Promise<void>((resolve) => {
+    beginRead = resolve;
+  });
+  const response = new Promise<Response>((resolve) => {
+    finishRead = () =>
+      resolve(Response.json({ id: "project-1", name: "作品", workspace_id: "workspace-1" }));
+  });
+  fetchMock.mockImplementation((input, init) => {
+    if (String(input).endsWith("/api/v1/projects/project-1")) {
+      beginRead();
+      return response;
+    }
+    return original(input, init);
+  });
+  const router = renderAt("/projects/project-1");
+  await requestStarted;
+  fireEvent.click(screen.getByRole("link", { name: "项目大厅" }));
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
+  finishRead();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
 });
 
-it("opens the overview and resumes the saved view only when selected", async () => {
-  mockFetch();
-  const router = renderAt("/projects/project-1");
-  const resume = await screen.findByRole("link", { name: "继续上次工作" });
-  expect(router.state.location.pathname).toBe("/projects/project-1");
-  expect(resume).toHaveAttribute("href", "/projects/project-1/production");
-  fireEvent.click(resume);
-  await screen.findByTestId("production-mode");
-  expect(router.state.location.pathname).toBe("/projects/project-1/production");
-});
-
-it("returns to the overview without remounting and offers the most recently visited view", async () => {
-  mockFetch();
-  const router = renderAt("/projects/project-1/script");
-  await screen.findByTestId("project-script-page");
-  await router.navigate({ to: "/projects/$projectId", params: { projectId: "project-1" } });
-  const resume = await screen.findByRole("link", { name: "继续上次工作" });
-  expect(router.state.location.pathname).toBe("/projects/project-1");
-  expect(resume).toHaveAttribute("href", "/projects/project-1/script");
+it("keeps the old browser URLs out of production routes", () => {
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  expect(Object.keys(router.routesByPath).sort()).toEqual([
+    "/",
+    "/knowledge",
+    "/projects/$projectId",
+  ]);
 });

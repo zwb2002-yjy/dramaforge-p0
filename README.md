@@ -62,4 +62,6 @@ python scripts/maintenance_cold_backup.py --project <project> --compose-file <co
 
 Full 从干净候选运行，覆盖后端静态检查、单测、PostgreSQL 迁移与集成、API 同步、前端构建、Playwright 和隔离的 LiteLLM 验证。质量环境使用测试凭证。证据写入忽略的 tmp 目录，发布证据绑定候选提交。
 
+Full 与机构单项浏览器检查分别在 `summary.json` 的 `product_checks` 和 `environment_probes` 记录产品结果与环境读数。可用内存低于 2048 MiB 时暂缓启动浏览器。一次重试后仍无法验证，返回 `inconclusive`（退出码 75），可独立执行的 Full 产品检查继续。只有所有产品检查完成且通过，Full 才通过发布门。
+
 开发约定见 [AGENTS](AGENTS.md)，产品和数据边界见[架构](docs/ARCHITECTURE.md)。DramaForge 使用 [Apache License 2.0](LICENSE)。[贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md)

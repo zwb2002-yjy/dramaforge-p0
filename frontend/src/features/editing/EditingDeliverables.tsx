@@ -41,6 +41,13 @@ export function EditingDeliverables({
   film: FinalFilmRead | null;
   currentVersion?: number;
 }) {
+  const assertions = film?.ffprobe?.assertions;
+  const verification =
+    assertions && typeof assertions === "object" && !Array.isArray(assertions) ? assertions : null;
+  const subtitlesBurned =
+    verification && "burned_subtitles" in verification
+      ? verification.burned_subtitles === true
+      : false;
   return (
     <section className="editing-deliverables" aria-label={copy.region}>
       {film && (
@@ -67,6 +74,8 @@ export function EditingDeliverables({
             key={`${projectId}:${film.artifact_id}`}
             projectId={projectId}
             artifactId={film.artifact_id}
+            subtitleArtifactId={film.subtitle_artifact_id}
+            subtitlesBurned={subtitlesBurned}
           />
           <div className="editing-film-downloads">
             <ExternalLink
@@ -120,14 +129,11 @@ export function EditingDeliverables({
                   : []),
                 {
                   label: copy.assertions,
-                  value:
-                    film.ffprobe?.assertions &&
-                    typeof film.ffprobe.assertions === "object" &&
-                    !Array.isArray(film.ffprobe.assertions)
-                      ? Object.entries(film.ffprobe.assertions)
-                          .map(([key, value]) => `${key}=${String(value)}`)
-                          .join(" · ")
-                      : copy.unavailable,
+                  value: verification
+                    ? Object.entries(verification)
+                        .map(([key, value]) => `${key}=${String(value)}`)
+                        .join(" · ")
+                    : copy.unavailable,
                 },
               ]}
             />

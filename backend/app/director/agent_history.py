@@ -27,11 +27,29 @@ from app.director.agent_sources import (
 )
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.turn_models import DirectorTurn
+from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, NotFoundError
 
 
 class AgentHistoryInvalid(ValueError):
     reason = "history_invalid"
+
+
+def history_scan_groups(context_bytes: int, model: TextContextContract) -> int:
+    """Bound the database scan before fitting actual complete groups to the prompt."""
+    candidate_bytes = context_bytes
+    if model.max_input_tokens is not None:
+        candidate_bytes = min(candidate_bytes, model.max_input_tokens * 3)
+    if model.context_window_tokens is not None:
+        input_tokens = max(0, model.context_window_tokens - model.reserved_output_tokens)
+        candidate_bytes = min(candidate_bytes, input_tokens * 3)
+    return min(20, candidate_bytes // (4 * 1024))
+
+
+def frozen_history_scan(snapshot: dict[str, object]) -> int:
+    selection = snapshot.get("history_selection")
+    recorded = selection.get("max_turn_groups") if isinstance(selection, dict) else None
+    return recorded if type(recorded) is int and 0 <= recorded <= 20 else 4
 
 
 @dataclass(frozen=True)

@@ -18,8 +18,6 @@ talks to it over HTTP.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import logging
 from typing import Any
@@ -40,6 +38,7 @@ from app.providers.contracts.text import (
     TextContextContract,
     TextGenerateRequest,
     TextToolCall,
+    openai_chat_message,
     text_request_hash,
 )
 from app.providers.errors import ProviderError
@@ -380,7 +379,6 @@ class LiteLLMModelAdapter:
         messages: list[dict[str, Any]] = []
         image_bytes = image_count = 0
         for message in request.messages:
-            item: dict[str, Any] = {"role": message.role, "content": message.content}
             if message.media_parts:
                 from app.providers.errors import InvalidOptionCombinationError
 
@@ -391,7 +389,6 @@ class LiteLLMModelAdapter:
                     raise InvalidOptionCombinationError(
                         "the selected contract cannot receive images"
                     )
-                parts: list[dict[str, object]] = [{"type": "text", "text": message.content or ""}]
                 for part in message.media_parts:
                     png = part.get_secret_value()
                     image_count += 1
@@ -402,25 +399,7 @@ class LiteLLMModelAdapter:
                         or not png.startswith(b"\x89PNG\r\n\x1a\n")
                     ):
                         raise InvalidOptionCombinationError("invalid or oversized image input")
-                    if preview:
-                        parts.append(
-                            {
-                                "type": "image",
-                                "sha256": hashlib.sha256(png).hexdigest(),
-                                "byte_size": len(png),
-                            }
-                        )
-                    else:
-                        url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-                        parts.append({"type": "image_url", "image_url": {"url": url}})
-                item["content"] = parts
-            if message.tool_calls:
-                item["tool_calls"] = [call.model_dump(mode="json") for call in message.tool_calls]
-            if message.tool_call_id is not None:
-                item["tool_call_id"] = message.tool_call_id
-            if message.name is not None:
-                item["name"] = message.name
-            messages.append(item)
+            messages.append(openai_chat_message(message, preview=preview))
         payload: dict[str, Any] = {
             "messages": messages,
         }

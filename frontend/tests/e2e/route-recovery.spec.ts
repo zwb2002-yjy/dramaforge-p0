@@ -7,11 +7,13 @@ test("a failed route module has Chinese recovery and an explicit reload preserve
 }) => {
   await installProfessionalMock(page);
   await page.addInitScript(() => sessionStorage.setItem("route-proof-draft", "retained"));
-  await page.route("**/src/routes/production-page.tsx*", (route) => route.abort("failed"));
-  await page.goto(`/projects/${PROJECT_ID}/production`);
+  await page.route("**/src/features/production/ProductionWorkspace.tsx*", (route) =>
+    route.abort("failed"),
+  );
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("route-error")).toBeVisible();
   await expect(page.getByRole("button", { name: "重新加载页面", exact: true })).toBeVisible();
-  await page.unroute("**/src/routes/production-page.tsx*");
+  await page.unroute("**/src/features/production/ProductionWorkspace.tsx*");
   await page.getByRole("button", { name: "重新加载页面", exact: true }).click();
   await expect(page.getByTestId("production-mode")).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem("route-proof-draft"))).toBe("retained");

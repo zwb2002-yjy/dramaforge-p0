@@ -148,15 +148,7 @@ class ResolvedAgentTextModel:
         self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
         images: tuple[bytes, ...] = (), estimate_context: bool = False,
     ) -> PreparedAgentTextRequest:
-        wire = []
-        for message in messages:
-            value = message.model_dump(exclude={"tool_calls"}, exclude_none=True)
-            if message.tool_calls:
-                value["tool_calls"] = [{
-                    "id": call.call_id, "type": "function",
-                    "function": {"name": call.name, "arguments": canonical_json(call.arguments)},
-                } for call in message.tool_calls]
-            wire.append(TextMessage.model_validate(value))
+        wire = agent_chat_messages(messages)
         if images:
             current = next((m for m in reversed(wire) if m.role == "user"), None)
             if current is None:
@@ -227,6 +219,19 @@ class ResolvedAgentTextModel:
             "reported_cost": reported_cost,
             "stop_reason": metadata.get("stop_reason"),
         })
+
+
+def agent_chat_messages(messages: list[AgentMessage]) -> list[TextMessage]:
+    wire = []
+    for message in messages:
+        value = message.model_dump(exclude={"tool_calls"}, exclude_none=True)
+        if message.tool_calls:
+            value["tool_calls"] = [{
+                "id": call.call_id, "type": "function",
+                "function": {"name": call.name, "arguments": canonical_json(call.arguments)},
+            } for call in message.tool_calls]
+        wire.append(TextMessage.model_validate(value))
+    return wire
 
 
 async def resolve_agent_text_model(

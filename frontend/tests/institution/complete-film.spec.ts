@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
 
 import type { components } from "../../src/shared/api/generated";
@@ -140,7 +140,7 @@ async function verifyDelivery(
   }
   await expect(delivery.getByRole("link", { name: "查看本集成片与剪辑" })).toHaveAttribute(
     "href",
-    `/projects/${job.project_id}/edit?sessionId=${job.edit_session_id}`,
+    `/projects/${job.project_id}?tool=editing&sessionId=${job.edit_session_id}`,
   );
 
   const [mp4, srt] = await Promise.all([
@@ -180,7 +180,20 @@ async function verifyDelivery(
   const testInfo = test.info();
   const mp4Path = testInfo.outputPath(`episode-${number}.mp4`);
   const srtPath = testInfo.outputPath(`episode-${number}.srt`);
-  await Promise.all([writeFile(mp4Path, videoBytes), writeFile(srtPath, subtitles)]);
+  for (const [link, path, format, expectedHash] of [
+    [mp4Link, mp4Path, "mp4", receipt.mp4_content_hash],
+    [srtLink, srtPath, "srt", receipt.srt_content_hash],
+  ] as const) {
+    const downloading = link.page().waitForEvent("download");
+    await link.click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toBe(`episode-${number}.${format}`);
+    expect(new URL(download.url()).pathname).toBe(
+      new URL((await link.getAttribute("href"))!, link.page().url()).pathname,
+    );
+    await download.saveAs(path);
+    expect(sha256(await readFile(path))).toBe(expectedHash);
+  }
   await testInfo.attach(`episode-${number}.mp4`, {
     path: mp4Path,
     contentType: "video/mp4",
@@ -212,6 +225,8 @@ for (const { projectName, workType, episodeCount, instruction } of filmCases) {
       project.workspace_id,
     );
     await page.goto(`/projects/${project.id}`);
+    const workspace = page.getByTestId("project-workspace");
+    await expect(workspace).toHaveAttribute("data-layout", "initial");
     const panel = page.getByRole("complementary", { name: "项目导演对话" });
     const conversation = panel.getByRole("region", { name: "本次制作方案与进度" });
     const confirm = conversation.getByRole("button", { name: "确认方案并持续制作", exact: true });
@@ -241,6 +256,8 @@ for (const { projectName, workType, episodeCount, instruction } of filmCases) {
       content: expect.stringContaining(instruction),
     });
     await expect(confirm).toBeVisible({ timeout: 60_000 });
+    await expect(workspace).toHaveAttribute("data-layout", "expanded");
+    await expect(page.getByRole("region", { name: "作品放映台" })).toBeVisible();
     const card = conversation.getByRole("region", { name: "完整制作方案" });
     await expect(card.getByText(`共 ${episodeCount} 集。`, { exact: false })).toBeVisible();
     await expect(card.getByText(/本次预计新增 0 次供应商操作，目标累计上限 0 次/)).toBeVisible();

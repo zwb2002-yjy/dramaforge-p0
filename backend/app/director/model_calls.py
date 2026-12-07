@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from decimal import Decimal
+from time import monotonic_ns
 from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
 
@@ -36,6 +37,7 @@ from app.director.agent_sources import (
     merge_source_bases,
     read_source_basis,
 )
+from app.director.context_metrics import context_with_usage, measure_context, turn_context_metrics
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.research_discussion import (
@@ -46,6 +48,7 @@ from app.director.research_discussion import (
 from app.director.text_transport import (
     PreparedAgentTextRequest,
     ResolvedAgentTextModel,
+    agent_chat_messages,
     director_egress_decision,
 )
 from app.director.turn_lifecycle import AgentLease, owns_agent_lease
@@ -58,6 +61,7 @@ from app.shared.vision import (
 
 if TYPE_CHECKING:
     from app.director.context_assembler import ContextAssembler
+    from app.director.stream_emitter import TurnStreamEmitter
     from app.providers.contracts.common import TextDelta
 
 
@@ -140,6 +144,15 @@ class _Submission:
     prepared_request: PreparedAgentTextRequest | None
 
 
+def _record_first_answer(invocation: DirectorInvocation, ttfb_ms: float | None) -> None:
+    measured = invocation.response_summary.get("context_metrics")
+    if isinstance(measured, dict) and ttfb_ms is not None and "ttfb_ms" not in measured:
+        invocation.response_summary = {
+            **invocation.response_summary,
+            "context_metrics": {**measured, "ttfb_ms": ttfb_ms},
+        }
+
+
 class AgentModelCalls:
     def __init__(
         self,
@@ -164,6 +177,7 @@ class AgentModelCalls:
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None = None,
         initial_sources: AgentSourceBasis,
         on_answer_delta: TextDelta | None = None,
+        stream: TurnStreamEmitter | None = None,
     ) -> AgentModelResponse:
         original_messages = (
             list(context_evidence.original_messages) if context_evidence else messages
@@ -187,7 +201,7 @@ class AgentModelCalls:
             if isinstance(outcome, _Submission):
                 return await self._generate(
                     outcome, model=model, prepared=prepared, lease=lease,
-                    turn_id=turn_id, tools=tools, on_answer_delta=on_answer_delta,
+                    turn_id=turn_id, tools=tools, on_answer_delta=on_answer_delta, stream=stream,
                 )
             try:
                 outcome.prepared_request.context_budget_receipt = (
@@ -415,10 +429,10 @@ class AgentModelCalls:
                 raise AgentHalt("context_stale") from exc
             prepared_request = None
             budget_evidence = None
+            images = tuple(frame.png for _, frame in prepared) if prepared else ()
             if isinstance(model, ResolvedAgentTextModel):
                 prepared_request = model.prepare_request(
-                    messages=messages, tools=tools,
-                    images=tuple(frame.png for _, frame in prepared) if prepared else (),
+                    messages=messages, tools=tools, images=images,
                     estimate_context=ordinary_chat and model.context_budget.mode == "strict",
                 )
                 if model.context_budget.mode == "strict":
@@ -451,8 +465,7 @@ class AgentModelCalls:
                             raise AgentHalt("context_stale") from exc
                         messages = list(projected.messages)
                         prepared_request = model.prepare_request(
-                            messages=messages, tools=tools,
-                            images=tuple(frame.png for _, frame in prepared) if prepared else (),
+                            messages=messages, tools=tools, images=images,
                             estimate_context=(
                                 isinstance(budget_evidence, dict)
                                 and budget_evidence.get("counting_mode") == "estimated"
@@ -510,6 +523,7 @@ class AgentModelCalls:
                 intent_version=turn.context_hash,
             )
             if invocation.status == "completed":
+                await self._project_model_evidence(session, turn, update_transport=False)
                 return _Replay(response=AgentModelResponse.model_validate(
                     invocation.validated_output,
                 ))
@@ -517,15 +531,49 @@ class AgentModelCalls:
                 project_id=self._sessions.project_id, invocation_id=invocation.id,
             ):
                 raise AgentHalt("unknown_submission")
+            uncompressed = None
+            if projected.omitted_history_groups:
+                original = list(projected.original_messages)
+                if isinstance(model, ResolvedAgentTextModel):
+                    uncompressed = model.prepare_request(
+                        messages=original, tools=tools, images=images,
+                    ).payload.messages
+                else:
+                    uncompressed = agent_chat_messages(original)
+            payload = prepared_request.payload if prepared_request is not None else None
+            history = turn.intent_snapshot.get("history_selection")
+            window_omissions = (
+                history.get("window_omitted_groups") if isinstance(history, dict) else None
+            )
+            measured = measure_context(
+                step=step,
+                messages=payload.messages if payload is not None else agent_chat_messages(messages),
+                tools=(payload.tools or ()) if payload is not None else tools,
+                budget=model.context_budget if isinstance(model, ResolvedAgentTextModel) else None,
+                receipt=payload.context_budget_receipt if payload is not None else None,
+                original_messages=uncompressed,
+                omitted_history_groups=projected.omitted_history_groups,
+                window_omitted_groups=window_omissions if type(window_omissions) is int else None,
+            )
+            invocation.response_summary = {
+                **invocation.response_summary, "context_metrics": measured,
+            }
             invocation_id = invocation.id
             turn.transport_status = "submission_started"
             turn.provider_cost = None
             turn.cost_status = "unknown"
             turn.step_count = step
-            turn.response_summary = {**turn.response_summary, "model_calls": step}
+            previous_context = turn.response_summary.get("context")
+            passes = previous_context.get("passes") if isinstance(previous_context, dict) else None
+            projected_passes = list(passes) if isinstance(passes, list) else []
+            projected_passes.append(context_with_usage(measured, {}))
             turn.response_summary = {
                 **turn.response_summary,
-                "context": context_summary,
+                "model_calls": step,
+                "context": {
+                    **context_summary,
+                    **turn_context_metrics(projected_passes, turn.token_usage),
+                },
                 "source_basis": sources.model_dump(mode="json"),
             }
             turn.revision += 1
@@ -545,11 +593,22 @@ class AgentModelCalls:
         turn_id: UUID,
         tools: list[dict[str, object]],
         on_answer_delta: TextDelta | None = None,
+        stream: TurnStreamEmitter | None = None,
     ) -> AgentModelResponse:
         """Call the provider for an already durable invocation; no open transaction."""
         invocation_id = submission.invocation_id
         messages = submission.messages
         prepared_request = submission.prepared_request
+        ttfb_ms: float | None = None
+        started: int
+
+        async def receive(text: str) -> None:
+            nonlocal ttfb_ms
+            if text and ttfb_ms is None:
+                ttfb_ms = (monotonic_ns() - started) / 1_000_000
+            if on_answer_delta is not None:
+                await on_answer_delta(text)
+
         # There is no open application transaction while awaiting the network.
         try:
             lease.check_heartbeat()
@@ -559,7 +618,8 @@ class AgentModelCalls:
             if prepared_request is not None:
                 model_kwargs["prepared_request"] = prepared_request
             if on_answer_delta is not None:
-                model_kwargs["on_answer_delta"] = on_answer_delta
+                model_kwargs["on_answer_delta"] = receive
+            started = monotonic_ns()
             response = await model.generate(
                 messages=messages,
                 tools=tools,
@@ -579,6 +639,7 @@ class AgentModelCalls:
                     and exc.details.get("generation_submitted") is False
                 )
             )
+            failure_metrics = None
             async with self._sessions.transaction() as session:
                 failed_turn = await self._sessions.turn(session, turn_id)
                 journal = InvocationService(session)
@@ -594,10 +655,21 @@ class AgentModelCalls:
                     await journal.mark_unknown(
                         project_id=self._sessions.project_id, invocation_id=invocation_id
                     )
+                if ttfb_ms is not None:
+                    invocation = await journal.get(
+                        project_id=self._sessions.project_id, invocation_id=invocation_id,
+                    )
+                    _record_first_answer(invocation, ttfb_ms)
                 if lease.runtime is None or await owns_agent_lease(session, failed_turn, lease):
                     failed_turn.transport_status = "failed" if known else "unknown_submission"
+                    await session.flush()
+                    failure_metrics = await self._project_model_evidence(
+                        session, failed_turn, update_transport=False,
+                    )
             if isinstance(exc, asyncio.CancelledError):
                 raise
+            if stream is not None and failure_metrics is not None:
+                await stream.context_metrics(failure_metrics)
             raise AgentHalt("model_failed" if known else "unknown_submission") from exc
         # The only retry here persists the exact response already received.
         # An ambiguous database commit must never repeat the external call.
@@ -605,8 +677,9 @@ class AgentModelCalls:
             if delay:
                 await asyncio.sleep(delay)
             try:
-                await self._record_model_response(turn_id, invocation_id, lease, response)
-                return response
+                metrics = await self._record_model_response(
+                    turn_id, invocation_id, lease, response, ttfb_ms=ttfb_ms,
+                )
             except DBAPIError as exc:
                 if (not isinstance(exc, OperationalError) and not exc.connection_invalidated
                         or delay == 2.0):
@@ -614,11 +687,16 @@ class AgentModelCalls:
             except (OSError, TimeoutError):
                 if delay == 2.0:
                     raise
+            else:
+                if stream is not None and metrics is not None:
+                    await stream.context_metrics(metrics)
+                return response
         raise AssertionError("unreachable invocation response retry")
 
     async def _record_model_response(
         self, turn_id: UUID, invocation_id: UUID, lease: AgentLease, response: AgentModelResponse,
-    ) -> None:
+        *, ttfb_ms: float | None,
+    ) -> dict[str, object] | None:
         async with self._sessions.factory() as session:
             await select_access_scope(
                 session, user_id=self._sessions.actor_id, workspace_id=self._sessions.workspace_id,
@@ -627,13 +705,14 @@ class AgentModelCalls:
             # Recovery also takes Turn before Invocation. Original evidence
             # must not acquire a Project lock or wait for the new-work fence.
             await self._sessions.turn(session, turn_id)
-            await InvocationService(session).complete(
+            invocation = await InvocationService(session).complete(
                 project_id=self._sessions.project_id,
                 invocation_id=invocation_id,
                 output=response,
                 token_usage=dict(response.usage),
                 reported_cost=response.reported_cost,
             )
+            _record_first_answer(invocation, ttfb_ms)
             await session.commit()
         try:
             async with self._sessions.transaction() as session:
@@ -641,13 +720,16 @@ class AgentModelCalls:
                     turn = await self._context.guard(session, turn_id, lease)
                 else:
                     turn = await self._sessions.turn(session, turn_id)
-                await self._project_model_evidence(session, turn)
+                return await self._project_model_evidence(session, turn)
         except (AgentHalt, NotFoundError):
             # Fenced results remain on the original invocation only.
             if lease.runtime is None:
                 raise
+        return None
 
-    async def _project_model_evidence(self, session: AsyncSession, turn: DirectorTurn) -> None:
+    async def _project_model_evidence(
+        self, session: AsyncSession, turn: DirectorTurn, *, update_transport: bool = True,
+    ) -> dict[str, object] | None:
         invocations = await InvocationService(session).list_for_turn(
             project_id=self._sessions.project_id,
             turn_id=turn.id,
@@ -660,9 +742,26 @@ class AgentModelCalls:
             turn.provider_cost = None
             turn.cost_status = "unknown"
         usage: dict[str, int] = {}
+        passes: list[tuple[int, dict[str, object]]] = []
         for invocation in invocations:
             for key, value in invocation.token_usage.items():
                 if isinstance(value, int) and not isinstance(value, bool):
                     usage[key] = usage.get(key, 0) + value
+            measures = invocation.response_summary.get("context_metrics")
+            if isinstance(measures, dict):
+                step = measures.get("step")
+                if type(step) is int:
+                    passes.append((step, context_with_usage(measures, invocation.token_usage)))
         turn.token_usage = {key: value for key, value in usage.items()}
-        turn.transport_status = "succeeded"
+        if update_transport:
+            turn.transport_status = "succeeded"
+        if not passes:
+            return None
+        passes.sort(key=lambda item: item[0])
+        metrics = turn_context_metrics([row for _, row in passes], usage)
+        projection = turn.response_summary.get("context")
+        turn.response_summary = {
+            **turn.response_summary,
+            "context": {**(projection if isinstance(projection, dict) else {}), **metrics},
+        }
+        return metrics

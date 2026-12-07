@@ -4,8 +4,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Alert } from "../components/ui";
 import { WorkstationShell } from "../components/workstation/WorkstationShell";
 import { apiGet } from "../lib/api";
+import { readSettingsSearch } from "../lib/workspaceRoutes";
 
 export const rootRoute = createRootRoute({
+  validateSearch: readSettingsSearch,
   component: RootLayout,
 });
 

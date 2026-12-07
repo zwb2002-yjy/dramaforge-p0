@@ -67,13 +67,7 @@ try {
   const result = await page.evaluate(() => globalThis.__productionRouteAudit);
   assert.equal(result.dev, false);
   assert.equal(result.production, true);
-  assert.ok(result.paths.includes("/"));
-  assert.ok(result.paths.includes("/projects/$projectId/review"));
-  assert.ok(result.paths.includes("/settings/models"));
-  assert.ok(
-    !result.paths.some((route) => route.includes("design-preview")),
-    "development route registered in production",
-  );
+  assert.deepEqual(result.paths, ["/", "/knowledge", "/projects/$projectId"]);
   console.log("[routes:production]", JSON.stringify(result));
 } finally {
   await browser.close();

@@ -52,13 +52,11 @@ test("project history recovers an expired cancellation without replay and reads 
       json: { id: "run-one", status, cancellation_requested_at: new Date().toISOString() },
     });
   });
-  // Visit account first, then use the normal SPA link to establish this
-  // session's confirmed identity before retaining an existing project's view.
-  await page.goto(
-    "/settings/account?returnTo=" + encodeURIComponent("/projects/" + PROJECT_ID + "/production"),
-  );
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&settings=account`);
   await expect(page.getByText(owner.email, { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "返回工作台" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("global-settings-drawer")).toBeHidden();
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=production`);
   await page.getByRole("button", { name: "查看任务历史与媒体结果" }).click();
   await page.getByRole("button", { name: "取消任务" }).click();
   await page.getByRole("button", { name: "返回", exact: true }).click();

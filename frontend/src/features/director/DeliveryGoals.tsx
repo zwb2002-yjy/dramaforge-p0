@@ -230,6 +230,7 @@ function GoalDetail({
   onDiscuss,
   onReviseDelivery,
   focusSection,
+  onReadyPlanChange,
 }: {
   projectId: string;
   goal: Goal;
@@ -237,6 +238,7 @@ function GoalDetail({
   onDiscuss: DiscussGoal;
   onReviseDelivery?: (target: GoalDeliveryRevision) => void;
   focusSection?: DirectorGoalFocus["section"];
+  onReadyPlanChange?: (goalId: string | null) => void;
 }) {
   const client = useQueryClient();
   const [requested, setRequested] = useState<RequestedControl | null>(null);
@@ -294,6 +296,15 @@ function GoalDetail({
     }
   }, [progressVersion, refreshPlan]);
   const plan = plans.data?.[0];
+  const readyPlanGoalId =
+    plan?.master_run_id === goal.id &&
+    plan.complete_film &&
+    (plan.decision_status === "pending" || plan.decision_status === "accepted")
+      ? goal.id
+      : null;
+  useEffect(() => {
+    onReadyPlanChange?.(readyPlanGoalId);
+  }, [onReadyPlanChange, readyPlanGoalId]);
   const canDiscuss = ["planning", "waiting", "running", "paused"].includes(goal.status);
   const delivered =
     goal.status === "succeeded" &&
@@ -788,6 +799,7 @@ export function ConversationGoalCard({
   canFocus = true,
   onDiscuss,
   onReviseDelivery,
+  onReadyPlanChange,
 }: {
   projectId: string;
   threadId: string;
@@ -796,6 +808,7 @@ export function ConversationGoalCard({
   canFocus?: boolean;
   onDiscuss: DiscussGoal;
   onReviseDelivery?: (target: GoalDeliveryRevision) => void;
+  onReadyPlanChange?: (goalId: string | null) => void;
 }) {
   const goal = useDeliveryGoal(projectId, goalId);
   const card = useRef<HTMLElement>(null);
@@ -824,7 +837,12 @@ export function ConversationGoalCard({
   )
     return null;
   return (
-    <section ref={card} tabIndex={-1} aria-label="本次制作方案与进度">
+    <section
+      ref={card}
+      className="director-action-card"
+      tabIndex={-1}
+      aria-label="本次制作方案与进度"
+    >
       <GoalDetail
         key={goal.data.id}
         projectId={projectId}
@@ -833,6 +851,7 @@ export function ConversationGoalCard({
         onDiscuss={onDiscuss}
         onReviseDelivery={onReviseDelivery}
         focusSection={focusRequest?.section}
+        onReadyPlanChange={onReadyPlanChange}
       />
     </section>
   );

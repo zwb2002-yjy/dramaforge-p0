@@ -29,7 +29,7 @@ test("review workspace persists time and image-region annotations without changi
       },
     }),
   );
-  await page.goto(`/projects/${PROJECT_ID}/review`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=review`);
   await expect(page.getByTestId("review-workspace")).toBeVisible();
   const player = page.getByLabel("正式视频审片播放器");
   const discussionPreview = page.locator("#project-chat-rail .studio-context-card video");
@@ -217,7 +217,7 @@ test("repair preview requires explicit execution and explicit completion", async
     await route.fallback();
   });
 
-  await page.goto(`/projects/${PROJECT_ID}/review`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=review`);
   await page.getByTestId("review-open-repair").click();
   await expect(page.getByTestId("repair-active")).toHaveAttribute(
     "data-next-action",

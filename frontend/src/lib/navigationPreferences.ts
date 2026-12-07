@@ -1,24 +1,8 @@
+import { projectWorkspaceHref, readProjectSearch } from "./workspaceRoutes";
+
 const SELECTED_WORKSPACE_STORAGE_KEY = "dramaforge.selected-workspace-id";
 const LAST_PROJECT_STORAGE_KEY = "dramaforge.last-project-id";
 export const SELECTED_WORKSPACE_CHANGED_EVENT = "dramaforge:selected-workspace-changed";
-
-export function validateSettingsReturnTo(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.includes("\\")) return undefined;
-  if (
-    !/^(\/(?:\?[^#]*)?|\/projects\/[^/?#]+(?:\/(?:script|assets|production|review|edit|scenes)(?:\/[^/?#]+)?)?(?:\?[^#]*)?)(?:#.*)?$/.test(
-      value,
-    )
-  )
-    return undefined;
-  if (
-    value
-      .split(/[?#]/)[0]
-      .split("/")
-      .some((part) => part === "." || part === ".." || /%/i.test(part))
-  )
-    return undefined;
-  return value;
-}
 
 function readStorage(storage: Storage, key: string): string | null {
   try {
@@ -87,20 +71,26 @@ export function setRememberedProjectId(projectId: string | null): void {
   writeNavigationPreference(LAST_PROJECT_STORAGE_KEY, projectId);
 }
 
+function canonicalProjectLocation(projectId: string, value: string | null): string | null {
+  const projectPath = projectWorkspaceHref(projectId);
+  if (!value?.startsWith(projectPath + "?")) return null;
+  const query = value.slice(projectPath.length + 1);
+  if (query.includes("#")) return null;
+  const search = readProjectSearch(Object.fromEntries(new URLSearchParams(query)));
+  const normalized = projectWorkspaceHref(projectId, search);
+  return normalized === projectPath ? null : normalized;
+}
+
 export function getRememberedProjectPath(projectId: string): string | null {
-  const path = readNavigationPreference(`dramaforge.project-path:${projectId}`);
-  const prefix = `/projects/${projectId}/`;
-  if (!path?.startsWith(prefix) || !validateSettingsReturnTo(path)) return null;
-  const suffix = path.split(/[?#]/)[0].slice(prefix.length);
-  return /^(script|assets|production|review|edit|scenes|scenes\/[^/?#]+)$/.test(suffix) &&
-    !suffix.includes("..")
-    ? path
-    : null;
+  return canonicalProjectLocation(
+    projectId,
+    readNavigationPreference(`dramaforge.project-path:${projectId}`),
+  );
 }
 
 export function rememberProjectPath(projectId: string, path: string): void {
-  if (!path.startsWith(`/projects/${projectId}/`) || !validateSettingsReturnTo(path)) return;
-  writeNavigationPreference(`dramaforge.project-path:${projectId}`, path);
+  const normalized = canonicalProjectLocation(projectId, path);
+  if (normalized) writeNavigationPreference(`dramaforge.project-path:${projectId}`, normalized);
 }
 
 export function forgetProject(projectId: string): void {

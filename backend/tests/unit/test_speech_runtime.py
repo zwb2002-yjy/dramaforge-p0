@@ -157,7 +157,8 @@ async def test_adapter_decodes_json_audio_and_rejects_http_errors():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", ["unchanged", "project_default", "connection", "policy", "destination", "unbound"]
+    "change",
+    ["unchanged", "project_default", "connection", "policy", "destination", "unbound", "cloud"],
 )
 async def test_send_uses_confirmed_destination_and_current_policy(session, monkeypatch, change):
     from app.access.models import Workspace
@@ -169,6 +170,8 @@ async def test_send_uses_confirmed_destination_and_current_policy(session, monke
     from tests.fixtures.final_film_seed import _seed_renderable_final_film
 
     project, user, *_ = await _seed_renderable_final_film(session)
+    policy = ProjectDataPolicy(session, actor=user, project=project)
+    await policy.set_allow_external_cloud(allow_external_cloud=True)
     spec = await freeze_project_voice(session, project_id=project.id, director_state={})
     assert spec.connection_revision_id is not None
     binding = await session.get(ProviderModelBinding, spec.binding_id)
@@ -184,7 +187,7 @@ async def test_send_uses_confirmed_destination_and_current_policy(session, monke
     elif change == "connection":
         connection.base_url = "https://changed.invalid"
     elif change == "policy":
-        await ProjectDataPolicy(session, actor=user, project=project).put(
+        await policy.put(
             expected_revision=0,
             mode="local_only",
             allowed_destination_revision_ids=[],
@@ -201,6 +204,8 @@ async def test_send_uses_confirmed_destination_and_current_policy(session, monke
         )
     elif change == "unbound":
         spec = spec.model_copy(update={"connection_revision_id": None})
+    elif change == "cloud":
+        await policy.set_allow_external_cloud(allow_external_cloud=False)
     await session.commit()
     seen = []
 
@@ -224,6 +229,8 @@ async def test_send_uses_confirmed_destination_and_current_policy(session, monke
         await send()
         assert seen == ["speech.example"]
     else:
-        with pytest.raises(ProviderNotConfiguredError):
+        with pytest.raises(ProviderNotConfiguredError) as refused:
             await send()
+        if change == "cloud":
+            assert refused.value.message == "EGRESS_EXTERNAL_CLOUD_DISABLED"
         assert seen == []

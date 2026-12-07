@@ -9,7 +9,7 @@ import {
 } from "../../features/model-controls/api";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
-import { Alert, Button, Card, ExternalLink, Field, Input, Select } from "../ui";
+import { ActionLink, Alert, Button, Card, Field, Input, Select } from "../ui";
 import { literalLabel, parameterLabel } from "./modelKnowledge";
 
 const PURPOSES = [
@@ -225,12 +225,13 @@ export function MediaConfigSection({
       )}
       {bindings.isSuccess && !bindings.data.some((item) => item.enabled) && (
         <p>
-          <ExternalLink
-            type="link"
-            href={`/settings/models?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`}
+          <ActionLink
+            to="/projects/$projectId"
+            params={{ projectId }}
+            search={(previous) => ({ ...previous, settings: "models", settingsProject: undefined })}
           >
             前往平台模型设置接入服务
-          </ExternalLink>
+          </ActionLink>
         </p>
       )}
       <div className="toolbar">

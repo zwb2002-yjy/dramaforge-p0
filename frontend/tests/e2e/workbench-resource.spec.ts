@@ -1,8 +1,62 @@
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 import { PROJECT_ID, SCENE_ID } from "./professional-mocks";
 import { installShotJourneyMock } from "./shot-journey-mocks";
+
+test.describe.configure({ retries: 0 });
+
+async function measureSelection(card: Locator, shotNumber: number) {
+  await card.scrollIntoViewIfNeeded();
+  const sample = await card.evaluateHandle((button, number) => {
+    const scopePattern = new RegExp(`第\\s*${number}\\s*镜`);
+    const reachedScope = () => {
+      const scope = document.querySelector(
+        '[aria-label="项目导演对话"] [data-testid="director-current-scope"]',
+      );
+      const geometry = scope?.getBoundingClientRect();
+      return (
+        button.getAttribute("aria-pressed") === "true" &&
+        geometry &&
+        geometry.width > 0 &&
+        geometry.height > 0 &&
+        geometry.top >= 0 &&
+        geometry.bottom <= window.innerHeight &&
+        getComputedStyle(scope!).visibility === "visible" &&
+        scopePattern.test(scope?.textContent ?? "")
+      );
+    };
+    const result = new Promise<number>((resolve, reject) => {
+      button.addEventListener(
+        "click",
+        () => {
+          const began = performance.now();
+          const verifyPaint = () => {
+            if (reachedScope()) {
+              requestAnimationFrame(() => {
+                if (reachedScope()) resolve(performance.now() - began);
+                else requestAnimationFrame(verifyPaint);
+              });
+            } else if (performance.now() - began < 3000) {
+              requestAnimationFrame(verifyPaint);
+            } else {
+              reject(new Error(`Director did not display shot ${number}`));
+            }
+          };
+          requestAnimationFrame(verifyPaint);
+        },
+        { once: true },
+      );
+    });
+    return { result };
+  }, shotNumber);
+  try {
+    await card.click();
+    return await sample.evaluate(({ result }) => result);
+  } finally {
+    await sample.dispose();
+  }
+}
 
 for (const count of [1, 30, 100]) {
   test(`${count} Shots / ${count * 3} candidates have bounded initial media and responsive cached selection`, async ({
@@ -49,11 +103,12 @@ for (const count of [1, 30, 100]) {
     });
     await page.setViewportSize({ width: 1440, height: 900 });
     const started = Date.now();
-    await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-    await expect(page.getByTestId("shot-design-panel")).toHaveAttribute(
-      "data-shot-id",
-      state.shots[0].id,
-    );
+    await page.goto(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}`);
+    const director = page.getByRole("complementary", { name: "项目导演对话" });
+    const scope = director.getByTestId("director-current-scope");
+    const strip = page.getByTestId("shot-strip");
+    await expect(strip).toBeVisible();
+    await expect(strip.getByTestId(/^shot-strip-card-/)).toHaveCount(count);
     const firstScreenMs = Date.now() - started;
     const initial = { requests, media };
     expect(initial.media).toBeLessThanOrEqual(5);
@@ -62,51 +117,23 @@ for (const count of [1, 30, 100]) {
     await cdp.send("Performance.enable");
     const initialMetrics = await cdp.send("Performance.getMetrics");
     const targets = [state.shots[0], state.shots[state.shots.length - 1]];
-    for (const target of targets) {
-      await page.getByTestId(`shot-strip-card-${target.id}`).click();
-      await expect(page.getByTestId("shot-design-panel")).toHaveAttribute(
-        "data-shot-id",
-        target.id,
-      );
+    for (const target of new Set(targets)) {
+      const card = strip.getByTestId(`shot-strip-card-${target.id}`);
+      await card.click();
+      await expect(card).toHaveAttribute("aria-pressed", "true");
+      await expect(scope).toContainText(new RegExp(`第\\s*${target.shot_number}\\s*镜`));
     }
     const durations: number[] = [];
     for (let index = 0; index < 30; index += 1) {
       const target = targets[index % targets.length];
-      const elapsed = await page.evaluate(
-        ({ id, single, open }) =>
-          new Promise<number>((resolve, reject) => {
-            const started = performance.now();
-            const ready = () =>
-              single
-                ? Boolean(document.querySelector('[data-testid="shot-details-sheet"]')) === open
-                : document
-                    .querySelector('[data-testid="shot-design-panel"]')
-                    ?.getAttribute("data-shot-id") === id;
-            const finish = () => {
-              if (!ready()) return;
-              observer.disconnect();
-              clearTimeout(timeout);
-              requestAnimationFrame(() => resolve(performance.now() - started));
-            };
-            const observer = new MutationObserver(finish);
-            observer.observe(document.body, { childList: true, attributes: true, subtree: true });
-            const timeout = setTimeout(() => {
-              observer.disconnect();
-              reject(new Error("selection did not settle"));
-            }, 3000);
-            const selector = single
-              ? '[data-testid="shot-inspector-details"] [role="button"]'
-              : `[data-testid="shot-strip-card-${id}"]`;
-            const button = document.querySelector<HTMLButtonElement>(selector);
-            if (!button) throw new Error("selection control missing");
-            button.click();
-            finish();
-          }),
-        { id: target.id, single: count === 1, open: index % 2 === 0 },
-      );
-      durations.push(elapsed);
+      const card = strip.getByTestId(`shot-strip-card-${target.id}`);
+      if (count === 1) {
+        await page.getByRole("button", { name: "返回项目讨论", exact: true }).click();
+        await expect(card).toHaveAttribute("aria-pressed", "false");
+      }
+      await expect(card).toHaveAttribute("aria-pressed", "false");
+      durations.push(await measureSelection(card, target.shot_number));
     }
-    const strip = page.getByTestId("shot-strip");
     const scrollExtent = await strip.evaluate((element) => ({
       viewport: element.clientWidth,
       maximum: element.scrollWidth - element.clientWidth,
@@ -136,9 +163,8 @@ for (const count of [1, 30, 100]) {
     } else {
       expect(scrollExtent.maximum).toBe(0);
     }
-    await expect(page.getByTestId("shot-design-panel")).toHaveAttribute(
-      "data-shot-id",
-      targets[targets.length - 1].id,
+    await expect(scope).toContainText(
+      new RegExp(`第\\s*${targets[targets.length - 1].shot_number}\\s*镜`),
     );
     const metrics = await cdp.send("Performance.getMetrics");
     const metric = (values: typeof metrics, name: string) =>
@@ -166,24 +192,21 @@ for (const count of [1, 30, 100]) {
             ]
           : null,
       },
-      measurement:
-        count === 1
-          ? "cached details DOM mount to next animation frame"
-          : "DOM click to current Shot inspector next animation frame",
+      measurement: "Pointer click to visible Director shot context on two animation frames",
       initialHeap: metric(initialMetrics, "JSHeapUsedSize"),
       finalHeap: metric(metrics, "JSHeapUsedSize"),
       domNodes: metric(metrics, "Nodes"),
       browser: page.context().browser()?.version(),
-      cpu: await readFile("/sys/fs/cgroup/cpu.max", "utf8"),
-      memory: await readFile("/sys/fs/cgroup/memory.max", "utf8"),
+      cpu: await readFile("/sys/fs/cgroup/cpu.max", "utf8").catch(() => null),
+      memory: await readFile("/sys/fs/cgroup/memory.max", "utf8").catch(() => null),
       fixture: "controlled API, no backend latency or Provider qualification claim",
     };
     await info.attach("workbench-resource", {
       body: JSON.stringify(evidence, null, 2),
       contentType: "application/json",
     });
-    console.log(JSON.stringify(evidence));
-    expect(p95).toBeLessThanOrEqual(200);
+    console.log(`${count} 镜 · P95 ${p95.toFixed(1)}ms`);
+    expect(p95).toBeLessThan(200);
     expect(errors).toEqual([]);
     expect(
       state.requests.filter((item) =>

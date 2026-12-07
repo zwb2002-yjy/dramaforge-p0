@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 
-import { Button, ExternalLink, Field, Select, Slider } from "../../components/ui";
+import { ActionLink, Button, Field, Select, Slider } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import { fetchVoiceOptions, type ShotVoiceSettings as VoiceSettings } from "./api";
 import "./shot-voice-settings.css";
@@ -9,12 +9,14 @@ import "./shot-voice-settings.css";
 /** Configuration only: changing these controls never synthesizes or previews audio. */
 export function ShotVoiceSettings({
   projectId,
-  returnTo,
+  sceneId,
+  shotId,
   value,
   onChange,
 }: {
   projectId: string;
-  returnTo?: string;
+  sceneId?: string;
+  shotId?: string;
   value: VoiceSettings;
   onChange: (value: VoiceSettings) => void;
 }) {
@@ -37,8 +39,6 @@ export function ShotVoiceSettings({
   const defaultVoice = voices.find((voice) => voice.id === config?.default_voice);
   const rateLabel =
     rate === 0 ? "正常（0%）" : rate < 0 ? "放慢 " + -rate + "%" : "加快 " + rate + "%";
-  const settingsPath = `/settings/projects/${encodeURIComponent(projectId)}`;
-  const settingsHref = `${settingsPath}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}#project-voice-default`;
 
   return (
     <div className="shot-voice-settings" data-testid="shot-voice-settings">
@@ -72,9 +72,21 @@ export function ShotVoiceSettings({
             </p>
           )}
           {config.status !== "configured" && (
-            <ExternalLink type="link" href={settingsHref}>
+            <ActionLink
+              tone="ghost"
+              to="/projects/$projectId"
+              params={{ projectId }}
+              search={(previous) => ({
+                ...previous,
+                sceneId,
+                shotId,
+                settings: "models",
+                settingsProject: true,
+                settingsFocus: "voice",
+              })}
+            >
               配置项目语音模型
-            </ExternalLink>
+            </ActionLink>
           )}
           {voices.length === 0 && config.status === "configured" && (
             <p role="status">当前语音模型未提供可选音色，已有设置不会被清空。</p>

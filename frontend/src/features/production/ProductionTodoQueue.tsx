@@ -47,12 +47,13 @@ function TodoLink({
   }
   return (
     <Link
-      to="/projects/$projectId/scenes/$sceneId"
-      params={{ projectId, sceneId: item.scene_id }}
+      to="/projects/$projectId"
+      params={{ projectId }}
       search={{
+        sceneId: item.scene_id,
         shotId: item.shot_id,
-        tool: review ? undefined : "generate",
-        review: review ? true : undefined,
+        tool: review ? undefined : "production",
+        focus: review ? "candidates" : "generate",
       }}
     >
       {children}
@@ -148,9 +149,9 @@ export function ProductionTodoQueue({
                 {risks.slice(0, 20).map((risk, index) => (
                   <li key={`${risk.code}:${risk.shot_id}:${index}`}>
                     <Link
-                      to="/projects/$projectId/scenes/$sceneId"
-                      params={{ projectId, sceneId: risk.scene_id }}
-                      search={{ shotId: risk.shot_id, tool: undefined, review: true }}
+                      to="/projects/$projectId"
+                      params={{ projectId }}
+                      search={{ sceneId: risk.scene_id, shotId: risk.shot_id, focus: "candidates" }}
                     >
                       {risk.layer} · {risk.message}
                     </Link>

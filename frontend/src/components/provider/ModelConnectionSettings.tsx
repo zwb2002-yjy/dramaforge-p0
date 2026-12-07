@@ -31,9 +31,13 @@ function WorkspaceSelector({
   );
 }
 
-export function ModelConnectionSettings() {
-  const { workspaces, selectedWorkspaceId, selectWorkspace } = useSettingsWorkspace();
+export function ModelConnectionSettings({ fixedWorkspaceId }: { fixedWorkspaceId?: string } = {}) {
+  const { workspaces, selectedWorkspaceId, selectWorkspace } = useSettingsWorkspace(
+    undefined,
+    !fixedWorkspaceId,
+  );
   const [adding, setAdding] = useState(false);
+  const workspaceId = fixedWorkspaceId ?? selectedWorkspaceId;
 
   return (
     <section className="df-model-settings" data-testid="model-settings-panel">
@@ -49,8 +53,8 @@ export function ModelConnectionSettings() {
           }
         />
       ) : workspaces.isPending ? (
-        !selectedWorkspaceId && <p role="status">正在读取工作空间…</p>
-      ) : (workspaces.data ?? []).length > 1 ? (
+        !workspaceId && <p role="status">正在读取工作空间…</p>
+      ) : !fixedWorkspaceId && (workspaces.data ?? []).length > 1 ? (
         <div className="df-settings-section">
           <WorkspaceSelector
             workspaces={workspaces.data ?? []}
@@ -59,12 +63,12 @@ export function ModelConnectionSettings() {
           />
         </div>
       ) : null}
-      {selectedWorkspaceId ? (
+      {workspaceId ? (
         <>
           <p className="muted">在这里接入服务和模型。在项目设置中选择图片、视频和语音默认。</p>
           <ProviderList
-            key={`providers-${selectedWorkspaceId}`}
-            workspaceId={selectedWorkspaceId}
+            key={`providers-${workspaceId}`}
+            workspaceId={workspaceId}
             adding={adding}
             onAddingChange={setAdding}
           />

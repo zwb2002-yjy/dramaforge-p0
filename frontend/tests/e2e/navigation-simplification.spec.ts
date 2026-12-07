@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID, SCENE_ID } from "./professional-mocks";
+import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID } from "./professional-mocks";
 
 async function setup(page: Page) {
   const state = await installProfessionalMock(page);
@@ -112,66 +112,16 @@ test("create=false is normalized without logging out; only explicit logout chang
   await expect(page.getByRole("list", { name: "项目列表" })).toBeVisible();
   await expect(page.getByRole("region", { name: "新建项目" })).not.toBeVisible();
   expect(writes).toEqual([]);
-  await page.goto("/settings/models");
-  await expect(page).toHaveURL("/settings/models");
+  await page.goto("/?settings=models");
+  await expect(page).toHaveURL("/?settings=models");
   await expect(page.getByRole("heading", { name: "模型设置", exact: true })).toBeVisible();
   expect(writes).toEqual([]);
-  await page.goto("/settings/account");
+  await page.goto("/?settings=account");
   await expect(page.getByText("owner@example.com")).toBeVisible();
-  await expect(
-    page.getByTestId("account-maintenance-disclosure").getByRole("button").first(),
-  ).toHaveAttribute("aria-expanded", "false");
   await page.getByRole("button", { name: "退出登录", exact: true }).click();
-  await expect(page.getByRole("link", { name: "前往登录" })).toBeVisible();
-  await page.getByRole("link", { name: "前往登录" }).click();
   await expect(page.getByRole("button", { name: "登录", exact: true })).toBeVisible();
+  await expect(page.getByTestId("global-settings-drawer")).toBeHidden();
   expect(writes.map((write) => write.path)).toEqual(["/api/v1/auth/logout"]);
-  expect(errors).toEqual([]);
-});
-
-test("creation navigation and model settings work without a Director mode control", async ({
-  page,
-}) => {
-  const { writes, errors } = await setup(page);
-  await page.setViewportSize({ width: 760, height: 730 });
-  await page.goto(`/projects/${PROJECT_ID}/production`);
-  const policy = page.getByRole("combobox", { name: "导演参与度" });
-  await expect(policy).toHaveCount(0);
-  // At this width the project navigation is a drawer opened from 「项目导航」.
-  await page.getByRole("button", { name: "项目导航", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "创作导航" })
-    .getByRole("button", { name: "制作工具" })
-    .click();
-  await page
-    .getByRole("navigation", { name: "创作导航" })
-    .getByRole("link", { name: "分镜制作" })
-    .click();
-  await expect(policy).toHaveCount(0);
-  await page.goto(`/settings/projects/${PROJECT_ID}`);
-  await expect(page.getByTestId("project-settings-page")).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "导演参与度" })).toHaveCount(0);
-  await page.getByRole("link", { name: "设置", exact: true }).click();
-  await expect(page.getByRole("navigation", { name: "设置导航" }).getByRole("link")).toHaveCount(2);
-  expect(writes.some(({ path }) => path.endsWith("/creative-profile"))).toBe(false);
-  expect(errors).toEqual([]);
-});
-
-test("workspace management belongs to Projects and no longer contains model configuration", async ({
-  page,
-}) => {
-  const { writes, errors } = await setup(page);
-  await page.goto("/settings/workspaces");
-  await expect(page).toHaveURL(/panel=workspace$/);
-  await expect(page.getByRole("link", { name: "我的项目", exact: true })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
-  await expect(page.getByRole("heading", { name: "工作空间", level: 1 })).toBeVisible();
-  await expect(page.getByRole("region", { name: "工作空间管理" })).toBeVisible();
-  await expect(page.getByTestId("workspace-model-profile-settings")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "创建空间", exact: true })).toBeVisible();
-  expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 });
 
@@ -191,7 +141,7 @@ test("project model fields fit a narrow window without overlapping or overflowin
     }),
   );
   await page.setViewportSize({ width: 600, height: 730 });
-  await page.goto(`/settings/projects/${PROJECT_ID}`);
+  await page.goto(`/projects/${PROJECT_ID}?settings=models&settingsProject=true`);
   // Project media defaults are visible before optional language settings.
   const controls = page.getByTestId("model-profile-settings").getByRole("combobox");
   await expect(controls).toHaveCount(3);
@@ -231,152 +181,35 @@ test("project model fields fit a narrow window without overlapping or overflowin
   expect(errors).toEqual([]);
 });
 
-test("active primary navigation supports double click and keyboard without duplicate controls", async ({
+test("the operations drawer reports real health and provides an offline backup entry without writing", async ({
   page,
 }) => {
-  const { writes, errors } = await setup(page);
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  const creation = page.getByRole("button", { name: "项目导航", exact: true });
-  await expect(creation).toHaveAttribute("aria-expanded", "true");
-  // Every click toggles: a double click returns to the initial state.
-  await creation.dblclick();
-  await expect(creation).toHaveAttribute("aria-expanded", "true");
-  await creation.click();
-  await expect(creation).toHaveAttribute("aria-expanded", "false");
-  await creation.dblclick();
-  await expect(creation).toHaveAttribute("aria-expanded", "false");
-  await creation.click();
-  await expect(creation).toHaveAttribute("aria-expanded", "true");
-  await creation.focus();
-  await page.keyboard.press("Enter");
-  await expect(creation).toHaveAttribute("aria-expanded", "false");
-  await page.keyboard.press("Enter");
-  await expect(creation).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByRole("button", { name: /^(展开|收起)二级导航$/ })).toHaveCount(0);
-  await expect(page.getByLabel("Owner 账号")).toHaveCount(0);
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/scenes/${SCENE_ID}`);
-  expect(writes).toEqual([]);
-  expect(errors).toEqual([]);
-});
-
-test("primary navigation has one selection across the list, project and settings", async ({
-  page,
-}) => {
-  const { writes, errors } = await setup(page);
-  await page.setViewportSize({ width: 600, height: 900 });
-  await page.goto("/");
-  const brand = page.getByRole("link", { name: /DramaForge 机构版/ });
-  const nav = page.getByRole("navigation", { name: "一级导航" });
-  const expectSelection = async (label: string) => {
-    await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
-    await expect(nav.getByRole("link", { name: label, exact: true })).toHaveClass("active");
-    await expect(brand).not.toHaveClass(/active/);
-  };
-  await expectSelection("我的项目");
-  await brand.click();
-  await nav.getByRole("link", { name: "我的项目", exact: true }).click();
-  await page.getByRole("button", { name: /进入工作台/ }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
-  await expect(page.getByRole("region", { name: "项目概览" })).toBeVisible();
-  await page.getByTestId("project-navigation-toggle").click();
-  const projectNav = page.getByRole("navigation", { name: "创作导航" });
-  await expect(projectNav.getByRole("link", { name: "项目概览", exact: true })).toHaveAttribute(
-    "aria-current",
-    "page",
+  const { writes } = await setup(page);
+  await page.route("**/health", (route) =>
+    route.fulfill({
+      json: { status: "ok", db: "up", version: "1.0", env: "test" },
+    }),
   );
-  await expect(projectNav.locator("a.active")).toHaveCount(1);
-  await page
-    .getByRole("dialog", { name: "二级导航" })
-    .getByRole("link", { name: "切换项目", exact: true })
-    .click();
-  await expect(page).toHaveURL("/");
-  await expectSelection("我的项目");
-  await nav.getByRole("link", { name: "设置", exact: true }).click();
-  await expectSelection("设置");
+  await page.goto("/?settings=operations");
+  const drawer = page.getByTestId("global-settings-drawer");
+  await expect(drawer.getByText("服务就绪", { exact: true })).toBeVisible();
+  await expect(drawer.getByRole("heading", { name: "离线备份与恢复" })).toBeVisible();
+  await expect(drawer.getByText(/python scripts\/maintenance_cold_backup.py/)).toBeVisible();
+  await page.route("**/health", (route) =>
+    route.fulfill({ status: 503, json: { detail: "offline" } }),
+  );
+  await drawer.getByRole("button", { name: "刷新状态", exact: true }).click();
+  await expect(drawer.getByText("服务未就绪", { exact: true })).toBeVisible();
   expect(writes).toEqual([]);
-  expect(errors).toEqual([]);
 });
 
-test("in-page return remains available with the sidebar closed and on direct links", async ({
+test("the removed settings and project child URLs do not resolve to legacy views", async ({
   page,
 }) => {
-  const { writes, errors } = await setup(page);
-  await page.setViewportSize({ width: 600, height: 900 });
-  for (const path of ["/?panel=recent", "/?panel=workspace", "/?create=true"]) {
+  await setup(page);
+  for (const path of ["/settings/models", `/projects/${PROJECT_ID}/script`]) {
     await page.goto(path);
-    const back = page
-      .getByTestId("workspace-return")
-      .getByRole("link", { name: "返回我的项目", exact: true });
-    await expect(back).toBeInViewport();
-    await back.click();
-    await expect(page).toHaveURL("/");
-    await expect(page.getByTestId("workspace-return")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "找不到这个页面" })).toBeVisible();
+    await expect(page.getByTestId("global-settings-drawer")).toBeHidden();
   }
-  const scenePath = `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`;
-  await page.goto(scenePath);
-  await page.getByTestId("workspace-return").getByRole("link", { name: "返回场景" }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/scenes`);
-  await page.goto(`/settings/account?returnTo=${encodeURIComponent(scenePath)}`);
-  await expect(page.getByRole("link", { name: "设置", exact: true })).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
-  const returnToCreation = page
-    .getByTestId("workspace-return")
-    .getByRole("link", { name: "返回工作台" });
-  await expect(returnToCreation).toBeInViewport();
-  await returnToCreation.click();
-  await expect(page).toHaveURL(scenePath);
-  await page.goto("/settings/account");
-  await expect(page.getByRole("link", { name: "设置", exact: true })).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
-  await page.getByTestId("workspace-return").getByRole("link", { name: "返回我的项目" }).click();
-  await expect(page).toHaveURL("/");
-  expect(writes).toEqual([]);
-  expect(errors).toEqual([]);
-});
-
-test("return links respect production and model parents instead of relying on browser history", async ({
-  page,
-}) => {
-  const { writes, errors } = await setup(page);
-  await page.goto(`/projects/${PROJECT_ID}/production`);
-  const home = page
-    .locator(".institution-brandbar")
-    .getByRole("link", { name: /DramaForge 机构版/ });
-  await expect(home).toHaveAttribute("href", "/");
-  await home.click();
-  await expect(page).toHaveURL("/");
-  for (const [path, label, target] of [
-    [`/projects/${PROJECT_ID}/review`, "返回项目概览", `/projects/${PROJECT_ID}`],
-    [
-      `/projects/${PROJECT_ID}/review?from=production`,
-      "返回制作进度",
-      `/projects/${PROJECT_ID}/production`,
-    ],
-    [
-      `/projects/${PROJECT_ID}/review?from=scene&sceneId=${SCENE_ID}`,
-      "返回分镜",
-      `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`,
-    ],
-    [`/settings/projects/${PROJECT_ID}`, "返回模型设置", "/settings/models"],
-  ]) {
-    await page.goto(path);
-    await page
-      .getByTestId("workspace-return")
-      .getByRole("link", { name: label, exact: true })
-      .click();
-    await expect(page).toHaveURL(target);
-  }
-  await page.goto(`/settings/projects/${PROJECT_ID}`);
-  await expect(page.getByRole("button", { name: "项目导航" })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "我的项目", exact: true })).toHaveAttribute(
-    "href",
-    "/",
-  );
-  expect(writes).toEqual([]);
-  expect(errors).toEqual([]);
 });

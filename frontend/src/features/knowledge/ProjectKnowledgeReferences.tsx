@@ -4,8 +4,7 @@ import { useContext, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Disclosure } from "../../components/ui";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
-import { StudioSelection } from "../../components/workstation/StudioSelection";
-import { focusProjectDirector } from "../../components/workstation/projectNavigation";
+import { AttachToProjectDirector } from "../../components/workstation/StudioSelection";
 import { ContentFields } from "../research/ResearchContent";
 import {
   knowledgeUses,
@@ -40,12 +39,12 @@ function ReferenceRow({
   pending: boolean;
 }) {
   const revision = useFixedRevision(row.knowledge_entry_id, row.knowledge_revision_id);
-  const studio = useContext(StudioSelection);
+  const attachToDirector = useContext(AttachToProjectDirector);
   function selectForDirector() {
     const data = revision.data;
     if (
       !data ||
-      !studio ||
+      !attachToDirector ||
       row.detached_at ||
       row.allowed_use !== "external_processing" ||
       row.availability !== "published" ||
@@ -53,7 +52,7 @@ function ReferenceRow({
       data.shared_content_state !== "complete"
     )
       return;
-    studio.showAttachment({
+    attachToDirector({
       label: `项目固定知识 · ${data.title} · 版本 ${data.number}`,
       knowledge_ref: {
         reference_id: row.id,
@@ -63,7 +62,6 @@ function ReferenceRow({
       body: data.body,
       prompt: "请解释这份已发布知识，指出仍需核实的内容。",
     });
-    focusProjectDirector();
   }
   return (
     <li>
@@ -84,7 +82,7 @@ function ReferenceRow({
           <ContentFields value={revision.data.body} />
         </Disclosure>
       )}
-      {studio &&
+      {attachToDirector &&
         !row.detached_at &&
         row.availability === "published" &&
         (row.allowed_use === "external_processing" ? (

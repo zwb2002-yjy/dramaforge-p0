@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  AttachToProjectDirector,
   StudioSelection,
   type StudioAttachment,
 } from "../../src/components/workstation/StudioSelection";
@@ -25,7 +26,9 @@ function Workbench() {
         show: () => {},
       }}
     >
-      <ResearchPanel projectId={project} />
+      <AttachToProjectDirector.Provider value={showAttachment}>
+        <ResearchPanel projectId={project} />
+      </AttachToProjectDirector.Provider>
       <CreativeDirectionPanel projectId={project} />
     </StudioSelection.Provider>
   );

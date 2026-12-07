@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
@@ -86,11 +87,14 @@ import type { components } from "../../shared/api/generated";
 import "./creative-direction.css";
 
 type CreativeDirectionPanelProps = {
+  onPlanReadyChange?: (ready: boolean) => void;
+  templateDraft?: { id: number; text: string } | null;
   projectId: string;
   projectWorkspaceId?: string;
   goal?: string;
   goalFocus?: DirectorGoalFocus | null;
   canFocusGoal?: boolean;
+  focusOnAttachment?: boolean;
   shotScope?: ShotDirectorScope | null;
   onOpenModelSettings?: () => void;
 };
@@ -290,14 +294,20 @@ function DirectorTranscript({
  */
 export function CreativeDirectionPanel({
   projectId,
+  onPlanReadyChange,
+  templateDraft,
   projectWorkspaceId,
   goal,
   goalFocus,
   canFocusGoal = true,
+  focusOnAttachment,
   shotScope,
   onOpenModelSettings,
 }: CreativeDirectionPanelProps) {
-  const modelSettingsHref = `/settings/projects/${encodeURIComponent(projectId)}?returnTo=${encodeURIComponent(`/projects/${projectId}`)}`;
+  const modelSettingsHref = projectWorkspaceHref(projectId, {
+    settings: "models",
+    settingsProject: true,
+  });
   const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
   const workspaceMatches = !projectWorkspaceId || workspaceId === projectWorkspaceId;
   const studio = useContext(StudioSelection);
@@ -424,9 +434,15 @@ export function CreativeDirectionPanel({
   }, []);
   const transcript = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusOnAttachment && selection && composerReady) {
+      composerInput.current?.focus({ preventScroll: true });
+    }
+  }, [focusOnAttachment, selection, composerReady]);
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
+  const [readyPlanGoalId, setReadyPlanGoalId] = useState<string | null>(null);
   const [dismissedGoalFocus, setDismissedGoalFocus] = useState<DirectorGoalFocus | null>(null);
   const focusedGoal = goalFocus && goalFocus !== dismissedGoalFocus ? goalFocus : null;
   useEffect(() => {
@@ -911,6 +927,16 @@ export function CreativeDirectionPanel({
   );
   const nextStep = turnSummary?.next_step;
   const visibleProposalIds = [...new Set([...shotProposalIds, ...(live?.proposalIds ?? [])])];
+  const planReady = Boolean(
+    turnSummary?.plan_id ||
+    currentGoalRead.data?.current_plan_id ||
+    (visibleGoalId && visibleGoalId === readyPlanGoalId) ||
+    visibleProposalIds.length,
+  );
+  useEffect(() => {
+    onPlanReadyChange?.(planReady);
+  }, [onPlanReadyChange, planReady]);
+
   const stopTurn = useMutation({
     retry: false,
     mutationFn: () => {
@@ -1194,18 +1220,27 @@ export function CreativeDirectionPanel({
     });
   }
 
-  function fillPrompt(prompt: string) {
-    setQuestion((current) => {
-      const separator = current.endsWith("\n") ? "" : "\n";
-      const next = current.trim() ? `${current}${separator}${prompt}` : prompt;
-      return current.endsWith(prompt) || next.length > 16000 ? current : next;
-    });
-    requestAnimationFrame(() => {
-      const input = composerInput.current;
-      input?.focus();
-      input?.setSelectionRange(input.value.length, input.value.length);
-    });
-  }
+  const fillPrompt = useCallback(
+    (prompt: string) => {
+      setQuestion((current) => {
+        const separator = current.endsWith("\n") ? "" : "\n";
+        const next = current.trim() ? `${current}${separator}${prompt}` : prompt;
+        return current.endsWith(prompt) || next.length > 16000 ? current : next;
+      });
+      requestAnimationFrame(() => {
+        const input = composerInput.current;
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+      });
+    },
+    [setQuestion],
+  );
+  const appliedTemplate = useRef<number | null>(null);
+  useEffect(() => {
+    if (!templateDraft || !composerReady || appliedTemplate.current === templateDraft.id) return;
+    appliedTemplate.current = templateDraft.id;
+    fillPrompt(templateDraft.text);
+  }, [composerReady, templateDraft, fillPrompt]);
 
   const compactMediaContext = Boolean(inlineMediaMessage);
   const currentMediaCard = preview && (
@@ -1551,8 +1586,8 @@ export function CreativeDirectionPanel({
                     to="/projects/$projectId"
                     params={{ projectId }}
                     search={{
-                      previewShot: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
-                      previewArtifact: ref.id,
+                      shotId: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
+                      artifactId: ref.id,
                     }}
                     className={
                       item === inlineMediaMessage && preview?.id === ref.id
@@ -1629,6 +1664,7 @@ export function CreativeDirectionPanel({
             canFocus={canFocusGoal}
             onDiscuss={beginGoalDiscussion}
             onReviseDelivery={beginDeliveryRevision}
+            onReadyPlanChange={setReadyPlanGoalId}
           />
         )}
         {discussion && (
@@ -1672,7 +1708,7 @@ export function CreativeDirectionPanel({
           </p>
         )}
         {indeterminate && (
-          <section className="studio-context-card" aria-label="请求结果待核对">
+          <section className="studio-context-card director-action-card" aria-label="请求结果待核对">
             <p role="status">
               {turnSummary?.submission_check === "verified"
                 ? "已找到原请求的处理回执。这条对话已经结束。"

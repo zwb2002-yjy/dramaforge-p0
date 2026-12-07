@@ -163,9 +163,9 @@ function BatchFillDialog({
                   .map((item) => (
                     <Link
                       key={item.shot_id}
-                      to="/projects/$projectId/scenes/$sceneId"
-                      params={{ projectId, sceneId: item.scene_id }}
-                      search={{ shotId: item.shot_id, tool: "generate" }}
+                      to="/projects/$projectId"
+                      params={{ projectId }}
+                      search={{ sceneId: item.scene_id, shotId: item.shot_id, focus: "generate" }}
                       onClick={onClose}
                     >
                       重新生成镜头 {item.shot_number}
@@ -188,9 +188,9 @@ function BatchFillDialog({
                   {group.items.slice(0, 12).map((item) => (
                     <Link
                       key={item.shot_id}
-                      to="/projects/$projectId/scenes/$sceneId"
-                      params={{ projectId, sceneId: item.scene_id }}
-                      search={{ shotId: item.shot_id, tool: "generate" }}
+                      to="/projects/$projectId"
+                      params={{ projectId }}
+                      search={{ sceneId: item.scene_id, shotId: item.shot_id, focus: "generate" }}
                       onClick={onClose}
                     >
                       镜头 {item.shot_number}
@@ -206,13 +206,9 @@ function BatchFillDialog({
           {needsModelSetup && (
             <Link
               className="df-batch-setup-link"
-              to="/settings/projects/$projectId"
+              to="/projects/$projectId"
               params={{ projectId }}
-              search={{
-                returnTo: sceneId
-                  ? `/projects/${projectId}/scenes/${sceneId}`
-                  : `/projects/${projectId}/production`,
-              }}
+              search={(previous) => ({ ...previous, settings: "models", settingsProject: true })}
             >
               去设置模型
             </Link>

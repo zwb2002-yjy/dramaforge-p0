@@ -11316,6 +11316,47 @@ export interface components {
             /** Model Binding Enabled */
             model_binding_enabled?: boolean | null;
         };
+        /** ProjectCardRead */
+        ProjectCardRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            /** Name */
+            name: string;
+            stage: components["schemas"]["ProjectStage"];
+            /** Aspect Ratio */
+            aspect_ratio: string;
+            /** Target Platform */
+            target_platform: string;
+            /** Work Type */
+            work_type: ("animation_promo" | "single_comic" | "serial_comic") | null;
+            /** Creative Goal */
+            creative_goal: string;
+            /** Audience */
+            audience: string;
+            /** Planned Duration Seconds */
+            planned_duration_seconds: string | null;
+            /** Planned Episode Count */
+            planned_episode_count: number | null;
+            /** Provider Dispatch Frozen */
+            provider_dispatch_frozen: boolean;
+            /** Version */
+            version: number;
+            creative_profile: components["schemas"]["ProjectCreativeProfileRead"];
+            /** Cover Artifact Id */
+            cover_artifact_id: string | null;
+            /** Shot Count */
+            shot_count: number;
+            /** Formal Video Count */
+            formal_video_count: number;
+        };
         /** ProjectCloudAccess */
         ProjectCloudAccess: {
             /** Allow External Cloud */
@@ -15704,7 +15745,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectRead"][];
+                    "application/json": components["schemas"]["ProjectCardRead"][];
                 };
             };
             /** @description Validation Error */

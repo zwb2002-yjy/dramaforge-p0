@@ -64,6 +64,28 @@ def test_manifest_is_immutable_and_machine_readable(tmp_path: Path) -> None:
     assert restored["images"]["backend"]["offline_id"] == offline_id
     assert restored["images"]["frontend"]["offline_id"] == "sha256:" + "e" * 64
     assert restored["deployment_scope"]["mode"] == "self-hosted single-owner Docker"
+    assert restored["offline_fixture"] == {
+        "inputs": {
+            "bind_address": "127.0.0.1",
+            "entry_port": 8091,
+            "services": ["postgres", "redis", "minio", "litellm", "api", "worker", "frontend"],
+            "bootstrap_status": {
+                "owner_initialized": False,
+                "registration_available": True,
+                "public_registration_enabled": False,
+            },
+        },
+        "contract": [
+            "bundle_identity",
+            "archive_integrity",
+            "entry_port",
+            "installed_image_identity",
+            "service_health",
+            "runtime_identity",
+            "bootstrap_seed",
+        ],
+        "probe": ["memory", "disk", "docker_version", "network"],
+    }
 
 
 def test_manifest_rejects_mutable_or_ambiguous_identity() -> None:

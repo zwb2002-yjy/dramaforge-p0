@@ -10,7 +10,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { queryKeys } from "../../src/lib/queryKeys";
-import { AccountSettingsPage } from "../../src/routes/settings-page";
+import { AccountSettingsPage } from "../../src/features/settings/SettingsPanels";
 import { ApiError, fetchHealth } from "../../src/lib/api";
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
 import { fetchCurrentUser, logoutUser } from "../../src/features/access/api";
@@ -20,8 +20,6 @@ vi.mock("../../src/lib/api", async (original) => ({
   fetchCurrentUser: vi.fn(),
   fetchHealth: vi.fn(),
   logoutUser: vi.fn(),
-  // The account page also mounts the recovery panel; it hides itself when the
-  // owner-only query is not available.
   apiGet: vi.fn(() => Promise.reject(new Error("no recovery access"))),
   apiSend: vi.fn(),
   fetchCsrf: vi.fn(),
@@ -41,12 +39,12 @@ function renderAccountSettings(
   const rootRoute = createRootRoute();
   const accountRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/settings/account",
-    component: AccountSettingsPage,
+    path: "/",
+    component: () => <AccountSettingsPage onLogout={() => undefined} />,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([accountRoute]),
-    history: createMemoryHistory({ initialEntries: ["/settings/account"] }),
+    history: createMemoryHistory({ initialEntries: ["/?settings=account"] }),
   });
   render(
     <QueryClientProvider client={client}>

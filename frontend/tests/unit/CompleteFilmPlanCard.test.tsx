@@ -314,6 +314,19 @@ describe("Complete film plan in the project conversation", () => {
   it("only exposes the matching completed receipt and respects MP4-only output", () => {
     const plan = fixture();
     plan.episodes[0].outputs = ["mp4"];
+    plan.episodes[0].retained_delivery = {
+      episode_number: 1,
+      episode_id: "episode-1",
+      edit_session_id: "old-edit-session",
+      timeline_version: 1,
+      timeline_hash: "a".repeat(64),
+      export_id: "old-export",
+      render_node_run_id: "old-render",
+      mp4_artifact_id: "old-video",
+      mp4_content_hash: "b".repeat(64),
+      srt_artifact_id: "old-subtitle",
+      srt_content_hash: "c".repeat(64),
+    };
     plan.episodes[0].steps[0].status = "succeeded";
     plan.episodes[0].steps[0].receipt = { export_id: "export-1", artifact_id: "video-1" };
     plan.episodes[1].steps[0].receipt = { export_id: "export-2", artifact_id: "video-2" };
@@ -327,6 +340,7 @@ describe("Complete film plan in the project conversation", () => {
       "/projects/project-1/artifacts/video-1/content",
     );
     expect(screen.queryByRole("link", { name: "下载本集字幕" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("第 1 集成片播放器").querySelector("track")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "第 2 集 · 灯会2" }));
     expect(screen.getAllByRole("link", { name: "下载本集 MP4" })).toHaveLength(1);
   });

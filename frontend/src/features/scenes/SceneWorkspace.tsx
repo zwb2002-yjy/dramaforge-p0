@@ -1,3 +1,4 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useQuery } from "@tanstack/react-query";
 import {
   useCallback,
@@ -42,7 +43,7 @@ import { fetchSceneWorkspace, type SceneWorkspaceRead } from "./api";
 import { queryKeys } from "../../lib/queryKeys";
 import { SceneAnimaticPreview } from "./SceneAnimaticPreview";
 import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
-import { ResonanceStage, type DiscussionSelection } from "../resonance/ResonanceStage";
+import { SceneDiscussionStage, type DiscussionSelection } from "../director/SceneDiscussionStage";
 import { BatchFillActions } from "../production";
 import { replaceMentionLabel } from "../../lib/mentionLabels";
 
@@ -482,7 +483,7 @@ export function SceneWorkspace({
   }, []);
   const canvas = useMemo(
     () => (
-      <ResonanceStage
+      <SceneDiscussionStage
         key={`${projectId}:${sceneId}`}
         projectId={projectId}
         shots={shots}
@@ -499,7 +500,7 @@ export function SceneWorkspace({
           selectedCandidate={currentPreview}
           trace={trace}
         />
-      </ResonanceStage>
+      </SceneDiscussionStage>
     ),
     [
       candidates,
@@ -600,7 +601,7 @@ export function SceneWorkspace({
         <div className="qc-scene-context" data-testid="scene-context">
           <a
             className="qc-scene-back"
-            href={`/projects/${projectId}/scenes`}
+            href={projectWorkspaceHref(projectId, { tool: "production", focus: "structure" })}
             aria-label="返回全片分镜总览"
             onClick={(event) => {
               if (onOpenOverview) {
@@ -638,7 +639,7 @@ export function SceneWorkspace({
           </Button>
           <a
             className="qc-overview-primary"
-            href={editingReturnHref ?? `/projects/${projectId}/edit`}
+            href={editingReturnHref ?? projectWorkspaceHref(projectId, { tool: "editing" })}
             data-testid="scene-edit-entry"
             onClick={(event) => {
               if (onOpenEditing) {

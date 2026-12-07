@@ -224,9 +224,10 @@ class ProposalBridge:
                     DirectorToolCall.turn_id == turn.id,
                 )
             )
+            previous_step = turn.response_summary.get("tool_requests")
             turn.response_summary = {
                 **turn.response_summary,
-                "tool_requests": step,
+                "tool_requests": max(step, previous_step if type(previous_step) is int else 0),
                 "tool_calls": call_count or 0,
             }
             if not admission.should_execute:
@@ -410,7 +411,8 @@ class ProposalBridge:
             refs: tuple[StorySourceReadRef, ...],
         ) -> None:
             nonlocal story_refs, read_sources
-            turn = await self._sessions.turn(session, scope.turn_id)
+            # The receipt transaction rechecks source and turn state under locks.
+            turn = await self._sessions.turn(session, scope.turn_id, lock=False)
             read_sources = await formal_story_source_basis(
                 session, project=project, actor_id=self._sessions.actor_id, refs=refs,
             )
@@ -562,6 +564,8 @@ class ProposalBridge:
             recheck=recheck,
         )
         async with self._sessions.transaction() as session:
+            # Stop, admission and receipt publication share Project -> Turn lock order.
+            await self._sessions.lock_project(session)
             late_turn = await self._sessions.turn(session, context.turn_id)
             if late_turn.stop_requested_at is not None or late_turn.status == "cancelled":
                 # A tool that returns after the stop is acknowledged must still

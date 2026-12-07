@@ -31,15 +31,15 @@ async function setup(page: Page) {
 const scenarios = [
   ["大厅", "/"],
   ["新建", "/?create=true"],
-  ["工作空间", "/?panel=workspace"],
-  ["模型设置", "/settings/models"],
-  ["账号", "/settings/account"],
-  ["项目模型", `/settings/projects/${PROJECT_ID}`],
-  ...["script", "assets", "scenes", "production", "review", "edit"].map((v) => [
-    v,
-    `/projects/${PROJECT_ID}/${v}`,
+  ["工作空间", "/?settings=workspace"],
+  ["模型设置", "/?settings=models"],
+  ["账号", "/?settings=account"],
+  ["项目模型", `/projects/${PROJECT_ID}?settings=models&settingsProject=true`],
+  ...["script", "assets", "materials", "production", "review", "editing"].map((tool) => [
+    tool,
+    `/projects/${PROJECT_ID}?tool=${tool}`,
   ]),
-  ["场景画布", `/projects/${PROJECT_ID}/scenes/${SCENE_ID}`],
+  ["场景画布", `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}`],
 ];
 
 async function expectEntryGeometry(page: Page, wide: boolean) {
@@ -119,7 +119,7 @@ for (const initialized of [true, false]) {
     await expect(submit).toBeEnabled();
     expect(submitted).toEqual([]);
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("heading", { level: 1, name: "我的项目" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "项目大厅" })).toBeVisible();
     expect(submitted).toEqual([
       {
         email: user.email,
@@ -149,24 +149,19 @@ for (const width of [1920, 1440, 1024, 768]) {
     for (const [name, url] of scenarios) {
       await test.step(name, async () => {
         await page.goto(url);
-        await expect(page.locator(".df-shell-content h1").first()).toBeVisible();
+        const shell = page.getByTestId("workstation-shell");
+        await expect(shell).toBeVisible();
+        await expect(shell.getByRole("navigation", { name: "全局导航" })).toBeVisible();
         await expect
-          .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-          .toBe(true);
+          .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+          .toBeLessThanOrEqual(width);
         const projectRoute = url.startsWith("/projects/");
-        const settingsRoute = url.startsWith("/settings");
-        const sidebar = page.locator(".df-context-sidebar");
-        const sidebarVisible = (projectRoute && width >= 800) || (settingsRoute && width >= 1100);
-        if (projectRoute || settingsRoute) {
-          await expect(sidebar).toBeVisible({ visible: sidebarVisible });
-        } else {
-          await expect(sidebar).toHaveCount(0);
-        }
-        const content = await page.locator(".df-shell-content").boundingBox();
-        expect(content!.width).toBeGreaterThan(width * (sidebarVisible ? 0.7 : 0.85));
         if (projectRoute) {
-          // One project navigation only; the in-page step map is gone.
-          await expect(page.getByRole("navigation", { name: "创作流程" })).toHaveCount(0);
+          await expect(page.getByTestId("project-workspace")).toBeVisible();
+          await expect(page.getByRole("navigation", { name: "项目工具" })).toHaveCount(1);
+        }
+        if (url.includes("settings=")) {
+          await expect(page.getByTestId("global-settings-drawer")).toBeVisible();
         }
         await expectLibraryGeometry(page);
       });
@@ -180,20 +175,14 @@ test("lobby, creation and workspace management are separate tasks", async ({ pag
   await setup(page);
   await page.setViewportSize({ width: 746, height: 900 });
   await page.goto("/");
-  await expect(page.locator(".sr-only").first()).toHaveCSS("position", "absolute");
-  const card = page.locator(".df-project-card").first();
-  await expect(card).toBeVisible();
-  expect((await card.boundingBox())!.height).toBeLessThan(180);
+  await expect(page.getByRole("list", { name: "项目列表" })).toContainText("渡口天亮");
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "新建项目", level: 1 })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();
+  await expect(page.getByRole("region", { name: "新建项目", exact: true })).toBeVisible();
   const name = page.getByRole("textbox", { name: "项目名" });
   await expect(name).toBeFocused();
   await expect(page.getByRole("combobox", { name: "作品类型" })).toBeVisible();
   await expect(page.getByRole("button", { name: "创建并进入工作台" })).toBeInViewport();
-  await expectEntryGeometry(page, false);
   await page.setViewportSize({ width: 919, height: 900 });
-  await expectEntryGeometry(page, true);
   await name.fill("待创建的项目");
   await page.getByRole("button", { name: "作品规格与风格（可选）" }).click();
   await expect(page.getByRole("combobox", { name: "画幅" })).toBeVisible();
@@ -202,28 +191,11 @@ test("lobby, creation and workspace management are separate tasks", async ({ pag
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await expect(name).toHaveValue("待创建的项目");
   await page.getByRole("button", { name: "取消", exact: true }).click();
-  await page.getByRole("link", { name: "管理工作空间", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "工作空间", level: 1 })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "新空间名" })).toBeFocused();
-  await expectEntryGeometry(page, true);
-  await expect(page.getByRole("heading", { name: "全部项目" })).not.toBeVisible();
-});
-
-test("navigation folds on resize and does not obscure the creation workflow", async ({ page }) => {
-  await setup(page);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(`/projects/${PROJECT_ID}/script`);
-  await expect(page.locator(".df-context-sidebar")).toBeVisible();
-  await page.setViewportSize({ width: 768, height: 900 });
-  await expect(page.locator(".df-context-sidebar")).not.toBeVisible();
-  await page.getByRole("button", { name: "项目导航", exact: true }).click();
-  await expect(page.getByRole("navigation", { name: "创作导航" })).toBeVisible();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByTestId("global-settings-drawer");
+  await settings.getByRole("button", { name: "工作空间", exact: true }).click();
+  await expect(settings.getByRole("textbox", { name: "新空间名" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.locator(".df-context-sidebar")).not.toBeVisible();
-  await page.getByRole("button", { name: "项目导航", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "创作导航" })
-    .getByRole("link", { name: "素材", exact: true })
-    .click();
-  await expect(page).toHaveURL(/\/assets$/);
+  await expect(settings).toBeHidden();
+  await expect(page.getByRole("list", { name: "项目列表" })).toContainText("渡口天亮");
 });

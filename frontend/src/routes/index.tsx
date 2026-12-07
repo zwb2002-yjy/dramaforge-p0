@@ -1,11 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, createRoute, useNavigate, redirect } from "@tanstack/react-router";
+import { Link, createRoute, useNavigate } from "@tanstack/react-router";
 import { Plus, Search, Settings2 } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useSyncExternalStore,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { ApiError, fetchHealth } from "../lib/api";
 import {
   getSelectedWorkspaceId,
+  subscribeSelectedWorkspaceId,
   setSelectedWorkspaceId as persistSelectedWorkspaceId,
 } from "../lib/navigationPreferences";
 import {
@@ -34,46 +43,20 @@ import { ProjectCard } from "../features/project/ProjectCard";
 import { ProjectLobbyStudio } from "../features/project/ProjectLobbyStudio";
 import { projectCopy as copy } from "../features/project/projectCopy";
 import "../features/project/project-library.css";
-import { LazyWorkspaceSettingsPage } from "./pages";
+import { createProject } from "../features/project/api";
+import { WORK_TYPE_LABELS, type ProjectWorkType } from "../features/project/projectIntent";
 import { rootRoute } from "./__root";
 import "./project-entry.css";
 
 export const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  beforeLoad: ({ location }) => {
-    if (new URLSearchParams(location.searchStr).get("panel") === "select") {
-      throw redirect({ to: "/", search: { ...location.search, panel: undefined }, replace: true });
-    }
-    const hash = location.hash.replace(/^#/, "");
-    if (hash === "project-filters" || hash === "recent-projects") {
-      throw redirect({
-        to: "/",
-        search: { create: undefined, panel: hash === "project-filters" ? "workspace" : "recent" },
-        hash: "",
-        replace: true,
-      });
-    }
-    const createParam = new URLSearchParams(location.searchStr).get("create");
-    if (createParam === "false" || createParam === "0") {
-      throw redirect({
-        to: "/",
-        search: { ...location.search, create: undefined },
-        hash: location.hash,
-        replace: true,
-      });
-    }
-  },
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { create?: boolean; panel?: "workspace" | "recent" } => ({
+  validateSearch: (search: Record<string, unknown>): { create?: boolean; panel?: "recent" } => ({
     create:
       search.create === true || search.create === "1" || search.create === "true"
         ? true
         : undefined,
-    panel: (search.panel === "workspace" || search.panel === "recent"
-      ? search.panel
-      : undefined) as "workspace" | "recent" | undefined,
+    panel: search.panel === "recent" ? "recent" : undefined,
   }),
   component: HomePage,
 });
@@ -87,7 +70,7 @@ function ProjectEntry({
   hidden,
   children,
 }: {
-  task: "account" | "create" | "workspace";
+  task: "account" | "create";
   title: string;
   serviceStatus: ReactNode;
   hidden: boolean;
@@ -138,7 +121,8 @@ function HomePage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("创作者");
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
+  const selectedWorkspaceId = useSyncExternalStore(
+    subscribeSelectedWorkspaceId,
     getSelectedWorkspaceId,
   );
   const createOpen = Boolean(search.create);
@@ -151,7 +135,6 @@ function HomePage() {
 
   const selectWorkspace = useCallback((workspaceId: string | null) => {
     persistSelectedWorkspaceId(workspaceId);
-    setSelectedWorkspaceId(workspaceId);
   }, []);
 
   useEffect(() => {
@@ -242,12 +225,34 @@ function HomePage() {
     void navigate({ to: "/projects/$projectId", params: { projectId } });
   }
 
-  function chooseProject() {
-    if (search.panel === "recent") void navigate({ to: "/", search: {} });
-    projectSearch.current?.focus();
-  }
-
-  const showLibrary = Boolean(currentUser.data && !createOpen && search.panel !== "workspace");
+  const templateLock = useRef(false);
+  const quickCreate = useMutation({
+    retry: false,
+    mutationFn: async (type: ProjectWorkType) => {
+      if (!selectedWorkspaceId || !projects.isSuccess) throw new Error("请先选择工作空间。");
+      const baseName = WORK_TYPE_LABELS[type];
+      const names = new Set(projects.data.map((p) => p.name));
+      let name = baseName;
+      for (let number = 2; names.has(name); number++) name = baseName + " " + number;
+      return createProject({
+        name,
+        workspace_id: selectedWorkspaceId,
+        work_type: type,
+        creative_goal: "",
+        audience: "",
+        aspect_ratio: type === "animation_promo" ? "16:9" : "9:16",
+        planned_episode_count: type === "single_comic" ? 1 : type === "serial_comic" ? 2 : null,
+      });
+    },
+    onSuccess: (project) => {
+      if (getSelectedWorkspaceId() === project.workspace_id) openProject(project.id);
+    },
+    onSettled: () => {
+      templateLock.current = false;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workspace.projectsRoot() });
+    },
+  });
+  const showLibrary = Boolean(currentUser.data && !createOpen);
   const studioState =
     workspaces.isError || projects.isError
       ? "error"
@@ -261,17 +266,15 @@ function HomePage() {
               ? "has-projects"
               : "no-project";
   const serviceStatus = !apiLive && <span className="status-bad">服务未就绪</span>;
-  const task = currentUser.data ? (createOpen ? "create" : "workspace") : "account";
+  const task = currentUser.data ? "create" : "account";
   const taskTitle =
     task === "create"
       ? copy.newProject
-      : task === "workspace"
-        ? copy.workspace
-        : !bootstrapReady
-          ? "工作台"
-          : ownerInitialized
-            ? "登录工作台"
-            : "创建管理员账号";
+      : !bootstrapReady
+        ? "工作台"
+        : ownerInitialized
+          ? "登录工作台"
+          : "创建管理员账号";
   const feedback = (error || queryError) && (
     <Alert role="alert" type="error" showIcon description={<>{error ?? queryError}</>} />
   );
@@ -375,29 +378,21 @@ function HomePage() {
                 void navigate({ to: "/projects/$projectId", params: { projectId } })
               }
             />
-            {!createOpen && search.panel === "workspace" && (
-              <section
-                className="df-workspace-management"
-                aria-label="管理工作空间"
-                data-testid="workspace-management-disclosure"
-              >
-                <Suspense fallback={<p role="status">正在读取工作空间…</p>}>
-                  <LazyWorkspaceSettingsPage onWorkspaceChange={selectWorkspace} />
-                </Suspense>
-              </section>
-            )}
           </>
         )}
         {!showLibrary && feedback}
       </ProjectEntry>
       {showLibrary && (
         <ProjectLobbyStudio
-          state={studioState}
-          onCreate={() => setCreateOpen(true)}
-          onChooseProject={chooseProject}
-          sidebar={
+          canCreate={Boolean(selectedWorkspaceId && projects.isSuccess && !quickCreate.isPending)}
+          onCreate={(type) => {
+            if (templateLock.current) return;
+            templateLock.current = true;
+            quickCreate.mutate(type);
+          }}
+          heading={
             <PageHeader
-              title={copy.title}
+              title="项目大厅"
               actions={
                 <>
                   {serviceStatus}
@@ -426,7 +421,7 @@ function HomePage() {
                 <ActionLink
                   tone="ghost"
                   to="/"
-                  search={{ panel: "workspace" }}
+                  search={{ settings: "workspace" }}
                   aria-label={copy.manageWorkspace}
                   title={copy.manageWorkspace}
                 >
@@ -436,6 +431,9 @@ function HomePage() {
             </PageHeader>
           }
         >
+          {quickCreate.isError && (
+            <Alert type="error" role="alert" description={quickCreate.error.message} />
+          )}
           <section className="df-lobby-section" aria-label="项目列表与筛选">
             <div className="df-project-filters" id="project-filters">
               <nav className="qc-local-tabs" aria-label="项目筛选">
@@ -490,7 +488,7 @@ function HomePage() {
             ) : studioState === "no-workspace" ? (
               <Card>
                 <p>还没有工作空间。</p>
-                <Link to="/" search={{ panel: "workspace" }}>
+                <Link to="/" search={{ settings: "workspace" }}>
                   管理工作空间
                 </Link>
               </Card>
