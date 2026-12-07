@@ -442,6 +442,7 @@ export function CreativeDirectionPanel({
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
+  const [readyPlanGoalId, setReadyPlanGoalId] = useState<string | null>(null);
   const [dismissedGoalFocus, setDismissedGoalFocus] = useState<DirectorGoalFocus | null>(null);
   const focusedGoal = goalFocus && goalFocus !== dismissedGoalFocus ? goalFocus : null;
   useEffect(() => {
@@ -927,7 +928,10 @@ export function CreativeDirectionPanel({
   const nextStep = turnSummary?.next_step;
   const visibleProposalIds = [...new Set([...shotProposalIds, ...(live?.proposalIds ?? [])])];
   const planReady = Boolean(
-    turnSummary?.plan_id || currentGoalRead.data?.current_plan_id || visibleProposalIds.length,
+    turnSummary?.plan_id ||
+    currentGoalRead.data?.current_plan_id ||
+    (visibleGoalId && visibleGoalId === readyPlanGoalId) ||
+    visibleProposalIds.length,
   );
   useEffect(() => {
     onPlanReadyChange?.(planReady);
@@ -1660,6 +1664,7 @@ export function CreativeDirectionPanel({
             canFocus={canFocusGoal}
             onDiscuss={beginGoalDiscussion}
             onReviseDelivery={beginDeliveryRevision}
+            onReadyPlanChange={setReadyPlanGoalId}
           />
         )}
         {discussion && (

@@ -175,7 +175,12 @@ test("the timeline changes the left Director context and preserves its draft unt
     sent.push(route.request().postDataJSON());
     return route.fulfill({
       status: 422,
-      json: { detail: "导演暂时离线", details: { request_accepted: false } },
+      json: {
+        title: "VALIDATION_ERROR",
+        code: "VALIDATION_ERROR",
+        detail: "导演暂时离线",
+        details: { code: "DIRECTOR_MODEL_CONTEXT_UNKNOWN", request_accepted: false },
+      },
     });
   });
   await page.goto(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}`);
@@ -196,7 +201,7 @@ test("the timeline changes the left Director context and preserves its draft unt
   }
   expect(writes).toEqual([]);
   await director.getByRole("button", { name: "发送给导演", exact: true }).click();
-  await expect(director.getByRole("alert")).toContainText("导演暂时离线");
+  await expect(director.getByRole("alert")).toContainText("导演暂时连不上所选模型");
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({
     content: "保留片段里的动作节奏",

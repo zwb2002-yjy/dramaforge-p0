@@ -840,9 +840,7 @@ test("宣传片从一句要求到播放和下载，查看原因、恢复、审�
   const conversation = await startFilm(page, title);
   const panel = composer(page);
   const draft = panel.getByRole("textbox", { name: "给导演的想法" });
-  const shortcuts = page.getByRole("region", { name: "导演下一步" });
-  await shortcuts.getByRole("button", { name: "查看待确认方案" }).click();
-  await expect(conversation).toBeFocused();
+  await expect(conversation.getByRole("region", { name: "完整制作方案" })).toBeVisible();
   expect(state.writes).toEqual(["create_goal"]);
   await confirmPlan(page, conversation, "确认方案并持续制作");
 
@@ -851,7 +849,6 @@ test("宣传片从一句要求到播放和下载，查看原因、恢复、审�
   waitingStep.receipt = { download_recovery: { node_run_id: "original-video", failed_at: date } };
   state.plan.complete_film!.episodes[0].steps.unshift(waitingStep);
   state.run.wait_reason = "media_download_failed";
-  await shortcuts.getByRole("button", { name: "查看制作原因" }).click({ timeout: 12_000 });
   await expect(conversation.getByText("供应商已返回结果，素材下载失败。")).toBeVisible();
   await draft.fill("为什么卡住了？");
   await panel.getByTestId("director-agent-send").click();
@@ -912,7 +909,6 @@ test("宣传片从一句要求到播放和下载，查看原因、恢复、审�
       },
     ],
   };
-  await shortcuts.getByRole("button", { name: "查看已交付成片" }).click({ timeout: 12_000 });
   const delivery = conversation.getByRole("region", { name: "第 1 集成片" });
   await expect(delivery.getByText("第 1 集 · 剪辑 v2")).toBeVisible();
   const player = delivery.getByLabel("第 1 集成片播放器");
