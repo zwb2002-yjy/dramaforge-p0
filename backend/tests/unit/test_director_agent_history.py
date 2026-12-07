@@ -10,15 +10,30 @@ import pytest
 from app.contracts.agent import AgentMessage
 from app.director.agent_context import fit_agent_context
 from app.director.agent_contracts import AgentThreadCreate
-from app.director.agent_history import AgentHistoryInvalid, load_agent_history
+from app.director.agent_history import (
+    AgentHistoryInvalid,
+    frozen_history_scan,
+    history_scan_groups,
+    load_agent_history,
+)
 from app.director.assistant_models import DirectorMessage
 from app.director.turn_models import DirectorTurn
+from app.providers.contracts.text import TextContextContract
 from app.shared.errors import NotFoundError
 from sqlalchemy import select
 from tests.unit.test_director_agent_service import AgentWorld
 from tests.unit.test_director_agent_service import agent_world as agent_world
 
 AT = datetime(2026, 11, 11, 8, 0, tzinfo=UTC)
+
+
+def test_history_scan_is_budgeted_and_replay_uses_the_frozen_window():
+    model = TextContextContract(context_window_tokens=16_384, reserved_output_tokens=4096)
+    assert history_scan_groups(4096, model) == 1
+    assert history_scan_groups(64000, model) == 9
+    assert history_scan_groups(128000, TextContextContract()) == 20
+    assert frozen_history_scan({"history_selection": {"max_turn_groups": 9}}) == 9
+    assert frozen_history_scan({}) == 4
 
 
 async def _turn(

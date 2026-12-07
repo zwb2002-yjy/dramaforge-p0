@@ -224,9 +224,10 @@ class ProposalBridge:
                     DirectorToolCall.turn_id == turn.id,
                 )
             )
+            previous_step = turn.response_summary.get("tool_requests")
             turn.response_summary = {
                 **turn.response_summary,
-                "tool_requests": step,
+                "tool_requests": max(step, previous_step if type(previous_step) is int else 0),
                 "tool_calls": call_count or 0,
             }
             if not admission.should_execute:

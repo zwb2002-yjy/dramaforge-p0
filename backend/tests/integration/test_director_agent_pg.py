@@ -382,6 +382,7 @@ async def agent_runtime(agent_database: AgentDatabase) -> AsyncIterator[AgentRun
             name="Concurrent culture",
             aspect_ratio="16:9",
             budget_limit=0,
+            allow_external_cloud=True,  # Model transports in this fixture are synthetic.
         )
         session.add(project)
         session.commit()
@@ -424,6 +425,38 @@ class BarrierModel:
         self.started.set()
         await self.release.wait()
         return self.response
+
+
+async def test_parallel_reads_share_turn_receipts_without_losing_order(agent_runtime):
+    class TwoReads:
+        resolution = {"model_id": "isolated-parallel-fixture", "deployment_revision": "fixed"}
+
+        async def generate(self, *, messages, **_kwargs):
+            receipts = [message for message in messages if message.role == "tool"]
+            if receipts:
+                assert [message.tool_call_id for message in receipts] == ["project", "scenes"]
+                assert all(json.loads(message.content)["ok"] for message in receipts)
+                return AgentModelResponse(text="项目与场景已核对。")
+            return AgentModelResponse(tool_calls=[
+                AgentToolCall(name="project_get", call_id="project", arguments={}),
+                AgentToolCall(name="scenes_list", call_id="scenes", arguments={"limit": 1}),
+            ])
+
+    runtime = agent_runtime
+    response = await _submit(
+        runtime.service(), runtime.thread_id,
+        AgentRequest(content="核对项目和场景", request_key="parallel-read-receipts"),
+        model=TwoReads(),
+    )
+    assert response.status == "completed", response.stop_reason
+    async with runtime.factory() as session:
+        receipts = list(await session.scalars(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == response.turn_id,
+        ).order_by(DirectorToolCall.step)))
+        assert [(row.step, row.call_id) for row in receipts] == [(1, "project"), (2, "scenes")]
+        for row in receipts:
+            assert row.status == "completed"
+            assert row.result["observed_versions"] == {f"project:{runtime.project_id}": 1}
 
 
 async def _cancel_pending(*tasks: asyncio.Task) -> None:

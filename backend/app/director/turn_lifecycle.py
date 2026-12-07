@@ -30,12 +30,13 @@ from app.director.agent_harness import (
     AgentLimits,
     DirectorAgentHarness,
 )
-from app.director.agent_history import AgentHistoryInvalid
+from app.director.agent_history import AgentHistoryInvalid, frozen_history_scan
 from app.director.agent_memory import (
     MEMORY_KEY,
     MemoryUpdateResult,
     complete_memory,
     invalid_memory_audit,
+    memory_update_observation,
 )
 from app.director.agent_queue import (
     READY_DEFERRED,
@@ -467,6 +468,7 @@ class TurnLifecycle:
             tools=tools,
             stream=stream,
             summarize=summarize,
+            parallel_reads=frozenset(spec.name for spec in frozen_tools if spec.risk == "READ"),
         )
         checkpoint_ref = None
         checkpoint_key = (epoch_key(
@@ -584,12 +586,13 @@ class TurnLifecycle:
             return invalid_memory_audit("update_not_parsed", previous=selected.audit), reason
         if memory_status != "candidate":
             return MemoryUpdateResult(None, {
-                "status": memory_status, "previous": selected.audit,
+                "status": memory_status, **memory_update_observation(selected),
             }), reason
         try:
             history = await self._context.model_history(
                 session, project=project, thread_id=turn.thread_id,
                 model_resolution=dict(turn.model_resolution),
+                max_turn_groups=frozen_history_scan(turn.intent_snapshot),
             )
         except AgentHistoryInvalid:
             # Note labels cannot be rebuilt; that is advisory, not a context change.
