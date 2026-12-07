@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
+from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.contracts.egress_preview import EgressPreview, PayloadSummary, SourceEligibility
 from app.contracts.planned_execution import PlannedExecution
@@ -1261,6 +1262,9 @@ async def test_planned_draft_without_first_frame_requires_a_verified_destination
     from tests.unit.model_infra_fixture import seed_model_infra
 
     actor, project, _ = await _env(session)
+    await ProjectDataPolicy(session, actor=actor, project=project).set_allow_external_cloud(
+        allow_external_cloud=True,
+    )
     await seed_model_infra(session, project=project, user=actor)
     binding = await session.scalar(select(ProviderModelBinding).where(
         ProviderModelBinding.workspace_id == project.workspace_id,
@@ -1362,6 +1366,9 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
 
     fixture = planned_selection_fixture
     await fixture.approve(session)
+    await ProjectDataPolicy(
+        session, actor=fixture.actor, project=fixture.project,
+    ).set_allow_external_cloud(allow_external_cloud=True)
     await seed_model_infra(session, project=fixture.project, user=fixture.actor)
     bindings = {
         item.media_type: item

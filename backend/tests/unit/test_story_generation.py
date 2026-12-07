@@ -63,6 +63,7 @@ async def _seed(session: AsyncSession) -> tuple[Project, User]:
         style_bible={"tone": "restrained thriller"},
         budget_limit=Decimal("0"),
         budget_currency="USD",
+        allow_external_cloud=True,
         provider_dispatch_frozen=False,
         version=2,
     )

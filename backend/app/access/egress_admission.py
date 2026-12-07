@@ -148,11 +148,61 @@ class EgressAdmission:
         if source_decision and not source_decision.get("allowed", True):
             return decision(False, "SOURCE_USE_BLOCKED", location=processing_location)
         destination = await self._destination(project, destination_id)
+        # A local hint cannot relabel a declared remote destination.
         observed_location = processing_location
         if destination is not None and (
             destination.processing_location != "local" or observed_location is None
         ):
             observed_location = destination.processing_location
+
+        # Report the specific policy denial first. A policy grant still needs
+        # the project's current cloud permission before any data can be sent.
+        if mode == "current":
+            grant = decision(True, "legacy_current", location=processing_location)
+        elif mode == "local_only":
+            if observed_location != "local":
+                return decision(
+                    False, "EGRESS_LOCAL_ONLY", destination=destination, location=observed_location,
+                )
+            grant = decision(
+                True, "local_only_allowed", destination=destination, location=observed_location,
+            )
+        else:
+            if destination is None:
+                return decision(False, "EGRESS_DESTINATION_REQUIRED", location=processing_location)
+            data = revision.policy_data if revision is not None else {}
+            raw_ids = data.get("allowed_destination_revision_ids")
+            raw_purposes = data.get("allowed_purposes")
+            allowed_ids = {str(value) for value in raw_ids} if isinstance(raw_ids, list) else set()
+            allowed_purposes = (
+                {str(value) for value in raw_purposes} if isinstance(raw_purposes, list) else set()
+            )
+            if str(destination.id) not in allowed_ids:
+                return decision(
+                    False, "EGRESS_DESTINATION_NOT_ALLOWED",
+                    destination=destination, location=destination.processing_location,
+                )
+            if not set(required) <= allowed_purposes:
+                return decision(
+                    False, "EGRESS_PURPOSE_NOT_ALLOWED",
+                    destination=destination, location=destination.processing_location,
+                )
+            declared = {str(value) for value in destination.purposes}
+            if not set(required) <= declared:
+                return decision(
+                    False, "EGRESS_DESTINATION_PURPOSE_MISSING",
+                    destination=destination, location=destination.processing_location,
+                )
+            if destination.processing_location == "unknown" and processing_location != "unknown":
+                return decision(
+                    False, "EGRESS_LOCATION_UNVERIFIED",
+                    destination=destination, location=destination.processing_location,
+                )
+            grant = decision(
+                True, "allowlisted_allowed",
+                destination=destination, location=destination.processing_location,
+            )
+
         external_cloud_allowed = await self._session.scalar(
             select(Project.allow_external_cloud).where(
                 Project.id == project.id, Project.deleted_at.is_(None),
@@ -165,56 +215,7 @@ class EgressAdmission:
                 False, "EGRESS_EXTERNAL_CLOUD_DISABLED", destination=destination,
                 location=observed_location,
             )
-        if mode == "current":
-            return decision(True, "legacy_current", location=processing_location)
-        if mode == "local_only":
-            # The caller's observed hop wins; a declared remote destination can
-            # never be relabelled local by passing a local hint.
-            actual = processing_location
-            if destination is not None and (
-                destination.processing_location != "local" or actual is None
-            ):
-                actual = destination.processing_location
-            if actual != "local":
-                return decision(
-                    False, "EGRESS_LOCAL_ONLY", destination=destination, location=actual,
-                )
-            return decision(True, "local_only_allowed", destination=destination, location=actual)
-        # allowlisted
-        if destination is None:
-            return decision(False, "EGRESS_DESTINATION_REQUIRED", location=processing_location)
-        data = revision.policy_data if revision is not None else {}
-        raw_ids = data.get("allowed_destination_revision_ids")
-        raw_purposes = data.get("allowed_purposes")
-        allowed_ids = {str(value) for value in raw_ids} if isinstance(raw_ids, list) else set()
-        allowed_purposes = (
-            {str(value) for value in raw_purposes} if isinstance(raw_purposes, list) else set()
-        )
-        if str(destination.id) not in allowed_ids:
-            return decision(
-                False, "EGRESS_DESTINATION_NOT_ALLOWED",
-                destination=destination, location=destination.processing_location,
-            )
-        if not set(required) <= allowed_purposes:
-            return decision(
-                False, "EGRESS_PURPOSE_NOT_ALLOWED",
-                destination=destination, location=destination.processing_location,
-            )
-        declared = {str(value) for value in destination.purposes}
-        if not set(required) <= declared:
-            return decision(
-                False, "EGRESS_DESTINATION_PURPOSE_MISSING",
-                destination=destination, location=destination.processing_location,
-            )
-        if destination.processing_location == "unknown" and processing_location != "unknown":
-            return decision(
-                False, "EGRESS_LOCATION_UNVERIFIED",
-                destination=destination, location=destination.processing_location,
-            )
-        return decision(
-            True, "allowlisted_allowed",
-            destination=destination, location=destination.processing_location,
-        )
+        return grant
 
 
 __all__ = ["AdmissionDecision", "EgressAdmission"]
