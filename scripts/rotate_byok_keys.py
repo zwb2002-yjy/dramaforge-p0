@@ -30,6 +30,7 @@ from app.security.byok_keyring import parse_keyring  # noqa: E402
 from app.security.credentials import rotate_credentials  # noqa: E402
 from app.shared.model_registry import load_all_models  # noqa: E402
 
+
 def _rotation_session_factory(
     database_url: str,
 ) -> tuple[async_sessionmaker[AsyncSession], AsyncEngine]:
