@@ -34,6 +34,14 @@ if ($Scenario) {
         $global:QualityLifecycleMemoryReads++
         switch ($global:QualityLifecycleScenario) {
             'smoke-memory-low' { return 2047 }
+            { $_ -in @('candidate-frontend-memory-low', 'candidate-frontend-memory-low-db-failed') } {
+                if ($global:QualityLifecycleMemoryReads -le 2) { return 2047 }
+                return 2048
+            }
+            'candidate-institution-memory-low' {
+                if ($global:QualityLifecycleMemoryReads -eq 1) { return 2048 }
+                return 2047
+            }
             'smoke-memory-depleted' {
                 if ($global:QualityLifecycleMemoryReads % 2 -eq 0) { return 2047 }
                 return 2048
@@ -223,6 +231,7 @@ if ($Scenario) {
             }
             $global:QualityLifecycleBrowserExits[$browser] = $global:LASTEXITCODE
             if ($global:LASTEXITCODE -ne 0) { '  1 failed' }
+            elseif ($global:QualityLifecycleScenario -eq 'candidate-browser-empty' -and $kind -eq 'institution') { 'No checks ran.' }
             elseif ($isSmoke) {
                 '  3 passed (41s)'
                 if ($global:QualityLifecycleScenario -eq 'smoke-success') { 'npm notice browser results saved' }
@@ -275,7 +284,7 @@ if ($Scenario) {
                 if ($command -notmatch 'pg_has_role' -or $command -notmatch 'has_database_privilege') {
                     throw 'Candidate omitted the database ownership and isolation checks.'
                 }
-                if ($global:QualityLifecycleScenario -eq 'candidate-db-failed') { $global:LASTEXITCODE = 37 }
+                if ($global:QualityLifecycleScenario -in @('candidate-db-failed', 'candidate-frontend-memory-low-db-failed')) { $global:LASTEXITCODE = 37 }
                 else { '{"role":"fixture"}' }
                 return
             }
@@ -431,7 +440,9 @@ $scenarios += @('smoke-memory-low', 'smoke-memory-depleted', 'smoke-probe-failed
     'smoke-trace-recover', 'smoke-oom-blocked', 'smoke-exit137', 'candidate-frontend-oom',
     'candidate-bootstrap-cancel', 'candidate-oom-caller-drift')
 $scenarios += @('smoke-exit0-trace', 'smoke-exit0-enomem', 'smoke-diagnostics-failed', 'candidate-image-drift')
-$scenarios += @('smoke-exit0-short-entry', 'smoke-exit0-trace-log')
+$scenarios += @('smoke-exit0-short-entry', 'smoke-exit0-trace-log',
+    'candidate-frontend-memory-low', 'candidate-institution-memory-low', 'candidate-browser-empty',
+    'candidate-frontend-memory-low-db-failed')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
     $sourceRoot = Join-Path $testRoot 'offline-source'
@@ -637,7 +648,8 @@ try {
             $expectedCode = switch ($name) {
                 'candidate-success' { 0 }
                 'candidate-frontend-oom' { 0 }
-                'candidate-db-failed' { 37 }
+                { $_ -in @('candidate-db-failed', 'candidate-frontend-memory-low-db-failed') } { 37 }
+                { $_ -in @('candidate-frontend-memory-low', 'candidate-institution-memory-low') } { 75 }
                 'candidate-bootstrap-cancel' { 130 }
                 default { 1 }
             }
@@ -670,16 +682,16 @@ try {
                 }
             }
             if ($name -in @('candidate-success', 'candidate-frontend-oom')) {
-                if ($summary.institution_last_line.Trim() -cne '11 passed (100s)' -or
+                if ($summary.outcome -ne 'passed' -or $summary.institution_last_line.Trim() -cne '11 passed (100s)' -or
                     $summary.end_head -cne $summary.head -or -not $summary.end_worktree_clean -or
-                    $summary.stage_exits.backend_quality -ne 0 -or $summary.stage_exits.frontend_quality -ne 0 -or
-                    $summary.stage_exits.media_resource -ne 0 -or $summary.stage_exits.auth_gateway -ne 0 -or
-                    $summary.stage_exits.litellm_integration -ne 0 -or $summary.stage_exits.institution_db_role -ne 0 -or
-                    $summary.stage_exits.institution_browser -ne 0 -or $summary.stage_exits.cleanup -ne 0) {
+                    $summary.product_checks.backend_quality.outcome -ne 'passed' -or $summary.product_checks.frontend_quality.outcome -ne 'passed' -or
+                    $summary.product_checks.media_resource.outcome -ne 'passed' -or $summary.product_checks.auth_gateway.outcome -ne 'passed' -or
+                    $summary.product_checks.litellm_integration.outcome -ne 'passed' -or $summary.product_checks.institution_db_role.outcome -ne 'passed' -or
+                    $summary.product_checks.institution_browser.outcome -ne 'passed' -or $summary.execution_stages.cleanup -ne 0) {
                     throw 'Candidate omitted an original Full stage or verification receipt.'
                 }
             }
-            if ($name -in @('candidate-noninternal', 'candidate-db-failed') -and
+            if ($name -in @('candidate-noninternal', 'candidate-db-failed', 'candidate-frontend-memory-low-db-failed') -and
                 $calls -match ' run .*--name .* institution-browser-quality') { throw "${name}: rejected institution reached the browser." }
             if ($name -eq 'candidate-cleanup-remnant' -and $summary.remaining_resources.container -ne 1) {
                 throw 'Candidate did not certify cleanup counts.'
@@ -687,13 +699,13 @@ try {
             if ($name -in @('candidate-drift-head', 'candidate-drift-dirty')) {
                 $headChanged = $name -eq 'candidate-drift-head'
                 if (-not $summary.caller_state_error -or ($summary.end_head -cne $summary.head) -ne $headChanged -or
-                    $summary.end_worktree_clean -ne $headChanged -or $summary.stage_exits.institution_browser -ne 0 -or
-                    $summary.stage_exits.cleanup -ne 0) { throw "${name}: caller drift was not enforced." }
+                    $summary.end_worktree_clean -ne $headChanged -or $summary.product_checks.institution_browser.outcome -ne 'passed' -or
+                    $summary.execution_stages.cleanup -ne 0) { throw "${name}: caller drift was not enforced." }
             }
             if ($name -eq 'candidate-frontend-oom') {
                 $attempts = $summary.browser_groups.frontend.attempts
-                if ($attempts.Count -ne 2 -or $attempts[0].outcome -ne 'environment_oom' -or
-                    'container_oom_killed' -notin $attempts[0].environment_reasons -or $attempts[1].outcome -ne 'passed' -or
+                if ($attempts.Count -ne 2 -or $attempts[0].outcome -ne 'inconclusive' -or
+                    'container_oom_killed' -notin $summary.environment_probes.frontend[0].reasons -or $attempts[1].outcome -ne 'passed' -or
                     $attempts[0].image_ids.frontend -ne $attempts[1].image_ids.frontend -or
                     [regex]::Matches($calls,' run --rm --no-deps backend-quality').Count -ne 1 -or
                     $summary.browser_groups.institution.attempts.Count -ne 1 -or
@@ -701,6 +713,37 @@ try {
                     -not (Test-Path -LiteralPath (Join-Path $output 'playwright-results/frontend-attempt-1/browser.log'))) {
                     throw 'Full failed to preserve the first browser OOM or repeated a passed gate.'
                 }
+            }
+            if ($expectedCode -eq 75) {
+                $kind = if ($name -eq 'candidate-frontend-memory-low') { 'frontend' } else { 'institution' }
+                $check = if ($kind -eq 'frontend') { 'frontend_quality' } else { 'institution_browser' }
+                $group = $summary.browser_groups.$kind
+                $probes = $summary.environment_probes.$kind
+                if ($summary.outcome -ne 'inconclusive' -or $group.outcome -ne 'inconclusive' -or
+                    $summary.product_checks.$check.outcome -ne 'inconclusive' -or $null -ne $summary.product_checks.$check.exit -or
+                    $group.attempts.Count -ne 2 -or $probes.Count -ne 2 -or
+                    @($group.attempts | Where-Object browser_started).Count -or
+                    @($probes | Where-Object { 'memory_below_minimum' -notin $_.reasons }).Count -or
+                    $calls -match " run .*${kind}-browser-[12] " -or
+                    $summary.product_checks.litellm_integration.outcome -ne 'passed' -or
+                    @($summary.product_checks.PSObject.Properties.Value | Where-Object outcome -eq 'failed').Count) {
+                    throw "${name}: the environment blocked browser admission or tainted product results. $result"
+                }
+                if ($kind -eq 'frontend' -and $summary.product_checks.institution_browser.outcome -ne 'passed') {
+                    throw 'Frontend memory probes suppressed independent institution checks.'
+                }
+            }
+            if ($name -eq 'candidate-frontend-memory-low-db-failed' -and ($summary.outcome -ne 'failed' -or
+                $summary.product_checks.frontend_quality.outcome -ne 'inconclusive' -or
+                $summary.product_checks.institution_db_role.outcome -ne 'failed' -or
+                $summary.product_checks.institution_db_role.exit -ne 37 -or
+                $summary.product_checks.institution_browser.outcome -ne 'not_run')) {
+                throw 'An earlier environment probe obscured a later product failure.'
+            }
+            if ($name -eq 'candidate-browser-empty' -and ($summary.outcome -ne 'failed' -or
+                $summary.browser_groups.institution.attempts[0].browser_exit -ne 0 -or
+                $summary.product_checks.institution_browser.outcome -ne 'not_completed')) {
+                throw 'An empty browser run was recorded as a successful Full.'
             }
             if ($name -eq 'candidate-bootstrap-cancel') {
                 $attempt = $summary.browser_groups.institution.attempts[0]
@@ -714,7 +757,7 @@ try {
             if ($name -eq 'candidate-oom-caller-drift') {
                 $group = $summary.browser_groups.institution
                 if ($group.outcome -ne 'caller_changed' -or $group.attempts.Count -ne 1 -or
-                    $group.attempts[0].outcome -ne 'environment_oom' -or $group.attempts[0].cleanup_exit -ne 0 -or
+                    $group.attempts[0].outcome -ne 'inconclusive' -or $group.attempts[0].cleanup_exit -ne 0 -or
                     $group.retry_caller.end_worktree_clean -ne $false -or $calls -match '-p df-quality-lifecycle-test-institution-2 ') {
                     throw 'The environmental retry ran against changed caller inputs.'
                 }
@@ -756,25 +799,28 @@ try {
                 $files = @(Get-ChildItem -LiteralPath $output.FullName -Recurse -File -Force)
                 if ($files.Name -match '(?:test-failed-1\.png$|trace\.zip$|^isolated\.env$)') { throw "${name}: disposable output retained." }
                 $keptMedia = @($files | Where-Object Extension -in @('.mp4', '.srt')).Count
-                if ($expected -eq 0 -and ($summary.passed -ne 3 -or $keptMedia -ne 2 -or 'poster.png' -notin $files.Name)) { throw 'Smoke lost verified media.' }
+                if ($expected -eq 0 -and ($summary.product_checks.institution_browser.outcome -ne 'passed' -or $summary.passed -ne 3 -or $keptMedia -ne 2 -or 'poster.png' -notin $files.Name)) { throw 'Smoke lost verified media.' }
                 if ($name -eq 'smoke-browser-failed' -and ('error-context.md' -notin $files.Name -or $keptMedia -ne 0 -or 'poster.png' -in $files.Name)) { throw 'Smoke did not retain only failure diagnostics.' }
                 if ($name -eq 'smoke-noninternal' -and $calls -match ' run ') { throw 'Non-internal network admitted application services.' }
                 $attempts = $summary.attempts
+                $probes = $summary.environment_probes
                 if ($name -eq 'smoke-success' -and ($attempts[0].browser_last_line -cne 'npm notice browser results saved' -or
                     $attempts[0].passed -ne 3)) { throw 'Browser log tail hid the passing test count.' }
-                if ($expected -eq 75 -and ($summary.outcome -ne 'environment_blocked' -or $attempts.Count -ne 2 -or $summary.passed -ne 0)) {
-                    throw "${name}: two environmental failures were not recorded as blocked."
+                if ($expected -eq 75 -and ($summary.outcome -ne 'inconclusive' -or $attempts.Count -ne 2 -or $summary.passed -ne 0 -or
+                    $summary.product_checks.institution_browser.outcome -ne 'inconclusive' -or
+                    $null -ne $summary.product_checks.institution_browser.exit)) {
+                    throw "${name}: two environment-blocked runs did not produce an inconclusive product check."
                 }
                 if ($name -in @('smoke-memory-low', 'smoke-memory-depleted', 'smoke-probe-failed')) {
                     $why = if ($name -eq 'smoke-probe-failed') { 'memory_probe_failed' } else { 'memory_below_minimum' }
                     if ($calls -match ' run .*--name .* institution-browser-quality' -or $attempts[0].browser_started -or
                         $attempts[1].browser_started) { throw "${name}: memory preflight admitted a browser." }
-                    if ($why -notin $attempts[0].environment_reasons -or $why -notin $attempts[1].environment_reasons) {
-                        $actualReasons = @($attempts | ForEach-Object { @($_.environment_reasons) -join ', ' }) -join '; '
+                    if ($why -notin $probes[0].reasons -or $why -notin $probes[1].reasons) {
+                        $actualReasons = @($probes | ForEach-Object { @($_.reasons) -join ', ' }) -join '; '
                         throw "${name}: expected '$why' in both refusal reasons, got [$actualReasons]."
                     }
-                    if ($name -eq 'smoke-memory-depleted' -and ($attempts[0].memory_checks.Count -ne 2 -or
-                        $attempts[0].memory_checks[0].available_mib -ne 2048 -or $attempts[0].memory_checks[1].available_mib -ne 2047)) {
+                    if ($name -eq 'smoke-memory-depleted' -and ($probes[0].memory_checks.Count -ne 2 -or
+                        $probes[0].memory_checks[0].available_mib -ne 2048 -or $probes[0].memory_checks[1].available_mib -ne 2047)) {
                         throw 'Institution did not recheck memory after dependencies and role were ready.'
                     }
                 }
@@ -785,7 +831,7 @@ try {
                         'smoke-exit0-trace-log' { 'trace_truncated_log' }
                         default { 'container_oom_killed' }
                     }
-                    if ($attempts.Count -ne 2 -or $attempts[0].outcome -ne 'environment_oom' -or $why -notin $attempts[0].environment_reasons -or
+                    if ($attempts.Count -ne 2 -or $attempts[0].outcome -ne 'inconclusive' -or $why -notin $probes[0].reasons -or
                         $attempts[0].project -eq $attempts[1].project -or $attempts[0].image_ids.frontend -ne $attempts[1].image_ids.frontend -or
                         $attempts[0].cleanup_exit -ne 0 -or $attempts[1].cleanup_exit -ne 0 -or
                         -not (Test-Path -LiteralPath (Join-Path $output.FullName 'playwright-results/institution-attempt-1/browser.log')) -or
@@ -797,13 +843,15 @@ try {
                     }
                 }
                 if ($name -in @('smoke-exit137', 'smoke-browser-failed') -and
-                    ($attempts.Count -ne 1 -or $summary.outcome -ne 'product_failed' -or $attempts[0].environment_reasons.Count)) {
+                    ($attempts.Count -ne 1 -or $summary.outcome -ne 'product_failed' -or
+                        $summary.product_checks.institution_browser.outcome -ne 'failed' -or
+                        $summary.product_checks.institution_browser.exit -ne $expected -or $probes[0].reasons.Count)) {
                     throw 'An ordinary failure, without runtime memory or trace evidence, was retried.'
                 }
                 if ($name -eq 'smoke-diagnostics-failed' -and ($attempts.Count -ne 1 -or
                     $summary.outcome -ne 'diagnostics_failed' -or $summary.passed -ne 0 -or
                     $attempts[0].browser_exit -ne 0 -or -not $attempts[0].diagnostics_error -or
-                    $attempts[0].environment_reasons.Count)) {
+                    $probes[0].reasons.Count)) {
                     throw 'Unreadable diagnostics counted as a pass or an environmental retry.'
                 }
             }
@@ -855,7 +903,7 @@ try {
                 $summary.input_kind -cne 'worktree' -or $summary.exit -ne 0 -or
                 $summary.image_ids.backend -cne ('sha256:' + ('a' * 64)) -or
                 $summary.image_ids.frontend -cne ('sha256:' + ('b' * 64)) -or
-                $summary.stage_exits.institution_internal_network -ne 0 -or $summary.stage_exits.institution_db_role -ne 0 -or
+                $summary.product_checks.institution_internal_network.outcome -ne 'passed' -or $summary.product_checks.institution_db_role.outcome -ne 'passed' -or
                 $summary.remaining_resources.container -ne 0) {
                 throw 'Default Full omitted verified input, isolation or cleanup evidence.'
             }
