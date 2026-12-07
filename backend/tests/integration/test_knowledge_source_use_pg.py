@@ -87,6 +87,12 @@ async def test_linked_publication_and_pins_follow_each_current_source(http_agent
             statement="合成测试",
             request_key="first",
         )
+        await source_use.declare(
+            file_revision_id=originals[1].id,
+            allowed_uses=[],
+            statement="合成测试来源待核对",
+            request_key="second-unreviewed",
+        )
         await db.commit()
 
     path = "/api/v1/knowledge/entries"

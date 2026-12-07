@@ -183,7 +183,8 @@ async def test_research_turn_scan_returns_only_queued_research_work():
             session.add(workspace)
             await session.flush()
             project = Project(
-                workspace_id=workspace.id, name="P", aspect_ratio="16:9", budget_limit=0
+                workspace_id=workspace.id, name="P", aspect_ratio="16:9", budget_limit=0,
+                allow_external_cloud=True,
             )
             session.add(project)
             await session.commit()

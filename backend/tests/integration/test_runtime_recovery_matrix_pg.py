@@ -140,6 +140,8 @@ async def test_cancel_restart_never_recreates_remote_task(
     try:
         user, project_id, workspace_id = await _project(session)
         project = await session.get(Project, project_id)
+        assert project is not None
+        project.allow_external_cloud = True
         episode = Episode(project_id=project_id, episode_number=1, title="R5")
         session.add(episode)
         await session.flush()

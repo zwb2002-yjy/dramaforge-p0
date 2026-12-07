@@ -44,7 +44,7 @@ async def freeze_planned_render_context(
     episode_number: int, edit_session_id: UUID, timeline_version: int, timeline_hash: str,
 ) -> RenderContextSourceEvidence | None:
     source_basis = read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
-    if not source_basis.origins:
+    if not source_basis.has_sources:
         if plan.plan_data.get(RENDER_PLAN_CONTEXT_SOURCES):
             raise _source_changed()
         return None
@@ -85,7 +85,7 @@ async def require_planned_render_sources(
 ) -> None:
     """Recheck the same Plan and source proof before media reads and result publication."""
     raw = run.input_snapshot or {}
-    if not read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS)).origins:
+    if not read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS)).has_sources:
         if RENDER_CONTEXT_SOURCE_EVIDENCE in raw or plan.plan_data.get(RENDER_PLAN_CONTEXT_SOURCES):
             raise _source_changed()
         return
@@ -129,7 +129,7 @@ async def resolve_manual_render_context(
     for source in sources:
         ref = source.reference
         basis = read_source_basis(source.plan.plan_data.get(PLAN_SOURCE_BASIS))
-        if not basis.origins:
+        if not basis.has_sources:
             continue
         by_thread[source.thread_id] = merge_source_bases(
             by_thread.get(source.thread_id, AgentSourceBasis()), basis,

@@ -50,6 +50,7 @@ async def _seed(factory) -> tuple[object, object, object, object]:
             name="Batch Concurrency",
             aspect_ratio="9:16",
             budget_limit=0,
+            allow_external_cloud=True,
         )
         session.add(project)
         await session.flush()

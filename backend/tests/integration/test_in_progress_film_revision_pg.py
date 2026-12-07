@@ -654,6 +654,7 @@ async def revision_world(
     bindings = await _bind_models(agent, original, monkeypatch)
     async with agent.factory() as db:
         actor, project = await _agent_scope(agent, db)
+        project.allow_external_cloud = True
         licensed = await _licensed_still(db, actor, project, store)
         await db.commit()
     source, _, ref = await _seed_research(

@@ -28,7 +28,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.access.guard import select_access_scope
-from app.access.models import User, Workspace
+from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.config import Settings, clear_settings_cache
 from app.events.models import OutboxEvent
@@ -674,6 +674,10 @@ async def test_old_task_never_reads_new_binding_pg(
 
     _byok(monkeypatch)
     user, project_id, workspace_id = await _project(pg_session)
+
+    project = await pg_session.get(Project, project_id)
+    assert project is not None
+    project.allow_external_cloud = True
 
     # A concrete shot (the branch queue requires a Shot).
     episode = Episode(project_id=project_id, episode_number=1, title="E")

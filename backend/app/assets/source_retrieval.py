@@ -167,6 +167,7 @@ class SourceRetrieval:
                 publication = publication.where(PublicAssetPublication.status != "withdrawn")
             sources.extend((knowledge, publication))
         if self._project_id is not None and scope != "institution":
+            owner_id = sql_cast(literal(self._actor_id), Uuid)
             files = (
                 select(
                     ProjectFile.id.label("source_id"),
@@ -181,7 +182,7 @@ class SourceRetrieval:
                     literal(True).label("has_original"), none_id.label("preview_item_id"),
                     ProjectFileRevision.current_extraction_id.label("extraction_id"),
                     literal(True).label("can_edit"),
-                    literal(self._actor_id).label("owner_id"),
+                    owner_id.label("owner_id"),
                 )
                 .select_from(ProjectFile)
                 .join(ProjectFileRevision, and_(
@@ -205,7 +206,7 @@ class SourceRetrieval:
                     ResearchResult.ai_permission_revision,
                     ResearchResultRevision.verification, ResearchResult.version,
                     none_text, literal(False), none_id, none_id, literal(True),
-                    literal(self._actor_id),
+                    owner_id,
                 )
                 .select_from(ResearchResult)
                 .join(ResearchResultRevision, and_(

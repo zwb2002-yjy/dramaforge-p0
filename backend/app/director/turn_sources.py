@@ -105,7 +105,7 @@ class TurnSources:
 
     async def checked_tool_sources(
         self, session: AsyncSession, *, project: Project, turn: DirectorTurn,
-        name: str, call_id: str, receipt: dict[str, object],
+        name: str, call_id: str, receipt: dict[str, object], require_current: bool = False,
     ) -> AgentSourceBasis:
         if receipt.get("ok") is not True:
             return AgentSourceBasis()
@@ -148,6 +148,17 @@ class TurnSources:
             session, project=project, actor_id=self._sessions.actor_id, members=members,
         ):
             raise self.unproven_tool_source()
+        if require_current and refs:
+            reader = self._sessions.reader(session)
+            for member in dict.fromkeys(ref.observed for ref in refs):
+                if member.kind == "episode":
+                    version = (await reader.episode(member.id)).version
+                elif member.kind == "scene":
+                    version = (await reader.scene(member.id)).version
+                else:
+                    version = (await reader.shot(member.id)).version
+                if version != member.version:
+                    raise self.unproven_tool_source()
         recorded = await formal_story_source_basis(
             session, project=project, actor_id=self._sessions.actor_id, refs=refs,
         )
@@ -183,6 +194,6 @@ class TurnSources:
                 )
             sources.append(await self.checked_tool_sources(
                 session, project=project, turn=turn, name=record.tool_name,
-                call_id=message.tool_call_id, receipt=record.result,
+                call_id=message.tool_call_id, receipt=record.result, require_current=True,
             ))
         return merge_source_bases(*sources)

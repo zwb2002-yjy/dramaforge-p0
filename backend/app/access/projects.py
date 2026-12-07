@@ -347,7 +347,7 @@ class ProjectService:
         actor: User,
     ) -> list[tuple[Project, ProjectCreativeProfile, UUID | None, int, int]]:
         await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id)
-        usable = Artifact.storage_state.in_(("available", "stored"))
+        usable = Artifact.storage_state == "available"
         counts = (
             select(
                 Shot.project_id,

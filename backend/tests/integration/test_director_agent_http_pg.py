@@ -1851,6 +1851,7 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
     elif case != "artifact":
         from app.access.guard import select_access_scope
         from app.assets.project_files import ProjectFileService
+        from app.assets.source_use import SourceUseService
 
         uploaded = await agent.client.post(
             f"/api/v1/projects/{agent.project_id}/files",
@@ -1877,6 +1878,13 @@ async def test_project_vision_preview_and_worker_use_identical_pixels(
             parsed = await files.extract(rev)
             frags, _ = await files.list_fragments(parsed.current_extraction_id)
             fragment = next(f for f in frags if f.extraction_method == "visual_input")
+            project = await session.get(Project, agent.project_id)
+            assert project is not None
+            declaration = await SourceUseService(session, actor=actor, project=project).declare(
+                file_revision_id=rev, allowed_uses=["research"],
+                statement="合成测试图仅允许研究", request_key="vision-research-only",
+            )
+            use_version = declaration.result_version
             await session.commit()
         artifact = f"/api/v1/projects/{agent.project_id}/file-revisions/{rev}"
         preview_path = artifact + f"/fragments/{fragment.id}/vision-preview"

@@ -3,7 +3,8 @@
 from uuid import UUID, uuid4
 
 import httpx
-from app.access.models import Workspace
+from app.access.models import User, Workspace
+from app.assets.knowledge import KnowledgeService
 from app.assets.knowledge_models import KnowledgeEntry, KnowledgeRevision, ProjectKnowledgeReference
 from app.assets.research_bodies import content_hash
 from sqlalchemy import func, select
@@ -186,7 +187,18 @@ async def test_owner_scoped_knowledge_and_legacy_projections(http_agent):
         withheld.current_revision_id = hidden_rev.id
         withheld_id = withheld.id
         legacy_id, rev_id = legacy.id, rev.id
+        hidden_rev_id = hidden_rev.id
         seed.commit()
+    async with a.factory() as session:
+        actor = await session.get(User, owner)
+        assert actor is not None
+        knowledge = KnowledgeService(session, actor=actor)
+        for entry_id, revision_id in ((legacy_id, rev_id), (withheld_id, hidden_rev_id)):
+            entry = await session.get(KnowledgeEntry, entry_id)
+            revision = await session.get(KnowledgeRevision, revision_id)
+            assert entry is not None and revision is not None
+            await knowledge._index_saved_entry(entry, revision)
+        await session.commit()
     history = f"{path}/{legacy_id}/revisions"
     for url in (path, f"{path}/{legacy_id}", history):
         r = await a.client.get(url, headers=other_ws)
