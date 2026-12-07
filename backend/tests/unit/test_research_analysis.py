@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
+from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.project_files import ProjectFileService
 from app.assets.research import ResearchService
 from app.assets.research_analysis import ResearchAnalysisService
@@ -84,10 +85,13 @@ async def _preview(analysis, **overrides):
     return await analysis["service"].preview(analysis["revision"].id, **kwargs)
 
 
-async def test_preview_blocks_undeclared_source_and_missing_model(analysis):
+async def test_preview_blocks_missing_source_use_and_model(analysis):
+    await _declare(analysis, ["research"])
     preview = await _preview(analysis, model_identity=None, model_blocker="text_model_unavailable")
     assert "text_model_unavailable" in preview.blockers
     assert "source_use_blocked" in preview.blockers
+    assert "egress_blocked:SOURCE_USE_BLOCKED" in preview.blockers
+    assert preview.source_use_summary["allowed"] is False
     assert preview.missing_categories == list(RESEARCH_KINDS)
     assert preview.max_model_calls == 1
     assert len(preview.preview_fingerprint) == 64
@@ -97,6 +101,12 @@ async def test_preview_blocks_undeclared_source_and_missing_model(analysis):
 
 async def test_declared_source_use_clears_blockers_and_fingerprint_tracks_input(analysis):
     await _declare(analysis, ["research", "external_processing"])
+    blocked = await _preview(analysis)
+    assert blocked.blockers == ["egress_blocked:EGRESS_EXTERNAL_CLOUD_DISABLED"]
+    assert blocked.source_use_summary["allowed"] is True
+    await ProjectDataPolicy(
+        analysis["session"], actor=analysis["actor"], project=analysis["project"]
+    ).set_allow_external_cloud(allow_external_cloud=True)
     first = await _preview(analysis)
     assert first.blockers == []
     assert first.source_use_summary["allowed"] is True

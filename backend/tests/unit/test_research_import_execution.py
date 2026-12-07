@@ -34,7 +34,10 @@ async def execution(session, request, monkeypatch):
     workspace = Workspace(name="Exec", owner_user_id=actor.id)
     session.add(workspace)
     await session.flush()
-    project = Project(workspace_id=workspace.id, name="P", aspect_ratio="16:9", budget_limit=0)
+    project = Project(
+        workspace_id=workspace.id, name="P", aspect_ratio="16:9", budget_limit=0,
+        allow_external_cloud=True,
+    )
     session.add(project)
     await session.commit()
     session.info["selected_workspace_id"] = workspace.id
