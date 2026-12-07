@@ -380,7 +380,7 @@ export function ProductionMonitor({
                         <Link
                           to="/projects/$projectId"
                           params={{ projectId }}
-                          search={{ sceneId: scene.id, shotId: shot.id, focus: undefined }}
+                          search={{ sceneId: scene.id, shotId: shot.id, focus: "storyboard" }}
                         >
                           查看镜头 {shot.shot_number} · {scene.location_name}
                         </Link>
