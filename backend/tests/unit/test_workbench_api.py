@@ -453,7 +453,7 @@ def _approve_via_review_api(
     return review.json()
 
 
-def _project_id(client: TestClient) -> str:
+def _project_id(client: TestClient, *, allow_external_cloud: bool = False) -> str:
     resp = client.post(
         "/api/v1/projects",
         headers={CSRF_HEADER: _csrf(client)},
@@ -465,7 +465,15 @@ def _project_id(client: TestClient) -> str:
         },
     )
     assert resp.status_code in (200, 201), resp.text
-    return str(resp.json()["id"])
+    project_id = str(resp.json()["id"])
+    if allow_external_cloud:
+        permission = client.put(
+            f"/api/v1/projects/{project_id}/library/cloud-access",
+            headers={CSRF_HEADER: _csrf(client)},
+            json={"allow_external_cloud": True, "expected_permission_revision": 1},
+        )
+        assert permission.status_code == 200, permission.text
+    return project_id
 
 
 def _plan_body(binding_id: str) -> dict[str, object]:
@@ -523,7 +531,7 @@ def test_executions_dispatch_queued_run_and_revalidate_fingerprint(
     _register(client)
     workspace_id = client.headers["X-Workspace-Id"]
     binding_id = _seed_sync(factory, workspace_id)
-    project_id = _project_id(client)
+    project_id = _project_id(client, allow_external_cloud=True)
     shot_id = _seed_shot_with_formal_keyframe(factory, project_id)
 
     # 1) preview
@@ -627,7 +635,7 @@ def _start_command(api, *, key="receipt:one"):
     client, factory = api
     workspace_id = _register(client)
     binding_id = _seed_sync(factory, workspace_id)
-    project_id = _project_id(client)
+    project_id = _project_id(client, allow_external_cloud=True)
     shot_id = _seed_shot_with_formal_keyframe(factory, project_id)
     path = f"/api/v1/projects/{project_id}/shots/{shot_id}"
     preview = client.post(
