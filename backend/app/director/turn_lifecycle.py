@@ -448,6 +448,7 @@ class TurnLifecycle:
                 prepared=prepared,
                 initial_sources=initial_sources,
                 on_answer_delta=stream.answer_delta if stream else None,
+                stream=stream,
             )
 
         async def summarize(values: list[AgentMessage], step: int) -> AgentModelResponse:

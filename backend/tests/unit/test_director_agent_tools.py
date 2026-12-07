@@ -331,6 +331,7 @@ def test_compact_input_schema_preserves_title_fields_literals_and_validation():
         title: str = Field(min_length=1, max_length=100, description="The work's title")
         base: FilmRevisionBase
         kind: Literal["title", "story"] = "title"
+        optional: str | None = Field(default=None, min_length=2)
         metadata: dict[str, str] = Field(default={"title": "literal default"})
 
     original = TitledInput.model_json_schema()
@@ -343,6 +344,7 @@ def test_compact_input_schema_preserves_title_fields_literals_and_validation():
     assert compact["additionalProperties"] is False
     assert compact["properties"]["kind"]["enum"] == ["title", "story"]
     assert compact["properties"]["kind"]["default"] == "title"
+    assert compact["properties"]["optional"] == {"type": ["string", "null"], "minLength": 2}
     assert compact["properties"]["metadata"]["default"] == {"title": "literal default"}
     assert compact["properties"]["base"]["$ref"] == "#/$defs/FilmRevisionBase"
     base = compact["$defs"]["FilmRevisionBase"]
