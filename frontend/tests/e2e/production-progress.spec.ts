@@ -314,7 +314,12 @@ test("failed executions expand on demand and locate the shot without retrying", 
         },
       }),
   );
-  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const screening = page.getByRole("region", { name: "作品放映台" });
+  const filmMode = screening.getByRole("button", { name: "成片", exact: true });
+  await filmMode.click();
+  await expect(filmMode).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "制作进度", exact: true }).click();
   await expect(page.getByTestId("stat-failed")).toHaveText("1");
   await expect(page.getByTestId("stat-risks")).toHaveText("0");
   const toggle = page.getByTestId("production-failures-disclosure").getByRole("button").first();
@@ -325,7 +330,12 @@ test("failed executions expand on demand and locate the shot without retrying", 
   await expect(details).toContainText("不会自动重试");
   await rememberNavigation(page);
   await details.getByRole("link", { name: /查看镜头 1/ }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`);
+  await expect(page).toHaveURL(
+    `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}&focus=storyboard`,
+  );
+  await expect(page.getByRole("dialog", { name: "制作进度" })).toBeHidden();
+  await expect(page.getByTestId("shot-strip")).toHaveAttribute("data-selected-shot-id", SHOT_ID);
+  await expect(screening.getByRole("heading", { name: "第1镜", exact: true })).toBeVisible();
   await expectClientNavigation(page);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);

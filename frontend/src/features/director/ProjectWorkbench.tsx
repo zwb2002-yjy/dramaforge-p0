@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clapperboard, Film, LayoutTemplate, Upload } from "lucide-react";
-import { Suspense, useContext, useMemo, useRef, useState } from "react";
+import { Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AttachToProjectDirector,
   StudioSelection,
@@ -77,7 +77,12 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
   const [templateDraft, setTemplateDraft] = useState<{ id: number; text: string } | null>(null);
   const [planReady, setPlanReady] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [filmOpen, setFilmOpen] = useState(false);
+  const [showFilm, setShowFilm] = useState(false);
+  const openStoryboard = search.focus === "storyboard";
+  const filmOpen = showFilm && !openStoryboard;
+  useEffect(() => {
+    if (openStoryboard) setShowFilm(false);
+  }, [openStoryboard]);
   const [returnToDirector, setReturnToDirector] = useState(false);
   const shots = useQuery({
     queryKey: queryKeys.shot.list(projectId),
@@ -376,8 +381,8 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
               sessionId={search.sessionId}
               mode={filmOpen ? "film" : search.focus === "candidates" ? "candidates" : "storyboard"}
               onModeChange={(mode) => {
-                setFilmOpen(mode === "film");
-                if (mode === "candidates" || search.focus === "candidates") {
+                setShowFilm(mode === "film");
+                if (mode === "candidates" || search.focus === "candidates" || openStoryboard) {
                   onNavigate({ focus: mode === "candidates" ? "candidates" : undefined });
                 }
               }}
@@ -409,7 +414,7 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
                 onSelectShot={(shotId) => {
                   const next = shots.data?.find((item) => item.id === shotId);
                   if (!next) return;
-                  setFilmOpen(false);
+                  setShowFilm(false);
                   onNavigate({
                     sceneId: next.scene_id,
                     shotId: next.id,

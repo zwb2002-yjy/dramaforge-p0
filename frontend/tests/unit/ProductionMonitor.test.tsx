@@ -235,7 +235,10 @@ it("makes failed executions inspectable without treating them as scene risks", (
   );
   fireEvent.click(screen.getByText("查看失败执行"));
   const target = screen.getByRole("link", { name: /查看镜头 2/ });
-  expect(target).toHaveAttribute("href", "/projects/project-1/scenes/scene-1?shotId=shot-2");
+  expect(target).toHaveAttribute(
+    "href",
+    "/projects/project-1?sceneId=scene-1&shotId=shot-2&focus=storyboard",
+  );
   expect(screen.getByTestId("stat-risks")).toHaveTextContent("0");
 });
 

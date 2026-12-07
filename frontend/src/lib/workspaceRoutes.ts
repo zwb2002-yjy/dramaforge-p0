@@ -1,6 +1,13 @@
 const settingsSections = ["account", "workspace", "models", "operations"] as const;
 const projectTools = ["script", "materials", "assets", "review", "editing", "production"] as const;
-const projectFocus = ["director", "prompts", "generate", "candidates", "structure"] as const;
+const projectFocus = [
+  "director",
+  "prompts",
+  "generate",
+  "candidates",
+  "structure",
+  "storyboard",
+] as const;
 const reviewOrigins = ["overview", "production", "scenes", "scene", "review"] as const;
 
 export type SettingsSection = (typeof settingsSections)[number];
