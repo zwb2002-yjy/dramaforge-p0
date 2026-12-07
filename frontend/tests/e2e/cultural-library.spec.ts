@@ -83,7 +83,7 @@ test("the cultural library opens to a catalogue and reader, and edits only on re
     reader.boundingBox(),
   ]);
   expect(catalogueBox!.x + catalogueBox!.width).toBeLessThanOrEqual(readerBox!.x + 1);
-  await page.getByRole("button", { name: "写知识条目" }).click();
+  await page.getByRole("button", { name: "写条目", exact: true }).click();
   await page.getByRole("textbox", { name: "标题", exact: true }).fill("待核对的草稿");
   await page
     .getByRole("dialog", { name: "写知识条目" })

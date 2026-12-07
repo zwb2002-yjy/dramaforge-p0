@@ -197,11 +197,14 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
     );
   const tool = search.tool;
   const toolTrigger = useRef<HTMLElement | null>(null);
+  const toolSettingsTrigger = useRef<HTMLButtonElement>(null);
+  const restoreToolSettingsFocus = useRef(false);
   const toolBar = useRef<HTMLElement | null>(null);
   const activeTool = useRef<ProjectTool | undefined>(tool);
   const lastTool = useRef<ProjectTool | undefined>(tool);
   activeTool.current = tool;
   if (tool) lastTool.current = tool;
+  if (!tool || search.settings) restoreToolSettingsFocus.current = Boolean(tool && search.settings);
   const openTool = (next: ProjectTool, patch?: Partial<ProjectSearch>, trigger?: HTMLElement) => {
     const focused = trigger ?? document.activeElement;
     if (!tool && focused instanceof HTMLElement && focused !== document.body) {
@@ -420,11 +423,17 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
         )}
       </div>
       <Drawer
-        open={Boolean(tool)}
+        open={Boolean(tool) && !search.settings}
         title={tool ? tools[tool] : "项目工具"}
         size="wide"
         onClose={closeTool}
+        onOpenComplete={() => {
+          if (!restoreToolSettingsFocus.current) return;
+          restoreToolSettingsFocus.current = false;
+          toolSettingsTrigger.current?.focus({ preventScroll: true });
+        }}
         onRestoreFocus={() => {
+          if (activeTool.current) return;
           const trigger = toolTrigger.current;
           toolTrigger.current = null;
           requestAnimationFrame(() => {
@@ -447,6 +456,7 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
         {tool && (
           <AttachToProjectDirector.Provider value={showAttachment ? attachToDirector : null}>
             <Button
+              ref={toolSettingsTrigger}
               type="button"
               tone="ghost"
               onClick={() => onNavigate({ settings: "account", settingsProject: undefined })}

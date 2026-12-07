@@ -64,10 +64,17 @@ test("project model drilldown preserves the exact saved editing session without 
   await expect(settings.getByTestId("project-settings-page")).toBeVisible();
   await expect(page).toHaveURL(/settingsProject=true/);
   expect(new URL(page.url()).searchParams.get("sessionId")).toBe(EDIT_SESSION_ID);
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toBeHidden();
+  await expect(settingsFromEditing).toBeFocused();
+  await settingsFromEditing.click();
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "当前项目模型", exact: true }).click();
+  await expect(page).toHaveURL(/settingsProject=true/);
   await page.reload();
   await expect(settings.getByTestId("project-settings-page")).toBeVisible();
   await settings.getByRole("button", { name: "账号", exact: true }).click();
-  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(settings).toBeHidden();
   await expect(page).toHaveURL(origin);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();

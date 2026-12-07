@@ -24,6 +24,7 @@ import {
 } from "../../lib/navigationPreferences";
 import { queryKeys } from "../../lib/queryKeys";
 import {
+  readProjectSearch,
   readSettingsSearch,
   type SettingsSearch,
   type SettingsSection,
@@ -328,7 +329,7 @@ export function WorkstationShell({ children }: Props) {
               !trigger.matches(":disabled")
             ) {
               trigger.focus({ preventScroll: true });
-            } else {
+            } else if (!(projectId && canReadProject && readProjectSearch(location.search).tool)) {
               settingsTrigger.current?.focus({ preventScroll: true });
             }
           });

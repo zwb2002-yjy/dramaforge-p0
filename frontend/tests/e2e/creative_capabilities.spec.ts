@@ -25,6 +25,17 @@ async function installMock(
     const path = url.pathname;
     const method = request.method();
     if (path === "/health") return json(route, { status: "ok", db: "up" });
+    if (path === `/api/v1/projects/${PROJECT_ID}` && method === "GET") {
+      return json(route, {
+        id: PROJECT_ID,
+        workspace_id: WORKSPACE_ID,
+        name: "导演手法验收",
+        work_type: "single_comic",
+        aspect_ratio: "16:9",
+        stage: "production",
+        version: 1,
+      });
+    }
     if (path.endsWith("/auth/csrf")) return json(route, { csrf_token: "csrf-e2e" });
     if (path.endsWith("/creative-capabilities/catalog") && method === "GET") {
       const item = (key: string, display_name: string) => ({
