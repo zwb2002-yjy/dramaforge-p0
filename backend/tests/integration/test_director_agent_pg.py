@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from time import perf_counter
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,6 +21,7 @@ from app.assets.source_retrieval import SourceRetrieval
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentTurnResult
+from app.director.agent_harness import DirectorAgentHarness
 from app.director.agent_service import DirectorAgentService
 from app.director.agent_sources import (
     freeze_media_context_sources,
@@ -26,6 +30,7 @@ from app.director.agent_sources import (
 )
 from app.director.agent_tools import ToolExecutor
 from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
+from app.director.effect_metrics import percentile95
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.models import DirectorRuntimeControl
@@ -427,7 +432,7 @@ class BarrierModel:
         return self.response
 
 
-async def test_parallel_reads_share_turn_receipts_without_losing_order(agent_runtime):
+async def test_parallel_reads_share_turn_receipts_without_losing_order(agent_runtime, monkeypatch):
     class TwoReads:
         resolution = {"model_id": "isolated-parallel-fixture", "deployment_revision": "fixed"}
 
@@ -443,20 +448,98 @@ async def test_parallel_reads_share_turn_receipts_without_losing_order(agent_run
             ])
 
     runtime = agent_runtime
-    response = await _submit(
-        runtime.service(), runtime.thread_id,
-        AgentRequest(content="核对项目和场景", request_key="parallel-read-receipts"),
-        model=TwoReads(),
+    original_read = ToolExecutor._read
+    original_results = DirectorAgentHarness._tool_results
+    group_ms: list[int] = []
+    evidence: dict[str, object] = {}
+
+    async def read_with_fixed_wait(self, definition, *args, **kwargs):
+        # Model two independent reads with the same I/O in each configuration.
+        await asyncio.sleep(0.06)
+        return await original_read(self, definition, *args, **kwargs)
+
+    async def timed_results(self, *args, **kwargs):
+        started = perf_counter()
+        async for result in original_results(self, *args, **kwargs):
+            yield result
+        group_ms.append(round((perf_counter() - started) * 1000))
+
+    monkeypatch.setattr(ToolExecutor, "_read", read_with_fixed_wait)
+    monkeypatch.setattr(DirectorAgentHarness, "_tool_results", timed_results)
+    for mode in ("serial", "parallel"):
+        latencies: dict[str, list[int]] = {"project_get": [], "scenes_list": []}
+        group_ms.clear()
+        with monkeypatch.context() as config:
+            if mode == "serial":
+                config.setattr("app.director.agent_harness.INDEPENDENT_READS", frozenset())
+            for index in range(5):
+                response = await _submit(
+                    runtime.service(), runtime.thread_id,
+                    AgentRequest(content="核对项目和场景", request_key=f"{mode}-reads-{index}"),
+                    model=TwoReads(),
+                )
+                assert response.status == "completed", response.stop_reason
+                async with runtime.factory() as session:
+                    receipts = list(await session.scalars(select(DirectorToolCall).where(
+                        DirectorToolCall.turn_id == response.turn_id,
+                    ).order_by(DirectorToolCall.step)))
+                assert [(row.step, row.call_id) for row in receipts] == [
+                    (1, "project"), (2, "scenes"),
+                ]
+                for row in receipts:
+                    assert row.status == "completed"
+                    assert row.result["observed_versions"] == {f"project:{runtime.project_id}": 1}
+                    latencies[row.tool_name].append(row.result["latency_ms"])
+        assert len(group_ms) == 5
+        evidence[mode] = {
+            "batch_p95_ms": percentile95(group_ms),
+            "tool_p95_ms": {name: percentile95(values) for name, values in latencies.items()},
+        }
+    print(json.dumps(evidence))
+
+
+async def test_effect_report_reads_scoped_receipts_and_backfills_only_single_calls(agent_runtime):
+    runtime = agent_runtime
+    script = Path(__file__).parents[3] / "scripts" / "agent_metrics_report.py"
+    definition = importlib.util.spec_from_file_location("agent_metrics_report", script)
+    assert definition is not None and definition.loader is not None
+    metrics = importlib.util.module_from_spec(definition)
+    definition.loader.exec_module(metrics)
+
+    tenant, other = runtime.database.tenants
+    async with runtime.factory.begin() as session:
+        single = _turn(
+            tenant, model_resolution={"text_context_budget": {"context_window_tokens": 1000}},
+            response_summary={"model_calls": 1}, token_usage={"prompt_tokens": 600},
+        )
+        multiple = _turn(
+            tenant, model_resolution={"text_context_budget": {"context_window_tokens": 1000}},
+            response_summary={"model_calls": 2}, token_usage={"prompt_tokens": 600},
+        )
+        separate = _turn(other, response_summary={"model_calls": 1})
+        session.add_all((single, multiple, separate))
+        await session.flush()
+        session.add(_tool(tenant, turn_id=single.id, result={
+            "ok": True, "observed_versions": {f"project:{tenant.project_id}": 1},
+            "provenance": {"risk": "READ"}, "latency_ms": 7,
+        }))
+        session.add(_tool(other, turn_id=separate.id, result={
+            "ok": True, "observed_versions": {f"project:{other.project_id}": 1},
+            "provenance": {"risk": "READ"}, "latency_ms": 120,
+        }))
+
+    database = runtime.database.engine.url.database
+    assert database is not None
+    report = await metrics.report(
+        _async_url(database), tenant.project_id,
+        datetime.now(UTC) - timedelta(hours=1), 20, {"project_get": 10},
     )
-    assert response.status == "completed", response.stop_reason
-    async with runtime.factory() as session:
-        receipts = list(await session.scalars(select(DirectorToolCall).where(
-            DirectorToolCall.turn_id == response.turn_id,
-        ).order_by(DirectorToolCall.step)))
-        assert [(row.step, row.call_id) for row in receipts] == [(1, "project"), (2, "scenes")]
-        for row in receipts:
-            assert row.status == "completed"
-            assert row.result["observed_versions"] == {f"project:{runtime.project_id}": 1}
+    rows = {row["turn_id"]: row for row in report["turns"]}
+    assert str(separate.id) not in rows
+    assert rows[str(single.id)]["facts_read"] == 1
+    assert rows[str(single.id)]["utilization"] == 0.6
+    assert rows[str(multiple.id)]["utilization"] is None
+    assert report["tool_latency"]["P8"] is True
 
 
 async def _cancel_pending(*tasks: asyncio.Task) -> None:

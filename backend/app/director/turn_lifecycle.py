@@ -469,7 +469,11 @@ class TurnLifecycle:
             tools=tools,
             stream=stream,
             summarize=summarize,
-            parallel_reads=frozenset(spec.name for spec in frozen_tools if spec.risk == "READ"),
+            # Entity-scoped reads can stop a batch on an out-of-scope argument.
+            parallel_reads=(
+                frozenset(spec.name for spec in frozen_tools if spec.risk == "READ")
+                if context.scope_type == "project" else frozenset()
+            ),
         )
         checkpoint_ref = None
         checkpoint_key = (epoch_key(

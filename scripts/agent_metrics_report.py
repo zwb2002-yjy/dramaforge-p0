@@ -62,7 +62,7 @@ ORDER BY step, id
 async def report(
     url: str, project: UUID, start: datetime, limit: int, golden: dict[str, int],
 ) -> dict[str, object]:
-    engine = create_async_engine(url)
+    engine = create_async_engine(url, isolation_level="REPEATABLE READ")
     try:
         async with engine.begin() as connection:
             await connection.execute(text("SET TRANSACTION READ ONLY"))
@@ -80,7 +80,8 @@ async def report(
     for row in calls:
         versions = {
             key: version for key, raw_version in object_map(row["versions"]).items()
-            if (version := nonnegative_int(raw_version)) and isinstance(key, str)
+            if (version := nonnegative_int(raw_version)) is not None and version > 0
+            and isinstance(key, str)
         }
         by_turn.setdefault(row["turn_id"], []).append(ToolCallFacts(
             row["tool_name"], row["risk"] or "unknown", row["ok"] is True,
@@ -98,7 +99,7 @@ async def report(
     for row in turns:
         usage = object_map(row["token_usage"])
         context = dict(object_map(row["context"]))
-        if row["model_calls"] == 1:
+        if row["model_calls"] == 1 and "passes" not in context:
             # The sum over one known invocation is a per-request observation.
             context.setdefault("window_tokens", nonnegative_int(row["frozen_window"]))
             context.setdefault("prompt_tokens", nonnegative_int(usage.get("prompt_tokens")))
@@ -131,7 +132,8 @@ async def report(
             ),
             "tool_p95_ms": latency_not_regressed(turn.calls, {}).evidence["tool_p95_ms"],
             "tool_result_bytes": sum(call.result_bytes for call in turn.calls),
-            "ttfb_ms": nonnegative_int(row["ttfb_ms"]),
+            "ttfb_ms": row["ttfb_ms"] if type(row["ttfb_ms"]) in {float, int}
+            and row["ttfb_ms"] >= 0 else None,
         })
     latency = latency_not_regressed((call for group in by_turn.values() for call in group), golden)
     return {
