@@ -5,9 +5,9 @@
 # This is a local reproduction for development verification. It does not replace the
 # Release workflow run, the published artifacts or the GitHub required checks.
 #
-#   pwsh -File scripts/verify_offline_install.ps1 -Port 8091 -Version 0.1.0
+#   pwsh -File scripts/verify_offline_install.ps1 -Version 0.1.0 -KeepArtifacts
 param(
-    [int]$Port = 8091,
+    [int]$Port,
     [string]$Version = "0.1.0",
     [string]$WorkDir = "",
     [switch]$SkipBuild,
@@ -15,6 +15,51 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+
+function Get-OfflineEnvironmentProbe([scriptblock]$Read) {
+    try { @{ status = 'observed'; value = & $Read } }
+    catch { @{ status = 'unavailable'; reason = $_.Exception.Message } }
+}
+
+function Read-OfflineHttp([string]$Uri) {
+    try {
+        $response = Invoke-WebRequest -Uri $Uri -UseBasicParsing -TimeoutSec 20 -MaximumRedirection 0
+        @{ status = [int]$response.StatusCode; content = $response.Content }
+    } catch {
+        if ($_.Exception.Response) { return @{ status = [int]$_.Exception.Response.StatusCode } }
+        @{ status = $null; reason = $_.Exception.Message }
+    }
+}
+
+function Test-OfflineResponseFields($Response, [Collections.IDictionary]$Expected) {
+    if ($null -eq $Response.status) { return $null }
+    if ($Response.status -ne 200) { return $false }
+    try { $body = $Response.content | ConvertFrom-Json }
+    catch { return $false }
+    if ($null -eq $body) { return $false }
+    foreach ($name in $Expected.Keys) {
+        $property = $body.PSObject.Properties[$name]
+        if ($null -eq $property -or $null -eq $property.Value -or
+            $property.Value.GetType() -ne $Expected[$name].GetType() -or $property.Value -cne $Expected[$name]) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Write-OfflineEvidence([Collections.IDictionary]$Evidence, [string]$Path) {
+    $contractResults = @($Evidence.product_checks.Values)
+    $Evidence.outcome = if ($false -in $contractResults) { 'failed' }
+        elseif ($contractResults.Count -eq 0 -or $null -in $contractResults -or $Evidence.error) { 'inconclusive' }
+        else { 'passed' }
+    $Evidence | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path -Encoding utf8
+    Write-Host "OFFLINE INSTALL CHECK: $($Evidence.outcome) (local candidate only)"
+    Write-Host "Evidence: $Path"
+    foreach ($name in $Evidence.environment_probes.Keys) {
+        Write-Host "  $name $($Evidence.environment_probes[$name] | ConvertTo-Json -Depth 4 -Compress)"
+    }
+}
 $repo = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'quality_output.ps1')
 $PreviousProject = $env:COMPOSE_PROJECT_NAME
@@ -45,7 +90,7 @@ $project = "dramaforge-install-$tag-$invocation"
 Write-Host "candidate : $sha"
 Write-Host "tag       : $tag"
 Write-Host "work dir  : $work"
-Write-Host "project   : $project on port $Port"
+Write-Host "project   : $project"
 
 if (Test-Path -LiteralPath $work) { throw "Verification directory already exists; preserve it and choose a new -WorkDir: $work" }
 
@@ -57,10 +102,39 @@ if ($LASTEXITCODE -ne 0 -or $existingVolumes.Count -gt 0) { throw "Verification 
 
 $existingNetworks = @(docker network ls -q --filter "label=com.docker.compose.project=$project")
 if ($LASTEXITCODE -ne 0 -or $existingNetworks.Count -gt 0) { throw "Verification network already exists: $project" }
+
 $outputOwner = New-QualityOutput $work
 $OwnStack = $false
 $OwnProbe = $false
 $Verified = $false
+$evidencePath = Join-Path $work 'stage15-install-evidence.json'
+$evidence = [ordered]@{
+    candidate_sha = $sha
+    version = $Version
+    compose_project = $project
+    checked_at = (Get-Date).ToUniversalTime().ToString('o')
+    product_checks = [ordered]@{}
+    environment_probes = [ordered]@{}
+    error = $null
+}
+$probes = [ordered]@{
+    memory = Get-OfflineEnvironmentProbe {
+        $bytes = [string](docker info --format '{{.MemTotal}}' 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $bytes -notmatch '^\d+$') { throw 'Docker daemon memory capacity unavailable.' }
+        @{ docker_total_bytes = [long]$bytes }
+    }
+    disk = Get-OfflineEnvironmentProbe {
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($work))
+        @{ workspace_free_bytes = $drive.AvailableFreeSpace }
+    }
+    docker_version = Get-OfflineEnvironmentProbe {
+        $version = [string](docker version --format '{{.Server.Version}}' 2>$null)
+        if ($LASTEXITCODE -ne 0 -or -not $version) { throw 'Docker daemon version unavailable.' }
+        $version
+    }
+    network = @{ status = 'not_run' }
+}
+$evidence.environment_probes = $probes
 try {
 New-Item -ItemType Directory -Force -Path $bundle, (Join-Path $bundle "infra\litellm") | Out-Null
 
@@ -70,11 +144,11 @@ $proxyImage = "dramaforge-proxy:$tag"
 
 if (-not $SkipBuild) {
     Write-Host "`n== building the exact candidate images =="
-    docker build -f backend/Dockerfile --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $backendImage backend
+    docker build -f (Join-Path $repo 'backend/Dockerfile') --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $backendImage (Join-Path $repo 'backend')
     if ($LASTEXITCODE -ne 0) { throw "backend image build failed" }
-    docker build -f frontend/Dockerfile --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $frontendImage frontend
+    docker build -f (Join-Path $repo 'frontend/Dockerfile') --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $frontendImage (Join-Path $repo 'frontend')
     if ($LASTEXITCODE -ne 0) { throw "frontend image build failed" }
-    docker build --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $proxyImage infra/litellm
+    docker build --build-arg DRAMAFORGE_SOURCE_COMMIT=$sha --build-arg DRAMAFORGE_VERSION=$Version -t $proxyImage (Join-Path $repo 'infra/litellm')
     if ($LASTEXITCODE -ne 0) { throw "proxy image build failed" }
 }
 
@@ -121,22 +195,44 @@ heads = ScriptDirectory.from_config(Config('alembic.ini')).get_heads()
 print('\n'.join(heads))
 "@ 2>&1
 $headLines = @($headsOutput | Where-Object { $_ -match '^\S+$' -and $_ -notmatch '^\s*$' })
-if (-not $headLines) { throw "migration head could not be resolved: $headsOutput" }
+if ($LASTEXITCODE -ne 0 -or -not $headLines) { throw "migration head could not be resolved: $headsOutput" }
 if ($headLines.Count -ne 1) {
     throw "release requires exactly one alembic head; found $($headLines.Count): $($headLines -join ', ')"
 }
 $migrationHead = $headLines[0].Trim()
 Write-Host "migration head: $migrationHead"
 
-$manifestPath = Join-Path $work "release-manifest.json"
+$manifestPath = Join-Path $bundle "release-manifest.json"
+$containerBundle = '/workspace/' + $bundle.Substring($repo.Length + 1).Replace('\', '/')
 docker run --rm --network none --pull never -v "${repo}:/workspace" -w /workspace $backendDigest python /workspace/scripts/release_contract.py manifest `
     --version $Version --source-commit $sha --migration-head $migrationHead `
     --backend-image "dramaforge-backend" --backend-tag $tag --backend-digest $backendDigest --backend-offline-id $backendDigest `
     --frontend-image "dramaforge-frontend" --frontend-tag $tag --frontend-digest $frontendDigest --frontend-offline-id $frontendDigest `
     --proxy-image "dramaforge-proxy" --proxy-tag $tag --proxy-digest $proxyDigest --proxy-offline-id $proxyDigest `
-    --output-file "/workspace/$($manifestPath.Replace($repo + '\', '').Replace('\', '/'))"
+    --output-file "$containerBundle/release-manifest.json"
 if ($LASTEXITCODE -ne 0) { throw "release manifest generation failed" }
-Copy-Item $manifestPath (Join-Path $bundle "release-manifest.json") -Force
+$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$fixture = $manifest.offline_fixture
+$checks = $evidence.product_checks
+foreach ($name in $fixture.contract) { $checks[$name] = $null }
+if ($PSBoundParameters.ContainsKey('Port') -and $Port -ne $fixture.inputs.entry_port) {
+    throw "Offline fixture requires port $($fixture.inputs.entry_port)."
+}
+$Port = $fixture.inputs.entry_port
+$bindAddress = $fixture.inputs.bind_address
+$evidence.entry_port = $Port
+$evidence.image_tag = $tag
+$evidence.migration_head = $migrationHead
+$evidence.expected_image_ids = @{
+    api = $manifest.images.backend.offline_id; worker = $manifest.images.backend.offline_id
+    frontend = $manifest.images.frontend.offline_id; litellm = $manifest.images.proxy.offline_id
+}
+$evidence.environment_probes = [ordered]@{}
+foreach ($name in $fixture.probe) { $evidence.environment_probes[$name] = $probes[$name] }
+$evidence.environment_probes.network = Get-OfflineEnvironmentProbe {
+    $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    @{ host_listeners_on_fixture_port = @($listeners | Where-Object Port -eq $Port | ForEach-Object { $_.ToString() }) }
+}
 
 $envLines = @(
     "DRAMAFORGE_VERSION=$Version",
@@ -156,12 +252,20 @@ $envLines = @(
     [System.Text.UTF8Encoding]::new($false)
 )
 
+$bundleCheckOutput = docker run --rm --network none --pull never -v "${bundle}:/release:ro" $backendDigest `
+    python /release/scripts/release_contract.py check-bundle --root /release --offline 2>&1
+$bundleCheckExit = $LASTEXITCODE
+if ($bundleCheckExit -eq 0) { $checks.bundle_identity = $true }
+elseif ($bundleCheckExit -eq 2 -and "$bundleCheckOutput" -match 'release contract failed:') { $checks.bundle_identity = $false }
+if ($bundleCheckExit -ne 0) { throw "Bundle identity verification failed: $bundleCheckOutput" }
+
 Write-Host "`n== saving and compressing runtime images =="
 $tarPath = Join-Path $work "images.tar"
 try {
 docker save -o $tarPath $runtimeImages
 if ($LASTEXITCODE -ne 0) { throw "docker save failed" }
 $tarBytes = (Get-Item $tarPath).Length
+$tarHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tarPath).Hash.ToLowerInvariant()
 Write-Host "images.tar: $tarBytes bytes"
 $source = [System.IO.File]::OpenRead($tarPath)
 try {
@@ -196,9 +300,10 @@ try {
         $archiveHash = ([BitConverter]::ToString($hasher.Hash)).Replace("-", "").ToLower()
     } finally { $gzip.Dispose() }
 } finally { $input.Dispose() }
-$gzipIntegrityOk = ($archiveBytes -eq $tarBytes)
+$checks.archive_integrity = $archiveBytes -eq $tarBytes -and $archiveHash -ceq $tarHash
+$evidence.archive = @{ compressed_bytes = $gzBytes; uncompressed_bytes = $archiveBytes; uncompressed_sha256 = $archiveHash }
 Write-Host "uncompressed: $archiveBytes bytes (tar: $tarBytes) sha256 $($archiveHash.Substring(0,16))"
-if (-not $gzipIntegrityOk) { throw "images.tar.gz does not decompress to the saved tar" }
+if (-not $checks.archive_integrity) { throw "images.tar.gz does not decompress to the saved tar" }
 
 $checksums = foreach ($member in Get-ChildItem -LiteralPath $bundle -Recurse -Force -File | Sort-Object FullName) {
     $relative = $member.FullName.Substring($bundle.Length + 1).Replace('\','/')
@@ -230,6 +335,7 @@ if ($renderExit -ne 0 -or $rendered.Count -eq 0) { throw "failed to render the b
 $envLines = @(($rendered -split "`n") | Where-Object { $_ -notmatch '^DRAMAFORGE_SOURCE_COMMIT=' })
 for ($i = 0; $i -lt $envLines.Count; $i++) {
     if ($envLines[$i] -match '^DRAMAFORGE_PORT=') { $envLines[$i] = "DRAMAFORGE_PORT=$Port" }
+    elseif ($envLines[$i] -match '^DRAMAFORGE_BIND_ADDRESS=') { $envLines[$i] = "DRAMAFORGE_BIND_ADDRESS=$bindAddress" }
     elseif ($envLines[$i] -match '^DRAMAFORGE_PUBLIC_ORIGIN=') { $envLines[$i] = "DRAMAFORGE_PUBLIC_ORIGIN=http://localhost:$Port" }
 }
 # BOM-free: a BOM hides the first key from docker compose --env-file parsing.
@@ -240,13 +346,24 @@ for ($i = 0; $i -lt $envLines.Count; $i++) {
 )
 $portInEnv = (Select-String -Path (Join-Path $bundle ".env") -Pattern '^DRAMAFORGE_PORT=(.+)$').Matches.Groups[1].Value
 Write-Host "install port (from .env): $portInEnv"
-if ($portInEnv -ne "$Port") { throw "bundle .env did not take port $Port" }
+if ($portInEnv -ne "$Port") {
+    $checks.entry_port = $false
+    throw "bundle .env did not take port $Port"
+}
 
 Push-Location $bundle
 try {
     # Pin the compose project so the install cannot land in a project an inherited
     # environment variable names, and so the assertion below addresses it.
     $env:COMPOSE_PROJECT_NAME = $project
+    $previousBindAddress = $env:DRAMAFORGE_BIND_ADDRESS
+    $previousPort = $env:DRAMAFORGE_PORT
+    $previousPublicOrigin = $env:DRAMAFORGE_PUBLIC_ORIGIN
+    $previousUpgradeConfig = $env:DRAMAFORGE_UPGRADE_CONFIG
+    $env:DRAMAFORGE_BIND_ADDRESS = $bindAddress
+    $env:DRAMAFORGE_PORT = "$Port"
+    $env:DRAMAFORGE_PUBLIC_ORIGIN = "http://localhost:$Port"
+    $env:DRAMAFORGE_UPGRADE_CONFIG = $null
     $OwnStack = $true
     # Run the installer in a child host so a failure cannot take this script down.
     if (Get-Command pwsh -ErrorAction SilentlyContinue) {
@@ -254,9 +371,14 @@ try {
     } else {
         powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle "install.ps1") -Offline
     }
+    $evidence.install_offline_exit = $LASTEXITCODE
     if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Offline failed with exit $LASTEXITCODE" }
 } finally {
     $env:COMPOSE_PROJECT_NAME = $PreviousProject
+    $env:DRAMAFORGE_BIND_ADDRESS = $previousBindAddress
+    $env:DRAMAFORGE_PORT = $previousPort
+    $env:DRAMAFORGE_PUBLIC_ORIGIN = $previousPublicOrigin
+    $env:DRAMAFORGE_UPGRADE_CONFIG = $previousUpgradeConfig
     Pop-Location
 }
 
@@ -265,8 +387,7 @@ Write-Host "`n== asserting the installed stack =="
 $deadline = (Get-Date).AddMinutes(6)
 $healthy = $false
 $finalState = @()
-$expectedServices = @(docker compose --env-file (Join-Path $bundle ".env") -f (Join-Path $bundle "docker-compose.yml") -p $project config --services)
-if ($LASTEXITCODE -ne 0 -or $expectedServices.Count -eq 0) { throw "Could not resolve verification services" }
+$expectedServices = @($fixture.inputs.services)
 while ((Get-Date) -lt $deadline) {
     $containerIds = @(docker compose --env-file (Join-Path $bundle ".env") -f (Join-Path $bundle "docker-compose.yml") -p $project ps --all --quiet)
     if ($LASTEXITCODE -ne 0 -or @($containerIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count) {
@@ -302,60 +423,55 @@ while ((Get-Date) -lt $deadline) {
     if ($finalState.Count -gt 0 -and $problems.Count -eq 0) { $healthy = $true; break }
     Start-Sleep -Seconds 10
 }
+$evidence.compose_state = @($finalState)
+$checks.service_health = $healthy
 $finalState | ForEach-Object { Write-Host "  $($_.Service) $($_.State) $($_.Health) $($_.ExitCode)" }
+if (-not $healthy) { throw 'Installed stack did not reach a healthy state.' }
+
+$binding = [string](docker compose --env-file (Join-Path $bundle '.env') -f (Join-Path $bundle 'docker-compose.yml') -p $project port frontend 8080)
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the installed gateway binding.' }
+$checks.entry_port = $binding -ceq "${bindAddress}:$Port"
+if (-not $checks.entry_port) { throw "Installed gateway binding differs from the fixture: $binding" }
+
 $actualImages = [ordered]@{}
-foreach ($service in @('api','worker','frontend','litellm')) {
+$evidence.application_image_ids = $actualImages
+foreach ($service in $evidence.expected_image_ids.Keys) {
     $row = @($finalState | Where-Object { $_.Service -eq $service })
-    if ($row.Count -ne 1) { throw "Could not identify the installed application container: $service" }
+    if ($row.Count -ne 1) {
+        $checks.installed_image_identity = $false
+        throw "Could not identify installed application service: $service"
+    }
     $actual = docker inspect --format '{{.Image}}' $row[0].ID
-    $expected = if ($service -eq 'frontend') { $frontendDigest } elseif ($service -eq 'litellm') { $proxyDigest } else { $backendDigest }
-    if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Installed application image mismatch: $service" }
+    if ($LASTEXITCODE -ne 0) { throw "Could not inspect installed application image: $service" }
+    $expected = $evidence.expected_image_ids[$service]
     $actualImages[$service] = $actual
+    if ($actual -cne $expected) {
+        $checks.installed_image_identity = $false
+        throw "Installed application image mismatch: $service"
+    }
 }
+$checks.installed_image_identity = $true
 
-$gateway = try { (Invoke-WebRequest -Uri "http://127.0.0.1:$Port/gateway-health" -UseBasicParsing -TimeoutSec 20).StatusCode } catch { "error: $_" }
-$health = try { (Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 20).Content } catch { "error: $_" }
-Write-Host "gateway-health: $gateway"
-Write-Host "health: $health"
-$runtimeIdentityMatches = $false
-try {
-    $healthIdentity = $health | ConvertFrom-Json
-    $runtimeIdentityMatches = $healthIdentity.source_commit -eq $sha -and
-        $healthIdentity.version -eq $Version -and $healthIdentity.env -eq "production" -and
-        $healthIdentity.status -eq "ok" -and $healthIdentity.db -eq "up"
-} catch { $runtimeIdentityMatches = $false }
-
-$evidence = [ordered]@{
-    candidate_sha           = $sha
-    version                 = $Version
-    image_tag               = $tag
-    migration_head          = $migrationHead
-    backend_image           = $backendImage
-    proxy_image             = $proxyImage
-    frontend_image          = $frontendImage
-    application_image_ids   = $actualImages
-    images_tar_bytes        = $tarBytes
-    images_tar_gz_bytes     = $gzBytes
-    gzip_integrity_ok       = $gzipIntegrityOk
-    gzip_uncompressed_bytes = $archiveBytes
-    gzip_uncompressed_sha256 = $archiveHash
-    install_offline_exit    = 0
-    compose_project         = $project
-    entry_port              = $Port
-    all_services_healthy    = $healthy
-    runtime_identity_matches = $runtimeIdentityMatches
-    gateway_health          = "$gateway"
-    health                  = "$health"
-    compose_state           = @($finalState)
-    checked_at              = (Get-Date).ToUniversalTime().ToString("o")
+$baseUrl = "http://${bindAddress}:$Port"
+$gateway = Read-OfflineHttp "$baseUrl/gateway-health"
+$health = Read-OfflineHttp "$baseUrl/health"
+$bootstrap = Read-OfflineHttp "$baseUrl/api/v1/auth/bootstrap-status"
+$evidence.environment_probes.network.http = @{ gateway = $gateway.status; health = $health.status; bootstrap = $bootstrap.status }
+$evidence.environment_probes.network.http_errors = @(@($gateway.reason, $health.reason, $bootstrap.reason) | Where-Object { $_ })
+$identityMatches = Test-OfflineResponseFields $health @{
+    source_commit = $sha; version = $Version; migration_head = $migrationHead; env = 'production'; status = 'ok'; db = 'up'
 }
-$evidencePath = Join-Path $work "stage15-install-evidence.json"
-$evidence | ConvertTo-Json -Depth 5 | Set-Content -Path $evidencePath -Encoding utf8
-
-Write-Host "`nevidence: $evidencePath"
-if (-not $healthy) { throw "installed stack did not reach a healthy state" }
-if ($gateway -ne 200 -or -not $runtimeIdentityMatches) { throw "installed gateway/API identity did not match the candidate" }
-$Verified = $true
+if (($null -ne $gateway.status -and $gateway.status -ne 200) -or $identityMatches -eq $false) { $checks.runtime_identity = $false }
+elseif ($gateway.status -eq 200 -and $identityMatches -eq $true) { $checks.runtime_identity = $true }
+$seed = [ordered]@{}
+foreach ($property in $fixture.inputs.bootstrap_status.PSObject.Properties) { $seed[$property.Name] = $property.Value }
+$checks.bootstrap_seed = Test-OfflineResponseFields $bootstrap $seed
+Write-OfflineEvidence $evidence $evidencePath
+$Verified = $evidence.outcome -eq 'passed'
+} catch {
+    $evidence.error = $_.Exception.Message
+    Write-OfflineEvidence $evidence $evidencePath
+    throw
 } finally {
     $env:COMPOSE_PROJECT_NAME = $PreviousProject
     if ($OwnProbe) {
@@ -368,4 +484,4 @@ $Verified = $true
     }
     if ($Verified -and -not $KeepArtifacts) { Clear-QualityOutput $repo $work $outputOwner }
 }
-Write-Host "OFFLINE INSTALL CHECK: PASS (local candidate only)"
+if (-not $Verified) { exit 1 }
