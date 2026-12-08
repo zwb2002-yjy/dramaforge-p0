@@ -53,14 +53,12 @@ test("film records keep selection, file details and downloads on the same frozen
     )
       writes.push(path);
   });
-  await page.route(
-    `**/api/v1/projects/${PROJECT_ID}/edit-sessions/${EDIT_SESSION_ID}/final-films`,
-    (route) => {
-      expect(route.request().method()).toBe("GET");
-      reads++;
-      return route.fulfill({ json: history });
-    },
-  );
+  const filmHistoryPath = `/api/v1/projects/${PROJECT_ID}/edit-sessions/${EDIT_SESSION_ID}/final-films`;
+  await page.route(`**${filmHistoryPath}`, (route) => {
+    expect(route.request().method()).toBe("GET");
+    reads++;
+    return route.fulfill({ json: history });
+  });
   await page.route(
     (url) => url.pathname.includes("/artifacts/") && url.pathname.endsWith("/content"),
     (route) =>
@@ -70,7 +68,11 @@ test("film records keep selection, file details and downloads on the same frozen
       }),
   );
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const loadedHistory = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === filmHistoryPath && response.ok(),
+  );
   await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
+  await loadedHistory;
   const result = page.getByTestId("final-film-result");
   await expect(result.getByRole("heading", { name: "成片 · v2" })).toBeVisible();
   await expect(result.getByLabel("成片摘要")).toHaveText("02:46MP469.1 MB");
@@ -98,8 +100,9 @@ test("film records keep selection, file details and downloads on the same frozen
   await expect(info).toContainText("film-1");
   expect(await info.getByRole("row").count()).toBeGreaterThan(3);
   await info.getByRole("button").first().click();
+  const readsBeforeRefresh = reads;
   await page.getByRole("button", { name: "刷新成片历史", exact: true }).click();
-  await expect.poll(() => reads).toBe(2);
+  await expect.poll(() => reads).toBe(readsBeforeRefresh + 1);
   await expect(
     page.getByRole("button", { name: "查看成片 · v1 · 记录 2", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
