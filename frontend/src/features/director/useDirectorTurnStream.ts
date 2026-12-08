@@ -1,16 +1,41 @@
 import { useEffect, useRef, useState } from "react";
 import { subscribeWorkspaceEvents } from "../../lib/workspaceEvents";
+import type { components } from "../../shared/api/generated";
 import { directorToolLabel } from "./agentPanelLabels";
 import { getDirectorTurnLive } from "./api";
 
 type ReadReason = "fallback" | "proposal" | "activity" | "terminal";
+type ModelUsage = components["schemas"]["DirectorUsageRead"];
 type TranscriptUpdate = {
   scope: string;
   text: string;
   message: string;
   proposalIds: string[];
   finished: boolean;
+  modelUsage: ModelUsage | null;
 };
+
+function modelUsageFromEvent(context: unknown): ModelUsage | null {
+  if (!context || typeof context !== "object" || !("usage" in context)) return null;
+  const usage = context.usage;
+  if (!usage || typeof usage !== "object" || !("currency" in usage)) return null;
+  if (typeof usage.currency !== "string") return null;
+  return {
+    currency: usage.currency,
+    prompt_tokens:
+      "prompt_tokens" in usage && typeof usage.prompt_tokens === "number"
+        ? usage.prompt_tokens
+        : null,
+    completion_tokens:
+      "completion_tokens" in usage && typeof usage.completion_tokens === "number"
+        ? usage.completion_tokens
+        : null,
+    reported_cost:
+      "reported_cost" in usage && typeof usage.reported_cost === "string"
+        ? usage.reported_cost
+        : null,
+  };
+}
 
 const terminalStatuses = new Set([
   "completed",
@@ -73,6 +98,10 @@ export function useDirectorTurnStream({
           scope,
           text,
           finished: false,
+          modelUsage:
+            (kind === "metrics" ? modelUsageFromEvent(data.context) : null) ??
+            prior?.modelUsage ??
+            null,
           message: message ?? prior?.message ?? "",
           proposalIds: Array.isArray(data.proposal_ids)
             ? data.proposal_ids.filter((id): id is string => typeof id === "string")
@@ -110,6 +139,7 @@ export function useDirectorTurnStream({
             message: snapshot.message ?? "",
             proposalIds: snapshot.proposal_ids,
             finished,
+            modelUsage: snapshot.model_usage ?? null,
           });
         }
         if (finished) notify.current("terminal");

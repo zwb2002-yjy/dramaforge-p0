@@ -45,3 +45,7 @@ The worker coalesces public answer deltas over 200 ms and publishes them to the 
 workspace SSE connection. The API filters Director updates by actor and current project access.
 The browser reconciles the scoped live snapshot on reconnect and displays the committed
 transcript once the turn settles. Redis projections expire and do not change turn state.
+The same stream publishes token totals from completed calls as the turn runs. A reconnect
+can restore those totals from the turn receipt. The conversation shows a monetary amount
+when every invocation has reported a cost. The provider's account remains authoritative
+for billing.

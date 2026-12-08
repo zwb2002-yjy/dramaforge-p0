@@ -731,11 +731,8 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
     frames = []
 
     class ReplayBus:
-        async def eval(self, _script, _keys, _channel, _answer, event, data, *_args):
-            frames.append((event, json.loads(data)))
-
-        async def publish(self, *_args):
-            pass
+        async def eval(self, _script, _keys, _channel, _answer, data, *_args):
+            frames.append(json.loads(data))
 
     class StreamedModel(ScriptedModel):
         async def generate(self, **kwargs):
@@ -763,7 +760,10 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
         model=model,
     )
     stream = TurnStreamEmitter(
-        ReplayBus(), TurnStreamScope(world.service._sessions.project_id, accepted.turn_id),
+        ReplayBus(), TurnStreamScope(
+            world.service.workspace_id, world.service.project_id,
+            world.service.actor_id, accepted.turn_id,
+        ),
     )
     result = await world.service.execute_queued(
         accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
@@ -773,7 +773,7 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
         assert result.stop_reason == "unknown_submission"
     else:
         assert result.status == "completed"
-    first, latest = [data["context"] for name, data in frames if name == "metrics"]
+    first, latest = [data["context"] for data in frames if data["kind"] == "metrics"]
     assert "ttfb_ms" not in first and "ttfb_ms" not in latest["passes"][0]
     if failure == "before_delta":
         assert "ttfb_ms" not in latest and "ttfb_ms" not in latest["passes"][1]
@@ -784,6 +784,12 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
     ]
     assert latest["total_prompt_tokens"] == (150 if failure else 350)
     assert latest["total_completion_tokens"] == (None if failure else 8)
+    assert latest["usage"] == {
+        "prompt_tokens": 150 if failure else 350,
+        "completion_tokens": None if failure else 8,
+        "reported_cost": None,
+        "currency": "USD",
+    }
     assert latest["passes"][1]["bucket_bytes"]["sources"] > 0
     assert "私有" not in json.dumps(latest, ensure_ascii=False)
     async with world.factory() as session:
@@ -1871,7 +1877,7 @@ async def test_prompt_proposal_is_real_pending_and_never_applies(agent_world: Ag
 
 
 @pytest.mark.parametrize("tool_name", ["shot_get", "shot_prompt_propose"])
-async def test_scope_denial_stops_batch_and_replay_reads_failed_receipt(
+async def test_scope_denial_skips_reads_or_halts_proposals_and_preserves_receipts(
     agent_world: AgentWorld, tool_name: str,
 ) -> None:
     world = agent_world
@@ -1890,22 +1896,31 @@ async def test_scope_denial_stops_batch_and_replay_reads_failed_receipt(
     arguments = {"shot_id": str(sibling_id)}
     if tool_name == "shot_prompt_propose":
         arguments.update(expected_version=1, image_prompt="Outside scope", rationale="Test")
-    model = ScriptedModel(AgentModelResponse(tool_calls=[
-        AgentToolCall(call_id="denied", name=tool_name, arguments=arguments),
-        AgentToolCall(call_id="must-not-run", name="project_get", arguments={}),
-    ]))
+    model = ScriptedModel(
+        AgentModelResponse(tool_calls=[
+            AgentToolCall(call_id="denied", name=tool_name, arguments=arguments),
+            AgentToolCall(call_id="allowed-read", name="project_get", arguments={}),
+        ]),
+        AgentModelResponse(text="已核对项目。另一个镜头不在当前范围内。"),
+    )
     request = AgentRequest(content="Inspect another shot", request_key="denied-once")
     result = await submit(world, thread.id, request, model=model)
-    assert result.status == "failed" and result.stop_reason == "permission_denied"
-    assert result.proposal_ids == [] and result.assistant_message_id is None
-    assert len(model.calls) == 1 and result.tool_calls == 1
+    assert result.proposal_ids == []
+    calls = 2 if tool_name == "shot_get" else 1
+    if tool_name == "shot_get":
+        assert result.status == "completed" and result.assistant_message_id is not None
+    else:
+        assert result.status == "failed" and result.stop_reason == "permission_denied"
+        assert result.assistant_message_id is None
+    assert len(model.calls) == result.tool_calls == calls
     _acceptance, replayed = await replay(world, thread.id, request, model=model)
-    assert replayed == result and len(model.calls) == 1
+    assert replayed == result and len(model.calls) == calls
     async with world.factory() as session:
         audits = list(await session.scalars(select(DirectorToolCall)))
-        assert len(audits) == 1
-        assert audits[0].result["error"]["code"] == "ToolPermissionDenied"
-        assert audits[0].result["error"]["retry_class"] == "none"
+        assert len(audits) == calls
+        blocked = next(row for row in audits if row.call_id == "denied")
+        assert blocked.result["error"]["code"] == "ToolPermissionDenied"
+        assert blocked.result["error"]["retry_class"] == "none"
         assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
         assert await session.scalar(select(func.count(NodeRun.id))) == 0
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
@@ -2098,6 +2113,7 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
     async def changed_after_graph(
         turn_id, lease, reason, answer, *, checkpoint_ref=None,
         memory_update=None, memory_status="missing", memory_step=0, citation_chunk_ids=(),
+        halt_receipt=None,
     ):
         if reason == "completed":
             async with world.factory() as session:
@@ -2109,7 +2125,7 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
         return await finish(
             turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
-            citation_chunk_ids=citation_chunk_ids,
+            citation_chunk_ids=citation_chunk_ids, halt_receipt=halt_receipt,
         )
 
     monkeypatch.setattr(world.service._lifecycle, "finish", changed_after_graph)
@@ -2382,10 +2398,10 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
             "app.director.master_runs.freeze_media_context_sources", licensed_local_render,
         )
 
-    def revision(content: str, key: str, *, model_calls: int = 1) -> AgentRequest:
+    def revision(content: str, key: str) -> AgentRequest:
         return AgentRequest(
             content=content, request_key=key, intent="revise_goal", master_run_id=run_id,
-            expected_run_revision=1, limits={"model_calls": model_calls, "tool_calls": 2},
+            expected_run_revision=1,
         )
 
     draft_model = plan_model("初稿版")
@@ -2404,7 +2420,7 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
     if permissions is not None:
         async def queue_read(key: str, model: ScriptedModel):
             accepted = await accept_turn(
-                world, thread.id, revision("读取镜头故事", key, model_calls=2), model=model,
+                world, thread.id, revision("读取镜头故事", key), model=model,
             )
             async with world.factory() as session:
                 queued = await session.get(DirectorTurn, accepted.turn_id)

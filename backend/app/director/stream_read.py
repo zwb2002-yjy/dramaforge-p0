@@ -15,6 +15,7 @@ from app.access.guard import select_access_scope
 from app.config import Settings
 from app.director.answer_stream import public_answer
 from app.director.assistant_models import DirectorMessage
+from app.director.context_metrics import DirectorUsageRead
 from app.director.library_citations import LibraryCitation, visible_citations
 from app.director.stream_emitter import REDIS_DEADLINE_SECONDS, TurnStreamScope
 from app.director.turn_service import DirectorTurnService
@@ -32,6 +33,7 @@ class TurnStreamSnapshot(BaseModel):
     proposal_ids: list[UUID]
     transport_status: str | None
     citations: list[LibraryCitation]
+    model_usage: DirectorUsageRead | None = None
 
 
 async def _read_answer(scope: TurnStreamScope, settings: Settings) -> tuple[int, str | None]:
@@ -106,4 +108,5 @@ async def read_turn_stream_snapshot(
     return TurnStreamSnapshot(
         turn_id=scope.turn_id, status=turn.status, sequence=sequence, text=text, message=message,
         proposal_ids=proposal_ids, transport_status=turn.transport_status, citations=citations,
+        model_usage=DirectorUsageRead.from_turn(turn),
     )

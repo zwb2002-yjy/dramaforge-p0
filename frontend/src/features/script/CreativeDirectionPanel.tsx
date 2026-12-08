@@ -915,6 +915,7 @@ export function CreativeDirectionPanel({
         void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
     },
   });
+  const modelUsage = live?.modelUsage ?? turnSummary?.model_usage;
   const [confirmNewFor, setConfirmNewFor] = useState<string | null>(null);
   const indeterminate =
     !awaitingReply &&
@@ -1759,6 +1760,18 @@ export function CreativeDirectionPanel({
             </p>
             {turnSummary.queue_wait_seconds != null && (
               <p>排队 {Math.round(turnSummary.queue_wait_seconds)} 秒。</p>
+            )}
+            {modelUsage &&
+              (modelUsage.prompt_tokens != null || modelUsage.completion_tokens != null) && (
+                <p>
+                  输入 {modelUsage.prompt_tokens ?? "—"} token，输出{" "}
+                  {modelUsage.completion_tokens ?? "—"} token。
+                </p>
+              )}
+            {modelUsage?.reported_cost != null && (
+              <p>
+                服务商报告费用 {modelUsage.reported_cost} {modelUsage.currency}。
+              </p>
             )}
             {turnSummary.context_usage && (
               <p>

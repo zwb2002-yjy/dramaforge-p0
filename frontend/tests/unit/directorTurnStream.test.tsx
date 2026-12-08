@@ -22,6 +22,7 @@ it("recovers via the workspace connection and rejects stale project or actor eve
       sequence: 4,
       text: "已有",
       proposal_ids: [],
+      model_usage: { prompt_tokens: 20, completion_tokens: 4, currency: "USD" },
     }),
   );
   vi.stubGlobal("fetch", get);
@@ -64,6 +65,36 @@ it("recovers via the workspace connection and rejects stale project or actor eve
     vi.advanceTimersByTime(WORKSPACE_RECOVERY_INTERVAL_MS * 2);
   });
   expect(hook.result.current?.text).toBe("已有新增");
+  expect(hook.result.current?.modelUsage?.prompt_tokens).toBe(20);
+  await act(async () => {
+    publishDirectorWorkspaceEvent(
+      "ws",
+      new MessageEvent("director.turn.v1", {
+        data: JSON.stringify({
+          workspace_id: "ws",
+          project_id: "p1",
+          actor_id: "owner",
+          turn_id: "turn",
+          kind: "metrics",
+          sequence: 6,
+          context: {
+            usage: {
+              prompt_tokens: 31,
+              completion_tokens: 7,
+              reported_cost: "0.03",
+              currency: "USD",
+            },
+          },
+        }),
+      }),
+    );
+  });
+  expect(hook.result.current?.modelUsage).toEqual({
+    prompt_tokens: 31,
+    completion_tokens: 7,
+    reported_cost: "0.03",
+    currency: "USD",
+  });
   expect(read).not.toHaveBeenCalled();
   await act(async () => {
     setWorkspaceEventsConnected("ws", false);

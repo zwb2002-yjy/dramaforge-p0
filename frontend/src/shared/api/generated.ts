@@ -844,15 +844,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/director/turns/{turn_id}/stream": {
+    "/api/v1/projects/{project_id}/director/turns/{turn_id}/live": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Stream Director Turn */
-        get: operations["stream_director_turn_api_v1_projects__project_id__director_turns__turn_id__stream_get"];
+        /** Get Director Turn Live */
+        get: operations["get_director_turn_live_api_v1_projects__project_id__director_turns__turn_id__live_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4331,21 +4331,47 @@ export interface components {
              */
             excluded_protected_turns: number;
         };
+        /** AgentHaltReceipt */
+        AgentHaltReceipt: {
+            /** Reason */
+            reason: string;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "preparation" | "model" | "tools";
+            /** Model Step */
+            model_step: number;
+            /** Tool Step */
+            tool_step: number;
+            /** Completed Tools */
+            completed_tools?: {
+                [key: string]: number;
+            };
+            /**
+             * Not Executed
+             * @default 0
+             */
+            not_executed: number;
+            /**
+             * Not Completed
+             * @default 0
+             */
+            not_completed: number;
+            /**
+             * Retry Class
+             * @default none
+             * @enum {string}
+             */
+            retry_class: "none" | "transient";
+            /** Next Step */
+            next_step: string;
+        };
         /** AgentLimits */
         AgentLimits: {
             /**
-             * Model Calls
-             * @default 6
-             */
-            model_calls: number;
-            /**
-             * Tool Calls
-             * @default 12
-             */
-            tool_calls: number;
-            /**
              * Deadline Seconds
-             * @default 120
+             * @default 7200
              */
             deadline_seconds: number;
             /**
@@ -4467,6 +4493,7 @@ export interface components {
             usage?: {
                 [key: string]: unknown;
             };
+            model_usage?: components["schemas"]["DirectorUsageRead"] | null;
             /**
              * Model Calls
              * @default 0
@@ -4477,10 +4504,11 @@ export interface components {
              * @default 0
              */
             tool_calls: number;
-            /** Model Call Limit */
-            model_call_limit?: number | null;
-            /** Tool Call Limit */
-            tool_call_limit?: number | null;
+            /** Execution Started At */
+            execution_started_at?: string | null;
+            /** Queue Wait Seconds */
+            queue_wait_seconds?: number | null;
+            halt_receipt?: components["schemas"]["AgentHaltReceipt"] | null;
             context_usage?: components["schemas"]["AgentContextUsage"] | null;
             /** Memory Status */
             memory_status?: ("updated" | "invalid" | "missing") | null;
@@ -7764,6 +7792,17 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** DirectorUsageRead */
+        DirectorUsageRead: {
+            /** Prompt Tokens */
+            prompt_tokens?: number | null;
+            /** Completion Tokens */
+            completion_tokens?: number | null;
+            /** Reported Cost */
+            reported_cost?: string | null;
+            /** Currency */
+            currency: string;
         };
         /** DirectorWakeupReplayRequest */
         DirectorWakeupReplayRequest: {
@@ -14704,6 +14743,32 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
+        /** TurnStreamSnapshot */
+        TurnStreamSnapshot: {
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+            /** Status */
+            status: string;
+            /**
+             * Sequence
+             * @default 0
+             */
+            sequence: number;
+            /** Text */
+            text?: string | null;
+            /** Message */
+            message?: string | null;
+            /** Proposal Ids */
+            proposal_ids: string[];
+            /** Transport Status */
+            transport_status: string | null;
+            /** Citations */
+            citations: components["schemas"]["LibraryCitation"][];
+            model_usage?: components["schemas"]["DirectorUsageRead"] | null;
+        };
         /** TypedConstraint */
         TypedConstraint: {
             /**
@@ -17470,13 +17535,12 @@ export interface operations {
             };
         };
     };
-    stream_director_turn_api_v1_projects__project_id__director_turns__turn_id__stream_get: {
+    get_director_turn_live_api_v1_projects__project_id__director_turns__turn_id__live_get: {
         parameters: {
             query?: {
                 workspace_id?: string | null;
             };
             header?: {
-                "Last-Event-ID"?: string | null;
                 "X-Workspace-Id"?: string | null;
             };
             path: {
@@ -17495,7 +17559,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/event-stream": string;
+                    "application/json": components["schemas"]["TurnStreamSnapshot"];
                 };
             };
             /** @description Validation Error */

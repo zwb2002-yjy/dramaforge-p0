@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
 
 from app.providers.contracts.text import (
     TextContextBudgetReceipt,
@@ -13,7 +15,29 @@ from app.providers.contracts.text import (
     openai_chat_message,
 )
 
+if TYPE_CHECKING:
+    from app.director.turn_models import DirectorTurn
+
 _BUCKETS = ("system", "tools_schema", "history", "memory", "sources", "current", "framing")
+
+
+class DirectorUsageRead(BaseModel):
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    reported_cost: str | None = None
+    currency: str
+
+    @classmethod
+    def from_turn(cls, turn: DirectorTurn) -> DirectorUsageRead:
+        return cls(
+            prompt_tokens=_token_count(turn.token_usage.get("prompt_tokens")),
+            completion_tokens=_token_count(turn.token_usage.get("completion_tokens")),
+            reported_cost=(
+                format(turn.provider_cost, "f")
+                if turn.cost_status == "reported" and turn.provider_cost is not None else None
+            ),
+            currency=turn.currency,
+        )
 
 
 def _wire_bytes(value: object) -> int:

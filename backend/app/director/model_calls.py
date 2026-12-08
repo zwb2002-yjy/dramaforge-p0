@@ -38,7 +38,12 @@ from app.director.agent_sources import (
     merge_source_bases,
     read_source_basis,
 )
-from app.director.context_metrics import context_with_usage, measure_context, turn_context_metrics
+from app.director.context_metrics import (
+    DirectorUsageRead,
+    context_with_usage,
+    measure_context,
+    turn_context_metrics,
+)
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.research_discussion import (
@@ -780,7 +785,10 @@ class AgentModelCalls:
         if not passes:
             return None
         passes.sort(key=lambda item: item[0])
-        metrics = turn_context_metrics([row for _, row in passes], usage)
+        metrics = {
+            **turn_context_metrics([row for _, row in passes], usage),
+            "usage": DirectorUsageRead.from_turn(turn).model_dump(mode="json"),
+        }
         projection = turn.response_summary.get("context")
         turn.response_summary = {
             **turn.response_summary,

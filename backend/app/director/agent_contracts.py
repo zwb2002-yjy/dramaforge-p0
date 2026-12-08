@@ -25,6 +25,7 @@ from app.assets.models import Episode
 from app.contracts.agent import AgentHaltReceipt
 from app.contracts.delivered_film import DeliveredFilmBase
 from app.director.agent_harness import AgentLimits
+from app.director.context_metrics import DirectorUsageRead
 from app.director.creative_capabilities.agent_skills import SkillProduct
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
@@ -226,6 +227,7 @@ class AgentTurnResult(BaseModel):
     next_step: str | None = None
     stop_reason: str | None = None
     usage: dict[str, Any] = Field(default_factory=dict)
+    model_usage: DirectorUsageRead | None = None
     model_calls: int = 0
     tool_calls: int = 0
     execution_started_at: datetime | None = None
@@ -369,6 +371,7 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
             "queue_wait_seconds": turn.response_summary.get("queue_wait_seconds"),
             "stop_reason": turn.wait_reason,
             "usage": turn.token_usage,
+            "model_usage": DirectorUsageRead.from_turn(turn),
             "model_calls": turn.response_summary.get("model_calls", 0),
             "tool_calls": turn.response_summary.get("tool_calls", 0),
             "context_usage": usage,
