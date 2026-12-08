@@ -43,6 +43,7 @@ from app.director.complete_film_plan import (
     read_film_story_members,
 )
 from app.director.film_revision import FilmPlanSectionInput
+from app.director.master_run_film_scope import carry_film_receipts
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
@@ -432,7 +433,7 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
             "clips": [{"id": "film-clip-1", "source_link_version": version}],
         }
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", resolved_timeline)
     plan, proposal_id = await service.propose_complete_film(
         turn, film=film, source_basis=AgentSourceBasis(),
     )
@@ -571,7 +572,7 @@ async def test_whole_film_authoring_inherits_the_exact_pending_source_basis(
     async def frozen_timeline(*args, **kwargs):
         return {"schema_version": 2, "clips": []}
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timeline)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", frozen_timeline)
     request = {"run_id": run.id, "expected_run_revision": run.revision, "film": film}
     with pytest.raises(ValidationAppError) as unknown_origin:
         await service.propose_complete_film_for_run(**request)
@@ -597,7 +598,9 @@ async def test_whole_film_authoring_inherits_the_exact_pending_source_basis(
         assert kwargs["basis"] == protected and kwargs["purpose"] == "render"
         return (grant,)
 
-    monkeypatch.setattr("app.director.master_runs.freeze_media_context_sources", render_sources)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_media_context_sources", render_sources,
+    )
     first, _ = await service.propose_complete_film(origin, film=film, source_basis=protected)
     [first_base] = await service.film_revision_bases(run)
     expected = protected.model_dump(mode="json")
@@ -721,9 +724,11 @@ async def test_film_candidate_and_apply_verify_the_same_media_context_grant(
             return ()
         return (grant,)
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timeline)
-    monkeypatch.setattr("app.director.master_runs.freeze_generation", freeze_generation)
-    monkeypatch.setattr("app.director.master_runs.freeze_media_context_sources", freeze_sources)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", frozen_timeline)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_generation", freeze_generation)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_media_context_sources", freeze_sources,
+    )
     with pytest.raises(ValidationAppError) as invalid_destination:
         await service.propose_complete_film(turn, film=film, source_basis=sources)
     assert invalid_destination.value.details["code"] == "MEDIA_CONTEXT_DESTINATION_UNAVAILABLE"
@@ -904,7 +909,7 @@ def test_complete_film_first_frame_follows_same_shot_and_replans_changed_source(
     replacement = CompleteFilmPlanInput.model_validate({"title": "灯会", "episodes": [{
         **episode, "generations": [video, changed_frame],
     }]})
-    carried, _ = MasterRunService._carry_film_receipts(
+    carried, _ = carry_film_receipts(
         replacement, film, prior, {frame_key: {}, video_key: {}},
     )
     assert frame_key not in carried and video_key not in carried
@@ -1001,13 +1006,13 @@ def test_replan_reuses_only_an_unchanged_formal_keyframe_for_the_new_video(
     facts = {frame_key: {"wire_fingerprint": "b" * 64}, video_key: {}}
     if expected_new is None:
         with pytest.raises(ConflictError) as occupied:
-            MasterRunService._carry_film_receipts(
+            carry_film_receipts(
                 new, old, committed, facts, story_updates=[change],
             )
         assert occupied.value.details["code"] == "COMPLETE_FILM_INPUT_CHANGED"
         assert frame_receipt["generate_media"]["status"] == frame_status
         return
-    carried, frozen = MasterRunService._carry_film_receipts(
+    carried, frozen = carry_film_receipts(
         new, old, committed, facts, story_updates=[change],
     )
     assert carried[film_episode_key(2)] == sibling
@@ -1046,7 +1051,7 @@ async def test_formal_revision_is_frozen_until_the_existing_story_flow_applies(
     async def resolved_timeline(*args, **kwargs):
         return {"schema_version": 2, "clips": []}
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", resolved_timeline)
 
     async def accept(plan, proposal_id, *, continuing=False):
         return await proposals.partial_apply(
@@ -1180,7 +1185,7 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
     async def resolved_timeline(*args, **kwargs):
         return {"schema_version": 2, "clips": []}
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", resolved_timeline)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", resolved_timeline)
     plan, proposal_id = await scope.propose_complete_film(
         turn, film=film, source_basis=AgentSourceBasis(),
     )

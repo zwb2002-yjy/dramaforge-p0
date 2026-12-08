@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import require_project_scope
 from app.access.models import Project
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.shared.errors import ConflictError, NotFoundError
@@ -77,3 +78,18 @@ async def get_project_plan(
             )
         ),
     )
+
+
+async def get_master_run(
+    session: AsyncSession, project_id: UUID, run_id: UUID,
+) -> DirectorMasterRun:
+    require_project_scope(session, project_id)
+    run = await session.scalar(
+        select(DirectorMasterRun).where(
+            DirectorMasterRun.id == run_id,
+            DirectorMasterRun.project_id == project_id,
+        )
+    )
+    if run is None:
+        raise NotFoundError("master run not found")
+    return run

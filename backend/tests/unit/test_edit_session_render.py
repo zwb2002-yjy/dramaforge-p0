@@ -205,8 +205,10 @@ async def test_manual_render_inherits_plan_context_after_a_later_edit(
     async def freeze_timeline(*args, **kwargs):
         return saved.timeline
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", freeze_timeline)
-    monkeypatch.setattr("app.director.master_runs.freeze_media_context_sources", freeze_context)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", freeze_timeline)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_media_context_sources", freeze_context,
+    )
     monkeypatch.setattr("app.workers.render_context.freeze_media_context_sources", freeze_context)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="用资料编辑桥面")

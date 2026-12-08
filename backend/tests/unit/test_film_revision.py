@@ -52,7 +52,7 @@ async def test_approved_story_updates_write_only_changed_fields_and_preserve_ori
     async def frozen_timeline(*args, **kwargs):
         return {"schema_version": 2, "clips": []}
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timeline)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", frozen_timeline)
     draft = CompleteFilmPlanInput.model_validate({"title": "桥灯", "episodes": [
         {
             "episode_number": number, "title": "桥灯",

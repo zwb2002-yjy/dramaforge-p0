@@ -106,7 +106,9 @@ async def test_complete_film_goal_via_project_conversation(http_agent, monkeypat
         # The asset suite covers licensing; this fixture isolates the real HTTP plan state machine.
         return {"schema_version": 2, "clips": []}
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", licensed_source_fixture)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_timeline", licensed_source_fixture,
+    )
     calls = []
 
     async def plan_model(request):

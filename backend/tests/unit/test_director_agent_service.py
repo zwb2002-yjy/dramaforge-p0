@@ -1470,8 +1470,10 @@ async def test_formal_story_read_reuses_original_apply_sources_across_threads(
             source_revisions={subject: declaration},
         ),)
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", frozen_timelines)
-    monkeypatch.setattr("app.director.master_runs.freeze_media_context_sources", allow_local_render)
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", frozen_timelines)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_media_context_sources", allow_local_render,
+    )
     source_thread = await world.service.open_thread(AgentThreadCreate())
     story = (
         "# Episode 1 — Bridge\n## Scene 1 — Bridge / day\n"
@@ -2342,7 +2344,9 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
     async def licensed_source_fixture(*args, **kwargs):
         return {"schema_version": 2, "clips": []}
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", licensed_source_fixture)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_timeline", licensed_source_fixture,
+    )
     source = {
         "kind": "public_material", "publication_id": str(uuid4()),
         "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4()),
@@ -2395,7 +2399,8 @@ async def test_planning_goal_can_continue_and_replace_only_its_latest_pending_dr
             ),)
 
         monkeypatch.setattr(
-            "app.director.master_runs.freeze_media_context_sources", licensed_local_render,
+            "app.director.master_run_film_scope.freeze_media_context_sources",
+            licensed_local_render,
         )
 
     def revision(content: str, key: str) -> AgentRequest:
@@ -2653,7 +2658,9 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
     async def licensed_source_fixture(*args, **kwargs):
         return {"schema_version": 2, "clips": []}
 
-    monkeypatch.setattr("app.director.master_runs.freeze_timeline", licensed_source_fixture)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_timeline", licensed_source_fixture,
+    )
     original_clip = {
         "source": {"kind": "public_material", "publication_id": str(uuid4()),
                    "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4())},

@@ -301,7 +301,9 @@ async def planned_selection_fixture(
             ),
         )
 
-    monkeypatch.setattr("app.director.master_runs.freeze_generation", frozen_compiler_result)
+    monkeypatch.setattr(
+        "app.director.master_run_film_scope.freeze_generation", frozen_compiler_result,
+    )
     plan, proposal_id = await service.propose_complete_film(
         turn, film=CompleteFilmPlanInput.model_validate({
             "title": "Room", "episodes": [{

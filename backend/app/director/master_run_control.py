@@ -14,12 +14,13 @@ from app.contracts.domain_events import MasterRunChanged
 from app.contracts.production_facts import ProductionRunPort
 from app.director.business_flows import BusinessFlowService, content_hash
 from app.director.cancel_execution import run_production_stop
+from app.director.complete_film_inputs import require_complete_film_inputs
 from app.director.fixed_file_flow_observations import reconcile_file_run
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
 from app.director.master_run_notices import append_master_run_notice
+from app.director.master_run_plan_catalog import MasterRunPlanCatalog
 from app.director.master_run_state import (
     TERMINAL_STATUSES,
-    get_project_plan,
     lock_master_run,
     require_run_edge,
     state_conflict,
@@ -40,12 +41,14 @@ class MasterRunControl:
     def __init__(
         self, session: AsyncSession, *, actor: User, project: Project,
         flows: BusinessFlowService, run_production: ProductionRunPort | None,
+        catalog: MasterRunPlanCatalog,
     ) -> None:
         self._session = session
         self._actor = actor
         self._project = project
         self._flows = flows
         self._run_production = run_production
+        self._catalog = catalog
 
     async def _receipt(
         self, run_id: UUID, operation: str, expected_revision: int,
@@ -140,11 +143,7 @@ class MasterRunControl:
             run.control_epoch += 1
             run.wait_reason = "user_decision"
         elif operation == "resume":
-            if run.current_plan_id is not None and is_retired_film_plan(
-                await get_project_plan(
-                    self._session, project_id=self._project.id, plan_id=run.current_plan_id,
-                )
-            ):
+            if is_retired_film_plan(await self._catalog.current_plan(run)):
                 raise retired_film_plan()
             target = "waiting" if run.current_plan_id is not None else "planning"
             require_run_edge(run, target)
@@ -205,6 +204,43 @@ class MasterRunControl:
         await self._session.flush()
         await append_master_run_notice(
             self._session, project_id=self._project.id, actor_id=self._actor.id,
+            notice=MasterRunChanged(
+                run_id=run.id, revision=run.revision, status=run.status,
+                desired_state=run.desired_state, control_epoch=run.control_epoch,
+            ),
+        )
+        return run
+
+    async def retry_complete_film_step(
+        self, *, run_id: UUID, expected_revision: int, instance_id: UUID, step_key: str,
+    ) -> DirectorMasterRun:
+        run = await lock_master_run(self._session, project_id=self._project.id, run_id=run_id)
+        plan = await self._catalog.confirmed_complete_film(run)
+        if (
+            run.actor_id != self._actor.id or run.revision != expected_revision
+            or run.desired_state != "run" or run.status not in {"waiting", "running"}
+            or plan is None
+        ):
+            raise state_conflict("MASTER_RUN_STATE_CONFLICT", "目标状态已变化，请刷新后重试")
+        await require_complete_film_inputs(
+            self._session, project_id=run.project_id, project_version=self._project.version,
+            expected=plan.plan_data["input_versions"],
+        )
+        preview = await self._catalog.complete_film_preview(plan)
+        if preview and any(
+            step.instance_id == instance_id and step.key == step_key
+            and step.wait_reason == "input_stale"
+            for step in [preview.story_step, *(
+                step for episode in preview.episodes for step in episode.steps
+            )]
+        ):
+            raise state_conflict("COMPLETE_FILM_INPUT_CHANGED", "创作依据已变化，请核对方案")
+        await self._flows.retry_complete_film(run=run, instance_id=instance_id, step_key=step_key)
+        run.revision += 1
+        run.wait_reason = "production_pending"
+        run.updated_at = datetime.now(UTC)
+        await append_master_run_notice(
+            self._session, project_id=run.project_id, actor_id=run.actor_id,
             notice=MasterRunChanged(
                 run_id=run.id, revision=run.revision, status=run.status,
                 desired_state=run.desired_state, control_epoch=run.control_epoch,
