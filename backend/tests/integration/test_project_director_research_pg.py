@@ -1459,7 +1459,6 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
             **revision,
             "content": "重新查看方案的第一段故事",
             "request_key": "film-read",
-            "limits": {"model_calls": 2, "tool_calls": 2},
         },
     )
     turn_id = UUID(pending["turn_id"])

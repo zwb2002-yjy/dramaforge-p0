@@ -1757,9 +1757,11 @@ export function CreativeDirectionPanel({
         {turnSummary && (
           <Disclosure title="本轮上下文与用量">
             <p>
-              模型调用 {turnSummary.model_calls} / {turnSummary.model_call_limit ?? "—"}，工具调用{" "}
-              {turnSummary.tool_calls} / {turnSummary.tool_call_limit ?? "—"}。
+              模型调用 {turnSummary.model_calls} 次，工具调用 {turnSummary.tool_calls} 次。
             </p>
+            {turnSummary.queue_wait_seconds != null && (
+              <p>排队 {Math.round(turnSummary.queue_wait_seconds)} 秒。</p>
+            )}
             {turnSummary.context_usage && (
               <p>
                 已使用 {turnSummary.context_usage.retained_history_groups} 轮完整历史。

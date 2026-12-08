@@ -1,10 +1,14 @@
 # Director Runtime
 
-The Director uses a bounded tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The current [architecture principles](ARCHITECTURE.md) govern those transitions.
+The Director uses a checkpointed tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The current [architecture principles](ARCHITECTURE.md) govern those transitions.
+
+## Turn execution
+
+The worker starts the two-hour wall clock when it adopts an accepted turn. Queue wait is recorded separately. The model's final answer and the user's pending proposal decision end the turn naturally. The loop stops after 180 seconds without a new result or on the fifth identical read-only call and result (third for other tools). A halt preserves a bounded receipt with the stopping point, completed tool results and continuation guidance. Balance and quota rejections stop the turn and prompt the user to check their connection. Known authentication and content rejections also end the turn. An ambiguous provider submission keeps its original evidence and cannot be replayed.
 
 ## Conversation history and memory
 
-The active prompt uses a bounded window of complete turns and evidence-backed pinned memory. The `history_search` tool can recover excerpts outside that window from completed turns in the current actor's project conversation. Results identify the exact message and turn and are advisory. Search excludes inaccessible history and messages suppressed by the current memory record. It applies the same source checks as prompt assembly. The run's normal tool budget limits search calls, and each call has its own result limit.
+The active prompt uses a bounded window of complete turns and evidence-backed pinned memory. The `history_search` tool can recover excerpts outside that window from completed turns in the current actor's project conversation. Results identify the exact message and turn and are advisory. Search excludes inaccessible history and messages suppressed by the current memory record. It applies the same source checks as prompt assembly. Each search has its own result limit.
 
 The turn settlement transaction validates memory candidates, records outcomes and publishes the assistant message under the existing lease and context checks. Changes in source permission exclude affected content from model-visible memory. Version-stale facts remain historical evidence and cannot authorize any formal write.
 

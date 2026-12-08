@@ -55,6 +55,7 @@ from app.director.text_transport import (
 from app.director.turn_lifecycle import AgentLease, owns_agent_lease
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
+from app.providers.errors import ProviderErrorCode
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import (
     SourceMediaInput,
@@ -76,6 +77,14 @@ class _AgentModelKwargs(TypedDict, total=False):
 # between passes, so a turn costs at most this many rebuilds; the fitter's omittable
 # history groups bound the real number well below it.
 _MAX_CONTEXT_PREFLIGHTS = 16
+_PROVIDER_HALT_REASONS: dict[str, str] = {
+    ProviderErrorCode.INSUFFICIENT_BALANCE: "insufficient_balance",
+    ProviderErrorCode.QUOTA_EXHAUSTED: "quota_exhausted",
+    ProviderErrorCode.AUTH_FAILED: "invalid_credentials",
+    ProviderErrorCode.CONTENT_POLICY: "model_output_blocked",
+    ProviderErrorCode.CONTEXT_LENGTH_EXCEEDED: "provider_context_limit",
+    ProviderErrorCode.RATE_LIMITED: "rate_limited",
+}
 
 
 def _next_omission_after_limit(
@@ -635,6 +644,15 @@ class AgentModelCalls:
                     and exc.details.get("generation_submitted") is False
                 )
             )
+            provider_code = (
+                exc.details.get("provider_code")
+                if code == "DIRECTOR_AGENT_MODEL_FAILED" and isinstance(exc, ValidationAppError)
+                else None
+            )
+            classified = (
+                _PROVIDER_HALT_REASONS.get(provider_code)
+                if isinstance(provider_code, str) else None
+            )
             failure_metrics = None
             async with self._sessions.transaction() as session:
                 failed_turn = await self._sessions.turn(session, turn_id)
@@ -645,7 +663,7 @@ class AgentModelCalls:
                         invocation_id=invocation_id,
                         error_code="MODEL_RESPONSE_INVALID"
                         if isinstance(exc, ValidationError)
-                        else "MODEL_CALL_FAILED",
+                        else classified or "MODEL_CALL_FAILED",
                     )
                 else:
                     await journal.mark_unknown(
@@ -666,7 +684,9 @@ class AgentModelCalls:
                 raise
             if stream is not None and failure_metrics is not None:
                 await stream.context_metrics(failure_metrics)
-            raise AgentHalt("model_failed" if known else "unknown_submission") from exc
+            raise AgentHalt(
+                (classified or "model_failed") if known else "unknown_submission",
+            ) from exc
         # The only retry here persists the exact response already received.
         # An ambiguous database commit must never repeat the external call.
         for delay in (0.0, 0.25, 1.0, 2.0):

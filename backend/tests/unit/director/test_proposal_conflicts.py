@@ -78,34 +78,3 @@ async def test_only_changes_to_the_proposed_shot_stop_the_turn(agent_world, chan
         assert regenerated.status == "completed" and regenerated.proposal_ids
     else:
         assert result.status == "completed" and result.proposal_ids
-
-
-async def test_tool_limit_uses_the_remaining_call_for_an_answer_without_tools(agent_world):
-    world = agent_world
-    thread = await world.service.open_thread(AgentThreadCreate())
-    model = ScriptedModel(
-        AgentModelResponse(tool_calls=[
-            AgentToolCall(name="project_get", call_id=key, arguments={})
-            for key in ("first", "second")
-        ]),
-        AgentModelResponse(text="已核对项目画幅。下一步可以核对开场分镜。"),
-    )
-    result = await submit(
-        world, thread.id,
-        AgentRequest(
-            content="先核对项目。", request_key="limited",
-            limits={"tool_calls": 1, "model_calls": 2},
-        ),
-        model=model,
-    )
-    assert result.status == "completed" and result.stop_reason == "tool_call_limit"
-    assert result.assistant_message_id and result.next_step
-    assert result.model_calls == 2 and result.tool_calls == 1
-    assert model.calls[0]["tools"] and model.calls[1]["tools"] == []
-    assert [message.tool_call_id for message in model.calls[1]["messages"]
-            if message.role == "tool"] == ["first"]
-    history = await world.service.read_thread(thread.id)
-    assert "已核对项目画幅" in str(history)
-    reopened = world.service.result(await world.service.read_turn(result.turn_id))
-    assert reopened.assistant_message_id == result.assistant_message_id
-    assert reopened.next_step == result.next_step

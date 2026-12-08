@@ -10,7 +10,22 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
-MAX_AGENT_DEADLINE_SECONDS = 120
+MAX_AGENT_DEADLINE_SECONDS = 7200
+
+
+class AgentHaltReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+    phase: Literal["preparation", "model", "tools"]
+    model_step: int = Field(ge=0)
+    tool_step: int = Field(ge=0)
+    completed_tools: dict[str, int] = Field(default_factory=dict)
+    not_executed: int = Field(default=0, ge=0)
+    not_completed: int = Field(default=0, ge=0)
+    retry_class: Literal["none", "transient"] = "none"
+    next_step: str
+
 
 
 class MemoryQuoteInput(BaseModel):

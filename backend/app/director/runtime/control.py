@@ -280,11 +280,15 @@ class DirectorRuntimeControlService:
             )
         return row
 
-    async def fail_if_expired(self, turn: DirectorTurn) -> bool:
+    async def fail_if_expired(
+        self, turn: DirectorTurn, *, respect_turn_deadline: bool = True,
+    ) -> bool:
         row = await self.for_turn(turn, lock=True)
         now = await database_time(self._session)
         deadline = self._normalized(turn.deadline)
-        if self._active(row, now) and (deadline is None or deadline > now):
+        if self._active(row, now) and (
+            not respect_turn_deadline or deadline is None or deadline > now
+        ):
             return False
         if row.status not in {"stopped", "completed", "failed", "stale"}:
             self._finish(row, "failed")

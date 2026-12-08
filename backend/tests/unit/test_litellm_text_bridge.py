@@ -569,6 +569,10 @@ async def test_litellm_adapter_classifies_gateway_errors() -> None:
             "model_unavailable",
         ),
         (429, {"error": {"message": "rate limit"}}, "rate_limited"),
+        (402, {"error": {"message": "account-private"}}, "insufficient_balance"),
+        (429, {"error": {"code": "insufficient_quota"}}, "quota_exhausted"),
+        (400, {"error": {"code": "context_length_exceeded"}}, "context_length_exceeded"),
+        (400, {"error": {"code": "content_policy_violation"}}, "content_policy"),
     ]
 
     for status, body, expected_code in cases:

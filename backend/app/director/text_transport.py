@@ -204,7 +204,7 @@ class ResolvedAgentTextModel:
                     "DIRECTOR_AGENT_MODEL_UNKNOWN"
                     if result.status == GenerationStatus.SUBMIT_UNKNOWN
                     else "DIRECTOR_AGENT_MODEL_FAILED"
-                )},
+                ), "provider_code": result.provider_metadata.get("error_code")},
             )
         metadata = result.provider_metadata
         reported_cost, _ = _reported_cost([

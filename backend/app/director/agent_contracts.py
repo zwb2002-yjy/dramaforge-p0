@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
 
@@ -21,11 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.assets.agent_read_service import AgentReadService
 from app.assets.from_artifact_service import read_media_shot_id, read_media_source
 from app.assets.models import Episode
+from app.contracts.agent import AgentHaltReceipt
 from app.contracts.delivered_film import DeliveredFilmBase
-from app.director.agent_harness import (
-    AgentLimits,
-    next_step_for_limit,
-)
+from app.director.agent_harness import AgentLimits
 from app.director.creative_capabilities.agent_skills import SkillProduct
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
@@ -229,8 +228,9 @@ class AgentTurnResult(BaseModel):
     usage: dict[str, Any] = Field(default_factory=dict)
     model_calls: int = 0
     tool_calls: int = 0
-    model_call_limit: int | None = None
-    tool_call_limit: int | None = None
+    execution_started_at: datetime | None = None
+    queue_wait_seconds: float | None = None
+    halt_receipt: AgentHaltReceipt | None = None
     context_usage: AgentContextUsage | None = None
     memory_status: Literal["updated", "invalid", "missing"] | None = None
     version: int
@@ -342,8 +342,7 @@ def _context_usage(summary: dict[str, object]) -> AgentContextUsage | None:
 def turn_result(turn: DirectorTurn) -> AgentTurnResult:
     assert turn.thread_id is not None
     usage = _context_usage(turn.response_summary)
-    limits = turn.request_summary.get("limits")
-    bounds = limits if isinstance(limits, dict) else {}
+    halt = turn.output_snapshot.get("halt_receipt")
     memory = turn.response_summary.get("memory_update")
     memory_status = memory.get("status") if isinstance(memory, dict) else None
     if turn.status != "completed" or memory_status not in {"updated", "invalid", "missing"}:
@@ -364,15 +363,14 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
             "retry_of_turn_id": turn.intent_snapshot.get("retry_of_turn_id"),
             "retry_candidate": retry_candidate(turn),
             "submission_check": submission_check(turn),
-            "next_step": (
-                next_step_for_limit(turn.wait_reason) if turn.status == "completed" else None
-            ),
+            "next_step": halt.get("next_step") if isinstance(halt, dict) else None,
+            "halt_receipt": halt,
+            "execution_started_at": turn.response_summary.get("execution_started_at"),
+            "queue_wait_seconds": turn.response_summary.get("queue_wait_seconds"),
             "stop_reason": turn.wait_reason,
             "usage": turn.token_usage,
             "model_calls": turn.response_summary.get("model_calls", 0),
             "tool_calls": turn.response_summary.get("tool_calls", 0),
-            "model_call_limit": _count(bounds, "model_calls"),
-            "tool_call_limit": _count(bounds, "tool_calls"),
             "context_usage": usage,
             "memory_status": memory_status,
             "version": turn.revision,

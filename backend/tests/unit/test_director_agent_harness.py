@@ -301,66 +301,41 @@ async def test_tool_only_model_message_executes_each_call_then_returns_to_model(
     _paired(state["messages"])
 
 
-async def test_model_call_limit_blocks_next_submission_after_completed_tool_results() -> None:
-    model = FakeModel(
-        [
-            AgentModelResponse(tool_calls=[_call("project_get", "a")]),
-            AgentModelResponse(tool_calls=[_call("assets_list", "b")]),
-        ]
-    )
-    tools = FakeTools()
+async def test_natural_completion_beyond_previous_model_tool_and_graph_caps() -> None:
+    model = FakeModel([
+        *[AgentModelResponse(tool_calls=[_call("project_get", f"read-{step}")])
+          for step in range(15)],
+        AgentModelResponse(text="已核对。"),
+    ])
+    tools = FakeTools(changing_versions=True)
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(),
-        limits=AgentLimits(model_calls=2),
-        model=model,
-        tool=tools,
-        guard=_allow,
-    ).run(messages=_inputs(), checkpoint_key="model-limit")
-    assert state["stop_reason"] == "model_call_limit"
-    assert len(model.inputs) == state["model_calls"] == 2
-    assert len(tools.calls) == state["tool_calls"] == 2
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow,
+        read_only_tools=frozenset({"project_get"}),
+    ).run(messages=_inputs(), checkpoint_key="long-discussion")
+    assert state["stop_reason"] == "completed"
+    assert len(model.inputs) == state["model_calls"] == 16
+    assert len(tools.calls) == state["tool_calls"] == 15
     _paired(state["messages"])
 
 
-async def test_tool_limit_does_not_execute_extra_call_and_closes_pending_transcript() -> None:
-    model = FakeModel(
-        [
-            AgentModelResponse(
-                tool_calls=[_call("project_get", "executed"), _call("assets_list", "unexecuted")]
-            )
-        ]
-    )
-    tools = FakeTools()
-    state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(),
-        limits=AgentLimits(tool_calls=1),
-        model=model,
-        tool=tools,
-        guard=_allow,
-    ).run(messages=_inputs(), checkpoint_key="tool-limit")
-    assert state["stop_reason"] == "tool_call_limit"
-    assert len(model.inputs) == 1
-    assert [call.call_id for call in tools.calls] == ["executed"]
-    assert state["tool_calls"] == 1
-    assert state["pending"] == []
-    _paired(state["messages"])
-    unexecuted = next(row for row in state["messages"] if row.get("tool_call_id") == "unexecuted")
-    assert json.loads(unexecuted["content"])["ok"] is False
-
-
-async def test_third_identical_call_with_same_observed_versions_stops_loop() -> None:
+@pytest.mark.parametrize(("read_only", "repetitions"), [(False, 3), (True, 5)])
+async def test_identical_call_and_result_stops_at_the_granted_tool_threshold(
+    read_only: bool, repetitions: int,
+) -> None:
     model = FakeModel(
         [
             AgentModelResponse(tool_calls=[_call("shot_get", f"read-{step}", shot_id="shot-1")])
-            for step in range(3)
+            for step in range(repetitions)
         ]
     )
     tools = FakeTools()
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow,
+        read_only_tools=frozenset({"shot_get"}) if read_only else frozenset(),
     ).run(messages=_inputs(), checkpoint_key="repeated")
     assert state["stop_reason"] == "repeated_tool_call"
-    assert len(model.inputs) == len(tools.calls) == 3
+    assert len(model.inputs) == len(tools.calls) == repetitions
+    assert state["halt_receipt"]["tool_step"] == repetitions
     _paired(state["messages"])
 
 
@@ -662,3 +637,32 @@ async def test_nonfinal_or_mismatched_model_stop_never_executes_tools_or_complet
     assert state["answer"] == ""
     assert state["pending"] == []
     _paired(state["messages"])
+
+
+@pytest.mark.parametrize(("code", "retry_class"), [
+    ("ToolPermissionDenied", "none"), ("ContextStale", "refresh_context"),
+])
+async def test_one_read_failure_is_passed_to_model_and_does_not_stop_later_calls(code, retry_class):
+    model = FakeModel([
+        AgentModelResponse(tool_calls=[
+            _call("shot_get", "inaccessible"), _call("project_get", "remaining"),
+        ]),
+        AgentModelResponse(text="已改用项目概况。"),
+    ])
+
+    async def tool(call, step):
+        if call.call_id == "inaccessible":
+            return {"ok": False, "error": {"code": code, "retry_class": retry_class}}
+        return {"ok": True, "data": {"state": "available"}}
+
+    state = await DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        read_only_tools=frozenset({"shot_get", "project_get"}),
+    ).run(messages=_inputs(), checkpoint_key="limited-read-failure")
+
+    tool_results = [
+        json.loads(message.content) for message in model.inputs[1] if message.role == "tool"
+    ]
+    assert [result["ok"] for result in tool_results] == [False, True]
+    assert tool_results[0]["error"]["code"] == code
+    assert state["stop_reason"] == "completed"

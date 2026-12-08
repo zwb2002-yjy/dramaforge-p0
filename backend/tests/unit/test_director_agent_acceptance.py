@@ -369,43 +369,40 @@ async def test_known_failed_goal_retry_keeps_original_intent_and_run(
         assert row and row.content == "请为灯会拟一个完整方案"
 
 
-async def test_expired_queue_wait_fails_without_execution(agent_world: AgentWorld) -> None:
+async def test_queue_wait_is_recorded_without_consuming_execution_deadline(agent_world) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
     acceptance = await accept_turn(
         world,
         thread.id,
-        AgentRequest(content="Read shot", request_key="deadline-passed"),
+        AgentRequest(content="Read shot", request_key="long-queue-wait"),
         model=ScriptedModel(),
     )
     async with world.factory() as session:
         turn = await session.get(DirectorTurn, acceptance.turn_id)
         assert turn is not None
-        turn.deadline = datetime.now(UTC) - timedelta(seconds=1)
+        assert turn.deadline is None
+        turn.created_at = datetime.now(UTC) - timedelta(hours=3)
         await session.commit()
-    model = ScriptedModel(AgentModelResponse(text="Must not run."))
+    model = ScriptedModel(AgentModelResponse(text="Queue wait did not consume execution time."))
 
     result = await execute(world, acceptance, model=model)
 
-    assert result.status == "failed" and result.stop_reason == "deadline_exceeded"
-    assert model.calls == []
+    assert result.status == "completed" and len(model.calls) == 1
+    assert result.queue_wait_seconds > 2 * 3600
     saved = await _turn(world, acceptance.turn_id)
-    assert saved.status == "failed" and saved.agent_lease_token is None
+    assert saved.deadline.replace(tzinfo=UTC) == result.execution_started_at + timedelta(hours=2)
 
 
-async def test_running_model_stops_at_deadline_frozen_before_queue_wait(agent_world):
+async def test_running_model_stops_at_deadline_and_preserves_ambiguous_submission(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
     acceptance = await accept_turn(
         world,
         thread.id,
-        AgentRequest(content="灯会", request_key="queued-wait"),
+        AgentRequest(content="灯会", request_key="queued-wait", limits={"deadline_seconds": 1}),
         model=ScriptedModel(),
     )
-    async with world.factory() as session:
-        turn = await session.get(DirectorTurn, acceptance.turn_id)
-        turn.deadline = datetime.now(UTC) + timedelta(seconds=1)
-        await session.commit()
 
     class WaitingModel(ScriptedModel):
         async def generate(self, **kwargs):
@@ -416,6 +413,9 @@ async def test_running_model_stops_at_deadline_frozen_before_queue_wait(agent_wo
     async with asyncio.timeout(5):
         result = await execute(world, acceptance, model=model)
     assert result.stop_reason == "deadline_exceeded" and len(model.calls) == 1
+    assert result.transport_status == "unknown_submission"
+    assert result.halt_receipt and result.halt_receipt.retry_class == "none"
+    assert result.halt_receipt.model_step == 1
 
 
 async def test_worker_scan_finds_queued_work_without_any_published_wakeup(
@@ -584,3 +584,35 @@ async def test_selected_candidate_is_bound_to_messages_and_replay(agent_world: A
     assert all(row["context"] == context.model_dump(mode="json") for row in messages)
     with pytest.raises(ConflictError):
         await w.service.replay(thread.id, request.model_copy(update={"ui_context": None}))
+
+
+@pytest.mark.parametrize("code", ["insufficient_balance", "quota_exhausted"])
+async def test_upstream_account_rejection_has_non_retryable_safe_halt_receipt(agent_world, code):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+
+    class RejectedModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            raise ValidationAppError(
+                "Provider private account information",
+                details={"code": "DIRECTOR_AGENT_MODEL_FAILED", "provider_code": code},
+            )
+
+    acceptance = await accept_turn(
+        world, thread.id, AgentRequest(content="核对灯会目标", request_key=code),
+        model=ScriptedModel(),
+    )
+    model = RejectedModel()
+    result = await execute(world, acceptance, model=model)
+
+    assert result.status == "failed" and result.stop_reason == code
+    assert result.transport_status == "failed" and len(model.calls) == 1
+    assert result.halt_receipt and result.halt_receipt.retry_class == "none"
+    assert "继续讨论" in result.halt_receipt.next_step
+    assert "private account information" not in str(result)
+    async with world.factory() as session:
+        control = await session.scalar(
+            select(DirectorRuntimeControl).where(DirectorRuntimeControl.turn_id == result.turn_id)
+        )
+        assert control.checkpoint_ref is not None

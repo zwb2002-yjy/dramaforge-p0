@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -197,7 +197,6 @@ class AgentAdmission:
                     raise
             turn_id = uuid4()
             admitted_at = datetime.now(UTC)
-            deadline = admitted_at + timedelta(seconds=request.limits.deadline_seconds)
             if deferred:
                 snapshot: dict[str, object] = {"intent": request.intent}
                 if discussion:
@@ -211,7 +210,7 @@ class AgentAdmission:
                     thread=thread,
                     request=request,
                     turn_id=turn_id,
-                    deadline=deadline,
+                    deadline=None,
                     model=model,
                     discussion=discussion,
                 )
@@ -256,13 +255,11 @@ class AgentAdmission:
                 runtime_revision=1,
                 status="queued",
                 wait_reason=WAITING_PREDECESSOR if deferred else "director_worker",
-                deadline=None if deferred else deadline,
                 agent_control_epoch=0,
                 request_summary={
                     "input_hash": input_hash,
                     "accepted_revision": 1,
                     "request": request.model_dump(mode="json"),
-                    "max_steps": request.limits.model_calls,
                     "limits": limits,
                     **({"queued_reason": WAITING_PREDECESSOR} if deferred else {}),
                 },
@@ -451,7 +448,6 @@ class AgentAdmission:
             raise AgentHalt("predecessor_not_terminal")
         request = AgentRequest.model_validate(turn.request_summary["request"])
         discussion = deferred.get("purpose") == "discussion"
-        deadline = datetime.now(UTC) + timedelta(seconds=request.limits.deadline_seconds)
         thread = await self._sessions.thread(session, turn.thread_id)
         model, snapshot, history = await self._context.prepared_snapshot(
             session,
@@ -459,7 +455,7 @@ class AgentAdmission:
             thread=thread,
             request=request,
             turn_id=turn.id,
-            deadline=deadline,
+            deadline=None,
             model=model,
             discussion=discussion,
         )
@@ -491,7 +487,6 @@ class AgentAdmission:
             request.limits.context_bytes, frozen_input_limit(snapshot),
         )
         turn.request_summary = {**turn.request_summary, "limits": limits}
-        turn.deadline = deadline
         turn.response_summary = {**turn.response_summary, "history_selection": history.audit}
         turn.wait_reason = "director_worker"
         await DirectorRuntimeControlService(session).bind(

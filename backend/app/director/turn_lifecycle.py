@@ -20,15 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.vision_media import VisionFrame, prepare_vision_frame, resolve_visual_source
 from app.config import Settings, get_settings
-from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
+from app.contracts.agent import AgentHaltReceipt, AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.director_runtime import RuntimeScope
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentTurnResult, fingerprint, turn_result
 from app.director.agent_harness import (
-    LIMIT_SUMMARY_REASONS,
     AgentHalt,
     AgentLimits,
     DirectorAgentHarness,
+    make_halt_receipt,
 )
 from app.director.agent_history import AgentHistoryInvalid, frozen_history_scan
 from app.director.agent_memory import (
@@ -139,10 +139,8 @@ async def recover_expired(
 ) -> bool:
     """Fail-stop an unowned Turn; never resume it or resubmit a text request.
 
-    A ``queued`` Turn is executable until its deadline, so reading one is not a
-    recovery event. A ``thinking`` Turn whose lease expired lost its only owner;
-    its possibly billed submission becomes ``unknown_submission`` and the Turn
-    cannot be adopted again.
+    Queue wait is independent of the execution deadline. An expired worker
+    lease leaves possibly billed requests as ``unknown_submission``.
     """
     if turn.status in TERMINAL_TURN_STATUSES:
         changed = await settle_interrupted_calls(session, project_id=project_id, turn=turn)
@@ -153,7 +151,9 @@ async def recover_expired(
         return await _fail_expired(session, project_id=project_id, turn=turn)
     v2 = bound_state(turn) == AGENT_V2
     if v2:
-        if not await DirectorRuntimeControlService(session).fail_if_expired(turn):
+        if not await DirectorRuntimeControlService(session).fail_if_expired(
+            turn, respect_turn_deadline="execution_started_at" not in turn.response_summary,
+        ):
             return False
     elif turn.agent_lease_expires_at and utc(turn.agent_lease_expires_at) > _now():
         return False
@@ -213,6 +213,11 @@ async def _finish_failed(
     turn.status = terminal
     turn.wait_reason = reason
     turn.last_error = f"Director Agent turn stopped: {reason}."
+    turn.output_snapshot = {
+        **turn.output_snapshot,
+        "halt_receipt": make_halt_receipt(reason, "preparation").model_dump(mode="json"),
+    }
+    turn.output_hash = fingerprint(turn.output_snapshot)
     turn.revision += 1
     await settle_interrupted_calls(session, project_id=project_id, turn=turn)
     await release_agent_successor(session, turn)
@@ -331,6 +336,23 @@ class TurnLifecycle:
                         return turn_result(turn)
                 if await _fail_expired(session, project_id=self._sessions.project_id, turn=turn):
                     return turn_result(turn)
+                raw_limits = turn.request_summary.get("limits")
+                limits = AgentLimits.model_validate(
+                    {key: raw_limits[key] for key in AgentLimits.model_fields if key in raw_limits}
+                    if isinstance(raw_limits, dict) else raw_limits
+                )
+                execution_started_at = await database_time(session)
+                if turn.deadline is None:
+                    turn.deadline = execution_started_at + timedelta(
+                        seconds=limits.deadline_seconds,
+                    )
+                    turn.response_summary = {
+                        **turn.response_summary,
+                        "execution_started_at": execution_started_at.isoformat(),
+                        "queue_wait_seconds": max(
+                            0.0, (execution_started_at - utc(turn.created_at)).total_seconds(),
+                        ),
+                    }
                 binding = bound_state(turn)
                 if binding == AGENT_V1:
                     old_token = uuid4()
@@ -368,7 +390,6 @@ class TurnLifecycle:
                 # Another owner already holds this Turn; never join its execution.
                 return turn_result(turn)
             try:
-                limits = AgentLimits.model_validate(turn.request_summary["limits"])
                 context = self._context.execution_context(turn)
                 try:
                     frozen_tools = self._registry.frozen_specs(
@@ -405,9 +426,7 @@ class TurnLifecycle:
 
         prepared: list[tuple[SourceMediaInput, VisionFrame]] = []
 
-        async def call_model(
-            values: list[AgentMessage], step: int, *, summary_only: bool = False,
-        ) -> AgentModelResponse:
+        async def call_model(values: list[AgentMessage], step: int) -> AgentModelResponse:
             if isinstance(vision, dict) and not prepared:
                 try:
                     parts: list[SourceMediaInput] = TypeAdapter(
@@ -445,7 +464,7 @@ class TurnLifecycle:
                 lease,
                 model,
                 values,
-                [] if summary_only else tools,
+                tools,
                 step,
                 context_evidence=harness.last_context,
                 prepared=prepared,
@@ -453,9 +472,6 @@ class TurnLifecycle:
                 on_answer_delta=stream.answer_delta if stream else None,
                 stream=stream,
             )
-
-        async def summarize(values: list[AgentMessage], step: int) -> AgentModelResponse:
-            return await call_model(values, step, summary_only=True)
 
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
             if discussion is not None and call.name not in names:
@@ -470,7 +486,7 @@ class TurnLifecycle:
             guard=guard,
             tools=tools,
             stream=stream,
-            summarize=summarize,
+            read_only_tools=frozenset(spec.name for spec in frozen_tools if spec.risk == "READ"),
             # Entity-scoped reads can stop a batch on an out-of-scope argument.
             parallel_reads=(
                 frozenset(spec.name for spec in frozen_tools if spec.risk == "READ")
@@ -478,6 +494,7 @@ class TurnLifecycle:
             ),
         )
         checkpoint_ref = None
+        receipt = None
         checkpoint_key = (epoch_key(
             project=self._sessions.project_id, turn=turn_id,
             execution=lease.runtime.runtime_execution_id,
@@ -493,25 +510,24 @@ class TurnLifecycle:
                 if context.deadline is not None
                 else limits.deadline_seconds
             )
-            async with lease.renewing(), asyncio.timeout(max(0, time_left)):
+            async with lease.renewing():
                 state = await harness.run(
                     messages=messages,
                     checkpoint_key=checkpoint_key,
+                    remaining_seconds=time_left,
                 )
                 lease.check_heartbeat()
-                if lease.runtime is not None and state["stop_reason"] in {
-                    "completed", *LIMIT_SUMMARY_REASONS,
-                }:
+                if lease.runtime is not None:
                     checkpoint_ref = await harness.committed_candidate(
                         checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
                     )
             reason, answer = state["stop_reason"], state["answer"]
+            if state["halt_receipt"] is not None:
+                receipt = AgentHaltReceipt.model_validate(state["halt_receipt"])
             memory_update = state["memory_update"]
             memory_status = state["memory_status"]
             memory_step = state["memory_model_step"]
             citation_chunk_ids = tuple(UUID(value) for value in state.get("citation_chunk_ids", []))
-        except TimeoutError:
-            reason, answer = "deadline_exceeded", ""
         except AgentHalt as exc:
             reason, answer = exc.reason, ""
         except asyncio.CancelledError:
@@ -523,7 +539,7 @@ class TurnLifecycle:
         return await self.finish(
             turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
-            citation_chunk_ids=citation_chunk_ids,
+            citation_chunk_ids=citation_chunk_ids, halt_receipt=receipt,
         )
 
     async def stop(
@@ -630,10 +646,11 @@ class TurnLifecycle:
         memory_status: str = "missing",
         memory_step: int = 0,
         citation_chunk_ids: tuple[UUID, ...] = (),
+        halt_receipt: AgentHaltReceipt | None = None,
     ) -> AgentTurnResult:
         async with self._sessions.transaction() as session:
             await self._sessions.lock_project(session)
-            if reason == "completed" or reason in LIMIT_SUMMARY_REASONS:
+            if reason == "completed":
                 try:
                     turn = await self._context.guard(session, turn_id, lease)
                 except AgentHalt as exc:
@@ -652,7 +669,7 @@ class TurnLifecycle:
                 return turn_result(turn)
             message = None
             memory_result = MemoryUpdateResult(None, {"status": "not_completed"})
-            if answer and (reason == "completed" or reason in LIMIT_SUMMARY_REASONS):
+            if answer and reason == "completed":
                 message = DirectorMessage(
                     id=uuid4(), thread_id=turn.thread_id, project_id=self._sessions.project_id,
                     turn_id=turn.id, ordinal=1, role="assistant", content=answer,
@@ -666,14 +683,17 @@ class TurnLifecycle:
                     )
             turn.status = (
                 "completed"
-                if reason == "completed" or reason in LIMIT_SUMMARY_REASONS
+                if reason == "completed"
                 else "stale"
                 if reason in {"context_stale", "proposal_target_changed"}
                 else "failed"
             )
             turn.wait_reason = reason
             if lease.runtime is not None:
-                promoted = checkpoint_ref if turn.status == "completed" else None
+                promoted = checkpoint_ref if (
+                    turn.status == "completed"
+                    or (halt_receipt is not None and halt_receipt.reason == reason)
+                ) else None
                 await DirectorRuntimeControlService(session).settle(
                     lease.runtime, runtime_status=turn.status, checkpoint_ref=promoted,
                 )
@@ -721,6 +741,17 @@ class TurnLifecycle:
                 turn.output_snapshot = {
                     **turn.output_snapshot,
                     "assistant_message_id": str(message.id),
+                }
+            if turn.status != "completed":
+                receipt = (
+                    halt_receipt if halt_receipt is not None and halt_receipt.reason == reason
+                    else make_halt_receipt(reason, "preparation")
+                )
+                if turn.transport_status == "unknown_submission":
+                    guidance = make_halt_receipt("unknown_submission", receipt.phase)
+                    receipt = receipt.model_copy(update={"next_step": guidance.next_step})
+                turn.output_snapshot = {
+                    **turn.output_snapshot, "halt_receipt": receipt.model_dump(mode="json"),
                 }
             turn.output_hash = fingerprint(turn.output_snapshot)
             await release_agent_successor(session, turn)

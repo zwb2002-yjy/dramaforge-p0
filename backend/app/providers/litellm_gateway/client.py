@@ -236,7 +236,7 @@ class LiteLLMGatewayClient:
                 f"cannot reach LiteLLM gateway {self._base_url() or '(unset)'}: {exc}"
             ) from exc
         if resp.status_code >= 400:
-            raise classify_http(resp.status_code, _error_message(resp))
+            raise _classify_response(resp)
         data = _json_body(resp)
         rows = data.get("data") if isinstance(data, dict) else None
         ids: list[str] = []
@@ -314,7 +314,7 @@ class LiteLLMGatewayClient:
                         )
                     if resp.status_code >= 400:
                         raise failure(
-                            classify_http(resp.status_code, _error_message(resp)), "proxy_response",
+                            _classify_response(resp), "proxy_response",
                         )
                     if on_text_delta is None:
                         data = _json_body(resp)
@@ -372,9 +372,10 @@ def _json_body(resp: httpx.Response) -> dict[str, Any]:
     return data if isinstance(data, dict) else {"raw_status": resp.status_code}
 
 
-def _error_message(resp: httpx.Response) -> str:
+def _classify_response(resp: httpx.Response) -> ProviderError:
     data = _json_body(resp)
-    error = data.get("error") if isinstance(data, dict) else None
+    error = data.get("error")
     if isinstance(error, dict):
-        return str(error.get("message") or data.get("message") or "")[:400]
-    return str(data.get("message") or "")[:400]
+        message = str(error.get("message") or data.get("message") or "")[:400]
+        return classify_http(resp.status_code, message, code=str(error.get("code") or ""))
+    return classify_http(resp.status_code, str(data.get("message") or "")[:400])

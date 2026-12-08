@@ -128,7 +128,7 @@ class ContextAssembler:
         thread: DirectorThread,
         request: AgentRequest,
         turn_id: UUID,
-        deadline: datetime,
+        deadline: datetime | None,
         model: ResolvedAgentTextModel | None = None,
         discussion: bool = False,
     ) -> tuple[ResolvedAgentTextModel, dict[str, object], AgentHistory]:
