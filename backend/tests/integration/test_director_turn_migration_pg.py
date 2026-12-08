@@ -1,4 +1,4 @@
-"""R2a DirectorTurn migration, constraints, indexes, and RLS on PostgreSQL."""
+"""Upgrade a populated Director installation and check its PostgreSQL contracts."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from pg_support import env_target
+from pg_support import alembic_head, env_target
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
@@ -90,47 +90,31 @@ def _alembic(dbname: str, *args: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_director_turn_constraints() -> None:
+async def test_populated_director_upgrade_preserves_history_and_turn_constraints() -> None:
     dbname = f"dramaforge_director_turn_{uuid.uuid4().hex[:8]}"
     try:
         await _create_database(dbname)
-        _alembic(dbname, "upgrade", "head")
+        _alembic(dbname, "upgrade", "0001_initial_schema")
         engine = create_engine(_sync_url(dbname))
-        ids = {key: uuid.uuid4() for key in ("user", "workspace", "project", "scope")}
+        ids = {key: uuid.uuid4() for key in ("user", "workspace", "project", "scope", "thread")}
+        revision = text("SELECT version_num FROM alembic_version")
+        turn_evidence = text("""
+            SELECT id, thread_id, status, context_hash, output_hash, output_snapshot
+            FROM director_turns WHERE project_id=:project AND request_key='request-unique'
+        """)
+        transcript = text("""
+            SELECT id, thread_id, turn_id, ordinal, role, content, metadata, created_at
+            FROM director_messages WHERE thread_id=:thread ORDER BY ordinal
+        """)
+        checkpoint = text("""
+            SELECT checkpoint, metadata FROM director_runtime_checkpoints.checkpoints
+            WHERE thread_id=:checkpoint_thread AND checkpoint_id='historical'
+        """)
         with engine.begin() as connection:
-            head = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert head == "0002_director_history_search"
-            columns = {
-                row[0]
-                for row in connection.execute(
-                    text(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_name='director_turns'"
-                    )
-                )
-            }
-            assert {
-                "workspace_id",
-                "project_id",
-                "actor_id",
-                "request_key",
-                "context_hash",
-                "model_resolution",
-                "transport_record_id",
-                "token_usage",
-                "provider_cost",
-                "output_hash",
-                "status",
-                "revision",
-                "schema_repair_count",
-            } <= columns
-            indexes = {
-                row[0]
-                for row in connection.execute(
-                    text("SELECT indexname FROM pg_indexes WHERE tablename='director_turns'")
-                )
-            }
-            assert {"ix_director_turns_scope", "ix_director_turns_status"} <= indexes
+            assert connection.scalar(revision) == "0001_initial_schema"
+            assert connection.scalar(text(
+                "SELECT to_regclass('public.ix_director_messages_content_fts')"
+            )) is None
             connection.execute(
                 text(
                     "INSERT INTO users (id,email,display_name,password_hash) "
@@ -154,19 +138,74 @@ async def test_director_turn_constraints() -> None:
             )
             connection.execute(
                 text(
-                    "INSERT INTO director_turns "
-                    "(workspace_id,project_id,actor_id,scope_type,scope_entity_id,"
-                    "request_key,context_hash) "
-                    "VALUES (:workspace,:project,:actor,'shot',:scope,'request-unique',:hash)"
+                    "INSERT INTO director_threads "
+                    "(id,project_id,created_by,scope_type,scope_entity_id,title) "
+                    "VALUES (:thread,:project,:actor,'shot',:scope,'Historical discussion')"
                 ),
-                {
-                    "workspace": ids["workspace"],
-                    "project": ids["project"],
-                    "actor": ids["user"],
-                    "scope": ids["scope"],
-                    "hash": "a" * 64,
-                },
+                {**ids, "actor": ids["user"]},
             )
+            turn_id = connection.scalar(text("""
+                INSERT INTO director_turns
+                  (workspace_id,project_id,actor_id,thread_id,scope_type,scope_entity_id,
+                   request_key,context_hash,output_hash,status,turn_kind,output_snapshot)
+                VALUES (:workspace,:project,:actor,:thread,'shot',:scope,
+                        'request-unique',:context_hash,:output_hash,'completed','agent',
+                        '{"answer":"已保留拱洞。"}')
+                RETURNING id
+            """), {**ids, "actor": ids["user"], "context_hash": "a" * 64, "output_hash": "b" * 64})
+            connection.execute(text("""
+                INSERT INTO director_messages
+                  (thread_id,project_id,turn_id,ordinal,role,content,metadata)
+                VALUES (:thread,:project,:turn,0,'user','请保留石桥拱洞。','{}'),
+                       (:thread,:project,:turn,1,'assistant','已保留拱洞。','{"citations":[]}')
+            """), {**ids, "turn": turn_id})
+            checkpoint_thread = f"dramaforge:{ids['project']}:{turn_id}:{uuid.uuid4()}:epoch:1"
+            connection.execute(text("""
+                INSERT INTO director_runtime_checkpoints.checkpoints
+                  (thread_id,checkpoint_id,checkpoint,metadata)
+                VALUES (:checkpoint_thread,'historical',
+                        jsonb_build_object('v', 2, 'channel_versions', '{}'::jsonb,
+                                           'versions_seen', '{}'::jsonb),
+                        jsonb_build_object('source', 'loop', 'step', 1))
+            """), {"checkpoint_thread": checkpoint_thread})
+            old_turn = connection.execute(turn_evidence, ids).one()
+            old_messages = connection.execute(transcript, ids).all()
+            old_checkpoint = connection.execute(
+                checkpoint, {"checkpoint_thread": checkpoint_thread},
+            ).one()
+
+        _alembic(dbname, "upgrade", "head")
+        with engine.connect() as connection:
+            assert connection.scalar(revision) == alembic_head()
+            assert connection.execute(turn_evidence, ids).one() == old_turn
+            assert connection.execute(transcript, ids).all() == old_messages
+            assert connection.execute(
+                checkpoint, {"checkpoint_thread": checkpoint_thread},
+            ).one() == old_checkpoint
+            columns = set(connection.scalars(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name='director_turns'"
+            )))
+            assert {
+                "workspace_id", "project_id", "actor_id", "request_key", "context_hash",
+                "model_resolution", "transport_record_id", "token_usage", "provider_cost",
+                "output_hash", "status", "revision", "schema_repair_count",
+            } <= columns
+            indexes = dict(connection.execute(text("""
+                SELECT indexname, indexdef FROM pg_indexes
+                WHERE schemaname='public' AND tablename IN ('director_turns', 'director_messages')
+            """)).tuples().all())
+            assert {"ix_director_turns_scope", "ix_director_turns_status"} <= indexes.keys()
+            assert "USING gin (to_tsvector('simple'::regconfig, content))" in indexes[
+                "ix_director_messages_content_fts"
+            ]
+            assert "USING gin (content gin_trgm_ops)" in indexes[
+                "ix_director_messages_content_trgm"
+            ]
+            assert connection.scalar(text("""
+                SELECT id FROM director_messages
+                WHERE thread_id=:thread AND content ILIKE '%石桥拱洞%'
+            """), ids) == old_messages[0].id
         duplicate = text(
             "INSERT INTO director_turns "
             "(workspace_id,project_id,actor_id,scope_type,scope_entity_id,"
