@@ -123,8 +123,14 @@ class AgentMessage(BaseModel):
     tool_call_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
     name: str | None = Field(default=None, min_length=1, max_length=160, pattern=r"\S")
 
+    history_vision_turn_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
     @model_validator(mode="after")
     def validate_role(self) -> Self:
+        if self.history_vision_turn_id is not None and self.role != "user":
+            raise ValueError("historical images belong to their original user message")
         if self.role == "tool":
             if not self.tool_call_id:
                 raise ValueError("tool messages require tool_call_id")

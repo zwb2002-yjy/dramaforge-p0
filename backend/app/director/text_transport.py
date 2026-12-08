@@ -53,6 +53,11 @@ from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
 
 
+def agent_binding_supports_images(resolution: dict[str, object]) -> bool:
+    capabilities = resolution.get("text_capabilities")
+    return isinstance(capabilities, dict) and capabilities.get("image_input") is True
+
+
 async def director_egress_decision(
     session: AsyncSession, *, project: Project, resolution: dict[str, object],
     vision: bool = False,
@@ -93,6 +98,7 @@ class PreparedAgentTextRequest:
     """Director-owned handle to the one provider request prepared by this bridge."""
 
     payload: TextGenerateRequest
+    bind_media_identity: bool = False
 
     @property
     def context_budget_receipt(self) -> TextContextBudgetReceipt | None:
@@ -115,6 +121,12 @@ class PreparedAgentTextRequest:
         durable facts alongside the projection hash.
         """
         wire = self.payload.model_dump()
+        if self.bind_media_identity:
+            wire["media_parts"] = {
+                str(index): [hashlib.sha256(part.get_secret_value()).hexdigest()
+                             for part in message.media_parts]
+                for index, message in enumerate(self.payload.messages) if message.media_parts
+            }
         if self.payload.estimate_context:
             wire["estimate_context"] = True
         return hashlib.sha256(json.dumps(
@@ -147,6 +159,7 @@ class ResolvedAgentTextModel:
     def prepare_request(
         self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
         images: tuple[bytes, ...] = (), estimate_context: bool = False,
+        history_images: dict[UUID, tuple[bytes, ...]] | None = None,
     ) -> PreparedAgentTextRequest:
         wire = agent_chat_messages(messages)
         if images:
@@ -154,13 +167,20 @@ class ResolvedAgentTextModel:
             if current is None:
                 raise ValidationAppError("缺少本轮用户消息")
             current.media_parts = [SecretBytes(png) for png in images]
+        replayed = False
+        if history_images:
+            for message, target in zip(messages, wire, strict=True):
+                origin = message.history_vision_turn_id
+                if origin is not None and origin in history_images:
+                    target.media_parts = [SecretBytes(png) for png in history_images[origin]]
+                    replayed = True
         return PreparedAgentTextRequest(TextGenerateRequest(
             messages=wire, tools=tools, tool_choice="auto" if tools else None,
             parallel_tool_calls=False if tools else None,
             max_tokens=self.context_budget.reserved_output_tokens,
             native_options=self.native_options,
             estimate_context=estimate_context,
-        ))
+        ), bind_media_identity=replayed)
 
     async def preflight_context(
         self, request: PreparedAgentTextRequest,
@@ -224,7 +244,9 @@ class ResolvedAgentTextModel:
 def agent_chat_messages(messages: list[AgentMessage]) -> list[TextMessage]:
     wire = []
     for message in messages:
-        value = message.model_dump(exclude={"tool_calls"}, exclude_none=True)
+        value = message.model_dump(
+            exclude={"tool_calls", "history_vision_turn_id"}, exclude_none=True,
+        )
         if message.tool_calls:
             value["tool_calls"] = [{
                 "id": call.call_id, "type": "function",

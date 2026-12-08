@@ -25,6 +25,7 @@ from app.contracts.agent import AgentMessage
 from app.director.agent_sources import (
     SOURCE_BASIS_VERSION,
     AgentSourceBasis,
+    direct_source_basis,
     merge_source_bases,
     read_source_basis,
 )
@@ -158,6 +159,7 @@ async def load_agent_history(
     legacy_message_limit: int = 0,
     offset_groups: int = 0,
     model_visible: bool = False,
+    replay_vision: bool = False,
     search: HistorySearchInput | None = None,
     search_actor_id: UUID | None = None,
     suppressed_messages: frozenset[UUID] = frozenset(),
@@ -277,6 +279,8 @@ async def load_agent_history(
         )
     )
     scanned_count = len(newest_first)
+    recent = {turn.id for turn in newest_first[:3]} if replay_vision else set()
+    vision_turns: set[UUID] = set()
     selected: list[DirectorTurn] = []
     accessible_bases: list[AgentSourceBasis] = []
     denied: list[str] = []
@@ -291,6 +295,12 @@ async def load_agent_history(
                     continue
                 if record_check is not None:
                     await record_check(turn, basis)
+                if (
+                    turn.id in recent and turn.actor_id == search_actor_id
+                    and isinstance(turn.intent_snapshot.get("vision"), dict)
+                    and direct_source_basis(turn, "vision").origins[0] in basis.origins
+                ):
+                    vision_turns.add(turn.id)
             except AppError:
                 denied.append(str(turn.id))
                 continue
@@ -348,7 +358,12 @@ async def load_agent_history(
             *(row for row in group[1:] if row.id not in commands),
         ]
         messages.extend(
-            AgentMessage.model_validate({"role": row.role, "content": row.content})
+            AgentMessage(
+                role=row.role, content=row.content,
+                history_vision_turn_id=(
+                    turn.id if row.ordinal == 0 and turn.id in vision_turns else None
+                ),
+            )
             for row in visible
         )
         selected_evidence.append(

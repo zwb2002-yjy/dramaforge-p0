@@ -18,6 +18,16 @@ worker lease prevents checkpoint continuation.
 
 The active prompt uses a bounded window of complete turns and evidence-backed pinned memory. The `history_search` tool can recover excerpts outside that window from completed turns in the current actor's project conversation. Results identify the exact message and turn and are advisory. Search excludes inaccessible history and messages suppressed by the current memory record. It applies the same source checks as prompt assembly. Each search has its own result limit.
 
+A connection that explicitly supports image input can replay visual attachments from the
+three most recent complete turns in the active history window. The original user message
+carries the image, rebuilt from the exact source and transform frozen on that turn.
+Compaction drops its image with its message. Current attachments take priority within the
+shared four-image and 4 MiB request limits, followed by complete historical attachment
+groups in newest-first order. A text-only connection receives the authorized transcript.
+Before preflight and generation, the worker rechecks the selected connection, original
+source revisions and current `director_text` and `vision_input` destination permissions.
+Invocation evidence records source identities and prepared image hashes.
+
 The turn settlement transaction validates memory candidates, records outcomes and publishes the assistant message under the existing lease and context checks. Changes in source permission exclude affected content from model-visible memory. Version-stale facts remain historical evidence and cannot authorize any formal write.
 
 Memory candidates are settled in the current transaction. A rejected update records a bounded

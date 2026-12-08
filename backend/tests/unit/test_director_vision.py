@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import subprocess
+from dataclasses import replace
 from uuid import uuid4
 
 import httpx
@@ -13,6 +14,7 @@ from app.access.egress_models import ProviderDestinationRevision
 from app.access.models import Project, User
 from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.source_use import SourceUseService
+from app.assets.vision_media import prepare_vision_frame
 from app.config import Settings
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.invocation_models import DirectorInvocation
@@ -34,7 +36,10 @@ from test_director_agent_service import execute
 
 
 @pytest.mark.parametrize(
-    "case", ["still", "video", "text_only", "local_only", "revoked", "wrong_bytes"]
+    "case", [
+        "still", "video", "text_only", "local_only", "revoked", "wrong_bytes",
+        "history_window", "history_revoked", "history_egress_revoked", "history_reconnect",
+    ]
 )
 async def test_selected_media_reaches_only_an_admitted_vision_turn(
     agent_world, case, monkeypatch, tmp_path
@@ -256,3 +261,107 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
     assert encoded not in json.dumps(inv.request_snapshot) and encoded not in str(history)
     same, new = await w.service.accept(thread.id, request, model=model)
     assert not new and same == receipt and len(incoming) == 1
+
+    async def accept_followup(key, *, image_edge=None):
+        payload = {"content": key, "request_key": key}
+        if image_edge:
+            payload["media_parts"] = [{**part, "transform": {"max_edge": image_edge}}]
+        accepted, _ = await w.service.accept(
+            thread.id, AgentRequest.model_validate(payload), model=model,
+        )
+        return accepted
+
+    if case == "history_window":
+        recent_ids = []
+        for index in range(1, 4):
+            prior = await accept_followup(f"Vision {index}", image_edge=64 + index * 2)
+            assert (await execute(w, prior, model=model)).status == "completed"
+            recent_ids.append(str(prior.turn_id))
+        followup = await accept_followup("Describe the last three images")
+        assert (await execute(w, followup, model=model)).status == "completed"
+        user_parts = [msg["content"] for msg in incoming[-1]["messages"] if msg["role"] == "user"]
+        assert user_parts[0] == "请描述"
+        assert [parts[0]["text"] for parts in user_parts[1:4]] == [
+            "Vision 1", "Vision 2", "Vision 3",
+        ]
+        replays = [parts[1]["image_url"]["url"].split(",", 1)[1] for parts in user_parts[1:4]]
+        assert [Image.open(io.BytesIO(base64.b64decode(data))).size for data in replays] == [
+            (66, 33), (68, 34), (70, 35),
+        ]
+        assert user_parts[-1] == "Describe the last three images"
+        async with w.factory() as session:
+            replay = await session.scalar(select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == followup.turn_id,
+            ))
+            groups = replay.request_snapshot["history_media"]
+            assert [group["turn_id"] for group in groups] == recent_ids
+            assert [group["media_parts"][0]["content_hash"] for group in groups] == [
+                hashlib.sha256(base64.b64decode(data)).hexdigest() for data in replays
+            ]
+            assert replay.request_snapshot["egress_admission"]["required_purposes"] == [
+                "director_text", "vision_input",
+            ]
+            assert all(data not in json.dumps(replay.request_snapshot) for data in replays)
+
+    if case in {"history_revoked", "history_egress_revoked"}:
+        followup = await accept_followup("Describe the prior image")
+
+        async def prepare_and_revoke(*args):
+            frame = await prepare_vision_frame(*args)
+            async with w.factory() as session:
+                if case == "history_revoked":
+                    await SourceUseService(session, actor=actor, project=project).declare(
+                        artifact_id=art.id, state="revoked", allowed_uses=[], statement="",
+                        request_key="withdraw-history", expected_version=grant.result_version,
+                    )
+                else:
+                    await ProjectDataPolicy(session, actor=actor, project=project).put(
+                        expected_revision=0, mode="allowlisted",
+                        allowed_destination_revision_ids=[dest.id],
+                        allowed_purposes=["director_text"],
+                    )
+                await session.commit()
+            return frame
+
+        monkeypatch.setattr("app.director.history_vision.prepare_vision_frame", prepare_and_revoke)
+        result = await execute(w, followup, model=model)
+        expected = (
+            ("stale", "context_stale") if case == "history_revoked"
+            else ("failed", "EGRESS_PURPOSE_NOT_ALLOWED")
+        )
+        assert (result.status, result.stop_reason) == expected
+        assert len(incoming) == 1
+        async with w.factory() as session:
+            assert await session.scalar(select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == followup.turn_id,
+            )) is None
+
+    if case == "history_reconnect":
+        queued = await accept_followup("Describe the prior image")
+        model = replace(model, resolution={
+            **model.resolution, "connection_revision_id": str(uuid4()),
+            "text_capabilities": {"image_input": False},
+        })
+        stale = await execute(w, queued, model=model)
+        assert (stale.status, stale.stop_reason) == ("stale", "context_stale")
+        assert len(incoming) == 1
+        text_followup = await accept_followup("Continue on the new text binding")
+        assert (await execute(w, text_followup, model=model)).status == "completed"
+        assert any(msg["content"] == "请描述" for msg in incoming[-1]["messages"])
+        assert all(isinstance(msg["content"], str) for msg in incoming[-1]["messages"])
+
+        model = replace(model, resolution={
+            **model.resolution, "connection_revision_id": str(uuid4()),
+            "text_capabilities": {"image_input": True},
+        })
+        async with w.factory() as session:
+            await ProjectDataPolicy(session, actor=actor, project=project).put(
+                expected_revision=0, mode="allowlisted",
+                allowed_destination_revision_ids=[dest.id],
+                allowed_purposes=["director_text"],
+            )
+            await session.commit()
+        blocked = await accept_followup("Continue with vision purpose denied")
+        assert (await execute(w, blocked, model=model)).status == "completed"
+        assert all(isinstance(msg["content"], str) for msg in incoming[-1]["messages"])
+        assert all(msg["content"] != "请描述" for msg in incoming[-1]["messages"])

@@ -26,6 +26,7 @@ from app.director.agent_context import (
     AgentContextInvalid,
     AgentContextOverflow,
     fit_agent_context,
+    next_omission_after_limit,
 )
 from app.director.agent_harness import (
     AgentHalt,
@@ -44,6 +45,11 @@ from app.director.context_metrics import (
     context_with_usage,
     measure_context,
     turn_context_metrics,
+)
+from app.director.history_vision import (
+    PreparedVision,
+    prepare_history_vision,
+    retained_history_images,
 )
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
@@ -90,48 +96,6 @@ _PROVIDER_HALT_REASONS: dict[str, str] = {
     ProviderErrorCode.CONTEXT_LENGTH_EXCEEDED: "provider_context_limit",
     ProviderErrorCode.RATE_LIMITED: "rate_limited",
 }
-
-
-def _next_omission_after_limit(
-    projected: AgentContext,
-    *,
-    counted_tokens: int | None,
-    allowed_input_tokens: int | None,
-    fallback: int,
-) -> int:
-    """Pick the next history omission after an exact token-window rejection.
-
-    ``fit_agent_context`` budgets bytes while the pinned proxy counts tokens,
-    so the number of groups to drop cannot be computed exactly. A counted
-    rejection measures the whole request, though: scaling the byte target by
-    the allowed-token fraction and re-fitting once lands directly near the
-    fitting omission instead of spending one full re-count per dropped
-    group. Without a measured count the single-group step remains, and the
-    bounded pass loop still re-counts and corrects any estimate error.
-    """
-    if counted_tokens is None or counted_tokens <= 0:
-        return fallback
-    if (
-        allowed_input_tokens is None
-        or allowed_input_tokens <= 0
-        or counted_tokens <= allowed_input_tokens
-    ):
-        return fallback
-    target_bytes = max(1, projected.request_bytes * allowed_input_tokens // counted_tokens)
-    try:
-        refit = fit_agent_context(
-            messages=projected.original_messages,
-            tools=projected.tools,
-            max_bytes=target_bytes,
-            required_user_groups=projected.required_user_groups,
-        )
-    except AgentContextOverflow as exc:
-        # Even dropping every history group cannot reach the target; the next
-        # exact count decides, and the loop halts when nothing is retained.
-        return exc.omitted_history_groups
-    except AgentContextInvalid:
-        return fallback
-    return max(fallback, refit.omitted_history_groups)
 
 
 @dataclass(frozen=True)
@@ -198,18 +162,22 @@ class AgentModelCalls:
         original_messages = (
             list(context_evidence.original_messages) if context_evidence else messages
         )
-        # Counting a strict window goes through the external proxy, which must not
-        # run inside the guarded transaction. Each pass therefore rebuilds every
-        # pre-submission check from durable facts, and the counted request has to
-        # equal the rebuilt one before it is submitted. This bounded loop replaces
-        # a self-recursive retry that carried its state in private keywords.
+        history_frames = (
+            await prepare_history_vision(
+                self._sessions, self._context, turn_id=turn_id, lease=lease, model=model,
+                messages=messages, basis=initial_sources, current=prepared,
+            )
+            if isinstance(model, ResolvedAgentTextModel) else {}
+        )
+        # The strict proxy count runs outside the transaction. Rebuild every admission
+        # check and prove the counted and rebuilt requests match before submission.
         checked: PreparedAgentTextRequest | None = None
         minimum_omitted_history_groups = 0
         for _attempt in range(_MAX_CONTEXT_PREFLIGHTS):
             outcome = await self._model_call_pass(
                 turn_id, lease, model, original_messages, tools, step,
                 context_evidence=context_evidence, prepared=prepared,
-                initial_sources=initial_sources, checked=checked,
+                history_frames=history_frames, initial_sources=initial_sources, checked=checked,
                 minimum_omitted_history_groups=minimum_omitted_history_groups,
             )
             if isinstance(outcome, _Replay):
@@ -250,7 +218,7 @@ class AgentModelCalls:
                         allowed = budget.context_window_tokens - budget.reserved_output_tokens
                         if budget.max_input_tokens is not None:
                             allowed = min(allowed, budget.max_input_tokens)
-                    minimum_omitted_history_groups = _next_omission_after_limit(
+                    minimum_omitted_history_groups = next_omission_after_limit(
                         outcome.projected,
                         counted_tokens=counted if type(counted) is int else None,
                         allowed_input_tokens=allowed,
@@ -277,6 +245,7 @@ class AgentModelCalls:
         *,
         context_evidence: AgentContext | None,
         prepared: list[tuple[SourceMediaInput, VisionFrame]] | None,
+        history_frames: dict[UUID, PreparedVision],
         initial_sources: AgentSourceBasis,
         checked: PreparedAgentTextRequest | None,
         minimum_omitted_history_groups: int,
@@ -310,11 +279,33 @@ class AgentModelCalls:
                     await require_agent_goal_capacity(session, turn, category="model")
                 except ConflictError as exc:
                     raise AgentHalt("master_run_call_limit") from exc
+            budget_evidence = None
+            strict = (
+                isinstance(model, ResolvedAgentTextModel) and model.context_budget.mode == "strict"
+            )
+            previous_call = await session.scalar(select(DirectorInvocation).where(
+                DirectorInvocation.project_id == self._sessions.project_id,
+                DirectorInvocation.turn_id == turn_id,
+                DirectorInvocation.invocation_key == f"agent:model:{step}",
+                DirectorInvocation.status != "prepared",
+            )) if strict else None
+            if previous_call is not None:
+                # Restore the recorded projection before reauthorizing its actual image payload.
+                budget_evidence = previous_call.request_snapshot.get("context_budget")
+                projection = previous_call.request_snapshot.get("context_projection")
+                recorded = (
+                    projection.get("omitted_history_groups") if isinstance(projection, dict) else None
+                )
+                if type(recorded) is not int:
+                    raise AgentHalt("context_stale")
+                minimum_omitted_history_groups = recorded
             projected = (
                 context_evidence
                 if context_evidence is not None
                 and minimum_omitted_history_groups <= context_evidence.omitted_history_groups
                 and (input_limit is None or context_evidence.estimated_input_tokens <= input_limit)
+                and (previous_call is None
+                     or minimum_omitted_history_groups == context_evidence.omitted_history_groups)
                 else fit_agent_context(
                     messages=original_messages, tools=tools,
                     max_bytes=AgentLimits.from_stored(
@@ -330,11 +321,14 @@ class AgentModelCalls:
             messages = list(projected.messages)
             project = await self._sessions.reader(session).project()
             if isinstance(model, ResolvedAgentTextModel):
+                if model.resolution != turn.model_resolution:
+                    raise AgentHalt("context_stale")
                 try:
                     await model.validate_current(session, project=project)
                 except (ConflictError, ValidationAppError) as exc:
                     raise AgentHalt("context_stale") from exc
             attachment_evidence: dict[str, object] = {}
+            replayed = retained_history_images(messages, history_frames)
             try:
                 previous = turn.response_summary.get("source_basis")
                 if previous is None and step == 1:
@@ -404,7 +398,7 @@ class AgentModelCalls:
                         session,
                         project=project,
                         resolution=dict(turn.model_resolution),
-                        vision=bool(prepared),
+                        vision=bool(prepared or replayed),
                     )
                 if not admission.allowed:
                     raise AgentHalt(admission.reason_code)
@@ -434,6 +428,13 @@ class AgentModelCalls:
                         "egress": admission.evidence(),
                     })
                     attached = merge_source_bases(attached, vision_basis)
+                if replayed:
+                    attachment_evidence["history_media"] = [
+                        {"turn_id": str(origin), "media_parts": [
+                            frame.evidence(part) for part, frame in frames
+                        ]}
+                        for origin, frames in replayed.items()
+                    ]
                 if any(
                     origin.turn_id == turn.id and origin not in attached.origins
                     for origin in sources.origins
@@ -443,65 +444,32 @@ class AgentModelCalls:
             except (AppError, ValueError) as exc:
                 raise AgentHalt("context_stale") from exc
             prepared_request = None
-            budget_evidence = None
             images = tuple(frame.png for _, frame in prepared) if prepared else ()
+            history_images = {
+                origin: tuple(frame.png for _, frame in frames)
+                for origin, frames in replayed.items()
+            }
             if isinstance(model, ResolvedAgentTextModel):
                 prepared_request = model.prepare_request(
-                    messages=messages, tools=tools, images=images,
-                    estimate_context=ordinary_chat and model.context_budget.mode == "strict",
+                    messages=messages, tools=tools, images=images, history_images=history_images,
+                    estimate_context=(
+                        budget_evidence.get("counting_mode") == "estimated"
+                        if isinstance(budget_evidence, dict) else
+                        ordinary_chat and strict and not history_images
+                    ),
                 )
-                if model.context_budget.mode == "strict":
-                    previous_call = await session.scalar(select(DirectorInvocation).where(
-                        DirectorInvocation.project_id == self._sessions.project_id,
-                        DirectorInvocation.turn_id == turn_id,
-                        DirectorInvocation.invocation_key == f"agent:model:{step}",
-                    ))
-                    if previous_call is not None and previous_call.status != "prepared":
-                        # Keep the original identity/receipt path; an unknown or completed
-                        # generation is never re-counted into permission for another call.
-                        budget_evidence = previous_call.request_snapshot.get("context_budget")
-                        previous_projection = previous_call.request_snapshot.get(
-                            "context_projection",
-                        )
-                        if not isinstance(previous_projection, dict):
-                            raise AgentHalt("context_stale")
-                        recorded_omission = previous_projection.get("omitted_history_groups")
-                        if type(recorded_omission) is not int:
-                            raise AgentHalt("context_stale")
-                        try:
-                            projected = fit_agent_context(
-                                messages=projected.original_messages, tools=tools,
-                                max_bytes=AgentLimits.from_stored(
-                                    turn.request_summary["limits"],
-                                ).context_bytes,
-                                minimum_omitted_history_groups=recorded_omission,
-                                required_user_groups=projected.required_user_groups,
-                            )
-                        except (AgentContextInvalid, AgentContextOverflow) as exc:
-                            raise AgentHalt("context_stale") from exc
-                        messages = list(projected.messages)
-                        prepared_request = model.prepare_request(
-                            messages=messages, tools=tools, images=images,
-                            estimate_context=(
-                                isinstance(budget_evidence, dict)
-                                and budget_evidence.get("counting_mode") == "estimated"
-                            ),
-                        )
-                    elif checked is None:
-                        # Hand the exact request to the caller for counting; nothing
-                        # is persisted and no generation is submitted from here.
+                if strict and previous_call is None:
+                    if checked is None:
                         return _PreflightRequested(
-                            prepared_request=prepared_request,
-                            projected=projected,
+                            prepared_request=prepared_request, projected=projected,
                         )
-                    else:
-                        if prepared_request.wire_identity() != checked.wire_identity():
-                            raise AgentHalt("context_stale")
-                        prepared_request = checked
-                        receipt = prepared_request.context_budget_receipt
-                        if receipt is None:
-                            raise AgentHalt("context_stale")
-                        budget_evidence = receipt.model_dump(mode="json")
+                    if prepared_request.wire_identity() != checked.wire_identity():
+                        raise AgentHalt("context_stale")
+                    prepared_request = checked
+                    receipt = prepared_request.context_budget_receipt
+                    if receipt is None:
+                        raise AgentHalt("context_stale")
+                    budget_evidence = receipt.model_dump(mode="json")
             context_summary = {
                 "request_bytes": projected.request_bytes,
                 "estimated_input_tokens": projected.estimated_input_tokens,
@@ -553,6 +521,10 @@ class AgentModelCalls:
                 if isinstance(model, ResolvedAgentTextModel):
                     uncompressed = model.prepare_request(
                         messages=original, tools=tools, images=images,
+                        history_images={
+                            origin: tuple(frame.png for _, frame in frames)
+                            for origin, frames in history_frames.items()
+                        },
                     ).payload.messages
                 else:
                     uncompressed = agent_chat_messages(original)

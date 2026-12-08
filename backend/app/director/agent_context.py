@@ -238,3 +238,45 @@ def fit_agent_context(
         max_bytes=max_bytes,
         omitted_history_groups=len(history),
     )
+
+
+def next_omission_after_limit(
+    projected: AgentContext,
+    *,
+    counted_tokens: int | None,
+    allowed_input_tokens: int | None,
+    fallback: int,
+) -> int:
+    """Pick the next history omission after an exact token-window rejection.
+
+    ``fit_agent_context`` budgets bytes while the pinned proxy counts tokens,
+    so the number of groups to drop cannot be computed exactly. A counted
+    rejection measures the whole request, though: scaling the byte target by
+    the allowed-token fraction and re-fitting once lands directly near the
+    fitting omission instead of spending one full re-count per dropped
+    group. Without a measured count the single-group step remains, and the
+    bounded pass loop still re-counts and corrects any estimate error.
+    """
+    if counted_tokens is None or counted_tokens <= 0:
+        return fallback
+    if (
+        allowed_input_tokens is None
+        or allowed_input_tokens <= 0
+        or counted_tokens <= allowed_input_tokens
+    ):
+        return fallback
+    target_bytes = max(1, projected.request_bytes * allowed_input_tokens // counted_tokens)
+    try:
+        refit = fit_agent_context(
+            messages=projected.original_messages,
+            tools=projected.tools,
+            max_bytes=target_bytes,
+            required_user_groups=projected.required_user_groups,
+        )
+    except AgentContextOverflow as exc:
+        # Even dropping every history group cannot reach the target; the next
+        # exact count decides, and the loop halts when nothing is retained.
+        return exc.omitted_history_groups
+    except AgentContextInvalid:
+        return fallback
+    return max(fallback, refit.omitted_history_groups)

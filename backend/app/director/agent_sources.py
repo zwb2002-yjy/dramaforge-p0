@@ -13,13 +13,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
-from app.assets.from_artifact_service import read_media_origin_snapshots
+from app.assets.from_artifact_service import MediaSource, read_media_origin_snapshots
 from app.assets.knowledge_references import KnowledgeReferenceService
 from app.assets.models import ProjectFileRevision, ScriptDocument
 from app.assets.research_models import ResearchResult, ResearchResultRevision
 from app.assets.research_source_access import research_source_permissions
 from app.assets.source_use import vision_source_revisions
 from app.assets.source_use_models import SourceUseRevision, SourceUseSubject
+from app.assets.vision_files import FileVisualSource
 from app.assets.vision_media import resolve_visual_source
 from app.assets.vision_public import public_media_context_source, public_visual_source
 from app.contracts.film_story_additions import FilmSceneAddition, FilmStoryAdditionReceipt
@@ -1025,10 +1026,13 @@ async def vision_revision_basis(
     return sorted(revisions)
 
 
+type ResolvedVisionSource = tuple[SourceMediaInput, MediaSource | FileVisualSource]
+
+
 async def _require_vision_source(
     session: AsyncSession, *, project: Project, snapshot: dict[str, object],
     model_resolution: dict[str, object],
-) -> dict[str, object]:
+) -> tuple[dict[str, object], list[ResolvedVisionSource]]:
     try:
         parts = _VISUAL_PARTS.validate_python(snapshot.get("parts"))
     except ValidationError as exc:
@@ -1040,12 +1044,14 @@ async def _require_vision_source(
         raise ValidationAppError(
             "当前目的地无法使用画面派生内容", details={"code": admission.reason_code},
         )
-    for part in parts:
-        await resolve_visual_source(session, project.id, part, lock=True)
+    resolved = [
+        (part, await resolve_visual_source(session, project.id, part, lock=True))
+        for part in parts
+    ]
     revisions = await vision_revision_basis(session, project_id=project.id, parts=parts)
     if revisions != snapshot.get("source_revisions"):
         raise _unproven()
-    return {"source_revisions": revisions, "egress": admission.evidence()}
+    return {"source_revisions": revisions, "egress": admission.evidence()}, resolved
 
 
 async def _origin_snapshots(
@@ -1136,11 +1142,33 @@ async def require_source_basis(
                 snapshot=snapshot, resolution=model_resolution,
             )
         else:
-            proof = await _require_vision_source(
+            proof, _ = await _require_vision_source(
                 session, project=project, snapshot=snapshot, model_resolution=model_resolution,
             )
         admissions.append({"origin": source.model_dump(mode="json"), **proof})
     return admissions
+
+
+async def authorized_history_vision_sources(
+    session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
+    thread_id: UUID, model_resolution: dict[str, object], turn_ids: set[UUID],
+) -> dict[UUID, list[ResolvedVisionSource]]:
+    """Read the exact prior vision input under the current actor and destination."""
+    origins = tuple(
+        origin for origin in basis.origins
+        if origin.turn_id in turn_ids and origin.kind == "vision" and origin.formal_read is None
+    )
+    if {origin.turn_id for origin in origins} != turn_ids:
+        raise _unproven()
+    resolved: dict[UUID, list[ResolvedVisionSource]] = {}
+    for origin, snapshot in await _origin_snapshots(
+        session, basis=AgentSourceBasis(origins=origins), project=project,
+        actor_id=actor_id, thread_id=thread_id,
+    ):
+        _, resolved[origin.turn_id] = await _require_vision_source(
+            session, project=project, snapshot=snapshot, model_resolution=model_resolution,
+        )
+    return resolved
 
 
 def _media_source_blocked() -> ValidationAppError:

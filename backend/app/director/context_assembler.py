@@ -69,6 +69,7 @@ from app.director.master_runs import (
 from app.director.runtime.control import database_time
 from app.director.text_transport import (
     ResolvedAgentTextModel,
+    agent_binding_supports_images,
     director_egress_decision,
     resolve_agent_text_model,
 )
@@ -236,11 +237,13 @@ class ContextAssembler:
         )
         input_limit = estimated_input_limit(model_budget)
         context_bytes = planned_context_bytes(request.limits.context_bytes, input_limit)
+        replay_vision = agent_binding_supports_images(model.resolution)
         try:
             history = await self.model_history(
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
                 max_turn_groups=history_scan_groups(context_bytes, model_budget),
+                replay_vision=replay_vision,
             )
         except AgentHistoryInvalid as exc:
             raise ValidationAppError(
@@ -272,6 +275,7 @@ class ContextAssembler:
             ],
             "scope": context.model_dump(mode="json"),
             "history_selection": history.audit,
+            **({"history_image_replay": True} if replay_vision else {}),
             "conversation_memory_selection": memory.audit,
             "creative_state": creative_state,
             "project_intent": project_intent.model_dump(mode="json"),
@@ -314,8 +318,7 @@ class ContextAssembler:
                 raise
         if request.media_parts:
             try:
-                caps = model.resolution.get("text_capabilities")
-                if not isinstance(caps, dict) or caps.get("image_input") is not True:
+                if not replay_vision:
                     raise ValidationAppError(
                         "所选导演模型不支持图片输入，请选择视觉模型",
                         details={"code": "VISION_MODEL_UNSUPPORTED"},
@@ -387,6 +390,7 @@ class ContextAssembler:
         model_resolution: dict[str, object], max_turn_groups: int, offset_groups: int = 0,
         search: HistorySearchInput | None = None,
         suppressed_messages: frozenset[UUID] = frozenset(),
+        replay_vision: bool = False,
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -423,6 +427,7 @@ class ContextAssembler:
             session, project_id=project.id, thread_id=thread_id,
             max_turn_groups=max_turn_groups, offset_groups=offset_groups,
             model_visible=True, source_check=check, record_check=check_record,
+            replay_vision=replay_vision,
             search=search, search_actor_id=self._sessions.actor_id,
             suppressed_messages=suppressed_messages,
         )
@@ -446,6 +451,7 @@ class ContextAssembler:
                 session, project=project, thread_id=turn.thread_id,
                 model_resolution=dict(turn.model_resolution),
                 max_turn_groups=frozen_history_scan(snapshot),
+                replay_vision=snapshot.get("history_image_replay") is True,
             )
         except AgentHistoryInvalid as exc:
             raise AgentHalt("history_invalid") from exc
