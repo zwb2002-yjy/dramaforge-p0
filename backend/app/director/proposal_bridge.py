@@ -19,6 +19,7 @@ from app.access.models import Project, User
 from app.config import get_settings
 from app.contracts.agent import AgentToolCall
 from app.contracts.director_model_tools import ModelToolsPort
+from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
 from app.contracts.production_facts import (
     DiagnosticScope,
     ExecutionDiagnosticsInput,
@@ -264,7 +265,7 @@ class ProposalBridge:
                     latency_ms=int((perf_counter() - started_at) * 1000),
                 ))
             if spec is not None and call.name in {
-                "shot_prompt_propose", "project_delivery_plan_propose",
+                "shot_prompt_propose", "project_delivery_plan_propose", SHOT_BATCH_TOOL,
             }:
                 from app.director.agent_proposals import (
                     AgentProposalRead,
@@ -309,6 +310,22 @@ class ProposalBridge:
                                 turn, film=plan_input.complete_film,
                                 revision=plan_input.revision, max_provider_calls=max_calls,
                                 source_basis=sources,
+                            )
+                        proposal = DeliveryPlanProposalRead(
+                            proposal_ids=[proposal_id],
+                            proposal_item_ids=[plan.decision_ref],
+                            master_run_id=plan.master_run_id,
+                            plan_id=plan.id,
+                            observed_versions=dict(context.expected_versions),
+                        )
+                    elif call.name == SHOT_BATCH_TOOL:
+                        selection = ShotBatchProposalInput.model_validate(call.arguments)
+                        if turn.master_run_id is None:
+                            raise ValidationAppError("当前轮次没有已绑定的制作目标")
+                        planner = await self._film.planner(session, project)
+                        async with session.begin_nested():
+                            plan, proposal_id = await planner.propose_shot_batch(
+                                turn, selection=selection,
                             )
                         proposal = DeliveryPlanProposalRead(
                             proposal_ids=[proposal_id],

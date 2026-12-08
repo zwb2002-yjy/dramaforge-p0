@@ -31,6 +31,7 @@ from app.contracts.director_model_tools import (
     ModelToolScope,
     ModelToolsPort,
 )
+from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
 from app.contracts.film_story_updates import (
     EpisodeStoryText,
     FilmStoryMember,
@@ -581,6 +582,18 @@ _DELIVERY_PLAN = _Definition(
     risk="PROPOSE",
 )
 
+_SHOT_BATCH = _Definition(
+    SHOT_BATCH_TOOL,
+    "Propose production for selected saved shots at one stage. Read each shot first, "
+    "copy its ID and exact version, and optionally choose an available model binding per shot. "
+    "Use saved prompts and references. Set max_provider_calls at least as high as the count. "
+    "Returns a pending preview for the Owner to confirm before any production starts.",
+    ShotBatchProposalInput,
+    DeliveryPlanProposalRead,
+    ("project",),
+    risk="PROPOSE",
+)
+
 _FILM_PLAN_SECTION = _Definition(
     "project_film_plan_section_get",
     "Read the frozen revision base. Index gives episode numbers. Page through story, clips "
@@ -637,7 +650,8 @@ class ToolRegistry:
     def _available(self, context: ToolContext | None) -> tuple[_Definition, ...]:
         if context is not None and context.goal_planning:
             revision = (_FILM_PLAN_SECTION, _EPISODE_GET) if context.goal_revision else ()
-            return (*self._definitions, _FILM_MATERIALS, *revision, _DELIVERY_PLAN)
+            batch = () if context.goal_revision else (_SHOT_BATCH,)
+            return (*self._definitions, _FILM_MATERIALS, *revision, _DELIVERY_PLAN, *batch)
         return self._definitions
 
     def fingerprint(self, context: ToolContext | None = None) -> str:

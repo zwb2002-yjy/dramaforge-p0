@@ -59,6 +59,7 @@ from app.assets.research_analysis_models import ResearchAnalysis
 from app.assets.research_models import ResearchResultRevision
 from app.assets.schemas import editable_shot_director_state
 from app.assets.source_models import SourceExtraction
+from app.contracts.director_shot_batch import SHOT_BATCH_SCHEMA, FrozenShotBatch, ShotBatchPreview
 from app.contracts.production_commands import ExecutionReceipt
 from app.delivery.models import Export
 from app.director.business_flow_models import (
@@ -889,6 +890,11 @@ async def _plan_read(
     item = await session.get(DirectorProposalItem, plan.decision_ref)
     assert item is not None
     data = public_film_plan_data(plan.plan_data)
+    batch = None
+    if plan.schema_version == SHOT_BATCH_SCHEMA:
+        frozen = FrozenShotBatch.model_validate(plan.plan_data["shot_batch"])
+        batch = ShotBatchPreview.from_frozen(frozen)
+        data.values.pop("shot_batch", None)
     preview, preview_redacted = _public_film_preview(await service.complete_film_preview(plan))
     original = delivered_film_input(plan.plan_data)
     return PlanRead.model_validate(
@@ -898,13 +904,14 @@ async def _plan_read(
                 for key in PlanRead.model_fields
                 if key not in {
                     "proposal_id", "decision_status", "complete_film", "film_revision",
-                    "plan_data", "source_evidence_redacted", "delivered_film_base",
+                    "plan_data", "source_evidence_redacted", "delivered_film_base", "shot_batch",
                 }
             },
             "proposal_id": item.proposal_id,
             "decision_status": item.status,
             "plan_data": data.values,
             "complete_film": preview,
+            "shot_batch": batch,
             "film_revision": plan.plan_data.get("film_revision"),
             "delivered_film_base": original.base if original is not None else None,
             "source_evidence_redacted": data.source_evidence_redacted or preview_redacted,

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.assets.models import Shot
 from app.contracts.delivered_film import DELIVERED_RENDER_MEDIA, DELIVERED_TECHNICAL_SELECTIONS
+from app.contracts.director_shot_batch import SHOT_BATCH_ACTION, SHOT_BATCH_SCHEMA
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
@@ -33,6 +34,7 @@ from app.director.delivered_film import (
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.plan_retirement import is_retired_film_plan, retired_film_plan
 from app.director.planned_dispatch import planned_execution_expired, require_planned_execution
+from app.director.shot_batch_plan import match_frozen_batch_shot
 from app.execution.models import NodeRun
 from app.production.film_port import require_delivered_first_frame, require_film_first_frame
 from app.production.planned_selection import PlannedTechnicalSelection, matches_planned_first_frame
@@ -40,6 +42,7 @@ from app.production.series_delivery import (
     read_original_film_delivery,
     require_delivered_render_media,
 )
+from app.production.workbench_execution import workbench_request_hash
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import (
     PLAN_SOURCE_BASIS,
@@ -254,6 +257,27 @@ async def require_planned_node_run(
         run.id
     ):
         raise planned_execution_expired()
+
+    if plan.schema_version == SHOT_BATCH_SCHEMA or attempt.action_key == SHOT_BATCH_ACTION:
+        if plan.schema_version != SHOT_BATCH_SCHEMA or attempt.action_key != SHOT_BATCH_ACTION:
+            raise planned_execution_expired()
+        selected = match_frozen_batch_shot(plan, attempt.scope_entity_id)
+        if selected is None or (
+            attempt.scope_type != "shot" or snapshot.get("shot_id") != str(selected.shot_id)
+            or snapshot.get("stage") != selected.command.stage
+            or snapshot.get("plan_fingerprint") != selected.command.plan_fingerprint
+            or snapshot.get("confirmed_compiler_wire_fingerprint")
+            != selected.command.compiler_wire_fingerprint
+            or snapshot.get("workbench_request_hash")
+            != workbench_request_hash(selected.command.model_dump(mode="json"))
+        ):
+            raise planned_execution_expired()
+        version = await session.scalar(select(Shot.version).where(
+            Shot.id == selected.shot_id, Shot.project_id == scope.project_id,
+        ).with_for_update(read=True))
+        if version != selected.command.expected_shot_version:
+            raise planned_execution_expired()
+        return None
 
     if attempt.action_key == "complete_film.queue_export":
         story = (attempt.receipt_ref or {}).get("story")

@@ -123,7 +123,7 @@ async def test_fill_skips_successful_candidate_before_formal_selection():
                 session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id,
             )
             project = await session.get(Project, project_id)
-            preview, prepared = await batch._prepare(
+            preview, prepared = await batch.prepare_batch(
                 session, project=project, user_id=actor_id, stage="image_keyframe", scene_id=None,
             )
             assert preview.ready_count == 0
@@ -161,7 +161,7 @@ async def test_concurrent_dispatch_same_preview_authorizes_once():
             )
             project = await session.get(Project, project_id)
             assert project is not None
-            preview, prepared = await batch._prepare(
+            preview, prepared = await batch.prepare_batch(
                 session,
                 project=project,
                 user_id=actor_id,
@@ -252,7 +252,7 @@ async def test_sequential_replay_same_key_returns_frozen_receipts():
             )
             project = await session.get(Project, project_id)
             assert project is not None
-            preview, _prepared = await batch._prepare(
+            preview, _prepared = await batch.prepare_batch(
                 session,
                 project=project,
                 user_id=actor_id,

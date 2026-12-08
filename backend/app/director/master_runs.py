@@ -14,6 +14,7 @@ from app.contracts.delivered_film import (
     DeliveredFirstFrameBinding,
     DeliveredMediaBinding,
 )
+from app.contracts.director_shot_batch import SHOT_BATCH_SCHEMA, ShotBatchProposalInput
 from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import (
     ProductionFilmPort,
@@ -62,6 +63,7 @@ from app.director.master_run_state import (
     ALLOWED_EDGES,
     lock_master_run,
 )
+from app.director.shot_batch_plan import prepare_shot_batch_plan
 from app.director.turn_models import DirectorTurn
 
 
@@ -80,6 +82,7 @@ class MasterRunService:
     ) -> None:
         self._session = session
         self._project = project
+        self._actor = actor
         self._business_flows = BusinessFlowService(
             session, actor=actor, project=project, registry=flow_registry,
             run_production=run_production,
@@ -244,6 +247,20 @@ class MasterRunService:
             run_id=run_id, plan_id=plan_id, expected_revision=expected_revision,
             expected_control_epoch=expected_control_epoch, decision_ref=decision_ref,
             expected_plan_hash=expected_plan_hash, continue_after_apply=continue_after_apply,
+        )
+
+    async def propose_shot_batch(
+        self, turn: DirectorTurn, *, selection: ShotBatchProposalInput,
+    ) -> tuple[DirectorMasterRunPlan, UUID]:
+        if turn.master_run_id is None:
+            raise ValueError("batch proposals require a goal-bound turn")
+        run = await self._locked(turn.master_run_id)
+        data = await prepare_shot_batch_plan(
+            self._session, actor=self._actor, project=self._project, run=run,
+            turn=turn, selection=selection,
+        )
+        return await self._plans.propose_delivery_plan(
+            run, data, turn_id=turn.id, schema_version=SHOT_BATCH_SCHEMA,
         )
 
     async def propose_complete_film(

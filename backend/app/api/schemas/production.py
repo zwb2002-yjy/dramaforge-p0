@@ -14,6 +14,7 @@ from app.contracts.delivery_verification import (
     AppliedEpisodeReceipt,
     DeliveryPackage,
 )
+from app.contracts.director_shot_batch import ShotBatchPreview
 from app.contracts.production_commands import ExecutionReceipt
 from app.director.complete_film_plan import (
     CompleteFilmPlanInput,
@@ -89,6 +90,7 @@ class PlanRead(BaseModel):
     proposal_id: UUID
     decision_status: str
     complete_film: CompleteFilmPreview | None = None
+    shot_batch: ShotBatchPreview | None = None
     film_revision: FilmRevisionDiff | None = None
     delivered_film_base: DeliveredFilmBase | None = None
     source_evidence_redacted: bool = False

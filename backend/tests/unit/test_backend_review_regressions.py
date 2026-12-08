@@ -162,7 +162,7 @@ async def test_batch_preview_fingerprint_binds_compiler_proof(
             ),
         )
         monkeypatch.setattr(batch, "WorkbenchExecutionService", lambda *_args, **_kw: service)
-        return await batch._prepare(
+        return await batch.prepare_batch(
             session, project=project, user_id=uuid4(), stage="image_keyframe", scene_id=None,
         )
 
@@ -203,7 +203,7 @@ async def test_batch_authorization_replay_is_safe(
         fingerprint=preview_hash, ready_count=1, skipped_count=0, blocked_count=0, items=[],
     )
     prepare = AsyncMock(return_value=(preview, {uuid4(): (None, None, "b" * 64)}))
-    monkeypatch.setattr(batch, "_prepare", prepare)
+    monkeypatch.setattr(batch, "prepare_batch", prepare)
     run = SimpleNamespace(
         id=run_id,
         status="queued",

@@ -19,6 +19,7 @@ from app.contracts.delivered_film import (
     DeliveredMediaSource,
 )
 from app.contracts.delivery_verification import COMPLETION_RULES
+from app.contracts.director_shot_batch import SHOT_BATCH_SCHEMA
 from app.contracts.domain_events import (
     MasterRunPlanApplied,
     MasterRunPlanProposed,
@@ -96,6 +97,7 @@ from app.director.plan_retirement import (
     retired_film_plan,
 )
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.shot_batch_plan import require_shot_batch_confirmation, validate_shot_batch_plan
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import (
@@ -148,6 +150,8 @@ def validate_plan_data(
             "story_before", "story_update_previews",
             DELIVERED_FILM_INPUT, RETAINED_FILM_DELIVERIES, DELIVERED_RENDER_MEDIA,
         }
+    if schema_version == SHOT_BATCH_SCHEMA:
+        required |= {"shot_batch"}
     if required - keys or keys - required - optional:
         raise ValidationAppError(
             "计划字段不完整或包含未知字段",
@@ -184,6 +188,7 @@ def validate_plan_data(
         ) from exc
     # Validate the flow list early so a bad plan never reaches Apply.
     specs = validate_plan_flows(plan_data.get("flows"), allow_empty=True)
+    validate_shot_batch_plan(schema_version, plan_data, specs)
     if schema_version == COMPLETE_FILM_SCHEMA:
         try:
             film = CompleteFilmPlanInput.model_validate(plan_data["complete_film"])
@@ -502,6 +507,17 @@ class MasterRunPlans:
         basis = plan.plan_data.get("decision_basis")
         if not isinstance(basis, dict) or not await self._basis_matches(run, basis):
             raise state_conflict("MASTER_RUN_PLAN_STALE", "计划的原始确认依据已变化，请重新预览")
+        if plan.schema_version == SHOT_BATCH_SCHEMA:
+            latest_revision = await self._session.scalar(select(func.max(
+                DirectorMasterRunPlan.revision,
+            )).where(DirectorMasterRunPlan.master_run_id == run.id))
+            if run.current_plan_id is not None or latest_revision != plan.revision:
+                raise state_conflict(
+                    "MASTER_RUN_PLAN_STALE", "请确认尚未制作目标的最新批量预览。",
+                )
+            await require_shot_batch_confirmation(
+                self._session, project=self._project, actor=self._actor, plan=plan,
+            )
         if plan.schema_version == COMPLETE_FILM_SCHEMA:
             pending = await latest_pending_film_plan(self._session, run)
             if pending is None or pending.id != plan.id:

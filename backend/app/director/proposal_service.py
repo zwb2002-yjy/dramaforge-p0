@@ -17,10 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, Shot
+from app.contracts.director_shot_batch import SHOT_BATCH_SCHEMA, FrozenShotBatch, ShotBatchApproval
 from app.contracts.domain_events import DeliveryFactsChanged, ProposalDecided
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import ProductionFilmPort
+from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.plan_retirement import is_retired_film_story_proposal, retired_film_plan
 from app.director.proposal_commands import (
     FORMAL_STORY_TEXT_COMMANDS,
@@ -57,6 +59,7 @@ class PartialApplyInput(BaseModel):
 
     decisions: list[ProposalDecision] = Field(min_length=1)
     continue_after_apply: StrictBool = False
+    shot_batch_approval: ShotBatchApproval | None = None
 
 
 class PartialApplyResult(BaseModel):
@@ -102,6 +105,28 @@ class ProposalService:
         }:
             raise ConflictError(
                 "此计划已按原确认选项处理。", details={"code": "PLAN_APPLY_CHOICE_CONFLICT"},
+            )
+
+    async def _require_shot_batch_approval(
+        self, item: DirectorProposalItem, approval: ShotBatchApproval | None,
+    ) -> None:
+        plan = await self._session.scalar(select(DirectorMasterRunPlan).where(
+            DirectorMasterRunPlan.project_id == item.project_id,
+            DirectorMasterRunPlan.decision_ref == item.id,
+        ))
+        if plan is None or plan.schema_version != SHOT_BATCH_SCHEMA:
+            if approval is not None:
+                raise ValidationAppError("批量授权必须对应一项镜头制作计划。")
+            return
+        selection = FrozenShotBatch.model_validate(plan.plan_data["shot_batch"]).selection
+        if approval is None or (
+            approval.plan_hash != plan.plan_hash
+            or approval.max_provider_calls != selection.max_provider_calls
+            or self._planned_story_execution is not None
+        ):
+            raise ConflictError(
+                "请核对当前镜头预览和供应商操作数后再确认。",
+                details={"code": "SHOT_BATCH_APPROVAL_MISMATCH"},
             )
 
     def _record_plan_choice(self, item: DirectorProposalItem, requested: bool) -> None:
@@ -217,6 +242,19 @@ class ProposalService:
                 "Each proposal item must have one decision",
                 details={"code": "PROPOSAL_DUPLICATE_DECISION"},
             )
+        if apply_input.shot_batch_approval is not None and (
+            len(apply_input.decisions) != 1 or apply_input.decisions[0].decision != "accepted"
+            or (batch_item := by_id.get(requested_ids[0])) is None
+            or batch_item.command != _PLAN_APPLY_COMMAND
+        ):
+            raise ValidationAppError("批量授权必须只接受一项镜头制作计划。")
+        for decision in apply_input.decisions:
+            item_to_check = by_id.get(decision.item_id)
+            if (decision.decision == "accepted" and item_to_check is not None
+                    and item_to_check.command == _PLAN_APPLY_COMMAND):
+                await self._require_shot_batch_approval(
+                    item_to_check, apply_input.shot_batch_approval,
+                )
         if apply_input.continue_after_apply and (
             len(apply_input.decisions) != 1
             or apply_input.decisions[0].decision != "accepted"
