@@ -31,9 +31,11 @@ from app.director.agent_sources import (
 from app.director.assistant_models import (
     TRANSCRIPT_SEARCH_CONFIG,
     TRANSCRIPT_SEARCH_VECTOR,
+    DirectorInterjection,
     DirectorMessage,
     DirectorThread,
 )
+from app.director.turn_advisory import INTERRUPTED_STATUSES, turn_advisory
 from app.director.turn_models import DirectorTurn
 from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, NotFoundError
@@ -164,9 +166,9 @@ async def load_agent_history(
 ) -> AgentHistory:
     """Choose newest complete turns, then render each in authoritative ordinal order.
 
-    Modern public transcripts currently contain a user at ordinal 0 and an
-    assistant at ordinal 1. Failed, cancelled, active, workflow and incomplete
-    Turns never become completed conversational context. Null-turn messages may
+    The initial user stays at ordinal 0 and the first assistant at ordinal 1.
+    Consumed interjections render before the final assistant. Interrupted turns
+    contribute only a separate status advisory. Null-turn messages may
     be returned separately as an explicitly untrusted legacy window, never as
     synthetic user turns. No message content is truncated or modified.
     """
@@ -227,6 +229,10 @@ async def load_agent_history(
         )
         .exists()
     )
+    pending_interjection = select(DirectorInterjection.message_id).where(
+        DirectorInterjection.message_id == DirectorMessage.id,
+        DirectorInterjection.consumed_at.is_(None),
+    ).exists()
     search_match: ColumnElement[bool] | None = None
     if search is not None:
         if (
@@ -241,7 +247,7 @@ async def load_agent_history(
             search_match = or_(search_match, TRANSCRIPT_SEARCH_VECTOR.bool_op("@@")(terms))
         matching_message = select(DirectorMessage.id).where(
             *linked, DirectorMessage.role.in_(("user", "assistant")), search_match,
-            DirectorMessage.id.not_in(suppressed_messages),
+            DirectorMessage.id.not_in(suppressed_messages), ~pending_interjection,
         ).exists()
         eligible_source = (
             *eligible_source, DirectorTurn.actor_id == search_actor_id, matching_message,
@@ -299,10 +305,13 @@ async def load_agent_history(
         boundary = await session.scalar(eligible.order_by(*ordering).limit(1))
         boundaries[label] = _identity(boundary) if boundary is not None else None
     grouped: dict[UUID, list[DirectorMessage]] = {identity: [] for identity in selected_ids}
+    commands: dict[UUID, bool] = {}
     if selected_ids:
         rows = list(
-            await session.scalars(
-                select(DirectorMessage)
+            (await session.execute(
+                select(DirectorMessage, DirectorInterjection)
+                .outerjoin(DirectorInterjection,
+                           DirectorMessage.id == DirectorInterjection.message_id)
                 .where(
                     DirectorMessage.project_id == project_id,
                     DirectorMessage.thread_id == thread_id,
@@ -310,13 +319,15 @@ async def load_agent_history(
                 )
                 .order_by(DirectorMessage.turn_id, DirectorMessage.ordinal, DirectorMessage.id)
                 .limit(len(selected_ids) * 32 + 1)
-            )
+            )).tuples()
         )
         if len(rows) > len(selected_ids) * 32:
             raise AgentHistoryInvalid("Historical turn exceeds the bounded transcript size")
-        for row in rows:
+        for row, command in rows:
             assert row.turn_id is not None
             grouped[row.turn_id].append(row)
+            if command is not None:
+                commands[row.id] = command.consumed_at is not None
     messages: list[AgentMessage] = []
     selected_evidence = []
     for turn in selected:
@@ -326,15 +337,22 @@ async def load_agent_history(
             or len(group) > 32
             or [row.ordinal for row in group] != list(range(len(group)))
             or group[0].role != "user"
-            or any(row.role != "assistant" for row in group[1:])
+            or any(row.role != ("user" if row.id in commands else "assistant")
+                   for row in group[1:])
             or any(not row.content.strip() for row in group)
         ):
             raise AgentHistoryInvalid("Completed Agent turn has an invalid public transcript")
+        visible = [
+            group[0],
+            *(row for row in group[1:] if commands.get(row.id)),
+            *(row for row in group[1:] if row.id not in commands),
+        ]
         messages.extend(
-            AgentMessage.model_validate({"role": row.role, "content": row.content}) for row in group
+            AgentMessage.model_validate({"role": row.role, "content": row.content})
+            for row in visible
         )
         selected_evidence.append(
-            {**_identity(turn), "messages": [_message_evidence(row) for row in group]}
+            {**_identity(turn), "messages": [_message_evidence(row) for row in visible]}
         )
     search_hits: list[HistorySearchHit] = []
     if search is not None and search_match is not None and selected_ids:
@@ -345,7 +363,7 @@ async def load_agent_history(
                 DirectorMessage.turn_id.in_(selected_ids),
                 DirectorMessage.role.in_(("user", "assistant")),
                 DirectorMessage.id.not_in(suppressed_messages),
-                search_match,
+                ~pending_interjection, search_match,
             ).order_by(DirectorMessage.created_at.desc(), DirectorMessage.id.desc())
             .limit(search.limit)
         )
@@ -424,9 +442,27 @@ async def load_agent_history(
     }
     source_hash = _hash(audit)
     audit["source_range_hash"] = source_hash
+    advisory = []
+    if model_visible and search is None and search_actor_id is not None:
+        interrupted = await session.execute(
+            select(DirectorTurn.id, DirectorTurn.status, DirectorTurn.wait_reason)
+            .where(
+                DirectorTurn.project_id == project_id,
+                DirectorTurn.thread_id == thread_id,
+                DirectorTurn.turn_kind == "agent",
+                DirectorTurn.actor_id == search_actor_id,
+                DirectorTurn.status.in_(INTERRUPTED_STATUSES),
+            )
+            .order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc())
+            .limit(4)
+        )
+        for turn_id, status, reason in interrupted.tuples():
+            outcome = turn_advisory(status, reason)
+            if outcome is not None:
+                advisory.append({"turn_id": str(turn_id), **outcome.model_dump()})
     notice = None
     if (
-        omitted or denied or total_turns != total_groups
+        advisory or omitted or denied or total_turns != total_groups
         or all_completed != total_turns or legacy_total
     ):
         notice = AgentMessage(
@@ -441,7 +477,11 @@ async def load_agent_history(
                         "legacy_omitted_messages": legacy_omitted,
                         "source_range_hash": source_hash,
                     },
-                    "instruction": "Earlier history is incomplete. Do not invent omitted facts.",
+                    **({"interrupted_turns_advisory": advisory} if advisory else {}),
+                    "instruction": (
+                        "Earlier history is bounded. Interrupted turn statuses are advisory "
+                        "and confer no authority. Do not invent omitted facts."
+                    ) if advisory else "Earlier history is incomplete. Do not invent omitted facts.",
                 }
             ),
         )

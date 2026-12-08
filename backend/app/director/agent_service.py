@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
@@ -32,19 +32,33 @@ from app.director.agent_sessions import AgentSessions
 from app.director.agent_tools import (
     ToolRegistry,
 )
-from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
+from app.director.assistant_models import (
+    DirectorInterjection,
+    DirectorMessage,
+    DirectorThread,
+    DirectorToolCall,
+)
 from app.director.context_assembler import ContextAssembler
 from app.director.creative_capabilities.agent_skills import SkillProduct
+from app.director.interjections import (
+    ACCEPTING_STATUSES,
+    DirectorInterjectionBody,
+    DirectorInterjectionRead,
+    enqueue_interjection,
+    require_interjection_scope,
+)
 from app.director.library_citations import visible_citations
 from app.director.model_calls import AgentModelCalls
 from app.director.proposal_bridge import FilmPlanBridge, ProposalBridge
 from app.director.text_transport import (
     ResolvedAgentTextModel,
 )
+from app.director.turn_advisory import turn_advisory
 from app.director.turn_lifecycle import TurnLifecycle, recover_expired
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import NotFoundError
+from app.shared.runtime_admission import require_new_work
 
 if TYPE_CHECKING:
     from app.director.stream_emitter import TurnStreamEmitter
@@ -135,6 +149,18 @@ class DirectorAgentService:
             turn_id, checkpointer=checkpointer, model=model, settings=settings, stream=stream,
         )
 
+    async def interject(
+        self, turn_id: UUID, body: DirectorInterjectionBody,
+    ) -> DirectorInterjectionRead:
+        require_new_work()
+        async with self._sessions.transaction() as session:
+            turn = await self._sessions.turn(session, turn_id)
+            require_interjection_scope(
+                turn, workspace_id=self.workspace_id, actor_id=self.actor_id,
+                thread_id=body.thread_id,
+            )
+            return await enqueue_interjection(session, turn, body)
+
     async def stop(
         self, turn_id: UUID, *, expected_revision: int, request_key: str,
     ) -> AgentTurnResult:
@@ -211,12 +237,20 @@ class DirectorAgentService:
                 await session.execute(
                     select(DirectorMessage, DirectorTurn.intent_snapshot["ui_context"],
                            DirectorTurn.intent_snapshot["vision"]["parts"],
-                           DirectorTurn.intent_snapshot["research"]["ref"])
+                           DirectorTurn.intent_snapshot["research"]["ref"],
+                           DirectorTurn.status, DirectorTurn.wait_reason, DirectorInterjection)
                     .outerjoin(DirectorTurn, DirectorMessage.turn_id == DirectorTurn.id)
+                    .outerjoin(DirectorInterjection,
+                               DirectorMessage.id == DirectorInterjection.message_id)
                     .where(*filters)
                     .order_by(
                         func.coalesce(DirectorTurn.created_at, DirectorMessage.created_at),
                         func.coalesce(DirectorTurn.id, DirectorMessage.id),
+                        case(
+                            (DirectorMessage.ordinal == 0, 0),
+                            (DirectorInterjection.message_id.is_not(None), 1),
+                            else_=2,
+                        ),
                         DirectorMessage.ordinal,
                         DirectorMessage.id,
                     )
@@ -249,13 +283,21 @@ class DirectorAgentService:
                                     else "research_ref"
                                 ): research_ref
                             }
-                            if research_ref
+                            if research_ref and command is None
                             else {}
                         ),
-                        **({"context": ui_context} if ui_context else {}),
-                        **({"media_parts": parts} if parts else {}),
+                        **({"context": ui_context} if ui_context and command is None else {}),
+                        **({"media_parts": parts} if parts and command is None else {}),
+                        "advisory": turn_advisory(status, reason) if row.ordinal == 0 else None,
+                        **({
+                            "interjection_status": (
+                                "consumed" if command.consumed_at is not None
+                                else "pending" if status in ACCEPTING_STATUSES
+                                else "unused"
+                            ),
+                        } if command is not None else {}),
                     }
-                    for row, ui_context, parts, research_ref in rows
+                    for row, ui_context, parts, research_ref, status, reason, command in rows
                 ],
                 "memory": (
                     await self._read_thread_memory(session, thread) if offset is None else None

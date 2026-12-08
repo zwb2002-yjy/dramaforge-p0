@@ -210,6 +210,7 @@ class DirectorTurn(Base):
     )
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued")
     wait_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    interjections_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     proposal_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("director_proposals.id", ondelete="SET NULL"), nullable=True

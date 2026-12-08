@@ -375,9 +375,12 @@ describe("CreativeDirectionPanel", () => {
     ]);
   });
 
-  it("queues an explicit supplement behind the accepted round with a new request key", async () => {
-    const messages: Array<Record<string, unknown>> = [];
+  it("sends an explicit interjection to the current turn and keeps one acceptance", async () => {
+    setSelectedWorkspaceId("studio");
+    const writes: Array<{ target: string; body: Record<string, unknown> }> = [];
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    let firstKey = "";
+    let commandContent = "";
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -387,53 +390,69 @@ describe("CreativeDirectionPanel", () => {
         if (url.includes("/threads?")) return json(thread);
         if (url.endsWith("/threads/thread/messages")) {
           const body = JSON.parse(String(init?.body));
-          messages.push(body);
+          firstKey = body.request_key;
+          writes.push({ target: "new-turn", body });
+          return json({ thread_id: "thread", turn_id: "turn-1", request_key: firstKey }, 202);
+        }
+        if (url.endsWith("/agent/turns/turn-1/interjections")) {
+          const body = JSON.parse(String(init?.body));
+          expect((init?.headers as Record<string, string>)["X-Workspace-Id"]).toBe("studio");
+          commandContent = body.content;
+          writes.push({ target: "turn-1", body });
           return json(
-            {
-              thread_id: "thread",
-              turn_id: `turn-${messages.length}`,
-              request_key: body.request_key,
-              accepted_revision: 1,
-              status: "queued",
-            },
+            { turn_id: "turn-1", message_id: "command", sequence: 1, consumed: false },
             202,
           );
         }
         if (url.includes("/requests?")) {
-          const body = messages.at(-1)!;
           return json({
-            acceptance: {
-              thread_id: "thread",
-              turn_id: `turn-${messages.length}`,
-              request_key: body.request_key,
-            },
-            turn: {
-              turn_id: `turn-${messages.length}`,
-              thread_id: "thread",
-              status: "queued",
-              version: 1,
-              queued_reason: messages.length > 1 ? "waiting_predecessor" : null,
-            },
+            acceptance: { thread_id: "thread", turn_id: "turn-1", request_key: firstKey },
+            turn: { turn_id: "turn-1", thread_id: "thread", status: "thinking", version: 2 },
           });
         }
-        return json({ ...thread, messages: [] });
+        return json({
+          ...thread,
+          messages: commandContent
+            ? [
+                {
+                  id: "command",
+                  role: "user",
+                  turn_id: "turn-1",
+                  content: commandContent,
+                  interjection_status: "pending",
+                },
+              ]
+            : [],
+        });
       }),
     );
-    renderPanel();
-    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
-    fireEvent.change(composer, { target: { value: "先制定灯会故事" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
-    const supplement = await screen.findByRole("button", { name: "补充要求，当前轮结束后处理" });
-    fireEvent.change(composer, { target: { value: "补充一下，只用一个人物" } });
-    fireEvent.click(supplement);
-    await waitFor(() => expect(messages).toHaveLength(2));
-    expect(messages[0]).toMatchObject({ content: "先制定灯会故事", intent: "conversation" });
-    expect(messages[1]).toMatchObject({
-      content: "补充一下，只用一个人物",
-      intent: "supplement",
-      predecessor_turn_id: "turn-1",
-    });
-    expect(messages[1].request_key).not.toBe(messages[0].request_key);
+    const panel = renderPanel();
+    try {
+      const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+      fireEvent.change(composer, { target: { value: "先制定灯会故事" } });
+      fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+      const interject = await screen.findByRole("button", { name: "在本轮插话" });
+      fireEvent.change(composer, { target: { value: "补充一下，只用一个人物" } });
+      fireEvent.click(interject);
+      expect(await screen.findByText("运行中插话 · 等待导演读取")).toBeVisible();
+      expect(composer).toHaveValue("");
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toMatchObject({
+        target: "new-turn",
+        body: { content: "先制定灯会故事", intent: "conversation" },
+      });
+      expect(writes[1]).toMatchObject({
+        target: "turn-1",
+        body: {
+          content: "补充一下，只用一个人物",
+          thread_id: "thread",
+        },
+      });
+      expect(writes[1].body.request_key).not.toBe(firstKey);
+    } finally {
+      panel.unmount();
+      setSelectedWorkspaceId(null);
+    }
   });
 
   it("compares the director's alternatives and saves only after the owner chooses and confirms", async () => {

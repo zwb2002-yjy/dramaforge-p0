@@ -101,6 +101,30 @@ class DirectorMessage(Base):
     )
 
 
+class DirectorInterjection(Base):
+    """A queued command bound to the exact turn and its accepted user message."""
+
+    __tablename__ = "director_interjections"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["turn_id", "project_id"], ["director_turns.id", "director_turns.project_id"],
+            ondelete="CASCADE", name="fk_director_interjection_turn_scope",
+        ),
+        UniqueConstraint("turn_id", "request_key", name="uq_director_interjection_request"),
+        UniqueConstraint("message_id", name="uq_director_interjection_message"),
+        CheckConstraint("sequence > 0", name="ck_director_interjection_sequence"),
+    )
+
+    turn_id: Mapped[UUID] = mapped_column(primary_key=True)
+    sequence: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(nullable=False)
+    message_id: Mapped[UUID] = mapped_column(
+        ForeignKey("director_messages.id", ondelete="CASCADE"), nullable=False,
+    )
+    request_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 Index("ix_director_messages_thread", DirectorMessage.__table__.c.thread_id)
 TRANSCRIPT_SEARCH_CONFIG: ColumnClause[str] = literal_column("'simple'::regconfig")
 TRANSCRIPT_SEARCH_VECTOR = func.to_tsvector(TRANSCRIPT_SEARCH_CONFIG, DirectorMessage.content)
@@ -117,7 +141,7 @@ Index(
 ).ddl_if(dialect="postgresql")
 
 
-__all__ = ["DirectorMessage", "DirectorThread"]
+__all__ = ["DirectorInterjection", "DirectorMessage", "DirectorThread"]
 
 
 class DirectorToolCall(Base):

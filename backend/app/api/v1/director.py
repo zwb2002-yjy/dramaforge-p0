@@ -44,6 +44,7 @@ from app.director.agent_contracts import (
 from app.director.agent_memory import DirectorMemoryRead
 from app.director.agent_service import DirectorAgentService
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.interjections import DirectorInterjectionBody, DirectorInterjectionRead
 from app.director.library_citations import LibraryCitation, visible_citations
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import PLAN_COMMAND
@@ -68,6 +69,7 @@ from app.director.suggestion import (
     ShotDirectorSuggestionRequest,
     ShotDirectorSuggestionService,
 )
+from app.director.turn_advisory import TurnAdvisory
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
 from app.production.application.run_facts import ProductionRunFacts
@@ -258,6 +260,8 @@ class DirectorAgentMessageRead(BaseModel):
     context: AgentUIContext | None = None
     media_parts: list[SourceMediaInput] = Field(default_factory=list)
     citations: list[LibraryCitation] = Field(default_factory=list)
+    advisory: TurnAdvisory | None = None
+    interjection_status: Literal["pending", "consumed", "unused"] | None = None
     model_config = ConfigDict(extra="forbid")
 
     id: UUID
@@ -558,6 +562,27 @@ async def accept_director_agent_turn(
             get_settings(),
         )
     return acceptance
+
+
+@router.post(
+    "/projects/{project_id}/director/agent/turns/{turn_id}/interjections",
+    response_model=DirectorInterjectionRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def enqueue_director_interjection(
+    project_id: UUID,
+    turn_id: UUID,
+    body: DirectorInterjectionBody,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> DirectorInterjectionRead:
+    service = await _agent_service(project_id, user, session)
+    result = await service.interject(turn_id, body)
+    await notify_turn_changed(
+        TurnStreamScope(service.workspace_id, project_id, user.id, turn_id), get_settings(),
+    )
+    return result
 
 
 @router.post(

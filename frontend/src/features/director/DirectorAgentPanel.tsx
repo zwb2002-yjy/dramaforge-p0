@@ -34,6 +34,8 @@ import {
   agentProposalResultLabel,
   agentStatusLabel,
   agentTurnFailureMessage,
+  agentAdvisoryLabel,
+  agentInterjectionLabel,
 } from "./agentPanelLabels";
 import {
   agentPanelStorageKey,
@@ -500,6 +502,10 @@ function AgentPanelScope({
             {thread.data.messages.map((row) => (
               <RecordItem key={row.id} title={row.role === "user" ? "你" : "导演"}>
                 <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{row.content}</p>
+                {row.advisory && <small>{agentAdvisoryLabel(row.advisory)}</small>}
+                {row.interjection_status && (
+                  <small>{agentInterjectionLabel(row.interjection_status)}</small>
+                )}
               </RecordItem>
             ))}
           </RecordList>

@@ -1,4 +1,5 @@
 import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
+import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import type { components, paths } from "../../shared/api/generated";
 import type { DirectorTurnRead, ShotDirectorSuggestion } from "./suggestion-types";
 
@@ -16,6 +17,7 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   runtimeTurnDecision: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/decision",
   runtimeTurnStop: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/stop",
   agentTurnStop: "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/stop",
+  interject: "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/interjections",
   turnLive: "/api/v1/projects/{project_id}/director/turns/{turn_id}/live",
   runtimeTurnResume: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/resume",
   capabilities: "/api/v1/projects/{project_id}/director/capabilities",
@@ -377,6 +379,25 @@ export async function stopDirectorAgentTurn(
     directorPath(projectId, "agentTurnStop", { turn_id: turnId }),
     input,
     csrf,
+  );
+}
+
+export async function sendDirectorInterjection(
+  projectId: string,
+  turnId: string,
+  workspaceId: string,
+  input: components["schemas"]["DirectorInterjectionBody"],
+) {
+  const csrf = await fetchCsrf();
+  if (getSelectedWorkspaceId() !== workspaceId)
+    throw new ApiError("工作空间已变更", 409, "DIRECTOR_INTERJECTION_SCOPE");
+  return apiSend<components["schemas"]["DirectorInterjectionRead"]>(
+    "POST",
+    directorPath(projectId, "interject", { turn_id: turnId }),
+    input,
+    csrf,
+    undefined,
+    workspaceId,
   );
 }
 

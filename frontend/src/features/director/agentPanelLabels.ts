@@ -64,6 +64,10 @@ const errors: Record<string, string> = {
     "这个模型无法读取项目内容。请在模型设置中选择支持工具对话的连接。",
   DIRECTOR_CHECKPOINT_NOT_CONFIGURED: "导演暂时无法保存对话。请稍后再试。",
   DIRECTOR_AGENT_THREAD_BUSY: "上一条消息还在处理中。可以补充要求，也可以等它完成。",
+  DIRECTOR_INTERJECTION_CLOSED: "本轮已结束或正在收尾。可以保留文字，等待下一轮发送。",
+  DIRECTOR_INTERJECTION_KEY_REUSED: "这条插话的回执与当前文字不一致，请核对会话。",
+  DIRECTOR_INTERJECTION_LIMIT: "本轮插话已达到上限。可以在下一轮补充要求。",
+  DIRECTOR_INTERJECTION_SCOPE: "当前工作空间已变更，请重新打开这段对话。",
   DIRECTOR_AGENT_CSRF_UNAVAILABLE: "消息尚未发出。请刷新页面后重试。",
   PROPOSAL_STALE: "要修改的内容已更新，请按最新版本重新生成建议。",
   proposal_target_changed: "要修改的内容已更新，请按最新版本重新生成建议。",
@@ -94,6 +98,21 @@ export function agentErrorMessage(error: unknown): string {
 
 export function agentTurnFailureMessage(reason?: string | null): string {
   return errors[reason ?? ""] ?? "导演未能完成这条要求。请查看模型连接后再试。";
+}
+
+export function agentAdvisoryLabel(
+  advisory?: { status: "failed" | "cancelled"; reason?: string | null } | null,
+): string | null {
+  if (advisory?.status === "cancelled") return "复盘 · 本轮已取消";
+  if (advisory?.status === "failed") return `复盘 · ${agentTurnFailureMessage(advisory.reason)}`;
+  return null;
+}
+
+export function agentInterjectionLabel(status?: string | null): string | null {
+  if (status === "pending") return "运行中插话 · 等待导演读取";
+  if (status === "consumed") return "运行中插话 · 已纳入本轮";
+  if (status === "unused") return "运行中插话 · 本轮结束前未读取";
+  return null;
 }
 
 export function agentMemoryStatusLabel(status?: string | null): string | null {

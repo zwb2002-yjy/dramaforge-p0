@@ -50,6 +50,7 @@ from app.director.agent_tools import (
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorMessage
+from app.director.interjections import consume_interjections
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.library_citations import select_citations, visible_citations
@@ -424,6 +425,16 @@ class TurnLifecycle:
                 turn = await self._context.guard(session, turn_id, lease)
                 await self._context.guard_creative_sources(session, turn)
 
+        async def interjections(after: int, close_if_empty: bool) -> tuple[int, list[AgentMessage]]:
+            async with self._sessions.transaction() as session:
+                turn = await self._context.guard(session, turn_id, lease)
+                sequence, messages = await consume_interjections(
+                    session, turn, after=after, close_if_empty=close_if_empty,
+                )
+            if messages and stream is not None:
+                await stream.notify_changed()
+            return sequence, messages
+
         prepared: list[tuple[SourceMediaInput, VisionFrame]] = []
 
         async def call_model(values: list[AgentMessage], step: int) -> AgentModelResponse:
@@ -484,6 +495,7 @@ class TurnLifecycle:
             model=call_model,
             tool=call_tool,
             guard=guard,
+            interjections=interjections,
             tools=tools,
             stream=stream,
             read_only_tools=frozenset(spec.name for spec in frozen_tools if spec.risk == "READ"),

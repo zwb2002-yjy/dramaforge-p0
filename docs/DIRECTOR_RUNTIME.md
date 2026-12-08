@@ -49,3 +49,17 @@ The same stream publishes token totals from completed calls as the turn runs. A 
 can restore those totals from the turn receipt. The conversation shows a monetary amount
 when every invocation has reported a cost. The provider's account remains authoritative
 for billing.
+
+## Interjections and interrupted turns
+
+The operator can send a text interjection to the currently accepted turn. The actor, project,
+workspace and thread are checked before enqueueing. Request keys identify individual commands
+within a turn. A turn accepts at most eight commands and 12,000 UTF-8 bytes in total. The worker
+injects them in sequence at guarded model boundaries. The checkpoint records the last injected
+sequence. The final acceptance check and enqueue both lock the turn, and pending formal proposals
+retain their existing explicit decision gate.
+
+The transcript distinguishes pending, consumed and unused interjections. Consumed interjections
+appear before the final answer in completed model history. Failed and cancelled turns contribute
+recent advisory status and reason codes to the model. These advisories exclude unfinished answers
+and tool results and confer no authority.

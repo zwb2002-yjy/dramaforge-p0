@@ -4,7 +4,7 @@ import type { components } from "../../shared/api/generated";
 import { directorToolLabel } from "./agentPanelLabels";
 import { getDirectorTurnLive } from "./api";
 
-type ReadReason = "fallback" | "proposal" | "activity" | "terminal";
+type ReadReason = "fallback" | "proposal" | "activity" | "state" | "terminal";
 type ModelUsage = components["schemas"]["DirectorUsageRead"];
 type TranscriptUpdate = {
   scope: string;
@@ -177,6 +177,7 @@ export function useDirectorTurnStream({
       }
       if (data.turn_id !== turnId) return;
       if (data.kind === "state_changed") {
+        notify.current("state");
         if (refreshing) refreshAgain = true;
         else void refresh();
         return;

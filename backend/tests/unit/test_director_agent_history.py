@@ -24,9 +24,10 @@ from app.director.agent_history import (
 )
 from app.director.agent_sources import AgentSourceBasis
 from app.director.assistant_models import DirectorMessage
+from app.director.interjections import DirectorInterjectionBody, consume_interjections
 from app.director.turn_models import DirectorTurn
 from app.providers.contracts.text import TextContextContract
-from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from sqlalchemy import select
 from tests.unit.test_director_agent_service import AgentWorld
 from tests.unit.test_director_agent_service import agent_world as agent_world
@@ -384,3 +385,88 @@ async def test_history_search_keeps_only_authorized_completed_messages(agent_wor
     approved = [hit for hit in result.search_hits if hit.turn_id == ancient]
     assert len(approved) == 1 and approved[0].role == "user"
     assert approved[0].excerpt == f"偏好{needle}，保留原样。"
+
+
+async def test_interjections_are_durable_and_checkpoint_sequence_controls_replay(
+    agent_world: AgentWorld,
+) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    turn_id = await _turn(world, thread.id, 301, status="thinking", complete=False)
+    body = DirectorInterjectionBody(
+        thread_id=thread.id, request_key="steer-first", content="先检索灯会史料",
+    )
+    first = await world.service.interject(turn_id, body)
+    assert (await world.service.interject(turn_id, body)).message_id == first.message_id
+
+    with pytest.raises(ConflictError):
+        await world.service.interject(turn_id, body.model_copy(update={"content": "更改要求"}))
+    with pytest.raises(NotFoundError):
+        await world.service.interject(turn_id, body.model_copy(update={"thread_id": UUID(int=9)}))
+    turn_page = await world.service.read_thread(thread.id)
+    assert turn_page["messages"][-1]["interjection_status"] == "pending"
+
+    async with world.factory.begin() as session:
+        turn = await session.get(DirectorTurn, turn_id)
+        assert turn is not None
+        after, additions = await consume_interjections(session, turn, after=0, close_if_empty=False)
+        assert after == 1 and [m.content for m in additions] == ["先检索灯会史料"]
+    async with world.factory.begin() as session:
+        turn = await session.get(DirectorTurn, turn_id)
+        assert turn is not None
+        assert await consume_interjections(session, turn, after=0, close_if_empty=False) == (
+            after, additions,
+        )
+        assert await consume_interjections(session, turn, after=after, close_if_empty=True) == (
+            after, [],
+        )
+    assert (await world.service.interject(turn_id, body)).consumed
+    with pytest.raises(ConflictError) as closed:
+        await world.service.interject(turn_id, body.model_copy(update={"request_key": "late"}))
+    assert closed.value.details["code"] == "DIRECTOR_INTERJECTION_CLOSED"
+
+    async with world.factory.begin() as session:
+        turn = await session.get(DirectorTurn, turn_id)
+        assert turn is not None
+        turn.status = "completed"
+        session.add(DirectorMessage(
+            project_id=world.service.project_id, thread_id=thread.id, turn_id=turn_id,
+            ordinal=1, role="assistant", content="找到史料",
+        ))
+    async with world.factory() as session:
+        history = await load_agent_history(
+            session, project_id=world.service.project_id, thread_id=thread.id,
+        )
+    assert [message.content for message in history.messages] == [
+        "user-301", "先检索灯会史料", "找到史料",
+    ]
+
+
+async def test_interrupted_turns_are_status_advisories_excluding_unfinished_content(
+    agent_world: AgentWorld,
+) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    failed = await _turn(world, thread.id, 303, status="failed", content="untrusted draft")
+    cancelled = await _turn(world, thread.id, 304, status="cancelled", complete=False)
+    async with world.factory.begin() as session:
+        failure = await session.get(DirectorTurn, failed)
+        assert failure is not None
+        failure.wait_reason = "insufficient_balance"
+    page = await world.service.read_thread(thread.id)
+    hints = {message["turn_id"]: message["advisory"]
+             for message in page["messages"] if message["advisory"]}
+    assert hints[failed].reason == "insufficient_balance"
+    assert hints[cancelled].status == "cancelled"
+    async with world.factory() as session:
+        history = await load_agent_history(
+            session, project_id=world.service.project_id, thread_id=thread.id,
+            model_visible=True, search_actor_id=world.service.actor_id,
+        )
+    assert not history.messages and not history.selected_turn_ids
+    assert history.history_notice is not None and "untrusted draft" not in history.history_notice.content
+    advisory = json.loads(history.history_notice.content)["interrupted_turns_advisory"]
+    assert advisory == [
+        {"turn_id": str(cancelled), "status": "cancelled", "reason": None},
+        {"turn_id": str(failed), "status": "failed", "reason": "insufficient_balance"},
+    ]

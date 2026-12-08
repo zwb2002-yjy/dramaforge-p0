@@ -49,8 +49,10 @@ import {
   type GoalDiscussion,
 } from "../director/DeliveryGoals";
 import {
+  agentAdvisoryLabel,
   agentErrorCode,
   agentErrorMessage,
+  agentInterjectionLabel,
   agentMemoryStatusLabel,
   agentTurnFailureMessage,
 } from "../director/agentPanelLabels";
@@ -66,6 +68,7 @@ import {
   openProjectDirectorThread,
   readDirectorAgentThread,
   sendDirectorAgentMessage,
+  sendDirectorInterjection,
   stopDirectorAgentTurn,
   retryDirectorAgentTurn,
   isDirectorTargetChanged,
@@ -876,7 +879,6 @@ export function CreativeDirectionPanel({
         ? send.data
         : null;
   const predecessorTurnId = acceptedPending?.turn_id ?? (awaitingReply ? observed?.id : null);
-  const canSupplement = Boolean(awaitingReply && predecessorTurnId && !submitting);
   const canReviseGoal = Boolean(
     currentGoalReady &&
     currentGoalRead.data &&
@@ -889,6 +891,78 @@ export function CreativeDirectionPanel({
   const turnSummary = receipt.data?.turn ?? observedReceipt.data?.turn;
   const activityTurnId =
     activeTurn && ("turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id);
+  const canInterject = Boolean(
+    activityTurnId &&
+    workspaceId &&
+    threadId &&
+    workspaceMatches &&
+    userId &&
+    !submitting &&
+    (activeTurn?.status === "queued" || activeTurn?.status === "thinking"),
+  );
+  const interjectionScope = `${userId}:${workspaceId}:${projectId}:${threadId}:${activityTurnId}`;
+  const lastInterjection = useRef<{ scope: string; content: string; key: string } | null>(null);
+  const interject = useMutation({
+    retry: false,
+    mutationFn: (request: { content: string; key: string; scope: string }) =>
+      sendDirectorInterjection(projectId, activityTurnId!, workspaceId!, {
+        thread_id: threadId!,
+        content: request.content,
+        request_key: request.key,
+      }),
+    onSuccess: (receipt, request) => {
+      if (
+        !mounted.current ||
+        getSelectedWorkspaceId() !== workspaceId ||
+        request.scope !== interjectionScope ||
+        receipt.turn_id !== activityTurnId
+      )
+        return;
+      lastInterjection.current = null;
+      setQuestion((draft) => (draft.trim() === request.content ? "" : draft));
+      setError(null);
+      void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId, threadId] });
+    },
+    onError: (cause, request) => {
+      if (
+        !mounted.current ||
+        getSelectedWorkspaceId() !== workspaceId ||
+        request.scope !== interjectionScope
+      )
+        return;
+      setError(agentErrorMessage(cause));
+      void queryClient.invalidateQueries({
+        queryKey: ["project-conversation-last-turn", projectId, threadId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-director-receipt", projectId, threadId],
+      });
+    },
+    onSettled: () => {
+      submitLock.current = false;
+    },
+  });
+  function submitInterjection() {
+    const content = question.trim();
+    if (
+      !canInterject ||
+      !composerReady ||
+      scopePending ||
+      shotDirty ||
+      !content ||
+      content === sentText.current?.trim() ||
+      submitLock.current
+    )
+      return;
+    const previous = lastInterjection.current;
+    const request =
+      previous?.scope === interjectionScope && previous.content === content
+        ? previous
+        : { content, scope: interjectionScope, key: `interject:${crypto.randomUUID()}` };
+    lastInterjection.current = request;
+    submitLock.current = true;
+    interject.mutate(request);
+  }
   const streamTurnId = pendingRequest
     ? (acceptedPending?.turn_id ?? receipt.data?.turn.turn_id)
     : (activityTurnId ?? lastTurnId);
@@ -1061,11 +1135,7 @@ export function CreativeDirectionPanel({
     retryTurn.mutate(intent);
   }
 
-  function submitMessage(
-    reuseKey?: string,
-    continuing = false,
-    action?: "supplement" | "revise_goal",
-  ) {
+  function submitMessage(reuseKey?: string, continuing = false, action?: "revise_goal") {
     if (reuseKey) {
       if (submitLock.current || !composerReady || scopePending || shotDirty) return;
       try {
@@ -1122,7 +1192,6 @@ export function CreativeDirectionPanel({
           : continuing && !knowledge
             ? "create_goal"
             : "conversation");
-    if (intent === "supplement" && !canSupplement) return;
     if (intent === "revise_goal" && !canReviseGoal) return;
     if (intent === "continue_goal" && (!currentGoal || !currentGoalReady)) {
       setError("此目标目前无法继续讨论，请查看目标状态。");
@@ -1142,8 +1211,6 @@ export function CreativeDirectionPanel({
           master_run_id: currentGoal.id,
           purpose: "discussion" as const,
         }),
-      ...(intent === "supplement" &&
-        predecessorTurnId && { predecessor_turn_id: predecessorTurnId }),
       ...(intent === "revise_goal" &&
         currentGoalRead.data && {
           master_run_id: currentGoalRead.data.id,
@@ -1539,6 +1606,10 @@ export function CreativeDirectionPanel({
             <div className="studio-chat-bubble">
               <span className="sr-only">{item.role === "assistant" ? "导演" : "你"}</span>
               <p>{item.content}</p>
+              {item.advisory && <small>{agentAdvisoryLabel(item.advisory)}</small>}
+              {item.interjection_status && (
+                <small>{agentInterjectionLabel(item.interjection_status)}</small>
+              )}
               {item.role === "assistant" && (
                 <CitationLinks citations={item.citations} projectId={projectId} />
               )}
@@ -1959,12 +2030,18 @@ export function CreativeDirectionPanel({
                   : "制定完整制作方案"}
             </Button>
           )}
-          {canSupplement && (
+          {canInterject && (
             <Button
-              disabled={!question.trim() || send.isPending || shotDirty || scopePending}
-              onClick={() => submitMessage(undefined, false, "supplement")}
+              disabled={
+                !question.trim() ||
+                question.trim() === sentText.current?.trim() ||
+                interject.isPending ||
+                shotDirty ||
+                scopePending
+              }
+              onClick={submitInterjection}
             >
-              补充要求，当前轮结束后处理
+              {interject.isPending ? "正在发送插话…" : "在本轮插话"}
             </Button>
           )}
           {activeTurn &&
