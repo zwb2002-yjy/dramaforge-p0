@@ -63,3 +63,13 @@ The transcript distinguishes pending, consumed and unused interjections. Consume
 appear before the final answer in completed model history. Failed and cancelled turns contribute
 recent advisory status and reason codes to the model. These advisories exclude unfinished answers
 and tool results and confer no authority.
+
+## Runtime monitoring
+
+The worker can expose aggregate Prometheus metrics on its internal service port.
+Set `WORKER_METRICS_PORT=9100` for the Compose worker and scrape `worker:9100`
+from the monitoring network. Import the [Director runtime dashboard](../infra/grafana/director-runtime.json)
+into Grafana and select the Prometheus data source. The dashboard shows prompt compaction,
+halt reasons, memory settlement and recall, and model token totals. Metrics contain counts
+and bounded status labels. Compaction and token totals use completed turns. The worker port
+defaults to disabled and Compose leaves it inside the network.

@@ -69,6 +69,7 @@ def agent_http(monkeypatch):
             assert isinstance(model_tools, director.DirectorModelTools)
             assert film_production_factory is director.FilmProduction
             assert run_production_factory is director.ProductionRunFacts
+            self.workspace_id = workspace_id
             self.project_id = project_id
             calls.append(("service", actor_id, workspace_id, project_id))
 

@@ -128,6 +128,7 @@ class Settings(BaseSettings):
         ge=1,
         description="Maximum concurrent heavy media jobs per Arq worker process",
     )
+    worker_metrics_port: int = Field(default=0, ge=0, le=65535)
     worker_token: str = Field(
         default="",
         description="Shared secret for /api/v1/worker/tick (local Worker substitute)",

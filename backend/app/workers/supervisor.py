@@ -81,16 +81,27 @@ async def supervise(workers: dict[str, Worker], stop: asyncio.Event) -> int:
 
 
 async def run() -> int:
+    from prometheus_client import start_http_server
+
+    from app.config import get_settings
+
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     signals = (signal.SIGTERM, signal.SIGINT)
     for signum in signals:
         loop.add_signal_handler(signum, stop.set)
+    metrics_server = None
     try:
+        metrics_port = get_settings().worker_metrics_port
+        if metrics_port:
+            metrics_server, _ = start_http_server(metrics_port)
         return await supervise(create_workers(), stop)
     finally:
         for signum in signals:
             loop.remove_signal_handler(signum)
+        if metrics_server is not None:
+            await asyncio.to_thread(metrics_server.shutdown)
+            metrics_server.server_close()
 
 
 if __name__ == "__main__":

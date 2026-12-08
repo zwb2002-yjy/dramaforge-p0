@@ -50,6 +50,7 @@ from app.director.agent_tools import (
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorMessage
+from app.director.director_telemetry import observe_director_settlement
 from app.director.interjections import consume_interjections
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
@@ -767,4 +768,7 @@ class TurnLifecycle:
                 }
             turn.output_hash = fingerprint(turn.output_snapshot)
             await release_agent_successor(session, turn)
-            return turn_result(turn)
+            result = turn_result(turn)
+            context = turn.response_summary.get("context")
+        observe_director_settlement(result, memory_result.audit, context)
+        return result
