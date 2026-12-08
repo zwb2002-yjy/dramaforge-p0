@@ -10,3 +10,5 @@ DramaForge 服务于单个地方文化研究机构。工作人员把史料、剧
 导演对话、历史检索与记忆结算见 [Director Runtime](DIRECTOR_RUNTIME.md)。
 
 服务的公开接口以 FastAPI 生成的 OpenAPI 为准，表结构以 Alembic 迁移为准。模型接入、版本、支持范围及只读连通检查见 [模型与 Provider](MODEL_PROVIDER.md)。部署与开发入口见 [README](../README.md)，上线条件见 [发布](RELEASE.md)。
+
+CI 限制新增的后端应用和前端源码文件为 800 行，并检查后端模块加载时的循环导入。既有例外记录在结构检查基线，拆分模块或移除依赖后同步删去对应例外。

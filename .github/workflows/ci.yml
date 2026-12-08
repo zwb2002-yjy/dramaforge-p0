@@ -170,13 +170,14 @@ jobs:
           docker run --rm \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
-            python:3.12-slim \
+            python:3.14-slim-bookworm \
             sh -ec '
               set -eu
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends git
               git config --global --add safe.directory /workspace
               python scripts/repo_guardrails.py --repo-root /workspace
+              python scripts/check_source_structure.py
             '
 
   container-gates:
