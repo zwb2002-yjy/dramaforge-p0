@@ -40,6 +40,47 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("discloses active and expired discussion memory and reports forgotten entries", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/threads")) return json(thread);
+        if (path.endsWith("/threads/thread")) {
+          return json({
+            ...thread,
+            messages: [],
+            offset: 0,
+            limit: 20,
+            total: 0,
+            has_more: false,
+            has_previous: false,
+            memory: {
+              items: [
+                { id: "a", status: "active", quotes: ["保留拱洞"], evidence_message_ids: ["m1"] },
+                {
+                  id: "b",
+                  status: "stale",
+                  quotes: ["原镜头用广角"],
+                  evidence_message_ids: ["m2"],
+                },
+              ],
+              forgotten_in_last_update: 1,
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: /^对话记忆$/ }));
+    expect(screen.getByText("保留拱洞")).toBeVisible();
+    expect(screen.getByText("已过期，仅供回顾。", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("上次更新已忘记 1 条记忆。")).toBeInTheDocument();
+  });
+
   it("keeps the transcript at the newest message while content grows and leaves it alone otherwise", async () => {
     const observers: ManualResizeObserver[] = [];
     class ManualResizeObserver implements ResizeObserver {

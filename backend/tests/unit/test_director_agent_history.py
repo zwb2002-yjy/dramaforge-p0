@@ -12,14 +12,16 @@ from app.director.agent_context import fit_agent_context
 from app.director.agent_contracts import AgentThreadCreate
 from app.director.agent_history import (
     AgentHistoryInvalid,
+    HistorySearchInput,
     frozen_history_scan,
     history_scan_groups,
     load_agent_history,
 )
+from app.director.agent_sources import AgentSourceBasis
 from app.director.assistant_models import DirectorMessage
 from app.director.turn_models import DirectorTurn
 from app.providers.contracts.text import TextContextContract
-from app.shared.errors import NotFoundError
+from app.shared.errors import NotFoundError, ValidationAppError
 from sqlalchemy import select
 from tests.unit.test_director_agent_service import AgentWorld
 from tests.unit.test_director_agent_service import agent_world as agent_world
@@ -323,3 +325,44 @@ async def test_history_window_bound_is_validated(agent_world: AgentWorld, limit)
                 thread_id=uuid4(),
                 max_turn_groups=limit,
             )
+
+
+async def test_history_search_keeps_only_authorized_completed_messages(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    needle = "石桥拱洞"
+    ancient = await _turn(world, thread.id, 1, content=f"偏好{needle}，保留原样。")
+    private = await _turn(world, thread.id, 2, content=f"{needle} 不可披露")
+    failed = await _turn(world, thread.id, 3, content=needle, status="failed")
+    foreign = await _turn(world, thread.id, 4, content=needle)
+    incomplete = await _turn(world, thread.id, 5, content=needle, complete=False)
+    async with world.factory() as session:
+        for key in (ancient, private, failed, foreign, incomplete):
+            turn = await session.get(DirectorTurn, key)
+            turn.response_summary = {"source_basis": AgentSourceBasis().model_dump(mode="json")}
+        # Search under an unrelated actor ID must return no project transcript.
+        forgotten = await session.scalar(select(DirectorMessage.id).where(
+            DirectorMessage.turn_id == ancient, DirectorMessage.ordinal == 1,
+        ))
+        assert forgotten is not None
+        await session.commit()
+
+        async def permit_basis(_basis):
+            pass
+
+        async def check_record(turn, _basis):
+            if turn.id == private:
+                raise ValidationAppError("Source was withdrawn")
+
+        search = dict(
+            project_id=world.service.project_id, thread_id=thread.id, model_visible=True,
+            source_check=permit_basis, record_check=check_record,
+            search=HistorySearchInput(query=needle), suppressed_messages=frozenset({forgotten}),
+        )
+        other_actor = await load_agent_history(session, **search, search_actor_id=uuid4())
+        result = await load_agent_history(session, **search, search_actor_id=world.service.actor_id)
+    assert other_actor.search_hits == ()
+    assert {hit.turn_id for hit in result.search_hits} == {ancient, foreign}
+    approved = [hit for hit in result.search_hits if hit.turn_id == ancient]
+    assert len(approved) == 1 and approved[0].role == "user"
+    assert approved[0].excerpt == f"偏好{needle}，保留原样。"

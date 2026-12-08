@@ -7431,6 +7431,7 @@ export interface components {
             scope_entity_id: string;
             /** Messages */
             messages: components["schemas"]["DirectorAgentMessageRead"][];
+            memory?: components["schemas"]["DirectorMemoryRead"] | null;
             /** Offset */
             offset: number;
             /** Limit */
@@ -7531,6 +7532,27 @@ export interface components {
             currency: string;
             /** Schema Repair Count */
             schema_repair_count: number;
+        };
+        /** DirectorMemoryItemRead */
+        DirectorMemoryItemRead: {
+            /** Id */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "stale";
+            /** Quotes */
+            quotes: string[];
+            /** Evidence Message Ids */
+            evidence_message_ids: string[];
+        };
+        /** DirectorMemoryRead */
+        DirectorMemoryRead: {
+            /** Items */
+            items: components["schemas"]["DirectorMemoryItemRead"][];
+            /** Forgotten In Last Update */
+            forgotten_in_last_update: number;
         };
         /** DirectorRuntimeDecisionBody */
         DirectorRuntimeDecisionBody: {

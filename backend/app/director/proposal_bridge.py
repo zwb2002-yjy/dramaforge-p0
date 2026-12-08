@@ -31,7 +31,7 @@ from app.director.agent_harness import (
     AgentHalt,
     AgentLimits,
 )
-from app.director.agent_history import AgentHistory
+from app.director.agent_history import AgentHistory, HistorySearchInput, HistorySearchRead
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import (
     AgentSourceBasis,
@@ -79,6 +79,10 @@ from app.director.turn_lifecycle import AgentLease
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.shared.observability import (
+    DIRECTOR_HISTORY_SEARCH_HITS_TOTAL,
+    DIRECTOR_HISTORY_SEARCHES_TOTAL,
+)
 from app.shared.production_source_evidence import SOURCE_ADMISSION_FAILURES
 from app.shared.story_provenance import StorySourceReadRef
 
@@ -455,14 +459,25 @@ class ProposalBridge:
             *,
             max_turn_groups: int,
             offset_groups: int,
+            search: HistorySearchInput | None = None,
         ) -> AgentHistory:
             nonlocal read_sources
             turn = await self._sessions.turn(session, context.turn_id)
             project = await self._sessions.reader(session).project()
+            suppressed_messages: frozenset[UUID] = frozenset()
+            if search is not None:
+                memory = await self._context.selected_memory(session, turn=turn, project=project)
+                if memory.historical_update_restricted or memory.invalidated_reasons.get("record"):
+                    raise ValidationAppError(
+                        "Historical recall is unavailable for this conversation",
+                        details={"code": "ToolPermissionDenied"},
+                    )
+                suppressed_messages = memory.suppressed_message_ids
             history = await self._context.model_history(
                 session, project=project, thread_id=context.thread_id,
                 model_resolution=dict(turn.model_resolution),
-                max_turn_groups=max_turn_groups, offset_groups=offset_groups,
+                max_turn_groups=max_turn_groups, offset_groups=offset_groups, search=search,
+                suppressed_messages=suppressed_messages,
             )
             read_sources = history.source_basis
             return history
@@ -613,4 +628,8 @@ class ProposalBridge:
                 turn, call_id=call.call_id, receipt=receipt, basis=read_sources,
                 story_refs=story_refs,
             )
-            return dict(receipt)
+        if call.name == "history_search" and read_result.ok:
+            count = len(HistorySearchRead.model_validate(read_result.data).hits)
+            DIRECTOR_HISTORY_SEARCHES_TOTAL.labels(result="hit" if count else "empty").inc()
+            DIRECTOR_HISTORY_SEARCH_HITS_TOTAL.inc(count)
+        return dict(receipt)

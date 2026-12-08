@@ -45,6 +45,7 @@ from app.director.agent_contracts import (
     AgentTurnResult,
     AgentUIContext,
 )
+from app.director.agent_memory import DirectorMemoryRead
 from app.director.agent_service import DirectorAgentService
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.library_citations import LibraryCitation, visible_citations
@@ -274,6 +275,7 @@ class DirectorAgentMessageRead(BaseModel):
 
 class DirectorAgentThreadRead(DirectorAgentThreadRef):
     messages: list[DirectorAgentMessageRead]
+    memory: DirectorMemoryRead | None = None
     offset: int
     limit: int
     total: int

@@ -28,6 +28,7 @@ from app.director.agent_harness import (
 from app.director.agent_history import (
     AgentHistory,
     AgentHistoryInvalid,
+    HistorySearchInput,
     frozen_history_scan,
     history_scan_groups,
     load_agent_history,
@@ -373,6 +374,8 @@ class ContextAssembler:
     async def model_history(
         self, session: AsyncSession, *, project: Project, thread_id: UUID,
         model_resolution: dict[str, object], max_turn_groups: int, offset_groups: int = 0,
+        search: HistorySearchInput | None = None,
+        suppressed_messages: frozenset[UUID] = frozenset(),
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -384,7 +387,7 @@ class ContextAssembler:
             records = list(await session.scalars(select(DirectorToolCall).where(
                 DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
                 DirectorToolCall.tool_name.in_(
-                    FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS | ASSET_READ_TOOLS
+                    FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS | ASSET_READ_TOOLS | {"history_search"}
                 ),
                 DirectorToolCall.status == "completed",
             ).limit(13)))
@@ -409,6 +412,8 @@ class ContextAssembler:
             session, project_id=project.id, thread_id=thread_id,
             max_turn_groups=max_turn_groups, offset_groups=offset_groups,
             model_visible=True, source_check=check, record_check=check_record,
+            search=search, search_actor_id=self._sessions.actor_id,
+            suppressed_messages=suppressed_messages,
         )
 
     async def execution_inputs(

@@ -53,6 +53,18 @@ FINAL_FILM_CLEANUP_FAILURES = Counter(
 )
 
 
+DIRECTOR_HISTORY_SEARCHES_TOTAL = Counter(
+    "dramaforge_director_history_searches_total",
+    "Director transcript search calls with authorized results or no matches",
+    ["result"],
+)
+
+DIRECTOR_HISTORY_SEARCH_HITS_TOTAL = Counter(
+    "dramaforge_director_history_search_hits_total",
+    "Authorized Director transcript excerpts returned by search",
+)
+
+
 def metrics_payload() -> bytes:
     return generate_latest()
 

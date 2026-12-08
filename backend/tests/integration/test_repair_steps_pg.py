@@ -195,7 +195,7 @@ async def test_repair_constraints() -> None:
         engine = create_engine(_db_sync_url(dbname))
         with engine.connect() as conn:
             head = conn.execute(text("select version_num from alembic_version")).scalar()
-            assert head == "0001_initial_schema"
+            assert head == "0002_director_history_search"
             for table in ("repair_requests", "repair_steps"):
                 columns = {
                     row[0]

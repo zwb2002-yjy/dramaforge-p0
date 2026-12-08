@@ -65,6 +65,7 @@ from app.director.text_transport import (
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.director.turn_sources import TurnSources
+from app.events.service import EventService
 from app.shared.errors import AppError, ConflictError, NotFoundError
 from app.shared.vision import (
     MAX_VISION_BYTES,
@@ -707,6 +708,16 @@ class TurnLifecycle:
                     **turn.response_summary, "memory_update": memory_result.audit,
                 }
                 session.add(message)
+                if memory_result.audit.get("status") == "invalid":
+                    await EventService(session).append_with_outbox(
+                        project_id=turn.project_id, actor_id=turn.actor_id,
+                        aggregate_type="director_turn", aggregate_id=turn.id,
+                        event_type="director.memory_audit", topic="director.memory_audit",
+                        payload={
+                            "turn_id": str(turn.id), "status": "invalid",
+                            "reasons": memory_result.audit.get("reasons", []),
+                        },
+                    )
                 turn.output_snapshot = {
                     **turn.output_snapshot,
                     "assistant_message_id": str(message.id),

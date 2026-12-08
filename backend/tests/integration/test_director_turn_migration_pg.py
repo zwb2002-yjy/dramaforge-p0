@@ -99,7 +99,7 @@ async def test_director_turn_constraints() -> None:
         ids = {key: uuid.uuid4() for key in ("user", "workspace", "project", "scope")}
         with engine.begin() as connection:
             head = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert head == "0001_initial_schema"
+            assert head == "0002_director_history_search"
             columns = {
                 row[0]
                 for row in connection.execute(

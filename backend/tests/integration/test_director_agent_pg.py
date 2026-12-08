@@ -24,6 +24,7 @@ from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentT
 from app.director.agent_harness import DirectorAgentHarness
 from app.director.agent_service import DirectorAgentService
 from app.director.agent_sources import (
+    AgentSourceBasis,
     freeze_media_context_sources,
     read_source_basis,
     require_source_basis,
@@ -566,6 +567,60 @@ async def _submit(
         model=model,
         checkpointer=MemorySaver(),
     )
+
+
+async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agent_runtime):
+    runtime = agent_runtime
+    service = runtime.service()
+    async with runtime.factory() as session:
+        for index in range(23):
+            turn_id = uuid4()
+            session.add(DirectorTurn(
+                id=turn_id, actor_id=runtime.actor_id, workspace_id=runtime.workspace_id,
+                project_id=runtime.project_id, thread_id=runtime.thread_id, turn_kind="agent",
+                scope_type="project", scope_entity_id=runtime.project_id, status="completed",
+                request_key=f"search-history-{index}", context_hash="b" * 64,
+                response_summary={"source_basis": AgentSourceBasis().model_dump(mode="json")},
+                created_at=datetime(2026, 11, 9, tzinfo=UTC) + timedelta(minutes=index),
+            ))
+            await session.flush()
+            for ordinal, role in enumerate(("user", "assistant")):
+                message = DirectorMessage(
+                    id=uuid4(), project_id=runtime.project_id, thread_id=runtime.thread_id,
+                    turn_id=turn_id, role=role, ordinal=ordinal,
+                    content=("上一轮我否决了航拍镜头，请保留石桥原有拱洞。"
+                             if (index, ordinal) == (0, 0) else f"讨论记录 {index}-{ordinal}"),
+                )
+                session.add(message)
+                if (index, ordinal) == (0, 0):
+                    expected_turn, expected_message = turn_id, message.id
+        await session.commit()
+
+    class SearchModel:
+        resolution = {"model_id": "isolated-history-fixture", "deployment_revision": "fixed"}
+
+        async def generate(self, *, messages, **_kwargs):
+            receipt = next((m for m in messages if m.role == "tool"), None)
+            if receipt is not None:
+                result = json.loads(receipt.content)
+                assert result["ok"], result
+                assert result["data"]["hits"] == [{
+                    "turn_id": str(expected_turn), "message_id": str(expected_message),
+                    "role": "user", "excerpt": "上一轮我否决了航拍镜头，请保留石桥原有拱洞。",
+                }]
+                return AgentModelResponse(text=f"你否决了航拍镜头。出处 {expected_message}")
+            assert all("否决了航拍镜头" not in message.content for message in messages)
+            return AgentModelResponse(tool_calls=[AgentToolCall(
+                name="history_search", call_id="search", arguments={"query": "航拍镜头"},
+            )])
+
+    result = await _submit(
+        service, runtime.thread_id, AgentRequest(
+            content="之前否决的是哪种镜头？请找与航拍有关的记录。",
+            request_key="use-history-search",
+        ), model=SearchModel(),
+    )
+    assert result.status == "completed", result.stop_reason
 
 
 async def test_director_cites_only_current_authorized_chinese_library_passages(agent_runtime):

@@ -27,6 +27,7 @@ from app.director.agent_contracts import (
     AgentTurnResult,
     turn_result,
 )
+from app.director.agent_memory import DirectorMemoryRead, select_memory
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_tools import (
     ToolRegistry,
@@ -256,12 +257,31 @@ class DirectorAgentService:
                     }
                     for row, ui_context, parts, research_ref in rows
                 ],
+                "memory": (
+                    await self._read_thread_memory(session, thread) if offset is None else None
+                ),
                 "offset": page_offset,
                 "limit": limit,
                 "total": total,
                 "has_more": page_offset + len(rows) < total,
                 "has_previous": page_offset > 0 and total > 0,
             }
+
+    async def _read_thread_memory(
+        self, session: AsyncSession, thread: DirectorThread,
+    ) -> DirectorMemoryRead | None:
+        project = await self._sessions.reader(session).project()
+        memory = await select_memory(
+            session, project=project, actor_id=self.actor_id, thread_id=thread.id,
+            scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
+            model_resolution=None,
+        )
+        if memory.message_id is None:
+            return None
+        return DirectorMemoryRead(
+            items=memory.public_items(),
+            forgotten_in_last_update=memory.forgotten_in_last_update,
+        )
 
     async def read_request(self, thread_id: UUID, request_key: str) -> AgentRequestState:
         """Find a durable acceptance without admitting a new or previously lost request."""

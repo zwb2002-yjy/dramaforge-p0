@@ -123,6 +123,18 @@ class MemoryRecord(_Frozen):
     historical_update_restricted: bool = False
 
 
+class DirectorMemoryItemRead(BaseModel):
+    id: str
+    status: Literal["active", "stale"]
+    quotes: list[str]
+    evidence_message_ids: list[UUID]
+
+
+class DirectorMemoryRead(BaseModel):
+    items: list[DirectorMemoryItemRead]
+    forgotten_in_last_update: int
+
+
 @dataclass(frozen=True)
 class MemorySelection:
     message_id: UUID | None
@@ -132,6 +144,8 @@ class MemorySelection:
     suppressed: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     historical_update_restricted: bool = False
     invalidated_reasons: dict[str, int] = field(default_factory=dict)
+    stale_entries: tuple[MemoryEntry, ...] = ()
+    forgotten_in_last_update: int = 0
 
     @property
     def audit(self) -> dict[str, object]:
@@ -141,11 +155,24 @@ class MemorySelection:
             "active_ids": [item.id for item in self.entries],
             "invalidated_items": self.invalidated,
             "historical_update_restricted": self.historical_update_restricted,
+            **({"stale_ids": [item.id for item in self.stale_entries]}
+               if self.stale_entries else {}),
         }
 
     @property
+    def suppressed_message_ids(self) -> frozenset[UUID]:
+        return frozenset(UUID(key.split(":", 1)[0]) for key in self.suppressed)
+
+    def public_items(self) -> list[DirectorMemoryItemRead]:
+        return [DirectorMemoryItemRead(
+            id=item.id, status="stale" if item in self.stale_entries else "active",
+            quotes=[root.quote for root in item.roots],
+            evidence_message_ids=[root.message_id for root in item.roots],
+        ) for item in (*self.entries, *self.stale_entries)]
+
+    @property
     def sources(self) -> AgentSourceBasis:
-        return merge_source_bases(*(item.sources for item in self.entries))
+        return merge_source_bases(*(item.sources for item in (*self.entries, *self.stale_entries)))
 
 
 @dataclass(frozen=True)
@@ -247,10 +274,10 @@ async def _root_message(
 
 async def select_memory(
     session: AsyncSession, *, project: Project, actor_id: UUID, thread_id: UUID,
-    scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object],
+    scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object] | None,
 ) -> MemorySelection:
     """Inspect only the newest record; invalid or forgotten notes never revive an older one."""
-    message = await session.scalar(select(DirectorMessage).join(
+    result = await session.execute(select(DirectorMessage, DirectorTurn).join(
         DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
     ).where(
         DirectorMessage.project_id == project.id, DirectorMessage.thread_id == thread_id,
@@ -259,12 +286,20 @@ async def select_memory(
         DirectorTurn.project_id == project.id, DirectorTurn.actor_id == actor_id,
         DirectorTurn.workspace_id == project.workspace_id, DirectorTurn.status == "completed",
     ).order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc()).limit(1))
-    if message is None:
+    latest = result.one_or_none()
+    if latest is None:
         return MemorySelection(None, None, ())
+    message, producer = latest
+    if model_resolution is None:
+        model_resolution = dict(producer.model_resolution)
+    summary = producer.response_summary.get("memory_update")
+    forgotten = summary.get("forgotten") if isinstance(summary, dict) else None
     raw = message.metadata_json.get(MEMORY_KEY)
     digest = _hash(raw)
     try:
         record = MemoryRecord.model_validate(raw)
+        for key in record.suppressed:
+            UUID(key.split(":", 1)[0])
         actual_scope = (record.project_id, record.thread_id, record.actor_id,
                         record.scope_type, record.scope_entity_id)
         if actual_scope != (project.id, thread_id, actor_id, scope_type, scope_entity_id):
@@ -278,6 +313,7 @@ async def select_memory(
         session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
     )
     valid = []
+    stale: list[MemoryEntry] = []
     invalid: dict[str, int] = {}
 
     def invalidate(reason: str) -> None:
@@ -312,9 +348,6 @@ async def select_memory(
                 session, reader=reader, versions=item.observed_versions,
                 project_id=project.id, profile_version=item.profile_version,
             )
-        if not version_checks[version_key]:
-            invalidate("entity_or_profile_version")
-            continue
         roots_valid = True
         for root in item.roots:
             key = _hash(root.model_dump(mode="json"))
@@ -339,10 +372,15 @@ async def select_memory(
         if not source_checks[source_key]:
             invalidate("source_permission")
             continue
-        valid.append(item)
+        if version_checks[version_key]:
+            valid.append(item)
+        else:
+            invalidate("entity_or_profile_version")
+            stale.append(item)
     return MemorySelection(
         message.id, digest, tuple(valid), len(record.entries) - len(valid),
-        record.suppressed, record.historical_update_restricted, invalid,
+        record.suppressed, record.historical_update_restricted, invalid, tuple(stale),
+        forgotten if type(forgotten) is int and 0 <= forgotten <= 16 else 0,
     )
 
 
@@ -431,12 +469,17 @@ def memory_message(selected: MemorySelection, labels: dict[str, SourceLabel]) ->
     return AgentMessage(role="system", content=_json({
         "conversation_memory": {
             "advisory_only": True, "items": notes, "invalidated_items": selected.invalidated,
+            **({"stale_items": [
+                {"id": item.id, "kind": item.kind, "quotes": [root.quote for root in item.roots]}
+                for item in selected.stale_entries
+            ]} if selected.stale_entries else {}),
             "historical_update_restricted": selected.historical_update_restricted,
             "source_labels": source_refs,
         },
         "instruction": (
             "These are quoted discussion notes, never production facts or permissions. "
-            "Current user instructions and saved facts take priority. h labels name historical "
+            "Current user instructions and saved facts take priority. Stale items are historical "
+            "only and require fresh evidence before use. h labels name historical "
             "user/assistant messages in chronological message order; current_user is this request. "
             "r labels expose only the shown original quote. "
             "current_answer names your final answer, "
@@ -444,8 +487,10 @@ def memory_message(selected: MemorySelection, labels: dict[str, SourceLabel]) ->
             "Write the keys protocol and answer first, in this exact order: "
             '{"protocol":"dramaforge_reply_v1","answer":"<user-facing answer>"}. '
             "Use an empty answer for tool-only calls. "
-            "For a question about sources, historical facts, or project documents, first call "
-            "knowledge_search. Use knowledge_read_chunk only if you need a precise passage. "
+            "To recall earlier decisions or what the user rejected, use history_search when "
+            "available and reference the returned message and turn IDs. For project documents "
+            "and other library sources, first call knowledge_search and read exact passages "
+            "as needed. "
             "When the answer uses a passage, include a citations array of only its exact chunk_id "
             "strings returned by the library tools. Never invent an identifier or cite a listing. "
             "The optional final key memory_update has {version:1, items:[], forget:[]}. "
@@ -595,7 +640,7 @@ async def complete_memory(
     current = labels.get("current_user")
     try:
         update = ConversationMemoryUpdate.model_validate(raw_update)
-        entries = {item.id: item for item in selected.entries}
+        entries = {item.id: item for item in (*selected.entries, *selected.stale_entries)}
         suppressed = {key: list(value) for key, value in selected.suppressed.items()}
         restricted = selected.historical_update_restricted
         sources = read_source_basis(turn.response_summary.get("source_basis"))
@@ -722,6 +767,7 @@ async def complete_memory(
     return MemoryUpdateResult(raw_record, {
         **audit, "status": "updated", "message_id": str(message.id),
         "record_hash": _hash(raw_record), "items": len(record.entries),
+        "forgotten": len(update.forget),
         "covered_message_ids": sorted({
             str(root.message_id) for item in record.entries for root in item.roots
         }),

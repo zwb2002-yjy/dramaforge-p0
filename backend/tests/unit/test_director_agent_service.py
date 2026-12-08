@@ -929,6 +929,18 @@ async def test_soft_memory_invalid_updates_preserve_answer_and_forget_never_reve
         content="查看讨论记录", request_key="memory-final",
     ), model=next_model)
     assert [item["quotes"] for item in _visible_memory(next_model)["items"]] == [["画风改成明快"]]
+    page = await world.service.read_thread(thread.id)
+    assert page["memory"].forgotten_in_last_update == 1
+    assert [item.quotes for item in page["memory"].items] == [["画风改成明快"]]
+    from app.events.models import EventLog
+
+    async with world.factory() as session:
+        event = await session.scalar(select(EventLog).where(
+            EventLog.aggregate_id == result.turn_id, EventLog.event_type == "director.memory_audit",
+        ))
+    assert event is not None and event.payload["status"] == "invalid"
+    assert event.payload["reasons"] == turn.response_summary["memory_update"]["reasons"]
+    assert set(event.payload) == {"turn_id", "status", "reasons"}
 
 
 @pytest.mark.parametrize("acceptance, expected", [
@@ -1039,6 +1051,9 @@ async def test_accepted_memory_inherits_original_tool_versions_across_turns(
     ), model=fresh_model)
     assert _visible_memory(fresh_model)["items"] == []
     assert _visible_memory(fresh_model)["invalidated_items"] == 1
+    assert len(_visible_memory(fresh_model)["stale_items"]) == 1
+    page = await world.service.read_thread(thread.id)
+    assert [item.status for item in page["memory"].items] == ["stale"]
 
 
 async def test_historical_tool_version_cannot_be_rebased_by_a_new_read(agent_world):

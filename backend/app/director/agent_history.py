@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -25,7 +28,12 @@ from app.director.agent_sources import (
     merge_source_bases,
     read_source_basis,
 )
-from app.director.assistant_models import DirectorMessage, DirectorThread
+from app.director.assistant_models import (
+    TRANSCRIPT_SEARCH_CONFIG,
+    TRANSCRIPT_SEARCH_VECTOR,
+    DirectorMessage,
+    DirectorThread,
+)
 from app.director.turn_models import DirectorTurn
 from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, NotFoundError
@@ -52,6 +60,35 @@ def frozen_history_scan(snapshot: dict[str, object]) -> int:
     return recorded if type(recorded) is int and 0 <= recorded <= 20 else 4
 
 
+class HistorySearchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    query: str = Field(
+        min_length=2, max_length=120, description="Distinct words or a short phrase.",
+    )
+    limit: int = Field(default=4, ge=1, le=4, strict=True)
+
+    @field_validator("query")
+    @classmethod
+    def has_search_terms(cls, value: str) -> str:
+        if not any(character.isalnum() for character in value):
+            raise ValueError("Use words or numbers in the search query")
+        return value
+
+
+class HistorySearchHit(BaseModel):
+    turn_id: UUID
+    message_id: UUID
+    role: Literal["user", "assistant"]
+    excerpt: str
+
+
+class HistorySearchRead(BaseModel):
+    thread_id: UUID
+    hits: list[HistorySearchHit]
+    advisory: Literal[True] = True
+
+
 @dataclass(frozen=True)
 class AgentHistory:
     messages: tuple[AgentMessage, ...]
@@ -66,6 +103,7 @@ class AgentHistory:
     audit: dict[str, object]
     source_basis: AgentSourceBasis
     scanned_turn_count: int
+    search_hits: tuple[HistorySearchHit, ...] = ()
 
 
 def _json(value: object) -> str:
@@ -96,6 +134,19 @@ def _message_evidence(row: DirectorMessage) -> dict[str, object]:
     }
 
 
+def _search_excerpt(content: str, query: str) -> str:
+    limit = 320
+    lower = content.lower()
+    position = lower.find(query.lower())
+    if position < 0:
+        positions = [lower.find(term) for term in re.findall(r"\w+", query.lower())]
+        position = min((index for index in positions if index >= 0), default=0)
+    start = max(0, position - 80)
+    end = start + limit
+    excerpt = content[start:end]
+    return ("…" if start else "") + excerpt + ("…" if end < len(content) else "")
+
+
 async def load_agent_history(
     session: AsyncSession,
     *,
@@ -105,6 +156,9 @@ async def load_agent_history(
     legacy_message_limit: int = 0,
     offset_groups: int = 0,
     model_visible: bool = False,
+    search: HistorySearchInput | None = None,
+    search_actor_id: UUID | None = None,
+    suppressed_messages: frozenset[UUID] = frozenset(),
     source_check: Callable[[AgentSourceBasis], Awaitable[None]] | None = None,
     record_check: Callable[[DirectorTurn, AgentSourceBasis], Awaitable[None]] | None = None,
 ) -> AgentHistory:
@@ -173,6 +227,25 @@ async def load_agent_history(
         )
         .exists()
     )
+    search_match: ColumnElement[bool] | None = None
+    if search is not None:
+        if (
+            not model_visible or source_check is None or record_check is None
+            or search_actor_id is None
+        ):
+            raise AgentHistoryInvalid("History search requires actor and source checks")
+        phrase = search.query.replace("/", "//").replace("%", "/%").replace("_", "/_")
+        search_match = DirectorMessage.content.ilike(f"%{phrase}%", escape="/")
+        if session.get_bind().dialect.name == "postgresql":
+            terms = func.plainto_tsquery(TRANSCRIPT_SEARCH_CONFIG, search.query)
+            search_match = or_(search_match, TRANSCRIPT_SEARCH_VECTOR.bool_op("@@")(terms))
+        matching_message = select(DirectorMessage.id).where(
+            *linked, DirectorMessage.role.in_(("user", "assistant")), search_match,
+            DirectorMessage.id.not_in(suppressed_messages),
+        ).exists()
+        eligible_source = (
+            *eligible_source, DirectorTurn.actor_id == search_actor_id, matching_message,
+        )
     eligible = select(DirectorTurn).where(*eligible_source, has_user, has_assistant)
     all_completed = int(await session.scalar(select(func.count())
         .select_from(DirectorTurn).where(*completed)) or 0)
@@ -263,6 +336,26 @@ async def load_agent_history(
         selected_evidence.append(
             {**_identity(turn), "messages": [_message_evidence(row) for row in group]}
         )
+    search_hits: list[HistorySearchHit] = []
+    if search is not None and search_match is not None and selected_ids:
+        matches = await session.scalars(
+            select(DirectorMessage).where(
+                DirectorMessage.project_id == project_id,
+                DirectorMessage.thread_id == thread_id,
+                DirectorMessage.turn_id.in_(selected_ids),
+                DirectorMessage.role.in_(("user", "assistant")),
+                DirectorMessage.id.not_in(suppressed_messages),
+                search_match,
+            ).order_by(DirectorMessage.created_at.desc(), DirectorMessage.id.desc())
+            .limit(search.limit)
+        )
+        for row in matches:
+            assert row.turn_id is not None and row.role in {"user", "assistant"}
+            search_hits.append(HistorySearchHit(
+                turn_id=row.turn_id, message_id=row.id,
+                role="user" if row.role == "user" else "assistant",
+                excerpt=_search_excerpt(row.content, search.query),
+            ))
     legacy_filter = (
         DirectorMessage.project_id == project_id,
         DirectorMessage.thread_id == thread_id,
@@ -365,4 +458,5 @@ async def load_agent_history(
         audit=audit,
         source_basis=merge_source_bases(*accessible_bases),
         scanned_turn_count=scanned_count,
+        search_hits=tuple(search_hits),
     )

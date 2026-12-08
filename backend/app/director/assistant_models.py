@@ -10,6 +10,7 @@ from being imported accidentally.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -20,11 +21,14 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Table,
     Text,
     UniqueConstraint,
     func,
+    literal_column,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql.elements import ColumnClause
 
 from app.shared.base import Base
 from app.shared.db_types import HASH_64, JSON_DOCUMENT
@@ -98,6 +102,19 @@ class DirectorMessage(Base):
 
 
 Index("ix_director_messages_thread", DirectorMessage.__table__.c.thread_id)
+TRANSCRIPT_SEARCH_CONFIG: ColumnClause[str] = literal_column("'simple'::regconfig")
+TRANSCRIPT_SEARCH_VECTOR = func.to_tsvector(TRANSCRIPT_SEARCH_CONFIG, DirectorMessage.content)
+cast(Table, DirectorMessage.__table__).append_constraint(Index(
+    "ix_director_messages_content_fts",
+    TRANSCRIPT_SEARCH_VECTOR,
+    postgresql_using="gin",
+).ddl_if(dialect="postgresql"))
+Index(
+    "ix_director_messages_content_trgm",
+    DirectorMessage.content,
+    postgresql_using="gin",
+    postgresql_ops={"content": "gin_trgm_ops"},
+).ddl_if(dialect="postgresql")
 
 
 __all__ = ["DirectorMessage", "DirectorThread"]

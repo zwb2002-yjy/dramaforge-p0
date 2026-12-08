@@ -566,6 +566,7 @@ export function CreativeDirectionPanel({
   }
 
   const messages = thread.data?.messages ?? [];
+  const memory = thread.data?.memory;
   const visibleMessages =
     historyOffset === null
       ? messages
@@ -1774,6 +1775,23 @@ export function CreativeDirectionPanel({
               {agentMemoryStatusLabel(turnSummary.memory_status)}
             </p>
           )}
+        {memory && (memory.items.length > 0 || memory.forgotten_in_last_update > 0) && (
+          <Disclosure title="对话记忆">
+            {memory.forgotten_in_last_update > 0 && (
+              <p>上次更新已忘记 {memory.forgotten_in_last_update} 条记忆。</p>
+            )}
+            {memory.items.length > 0 && (
+              <ul>
+                {memory.items.map((item) => (
+                  <li key={item.id}>
+                    {item.status === "stale" && <strong>已过期，仅供回顾。 </strong>}
+                    {item.quotes.join(" / ")}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Disclosure>
+        )}
         {typeof activityTurnId === "string" && activityTurnId && (
           <ProjectAgentActivity
             key={activityTurnId}
