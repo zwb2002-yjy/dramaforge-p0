@@ -102,6 +102,7 @@ class AgentLimits(BaseModel):
 class AgentState(TypedDict):
     messages: list[dict[str, Any]]
     model_calls: int
+    interjection_sequence: int
     tool_calls: int
     pending: list[dict[str, Any]]
     repeated: dict[str, int]
@@ -136,7 +137,9 @@ class DirectorAgentHarness:
         stream: TurnStreamEmitter | None = None,
         parallel_reads: frozenset[str] = frozenset(),
         read_only_tools: frozenset[str] = frozenset(),
-        interjections: Callable[[bool], Awaitable[list[AgentMessage]]] | None = None,
+        interjections: Callable[
+            [int, bool], Awaitable[tuple[int, list[AgentMessage]]]
+        ] | None = None,
         clock: Callable[[], float] = monotonic,
     ) -> None:
         self._limits = limits
@@ -189,6 +192,7 @@ class DirectorAgentHarness:
         initial: AgentState = {
             "messages": [message.model_dump(mode="json") for message in messages],
             "model_calls": 0,
+            "interjection_sequence": 0,
             "tool_calls": 0,
             "pending": [],
             "repeated": {},
@@ -233,22 +237,27 @@ class DirectorAgentHarness:
                 raise
             raise AgentHalt(reason) from exc
 
-    async def _intersperse(self, messages: list[dict[str, Any]], *, closing: bool) -> bool:
+    async def _intersperse(
+        self, messages: list[dict[str, Any]], sequence: int, *, closing: bool,
+    ) -> int:
         interjections = self._interjections
         if interjections is None:
-            return False
-        additions = await self._bounded(lambda: interjections(closing))
+            return sequence
+        latest, additions = await self._bounded(lambda: interjections(sequence, closing))
+        if latest != sequence + len(additions) or any(row.role != "user" for row in additions):
+            raise AgentHalt("interjection_sequence_invalid")
         if additions:
             messages.extend(message.model_dump(mode="json") for message in additions)
             self._last_progress = self._clock()
-        return bool(additions)
+        return latest
 
     async def _model_step(self, state: AgentState) -> dict[str, Any]:
         count = state["model_calls"]
+        sequence = state.get("interjection_sequence", 0)
         messages = list(state["messages"])
         try:
             await self._bounded(self._guard)
-            await self._intersperse(messages, closing=False)
+            sequence = await self._intersperse(messages, sequence, closing=False)
             async def submit(projection: AgentContext) -> AgentModelResponse:
                 nonlocal count
                 self.last_context = projection
@@ -260,6 +269,7 @@ class DirectorAgentHarness:
             inputs = [AgentMessage.model_validate(message) for message in messages]
             projection = fit_agent_context(
                 messages=inputs, tools=self._tools, max_bytes=self._limits.context_bytes,
+                required_user_groups=1 + sequence,
             )
             try:
                 response = await self._bounded(lambda: submit(projection))
@@ -271,6 +281,7 @@ class DirectorAgentHarness:
                 await self._bounded(self._guard)
                 compacted = fit_agent_context(
                     messages=inputs, tools=self._tools, max_bytes=self._limits.context_bytes,
+                    required_user_groups=1 + sequence,
                     minimum_omitted_history_groups=(
                         projection.omitted_history_groups + projection.retained_history_groups
                     ),
@@ -297,10 +308,14 @@ class DirectorAgentHarness:
                 raise AgentHalt("model_output_blocked")
             message = AgentMessage(role="assistant", content=answer, tool_calls=response.tool_calls)
             messages.append(message.model_dump(mode="json"))
-            redirected = not response.tool_calls and await self._intersperse(messages, closing=True)
+            before_closing = sequence
+            if not response.tool_calls:
+                sequence = await self._intersperse(messages, sequence, closing=True)
+            redirected = sequence != before_closing
             return {
                 "messages": messages,
                 "model_calls": count,
+                "interjection_sequence": sequence,
                 "pending": [call.model_dump(mode="json") for call in response.tool_calls],
                 "answer": answer,
                 "memory_update": reply.memory,
@@ -313,6 +328,7 @@ class DirectorAgentHarness:
             return {
                 "messages": messages,
                 "stop_reason": exc.reason,
+                "interjection_sequence": sequence,
                 "model_calls": count,
                 "halt_receipt": make_halt_receipt(
                     exc.reason, "model", model_step=count, tool_step=state["tool_calls"],
