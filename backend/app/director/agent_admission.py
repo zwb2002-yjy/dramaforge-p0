@@ -28,6 +28,7 @@ from app.director.agent_facts import (
 from app.director.agent_harness import (
     AgentHalt,
 )
+from app.director.agent_leases import recover_expired
 from app.director.agent_queue import (
     WAITING_PREDECESSOR,
     enqueue_agent_turn,
@@ -53,7 +54,6 @@ from app.director.runtime.versions import AGENT_V2, engine_version
 from app.director.text_transport import (
     ResolvedAgentTextModel,
 )
-from app.director.turn_lifecycle import recover_expired
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError

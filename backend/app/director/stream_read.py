@@ -44,7 +44,7 @@ async def _read_answer(scope: TurnStreamScope, settings: Settings) -> tuple[int,
             asyncio.timeout(REDIS_DEADLINE_SECONDS),
             Redis.from_url(settings.redis_url, decode_responses=True) as redis,
         ):
-            values = await redis.hgetall(scope.answer_key)  # type: ignore[misc]
+            values = await redis.hgetall(scope.answer_key)
     except (RedisError, TimeoutError):
         return 0, None
     return int(values.get("sequence", 0)), values.get("text")
@@ -79,11 +79,12 @@ async def read_turn_stream_snapshot(
         ))
         if assistant is not None:
             text = public_answer(assistant.content)
-            citations = await visible_citations(
+            stored_citations = await visible_citations(
                 session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
                 project_id=scope.project_id,
                 stored=(assistant.metadata_json or {}).get("citations"),
             )
+            citations = [LibraryCitation.model_validate(item) for item in stored_citations]
     elif turn.status not in TERMINAL:
         sequence, text = await _read_answer(scope, settings)
 

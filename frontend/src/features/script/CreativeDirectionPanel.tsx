@@ -1203,6 +1203,7 @@ export function CreativeDirectionPanel({
     }
     const selectedRefs = subject?.context.selected_refs ?? [];
     const input: ConversationInput = {
+      resume_policy: "manual",
       content: question.trim(),
       intent,
       ...(delivery && { delivered_film_base: delivery.base }),
@@ -1280,6 +1281,7 @@ export function CreativeDirectionPanel({
     send.mutate({
       input: {
         intent: "conversation",
+        resume_policy: "manual",
         content,
         ui_context: { ...subject?.context, selected_refs: [{ kind: "shot", id: shot.id }] },
         expected_versions: { [`shot:${shot.id}`]: shot.version },

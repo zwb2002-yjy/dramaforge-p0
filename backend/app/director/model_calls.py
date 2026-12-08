@@ -31,6 +31,7 @@ from app.director.agent_harness import (
     AgentHalt,
     AgentLimits,
 )
+from app.director.agent_leases import AgentLease, owns_agent_lease
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import (
     AgentSourceBasis,
@@ -57,7 +58,6 @@ from app.director.text_transport import (
     agent_chat_messages,
     director_egress_decision,
 )
-from app.director.turn_lifecycle import AgentLease, owns_agent_lease
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.errors import ProviderErrorCode

@@ -27,6 +27,7 @@ from app.director.agent_contracts import (
     AgentTurnResult,
     turn_result,
 )
+from app.director.agent_leases import recover_expired
 from app.director.agent_memory import DirectorMemoryRead, select_memory
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_tools import (
@@ -54,7 +55,7 @@ from app.director.text_transport import (
     ResolvedAgentTextModel,
 )
 from app.director.turn_advisory import turn_advisory
-from app.director.turn_lifecycle import TurnLifecycle, recover_expired
+from app.director.turn_lifecycle import TurnLifecycle
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import NotFoundError

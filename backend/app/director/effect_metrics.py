@@ -6,8 +6,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from math import ceil
 
-from app.director.agent_harness import LIMIT_SUMMARY_REASONS
-
 
 def object_map(value: object) -> Mapping[str, object]:
     return value if isinstance(value, dict) else {}
@@ -122,8 +120,9 @@ def memory_survives_unrelated(turn: TurnFacts, *, unrelated_change: bool) -> Ver
 
 
 def typed_halt(turn: TurnFacts, *, expected_limit: bool) -> Verdict:
-    typed = turn.wait_reason in LIMIT_SUMMARY_REASONS | {
-        "context_limit", "model_output_truncated",
+    typed = turn.wait_reason in {
+        "context_limit", "model_output_truncated", "deadline_exceeded", "no_progress",
+        "repeated_tool_call", "model_call_limit", "tool_call_limit",
     }
     return Verdict(
         "P7", typed if expected_limit else None,

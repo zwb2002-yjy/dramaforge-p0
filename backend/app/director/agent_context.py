@@ -150,7 +150,8 @@ def fit_agent_context(
     """Summarize oldest complete historical turns until the request fits.
 
     All leading system messages and the current user request with each
-    accepted interjection and its entire assistant/tool suffix are required. Tool definitions are required too.
+    accepted interjection and its entire assistant/tool suffix are required. Tool definitions
+    are required too.
     The required content stays intact. The summary counts toward both budgets.
 
     Pass the original full transcript on every invocation, rather than feeding

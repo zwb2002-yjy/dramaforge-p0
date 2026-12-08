@@ -42,7 +42,9 @@ async def test_manual_continuation_reads_prior_receipts_without_replaying(agent_
     )
     assert created and continued.turn_id != source.turn_id
     followup = ScriptedModel(AgentModelResponse(text="已根据项目现状完成讨论。"))
-    result = await world.service.execute_queued(continued.turn_id, model=followup, checkpointer=saver)
+    result = await world.service.execute_queued(
+        continued.turn_id, model=followup, checkpointer=saver,
+    )
     assert result.status == "completed" and len(followup.calls) == 1
     recall = json.loads(followup.calls[0]["messages"][0].content)
     assert recall["completed_reads"][0]["tool"] == "project_get"
@@ -133,7 +135,8 @@ async def test_legacy_idempotent_replay_and_failed_retry_preserve_original_recei
     assert await world.service.replay(thread.id, request) == source
     assert await world.service.accept(thread.id, request, model=ScriptedModel()) == (source, False)
     with pytest.raises(ConflictError):
-        await world.service.replay(thread.id, request.model_copy(update={"content": "改成别的需求"}))
+        updated = request.model_copy(update={"content": "改成别的需求"})
+        await world.service.replay(thread.id, updated)
 
     error = ValidationAppError(
         "failed before responding", details={"code": "DIRECTOR_AGENT_MODEL_FAILED"},
@@ -165,6 +168,7 @@ async def test_legacy_deferred_turn_can_be_adopted(agent_world):
     await _store_legacy_request(world, deferred.turn_id, request)
     await execute(world, predecessor, model=ScriptedModel(AgentModelResponse(text="已查阅。")))
 
-    continued = await execute(world, deferred, model=ScriptedModel(AgentModelResponse(text="完成。")))
+    final_response = AgentModelResponse(text="完成。")
+    continued = await execute(world, deferred, model=ScriptedModel(final_response))
     assert continued.status == "completed"
     assert continued.execution_started_at is not None

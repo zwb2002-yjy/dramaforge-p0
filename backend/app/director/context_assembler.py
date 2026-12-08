@@ -34,6 +34,7 @@ from app.director.agent_history import (
     history_scan_groups,
     load_agent_history,
 )
+from app.director.agent_leases import AgentLease, owns_agent_lease, utc
 from app.director.agent_memory import (
     MemorySelection,
     MemorySelectionCache,
@@ -71,7 +72,6 @@ from app.director.text_transport import (
     director_egress_decision,
     resolve_agent_text_model,
 )
-from app.director.turn_lifecycle import AgentLease, owns_agent_lease, utc
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.contracts.text import TextContextContract

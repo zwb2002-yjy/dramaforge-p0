@@ -659,6 +659,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/interjections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enqueue Director Interjection */
+        post: operations["enqueue_director_interjection_api_v1_projects__project_id__director_agent_turns__turn_id__interjections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/stop": {
         parameters: {
             query?: never;
@@ -4359,6 +4376,11 @@ export interface components {
              */
             not_completed: number;
             /**
+             * Can Resume
+             * @default false
+             */
+            can_resume: boolean;
+            /**
              * Retry Class
              * @default none
              * @enum {string}
@@ -4413,6 +4435,12 @@ export interface components {
             /** Skill Ids */
             skill_ids?: string[] | null;
             limits?: components["schemas"]["AgentLimits"];
+            /**
+             * Resume Policy
+             * @default manual
+             * @enum {string}
+             */
+            resume_policy: "manual" | "auto_on_checkpoint";
         };
         /**
          * AgentRequestState
@@ -7342,6 +7370,9 @@ export interface components {
             media_parts?: (components["schemas"]["ArtifactVisionInput"] | components["schemas"]["FileVisionInput"] | components["schemas"]["PublicVisionInput"])[];
             /** Citations */
             citations?: components["schemas"]["LibraryCitation"][];
+            advisory?: components["schemas"]["TurnAdvisory"] | null;
+            /** Interjection Status */
+            interjection_status?: ("pending" | "consumed" | "unused") | null;
             /**
              * Id
              * Format: uuid
@@ -7512,6 +7543,35 @@ export interface components {
              * @default false
              */
             checkpoint_configured: boolean;
+        };
+        /** DirectorInterjectionBody */
+        DirectorInterjectionBody: {
+            /**
+             * Thread Id
+             * Format: uuid
+             */
+            thread_id: string;
+            /** Request Key */
+            request_key: string;
+            /** Content */
+            content: string;
+        };
+        /** DirectorInterjectionRead */
+        DirectorInterjectionRead: {
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+            /**
+             * Message Id
+             * Format: uuid
+             */
+            message_id: string;
+            /** Sequence */
+            sequence: number;
+            /** Consumed */
+            consumed: boolean;
         };
         /**
          * DirectorInvocationEvidence
@@ -14743,6 +14803,16 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
+        /** TurnAdvisory */
+        TurnAdvisory: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "failed" | "cancelled";
+            /** Reason */
+            reason?: string | null;
+        };
         /** TurnStreamSnapshot */
         TurnStreamSnapshot: {
             /**
@@ -17107,6 +17177,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentAcceptance"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enqueue_director_interjection_api_v1_projects__project_id__director_agent_turns__turn_id__interjections_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+                turn_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectorInterjectionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectorInterjectionRead"];
                 };
             };
             /** @description Validation Error */

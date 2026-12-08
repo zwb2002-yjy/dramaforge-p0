@@ -32,6 +32,7 @@ from app.director.agent_harness import (
     AgentLimits,
 )
 from app.director.agent_history import AgentHistory, HistorySearchInput, HistorySearchRead
+from app.director.agent_leases import AgentLease
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import (
     AgentSourceBasis,
@@ -75,7 +76,6 @@ from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import (
     MasterRunService,
 )
-from app.director.turn_lifecycle import AgentLease
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError

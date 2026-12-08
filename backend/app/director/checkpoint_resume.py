@@ -77,7 +77,8 @@ async def resume_context(
     if (
         ref != read_reference(control) or not can_resume_turn(prior)
         or prior.thread_id != turn.thread_id or prior.actor_id != turn.actor_id
-        or prior.workspace_id != turn.workspace_id or prior.model_resolution != turn.model_resolution
+        or prior.workspace_id != turn.workspace_id
+        or prior.model_resolution != turn.model_resolution
     ):
         raise AgentHalt("resume_checkpoint_unavailable")
     state = await harness.halted_state(ref)

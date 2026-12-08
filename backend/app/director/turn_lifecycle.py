@@ -5,24 +5,19 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from pydantic import (
     TypeAdapter,
 )
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.vision_media import VisionFrame, prepare_vision_frame, resolve_visual_source
 from app.config import Settings, get_settings
 from app.contracts.agent import AgentHaltReceipt, AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.director_runtime import RuntimeScope
-from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentTurnResult, fingerprint, turn_result
 from app.director.agent_harness import (
     AgentHalt,
@@ -31,6 +26,16 @@ from app.director.agent_harness import (
     make_halt_receipt,
 )
 from app.director.agent_history import AgentHistoryInvalid, frozen_history_scan
+from app.director.agent_leases import (
+    AgentLease,
+    fail_expired_agent_turn,
+    finish_failed_agent_turn,
+    owns_agent_lease,
+    recover_expired,
+    release_agent_v1,
+    settle_interrupted_calls,
+    utc,
+)
 from app.director.agent_memory import (
     MEMORY_KEY,
     MemoryUpdateResult,
@@ -53,11 +58,9 @@ from app.director.assistant_models import DirectorMessage
 from app.director.checkpoint_resume import can_continue_checkpoint, resume_context
 from app.director.director_telemetry import observe_director_settlement
 from app.director.interjections import consume_interjections
-from app.director.invocation_models import DirectorInvocation
-from app.director.invocations import InvocationService
 from app.director.library_citations import select_citations, visible_citations
 from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
-from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease, database_time
+from app.director.runtime.control import DirectorRuntimeControlService, database_time
 from app.director.runtime.heartbeat import LeaseHeartbeat
 from app.director.runtime.versions import AGENT_V1, AGENT_V2, bound_state
 from app.director.text_transport import (
@@ -69,7 +72,7 @@ from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.director.turn_sources import TurnSources
 from app.events.service import EventService
-from app.shared.errors import AppError, ConflictError, NotFoundError
+from app.shared.errors import AppError, ConflictError
 from app.shared.vision import (
     MAX_VISION_BYTES,
     SourceMediaInput,
@@ -82,193 +85,6 @@ if TYPE_CHECKING:
     from app.director.model_calls import AgentModelCalls
     from app.director.proposal_bridge import ProposalBridge
     from app.director.stream_emitter import TurnStreamEmitter
-
-
-@dataclass(frozen=True)
-class AgentLease:
-    token: UUID | None = None
-    runtime: RuntimeLease | None = None
-    heartbeat: LeaseHeartbeat | None = None
-
-    def check_heartbeat(self) -> None:
-        if self.heartbeat is not None:
-            try:
-                self.heartbeat.check()
-            except ConflictError as exc:
-                raise AgentHalt("lease_lost") from exc
-
-    @asynccontextmanager
-    async def renewing(self) -> AsyncIterator[None]:
-        if self.heartbeat is None:
-            yield
-        else:
-            async with self.heartbeat.running():
-                yield
-
-
-def utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _release_agent_v1(turn: DirectorTurn) -> None:
-    turn.agent_lease_token = None
-    turn.agent_lease_expires_at = None
-    turn.agent_control_epoch += 1
-
-
-async def owns_agent_lease(
-    session: AsyncSession, turn: DirectorTurn, lease: AgentLease,
-) -> bool:
-    if turn.status != "thinking":
-        return False
-    if lease.runtime is None:
-        return lease.token is not None and turn.agent_lease_token == lease.token
-    try:
-        await DirectorRuntimeControlService(session).check(lease.runtime)
-    except (ConflictError, NotFoundError):
-        return False
-    return True
-
-
-async def recover_expired(
-    session: AsyncSession,
-    *,
-    project_id: UUID,
-    turn: DirectorTurn,
-) -> bool:
-    """Fail-stop an unowned Turn; never resume it or resubmit a text request.
-
-    Queue wait is independent of the execution deadline. An expired worker
-    lease leaves possibly billed requests as ``unknown_submission``.
-    """
-    if turn.status in TERMINAL_TURN_STATUSES:
-        changed = await settle_interrupted_calls(session, project_id=project_id, turn=turn)
-        if changed:
-            turn.revision += 1
-        return await release_agent_successor(session, turn) or changed
-    if turn.status == "queued":
-        return await _fail_expired(session, project_id=project_id, turn=turn)
-    v2 = bound_state(turn) == AGENT_V2
-    if v2:
-        if not await DirectorRuntimeControlService(session).fail_if_expired(
-            turn, respect_turn_deadline="execution_started_at" not in turn.response_summary,
-        ):
-            return False
-    elif turn.agent_lease_expires_at and utc(turn.agent_lease_expires_at) > _now():
-        return False
-    turn.status = "failed"
-    await settle_interrupted_calls(session, project_id=project_id, turn=turn)
-    turn.wait_reason = (
-        "unknown_submission" if turn.transport_status == "unknown_submission" else "interrupted"
-    )
-    turn.last_error = "The Agent turn lost its worker lease; it is not resumed automatically."
-    if not v2:
-        _release_agent_v1(turn)
-    turn.revision += 1
-    await release_agent_successor(session, turn)
-    return True
-
-
-async def _fail_expired(
-    session: AsyncSession,
-    *,
-    project_id: UUID,
-    turn: DirectorTurn,
-) -> bool:
-    if (
-        turn.status != "queued" or turn.deadline is None
-        or utc(turn.deadline) > await database_time(session)
-    ):
-        return False
-    if bound_state(turn) == AGENT_V2:
-        await DirectorRuntimeControlService(session).fail_if_expired(turn)
-    else:
-        _release_agent_v1(turn)
-    turn.status = "failed"
-    turn.wait_reason = "deadline_exceeded"
-    turn.last_error = "The accepted Agent request expired before a worker adopted it."
-    turn.revision += 1
-    await settle_interrupted_calls(session, project_id=project_id, turn=turn)
-    await release_agent_successor(session, turn)
-    return True
-
-
-async def _finish_failed(
-    session: AsyncSession,
-    *,
-    project_id: UUID,
-    turn: DirectorTurn,
-    lease: AgentLease,
-    reason: str,
-) -> None:
-    """Fail a Turn this worker owns; a late owner never overrides another epoch."""
-    if not await owns_agent_lease(session, turn, lease):
-        return
-    terminal: Literal["failed", "stale"] = "stale" if reason == "context_stale" else "failed"
-    if lease.runtime is not None:
-        await DirectorRuntimeControlService(session).settle(lease.runtime, runtime_status=terminal)
-    else:
-        _release_agent_v1(turn)
-    turn.status = terminal
-    turn.wait_reason = reason
-    turn.last_error = f"Director Agent turn stopped: {reason}."
-    turn.output_snapshot = {
-        **turn.output_snapshot,
-        "halt_receipt": make_halt_receipt(reason, "preparation").model_dump(mode="json"),
-    }
-    turn.output_hash = fingerprint(turn.output_snapshot)
-    turn.revision += 1
-    await settle_interrupted_calls(session, project_id=project_id, turn=turn)
-    await release_agent_successor(session, turn)
-
-
-async def settle_interrupted_calls(
-    session: AsyncSession,
-    *,
-    project_id: UUID,
-    turn: DirectorTurn,
-) -> bool:
-    """Commit interruption evidence with the Turn, without waiting for its old handler.
-
-    A stop does not revoke an already submitted request. Its unknown outcome can
-    still be completed by a late response; the terminal Turn cannot revive. The
-    caller holds the Turn lock before any Invocation/ToolCall lock.
-    """
-    calls = list(
-        await session.scalars(
-            select(DirectorInvocation)
-            .where(
-                DirectorInvocation.project_id == project_id,
-                DirectorInvocation.turn_id == turn.id,
-                DirectorInvocation.status.in_(("submission_started", "unknown_submission")),
-            )
-            .order_by(DirectorInvocation.id)
-        )
-    )
-    changed = False
-    for call in calls:
-        if call.status == "submission_started":
-            await InvocationService(session).mark_unknown(
-                project_id=project_id,
-                invocation_id=call.id,
-            )
-            changed = True
-    if calls:
-        changed = changed or turn.transport_status != "unknown_submission"
-        changed = changed or turn.cost_status != "unknown" or turn.provider_cost is not None
-        turn.transport_status = "unknown_submission"
-        turn.cost_status = "unknown"
-        turn.provider_cost = None
-    settled = await AgentToolAudit(session).settle(
-        project_id=project_id,
-        turn_id=turn.id,
-        status="cancelled" if turn.status == "cancelled" else "failed",
-    )
-    return changed or settled > 0
 
 
 class TurnLifecycle:
@@ -337,7 +153,9 @@ class TurnLifecycle:
                         turn.revision += 1
                         await release_agent_successor(session, turn)
                         return turn_result(turn)
-                if await _fail_expired(session, project_id=self._sessions.project_id, turn=turn):
+                if await fail_expired_agent_turn(
+                    session, project_id=self._sessions.project_id, turn=turn,
+                ):
                     return turn_result(turn)
                 limits = AgentLimits.from_stored(turn.request_summary.get("limits"))
                 execution_started_at = await database_time(session)
@@ -403,7 +221,7 @@ class TurnLifecycle:
                     project = await self._sessions.reader(session).project()
                     model = await resolve_agent_text_model(session, project=project)
             except Exception as exc:
-                await _finish_failed(
+                await finish_failed_agent_turn(
                     session,
                     project_id=self._sessions.project_id,
                     turn=turn,
@@ -530,7 +348,7 @@ class TurnLifecycle:
                     carried_user_groups = len(instructions)
                     initial_sources = merge_source_bases(initial_sources, basis)
                 time_left = (
-                    (context.deadline - _now()).total_seconds()
+                    (context.deadline - datetime.now(UTC)).total_seconds()
                     if context.deadline is not None
                     else limits.deadline_seconds
                 )
@@ -614,7 +432,7 @@ class TurnLifecycle:
                         runtime_execution_id=row.runtime_execution_id,
                     )
                 else:
-                    _release_agent_v1(turn)
+                    release_agent_v1(turn)
                 turn.stop_requested_at = await database_time(session)
                 turn.status = "cancelled"
                 turn.wait_reason = "user_stop"
@@ -751,7 +569,7 @@ class TurnLifecycle:
                 if promoted is not None:
                     turn.runtime_revision = promoted.runtime_revision
             else:
-                _release_agent_v1(turn)
+                release_agent_v1(turn)
             turn.revision += 1
             await settle_interrupted_calls(session, project_id=self._sessions.project_id, turn=turn)
             if message is not None and turn.status == "completed":
