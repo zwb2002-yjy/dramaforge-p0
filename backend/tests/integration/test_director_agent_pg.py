@@ -450,7 +450,7 @@ async def test_parallel_reads_share_turn_receipts_without_losing_order(agent_run
 
     runtime = agent_runtime
     original_read = ToolExecutor._read
-    original_results = DirectorAgentHarness._tool_results
+    original_tool_step = DirectorAgentHarness._tool_step
     group_ms: list[int] = []
     evidence: dict[str, object] = {}
 
@@ -459,14 +459,14 @@ async def test_parallel_reads_share_turn_receipts_without_losing_order(agent_run
         await asyncio.sleep(0.06)
         return await original_read(self, definition, *args, **kwargs)
 
-    async def timed_results(self, *args, **kwargs):
+    async def timed_tool_step(self, state):
         started = perf_counter()
-        async for result in original_results(self, *args, **kwargs):
-            yield result
+        result = await original_tool_step(self, state)
         group_ms.append(round((perf_counter() - started) * 1000))
+        return result
 
     monkeypatch.setattr(ToolExecutor, "_read", read_with_fixed_wait)
-    monkeypatch.setattr(DirectorAgentHarness, "_tool_results", timed_results)
+    monkeypatch.setattr(DirectorAgentHarness, "_tool_step", timed_tool_step)
     for mode in ("serial", "parallel"):
         latencies: dict[str, list[int]] = {"project_get": [], "scenes_list": []}
         group_ms.clear()

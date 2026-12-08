@@ -11,7 +11,7 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from pg_support import env_target
+from pg_support import alembic_head, env_target
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
@@ -195,7 +195,7 @@ async def test_repair_constraints() -> None:
         engine = create_engine(_db_sync_url(dbname))
         with engine.connect() as conn:
             head = conn.execute(text("select version_num from alembic_version")).scalar()
-            assert head == "0002_director_history_search"
+            assert head == alembic_head()
             for table in ("repair_requests", "repair_steps"):
                 columns = {
                     row[0]

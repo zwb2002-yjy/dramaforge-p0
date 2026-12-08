@@ -1,43 +1,52 @@
-"""Redis publish, replay and snapshot behavior on the isolated integration service."""
+"""Redis-backed workspace SSE delivery and reconnect replay."""
 
 import asyncio
 import os
+from contextlib import suppress
 from uuid import uuid4
 
 import pytest
-from app.director import stream_emitter
-from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
+from app.director.stream_emitter import REPLAY_SECONDS, TurnStreamEmitter, TurnStreamScope
+from app.events.sse import DIRECTOR_TURN_EVENT, RedisSseBridge, SseHub
 from redis.asyncio import Redis
 
 
 @pytest.mark.skipif(not os.environ.get("TEST_DIRECTOR_REDIS_URL"), reason="isolated Redis required")
-async def test_turn_publish_wakes_subscribers_and_keeps_a_bounded_replay(monkeypatch):
-    monkeypatch.setattr(stream_emitter, "CAPACITY", 2)
-    scope = TurnStreamScope(uuid4(), uuid4())
+async def test_turn_publish_wakes_subscribers_and_keeps_a_bounded_replay():
+    scope = TurnStreamScope(uuid4(), uuid4(), uuid4(), uuid4())
     redis_url = os.environ["TEST_DIRECTOR_REDIS_URL"]
-    async with Redis.from_url(redis_url, decode_responses=True) as redis:
-        emitter = TurnStreamEmitter(redis, scope)
-        try:
-            async with redis.pubsub() as subscription:
-                await subscription.subscribe(scope.channel)
+    hub = SseHub(capacity=2)
+    bridge = RedisSseBridge(redis_url, hub=hub)
+    listener = asyncio.create_task(bridge.run_forever())
+    stream = hub.stream(workspace_id=str(scope.workspace_id))
+    try:
+        async with Redis.from_url(redis_url, decode_responses=True) as redis:
+            emitter = TurnStreamEmitter(redis, scope)
+            async with asyncio.timeout(5):
                 await emitter.thinking(1)
-                async with asyncio.timeout(5):
-                    while not (event := await subscription.get_message(
-                        ignore_subscribe_messages=True, timeout=0.5,
-                    )):
-                        pass
-                first = int(event["data"])
+                first = await anext(stream)
+                assert first is not None and first.event == DIRECTOR_TURN_EVENT
+                assert first.data["actor_id"] == str(scope.actor_id)
+                assert first.data["kind"] == "thinking_step"
                 await emitter.answer_delta("第一个片段")
                 await emitter.answer_delta("和第二个片段")
-
-            replay = await stream_emitter._read_window(redis, scope, first)
-            assert not replay.contains(first)
-            ids = [int(event.id) for event in replay.events]
-            assert first < ids[0] < ids[1] < 2**53
-            assert [event.event for event in replay.events] == ["token_delta", "token_delta"]
-            assert replay.answer == "第一个片段和第二个片段"
-            assert 0 < await redis.ttl(scope.channel) <= stream_emitter.REPLAY_SECONDS
-            await emitter.tool_call(2, "inspect_shot")
-            assert (await stream_emitter._read_window(redis, scope, ids[-1])).answer is None
-        finally:
-            await redis.delete(scope.channel, scope.answer_key)
+                delta = await anext(stream)
+                assert delta is not None and delta.data["kind"] == "token_delta"
+                assert delta.data["text"] == "第一个片段和第二个片段"
+                assert delta.data["sequence"] == first.data["sequence"] + 1
+                assert hub.since(first.id) == [delta]
+                assert await redis.hget(scope.answer_key, "text") == delta.data["text"]
+                assert 0 < await redis.ttl(scope.answer_key) <= REPLAY_SECONDS
+                await emitter.tool_call(2, "shot_get")
+                reset = await anext(stream)
+                result = await anext(stream)
+                assert reset is not None and reset.data["kind"] == "answer_reset"
+                assert result is not None and result.data["kind"] == "tool_call"
+                assert hub.since(first.id) == [reset, result]
+                assert await redis.hget(scope.answer_key, "text") is None
+    finally:
+        await stream.aclose()
+        listener.cancel()
+        with suppress(asyncio.CancelledError):
+            await listener
+        await bridge.close()

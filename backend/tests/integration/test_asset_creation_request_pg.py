@@ -15,7 +15,7 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from pg_support import env_target
+from pg_support import alembic_head, env_target
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
@@ -168,7 +168,7 @@ async def test_asset_creation_request_index_and_uniqueness() -> None:
         engine = create_engine(_db_sync_url(dbname))
         with engine.connect() as conn:
             head = conn.execute(text("select version_num from alembic_version")).scalar()
-            assert head == "0002_director_history_search"
+            assert head == alembic_head()
             columns = {
                 row[0]
                 for row in conn.execute(
