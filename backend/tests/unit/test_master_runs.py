@@ -6,7 +6,6 @@ import hashlib
 from uuid import UUID, uuid4
 
 import pytest
-from app.access.models import Project, User, Workspace
 from app.access.projects import ProjectService
 from app.assets.models import Episode, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown
@@ -31,9 +30,6 @@ from app.director.business_flow_worker import _advance_complete_film
 from app.director.business_flows import DomainFlowObservation
 from app.director.complete_film_inputs import require_open_film_generation_slot
 from app.director.complete_film_plan import (
-    SCHEMA_VERSION as COMPLETE_FILM_SCHEMA,
-)
-from app.director.complete_film_plan import (
     STORY_FLOW_KEY,
     CompleteFilmPlanInput,
     FilmStoryUpdatePreview,
@@ -49,7 +45,7 @@ from app.director.master_run_models import (
     DirectorMasterRunControlReceipt,
     DirectorMasterRunPlan,
 )
-from app.director.master_runs import PLAN_COMMAND, MasterRunService, plan_hash
+from app.director.master_runs import MasterRunService, plan_hash
 from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
@@ -70,121 +66,21 @@ from app.workers.complete_film import execute_complete_film_step
 from app.workers.planned_dispatch import require_planned_node_run
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-
-async def _seed(
-    session: AsyncSession, *, work_type="serial_comic",
-) -> tuple[Project, User, DirectorThread]:
-    user = User(
-        email=f"master-run-{uuid4().hex}@example.com", display_name="Owner", password_hash="x",
-    )
-    session.add(user)
-    await session.flush()
-    workspace = Workspace(owner_user_id=user.id, name=f"W-{uuid4().hex[:8]}")
-    session.add(workspace)
-    await session.flush()
-    project = await ProjectService(session).create_project(
-        work_type=work_type,
-        workspace_id=workspace.id,
-        name=f"P-{uuid4().hex[:8]}",
-        aspect_ratio="9:16",
-        actor=user,
-    )
-    thread = DirectorThread(
-        project_id=project.id, scope_type="project", scope_entity_id=project.id,
-        title="机构创作", created_by=user.id,
-    )
-    session.add(thread)
-    await session.flush()
-    session.info["selected_workspace_id"] = workspace.id
-    return project, user, thread
-
-
-async def _turn(
-    session: AsyncSession, project: Project, user: User, thread: DirectorThread,
-    *, kind: str = "agent", thread_id=None,
-) -> DirectorTurn:
-    turn = DirectorTurn(
-        workspace_id=project.workspace_id,
-        project_id=project.id,
-        actor_id=user.id,
-        thread_id=thread.id if thread_id is None else thread_id,
-        turn_kind=kind,
-        scope_type="project",
-        scope_entity_id=project.id,
-        request_key=f"turn-{uuid4().hex}",
-        context_hash=hashlib.sha256(uuid4().bytes).hexdigest(),
-        status="thinking",
-    )
-    session.add(turn)
-    await session.flush()
-    return turn
-
-
-async def _plan_proposal(
-    session: AsyncSession, project: Project, user: User, thread: DirectorThread,
-):
-    proposal = DirectorProposal(
-        project_id=project.id, thread_id=thread.id, scope_type="project",
-        scope_entity_id=project.id, created_by=user.id,
-    )
-    session.add(proposal)
-    await session.flush()
-    return proposal
-
-
-async def _confirmed_plan_for_read(
-    session, *, project, user, thread, run, revision=1, title="已确认的灯会",
-):
-    """Persist the immutable plan and its accepted decision, without running production."""
-    film = CompleteFilmPlanInput.model_validate({
-        "title": title,
-        "episodes": [{
-            "episode_number": number, "title": f"{title} {number}",
-            "story_markdown": f"# 第{number}集：灯会\n## 场景1：水巷 / 夜\n"
-                              "### 镜头1：全景\n画面：" + "河灯亮起🏮。" * 100,
-            "clips": [{
-                "source": {"kind": "public_material", "publication_id": str(uuid4()),
-                           "publication_item_id": str(uuid4()),
-                           "public_asset_link_id": str(uuid4())},
-                "duration_seconds": 2, "subtitle": "灯亮了。",
-            }],
-        } for number in range(1, 13)],
-    })
-    data = {
-        "complete_film": film.model_dump(mode="json"),
-        "source_basis": AgentSourceBasis().model_dump(mode="json"),
-    }
-    digest = plan_hash(COMPLETE_FILM_SCHEMA, data)
-    identifier = uuid4()
-    proposal = await _plan_proposal(session, project, user, thread)
-    decision = DirectorProposalItem(
-        id=uuid4(), proposal_id=proposal.id, project_id=project.id, command=PLAN_COMMAND,
-        status="accepted",
-        payload={"plan_id": str(identifier), "master_run_id": str(run.id), "plan_hash": digest},
-    )
-    session.add(decision)
-    await session.flush()
-    plan = DirectorMasterRunPlan(
-        id=identifier, project_id=project.id, master_run_id=run.id, revision=revision,
-        schema_version=COMPLETE_FILM_SCHEMA, plan_hash=digest, plan_data=data,
-        decision_ref=decision.id, created_by_actor_id=user.id,
-        created_by_turn_id=run.origin_turn_id,
-    )
-    session.add(plan)
-    await session.flush()
-    run.current_plan_id = plan.id
-    run.status = "waiting"
-    await session.flush()
-    return plan, film, decision
+from tests.fixtures.director_master_runs import (
+    master_plan_payload,
+    seed_confirmed_film_plan,
+    seed_master_run_plan_proposal,
+    seed_master_run_project,
+    seed_master_run_turn,
+)
 
 
 async def test_goal_read_directory_filters_thread_before_paging(session):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
     expected = set()
     for _ in range(2):
-        origin = await _turn(session, project, user, thread)
+        origin = await seed_master_run_turn(session, project, user, thread)
         run = await service.create_for_origin_turn(turn_id=origin.id, goal="private goal text")
         expected.add(run.id)
     other = DirectorThread(
@@ -193,7 +89,7 @@ async def test_goal_read_directory_filters_thread_before_paging(session):
     session.add(other)
     await session.flush()
     for _ in range(5):
-        origin = await _turn(session, project, user, other)
+        origin = await seed_master_run_turn(session, project, user, other)
         await service.create_for_origin_turn(turn_id=origin.id, goal="other conversation")
     await session.flush()
     first = await service.list_readable_goals(thread_id=thread.id, limit=1)
@@ -204,14 +100,14 @@ async def test_goal_read_directory_filters_thread_before_paging(session):
 
 
 async def test_confirmed_film_plan_reads_are_bounded_and_do_not_bind_or_execute(session):
-    project, user, thread = await _seed(session)
-    origin = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session)
+    origin = await seed_master_run_turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
-    plan, film, _ = await _confirmed_plan_for_read(
+    plan, film, _ = await seed_confirmed_film_plan(
         session, project=project, user=user, thread=thread, run=run,
     )
-    conversation = await _turn(session, project, user, thread)
+    conversation = await seed_master_run_turn(session, project, user, thread)
     conversation.intent_snapshot = {"intent": "conversation"}
     await session.flush()
     watched = (
@@ -254,17 +150,17 @@ async def test_confirmed_film_plan_reads_are_bounded_and_do_not_bind_or_execute(
 
 
 async def test_confirmed_film_plan_old_reference_never_switches_to_replacement(session):
-    project, user, thread = await _seed(session)
-    origin = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session)
+    origin = await seed_master_run_turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
-    old, _, _ = await _confirmed_plan_for_read(
+    old, _, _ = await seed_confirmed_film_plan(
         session, project=project, user=user, thread=thread, run=run,
     )
     directory = await service.read_confirmed_film_plan(
         run.id, thread_id=thread.id, model_resolution={}, content_bytes=512,
     )
-    new, _, _ = await _confirmed_plan_for_read(
+    new, _, _ = await seed_confirmed_film_plan(
         session, project=project, user=user, thread=thread, run=run, revision=2, title="新方案",
     )
     run.revision += 1
@@ -297,11 +193,11 @@ async def test_confirmed_film_plan_old_reference_never_switches_to_replacement(s
     "owner", "project", "thread", "plan", "hash", "revision", "pending", "body",
 ])
 async def test_confirmed_film_plan_read_refuses_wrong_identity(session, mismatch):
-    project, user, thread = await _seed(session)
-    origin = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session)
+    origin = await seed_master_run_turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
-    plan, _, decision = await _confirmed_plan_for_read(
+    plan, _, decision = await seed_confirmed_film_plan(
         session, project=project, user=user, thread=thread, run=run,
     )
     directory = await service.read_confirmed_film_plan(
@@ -311,7 +207,7 @@ async def test_confirmed_film_plan_read_refuses_wrong_identity(session, mismatch
     # restore that original request scope before exercising its denial paths.
     selected_workspace = session.info.pop("selected_workspace_id")
     try:
-        other_project, other_user, _ = await _seed(session)
+        other_project, other_user, _ = await seed_master_run_project(session)
     finally:
         session.info["selected_workspace_id"] = selected_workspace
     read_thread = thread.id
@@ -342,11 +238,11 @@ async def test_confirmed_film_plan_read_refuses_wrong_identity(session, mismatch
 
 
 async def test_confirmed_film_plan_checks_source_permission_before_every_page(session, monkeypatch):
-    project, user, thread = await _seed(session)
-    origin = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session)
+    origin = await seed_master_run_turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
-    await _confirmed_plan_for_read(
+    await seed_confirmed_film_plan(
         session, project=project, user=user, thread=thread, run=run,
     )
     resolution = {"model_id": "exact-text-model", "connection_revision_id": str(uuid4())}
@@ -380,11 +276,11 @@ async def test_confirmed_film_plan_checks_source_permission_before_every_page(se
 
 
 async def test_confirmed_film_plan_does_not_infer_missing_historical_sources(session):
-    project, user, thread = await _seed(session)
-    origin = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session)
+    origin = await seed_master_run_turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=origin.id, goal="拍灯会短片")
-    plan, _, decision = await _confirmed_plan_for_read(
+    plan, _, decision = await seed_confirmed_film_plan(
         session, project=project, user=user, thread=thread, run=run,
     )
     plan.plan_data = {key: value for key, value in plan.plan_data.items() if key != "source_basis"}
@@ -407,8 +303,8 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     )
     from app.director.master_runs import pending_film_basis
 
-    project, user, thread = await _seed(session, work_type="single_comic")
-    turn = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session, work_type="single_comic")
+    turn = await seed_master_run_turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="拍灯会短片")
     film = CompleteFilmPlanInput.model_validate({
@@ -512,7 +408,7 @@ async def test_complete_film_requires_exact_source_confirmation_and_preserves_pa
     assert candidate.plan_data["supersedes_plan_id"] == str(new_plan.id)
     assert run.current_plan_id == new_plan.id and run.desired_state == "pause"
 
-    revision_turn = await _turn(session, project, user, thread)
+    revision_turn = await seed_master_run_turn(session, project, user, thread)
     revision_turn.master_run_id, revision_turn.plan_revision = run.id, new_plan.revision
     pending_base, accepted_base = await service.film_revision_bases(run)
     assert pending_base.kind == "pending" and accepted_base.kind == "accepted"
@@ -551,8 +447,8 @@ async def test_whole_film_authoring_inherits_the_exact_pending_source_basis(
     from app.director.master_runs import pending_film_basis
     from app.shared.production_source_evidence import MediaContextSourceGrant
 
-    project, actor, thread = await _seed(session, work_type="single_comic")
-    origin = await _turn(session, project, actor, thread)
+    project, actor, thread = await seed_master_run_project(session, work_type="single_comic")
+    origin = await seed_master_run_turn(session, project, actor, thread)
     origin.intent_snapshot = {
         "intent": "create_goal", "vision": {"source_revisions": ["protected"]},
     }
@@ -622,7 +518,7 @@ async def test_whole_film_authoring_inherits_the_exact_pending_source_basis(
         await service.propose_complete_film_for_run(**request, base=first_base)
     assert stale_base.value.details["code"] == "MASTER_RUN_PLAN_STALE"
 
-    revise = await _turn(session, project, actor, thread)
+    revise = await seed_master_run_turn(session, project, actor, thread)
     revise.master_run_id = run.id
     revise.intent_snapshot = {
         "intent": "revise_goal", "pending_film_basis": pending_film_basis(run, manual),
@@ -661,8 +557,8 @@ async def test_film_candidate_and_apply_verify_the_same_media_context_grant(
     )
     from app.shared.production_source_evidence import MediaContextSourceGrant
 
-    project, actor, thread = await _seed(session, work_type="single_comic")
-    turn = await _turn(session, project, actor, thread)
+    project, actor, thread = await seed_master_run_project(session, work_type="single_comic")
+    turn = await seed_master_run_turn(session, project, actor, thread)
     turn.intent_snapshot = {"intent": "create_goal", "research": {"fixture": "approved file"}}
     sources = direct_source_basis(turn, "research")
     service = MasterRunService(session, actor=actor, project=project)
@@ -839,8 +735,8 @@ def test_complete_film_accepts_existing_timeline_scope_without_subtitles():
 async def test_agent_film_plan_cannot_exceed_declared_new_provider_limit(session: AsyncSession):
     from app.director.agent_proposals import DeliveryPlanProposalInput
 
-    project, user, thread = await _seed(session, work_type="single_comic")
-    turn = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session, work_type="single_comic")
+    turn = await seed_master_run_turn(session, project, user, thread)
     service = MasterRunService(session, actor=user, project=project)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="画桥")
     outline = {"title": "桥", "episodes": [{
@@ -1034,8 +930,8 @@ async def test_formal_revision_is_frozen_until_the_existing_story_flow_applies(
         update_shot_canvas,
     )
 
-    project, owner, thread = await _seed(session)
-    turn = await _turn(session, project, owner, thread)
+    project, owner, thread = await seed_master_run_project(session)
+    turn = await seed_master_run_turn(session, project, owner, thread)
     service = MasterRunService(session, actor=owner, project=project)
     flows, proposals = service._flows(), ProposalService(session, actor=owner)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="交付两集灯会")
@@ -1165,8 +1061,8 @@ async def test_formal_revision_is_frozen_until_the_existing_story_flow_applies(
 async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
-    project, user, thread = await _seed(session)
-    turn = await _turn(session, project, user, thread)
+    project, user, thread = await seed_master_run_project(session)
+    turn = await seed_master_run_turn(session, project, user, thread)
     scope = MasterRunService(
         session, actor=user, project=project, run_production=ProductionRunFacts(session),
     )
@@ -1323,26 +1219,6 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
     assert (await flows.complete_film_receipts(first.id))["queue_export"]["story"] == first_story
 
 
-def _plan(run: DirectorMasterRun, **overrides) -> dict[str, object]:
-    current_plan = overrides.pop("current_plan", None)
-    data: dict[str, object] = {
-        "goal": run.goal,
-        "flows": [],
-        "dependencies": [],
-        "completion": [{"rule_id": "all_required_steps_succeeded"}],
-        "input_versions": {"research": 1},
-        "limits": {"max_model_calls": 4, "max_steps": 6},
-        "decision_basis": {
-            "expected_run_revision": run.revision,
-            "expected_control_epoch": run.control_epoch,
-            "current_plan_id": str(run.current_plan_id) if run.current_plan_id else None,
-            "current_plan_revision": current_plan.revision if current_plan else None,
-        },
-    }
-    data.update(overrides)
-    return data
-
-
 @pytest.mark.parametrize("completion", [
     [],
     [{"rule_id": "all_required_steps_succeeded", "satisfied": True}],
@@ -1401,20 +1277,20 @@ def test_plan_writer_refuses_retired_film_rules_or_definitions(completion, flows
 
 
 async def test_only_a_thread_bound_agent_turn_can_originate_one_goal(session: AsyncSession):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
-    workflow_turn = await _turn(session, project, user, thread, kind="workflow")
+    workflow_turn = await seed_master_run_turn(session, project, user, thread, kind="workflow")
     with pytest.raises(ValidationAppError) as refused:
         await service.create_for_origin_turn(turn_id=workflow_turn.id, goal="研究古城")
     assert refused.value.details["code"] == "MASTER_RUN_ORIGIN_KIND"
-    threadless = await _turn(session, project, user, thread, thread_id=None)
+    threadless = await seed_master_run_turn(session, project, user, thread, thread_id=None)
     threadless.thread_id = None
     await session.flush()
     with pytest.raises(ValidationAppError):
         await service.create_for_origin_turn(turn_id=threadless.id, goal="研究古城")
     assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 0
 
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     turn.request_summary = {"request": {"intent": "create_goal", "content": "整理古城灯会资料"}}
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="  整理古城灯会资料  ")
     assert run.goal == "整理古城灯会资料"
@@ -1431,19 +1307,19 @@ async def test_only_a_thread_bound_agent_turn_can_originate_one_goal(session: As
         await service.create_for_origin_turn(turn_id=turn.id, goal="调整后的古城任务")
     assert rebound.value.details["code"] == "MASTER_RUN_ORIGIN_REBOUND"
     # Ordinary conversation (a turn without create_goal) never creates a run.
-    await _turn(session, project, user, thread)
+    await seed_master_run_turn(session, project, user, thread)
     assert await session.scalar(select(func.count(DirectorMasterRun.id))) == 1
 
 
 async def test_plan_candidates_are_immutable_hash_deduplicated_and_do_not_advance_the_run(
     session: AsyncSession,
 ):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="拍一支灯会宣传片")
-    proposal = await _plan_proposal(session, project, user, thread)
-    basis = _plan(run)
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
+    basis = master_plan_payload(run)
     plan = await service.append_plan(
         run_id=run.id, proposal_id=proposal.id, plan_data=basis, created_by_turn_id=turn.id,
     )
@@ -1461,18 +1337,18 @@ async def test_plan_candidates_are_immutable_hash_deduplicated_and_do_not_advanc
         run_id=run.id, proposal_id=proposal.id, plan_data=basis,
     )).id == plan.id
     # A stale basis (a different revision isn't observed state) is refused.
-    stale = _plan(refreshed)
+    stale = master_plan_payload(refreshed)
     stale["decision_basis"]["expected_run_revision"] = 99
     with pytest.raises(ConflictError) as refused:
         await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=stale)
     assert refused.value.details["code"] == "MASTER_RUN_PLAN_STALE"
     # Unknown top-level fields are rejected instead of silently stored.
-    broken = _plan(refreshed)
+    broken = master_plan_payload(refreshed)
     broken["freeform_sql"] = "select 1"
     with pytest.raises(ValidationAppError):
         await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=broken)
     # The decision reference must be this project's typed plan item.
-    other_proposal = await _plan_proposal(session, project, user, thread)
+    other_proposal = await seed_master_run_plan_proposal(session, project, user, thread)
     session.add(DirectorProposalItem(
         proposal_id=other_proposal.id, project_id=project.id,
         command="story.upsert_episode", status="pending", payload={},
@@ -1480,7 +1356,7 @@ async def test_plan_candidates_are_immutable_hash_deduplicated_and_do_not_advanc
     await session.flush()
     with pytest.raises(ValidationAppError):
         await service.append_plan(
-            run_id=run.id, proposal_id=other_proposal.id, plan_data=_plan(refreshed),
+            run_id=run.id, proposal_id=other_proposal.id, plan_data=master_plan_payload(refreshed),
         )
     events = list(await session.scalars(select(EventLog)))
     assert any(
@@ -1492,12 +1368,14 @@ async def test_plan_candidates_are_immutable_hash_deduplicated_and_do_not_advanc
 
 
 async def test_plan_apply_advances_pointer_epoch_and_revision_with_cas(session: AsyncSession):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="拍一支灯会宣传片")
-    proposal = await _plan_proposal(session, project, user, thread)
-    plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
+    plan = await service.append_plan(
+        run_id=run.id, proposal_id=proposal.id, plan_data=master_plan_payload(run),
+    )
     await session.refresh(run)
     assert await service.apply_plan(
         decision_ref=plan.decision_ref, expected_plan_hash=plan.plan_hash,
@@ -1521,9 +1399,11 @@ async def test_plan_apply_advances_pointer_epoch_and_revision_with_cas(session: 
     assert stale_epoch.value.details["code"] == "MASTER_RUN_EPOCH_CONFLICT"
     # A later accepted plan may replace the pointer, but never move it backwards.
     # Each candidate plan owns exactly one typed decision item (UNIQUE decision_ref).
-    second_proposal = await _plan_proposal(session, project, user, thread)
+    second_proposal = await seed_master_run_plan_proposal(session, project, user, thread)
     second = await service.append_plan(
-        run_id=run.id, proposal_id=second_proposal.id, plan_data=_plan(run, current_plan=plan),
+        run_id=run.id, proposal_id=second_proposal.id, plan_data=master_plan_payload(
+            run, current_plan=plan,
+        ),
     )
     assert second.revision == 2
     await service.apply_plan(
@@ -1541,12 +1421,14 @@ async def test_plan_apply_advances_pointer_epoch_and_revision_with_cas(session: 
 
 
 async def test_confirmation_rechecks_content_when_both_hash_fields_agree(session: AsyncSession):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="核对保存的候选")
-    proposal = await _plan_proposal(session, project, user, thread)
-    plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
+    plan = await service.append_plan(
+        run_id=run.id, proposal_id=proposal.id, plan_data=master_plan_payload(run),
+    )
     # Simulate an inconsistent saved snapshot in the isolated SQLite fixture.
     plan.plan_data = {**plan.plan_data, "limits": {"max_steps": 99}}
     await session.flush()
@@ -1562,12 +1444,14 @@ async def test_confirmation_rechecks_content_when_both_hash_fields_agree(session
 async def test_planned_dispatch_fences_pending_pause_resume_and_changed_project(
     session: AsyncSession,
 ) -> None:
-    project, actor, thread = await _seed(session)
+    project, actor, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=actor, project=project)
-    turn = await _turn(session, project, actor, thread)
+    turn = await seed_master_run_turn(session, project, actor, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="完成一条批准的制作任务")
-    proposal = await _plan_proposal(session, project, actor, thread)
-    plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
+    proposal = await seed_master_run_plan_proposal(session, project, actor, thread)
+    plan = await service.append_plan(
+        run_id=run.id, proposal_id=proposal.id, plan_data=master_plan_payload(run),
+    )
     scope = PlannedExecution(
         project_id=project.id,
         workspace_id=project.workspace_id,
@@ -1614,14 +1498,16 @@ async def test_planned_dispatch_fences_pending_pause_resume_and_changed_project(
 
 
 async def test_cancel_requests_only_original_accepted_production(session: AsyncSession) -> None:
-    project, actor, thread = await _seed(session)
+    project, actor, thread = await seed_master_run_project(session)
     service = MasterRunService(
         session, actor=actor, project=project, run_production=ProductionRunFacts(session),
     )
-    turn = await _turn(session, project, actor, thread)
+    turn = await seed_master_run_turn(session, project, actor, thread)
     goal = await service.create_for_origin_turn(turn_id=turn.id, goal="制作办公室宣传片")
-    proposal = await _plan_proposal(session, project, actor, thread)
-    plan = await service.append_plan(run_id=goal.id, proposal_id=proposal.id, plan_data=_plan(goal))
+    proposal = await seed_master_run_plan_proposal(session, project, actor, thread)
+    plan = await service.append_plan(
+        run_id=goal.id, proposal_id=proposal.id, plan_data=master_plan_payload(goal),
+    )
     await service.apply_plan(
         run_id=goal.id, plan_id=plan.id, decision_ref=plan.decision_ref,
         expected_plan_hash=plan.plan_hash, expected_revision=1, expected_control_epoch=0,
@@ -1723,12 +1609,14 @@ async def test_cancel_requests_only_original_accepted_production(session: AsyncS
 async def test_film_slot_reads_original_execution_before_attempt_observation(
     session: AsyncSession, node_status: str, operation_status: str | None, blocks_slot: bool,
 ) -> None:
-    project, actor, thread = await _seed(session)
+    project, actor, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=actor, project=project)
-    turn = await _turn(session, project, actor, thread)
+    turn = await seed_master_run_turn(session, project, actor, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="修订镜头")
-    proposal = await _plan_proposal(session, project, actor, thread)
-    plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
+    proposal = await seed_master_run_plan_proposal(session, project, actor, thread)
+    plan = await service.append_plan(
+        run_id=run.id, proposal_id=proposal.id, plan_data=master_plan_payload(run),
+    )
     graphs = GraphService(session)
     graph = await graphs.create_graph(
         project_id=project.id, scope_type="project", scope_entity_id=project.id,
@@ -1794,7 +1682,7 @@ async def test_film_slot_reads_original_execution_before_attempt_observation(
         )
         session.add(operation)
     await session.flush()
-    next_turn = await _turn(session, project, actor, thread)
+    next_turn = await seed_master_run_turn(session, project, actor, thread)
     next_run = await service.create_for_origin_turn(turn_id=next_turn.id, goal="后续镜头修订")
     scope = {"project_id": project.id, "run_id": next_run.id, "episode_number": 1,
              "generation_key": "new-video", "shot_id": shot_id}
@@ -1822,9 +1710,9 @@ async def test_film_slot_reads_original_execution_before_attempt_observation(
 async def test_control_receipts_are_idempotent_and_state_machine_stays_closed(
     session: AsyncSession,
 ):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="整理古城资料")
 
     paused = await service.control(run_id=run.id, operation="pause", expected_revision=1)
@@ -1885,14 +1773,16 @@ async def test_control_receipts_are_idempotent_and_state_machine_stays_closed(
 async def test_non_delivery_plan_and_historical_verification_do_not_start_a_check(
     session: AsyncSession,
 ):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="整理古城资料")
     with pytest.raises(ValidationAppError):
         await service.control(run_id=run.id, operation="verify", expected_revision=1)
-    proposal = await _plan_proposal(session, project, user, thread)
-    plan = await service.append_plan(run_id=run.id, proposal_id=proposal.id, plan_data=_plan(run))
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
+    plan = await service.append_plan(
+        run_id=run.id, proposal_id=proposal.id, plan_data=master_plan_payload(run),
+    )
     await session.refresh(run)
     await service.apply_plan(
         decision_ref=plan.decision_ref, expected_plan_hash=plan.plan_hash,
@@ -1920,11 +1810,11 @@ async def test_non_delivery_plan_and_historical_verification_do_not_start_a_chec
 
 
 async def test_unknown_run_and_plan_are_project_scoped(session: AsyncSession):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     service = MasterRunService(session, actor=user, project=project)
     with pytest.raises(NotFoundError):
         await service.get(uuid4())
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="整理古城资料")
     with pytest.raises(NotFoundError):
         await service.get_plan(run.id, uuid4())

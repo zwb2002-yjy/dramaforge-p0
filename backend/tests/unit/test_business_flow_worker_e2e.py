@@ -20,7 +20,11 @@ from app.shared.model_registry import load_all_models
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_business_flows import _flow, _plan, _specs
-from test_master_runs import _plan_proposal, _seed, _turn
+from tests.fixtures.director_master_runs import (
+    seed_master_run_plan_proposal,
+    seed_master_run_project,
+    seed_master_run_turn,
+)
 
 
 async def _run_project_asset_audit(
@@ -35,7 +39,7 @@ async def _run_project_asset_audit(
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session:
-            project, user, thread = await _seed(session)
+            project, user, thread = await seed_master_run_project(session)
             session.info["selected_workspace_id"] = project.workspace_id
             asset = Asset(project_id=project.id, kind="character", name="Hero", version=1)
             session.add(asset)
@@ -55,9 +59,9 @@ async def _run_project_asset_audit(
             service = MasterRunService(
                 session, actor=user, project=project, flow_registry=DEFAULT_DEFINITIONS
             )
-            turn = await _turn(session, project, user, thread)
+            turn = await seed_master_run_turn(session, project, user, thread)
             run = await service.create_for_origin_turn(turn_id=turn.id, goal="audit")
-            proposal = await _plan_proposal(session, project, user, thread)
+            proposal = await seed_master_run_plan_proposal(session, project, user, thread)
             plan = await service.append_plan(
                 run_id=run.id,
                 proposal_id=proposal.id,
@@ -121,7 +125,7 @@ async def test_domain_flow_replans_after_a_failed_instance() -> None:
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session:
-            project, user, thread = await _seed(session)
+            project, user, thread = await seed_master_run_project(session)
             session.info["selected_workspace_id"] = project.workspace_id
             asset = Asset(project_id=project.id, kind="character", name="Hero", version=1)
             session.add(asset)
@@ -141,9 +145,9 @@ async def test_domain_flow_replans_after_a_failed_instance() -> None:
             service = MasterRunService(
                 session, actor=user, project=project, flow_registry=DEFAULT_DEFINITIONS
             )
-            turn = await _turn(session, project, user, thread)
+            turn = await seed_master_run_turn(session, project, user, thread)
             run = await service.create_for_origin_turn(turn_id=turn.id, goal="audit")
-            proposal = await _plan_proposal(session, project, user, thread)
+            proposal = await seed_master_run_plan_proposal(session, project, user, thread)
             first_plan = await service.append_plan(
                 run_id=run.id,
                 proposal_id=proposal.id,
@@ -175,7 +179,7 @@ async def test_domain_flow_replans_after_a_failed_instance() -> None:
             project = await session.get(type(project), project.id)
             user = await session.get(type(user), user.id)
             run = await session.get(type(run), run.id)
-            proposal = await _plan_proposal(session, project, user, thread)
+            proposal = await seed_master_run_plan_proposal(session, project, user, thread)
             service = MasterRunService(
                 session, actor=user, project=project, flow_registry=DEFAULT_DEFINITIONS
             )

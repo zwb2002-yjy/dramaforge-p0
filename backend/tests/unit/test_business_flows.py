@@ -28,7 +28,11 @@ from app.shared.errors import ConflictError, ValidationAppError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from test_master_runs import _plan_proposal, _seed, _turn
+from tests.fixtures.director_master_runs import (
+    seed_master_run_plan_proposal,
+    seed_master_run_project,
+    seed_master_run_turn,
+)
 
 PROBE = BusinessFlowDefinition(
     flow_key="probe_flow",
@@ -159,12 +163,12 @@ async def _run_with_plan(
     flows: list[dict[str, object]] | None = None,
     registry: BusinessFlowDefinitionRegistry = REGISTRY,
 ):
-    project, user, thread = await _seed(session)
+    project, user, thread = await seed_master_run_project(session)
     specs = _specs(project, flows or [_flow()])
     service = MasterRunService(session, actor=user, project=project, flow_registry=registry)
-    turn = await _turn(session, project, user, thread)
+    turn = await seed_master_run_turn(session, project, user, thread)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="整理古城资料")
-    proposal = await _plan_proposal(session, project, user, thread)
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
     plan = await service.append_plan(
         run_id=run.id,
         proposal_id=proposal.id,
@@ -442,7 +446,7 @@ async def test_new_plan_requires_dispositions_and_retains_only_identical_flows(
     instance = await session.scalar(select(DirectorBusinessFlowInstance))
     assert instance is not None
     await session.refresh(run)
-    proposal = await _plan_proposal(session, project, user, thread)
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
     missing = await service.append_plan(
         run_id=run.id,
         proposal_id=proposal.id,
@@ -468,7 +472,7 @@ async def test_new_plan_requires_dispositions_and_retains_only_identical_flows(
     instance = await session.scalar(select(DirectorBusinessFlowInstance))
     assert instance is not None
     await session.refresh(run)
-    proposal = await _plan_proposal(session, project, user, thread)
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
     retained = await service.append_plan(
         run_id=run.id,
         proposal_id=proposal.id,
@@ -491,7 +495,7 @@ async def test_new_plan_requires_dispositions_and_retains_only_identical_flows(
     assert instance.status == "pending"
     # Retain is refused once the frozen input changed.
     await session.refresh(run)
-    proposal = await _plan_proposal(session, project, user, thread)
+    proposal = await seed_master_run_plan_proposal(session, project, user, thread)
     changed = await service.append_plan(
         run_id=run.id,
         proposal_id=proposal.id,
@@ -631,7 +635,7 @@ async def test_worker_executor_maps_tool_receipts_and_failures(
     from app.director.business_flow_worker import ToolFlowActionExecutor
     from app.shared.errors import ValidationAppError
 
-    project, user, _thread = await _seed(session)
+    project, user, _thread = await seed_master_run_project(session)
     executor = ToolFlowActionExecutor(
         lambda: session,
         actor_id=user.id,
@@ -699,7 +703,7 @@ async def test_dispatch_skips_a_retired_page_and_reaches_the_next_current_flow(
     service, project, user, thread, _run, _plan_row = await _run_with_plan(session)
     current = await session.scalar(select(DirectorBusinessFlowInstance))
     assert current is not None
-    origin = await _turn(session, project, user, thread)
+    origin = await seed_master_run_turn(session, project, user, thread)
     retired_run = await service.create_for_origin_turn(turn_id=origin.id, goal="历史影视计划")
     retired_plan, _ = await seed_persisted_plan(
         session, retired_run, origin, definition_key="story_development_v1",

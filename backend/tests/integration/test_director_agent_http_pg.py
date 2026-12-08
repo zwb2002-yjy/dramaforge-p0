@@ -1377,7 +1377,7 @@ async def test_real_auth_csrf_and_selected_workspace_block_agent_before_transpor
 async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_agent):
     from app.director.assistant_models import DirectorThread
     from app.director.film_revision import FilmPlanSectionInput
-    from tests.unit.test_master_runs import _confirmed_plan_for_read, _turn
+    from tests.fixtures.director_master_runs import seed_confirmed_film_plan, seed_master_run_turn
 
     agent = http_agent
     thread_id = UUID(await _open_thread(agent, project_scope=True))
@@ -1385,10 +1385,10 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
         actor, project = await _agent_scope(agent, session)
         thread = await session.get(DirectorThread, thread_id)
         assert thread is not None
-        origin = await _turn(session, project, actor, thread)
+        origin = await seed_master_run_turn(session, project, actor, thread)
         service = MasterRunService(session, actor=actor, project=project)
         run = await service.create_for_origin_turn(turn_id=origin.id, goal="查看已确认方案")
-        original, film, _ = await _confirmed_plan_for_read(
+        original, film, _ = await seed_confirmed_film_plan(
             session, project=project, user=actor, thread=thread, run=run,
         )
         await session.commit()
@@ -1397,7 +1397,7 @@ async def test_confirmed_plan_read_keeps_original_identity_under_pg_rls(http_age
             run.id, thread_id=thread_id, model_resolution={}, content_bytes=512,
         )
         assert directory.page.base.plan_id == original.id
-        await _confirmed_plan_for_read(
+        await seed_confirmed_film_plan(
             session, project=project, user=actor, thread=thread, run=run,
             revision=2, title="后来的方案",
         )

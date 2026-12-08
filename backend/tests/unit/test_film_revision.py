@@ -42,10 +42,10 @@ async def test_approved_story_updates_write_only_changed_fields_and_preserve_ori
     from app.shared.story_provenance import StoryEntityVersion
     from app.workers.complete_film import execute_complete_film_step
     from sqlalchemy import func, select
-    from tests.unit.test_master_runs import _seed, _turn
+    from tests.fixtures.director_master_runs import seed_master_run_project, seed_master_run_turn
 
-    project, actor, thread = await _seed(session)
-    origin = await _turn(session, project, actor, thread)
+    project, actor, thread = await seed_master_run_project(session)
+    origin = await seed_master_run_turn(session, project, actor, thread)
     planner = MasterRunService(session, actor=actor, project=project)
     run = await planner.create_for_origin_turn(turn_id=origin.id, goal="修改两集中的指定镜头")
 
@@ -108,7 +108,7 @@ async def test_approved_story_updates_write_only_changed_fields_and_preserve_ori
             }),
         )
         plan_input = CompleteFilmPlanInput.model_validate(current.plan_data["complete_film"])
-        turn = await _turn(session, project, actor, thread)
+        turn = await seed_master_run_turn(session, project, actor, thread)
         turn.master_run_id, turn.plan_revision = run.id, current.revision
         turn.intent_snapshot = {
             "intent": "revise_goal", "pending_film_basis": pending_film_basis(run, None),

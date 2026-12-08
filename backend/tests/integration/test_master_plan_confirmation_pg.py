@@ -15,7 +15,11 @@ from sqlalchemy import func, select
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-from tests.unit.test_master_runs import _plan, _plan_proposal, _turn
+from tests.fixtures.director_master_runs import (
+    master_plan_payload,
+    seed_master_run_plan_proposal,
+    seed_master_run_turn,
+)
 
 
 @pytest.mark.parametrize(
@@ -56,10 +60,10 @@ async def test_confirm_frozen_master_plan_via_authenticated_apply(http_agent, ca
         )
         db.add(thread)
         await db.flush()
-        turn = await _turn(db, project, owner, thread)
+        turn = await seed_master_run_turn(db, project, owner, thread)
         service = MasterRunService(db, project=project, actor=owner)
         run = await service.create_for_origin_turn(turn_id=turn.id, goal="Fixture asset audit")
-        proposal = await _plan_proposal(db, project, owner, thread)
+        proposal = await seed_master_run_plan_proposal(db, project, owner, thread)
         turn.proposal_id = proposal.id
         flow = {
             "flow_key": "audit",
@@ -75,7 +79,7 @@ async def test_confirm_frozen_master_plan_via_authenticated_apply(http_agent, ca
         plan = await service.append_plan(
             run_id=run.id,
             proposal_id=proposal.id,
-            plan_data=_plan(run, flows=flows),
+            plan_data=master_plan_payload(run, flows=flows),
             created_by_turn_id=turn.id,
         )
         item = await db.get(DirectorProposalItem, plan.decision_ref)

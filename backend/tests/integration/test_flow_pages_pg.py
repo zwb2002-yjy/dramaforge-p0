@@ -12,7 +12,7 @@ from test_business_flows_pg import REGISTRY, _flow_spec, _plan
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
 from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-from tests.unit.test_master_runs import _plan_proposal, _turn
+from tests.fixtures.director_master_runs import seed_master_run_plan_proposal, seed_master_run_turn
 
 
 async def test_paged_steps_hide_raw_receipts_and_inaccessible_result_refs(http_agent):
@@ -29,8 +29,8 @@ async def test_paged_steps_hide_raw_receipts_and_inaccessible_result_refs(http_a
         db.info["selected_workspace_id"] = a.workspace_id
         actor, project = await db.get(User, owner), await db.get(Project, a.project_id)
         thread = await db.get(DirectorThread, UUID(created.json()["id"]))
-        turn = await _turn(db, project, actor, thread)
-        proposal = await _plan_proposal(db, project, actor, thread)
+        turn = await seed_master_run_turn(db, project, actor, thread)
+        proposal = await seed_master_run_plan_proposal(db, project, actor, thread)
         supervisor = MasterRunService(db, actor=actor, project=project, flow_registry=REGISTRY)
         run = await supervisor.create_for_origin_turn(turn_id=turn.id, goal="核对现有内容")
         plan = await supervisor.append_plan(

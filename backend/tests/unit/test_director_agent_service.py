@@ -541,17 +541,17 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
 async def test_plain_conversation_discovers_and_reads_original_confirmed_plan(agent_world):
     from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunControlReceipt
     from app.director.master_runs import MasterRunService
-    from tests.unit.test_master_runs import _confirmed_plan_for_read, _turn
+    from tests.fixtures.director_master_runs import seed_confirmed_film_plan, seed_master_run_turn
 
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
     async with world.factory() as session:
         project = await session.get(Project, world.service.project_id)
         actor = await session.get(User, world.service.actor_id)
-        origin = await _turn(session, project, actor, thread)
+        origin = await seed_master_run_turn(session, project, actor, thread)
         planner = MasterRunService(session, actor=actor, project=project)
         run = await planner.create_for_origin_turn(turn_id=origin.id, goal="PRIVATE goal text")
-        original, _, _ = await _confirmed_plan_for_read(
+        original, _, _ = await seed_confirmed_film_plan(
             session, project=project, user=actor, thread=thread, run=run,
         )
         origin.status = "completed"
@@ -577,7 +577,7 @@ async def test_plain_conversation_discovers_and_reads_original_confirmed_plan(ag
                     current = await session.get(DirectorMasterRun, run_id)
                     project = await session.get(Project, world.service.project_id)
                     actor = await session.get(User, world.service.actor_id)
-                    await _confirmed_plan_for_read(
+                    await seed_confirmed_film_plan(
                         session, project=project, user=actor, thread=thread, run=current,
                         revision=2, title="Replacement plan",
                     )

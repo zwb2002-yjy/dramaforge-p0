@@ -20,12 +20,12 @@ from app.director.proposal_service import PartialApplyInput, ProposalDecision, P
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.errors import ConflictError
 from sqlalchemy import func, select
-from test_master_runs import _seed, _turn
+from tests.fixtures.director_master_runs import seed_master_run_project, seed_master_run_turn
 
 
 async def test_batch_confirmation_binds_hash_cap_and_exact_current_preview(session, monkeypatch):
-    project, actor, thread = await _seed(session)
-    turn = await _turn(session, project, actor, thread)
+    project, actor, thread = await seed_master_run_project(session)
+    turn = await seed_master_run_turn(session, project, actor, thread)
     service = MasterRunService(session, actor=actor, project=project)
     run = await service.create_for_origin_turn(turn_id=turn.id, goal="补齐两个镜头的关键帧")
     episode = Episode(project_id=project.id, episode_number=1, title="灯会", synopsis="")
