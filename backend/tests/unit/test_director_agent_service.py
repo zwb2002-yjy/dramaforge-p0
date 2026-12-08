@@ -867,7 +867,7 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
     replayed, repeated = await replay(world, thread.id, request, model=model)
     assert repeated.turn_id == first.turn_id and replayed.turn_id == first.turn_id
     assert len(model.calls) == 1
-    for index in range(5):
+    for index in range(15):
         await submit(world, thread.id, AgentRequest(
             content=f"继续讨论第 {index} 项", request_key=f"memory-intervening-{index}",
         ), model=ScriptedModel(AgentModelResponse(text="可以继续。")))

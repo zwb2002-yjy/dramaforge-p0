@@ -767,6 +767,7 @@ def test_default_registry_carries_the_domain_flows() -> None:
         PROJECT_ASSET_AUDIT_V1,
         RESEARCH_IMPORT_V1,
         SCENE_PROMPT_REVIEW_V1,
+        SHOT_BATCH_PRODUCTION_V1,
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         SHOT_PROMPT_REVIEW_V1,
         SOURCE_EXTRACT_V1,
@@ -776,6 +777,7 @@ def test_default_registry_carries_the_domain_flows() -> None:
     registry = definition_registry()
     assert set(registry.keys()) == {
         SHOT_PROMPT_REVIEW_V1.flow_key,
+        SHOT_BATCH_PRODUCTION_V1.flow_key,
         SCENE_PROMPT_REVIEW_V1.flow_key,
         SHOT_MODEL_CONTRACT_REVIEW_V1.flow_key,
         PROJECT_ASSET_AUDIT_V1.flow_key,
@@ -787,6 +789,7 @@ def test_default_registry_carries_the_domain_flows() -> None:
     }
     for definition in (
         SHOT_PROMPT_REVIEW_V1,
+        SHOT_BATCH_PRODUCTION_V1,
         SCENE_PROMPT_REVIEW_V1,
         SHOT_MODEL_CONTRACT_REVIEW_V1,
         PROJECT_ASSET_AUDIT_V1,
