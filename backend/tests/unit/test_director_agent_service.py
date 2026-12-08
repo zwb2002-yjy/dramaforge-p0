@@ -898,7 +898,7 @@ async def test_soft_memory_invalid_updates_preserve_answer_and_forget_never_reve
     correction = ScriptedModel(_memory_reply("画风讨论记录已更新。", [
         _note("preference", "current_user", "画风改成明快", replaces=[style_id]),
     ]))
-    await submit(world, thread.id, AgentRequest(
+    corrected = await submit(world, thread.id, AgentRequest(
         content="画风改成明快", request_key="memory-correct",
     ), model=correction)
     forget = ScriptedModel(_memory_reply("已移除这条讨论限制。", forget=[{
@@ -924,11 +924,31 @@ async def test_soft_memory_invalid_updates_preserve_answer_and_forget_never_reve
             DirectorMessage, UUID(turn.output_snapshot["assistant_message_id"]),
         )
         assert response.content == "正常回答仍然保留。" and not response.metadata_json
-    next_model = ScriptedModel(AgentModelResponse(text="继续讨论。"))
-    await submit(world, thread.id, AgentRequest(
+    next_model = ScriptedModel(
+        AgentModelResponse(tool_calls=[
+            AgentToolCall(
+                name="history_search", call_id="forgotten", arguments={"query": "不要夸张旁白"},
+            ),
+            AgentToolCall(
+                name="history_search", call_id="retained", arguments={"query": "画风改成明快"},
+            ),
+        ]),
+        AgentModelResponse(text="继续讨论。"),
+    )
+    recalled = await submit(world, thread.id, AgentRequest(
         content="查看讨论记录", request_key="memory-final",
     ), model=next_model)
+    assert recalled.status == "completed"
     assert [item["quotes"] for item in _visible_memory(next_model)["items"]] == [["画风改成明快"]]
+    receipts = {
+        message.tool_call_id: json.loads(message.content)
+        for message in next_model.calls[1]["messages"] if message.role == "tool"
+    }
+    assert receipts["forgotten"]["ok"] and receipts["forgotten"]["data"]["hits"] == []
+    assert receipts["retained"]["ok"]
+    [retained] = receipts["retained"]["data"]["hits"]
+    assert retained["turn_id"] == str(corrected.turn_id)
+    assert retained["role"] == "user" and retained["excerpt"] == "画风改成明快"
     page = await world.service.read_thread(thread.id)
     assert page["memory"].forgotten_in_last_update == 1
     assert [item.quotes for item in page["memory"].items] == [["画风改成明快"]]
