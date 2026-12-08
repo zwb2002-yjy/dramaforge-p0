@@ -1,26 +1,8 @@
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterContextProvider,
-} from "@tanstack/react-router";
-import type { ReactElement } from "react";
-import { fireEvent, render as renderView, screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { ProductionMonitor } from "../../src/features/production/ProductionMonitor";
-
-function render(ui: ReactElement) {
-  const router = createRouter({
-    routeTree: createRootRoute(),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
-  });
-  return renderView(ui, {
-    wrapper: ({ children }) => (
-      <RouterContextProvider router={router}>{children}</RouterContextProvider>
-    ),
-  });
-}
+import { renderWithRouter as render } from "./renderWithRouter";
 
 const scenes = [
   {
@@ -135,7 +117,7 @@ describe("ProductionMonitor", () => {
     const sceneLinks = within(screen.getByTestId("monitor-scene-table")).getAllByRole("link");
     expect(sceneLinks).toHaveLength(2);
     expect(sceneLinks[0]).toHaveTextContent("1.1 · 雨夜街口");
-    expect(sceneLinks[0].getAttribute("href")).toContain("/projects/project-1/scenes/scene-1");
+    expect(sceneLinks[0]).toHaveAttribute("href", "/projects/project-1?sceneId=scene-1");
     expect(screen.queryByText("进入")).not.toBeInTheDocument();
     expect(screen.queryByTestId("shot-timeline")).not.toBeInTheDocument();
   });
@@ -217,7 +199,7 @@ it("offers a next step for a zero-risk scene missing one formal video", () => {
   );
   expect(screen.getByRole("link", { name: "继续制作" })).toHaveAttribute(
     "href",
-    "/projects/project-1/scenes/scene-1",
+    "/projects/project-1?sceneId=scene-1",
   );
   fireEvent.click(screen.getByRole("radio", { name: "未完成" }));
   expect(screen.getByTestId("monitor-scene-scene-1")).toBeInTheDocument();
@@ -249,7 +231,7 @@ it("only offers editing when every scene has formal products, including no empty
   );
   expect(screen.getByRole("link", { name: "进入剪辑" })).toHaveAttribute(
     "href",
-    "/projects/project-1/edit",
+    "/projects/project-1?tool=editing",
   );
   expect(screen.getByTestId("production-next-step")).not.toHaveTextContent("已导出成片");
   rerender(
@@ -263,7 +245,7 @@ it("only offers editing when every scene has formal products, including no empty
   expect(screen.getByTestId("production-next-step")).toHaveTextContent("先为场景添加镜头");
   expect(screen.getByRole("link", { name: "继续制作" })).toHaveAttribute(
     "href",
-    "/projects/project-1/scenes/scene-2",
+    "/projects/project-1?sceneId=scene-2",
   );
 });
 
@@ -281,7 +263,7 @@ it("prioritizes the scene with missing keyframes without guessing a shot from ag
   expect(screen.getByTestId("production-next-step")).toHaveTextContent("未确认正式关键帧");
   expect(screen.getByRole("link", { name: "继续制作" })).toHaveAttribute(
     "href",
-    "/projects/project-1/scenes/scene-2",
+    "/projects/project-1?sceneId=scene-2",
   );
 });
 
@@ -358,7 +340,7 @@ it("prioritizes risks and navigates to a known failed shot without treating coun
   expect(screen.getByTestId("production-next-step")).toHaveTextContent("有 1 个场景存在风险");
   expect(screen.getByRole("link", { name: "检查风险场景" })).toHaveAttribute(
     "href",
-    "/projects/project-1/scenes/scene-2?shotId=shot-1",
+    "/projects/project-1?sceneId=scene-2&shotId=shot-1",
   );
   expect(screen.getByTestId("stat-risks")).toHaveTextContent("2");
   expect(screen.getByTestId("stat-failed")).toHaveTextContent("1");

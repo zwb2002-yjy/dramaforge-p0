@@ -389,7 +389,7 @@ describe("RepairPlanPanel preview and confirmation gates", () => {
       screen.getByRole("link", { name: "审查本步候选" }).getAttribute("href")!,
       "http://localhost",
     );
-    expect(target.pathname).toBe(`/projects/${PROJECT_ID}/review`);
+    expect(target.pathname).toBe(`/projects/${PROJECT_ID}`);
     expect(Object.fromEntries(target.searchParams)).toEqual({
       shotId: SHOT_ID,
       artifactId: ARTIFACT_ID,
@@ -398,6 +398,7 @@ describe("RepairPlanPanel preview and confirmation gates", () => {
       repairRequestId: REPAIR_ID,
       repairStepId: FIRST_STEP.id,
       from: "review",
+      tool: "review",
     });
     expect(screen.getByTestId("repair-review-hint")).toHaveTextContent("修复尚未完成");
     expect(screen.queryByTestId("repair-preview-step")).not.toBeInTheDocument();
@@ -445,12 +446,19 @@ describe("RepairPlanPanel preview and confirmation gates", () => {
     expect(await screen.findByTestId("repair-feedback")).toHaveTextContent("无法预览本步");
     expect(screen.getByRole("link", { name: "前往分镜工作台修改镜头引用" })).toHaveAttribute(
       "href",
-      `/projects/${PROJECT_ID}/scenes`,
+      `/projects/${PROJECT_ID}?shotId=${SHOT_ID}`,
     );
-    expect(screen.getByRole("link", { name: "修改本项目模型配置" })).toHaveAttribute(
-      "href",
-      expect.stringContaining(`/settings/projects/${PROJECT_ID}?returnTo=`),
+    const modelSettings = new URL(
+      screen.getByRole("link", { name: "修改本项目模型配置" }).getAttribute("href")!,
+      "http://localhost",
     );
+    expect(modelSettings.pathname).toBe(`/projects/${PROJECT_ID}`);
+    expect(Object.fromEntries(modelSettings.searchParams)).toEqual({
+      tool: "review",
+      shotId: SHOT_ID,
+      settings: "models",
+      settingsProject: "true",
+    });
     expect(screen.queryByTestId("repair-execute-step")).not.toBeInTheDocument();
     expect(writes(server, "/steps")).toHaveLength(0);
   });
@@ -884,7 +892,7 @@ describe("RepairPlanPanel durable recovery and closure", () => {
     expect(screen.getByTestId("repair-abandon")).toBeDisabled();
     expect(screen.getByRole("link", { name: /生成任务.*取消入口/ })).toHaveAttribute(
       "href",
-      `/projects/${PROJECT_ID}/production`,
+      `/projects/${PROJECT_ID}?tool=production`,
     );
     fireEvent.click(screen.getByTestId("repair-close"));
     expect(onClose).toHaveBeenCalledOnce();

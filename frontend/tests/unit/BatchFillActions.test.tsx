@@ -1,13 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterContextProvider,
-} from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { renderWithRouter } from "./renderWithRouter";
 
 import { BatchFillActions } from "../../src/features/production/BatchFillActions";
 import { ProductionTodoQueue } from "../../src/features/production/ProductionTodoQueue";
@@ -58,18 +53,10 @@ function preview(stage: string, items: Item[], fingerprint = "a".repeat(64)) {
 function renderActions(
   content: ReactNode = <BatchFillActions projectId={PROJECT_ID} sceneId={SCENE_ID} />,
 ) {
-  const router = createRouter({
-    routeTree: createRootRoute(),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
-  });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <RouterContextProvider router={router}>
-      <QueryClientProvider client={client}>{content}</QueryClientProvider>
-    </RouterContextProvider>,
-  );
+  return renderWithRouter(<QueryClientProvider client={client}>{content}</QueryClientProvider>);
 }
 
 describe("BatchFillActions", () => {
@@ -99,10 +86,16 @@ describe("BatchFillActions", () => {
     );
     renderActions(<ProductionTodoQueue projectId={PROJECT_ID} />);
     const rejected = await screen.findByRole("link", { name: /镜头 1.*候选已被拒绝/ });
-    expect(rejected).toHaveAttribute("href", expect.stringContaining("tool=generate"));
+    const rejectedTarget = new URL(rejected.getAttribute("href")!, "http://localhost");
+    expect(rejectedTarget.pathname).toBe(`/projects/${PROJECT_ID}`);
+    expect(rejectedTarget.searchParams.get("tool")).toBe("production");
+    expect(rejectedTarget.searchParams.get("focus")).toBe("generate");
     const pending = await screen.findByRole("link", { name: /镜头 2.*候选待处理/ });
-    expect(pending).toHaveAttribute("href", expect.stringContaining("pending-artifact"));
-    expect(pending.getAttribute("href")).not.toContain("tool=generate");
+    const pendingTarget = new URL(pending.getAttribute("href")!, "http://localhost");
+    expect(pendingTarget.pathname).toBe(`/projects/${PROJECT_ID}`);
+    expect(pendingTarget.searchParams.get("tool")).toBe("review");
+    expect(pendingTarget.searchParams.get("artifactId")).toBe("pending-artifact");
+    expect(pendingTarget.searchParams.has("focus")).toBe(false);
   });
 
   it("shows fill counts and authorizes exactly the ready operations without money fields", async () => {
@@ -153,7 +146,10 @@ describe("BatchFillActions", () => {
     expect(within(dialog).getByText("审片已通过，待选正式版本")).toBeVisible();
     expect(within(dialog).getByText("候选已被拒绝，重新生成需单独发起")).toBeVisible();
     const regenerate = within(dialog).getByRole("link", { name: "重新生成镜头 8" });
-    expect(regenerate).toHaveAttribute("href", expect.stringContaining("tool=generate"));
+    const regenerateTarget = new URL(regenerate.getAttribute("href")!, "http://localhost");
+    expect(regenerateTarget.pathname).toBe(`/projects/${PROJECT_ID}`);
+    expect(regenerateTarget.searchParams.get("sceneId")).toBe(SCENE_ID);
+    expect(regenerateTarget.searchParams.get("focus")).toBe("generate");
     expect(writes).toHaveLength(0);
     expect(within(dialog).getByText("未选择模型")).toBeVisible();
     expect(within(dialog).getByRole("link", { name: "镜头 5" })).toBeVisible();

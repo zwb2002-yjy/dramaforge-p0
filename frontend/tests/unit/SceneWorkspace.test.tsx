@@ -1,7 +1,8 @@
 import { sliderValue } from "./sliderValue";
 import { findSelectOption, expectSelectValue, selectValue } from "./selectValue";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { renderWithRouter as render } from "./renderWithRouter";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";
@@ -207,11 +208,11 @@ describe("SceneWorkspace", () => {
     expect(screen.getByTestId("shot-execution-status")).toHaveAttribute("data-status", "completed");
     expect(screen.getByTestId("scene-edit-entry")).toHaveAttribute(
       "href",
-      "/projects/project-1/edit",
+      "/projects/project-1?tool=editing",
     );
     expect(screen.getByRole("link", { name: "返回全片分镜总览" })).toHaveAttribute(
       "href",
-      "/projects/project-1/scenes",
+      "/projects/project-1?tool=production&focus=structure",
     );
 
     // One inspector, organised around the Shot: no tool dock, no tab layers.

@@ -281,7 +281,11 @@ describe("ShotContinuityCompare", () => {
     expect(screen.getByTestId("continuity-annotation-success")).toBeInTheDocument();
     const reviewLink = screen.getByTestId("goto-review-board-link");
     expect(reviewLink).toBeInTheDocument();
-    expect(reviewLink.getAttribute("href")).toContain("/projects/p1/review");
+    const destination = new URL(reviewLink.getAttribute("href")!, "http://localhost");
+    expect(destination.pathname).toBe("/projects/p1");
+    expect(destination.searchParams.get("tool")).toBe("review");
+    expect(destination.searchParams.get("shotId")).toBe("shot-2");
+    expect(destination.searchParams.get("artifactId")).toBe("art-candidate-video-2");
 
     // Repair scope information is displayed
     expect(screen.getByText(/修复范围由模型能力决定/)).toBeInTheDocument();

@@ -1,7 +1,8 @@
 import { sliderValue } from "./sliderValue";
 import { findSelectOption, expectSelectValue, getSelectOption, selectValue } from "./selectValue";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { renderWithRouter as render } from "./renderWithRouter";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -163,7 +164,7 @@ describe("ShotVoiceSettings", () => {
       expect(await screen.findByText(notice)).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "配置项目语音模型" })).toHaveAttribute(
         "href",
-        "/settings/projects/project-1#project-voice-default",
+        "/projects/project-1?settings=models&settingsProject=true&settingsFocus=voice",
       );
       expect(
         screen.getByText(

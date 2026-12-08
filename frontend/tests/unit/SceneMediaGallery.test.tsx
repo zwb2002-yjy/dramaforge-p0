@@ -76,7 +76,7 @@ it("exposes all six shots, six frame actions and five playable videos without wr
   expect(screen.getByRole("button", { name: "播放视频 · 镜头 6" })).toBeDisabled();
   expect(screen.getByRole("link", { name: "编辑镜头 6" })).toHaveAttribute(
     "href",
-    "/projects/project-1/scenes/scene-1?shotId=shot-6",
+    "/projects/project-1?sceneId=scene-1&shotId=shot-6",
   );
   expect(fetch.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
 });
@@ -146,7 +146,7 @@ it("locates the sole missing Formal video among 34 shots without any write", asy
   expect(within(list).getAllByRole("listitem")).toHaveLength(1);
   expect(within(list).getByRole("link", { name: "编辑镜头 17" })).toHaveAttribute(
     "href",
-    "/projects/project-1/scenes/scene-1?shotId=shot-large-17",
+    "/projects/project-1?sceneId=scene-1&shotId=shot-large-17",
   );
   expect(within(list).getByText("正式画面：已选定")).toBeInTheDocument();
   expect(within(list).getByText("正式视频：未选定")).toBeInTheDocument();
@@ -161,6 +161,9 @@ it("provides a shot-scoped review link for Formal media without mutating Formal"
     );
   mount();
   const link = await screen.findByRole("link", { name: "审片镜头 1" });
-  expect(link).toHaveAttribute("href", "/projects/project-1/review?shotId=shot-1&from=scenes");
+  expect(link).toHaveAttribute(
+    "href",
+    "/projects/project-1?tool=review&sceneId=scene-1&shotId=shot-1&from=scene",
+  );
   expect(fetch.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
 });

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { renderWithRouter as render } from "./renderWithRouter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";
@@ -222,7 +223,7 @@ describe("Frontend Optimization Plan - Acceptance Criteria Verification", () => 
     vi.restoreAllMocks();
   });
 
-  it("AC 1: Project model settings keep a return link to the current canvas", async () => {
+  it("AC 1: Project model settings preserve the current canvas selection", async () => {
     mockWorkspaceApi(false);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -236,6 +237,7 @@ describe("Frontend Optimization Plan - Acceptance Criteria Verification", () => 
           initialShotId={SHOT_IMAGE_STAGE.id}
         />
       </QueryClientProvider>,
+      `/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_IMAGE_STAGE.id}`,
     );
 
     expect(await screen.findByTestId("scene-workspace")).toBeInTheDocument();
@@ -244,10 +246,13 @@ describe("Frontend Optimization Plan - Acceptance Criteria Verification", () => 
     const setup = await screen.findByRole("button", { name: "选择或更换模型" });
     expect(setup.tagName).toBe("A");
     const destination = new URL(setup.getAttribute("href") ?? "", "http://localhost");
-    expect(destination.pathname).toBe(`/settings/projects/${PROJECT_ID}`);
-    expect(destination.searchParams.get("returnTo")).toBe(
-      `/projects/${PROJECT_ID}/scenes/${SCENE_ID}?shotId=${SHOT_IMAGE_STAGE.id}`,
-    );
+    expect(destination.pathname).toBe(`/projects/${PROJECT_ID}`);
+    expect(Object.fromEntries(destination.searchParams)).toEqual({
+      sceneId: SCENE_ID,
+      shotId: SHOT_IMAGE_STAGE.id,
+      settings: "models",
+      settingsProject: "true",
+    });
     expect(screen.queryByTestId("model-settings-panel")).not.toBeInTheDocument();
     expect(screen.getByTestId("cinematic-canvas")).toHaveAttribute(
       "data-shot-id",

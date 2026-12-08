@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { renderWithRouter as render } from "./renderWithRouter";
 import { describe, expect, it, beforeEach, vi, afterEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";

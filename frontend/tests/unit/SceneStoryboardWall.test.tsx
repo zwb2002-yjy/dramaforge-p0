@@ -1,9 +1,9 @@
-import type { ElementType, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SceneStoryboardWall } from "../../src/features/scenes/SceneStoryboardWall";
+import { renderWithRouter as render } from "./renderWithRouter";
 
 const viewportEntries = new Map<Element, (visible: boolean) => void>();
 beforeEach(() => {
@@ -25,34 +25,6 @@ beforeEach(() => {
     },
   );
 });
-
-vi.mock("@tanstack/react-router", () => ({
-  createLink:
-    (Component: ElementType) =>
-    ({
-      to,
-      params,
-      children,
-      ...props
-    }: {
-      to: string;
-      params?: { projectId: string };
-      children: ReactNode;
-    }) => (
-      <Component {...props} href={params ? to.replace("$projectId", params.projectId) : to}>
-        {children}
-      </Component>
-    ),
-  Link: ({
-    to,
-    params,
-    children,
-  }: {
-    to: string;
-    params: { projectId: string };
-    children: ReactNode;
-  }) => <a href={to.replace("$projectId", params.projectId)}>{children}</a>,
-}));
 
 function json(body: unknown, status = 200) {
   return Promise.resolve(
@@ -215,7 +187,7 @@ describe("SceneStoryboardWall", () => {
     expect(screen.queryByTestId("scene-wall-loading")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "去写剧本" })).toHaveAttribute(
       "href",
-      "/projects/project-1/script",
+      "/projects/project-1?tool=script",
     );
   });
 
