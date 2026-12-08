@@ -73,3 +73,9 @@ into Grafana and select the Prometheus data source. The dashboard shows prompt c
 halt reasons, memory settlement and recall, and model token totals. Metrics contain counts
 and bounded status labels. Compaction and token totals use completed turns. The worker port
 defaults to disabled and Compose leaves it inside the network.
+
+## 镜头批量制作提案
+
+在项目目标对话中，导演可以建议同一制作阶段的一组现有镜头，并为每个镜头指定已存在的模型绑定。计划使用镜头已保存的提示词、参考和制作设置。预览冻结镜头版本、实际解析的模型、有效输出设置、计划指纹和编译指纹，并显示本次操作数和用户可授权的上限。
+
+Owner 在查看预览后明确确认该计划。确认前只保存待确认的提案与计划。确认在同一事务应用计划并建立登记的镜头 BusinessFlow，每个流程最多受理一个原生产命令。开始提交前校验当前计划、确认项、控制代次、项目和镜头版本以及冻结的编译结果。变更后须重新预览。已受理流程只观察原 NodeRun 回执，未知提交保留原回执和未决状态。候选采用和正式保存继续由对应的用户操作决定。

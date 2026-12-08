@@ -13,19 +13,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.access.models import Project, User
 from app.access.projects import ProjectService
 from app.assets.models import Shot
+from app.contracts.director_shot_batch import ShotBatchChoice
 from app.contracts.production_commands import ExecutionBody
-from app.execution.models import Artifact, NodeRun
+from app.contracts.production_facts import IN_FLIGHT_PROVIDER_STATUSES
+from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.application.commands import ProductionCommands
 from app.production.execution_plan import WorkbenchExecutionPlan
 from app.production.formal_selection import list_formal_candidates
@@ -156,13 +160,14 @@ def _consistency_facts(shot: Shot) -> dict[str, str]:
     return facts
 
 
-async def _prepare(
+async def prepare_batch(
     session: AsyncSession,
     *,
     project: Project,
     user_id: UUID,
     stage: PlanStage,
     scene_id: UUID | None,
+    shot_choices: Mapping[UUID, ShotBatchChoice] | None = None,
 ) -> tuple[
     BatchProductionPreviewRead,
     dict[UUID, tuple[WorkbenchExecutionInput, WorkbenchExecutionPlan, str]],
@@ -170,6 +175,8 @@ async def _prepare(
     statement = select(Shot).where(Shot.project_id == project.id)
     if scene_id is not None:
         statement = statement.where(Shot.scene_id == scene_id)
+    if shot_choices is not None:
+        statement = statement.where(Shot.id.in_(shot_choices))
     shots = (
         (
             await session.execute(
@@ -180,12 +187,18 @@ async def _prepare(
         .all()
     )
 
+    active: ColumnElement[bool] = NodeRun.status.in_(("queued", "running", "cancel_requested"))
+    if shot_choices is not None:
+        active = or_(active, exists().where(
+            ProviderOperation.node_run_id == NodeRun.id,
+            ProviderOperation.status.in_((*IN_FLIGHT_PROVIDER_STATUSES, "unknown_submission")),
+        ))
     active_rows = (
         (
             await session.execute(
                 select(NodeRun).where(
                     NodeRun.project_id == project.id,
-                    NodeRun.status.in_(("queued", "running", "cancel_requested")),
+                    active,
                 )
             )
         )
@@ -217,6 +230,10 @@ async def _prepare(
         )
 
     for shot in shots:
+        choice = shot_choices[shot.id] if shot_choices is not None else None
+        if choice is not None and choice.expected_shot_version != shot.version:
+            not_ready(shot, "blocked", "SHOT_VERSION_MISMATCH")
+            continue
         # "补齐" only fills gaps: shots that already have the stage's formal
         # output, a successful candidate, or an in-flight run are skipped.
         already_formal = (
@@ -270,9 +287,12 @@ async def _prepare(
                 semantic_intent={},
                 mode_id="text_to_image" if stage == "image_keyframe" else "first_frame",
                 references=references,
+                requested_binding_id=choice.requested_binding_id if choice else None,
                 expected_shot_version=shot.version,
             )
-            plan = await service.build_plan(project=project, execution_input=execution_input)
+            plan = await service.build_plan(
+                project=project, execution_input=execution_input, legacy_current=choice is None,
+            )
             compiler = await service.preview_compiler_contract(project=project, plan=plan)
             if (
                 compiler is None
@@ -333,7 +353,7 @@ async def preview_batch_production(
     scene_id: UUID | None = None,
 ) -> BatchProductionPreviewRead:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    preview, _prepared = await _prepare(
+    preview, _prepared = await prepare_batch(
         session,
         project=project,
         user_id=user.id,
@@ -670,7 +690,7 @@ async def dispatch_batch_production(
             details={"code": "BATCH_PREVIEW_ALREADY_AUTHORIZED"},
         )
 
-    preview, prepared = await _prepare(
+    preview, prepared = await prepare_batch(
         session,
         project=project,
         user_id=user.id,

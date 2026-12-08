@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.guard import require_project_scope
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, Shot
+from app.contracts.director_shot_batch import SHOT_BATCH_ACTION, SHOT_BATCH_SCHEMA
 from app.contracts.domain_events import BusinessFlowChanged, BusinessStepChanged, MasterRunChanged
 from app.contracts.production_facts import ProductionRunPort
 from app.director.agent_tools import ToolRegistry
@@ -44,7 +45,9 @@ STEP_ACTION_KINDS = frozenset({"read", "proposal", "apply", "production", "repai
 INSTANCE_TERMINAL = FLOW_TERMINAL_STATUSES
 STEP_TERMINAL = frozenset({"succeeded", "failed", "skipped", "cancelled", "superseded"})
 FLOW_SCOPE_TYPES = frozenset({"project", "scene", "shot"})
-DOMAIN_RECEIPTS = frozenset({"source_extraction", "research_analysis", "complete_film"})
+DOMAIN_RECEIPTS = frozenset({
+    "source_extraction", "research_analysis", "complete_film", "shot_batch",
+})
 # Read/proposal actions are database-only; a running attempt older than this lost
 # its owner. It is failed, never replayed (a proposal may already be committed).
 FLOW_ATTEMPT_STALE_SECONDS = 300
@@ -414,11 +417,31 @@ DEFAULT_DEFINITIONS = BusinessFlowDefinitionRegistry(
     )
 )
 
+SHOT_BATCH_PRODUCTION_V1 = BusinessFlowDefinition(
+    flow_key="shot_batch_production",
+    definition_key="shot_batch_production",
+    definition_version="1",
+    state_schema_version="business-flow-state-v1",
+    scope_type="shot",
+    steps=(FlowStepSpec(
+        step_key="produce",
+        tool_name=SHOT_BATCH_ACTION,
+        action_kind="production",
+        input_keys=("shot_id",),
+        domain_receipt="shot_batch",
+    ),),
+    completion_rule_ids=("all_required_steps_succeeded", "no_unresolved_external"),
+    resume_rule_id="retain_completed_steps",
+    graph_entrypoint="shot_batch_production_v1",
+)
+
+
 @cache
 def definition_registry() -> BusinessFlowDefinitionRegistry:
     """Process-wide registry; tests may register fixtures on a private instance."""
     from app.director.complete_film_plan import complete_film_definitions
 
+    DEFAULT_DEFINITIONS.register(SHOT_BATCH_PRODUCTION_V1)
     for definition in complete_film_definitions():
         DEFAULT_DEFINITIONS.register(definition)
     return DEFAULT_DEFINITIONS
@@ -1123,6 +1146,8 @@ class BusinessFlowService:
         # A retained success still names the original production NodeRun.
         if spec.tool_name == "complete_film.generate_media" and observation.status == "succeeded":
             attempt.node_run_id = UUID(str(observation.evidence["node_run_id"]))
+        if spec.tool_name == SHOT_BATCH_ACTION and observation.evidence.get("node_run_id"):
+            attempt.node_run_id = UUID(str(observation.evidence["node_run_id"]))
         attempt_status = (
             "unknown_submission" if observation.unresolved_external else observation.status
         )
@@ -1643,14 +1668,23 @@ class BusinessFlowService:
             {"rule_id": "business_flow_completed_v1"}
         ]:
             return
-        if instance.status == "succeeded":
+        status = instance.status
+        if plan.schema_version == SHOT_BATCH_SCHEMA:
+            instances = await self._effective_instances(run=run, plan=plan)
+            if not instances or any(row.status not in {"succeeded", "failed"} for row in instances):
+                return
+            if any(row.status == "failed" for row in instances):
+                status = "failed"
+        if status == "succeeded":
             completion = await self.completion(run=run, plan=plan)
             if completion["satisfied"] is not True:
                 return
-        elif len(validate_plan_flows(plan.plan_data.get("flows"))) != 1:
+        elif plan.schema_version != SHOT_BATCH_SCHEMA and len(
+            validate_plan_flows(plan.plan_data.get("flows")),
+        ) != 1:
             return
         now = datetime.now(UTC)
-        run.status = instance.status
+        run.status = status
         run.wait_reason = None
         run.finished_at = now
         run.updated_at = now

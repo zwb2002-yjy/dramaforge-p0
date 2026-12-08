@@ -329,11 +329,11 @@ function GoalDetail({
       : null;
   const replacement = plan?.decision_status === "pending" ? replacementDetails(plan, goal) : null;
   const canDecidePlan =
-    Boolean(plan?.complete_film) &&
+    (plan?.complete_film || plan?.shot_batch) &&
     plan?.master_run_id === goal.id &&
     plan?.decision_status === "pending" &&
     !["cancelled", "succeeded", "failed", "stopping"].includes(goal.status) &&
-    (replacement !== null || (plan.complete_film && !goal.current_plan_id));
+    (replacement !== null || !goal.current_plan_id);
   const verification = goal.last_verification;
   const culture = verification?.culture_review;
   const decide = useMutation({
@@ -349,6 +349,12 @@ function GoalDetail({
       const result = await applyDirectorAgentProposal(projectId, target.proposal_id, {
         decisions: [{ item_id: target.decision_ref, decision: action }],
         continue_after_apply: continueAfterApply,
+        ...(action === "accepted" && target.shot_batch && {
+          shot_batch_approval: {
+            plan_hash: target.plan_hash,
+            max_provider_calls: target.shot_batch.max_provider_calls,
+          },
+        }),
       });
       if (!result[action]?.includes(target.decision_ref)) {
         const failure = result.failed?.find((entry) => entry.item_id === target.decision_ref);
@@ -397,6 +403,8 @@ function GoalDetail({
     Boolean(plan?.complete_film?.input_stale_reasons?.length) ||
     Boolean(plan?.decision_status === "pending" && !planBasisMatches(plan, goal)) ||
     replacement?.applicable === false;
+  const batchPreview = decision?.plan.shot_batch;
+  const filmPreview = decision?.plan.complete_film;
   const decisionIsCurrent =
     canDecidePlan &&
     !planStale &&
@@ -642,7 +650,7 @@ function GoalDetail({
           </Button>
         </div>
       )}
-      {decision?.plan.complete_film && (
+      {decision && (filmPreview || batchPreview) && (
         <Dialog
           open={decisionOpen}
           title="核对制作授权"
@@ -695,19 +703,44 @@ function GoalDetail({
             </>
           }
         >
-          <p>
-            {decision.plan.complete_film.title} · v{decision.plan.revision}
-          </p>
-          <p>
-            制作范围 ·{" "}
-            {decision.plan.complete_film.episodes
-              .map((episode) => `第 ${episode.episode_number} 集`)
-              .join("、")}
-          </p>
-          <p>
-            本次预计新增 {decision.plan.complete_film.new_provider_calls} 次供应商操作，
-            目标累计上限 {decision.plan.complete_film.max_provider_calls} 次。
-          </p>
+          {filmPreview && (
+            <>
+              <p>{filmPreview.title} · v{decision.plan.revision}</p>
+              <p>
+                制作范围 ·{" "}
+                {filmPreview.episodes.map((episode) => `第 ${episode.episode_number} 集`).join("、")}
+              </p>
+              <p>
+                本次预计新增 {filmPreview.new_provider_calls} 次供应商操作，目标累计上限{" "}
+                {filmPreview.max_provider_calls} 次。
+              </p>
+            </>
+          )}
+          {batchPreview && (
+            <>
+              <p>
+                {batchPreview.stage === "video" ? "批量视频" : "批量关键帧"} · {batchPreview.shots.length} 个镜头，
+                最多 {batchPreview.max_provider_calls} 次供应商操作。
+              </p>
+              <ul aria-label="批量镜头与生成设置">
+                {batchPreview.shots.map((shot) => (
+                  <li key={shot.shot_id}>
+                    <strong>镜头 {shot.shot_number} · {shot.model_id}</strong>
+                    <p>{shot.prompt}</p>
+                    <dl>
+                      {Object.entries(shot.options).map(([key, value]) => (
+                        <div key={key}>
+                          <dt>{key}</dt>
+                          <dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {shot.approximations.length > 0 && <p>兼容调整 · {shot.approximations.join("、")}</p>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <p>
             素材下载失败可恢复原任务。提交结果未知、可能已计费时，继续核对原任务。
             超出本次批准的生成次数、外发或修改范围时，导演会把变化列入新方案供你确认。
@@ -715,7 +748,9 @@ function GoalDetail({
           <p>
             {replacement && !decision.continueAfterApply
               ? "更换方案后保持暂停，恢复后按新方案制作。"
-              : "确认后，导演按本方案的范围继续制作和交付。"}
+              : batchPreview
+                ? "确认后，导演只为方案中的镜头创建候选。正式采用仍需你的确认。"
+                : "确认后，导演按本方案的范围继续制作和交付。"}
           </p>
           {checkingDecision && <p role="status">正在核对最新方案和目标…</p>}
           {decisionCheckFailed && <p role="alert">无法读取当前方案，请返回后重新读取。</p>}

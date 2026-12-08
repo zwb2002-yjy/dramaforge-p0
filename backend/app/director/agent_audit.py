@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.agent import AgentToolCall
+from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
 from app.director.agent_proposals import DeliveryPlanProposalInput, ShotPromptProposalInput
 from app.director.agent_tools import ToolSpec
 from app.director.assistant_models import DirectorToolCall
@@ -34,6 +35,7 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _PROPOSAL_FIELDS = {
     "project_delivery_plan_propose": frozenset(DeliveryPlanProposalInput.model_fields),
     "shot_prompt_propose": frozenset(ShotPromptProposalInput.model_fields),
+    SHOT_BATCH_TOOL: frozenset(ShotBatchProposalInput.model_fields),
 }
 _INPUT_ISSUE_REASONS = frozenset({"missing", "unknown_field", "invalid_value", "limit"})
 _ERRORS: dict[str, tuple[str, bool, str]] = {

@@ -28,6 +28,7 @@ from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_tools import ToolContext, ToolExecutor, ToolRegistry
 from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.business_flows import (
+    SHOT_BATCH_PRODUCTION_V1,
     BusinessFlowDefinitionRegistry,
     BusinessFlowService,
     DomainFlowObservation,
@@ -51,6 +52,7 @@ from app.director.goal_limits import require_production_capacity
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
 from app.director.plan_retirement import RETIRED_FILM_DEFINITIONS
+from app.director.shot_batch_worker import advance_shot_batch
 from app.shared.errors import AppError
 
 ACTION_DEADLINE_SECONDS = 60
@@ -328,7 +330,11 @@ async def execute_business_flow(
             project_id=scope.project_id,
             model_tools=model_tools,
         )
-        if instance.definition_key in COMPLETE_FILM_DEFINITIONS:
+        if instance.definition_key == SHOT_BATCH_PRODUCTION_V1.definition_key:
+            advanced = await advance_shot_batch(
+                session, actor=actor, project=project, service=service, instance=instance,
+            )
+        elif instance.definition_key in COMPLETE_FILM_DEFINITIONS:
             if complete_film_step is None:
                 return {"status": "executor_unavailable", "instance_id": str(instance.id)}
             film_production = film_production_factory(session) if film_production_factory else None
