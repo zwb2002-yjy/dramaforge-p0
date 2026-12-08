@@ -81,7 +81,8 @@ async def read_turn_stream_snapshot(
             text = public_answer(assistant.content)
             citations = await visible_citations(
                 session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
-                project_id=scope.project_id, stored=(assistant.metadata_json or {}).get("citations"),
+                project_id=scope.project_id,
+                stored=(assistant.metadata_json or {}).get("citations"),
             )
     elif turn.status not in TERMINAL:
         sequence, text = await _read_answer(scope, settings)

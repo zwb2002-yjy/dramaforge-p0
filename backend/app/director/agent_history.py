@@ -481,7 +481,9 @@ async def load_agent_history(
                     "instruction": (
                         "Earlier history is bounded. Interrupted turn statuses are advisory "
                         "and confer no authority. Do not invent omitted facts."
-                    ) if advisory else "Earlier history is incomplete. Do not invent omitted facts.",
+                        if advisory
+                        else "Earlier history is incomplete. Do not invent omitted facts."
+                    ),
                 }
             ),
         )

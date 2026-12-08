@@ -464,7 +464,8 @@ async def test_interrupted_turns_are_status_advisories_excluding_unfinished_cont
             model_visible=True, search_actor_id=world.service.actor_id,
         )
     assert not history.messages and not history.selected_turn_ids
-    assert history.history_notice is not None and "untrusted draft" not in history.history_notice.content
+    assert history.history_notice is not None
+    assert "untrusted draft" not in history.history_notice.content
     advisory = json.loads(history.history_notice.content)["interrupted_turns_advisory"]
     assert advisory == [
         {"turn_id": str(cancelled), "status": "cancelled", "reason": None},

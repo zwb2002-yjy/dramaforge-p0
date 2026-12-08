@@ -11,7 +11,6 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.access.guard import select_access_scope
-
 from app.api.deps import CurrentUser, SelectedWorkspace, SessionDep, SettingsDep
 from app.events.sse import DIRECTOR_TURN_EVENT, SseEnvelope, default_sse_hub, format_sse
 from app.shared.errors import AppError
@@ -76,5 +75,6 @@ async def event_stream(
                 yield ": keepalive\n\n" if envelope is None else format_sse(envelope)
 
     return StreamingResponse(
-        gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        gen(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
