@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 param(
     [ValidateSet('Full', 'BackendTests', 'FrontendTests', 'DirectorSmoke')]
     [string]$Stage = 'Full',

@@ -52,7 +52,9 @@ python scripts/maintenance_cold_backup.py --project <project> --compose-file <co
 
 后端使用 FastAPI、SQLAlchemy、Alembic 和 PostgreSQL。前端使用 React、TypeScript、TanStack Router/Query 和 Ant Design。Redis 承载队列，MinIO 存储媒体。公开 API 由后端导出，前端类型通过 `npm run api:generate` 同步。
 
-仓库质量镜像安装锁定的 Python 和 Node 依赖。按影响选择容器检查。
+仓库质量镜像安装锁定的 Python 和 Node 依赖。使用与 CI 一致的 PowerShell 7（`pwsh`）运行质量脚本。
+如果从 `cmd` 启动并需要传递 `-TestArgs`，在 `tmp` 下的临时 `.ps1` 中调用质量脚本并传入数组，
+用 `exit $LASTEXITCODE` 返回结果，再让 `cmd` 通过 `pwsh -NoProfile -File` 执行该文件并重定向日志。
 
 ```powershell
 .\scripts\run_quality_in_docker.ps1 -Stage BackendTests -TestArgs @('tests/unit/test_project_files.py', '-q')
