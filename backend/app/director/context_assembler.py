@@ -256,11 +256,16 @@ class ContextAssembler:
             "intent": request.intent,
             **({"context_input_limit": input_limit} if input_limit is not None else {}),
             **({"purpose": "discussion"} if discussion else {}),
+            **({"resume_policy": request.resume_policy}
+               if request.resume_policy == "auto_on_checkpoint" else {}),
             "skills": skills,
             "tools": [
                 s.model_dump(mode="json")
                 for s in self._registry.specs(context)
-                if (not discussion or s.risk == "READ")
+                if (
+                    s.risk == "READ"
+                    or (not discussion and request.resume_policy == "manual")
+                )
                 if s.name
                 not in {"creative_skill_prepare", "creative_skill_run", "creative_skill_list"}
                 or skills.get("skill_guidance")

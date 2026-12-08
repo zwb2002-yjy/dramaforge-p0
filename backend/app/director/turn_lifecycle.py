@@ -44,12 +44,13 @@ from app.director.agent_queue import (
     release_agent_successor,
 )
 from app.director.agent_sessions import AgentSessions
-from app.director.agent_sources import read_source_basis
+from app.director.agent_sources import merge_source_bases, read_source_basis
 from app.director.agent_tools import (
     ToolRegistry,
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorMessage
+from app.director.checkpoint_resume import can_continue_checkpoint, resume_context
 from app.director.director_telemetry import observe_director_settlement
 from app.director.interjections import consume_interjections
 from app.director.invocation_models import DirectorInvocation
@@ -338,11 +339,7 @@ class TurnLifecycle:
                         return turn_result(turn)
                 if await _fail_expired(session, project_id=self._sessions.project_id, turn=turn):
                     return turn_result(turn)
-                raw_limits = turn.request_summary.get("limits")
-                limits = AgentLimits.model_validate(
-                    {key: raw_limits[key] for key in AgentLimits.model_fields if key in raw_limits}
-                    if isinstance(raw_limits, dict) else raw_limits
-                )
+                limits = AgentLimits.from_stored(turn.request_summary.get("limits"))
                 execution_started_at = await database_time(session)
                 if turn.deadline is None:
                     turn.deadline = execution_started_at + timedelta(
@@ -415,6 +412,8 @@ class TurnLifecycle:
                 )
                 return turn_result(turn)
             discussion = turn.intent_snapshot.get("research")
+            automatic_resume = turn.intent_snapshot.get("resume_policy") == "auto_on_checkpoint"
+            resume_checkpoint = turn.intent_snapshot.get("resume_checkpoint")
             names = frozenset(spec.name for spec in frozen_tools)
             tools = openai_tools_from_specs(frozen_tools)
             vision = turn.intent_snapshot.get("vision")
@@ -486,7 +485,7 @@ class TurnLifecycle:
             )
 
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
-            if discussion is not None and call.name not in names:
+            if (discussion is not None or automatic_resume) and call.name not in names:
                 raise AgentHalt("research_discussion_read_only")
             return await self._proposals.tool_step(context, lease, call, step)
 
@@ -518,22 +517,43 @@ class TurnLifecycle:
         memory_step = 0
         citation_chunk_ids: tuple[UUID, ...] = ()
         try:
-            time_left = (
-                (context.deadline - _now()).total_seconds()
-                if context.deadline is not None
-                else limits.deadline_seconds
-            )
             async with lease.renewing():
+                carried_user_groups = 0
+                if resume_checkpoint is not None:
+                    async with self._sessions.transaction() as session:
+                        current = await self._context.guard(session, turn_id, lease)
+                        recall, instructions, basis = await resume_context(
+                            session, self._sessions, self._sources, harness,
+                            current, resume_checkpoint,
+                        )
+                    messages = [recall, *messages, *instructions]
+                    carried_user_groups = len(instructions)
+                    initial_sources = merge_source_bases(initial_sources, basis)
+                time_left = (
+                    (context.deadline - _now()).total_seconds()
+                    if context.deadline is not None
+                    else limits.deadline_seconds
+                )
                 state = await harness.run(
                     messages=messages,
                     checkpoint_key=checkpoint_key,
                     remaining_seconds=time_left,
+                    carried_user_groups=carried_user_groups,
                 )
                 lease.check_heartbeat()
                 if lease.runtime is not None:
                     checkpoint_ref = await harness.committed_candidate(
                         checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
                     )
+                if automatic_resume and checkpoint_ref is not None and state["halt_receipt"]:
+                    halted = AgentHaltReceipt.model_validate(state["halt_receipt"])
+                    if await self._record_automatic_resume(turn_id, lease, checkpoint_ref, halted):
+                        state = await harness.continue_exploration(checkpoint_ref)
+                        lease.check_heartbeat()
+                        assert lease.runtime is not None
+                        checkpoint_ref = await harness.committed_candidate(
+                            checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
+                        )
             reason, answer = state["stop_reason"], state["answer"]
             if state["halt_receipt"] is not None:
                 receipt = AgentHaltReceipt.model_validate(state["halt_receipt"])
@@ -554,6 +574,24 @@ class TurnLifecycle:
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
             citation_chunk_ids=citation_chunk_ids, halt_receipt=receipt,
         )
+
+    async def _record_automatic_resume(
+        self, turn_id: UUID, lease: AgentLease, ref: CheckpointRef, receipt: AgentHaltReceipt,
+    ) -> bool:
+        if receipt.not_executed or receipt.reason == "deadline_exceeded":
+            return False
+        async with self._sessions.transaction() as session:
+            turn = await self._context.guard(session, turn_id, lease)
+            if (
+                turn.intent_snapshot.get("resume_policy") != "auto_on_checkpoint"
+                or turn.response_summary.get("automatic_resume_checkpoint") is not None
+                or not await can_continue_checkpoint(session, turn, receipt)
+            ):
+                return False
+            turn.response_summary = {
+                **turn.response_summary, "automatic_resume_checkpoint": ref.model_dump(mode="json"),
+            }
+            return True
 
     async def stop(
         self, turn_id: UUID, *, expected_revision: int, request_key: str
@@ -762,7 +800,11 @@ class TurnLifecycle:
                 )
                 if turn.transport_status == "unknown_submission":
                     guidance = make_halt_receipt("unknown_submission", receipt.phase)
-                    receipt = receipt.model_copy(update={"next_step": guidance.next_step})
+                    receipt = receipt.model_copy(update={
+                        "next_step": guidance.next_step, "retry_class": "none",
+                    })
+                elif promoted is not None and await can_continue_checkpoint(session, turn, receipt):
+                    receipt = receipt.model_copy(update={"can_resume": True})
                 turn.output_snapshot = {
                     **turn.output_snapshot, "halt_receipt": receipt.model_dump(mode="json"),
                 }

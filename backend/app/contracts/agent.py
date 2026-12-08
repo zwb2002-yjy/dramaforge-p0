@@ -23,6 +23,7 @@ class AgentHaltReceipt(BaseModel):
     completed_tools: dict[str, int] = Field(default_factory=dict)
     not_executed: int = Field(default=0, ge=0)
     not_completed: int = Field(default=0, ge=0)
+    can_resume: bool = False
     retry_class: Literal["none", "transient"] = "none"
     next_step: str
 

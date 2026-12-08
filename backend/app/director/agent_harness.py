@@ -22,6 +22,7 @@ from app.contracts.agent import (
     AgentToolCall,
     parse_director_reply,
 )
+from app.director.agent_audit import fingerprint
 from app.director.agent_budget import DEFAULT_CONTEXT_BYTES, MAX_CONTEXT_BYTES, MIN_CONTEXT_BYTES
 from app.director.agent_context import (
     AgentContext,
@@ -98,11 +99,19 @@ class AgentLimits(BaseModel):
         default=DEFAULT_CONTEXT_BYTES, ge=MIN_CONTEXT_BYTES, le=MAX_CONTEXT_BYTES,
     )
 
+    @classmethod
+    def from_stored(cls, raw: object) -> AgentLimits:
+        if isinstance(raw, dict):
+            raw = {key: value for key, value in raw.items()
+                   if key not in {"model_calls", "tool_calls"}}
+        return cls.model_validate(raw)
+
 
 class AgentState(TypedDict):
     messages: list[dict[str, Any]]
     model_calls: int
     interjection_sequence: int
+    carried_user_groups: int
     tool_calls: int
     pending: list[dict[str, Any]]
     repeated: dict[str, int]
@@ -184,15 +193,13 @@ class DirectorAgentHarness:
         messages: list[AgentMessage],
         checkpoint_key: str,
         remaining_seconds: float | None = None,
+        carried_user_groups: int = 0,
     ) -> AgentState:
-        config: RunnableConfig = {
-            "configurable": {"thread_id": checkpoint_key},
-            "recursion_limit": sys.maxsize,
-        }
         initial: AgentState = {
             "messages": [message.model_dump(mode="json") for message in messages],
             "model_calls": 0,
             "interjection_sequence": 0,
+            "carried_user_groups": carried_user_groups,
             "tool_calls": 0,
             "pending": [],
             "repeated": {},
@@ -205,11 +212,51 @@ class DirectorAgentHarness:
             "memory_model_step": 0,
             "citation_chunk_ids": [],
         }
-        self._last_progress = self._clock()
-        self._deadline = self._last_progress + (
+        self._deadline = self._clock() + (
             self._limits.deadline_seconds if remaining_seconds is None else remaining_seconds
         )
+        return await self._invoke(initial, checkpoint_key)
+
+    async def _invoke(self, initial: AgentState, checkpoint_key: str) -> AgentState:
+        config: RunnableConfig = {
+            "configurable": {"thread_id": checkpoint_key},
+            "recursion_limit": sys.maxsize,
+        }
+        self._last_progress = self._clock()
         return cast(AgentState, await self._graph.ainvoke(initial, config, durability="sync"))
+
+    async def halted_state(self, ref: CheckpointRef) -> AgentState:
+        snapshot = await self._graph.aget_state(ref.config())
+        if (
+            ref.state_schema_version != AGENT_V2 or snapshot.next
+            or fingerprint(snapshot.values) != ref.state_hash
+            or not snapshot.values.get("halt_receipt")
+        ):
+            raise AgentHalt("resume_checkpoint_unavailable")
+        return cast(AgentState, snapshot.values)
+
+    async def continue_exploration(self, ref: CheckpointRef) -> AgentState:
+        state = await self.halted_state(ref)
+        checkpoint_note = AgentMessage(
+            role="system",
+            content=(
+                "Continue from the completed tool results in this exploration. "
+                "Use a different read if needed, or provide a final answer. "
+                "Do not repeat a previous tool call."
+            ),
+        )
+        resume: AgentState = {
+            **state,
+            "messages": [checkpoint_note.model_dump(mode="json"), *state["messages"]],
+            "answer": "",
+            "halt_receipt": None,
+            "stop_reason": "",
+            "memory_update": None,
+            "memory_status": "missing",
+            "memory_model_step": 0,
+            "citation_chunk_ids": [],
+        }
+        return await self._invoke(resume, ref.thread_id)
 
     async def committed_candidate(self, *, checkpoint_key: str, epoch: int) -> CheckpointRef:
         snapshot = await self._graph.aget_state({"configurable": {"thread_id": checkpoint_key}})
@@ -254,6 +301,7 @@ class DirectorAgentHarness:
     async def _model_step(self, state: AgentState) -> dict[str, Any]:
         count = state["model_calls"]
         sequence = state.get("interjection_sequence", 0)
+        carried_user_groups = state.get("carried_user_groups", 0)
         messages = list(state["messages"])
         try:
             await self._bounded(self._guard)
@@ -269,7 +317,7 @@ class DirectorAgentHarness:
             inputs = [AgentMessage.model_validate(message) for message in messages]
             projection = fit_agent_context(
                 messages=inputs, tools=self._tools, max_bytes=self._limits.context_bytes,
-                required_user_groups=1 + sequence,
+                required_user_groups=1 + sequence + carried_user_groups,
             )
             try:
                 response = await self._bounded(lambda: submit(projection))
@@ -281,7 +329,7 @@ class DirectorAgentHarness:
                 await self._bounded(self._guard)
                 compacted = fit_agent_context(
                     messages=inputs, tools=self._tools, max_bytes=self._limits.context_bytes,
-                    required_user_groups=1 + sequence,
+                    required_user_groups=1 + sequence + carried_user_groups,
                     minimum_omitted_history_groups=(
                         projection.omitted_history_groups + projection.retained_history_groups
                     ),

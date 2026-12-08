@@ -317,7 +317,7 @@ class AgentModelCalls:
                 and (input_limit is None or context_evidence.estimated_input_tokens <= input_limit)
                 else fit_agent_context(
                     messages=original_messages, tools=tools,
-                    max_bytes=AgentLimits.model_validate(
+                    max_bytes=AgentLimits.from_stored(
                         turn.request_summary["limits"],
                     ).context_bytes,
                     max_input_tokens=input_limit,
@@ -380,7 +380,7 @@ class AgentModelCalls:
                     projected = fit_agent_context(
                         messages=[*original_messages, *discussion_messages(turn.id, ref, evidence)],
                         tools=tools,
-                        max_bytes=AgentLimits.model_validate(
+                        max_bytes=AgentLimits.from_stored(
                             turn.request_summary["limits"]
                         ).context_bytes,
                         max_input_tokens=input_limit,
@@ -471,7 +471,7 @@ class AgentModelCalls:
                         try:
                             projected = fit_agent_context(
                                 messages=projected.original_messages, tools=tools,
-                                max_bytes=AgentLimits.model_validate(
+                                max_bytes=AgentLimits.from_stored(
                                     turn.request_summary["limits"],
                                 ).context_bytes,
                                 minimum_omitted_history_groups=recorded_omission,

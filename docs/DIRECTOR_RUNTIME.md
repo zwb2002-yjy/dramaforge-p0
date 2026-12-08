@@ -6,6 +6,14 @@ The Director uses a checkpointed tool loop and typed proposals. Discussion and s
 
 The worker starts the two-hour wall clock when it adopts an accepted turn. Queue wait is recorded separately. The model's final answer and the user's pending proposal decision end the turn naturally. The loop stops after 180 seconds without a new result or on the fifth identical read-only call and result (third for other tools). A halt preserves a bounded receipt with the stopping point, completed tool results and continuation guidance. Balance and quota rejections stop the turn and prompt the user to check their connection. Known authentication and content rejections also end the turn. An ambiguous provider submission keeps its original evidence and cannot be replayed.
 
+Continuation is manual by default. A safe read checkpoint can be continued through
+the authenticated retry action. The new turn carries only the prior read results
+whose receipt and source access still validate under the original model binding.
+Standalone read-only exploration may opt in to `auto_on_checkpoint`. A worker
+can continue once from a safe checkpoint in its active lease and remaining
+execution time. An unfinished operation, ambiguous submission or expired
+worker lease prevents checkpoint continuation.
+
 ## Conversation history and memory
 
 The active prompt uses a bounded window of complete turns and evidence-backed pinned memory. The `history_search` tool can recover excerpts outside that window from completed turns in the current actor's project conversation. Results identify the exact message and turn and are advisory. Search excludes inaccessible history and messages suppressed by the current memory record. It applies the same source checks as prompt assembly. Each search has its own result limit.

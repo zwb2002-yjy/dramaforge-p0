@@ -1817,7 +1817,9 @@ export function CreativeDirectionPanel({
           <Button disabled={retryTurn.isPending} onClick={() => startRetry(false)}>
             {isDirectorTargetChanged(observed?.status)
               ? "基于最新版本重新生成"
-              : "按原要求重试这一轮"}
+              : turnSummary.halt_receipt?.can_resume
+                ? "从已核对的结果继续"
+                : "按原要求重试这一轮"}
           </Button>
         )}
         {retryTurn.isError && <p role="alert">{agentErrorMessage(retryTurn.error)}</p>}

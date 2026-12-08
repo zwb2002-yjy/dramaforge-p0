@@ -15,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.contracts.delivered_film import DELIVERED_FILM_INPUT
 from app.director.agent_budget import frozen_input_limit, planned_context_bytes
-from app.director.agent_contracts import AgentAcceptance, AgentRequest, fingerprint, retry_candidate
+from app.director.agent_contracts import (
+    AgentAcceptance,
+    AgentRequest,
+    can_resume_turn,
+    fingerprint,
+    retry_candidate,
+)
 from app.director.agent_facts import (
     goal_state_fact,
 )
@@ -41,6 +47,7 @@ from app.director.master_runs import (
     pending_film_basis,
     pending_film_basis_matches,
 )
+from app.director.runtime.checkpoint_refs import read_reference
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.versions import AGENT_V2, engine_version
 from app.director.text_transport import (
@@ -120,8 +127,11 @@ class AgentAdmission:
                 .with_for_update()
             )
             if existing is not None:
+                historical = request.historical_hash_input(existing.request_summary.get("request"))
                 self._sessions.require_same_request(
                     existing, thread_id=thread_id, input_hash=input_hash,
+                    historical_hash=fingerprint({**identity, "request": historical})
+                    if historical is not None else None,
                 )
                 await recover_expired(session, project_id=self._sessions.project_id, turn=existing)
                 return await self._sessions.acceptance(session, existing), False
@@ -233,6 +243,15 @@ class AgentAdmission:
                 snapshot["retry_origin_turn_id"] = str(
                     retry_source.intent_snapshot.get("retry_origin_turn_id") or retry_source.id,
                 )
+                if can_resume_turn(retry_source):
+                    control = await DirectorRuntimeControlService(session).for_turn(retry_source)
+                    ref = read_reference(control)
+                    if ref is None:
+                        raise ConflictError(
+                            "Director continuation checkpoint is unavailable",
+                            details={"code": "DIRECTOR_CHECKPOINT_UNAVAILABLE"},
+                        )
+                    snapshot["resume_checkpoint"] = ref.model_dump(mode="json")
             limits = request.limits.model_dump()
             limits["context_bytes"] = planned_context_bytes(
                 request.limits.context_bytes, frozen_input_limit(snapshot),
@@ -377,7 +396,7 @@ class AgentAdmission:
                     },
                 )
             try:
-                original = AgentRequest.model_validate(source.request_summary.get("request"))
+                original = AgentRequest.from_stored(source.request_summary.get("request"))
             except ValidationError as exc:
                 raise ConflictError(
                     "The original intent is not available for retry",
@@ -390,6 +409,8 @@ class AgentAdmission:
                 {
                     **original.model_dump(mode="json"),
                     "request_key": request_key,
+                    **({"resume_policy": "manual"}
+                       if can_resume_turn(source) or confirm_unknown_submission else {}),
                     **({"expected_versions": {}} if source.wait_reason == "proposal_target_changed"
                        or confirm_unknown_submission else {}),
                     "predecessor_turn_id": str(source.id)
@@ -422,7 +443,12 @@ class AgentAdmission:
             )
             if turn is None:
                 return None
-            self._sessions.require_same_request(turn, thread_id=thread_id, input_hash=input_hash)
+            historical = request.historical_hash_input(turn.request_summary.get("request"))
+            self._sessions.require_same_request(
+                turn, thread_id=thread_id, input_hash=input_hash,
+                historical_hash=fingerprint({"thread_id": thread_id, "request": historical})
+                if historical is not None else None,
+            )
             await recover_expired(session, project_id=self._sessions.project_id, turn=turn)
             return await self._sessions.acceptance(session, turn)
 
@@ -446,7 +472,7 @@ class AgentAdmission:
         )
         if predecessor is None or predecessor.status not in TERMINAL_TURN_STATUSES:
             raise AgentHalt("predecessor_not_terminal")
-        request = AgentRequest.model_validate(turn.request_summary["request"])
+        request = AgentRequest.from_stored(turn.request_summary["request"])
         discussion = deferred.get("purpose") == "discussion"
         thread = await self._sessions.thread(session, turn.thread_id)
         model, snapshot, history = await self._context.prepared_snapshot(
@@ -526,7 +552,9 @@ class AgentAdmission:
                 "Starting another request requires explicit confirmation",
                 details={"code": "DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED"},
             )
-        separate_request = indeterminate or row.wait_reason == "proposal_target_changed"
+        separate_request = (
+            indeterminate or row.wait_reason == "proposal_target_changed" or can_resume_turn(row)
+        )
         if not retry_candidate(row) or (
             not separate_request and await session.scalar(
                 select(DirectorInvocation.id)

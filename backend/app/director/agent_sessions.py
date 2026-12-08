@@ -128,12 +128,14 @@ class AgentSessions:
 
     @staticmethod
     def require_same_request(
-        turn: DirectorTurn, *, thread_id: UUID, input_hash: str
+        turn: DirectorTurn, *, thread_id: UUID, input_hash: str,
+        historical_hash: str | None = None,
     ) -> None:
+        stored = (turn.request_summary or {}).get("input_hash")
         if (
             turn.turn_kind != "agent"
             or turn.thread_id != thread_id
-            or (turn.request_summary or {}).get("input_hash") != input_hash
+            or (stored != input_hash and (historical_hash is None or stored != historical_hash))
         ):
             raise ConflictError(
                 "Request key was reused with different input",

@@ -143,7 +143,7 @@ class FilmPlanBridge:
             except (ConflictError, NotFoundError, ValidationError) as exc:
                 raise AgentHalt("context_stale") from exc
             film = plan.plan_data.get("complete_film")
-            limit = AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes
+            limit = AgentLimits.from_stored(turn.request_summary["limits"]).context_bytes
             if isinstance(film, dict) and len(
                 json.dumps(film, ensure_ascii=False).encode("utf-8")
             ) <= min(16384, limit // 6):
@@ -436,7 +436,7 @@ class ProposalBridge:
             read_sources = await self._film.plan_sources(
                 session, turn=turn, project=project, plan=plan,
             )
-            limit = AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes
+            limit = AgentLimits.from_stored(turn.request_summary["limits"]).context_bytes
             film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
             first_frames = []
             if request.base.kind == "delivered":
@@ -519,7 +519,7 @@ class ProposalBridge:
                     next_offset=(request.offset + request.limit)
                     if len(rows) > request.limit else None,
                 )
-            limit = AgentLimits.model_validate(turn.request_summary["limits"]).context_bytes
+            limit = AgentLimits.from_stored(turn.request_summary["limits"]).context_bytes
             if request.request is None:
                 result = await planner.read_confirmed_film_plan(
                     request.master_run_id, thread_id=scope.thread_id,

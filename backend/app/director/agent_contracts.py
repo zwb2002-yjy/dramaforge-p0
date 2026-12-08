@@ -130,6 +130,28 @@ class AgentRequest(BaseModel):
     expected_versions: dict[str, StrictInt] = Field(default_factory=dict, max_length=100)
     skill_ids: list[str] | None = Field(default=None, max_length=20)
     limits: AgentLimits = Field(default_factory=AgentLimits)
+    resume_policy: Literal["manual", "auto_on_checkpoint"] = "manual"
+
+    @classmethod
+    def from_stored(cls, raw: object) -> Self:
+        if isinstance(raw, dict) and "limits" in raw:
+            raw = {**raw, "limits": AgentLimits.from_stored(raw["limits"])}
+        return cls.model_validate(raw)
+
+    def historical_hash_input(self, stored: object) -> dict[str, Any] | None:
+        """Reconstruct the exact accepted legacy identity for an idempotent read."""
+        if not isinstance(stored, dict) or self.resume_policy != "manual":
+            return None
+        old_limits = stored.get("limits")
+        retired_counts = {"model_calls", "tool_calls"}
+        if not isinstance(old_limits, dict) or not retired_counts <= old_limits.keys():
+            return None
+        current_limits = self.limits.model_dump()
+        if "deadline_seconds" not in self.limits.model_fields_set:
+            current_limits["deadline_seconds"] = 120
+        if current_limits != AgentLimits.from_stored(old_limits).model_dump():
+            return None
+        return {**self.hash_input(), "limits": old_limits}
 
     def hash_input(self) -> dict[str, Any]:
         # Preserve old text-only request hashes across upgrades.
@@ -150,6 +172,8 @@ class AgentRequest(BaseModel):
             omit.add("purpose")
         if self.delivered_film_base is None:
             omit.add("delivered_film_base")
+        if self.resume_policy == "manual":
+            omit.add("resume_policy")
         return self.model_dump(exclude=omit)
 
     @field_validator("expected_versions")
@@ -164,6 +188,11 @@ class AgentRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_intent_binding(self) -> Self:
+        if self.resume_policy == "auto_on_checkpoint" and (
+            self.intent != "conversation" or self.media_parts or self.research_ref
+            or self.knowledge_ref or self.master_run_id
+        ):
+            raise ValueError("Automatic continuation requires a standalone read-only exploration")
         if self.research_ref is not None and self.knowledge_ref is not None:
             raise ValueError("Select one discussion source")
         if self.knowledge_ref and (self.intent != "conversation" or self.media_parts):
@@ -299,9 +328,12 @@ def fingerprint(value: object) -> str:
 
 
 def retry_candidate(turn: DirectorTurn) -> bool:
+    if turn.wait_reason in {"insufficient_balance", "quota_exhausted", "invalid_credentials"}:
+        return False
     return (
         (
-            (turn.status in {"failed", "cancelled"} and submission_check(turn) is not None)
+            can_resume_turn(turn)
+            or (turn.status in {"failed", "cancelled"} and submission_check(turn) is not None)
             or (turn.status == "stale" and turn.wait_reason == "proposal_target_changed")
             or (
                 turn.status in {"failed", "stale"}
@@ -313,6 +345,16 @@ def retry_candidate(turn: DirectorTurn) -> bool:
         and turn.proposal_id is None
         and not turn.output_snapshot.get("proposal_ids")
         and isinstance(turn.request_summary.get("request"), dict)
+    )
+
+
+def can_resume_turn(turn: DirectorTurn) -> bool:
+    receipt = turn.output_snapshot.get("halt_receipt")
+    return (
+        turn.status == "failed"
+        and turn.transport_status not in {"submission_started", "unknown_submission"}
+        and isinstance(receipt, dict)
+        and receipt.get("can_resume") is True
     )
 
 
