@@ -16,6 +16,7 @@ from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import AgentSourceBasis, merge_source_bases
 from app.director.assistant_models import DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
+from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.runtime.checkpoint_refs import CheckpointRef, read_reference
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.turn_models import DirectorTurn
@@ -82,6 +83,8 @@ async def resume_context(
         or prior.thread_id != turn.thread_id or prior.actor_id != turn.actor_id
         or prior.workspace_id != turn.workspace_id
         or prior.model_resolution != turn.model_resolution
+        or prior.intent_snapshot.get(PERSONAL_SKILL_VERSION)
+        != turn.intent_snapshot.get(PERSONAL_SKILL_VERSION)
     ):
         raise AgentHalt("resume_checkpoint_unavailable")
     state = await harness.halted_state(ref)

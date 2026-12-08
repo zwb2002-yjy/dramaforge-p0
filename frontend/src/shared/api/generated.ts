@@ -618,6 +618,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/director/personal-creative-skill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Director Personal Creative Skill */
+        put: operations["save_director_personal_creative_skill_api_v1_projects__project_id__director_personal_creative_skill_put"];
+        post?: never;
+        /** Remove Director Personal Creative Skill */
+        delete: operations["remove_director_personal_creative_skill_api_v1_projects__project_id__director_personal_creative_skill_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/director/threads/{thread_id}/requests": {
         parameters: {
             query?: never;
@@ -7491,6 +7509,7 @@ export interface components {
             /** Messages */
             messages: components["schemas"]["DirectorAgentMessageRead"][];
             memory?: components["schemas"]["DirectorMemoryRead"] | null;
+            personal_creative_skill?: components["schemas"]["DirectorPersonalSkillRead"] | null;
             /** Offset */
             offset: number;
             /** Limit */
@@ -7634,6 +7653,11 @@ export interface components {
             quotes: string[];
             /** Evidence Message Ids */
             evidence_message_ids: string[];
+            /**
+             * Personal Skill Eligible
+             * @default false
+             */
+            personal_skill_eligible: boolean;
         };
         /** DirectorMemoryRead */
         DirectorMemoryRead: {
@@ -7641,6 +7665,32 @@ export interface components {
             items: components["schemas"]["DirectorMemoryItemRead"][];
             /** Forgotten In Last Update */
             forgotten_in_last_update: number;
+        };
+        /** DirectorPersonalSkillRead */
+        DirectorPersonalSkillRead: {
+            /** Version */
+            version: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "unavailable" | "removed";
+            /** Quotes */
+            quotes?: string[];
+            /** Source Preference Id */
+            source_preference_id?: string | null;
+        };
+        /** DirectorPersonalSkillSave */
+        DirectorPersonalSkillSave: {
+            /**
+             * Source Thread Id
+             * Format: uuid
+             */
+            source_thread_id: string;
+            /** Source Preference Id */
+            source_preference_id: string;
+            /** Expected Version */
+            expected_version: number;
         };
         /** DirectorRuntimeDecisionBody */
         DirectorRuntimeDecisionBody: {
@@ -17158,6 +17208,89 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DirectorAgentThreadRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_director_personal_creative_skill_api_v1_projects__project_id__director_personal_creative_skill_put: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectorPersonalSkillSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectorPersonalSkillRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_director_personal_creative_skill_api_v1_projects__project_id__director_personal_creative_skill_delete: {
+        parameters: {
+            query: {
+                expected_version: number;
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectorPersonalSkillRead"];
                 };
             };
             /** @description Validation Error */

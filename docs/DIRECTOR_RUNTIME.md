@@ -36,6 +36,12 @@ memory disclosure shows authorized active and stale notes and the number forgott
 successful update. Stale notes remain advisory and are excluded from evidence labels for new
 pinned notes. Tool metrics count authorized search hits without recording queries or excerpts.
 
+### Personal creative skill
+
+A user can explicitly save an active pinned preference as their personal creative skill for the current project. Eligible preferences quote the user's own messages and have no attached source dependencies. The action records an immutable version referencing the exact preference in its original thread. Replacing or removing it records a new version. Director uses at most one current version across that actor's conversations in the project as advisory text, subject to current user instructions and formal facts.
+
+Before use, Director rechecks the source against the latest authorized memory in its origin thread and freezes the selected skill version for the turn. A forgotten, replaced or stale source stops contributing to the prompt. Model-visible history and memory also exclude assistant responses that relied on a version that can no longer be used. User-visible transcripts retain their original records. The skill contributes no tool, model selection or production authorization.
+
 ## Model window and history budget
 
 The selected text connection can declare its model window, input cap and output reserve.

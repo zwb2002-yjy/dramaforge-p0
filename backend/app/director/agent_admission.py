@@ -48,6 +48,7 @@ from app.director.master_runs import (
     pending_film_basis,
     pending_film_basis_matches,
 )
+from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.runtime.checkpoint_refs import read_reference
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.versions import AGENT_V2, engine_version
@@ -244,6 +245,13 @@ class AgentAdmission:
                     retry_source.intent_snapshot.get("retry_origin_turn_id") or retry_source.id,
                 )
                 if can_resume_turn(retry_source):
+                    if retry_source.intent_snapshot.get(PERSONAL_SKILL_VERSION) != snapshot.get(
+                        PERSONAL_SKILL_VERSION,
+                    ):
+                        raise ConflictError(
+                            "个人创作技能已变更，请发起新的对话请求。",
+                            details={"code": "DIRECTOR_CHECKPOINT_PERSONAL_SKILL_CHANGED"},
+                        )
                     control = await DirectorRuntimeControlService(session).for_turn(retry_source)
                     ref = read_reference(control)
                     if ref is None:

@@ -66,6 +66,13 @@ from app.director.master_runs import (
     latest_pending_film_plan,
     pending_film_basis_matches,
 )
+from app.director.personal_skill import (
+    PERSONAL_SKILL_VERSION,
+    DirectorPersonalSkillRead,
+    check_turn_personal_skill,
+    read_personal_skill,
+    require_turn_skill_version,
+)
 from app.director.runtime.control import database_time
 from app.director.text_transport import (
     ResolvedAgentTextModel,
@@ -255,8 +262,13 @@ class ContextAssembler:
             scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
             model_resolution=model.resolution,
         )
+        skill = await read_personal_skill(
+            session, project=project, actor_id=self._sessions.actor_id,
+        )
         snapshot: dict[str, object] = {
             "intent": request.intent,
+            **({PERSONAL_SKILL_VERSION: skill.version}
+               if skill and skill.status == "active" else {}),
             **({"context_input_limit": input_limit} if input_limit is not None else {}),
             **({"purpose": "discussion"} if discussion else {}),
             **({"resume_policy": request.resume_policy}
@@ -398,7 +410,20 @@ class ContextAssembler:
                 thread_id=thread_id, model_resolution=model_resolution,
             )
 
+        personal_skill: DirectorPersonalSkillRead | None = None
+        personal_skill_checked = False
+
         async def check_record(turn: DirectorTurn, basis: AgentSourceBasis) -> None:
+            nonlocal personal_skill, personal_skill_checked
+            if PERSONAL_SKILL_VERSION in turn.intent_snapshot:
+                if not personal_skill_checked:
+                    personal_skill = await read_personal_skill(
+                        session, project=project, actor_id=self._sessions.actor_id,
+                    )
+                    personal_skill_checked = True
+                require_turn_skill_version(
+                    personal_skill, actor_id=self._sessions.actor_id, turn=turn,
+                )
             query = select(DirectorToolCall).where(
                 DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
                 DirectorToolCall.tool_name.in_(
@@ -520,6 +545,9 @@ class ContextAssembler:
             messages.append(history.legacy_advisory)
         if "conversation_memory_selection" in snapshot:
             messages.append(memory_message(memory, labels))
+        skill = await self.selected_personal_skill(session, turn=turn, project=project)
+        if skill is not None:
+            messages.append(skill.prompt())
         if snapshot.get("ui_context"):
             messages.append(
                 AgentMessage(
@@ -536,6 +564,16 @@ class ContextAssembler:
         messages.extend(history.messages)
         messages.append(AgentMessage(role="user", content=message.content))
         return messages, merge_source_bases(history.source_basis, plan_sources, memory.sources)
+
+    async def selected_personal_skill(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
+    ) -> DirectorPersonalSkillRead | None:
+        try:
+            return await check_turn_personal_skill(
+                session, project=project, actor_id=self._sessions.actor_id, turn=turn,
+            )
+        except ConflictError as exc:
+            raise AgentHalt("context_stale") from exc
 
     async def selected_memory(
         self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
@@ -632,6 +670,7 @@ class ContextAssembler:
             pending = await latest_pending_film_plan(session, run)
             if not pending_film_basis_matches(turn, run, pending):
                 raise AgentHalt("context_stale")
-        reader = self._sessions.reader(session)
-        await self.selected_memory(session, turn=turn, project=await reader.project())
+        project = await self._sessions.reader(session).project()
+        await self.selected_personal_skill(session, turn=turn, project=project)
+        await self.selected_memory(session, turn=turn, project=project)
         return turn

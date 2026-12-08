@@ -67,6 +67,8 @@ import {
   getDirectorTurn,
   openProjectDirectorThread,
   readDirectorAgentThread,
+  removeDirectorPersonalCreativeSkill,
+  saveDirectorPersonalCreativeSkill,
   sendDirectorAgentMessage,
   sendDirectorInterjection,
   stopDirectorAgentTurn,
@@ -570,6 +572,22 @@ export function CreativeDirectionPanel({
 
   const messages = thread.data?.messages ?? [];
   const memory = thread.data?.memory;
+  const personalSkill = thread.data?.personal_creative_skill;
+  const updatePersonalSkill = useMutation({
+    mutationFn: async (preferenceId: string | null) => {
+      const expectedVersion = personalSkill?.version ?? 0;
+      if (preferenceId === null) {
+        return removeDirectorPersonalCreativeSkill(projectId, expectedVersion);
+      }
+      if (!threadId) throw new Error("对话尚未打开。");
+      return saveDirectorPersonalCreativeSkill(projectId, {
+        source_thread_id: threadId,
+        source_preference_id: preferenceId,
+        expected_version: expectedVersion,
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] }),
+  });
   const visibleMessages =
     historyOffset === null
       ? messages
@@ -1863,17 +1881,48 @@ export function CreativeDirectionPanel({
               {agentMemoryStatusLabel(turnSummary.memory_status)}
             </p>
           )}
-        {memory && (memory.items.length > 0 || memory.forgotten_in_last_update > 0) && (
+        {((memory && (memory.items.length > 0 || memory.forgotten_in_last_update > 0)) ||
+          (personalSkill && personalSkill.status !== "removed")) && (
           <Disclosure title="对话记忆">
-            {memory.forgotten_in_last_update > 0 && (
+            {personalSkill && personalSkill.status !== "removed" && (
+              <section aria-label="项目个人创作技能">
+                <p>
+                  个人创作技能 · 第 {personalSkill.version} 版
+                  {personalSkill.status === "active"
+                    ? ` · ${personalSkill.quotes?.join(" / ")}`
+                    : " · 来源已失效"}
+                </p>
+                <button
+                  type="button"
+                  disabled={updatePersonalSkill.isPending}
+                  onClick={() => updatePersonalSkill.mutate(null)}
+                >
+                  移除个人创作技能
+                </button>
+              </section>
+            )}
+            {updatePersonalSkill.error && <p role="alert">{updatePersonalSkill.error.message}</p>}
+            {!!memory?.forgotten_in_last_update && (
               <p>上次更新已忘记 {memory.forgotten_in_last_update} 条记忆。</p>
             )}
-            {memory.items.length > 0 && (
+            {!!memory?.items.length && (
               <ul>
                 {memory.items.map((item) => (
                   <li key={item.id}>
                     {item.status === "stale" && <strong>已过期，仅供回顾。 </strong>}
                     {item.quotes.join(" / ")}
+                    {item.personal_skill_eligible &&
+                      personalSkill?.source_preference_id !== item.id && (
+                        <button
+                          type="button"
+                          disabled={updatePersonalSkill.isPending}
+                          onClick={() => updatePersonalSkill.mutate(item.id)}
+                        >
+                          {personalSkill?.status === "active"
+                            ? "替换项目个人创作技能"
+                            : "保存为项目个人创作技能"}
+                        </button>
+                      )}
                   </li>
                 ))}
               </ul>

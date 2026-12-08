@@ -83,6 +83,85 @@ describe("CreativeDirectionPanel", () => {
     expect(screen.getByText("上次更新已忘记 1 条记忆。")).toBeInTheDocument();
   });
 
+  it("saves and removes a versioned personal creative skill on explicit clicks", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const quote = "喜欢低饱和画面";
+    const preferenceId = "a".repeat(64);
+    let skill: {
+      version: number;
+      status: string;
+      quotes: string[];
+      source_preference_id?: string;
+    } | null = null;
+    const mutations: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (url.pathname.endsWith("/threads")) return json(thread);
+        if (url.pathname.endsWith("/personal-creative-skill")) {
+          mutations.push([init?.method, init?.body, url.searchParams.get("expected_version")]);
+          skill =
+            init?.method === "PUT"
+              ? {
+                  version: 1,
+                  status: "active",
+                  quotes: [quote],
+                  source_preference_id: preferenceId,
+                }
+              : { version: 2, status: "removed", quotes: [] };
+          return json(skill);
+        }
+        if (url.pathname.endsWith("/threads/thread")) {
+          return json({
+            ...thread,
+            messages: [],
+            offset: 0,
+            limit: 20,
+            total: 0,
+            has_more: false,
+            has_previous: false,
+            personal_creative_skill: skill,
+            memory: {
+              items: [
+                {
+                  id: preferenceId,
+                  status: "active",
+                  quotes: [quote],
+                  evidence_message_ids: ["m1"],
+                  personal_skill_eligible: true,
+                },
+              ],
+              forgotten_in_last_update: 0,
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "对话记忆" }));
+    expect(mutations).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "保存为项目个人创作技能" }));
+    expect(await screen.findByText(/个人创作技能 · 第 1 版/)).toBeVisible();
+    expect(mutations[0]).toEqual([
+      "PUT",
+      JSON.stringify({
+        source_thread_id: thread.id,
+        source_preference_id: preferenceId,
+        expected_version: 0,
+      }),
+      null,
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "移除个人创作技能" }));
+    await waitFor(() =>
+      expect(screen.queryByText(/个人创作技能 · 第 1 版/)).not.toBeInTheDocument(),
+    );
+    expect(mutations[1]).toEqual(["DELETE", undefined, "1"]);
+  });
+
   it("keeps the transcript at the newest message while content grows and leaves it alone otherwise", async () => {
     const observers: ManualResizeObserver[] = [];
     class ManualResizeObserver implements ResizeObserver {
