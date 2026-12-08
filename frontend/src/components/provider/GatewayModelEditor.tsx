@@ -35,14 +35,15 @@ const TOKEN_FIELDS = [
 ] as const;
 type TokenField = (typeof TOKEN_FIELDS)[number][0];
 type ContextBudgetDraft = Record<TokenField, string> & {
-  mode: NonNullable<TextContextContract["mode"]>;
+  mode: "unverified" | "declared" | "strict";
   tokenizer_config_hash: string;
   deployment_evidence_ref: string;
 };
 
 function budgetDraft(value: TextContextContract): ContextBudgetDraft {
   return {
-    mode: value.mode ?? "unverified",
+    mode:
+      value.mode === "strict" ? "strict" : value.context_window_tokens ? "declared" : "unverified",
     context_window_tokens: String(value.context_window_tokens ?? ""),
     max_input_tokens: String(value.max_input_tokens ?? ""),
     max_output_tokens: String(value.max_output_tokens ?? ""),
@@ -64,8 +65,18 @@ function contextBudgetFromDraft(draft: ContextBudgetDraft): TextContextContract 
   };
   const contextWindow = tokens("context_window_tokens")!;
   const maxInput = tokens("max_input_tokens", true);
-  const maxOutput = tokens("max_output_tokens")!;
   const reserved = tokens("reserved_output_tokens")!;
+  if (draft.mode === "declared") {
+    if (reserved >= contextWindow || (maxInput ?? 0) > contextWindow)
+      throw new Error("输出预留须小于上下文窗口，输入上限不得超过上下文窗口。");
+    return {
+      ...UNVERIFIED_BUDGET,
+      context_window_tokens: contextWindow,
+      max_input_tokens: maxInput,
+      reserved_output_tokens: reserved,
+    };
+  }
+  const maxOutput = tokens("max_output_tokens")!;
   if (reserved > maxOutput || maxOutput > contextWindow || (maxInput ?? 0) > contextWindow)
     throw new Error("输出预留不得超过最大输出，最大输出和输入上限不得超过上下文窗口。");
   const tokenizerHash = draft.tokenizer_config_hash.trim();
@@ -333,38 +344,43 @@ export function GatewayModelEditor({
           value={budgetValue.mode}
           disabled={busy || uncertain}
           onChange={(value) => {
-            if (value === "unverified" || value === "strict")
+            if (value === "unverified" || value === "declared" || value === "strict")
               setEditedBudget({ ...budgetValue, mode: value });
           }}
           options={[
             { value: "unverified", label: "未核验" },
+            { value: "declared", label: "声明窗口（估算）" },
             { value: "strict", label: "严格检查（受控 vLLM 0.24.0）" },
           ]}
         />
       </Field>
+      {budgetValue.mode === "declared" && (
+        <p className="muted">使用该模型声明的窗口估算输入预算。</p>
+      )}
+      {budgetValue.mode !== "unverified" &&
+        TOKEN_FIELDS.filter(
+          ([field]) => field !== "max_output_tokens" || budgetValue.mode === "strict",
+        ).map(([field, label]) => (
+          <Field key={field}>
+            {label}
+            <Input
+              aria-label={label}
+              type="number"
+              min={1}
+              max={2147483647}
+              step={1}
+              value={budgetValue[field]}
+              disabled={busy || uncertain}
+              onChange={(event) => setEditedBudget({ ...budgetValue, [field]: event.target.value })}
+            />
+          </Field>
+        ))}
       {budgetValue.mode === "strict" ? (
         <>
           <p className="muted">
             仅适用于同一受控 vLLM 0.24.0 部署的文本、工具和结构化输出请求，暂不接受图片。
             每次生成前核对计数与部署配置；填写或保存此配置不表示已通过运行核验。
           </p>
-          {TOKEN_FIELDS.map(([field, label]) => (
-            <Field key={field}>
-              {label}
-              <Input
-                aria-label={label}
-                type="number"
-                min={1}
-                max={2147483647}
-                step={1}
-                value={budgetValue[field]}
-                disabled={busy || uncertain}
-                onChange={(event) =>
-                  setEditedBudget({ ...budgetValue, [field]: event.target.value })
-                }
-              />
-            </Field>
-          ))}
           <Field>
             分词器配置 SHA-256
             <Input
@@ -394,7 +410,9 @@ export function GatewayModelEditor({
           </p>
         </>
       ) : (
-        <p role="status">模型窗口未核验。此连接沿用现有字节限制，不提供严格 token 窗口保证。</p>
+        budgetValue.mode === "unverified" && (
+          <p role="status">模型窗口未核验。此连接沿用现有字节限制，不提供严格 token 窗口保证。</p>
+        )
       )}
       <Field>
         API Key

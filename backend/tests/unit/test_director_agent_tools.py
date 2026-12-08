@@ -413,6 +413,21 @@ async def test_frozen_scope_does_not_expand_when_registry_has_extra_tools(world:
         registry.frozen_specs(world.context, snapshot)
 
 
+async def test_tool_result_budgets_are_frozen_per_read_type(world: World) -> None:
+    registry = ToolRegistry()
+    context = world.context.model_copy(update={"typed_result_limits": True})
+    specs = {spec.name: spec for spec in registry.specs(context)}
+    assert specs["project_get"].max_result_bytes == 8192
+    assert specs["history_search"].max_result_bytes == 16384
+    assert specs["knowledge_search"].max_result_bytes == 24576
+    assert specs["knowledge_search"].timeout_ms == 15000
+    snapshot = [spec.model_dump(mode="json") for spec in specs.values()]
+    assert registry.frozen_specs(context, snapshot) == tuple(specs.values())
+    legacy = {spec.name: spec for spec in registry.specs(world.context)}
+    assert legacy["project_get"].max_result_bytes == 24576
+    assert legacy["knowledge_search"].timeout_ms == 5000
+
+
 async def test_selected_skill_requires_context_and_cannot_grant_tools(world: World) -> None:
     skill_id = "short-drama-hook-v1"
     snapshot = build_agent_skill_context(

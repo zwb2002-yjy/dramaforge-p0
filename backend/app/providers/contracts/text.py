@@ -48,6 +48,11 @@ class TextContextContract(BaseModel):
 
     @model_validator(mode="after")
     def complete_strict_contract(self) -> Self:
+        if self.mode == "unverified" and self.context_window_tokens is not None:
+            if self.reserved_output_tokens >= self.context_window_tokens:
+                raise ValueError("Output reservation must leave room for input")
+            if (self.max_input_tokens or 0) > self.context_window_tokens:
+                raise ValueError("Input limit cannot exceed the model window")
         if self.mode == "strict":
             if (
                 self.counter_profile is None or self.counter_version is None

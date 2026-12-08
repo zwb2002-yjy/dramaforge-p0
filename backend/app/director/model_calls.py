@@ -20,6 +20,7 @@ from app.access.guard import select_access_scope
 from app.assets.vision_media import VisionFrame, resolve_visual_source
 from app.contracts.agent import AgentMessage, AgentModelResponse
 from app.director import research_discussion
+from app.director.agent_budget import estimated_input_limit, frozen_input_limit
 from app.director.agent_context import (
     AgentContext,
     AgentContextInvalid,
@@ -279,14 +280,9 @@ class AgentModelCalls:
                     and turn.intent_snapshot.get("intent") in {"conversation", "supplement"}
                 )
             )
-            input_limit = None
-            if ordinary_chat and isinstance(model, ResolvedAgentTextModel):
-                budget = model.context_budget
-                available = [budget.max_input_tokens] if budget.max_input_tokens is not None else []
-                if budget.context_window_tokens is not None:
-                    available.append(budget.context_window_tokens - budget.reserved_output_tokens)
-                if available:
-                    input_limit = max(1, (min(available) - 128) * 5 // 6)
+            input_limit = frozen_input_limit(turn.intent_snapshot)
+            if input_limit is None and ordinary_chat and isinstance(model, ResolvedAgentTextModel):
+                input_limit = estimated_input_limit(model.context_budget)
             if (
                 lease.runtime is not None
                 and turn.master_run_id is not None

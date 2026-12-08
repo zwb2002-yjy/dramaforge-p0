@@ -13,3 +13,24 @@ Memory candidates are settled in the current transaction. A rejected update reco
 memory disclosure shows authorized active and stale notes and the number forgotten in the last
 successful update. Stale notes remain advisory and are excluded from evidence labels for new
 pinned notes. Tool metrics count authorized search hits without recording queries or excerpts.
+
+## Model window and history budget
+
+The selected text connection can declare its model window, input cap and output reserve.
+New turns freeze the selected connection's prompt budget at admission. The prompt receives
+five sixths of the available input window after a 128-token framing reserve. The estimate
+counts the serialized text and tool definitions. Complete historical turns are retained or
+compacted within that budget. Required instructions, the current turn, and matched tool
+receipts stay intact. The preflight of a strictly verified connection still checks its
+exact outgoing request before submission.
+
+The default prompt byte budget follows a declared window up to the runtime's 512,000-byte
+transport cap. Other supplied byte budgets remain limits. Connections with no declared
+window keep the current byte budget. Existing turns retain their recorded prompt limits and
+projection behavior.
+
+New turns freeze a result budget for each tool. Identity and status reads use a small
+response budget, transcript excerpt tools use a separate advisory budget, and paginated
+source reads keep room for their structured results. Library reads have a longer per-call
+timeout within the turn deadline. Tool result limits and timeouts from existing turns stay
+bound to the original tool snapshot.

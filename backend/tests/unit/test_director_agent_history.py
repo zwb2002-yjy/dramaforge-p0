@@ -8,6 +8,11 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.contracts.agent import AgentMessage
+from app.director.agent_budget import (
+    estimated_input_limit,
+    frozen_input_limit,
+    planned_context_bytes,
+)
 from app.director.agent_context import fit_agent_context
 from app.director.agent_contracts import AgentThreadCreate
 from app.director.agent_history import (
@@ -36,6 +41,19 @@ def test_history_scan_is_budgeted_and_replay_uses_the_frozen_window():
     assert history_scan_groups(128000, TextContextContract()) == 20
     assert frozen_history_scan({"history_selection": {"max_turn_groups": 9}}) == 9
     assert frozen_history_scan({}) == 4
+
+
+def test_declared_model_window_controls_default_budget():
+    small = TextContextContract(context_window_tokens=8192)
+    wide = TextContextContract(context_window_tokens=131_072, max_input_tokens=100_000)
+    assert estimated_input_limit(small) == 3306
+    assert planned_context_bytes(64_000, estimated_input_limit(small)) == 9918
+    assert planned_context_bytes(64_000, estimated_input_limit(wide)) == 249_678
+    assert planned_context_bytes(128_000, estimated_input_limit(wide)) == 128_000
+    assert planned_context_bytes(64_000, estimated_input_limit(TextContextContract())) == 64_000
+    assert planned_context_bytes(64_000, 900_000) == 512_000
+    assert frozen_input_limit({"context_input_limit": 3306}) == 3306
+    assert frozen_input_limit({}) is None
 
 
 async def _turn(

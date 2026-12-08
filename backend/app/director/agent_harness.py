@@ -18,6 +18,7 @@ from app.contracts.agent import (
     AgentToolCall,
     parse_director_reply,
 )
+from app.director.agent_budget import DEFAULT_CONTEXT_BYTES, MAX_CONTEXT_BYTES, MIN_CONTEXT_BYTES
 from app.director.agent_context import (
     AgentContext,
     AgentContextInvalid,
@@ -112,7 +113,9 @@ class AgentLimits(BaseModel):
     deadline_seconds: int = Field(
         default=MAX_AGENT_DEADLINE_SECONDS, ge=1, le=MAX_AGENT_DEADLINE_SECONDS
     )
-    context_bytes: int = Field(default=64000, ge=4096, le=128000)
+    context_bytes: int = Field(
+        default=DEFAULT_CONTEXT_BYTES, ge=MIN_CONTEXT_BYTES, le=MAX_CONTEXT_BYTES,
+    )
 
 
 class AgentState(TypedDict):

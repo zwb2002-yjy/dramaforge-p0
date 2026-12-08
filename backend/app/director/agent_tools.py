@@ -169,6 +169,7 @@ class ToolContext(_Strict):
     deadline: AwareDatetime | None = None
     goal_planning: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    typed_result_limits: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
 
 class GoalFilmPlanInput(_Strict):
@@ -411,10 +412,10 @@ class _Definition:
     scopes: tuple[str, ...] = ("project", "story", "scene", "shot")
     risk: Literal["READ", "PROPOSE"] = "READ"
 
-    def spec(self) -> ToolSpec:
+    def spec(self, *, typed_result_limits: bool = False) -> ToolSpec:
         input_schema = _compact_input_schema(self.inputs.model_json_schema())
         output_schema = self.outputs.model_json_schema()
-        return ToolSpec(
+        spec = ToolSpec(
             name=self.name,
             description=self.description,
             input_schema=input_schema,
@@ -423,6 +424,15 @@ class _Definition:
             risk=self.risk,
             side_effect="proposal" if self.risk == "PROPOSE" else "none",
         )
+        if not typed_result_limits:
+            return spec
+        if self.name in {"project_get", "asset_get", "project_intent_get"}:
+            return spec.model_copy(update={"max_result_bytes": 8192})
+        if self.name in {"history_search", "director_history_read"}:
+            return spec.model_copy(update={"max_result_bytes": 16384})
+        if self.name in LIBRARY_TOOLS:
+            return spec.model_copy(update={"timeout_ms": 15000})
+        return spec
 
 
 _DEFINITIONS = (
@@ -619,7 +629,7 @@ class ToolRegistry:
 
     def specs(self, context: ToolContext | None = None) -> tuple[ToolSpec, ...]:
         return tuple(
-            item.spec()
+            item.spec(typed_result_limits=context is not None and context.typed_result_limits)
             for item in self._available(context)
             if context is None or context.scope_type in item.scopes
         )
@@ -781,7 +791,9 @@ class ToolExecutor:
         observed: dict[str, int] = {}
         definition = self.registry.resolve(name, context)
         provenance = {"source": "dramaforge", "tool": name, "version": "1"}
-        spec = definition.spec() if definition else None
+        spec = (
+            definition.spec(typed_result_limits=context.typed_result_limits) if definition else None
+        )
         try:
             if definition is None or spec is None:
                 raise _failure("ToolNotFound", "Tool is not available in this scope.")

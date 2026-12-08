@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.contracts.delivered_film import DELIVERED_FILM_INPUT
+from app.director.agent_budget import frozen_input_limit, planned_context_bytes
 from app.director.agent_contracts import AgentAcceptance, AgentRequest, fingerprint, retry_candidate
 from app.director.agent_facts import (
     goal_state_fact,
@@ -233,6 +234,10 @@ class AgentAdmission:
                 snapshot["retry_origin_turn_id"] = str(
                     retry_source.intent_snapshot.get("retry_origin_turn_id") or retry_source.id,
                 )
+            limits = request.limits.model_dump()
+            limits["context_bytes"] = planned_context_bytes(
+                request.limits.context_bytes, frozen_input_limit(snapshot),
+            )
             turn = DirectorTurn(
                 id=turn_id,
                 created_at=admitted_at,
@@ -258,7 +263,7 @@ class AgentAdmission:
                     "accepted_revision": 1,
                     "request": request.model_dump(mode="json"),
                     "max_steps": request.limits.model_calls,
-                    "limits": request.limits.model_dump(),
+                    "limits": limits,
                     **({"queued_reason": WAITING_PREDECESSOR} if deferred else {}),
                 },
                 response_summary={
@@ -481,6 +486,11 @@ class AgentAdmission:
         turn.intent_snapshot = snapshot
         turn.context_hash = fingerprint(snapshot)
         turn.model_resolution = model.resolution
+        limits = request.limits.model_dump()
+        limits["context_bytes"] = planned_context_bytes(
+            request.limits.context_bytes, frozen_input_limit(snapshot),
+        )
+        turn.request_summary = {**turn.request_summary, "limits": limits}
         turn.deadline = deadline
         turn.response_summary = {**turn.response_summary, "history_selection": history.audit}
         turn.wait_reason = "director_worker"

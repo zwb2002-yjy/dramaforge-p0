@@ -15,6 +15,7 @@ from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
 from app.director import research_discussion
 from app.director.agent_admission import goal_allows_text, master_run_basis
+from app.director.agent_budget import estimated_input_limit, planned_context_bytes
 from app.director.agent_contracts import AgentRequest, AgentUIContext, SelectedReference
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_facts import (
@@ -205,6 +206,7 @@ class ContextAssembler:
                 "goal_planning": request.intent in {"create_goal", "revise_goal"},
                 "goal_revision": request.intent == "revise_goal"
                 or request.delivered_film_base is not None,
+                "typed_result_limits": True,
                 "deadline": deadline,
             }
         )
@@ -229,15 +231,16 @@ class ContextAssembler:
             scope_type=context.scope_type,
             scope_entity_id=context.scope_entity_id,
         )
+        model_budget = TextContextContract.model_validate(
+            model.resolution.get("text_context_budget") or {},
+        )
+        input_limit = estimated_input_limit(model_budget)
+        context_bytes = planned_context_bytes(request.limits.context_bytes, input_limit)
         try:
             history = await self.model_history(
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
-                max_turn_groups=history_scan_groups(
-                    request.limits.context_bytes, TextContextContract.model_validate(
-                        model.resolution.get("text_context_budget") or {},
-                    ),
-                ),
+                max_turn_groups=history_scan_groups(context_bytes, model_budget),
             )
         except AgentHistoryInvalid as exc:
             raise ValidationAppError(
@@ -251,6 +254,7 @@ class ContextAssembler:
         )
         snapshot: dict[str, object] = {
             "intent": request.intent,
+            **({"context_input_limit": input_limit} if input_limit is not None else {}),
             **({"purpose": "discussion"} if discussion else {}),
             "skills": skills,
             "tools": [
@@ -367,6 +371,8 @@ class ContextAssembler:
                 "expected_versions": dict(turn.input_versions),
                 "goal_planning": isinstance(scope, dict) and scope.get("goal_planning") is True,
                 "goal_revision": isinstance(scope, dict) and scope.get("goal_revision") is True,
+                "typed_result_limits": isinstance(scope, dict)
+                and scope.get("typed_result_limits") is True,
                 "deadline": utc(turn.deadline) if turn.deadline is not None else None,
             }
         )

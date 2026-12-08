@@ -706,6 +706,43 @@ describe("GatewayModelEditor", () => {
     expect(calls.some((call) => /probes|completions|tokenize/.test(call.url))).toBe(false);
   });
 
+  it("saves a declared window on the selected model without strict deployment fields", async () => {
+    const connection = gatewayConnection("chat_tools_v1");
+    const calls = mockApi(({ method, url }) => {
+      if (url.endsWith("/gateway/configuration"))
+        return json({ base_url: "https://my-text.test/v1", contract_profile: "chat_tools_v1" });
+      if (method === "PUT" && url.endsWith(`/provider-connections/${CONN}/gateway`))
+        return json({
+          ...connection,
+          gateway_ref: {
+            ...connection.gateway_ref!,
+            context_budget: { mode: "unverified", context_window_tokens: 131072 },
+          },
+        });
+      return undefined;
+    });
+    wrap(<GatewayModelEditor workspaceId={WS} connection={connection} />);
+    const panel = screen.getByRole("region", { name: "LLM 配置" });
+    await waitFor(() =>
+      expect(within(panel).getByLabelText("服务地址")).toHaveValue("https://my-text.test/v1"),
+    );
+    await selectValue(within(panel).getByLabelText("模型窗口检查"), "declared");
+    expect(within(panel).queryByLabelText("受控部署核验依据")).toBeNull();
+    fireEvent.change(within(panel).getByLabelText("上下文窗口（tokens）"), {
+      target: { value: "131072" },
+    });
+    fireEvent.change(within(panel).getByLabelText("API Key"), { target: { value: "fixture-key" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "保存 LLM 配置" }));
+    await within(panel).findByText("配置已核验，上游生成尚未验证。");
+    const writes = calls.filter((call) => call.method === "PUT" && call.url.endsWith("/gateway"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body).toMatchObject({
+      model_id: connection.gateway_ref!.remote_model_id,
+      context_budget: { mode: "unverified", context_window_tokens: 131072, counter_profile: null },
+    });
+    expectSelectValue(within(panel).getByLabelText("模型窗口检查"), "declared");
+  });
+
   it("keeps an uncertain strict configuration frozen until its original request is reconciled", async () => {
     const saved = gatewayConnection("chat_tools_v1");
     saved.gateway_ref = {
