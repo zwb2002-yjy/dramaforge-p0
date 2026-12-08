@@ -48,6 +48,7 @@ from app.director.interjections import DirectorInterjectionBody, DirectorInterje
 from app.director.library_citations import LibraryCitation, visible_citations
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import PLAN_COMMAND
+from app.director.personal_skill import DirectorPersonalSkillRead, DirectorPersonalSkillSave
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, PartialApplyResult, ProposalService
 from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
@@ -274,6 +275,7 @@ class DirectorAgentMessageRead(BaseModel):
 class DirectorAgentThreadRead(DirectorAgentThreadRef):
     messages: list[DirectorAgentMessageRead]
     memory: DirectorMemoryRead | None = None
+    personal_creative_skill: DirectorPersonalSkillRead | None = None
     offset: int
     limit: int
     total: int
@@ -510,6 +512,32 @@ async def read_director_thread(
     return DirectorAgentThreadRead.model_validate(
         await service.read_thread(thread_id, limit=limit, offset=offset)
     )
+
+
+@router.put(
+    "/projects/{project_id}/director/personal-creative-skill",
+    response_model=DirectorPersonalSkillRead,
+)
+async def save_director_personal_creative_skill(
+    project_id: UUID, body: DirectorPersonalSkillSave, user: CurrentUser,
+    session: SessionDep, _csrf: CsrfDep,
+) -> DirectorPersonalSkillRead:
+    service = await _agent_service(project_id, user, session)
+    return await service.update_personal_creative_skill(
+        expected_version=body.expected_version, source=body,
+    )
+
+
+@router.delete(
+    "/projects/{project_id}/director/personal-creative-skill",
+    response_model=DirectorPersonalSkillRead,
+)
+async def remove_director_personal_creative_skill(
+    project_id: UUID, user: CurrentUser, session: SessionDep, _csrf: CsrfDep,
+    expected_version: int = Query(ge=0),
+) -> DirectorPersonalSkillRead:
+    service = await _agent_service(project_id, user, session)
+    return await service.update_personal_creative_skill(expected_version=expected_version)
 
 
 @router.get(

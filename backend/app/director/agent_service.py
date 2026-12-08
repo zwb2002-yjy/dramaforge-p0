@@ -50,6 +50,12 @@ from app.director.interjections import (
 )
 from app.director.library_citations import visible_citations
 from app.director.model_calls import AgentModelCalls
+from app.director.personal_skill import (
+    DirectorPersonalSkillRead,
+    DirectorPersonalSkillSave,
+    read_personal_skill,
+    update_personal_skill,
+)
 from app.director.proposal_bridge import FilmPlanBridge, ProposalBridge
 from app.director.text_transport import (
     ResolvedAgentTextModel,
@@ -303,6 +309,12 @@ class DirectorAgentService:
                 "memory": (
                     await self._read_thread_memory(session, thread) if offset is None else None
                 ),
+                "personal_creative_skill": (
+                    await read_personal_skill(
+                        session, project=await self._sessions.reader(session).project(),
+                        actor_id=self.actor_id,
+                    ) if offset is None else None
+                ),
                 "offset": page_offset,
                 "limit": limit,
                 "total": total,
@@ -325,6 +337,17 @@ class DirectorAgentService:
             items=memory.public_items(),
             forgotten_in_last_update=memory.forgotten_in_last_update,
         )
+
+    async def update_personal_creative_skill(
+        self, *, expected_version: int, source: DirectorPersonalSkillSave | None = None,
+    ) -> DirectorPersonalSkillRead:
+        require_new_work()
+        async with self._sessions.transaction() as session:
+            project = await self._sessions.lock_project(session)
+            return await update_personal_skill(
+                session, project=project, actor_id=self.actor_id,
+                expected_version=expected_version, source=source,
+            )
 
     async def read_request(self, thread_id: UUID, request_key: str) -> AgentRequestState:
         """Find a durable acceptance without admitting a new or previously lost request."""

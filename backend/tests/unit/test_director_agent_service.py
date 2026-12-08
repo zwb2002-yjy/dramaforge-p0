@@ -30,6 +30,7 @@ from app.director.agent_memory import select_memory as real_select_memory
 from app.director.agent_service import DirectorAgentService
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
+from app.director.personal_skill import DirectorPersonalSkillSave, read_personal_skill
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
 from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
@@ -915,6 +916,104 @@ async def test_history_retains_completed_turn_with_more_than_twelve_source_reads
     ), model=later)
     assert followup.status == "completed"
     assert original_answer in [message.content for message in later.calls[0]["messages"]]
+
+@pytest.mark.parametrize("disable", ["forget", "stale", "remove", "replace"])
+async def test_personal_creative_skill_is_explicit_scoped_and_revalidated(agent_world, disable):
+    world = agent_world
+    source = await world.service.open_thread(AgentThreadCreate())
+    destination = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "我偏好素雅画风"
+    memory_turn = await submit(world, source.id, AgentRequest(
+        content=quote, request_key="personal-preference",
+    ), model=ScriptedModel(_memory_reply("已记下。", [
+        _note("preference", "current_user", quote),
+        _note("constraint", "current_user", quote),
+    ])))
+    assert memory_turn.memory_status == "updated"
+    thread = await world.service.read_thread(source.id)
+    assert thread["personal_creative_skill"] is None
+    eligible, constraint = thread["memory"].items
+    assert eligible.personal_skill_eligible and not constraint.personal_skill_eligible
+    save = DirectorPersonalSkillSave(
+        source_thread_id=source.id, source_preference_id=eligible.id, expected_version=0,
+    )
+    with pytest.raises(ConflictError):
+        await world.service.update_personal_creative_skill(
+            expected_version=0,
+            source=save.model_copy(update={"source_preference_id": constraint.id}),
+        )
+    saved = await world.service.update_personal_creative_skill(expected_version=0, source=save)
+    assert saved.version == 1 and saved.status == "active" and saved.quotes == [quote]
+    assert saved == (await world.service.read_thread(destination.id))["personal_creative_skill"]
+    with pytest.raises(ConflictError):
+        await world.service.update_personal_creative_skill(expected_version=0, source=save)
+
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        other_project = await session.get(Project, world.other_project_id)
+        assert await read_personal_skill(session, project=project, actor_id=uuid4()) is None
+        assert await read_personal_skill(
+            session, project=other_project, actor_id=world.service.actor_id,
+        ) is None
+
+    active_model = ScriptedModel(AgentModelResponse(text=f"我会应用偏好：{quote}。"))
+    preferred = await submit(world, destination.id, AgentRequest(
+        content="请讨论这个镜头的构图。", request_key="personal-preference-active",
+    ), model=active_model)
+    assert preferred.status == "completed"
+    assert any(
+        message.role == "system" and '"personal_creative_skill"' in message.content
+        and quote in message.content for message in active_model.calls[0]["messages"]
+    )
+    if disable == "forget":
+        forget = "忘记我之前的画风偏好"
+        result = await submit(world, source.id, AgentRequest(
+            content=forget, request_key="personal-preference-forgotten",
+        ), model=ScriptedModel(_memory_reply("已忘记。", forget=[{
+            "item_id": eligible.id,
+            "evidence": {"source": "current_user", "quote": forget},
+        }])))
+        assert result.memory_status == "updated"
+    elif disable == "stale":
+        async with world.factory.begin() as session:
+            project = await session.get(Project, world.service.project_id)
+            project.version += 1
+    elif disable == "remove":
+        removed = await world.service.update_personal_creative_skill(expected_version=1)
+        assert removed.version == 2 and removed.status == "removed"
+    else:
+        new_quote = "我偏好留白构图"
+        result = await submit(world, source.id, AgentRequest(
+            content=new_quote, request_key="personal-preference-replacement",
+        ), model=ScriptedModel(_memory_reply("已记下。", [
+            _note("preference", "current_user", new_quote, replaces=[eligible.id]),
+        ])))
+        assert result.memory_status == "updated"
+        items = (await world.service.read_thread(source.id))["memory"].items
+        replacement = next(item for item in items if item.personal_skill_eligible)
+        updated = await world.service.update_personal_creative_skill(
+            expected_version=1, source=DirectorPersonalSkillSave(
+                source_thread_id=source.id, source_preference_id=replacement.id, expected_version=1,
+            ),
+        )
+        assert updated.version == 2 and updated.quotes == [new_quote]
+    current = (await world.service.read_thread(destination.id))["personal_creative_skill"]
+    expected_status = {"remove": "removed", "replace": "active"}.get(disable, "unavailable")
+    assert current.status == expected_status and quote not in current.quotes
+    if disable in {"stale", "forget"}:
+        with pytest.raises(ConflictError):
+            await world.service.update_personal_creative_skill(expected_version=1, source=save)
+    plain_model = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    plain = await submit(world, destination.id, AgentRequest(
+        content="继续讨论这个镜头。", request_key="personal-preference-inactive",
+    ), model=plain_model)
+    assert plain.status == "completed"
+    assert all(quote not in message.content for message in plain_model.calls[0]["messages"])
+    if disable == "replace":
+        assert any(new_quote in message.content for message in plain_model.calls[0]["messages"])
+
 
 async def test_soft_memory_invalid_updates_preserve_answer_and_forget_never_reverts(agent_world):
     world = agent_world

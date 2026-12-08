@@ -101,6 +101,29 @@ class DirectorMessage(Base):
     )
 
 
+class DirectorPersonalSkillRevision(Base):
+    """An explicit save or removal of an actor's project-scoped creative guidance."""
+
+    __tablename__ = "director_personal_skill_revisions"
+    __table_args__ = (
+        CheckConstraint("version > 0", name="ck_director_personal_skill_version"),
+        CheckConstraint(
+            "(source_thread_id IS NULL) = (source_preference_id IS NULL)",
+            name="ck_director_personal_skill_source",
+        ),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True,
+    )
+    actor_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # Keep the reference when an origin thread disappears so older revisions cannot revive.
+    source_thread_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    source_preference_id: Mapped[str | None] = mapped_column(HASH_64, nullable=True)
+
 class DirectorInterjection(Base):
     """A queued command bound to the exact turn and its accepted user message."""
 

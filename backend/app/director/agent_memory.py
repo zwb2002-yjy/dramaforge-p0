@@ -39,8 +39,7 @@ MEMORY_KEY = "conversation_memory"
 MAX_MEMORY_BYTES = 8192
 MAX_RECORD_BYTES = 65536
 
-# Bounded, content-free diagnosis codes. A rejected update keeps the public
-# ``invalid`` status; operators read the code instead of the rejected wording.
+# Rejected updates expose bounded diagnosis codes and keep the public ``invalid`` status.
 MemoryAuditReason = Literal[
     # The note update itself was rejected.
     "thread_unavailable",
@@ -110,6 +109,11 @@ class MemoryEntry(_Frozen):
     profile_version: int | None
     sources: AgentSourceBasis
 
+    @property
+    def personal_skill_eligible(self) -> bool:
+        return (self.kind == "preference" and not self.sources.has_sources
+                and all(root.role == "user" for root in self.roots))
+
 
 class MemoryRecord(_Frozen):
     version: Literal[1] = 1
@@ -128,6 +132,7 @@ class DirectorMemoryItemRead(BaseModel):
     status: Literal["active", "stale"]
     quotes: list[str]
     evidence_message_ids: list[UUID]
+    personal_skill_eligible: bool = False
 
 
 class DirectorMemoryRead(BaseModel):
@@ -168,6 +173,7 @@ class MemorySelection:
             id=item.id, status="stale" if item in self.stale_entries else "active",
             quotes=[root.quote for root in item.roots],
             evidence_message_ids=[root.message_id for root in item.roots],
+            personal_skill_eligible=item in self.entries and item.personal_skill_eligible,
         ) for item in (*self.entries, *self.stale_entries)]
 
     @property
@@ -178,7 +184,6 @@ class MemorySelection:
 @dataclass(frozen=True)
 class SourceLabel:
     message: DirectorMessage
-    # A root carried by a note may expose only its original quoted interval.
     permitted: tuple[int, int] | None = None
     memory_entry: MemoryEntry | None = None
 
@@ -256,7 +261,7 @@ async def _versions_match(
 async def _root_message(
     session: AsyncSession, root: MemoryRoot, *, project: Project, actor_id: UUID, thread_id: UUID,
 ) -> DirectorMessage | None:
-    row = await session.scalar(select(DirectorMessage).join(
+    result = await session.execute(select(DirectorMessage, DirectorTurn).join(
         DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
     ).where(
         DirectorMessage.id == root.message_id, DirectorMessage.turn_id == root.turn_id,
@@ -265,16 +270,27 @@ async def _root_message(
         DirectorTurn.actor_id == actor_id, DirectorTurn.thread_id == thread_id,
         DirectorTurn.status == "completed", DirectorTurn.transport_status == "succeeded",
     ))
-    if row is None or row.role != root.role or _hash(row.content) != root.content_hash:
+    if (source := result.tuples().one_or_none()) is None:
+        return None
+    row, turn = source
+    if row.role != root.role or _hash(row.content) != root.content_hash:
         return None
     if row.content[root.start:root.start + len(root.quote)] != root.quote:
         return None
+    if row.role == "assistant":
+        from app.director.personal_skill import check_turn_personal_skill
+
+        try:
+            await check_turn_personal_skill(session, project=project, actor_id=actor_id, turn=turn)
+        except ConflictError:
+            return None
     return row
 
 
 async def select_memory(
     session: AsyncSession, *, project: Project, actor_id: UUID, thread_id: UUID,
     scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object] | None,
+    preference_only: str | None = None,
 ) -> MemorySelection:
     """Inspect only the newest record; invalid or forgotten notes never revive an older one."""
     result = await session.execute(select(DirectorMessage, DirectorTurn).join(
@@ -323,7 +339,11 @@ async def select_memory(
     root_checks: dict[str, bool] = {}
     source_checks: dict[str, bool] = {}
     producers: dict[UUID, bool] = {}
-    for item in record.entries:
+    entries = record.entries if preference_only is None else tuple(
+        item for item in record.entries
+        if item.id == preference_only and item.personal_skill_eligible
+    )
+    for item in entries:
         if item.producer_invocation_id not in producers:
             producers[item.producer_invocation_id] = bool(await session.scalar(
                 select(DirectorInvocation.id).join(
@@ -378,7 +398,7 @@ async def select_memory(
             invalidate("entity_or_profile_version")
             stale.append(item)
     return MemorySelection(
-        message.id, digest, tuple(valid), len(record.entries) - len(valid),
+        message.id, digest, tuple(valid), len(entries) - len(valid),
         record.suppressed, record.historical_update_restricted, invalid, tuple(stale),
         forgotten if type(forgotten) is int and 0 <= forgotten <= 16 else 0,
     )

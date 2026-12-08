@@ -23,6 +23,7 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   capabilities: "/api/v1/projects/{project_id}/director/capabilities",
   agentThreads: "/api/v1/projects/{project_id}/director/threads",
   agentThread: "/api/v1/projects/{project_id}/director/threads/{thread_id}",
+  personalCreativeSkill: "/api/v1/projects/{project_id}/director/personal-creative-skill",
   agentMessages: "/api/v1/projects/{project_id}/director/threads/{thread_id}/messages",
   agentRequest: "/api/v1/projects/{project_id}/director/threads/{thread_id}/requests",
   agentActivity: "/api/v1/projects/{project_id}/director/turns/{turn_id}/tools",
@@ -273,6 +274,31 @@ export function readDirectorAgentThread(
     `${directorPath(projectId, "agentThread", { thread_id: threadId })}?${query}`,
     undefined,
     signal,
+  );
+}
+
+export async function saveDirectorPersonalCreativeSkill(
+  projectId: string,
+  source: components["schemas"]["DirectorPersonalSkillSave"],
+) {
+  return apiSend<components["schemas"]["DirectorPersonalSkillRead"]>(
+    "PUT",
+    directorPath(projectId, "personalCreativeSkill"),
+    source,
+    await fetchCsrf(),
+  );
+}
+
+export async function removeDirectorPersonalCreativeSkill(
+  projectId: string,
+  expectedVersion: number,
+) {
+  const query = new URLSearchParams({ expected_version: String(expectedVersion) });
+  return apiSend<components["schemas"]["DirectorPersonalSkillRead"]>(
+    "DELETE",
+    `${directorPath(projectId, "personalCreativeSkill")}?${query}`,
+    undefined,
+    await fetchCsrf(),
   );
 }
 
