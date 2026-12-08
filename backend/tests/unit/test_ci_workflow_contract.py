@@ -49,7 +49,8 @@ def test_ci_does_not_install_project_toolchains_on_the_runner() -> None:
 def test_policy_checks_run_inside_a_python_container() -> None:
     workflow = _WORKFLOW.read_text(encoding="utf-8")
     policy_job = _job(workflow, "policy")
-    assert "python:3.12-slim" in policy_job
+    assert "python:3.14-slim-bookworm" in policy_job
+    assert "python scripts/check_source_structure.py" in policy_job
     assert "scripts/repo_guardrails.py --repo-root /workspace" in policy_job
 
 

@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ProductionFactsSse } from "../../src/components/sse/ProductionFactsSse";
 import { ShotDirectorSuggestionPanel } from "../../src/features/director/ShotDirectorSuggestionPanel";
 import type { DirectorTurnRead } from "../../src/features/director/suggestion-types";
 import type { ShotLite } from "../../src/features/shots/api";
@@ -122,12 +123,17 @@ const suggestionOutput = () => {
   return output;
 };
 
-function renderPanel(onApplyDraft = vi.fn(), dirty = false): ReturnType<typeof render> {
+function renderPanel(
+  onApplyDraft = vi.fn(),
+  dirty = false,
+  withWorkspaceStream = false,
+): ReturnType<typeof render> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
+      {withWorkspaceStream && <ProductionFactsSse workspaceId="workspace-1" />}
       <ProjectDirectorDraft projectId="project-1">
         <ShotDirectorSuggestionPanel
           projectId="project-1"
@@ -140,7 +146,10 @@ function renderPanel(onApplyDraft = vi.fn(), dirty = false): ReturnType<typeof r
   );
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("ShotDirectorSuggestionPanel", () => {
   it("stops a runtime-bound turn before its first checkpoint", async () => {
@@ -341,7 +350,7 @@ describe("ShotDirectorSuggestionPanel", () => {
   });
 
   it.each(["new", "restored"] as const)(
-    "enables a %s suggestion only after polling its own decision checkpoint",
+    "enables a %s suggestion after its own committed checkpoint event",
     async (entry) => {
       const waiting = directorTurn("shot_director_suggestion", suggestionOutput(), {
         runtime_revision: null,
@@ -380,8 +389,18 @@ describe("ShotDirectorSuggestionPanel", () => {
         }
         return Promise.resolve(json({}));
       });
+      const stream = new EventTarget();
+      vi.stubGlobal(
+        "EventSource",
+        class {
+          addEventListener = stream.addEventListener.bind(stream);
+          removeEventListener = stream.removeEventListener.bind(stream);
+          close() {}
+        },
+      );
       const onApplyDraft = vi.fn();
-      renderPanel(onApplyDraft);
+      renderPanel(onApplyDraft, false, true);
+      act(() => stream.dispatchEvent(new Event("open")));
       if (entry === "new") {
         fireEvent.change(screen.getByLabelText("给导演的想法"), {
           target: { value: "保持镜头稳定" },
@@ -401,7 +420,22 @@ describe("ShotDirectorSuggestionPanel", () => {
       expect(decisions).toEqual([]);
 
       current = ready;
-      await waitFor(() => expect(apply).toBeEnabled(), { timeout: 7000 });
+      act(() => {
+        stream.dispatchEvent(
+          new MessageEvent("production.facts.v1", {
+            data: JSON.stringify({
+              topic: "production.facts.v1",
+              workspace_id: "workspace-1",
+              project_id: SHOT.project_id,
+              payload: {
+                project_id: SHOT.project_id,
+                notice: { kind: "director_turn_changed", turn_id: waiting.id, shot_id: SHOT.id },
+              },
+            }),
+          }),
+        );
+      });
+      await waitFor(() => expect(apply).toBeEnabled());
       expect(discard).toBeEnabled();
       expect(decisions).toEqual([]);
       expect(onApplyDraft).not.toHaveBeenCalled();

@@ -86,6 +86,12 @@ export function productionQueryAffected(query: Query, changes: ProductionChange[
       );
     }
     if (change.projectId !== projectId) return false;
+    if (change.kind === "director_turn_changed") {
+      return (
+        root === "director-turns" &&
+        (!change.shotId || entityId === "project" || query.queryKey[3] === change.shotId)
+      );
+    }
     if (root === "director-goals" && GOAL_FACTS.has(change.kind)) return true;
     if (PROJECT_FACTS.has(root)) return true;
     if (root === "scene-workspace") {
@@ -113,5 +119,26 @@ export function productionQueryAffected(query: Query, changes: ProductionChange[
       );
     }
     return false;
+  });
+}
+
+const RECOVERY_STATUSES = {
+  "director-goals": new Set(["planning", "waiting", "running", "stopping"]),
+  "director-turns": new Set(["queued", "thinking", "awaiting_execution"]),
+  "edit-final-films": new Set(["queued", "running", "cancel_requested"]),
+} as const;
+
+export function needsWorkspaceRecovery(query: Query, projectId: string): boolean {
+  const [root, project] = query.queryKey;
+  if (project !== projectId) return false;
+  if (root !== "director-goals" && root !== "director-turns" && root !== "edit-final-films") {
+    return false;
+  }
+  const data: unknown = query.state.data;
+  const items = Array.isArray(data) ? data : record(data)?.items;
+  const rows: unknown[] = Array.isArray(items) ? items : [data];
+  return rows.some((row) => {
+    const status = record(row)?.status;
+    return typeof status === "string" && RECOVERY_STATUSES[root].has(status);
   });
 }

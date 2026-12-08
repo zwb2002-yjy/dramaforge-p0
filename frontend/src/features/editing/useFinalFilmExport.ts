@@ -114,12 +114,6 @@ export function useFinalFilmExport({
     queryFn: ({ signal }) => fetchEditFinalFilms(projectId, sessionId!, signal),
     enabled: Boolean(projectId) && Boolean(sessionId) && version !== undefined,
     retry: false,
-    refetchInterval: (query) =>
-      query.state.data?.some((job) =>
-        ["queued", "running", "cancel_requested"].includes(job.status),
-      )
-        ? 5000
-        : false,
   });
   const recovered = selectedHistory
     ? filmHistory.data?.find((job) => job.node_run_id === selectedHistory)?.result

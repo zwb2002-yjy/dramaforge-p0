@@ -97,6 +97,64 @@ describe("ProductionFactsSse", () => {
     rendered.unmount();
   });
 
+  it("coalesces Director events and refreshes active work on the shared disconnect timer", () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, "", "/projects/p1/production");
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ id: "me" }));
+    const keys = {
+      turn: ["director-turns", "p1", "shot", "s1"],
+      film: ["edit-final-films", "p1", "e1"],
+      goals: ["director-goals", "p1", "page"],
+      other: ["director-turns", "p2", "shot", "s2"],
+    };
+    client.setQueryData(keys.turn, [{ status: "thinking" }]);
+    client.setQueryData(keys.film, [{ status: "completed" }]);
+    client.setQueryData(keys.goals, { items: [{ status: "running" }] });
+    client.setQueryData(keys.other, [{ status: "thinking" }]);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ProductionFactsSse workspaceId="w1" />
+      </QueryClientProvider>,
+    );
+    const source = FakeEventSource.instances[0]!;
+    const affected = (key: string[]) => {
+      const query = client.getQueryCache().find({ queryKey: key });
+      if (!query) throw new Error("Expected a registered query");
+      return invalidate.mock.lastCall?.[0]?.predicate?.(query);
+    };
+    try {
+      act(() => {
+        source.emit("open", "");
+        for (let index = 0; index < 2; index++) {
+          source.emit(
+            "director.turn.v1",
+            JSON.stringify({ kind: "state_changed", workspace_id: "w1", project_id: "p1" }),
+          );
+        }
+        vi.advanceTimersByTime(5000);
+      });
+      expect(invalidate).toHaveBeenCalledTimes(1);
+      expect(affected(keys.turn)).toBe(true);
+      expect(affected(keys.goals)).toBe(false);
+      expect(affected(keys.other)).toBe(false);
+      act(() => {
+        source.emit("error", "");
+        vi.advanceTimersByTime(5000);
+      });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(affected(keys.turn)).toBe(true);
+      expect(affected(keys.goals)).toBe(true);
+      expect(affected(keys.film)).toBe(false);
+      expect(affected(keys.other)).toBe(false);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("subscribes with workspace scope and invalidates queries for the event project", async () => {
     setSelectedWorkspaceId("stale-workspace");
     const queryClient = new QueryClient();

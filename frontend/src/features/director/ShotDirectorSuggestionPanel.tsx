@@ -32,7 +32,6 @@ type ShotDirectorSuggestionPanelProps = {
 };
 
 const EMPTY_TURNS: DirectorTurnRead[] = [];
-const ACTIVE_TURN_STATUSES = new Set(["queued", "thinking", "awaiting_user", "awaiting_execution"]);
 const MODEL_SLOTS = new Set<ModelSlot>([
   "planning.brief",
   "planning.script",
@@ -150,15 +149,6 @@ export function ShotDirectorSuggestionPanel({
     queryKey: turnsKey,
     queryFn: () => listDirectorTurns(projectId, "shot", shot.id),
     retry: false,
-    refetchInterval: ({ state }) => {
-      if (proposalTurnId && state.status === "error") return false;
-      const rows = state.data ?? EMPTY_TURNS;
-      const awaitingProposalTurn =
-        proposalTurnId && !stale && !applied && !rows.some((turn) => turn.id === proposalTurnId);
-      return awaitingProposalTurn || rows.some((turn) => ACTIVE_TURN_STATUSES.has(turn.status))
-        ? 4000
-        : false;
-    },
   });
   const turns = turnsQuery.data ?? EMPTY_TURNS;
 

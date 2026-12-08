@@ -4,7 +4,6 @@ import { CirclePause, Radio, Sparkles } from "lucide-react";
 import { listDirectorTurns } from "../director/api";
 import { queryKeys } from "../../lib/queryKeys";
 
-const ACTIVE = new Set(["queued", "thinking", "awaiting_user", "awaiting_execution"]);
 const LABELS: Record<string, string> = {
   queued: "已收到",
   thinking: "正在构思",
@@ -44,10 +43,6 @@ export function DirectorCompanion({
     queryFn: () => listDirectorTurns(projectId, "shot", shotId!),
     enabled: Boolean(projectId) && Boolean(shotId),
     retry: false,
-    refetchInterval: (query) =>
-      Array.isArray(query.state.data) && query.state.data.some((turn) => ACTIVE.has(turn.status))
-        ? 4000
-        : false,
   });
   const current = Array.isArray(turns.data) ? turns.data[0] : undefined;
   const status = turns.isError

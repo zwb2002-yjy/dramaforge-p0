@@ -23,8 +23,6 @@ from app.director import research_discussion
 from app.director.agent_budget import estimated_input_limit, frozen_input_limit
 from app.director.agent_context import (
     AgentContext,
-    AgentContextInvalid,
-    AgentContextOverflow,
     fit_agent_context,
     next_omission_after_limit,
 )
@@ -294,7 +292,8 @@ class AgentModelCalls:
                 budget_evidence = previous_call.request_snapshot.get("context_budget")
                 projection = previous_call.request_snapshot.get("context_projection")
                 recorded = (
-                    projection.get("omitted_history_groups") if isinstance(projection, dict) else None
+                    projection.get("omitted_history_groups")
+                    if isinstance(projection, dict) else None
                 )
                 if type(recorded) is not int:
                     raise AgentHalt("context_stale")

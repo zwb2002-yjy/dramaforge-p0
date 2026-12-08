@@ -7,8 +7,10 @@ import {
   DIRECTOR_TURN_EVENT,
   publishDirectorWorkspaceEvent,
   setWorkspaceEventsConnected,
+  subscribeWorkspaceEvents,
 } from "../../lib/workspaceEvents";
 import {
+  needsWorkspaceRecovery,
   parseProductionChange,
   productionQueryAffected,
   type ProductionChange,
@@ -48,10 +50,40 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
   }, [disconnected]);
   useEffect(() => {
     if (!workspaceId) return;
+    const currentProject = () => window.location.pathname.match(/^\/projects\/([^/]+)/)?.[1];
+    const pending = new Map<string, ProductionChange>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      timer = undefined;
+      const changes = [...pending.values()];
+      pending.clear();
+      void queryClient.invalidateQueries(
+        { predicate: (query) => productionQueryAffected(query, changes) },
+        // A busy stream must not repeatedly abort an in-flight fact read.
+        { cancelRefetch: false },
+      );
+    };
+    const unsubscribe = subscribeWorkspaceEvents(workspaceId, (event) => {
+      if (event.kind === "director" && event.data.kind === "state_changed") {
+        const projectId = event.data.project_id;
+        if (typeof projectId === "string") {
+          pending.set(`director:${projectId}`, { projectId, kind: "director_turn_changed" });
+          timer ??= setTimeout(flush, PRODUCTION_EVENT_BATCH_MS);
+        }
+      }
+      if (event.kind !== "fallback") return;
+      const projectId = currentProject();
+      if (projectId) {
+        void queryClient.invalidateQueries(
+          { type: "active", predicate: (query) => needsWorkspaceRecovery(query, projectId) },
+          { cancelRefetch: false },
+        );
+      }
+    });
     const source = openEventStream(workspaceId);
-    if (!source) return;
+    if (!source) return unsubscribe;
     function refreshCurrent() {
-      const projectId = window.location.pathname.match(/^\/projects\/([^/]+)/)?.[1];
+      const projectId = currentProject();
       const changes: ProductionChange[] = projectId
         ? [
             { projectId, workspaceId, kind: "unknown" },
@@ -82,6 +114,7 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
             // The login screen owns authentication feedback. A remembered
             // workspace alone cannot establish an authenticated subscription.
             source.close();
+            unsubscribe();
             setDisconnected(false);
           }
         });
@@ -91,18 +124,6 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
     };
     source.addEventListener("open", onOpen);
     source.addEventListener("error", onError);
-    const pending = new Map<string, ProductionChange>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const flush = () => {
-      timer = undefined;
-      const changes = [...pending.values()];
-      pending.clear();
-      void queryClient.invalidateQueries(
-        { predicate: (query) => productionQueryAffected(query, changes) },
-        // A busy stream must not repeatedly abort an in-flight fact read.
-        { cancelRefetch: false },
-      );
-    };
     const onProductionFacts = (event: Event) => {
       let data: unknown;
       try {
@@ -116,8 +137,9 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
       // A fixed window (not a resetting debounce) cannot starve a busy project.
       timer ??= setTimeout(flush, PRODUCTION_EVENT_BATCH_MS);
     };
-    const onDirector = (event: Event) =>
+    const onDirector = (event: Event) => {
       publishDirectorWorkspaceEvent(workspaceId, event as MessageEvent<string>);
+    };
     source.addEventListener(DIRECTOR_TURN_EVENT, onDirector);
     source.addEventListener(PRODUCTION_FACTS_TOPIC, onProductionFacts);
     return () => {
@@ -127,6 +149,7 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
       source.removeEventListener("open", onOpen);
       source.removeEventListener("error", onError);
       source.removeEventListener(DIRECTOR_TURN_EVENT, onDirector);
+      unsubscribe();
       setWorkspaceEventsConnected(workspaceId, false);
       source.close();
     };

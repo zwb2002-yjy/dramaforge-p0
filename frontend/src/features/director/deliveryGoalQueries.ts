@@ -11,10 +11,6 @@ type Plan = components["schemas"]["PlanRead"];
 export const deliveryGoalPath = (projectId: string) =>
   `/api/v1/projects/${projectId}/director/master-runs`;
 
-export function goalNeedsRefresh(goal?: DeliveryGoal) {
-  return Boolean(goal && ["planning", "waiting", "running", "stopping"].includes(goal.status));
-}
-
 export const deliveryGoalKey = (projectId: string, goalId?: string | null) =>
   [...queryKeys.director.goals(projectId), "discussion", goalId] as const;
 
@@ -38,7 +34,6 @@ export function useDeliveryGoalPage(projectId: string, offset: number, enabled =
       ),
     enabled,
     retry: false,
-    refetchInterval: (query) => (query.state.data?.items.some(goalNeedsRefresh) ? 5000 : false),
   });
 }
 
@@ -59,6 +54,5 @@ export function useDeliveryGoal(projectId: string, goalId?: string | null, enabl
       apiGet<DeliveryGoal>(`${deliveryGoalPath(projectId)}/${goalId}`, undefined, signal),
     enabled: Boolean(goalId && enabled),
     retry: false,
-    refetchInterval: (query) => (goalNeedsRefresh(query.state.data) ? 5000 : false),
   });
 }

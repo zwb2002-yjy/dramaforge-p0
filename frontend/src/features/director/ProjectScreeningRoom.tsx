@@ -179,12 +179,6 @@ function ProjectFilmScreen({
     queryKey: queryKeys.editing.films(projectId, session?.id, session?.version),
     queryFn: ({ signal }) => fetchEditFinalFilms(projectId, session!.id, signal),
     enabled: Boolean(session),
-    refetchInterval: (query) =>
-      query.state.data?.some((job) =>
-        ["queued", "running", "cancel_requested"].includes(job.status),
-      )
-        ? 5000
-        : false,
   });
   const records = history.data ?? [];
   const selectedJob =

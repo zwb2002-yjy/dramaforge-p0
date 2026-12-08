@@ -359,7 +359,7 @@ async def load_agent_history(
         ]
         messages.extend(
             AgentMessage(
-                role=row.role, content=row.content,
+                role="user" if row.role == "user" else "assistant", content=row.content,
                 history_vision_turn_id=(
                     turn.id if row.ordinal == 0 and turn.id in vision_turns else None
                 ),
