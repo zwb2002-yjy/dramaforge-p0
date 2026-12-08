@@ -14,9 +14,10 @@ from uuid import uuid4
 import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
-from app.assets.models import Episode, Scene, Shot
-from app.execution.models import NodeRun
+from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode, Scene, Shot
+from app.execution.models import Artifact, NodeRun
 from app.production.application import batch_production as batch
+from app.production.models import ShotReferenceBinding
 from app.shared.errors import ConflictError
 from app.shared.security import hash_password
 from model_infra_fixture import seed_model_infra
@@ -317,13 +318,57 @@ async def test_sequential_replay_same_key_returns_frozen_receipts():
         await _drop_database(dbname)
 
 
+async def _seed_saved_reference(session, *, shot: Shot, actor: User):
+    asset = Asset(
+        project_id=shot.project_id, kind="character", name="Saved character",
+        description="", status="active", metadata_json={},
+    )
+    artifact = Artifact(
+        project_id=shot.project_id, artifact_type="image", storage_state="available",
+        object_key=f"test-references/{uuid4().hex}", content_hash="b" * 64,
+        mime_type="image/png", byte_size=1,
+    )
+    session.add_all([asset, artifact])
+    await session.flush()
+    version = AssetVersion(
+        project_id=shot.project_id, asset_id=asset.id, version_number=1,
+        kind="character", name="Saved character v1", description="",
+        metadata_json={}, status="formal", created_by=actor.id,
+    )
+    session.add(version)
+    await session.flush()
+    asset.current_version_id = version.id
+    session.add_all([
+        AssetVersionReference(
+            project_id=shot.project_id, asset_version_id=version.id, artifact_id=artifact.id,
+            reference_role="front_face", label="front", sort_order=0, metadata_json={},
+        ),
+        ShotReferenceBinding(
+            project_id=shot.project_id, shot_id=shot.id, stage="image", asset_id=asset.id,
+            resolution_mode="current_formal", purpose="identity", label=asset.name,
+            metadata_json={}, created_by=actor.id,
+        ),
+    ])
+    await session.flush()
+    return version, artifact
+
+
 @pytest.mark.asyncio
-async def test_confirmed_director_batch_observes_the_same_queued_workbench_run():
+async def test_confirmed_director_batch_preserves_saved_reference_and_workbench_receipts():
     from app.access.project_data_policy import ProjectDataPolicy
     from app.access.work_scopes import list_pending_business_flow_scopes
-    from app.contracts.director_shot_batch import ShotBatchApproval, ShotBatchProposalInput
+    from app.assets.source_use import SourceUseService
+    from app.contracts.director_shot_batch import (
+        FrozenShotBatch,
+        ShotBatchApproval,
+        ShotBatchChoice,
+        ShotBatchProposalInput,
+    )
     from app.director.assistant_models import DirectorThread
-    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.director.business_flow_models import (
+        DirectorBusinessFlowInstance,
+        DirectorBusinessFlowStepAttempt,
+    )
     from app.director.business_flow_worker import execute_business_flow
     from app.director.master_runs import MasterRunService
     from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
@@ -361,12 +406,27 @@ async def test_confirmed_director_batch_observes_the_same_queued_workbench_run()
             destination = await destinations.declare(
                 binding_ref=str(binding.id), expected_revision=0,
                 expected_configuration_hash=destination_configuration_hash(binding, connection),
-                processing_location="external", purposes=["image_generation"],
+                processing_location="external", purposes=["image_generation", "reference_delivery"],
             )
             await ProjectDataPolicy(session, actor=actor, project=project).put(
                 expected_revision=0, mode="allowlisted",
                 allowed_destination_revision_ids=[str(destination.id)],
-                allowed_purposes=["image_generation"],
+                allowed_purposes=["image_generation", "reference_delivery"],
+            )
+            first_shot = await session.get(Shot, shot_id)
+            assert first_shot is not None
+            referenced_shot = Shot(
+                project_id=project_id, scene_id=first_shot.scene_id, shot_number=2,
+                version=3, visual_description="A shot using a saved reference",
+                image_prompt="character pauses at the doorway",
+                director_state={"generation_settings": {
+                    "image_keyframe": {"common_options": {"aspect_ratio": "16:9"}},
+                }},
+            )
+            session.add(referenced_shot)
+            await session.flush()
+            version, artifact = await _seed_saved_reference(
+                session, shot=referenced_shot, actor=actor,
             )
             thread = DirectorThread(
                 project_id=project_id, scope_type="project", scope_entity_id=project_id,
@@ -384,43 +444,118 @@ async def test_confirmed_director_batch_observes_the_same_queued_workbench_run()
             await session.flush()
             service = MasterRunService(session, actor=actor, project=project)
             await service.create_for_origin_turn(turn_id=turn.id, goal="补齐镜头关键帧")
-            selection = ShotBatchProposalInput.model_validate({
-                "stage": "image_keyframe", "max_provider_calls": 1,
-                "shots": [{"shot_id": shot_id, "expected_shot_version": 1}],
-            })
+            selection = ShotBatchProposalInput(
+                stage="image_keyframe", max_provider_calls=2,
+                shots=(
+                    ShotBatchChoice(shot_id=shot_id, expected_shot_version=1),
+                    ShotBatchChoice(
+                        shot_id=referenced_shot.id, expected_shot_version=3,
+                        requested_binding_id=binding.id,
+                    ),
+                ),
+            )
+            with pytest.raises(ConflictError) as unapproved_source:
+                await service.propose_shot_batch(turn, selection=selection)
+            assert unapproved_source.value.details == {
+                "code": "SHOT_BATCH_SCOPE_STALE",
+                "blocked": [{"shot_id": str(referenced_shot.id), "reason": "SOURCE_USE_BLOCKED"}],
+            }
+            await SourceUseService(session, project=project, actor=actor).declare(
+                artifact_id=artifact.id, allowed_uses=["creation", "external_processing"],
+                statement="Synthetic batch reference", request_key="director-batch-reference",
+            )
             plan, proposal_id = await service.propose_shot_batch(turn, selection=selection)
+            frozen = FrozenShotBatch.model_validate(plan.plan_data["shot_batch"])
+            first, referenced = frozen.shots
+            assert first.shot_id == shot_id and first.references == ()
+            assert first.effective_options["aspect_ratio"] == "9:16"
+            assert referenced.shot_id == referenced_shot.id
+            assert referenced.effective_prompt == referenced_shot.image_prompt
+            assert referenced.model_id == f"{connection.provider_type}/{binding.model_id}"
+            assert referenced.effective_options["aspect_ratio"] == "16:9"
+            assert referenced.command.requested_binding_id == binding.id
+            reference, = referenced.references
+            assert reference.artifact_id == artifact.id
+            assert reference.asset_version_id == version.id
+            assert reference.delivery == "exact"
             assert not list(await session.scalars(select(NodeRun)))
-            result = await ProposalService(session, actor=actor).partial_apply(
+            assert not list(await session.scalars(select(DirectorBusinessFlowInstance)))
+
+            proposals = ProposalService(session, actor=actor)
+            decision = ProposalDecision(item_id=plan.decision_ref, decision="accepted")
+            with pytest.raises(ConflictError) as mismatch:
+                await proposals.partial_apply(
+                    project=project, proposal_id=proposal_id,
+                    apply_input=PartialApplyInput(
+                        decisions=[decision],
+                        shot_batch_approval=ShotBatchApproval(
+                            plan_hash=plan.plan_hash, max_provider_calls=1,
+                        ),
+                    ),
+                )
+            assert mismatch.value.details["code"] == "SHOT_BATCH_APPROVAL_MISMATCH"
+            assert not list(await session.scalars(select(DirectorBusinessFlowInstance)))
+            result = await proposals.partial_apply(
                 project=project, proposal_id=proposal_id,
                 apply_input=PartialApplyInput(
-                    decisions=[ProposalDecision(item_id=plan.decision_ref, decision="accepted")],
+                    decisions=[decision],
                     shot_batch_approval=ShotBatchApproval(
-                        plan_hash=plan.plan_hash, max_provider_calls=1,
+                        plan_hash=plan.plan_hash, max_provider_calls=2,
                     ),
                 ),
             )
             assert result.accepted == [plan.decision_ref], result.failed
-            instance_id = await session.scalar(select(DirectorBusinessFlowInstance.id))
-            assert instance_id is not None
+            instances = {
+                instance.scope_entity_id: instance.id
+                for instance in await session.scalars(select(DirectorBusinessFlowInstance))
+            }
+            assert instances.keys() == {shot_id, referenced.shot_id}
+            assert not list(await session.scalars(select(NodeRun)))
             await session.commit()
 
-        first = await execute_business_flow(factory, instance_id=instance_id)
-        assert first["status"] == "waiting", first
-        assert first["wait_reason"] == "production_pending"
-        second = await execute_business_flow(factory, instance_id=instance_id)
-        assert second["status"] == "waiting", second
+        for instance_id in instances.values():
+            queued = await execute_business_flow(factory, instance_id=instance_id)
+            assert queued["status"] == "waiting", queued
+            assert queued["wait_reason"] == "production_pending"
+        for instance_id in instances.values():
+            replay = await execute_business_flow(factory, instance_id=instance_id)
+            assert replay["status"] == "waiting", replay
+            assert replay["wait_reason"] == "production_pending"
+
         async with factory() as session:
-            assert instance_id in dict(await list_pending_business_flow_scopes(session, limit=10))
+            pending = dict(await list_pending_business_flow_scopes(session, limit=10))
+            assert set(instances.values()) <= pending.keys()
             await select_access_scope(
                 session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id,
             )
-            run, = list(await session.scalars(select(NodeRun).where(
-                NodeRun.input_snapshot["planned_execution"].is_not(None),
+            runs = list(await session.scalars(select(NodeRun).where(
                 NodeRun.input_snapshot["node_key"].as_string() == "keyframe",
             )))
-            assert run.status == "queued"
+            assert len(runs) == len(instances)
+            runs_by_shot = {run.input_snapshot["shot_id"]: run for run in runs}
+            attempts = list(await session.scalars(select(DirectorBusinessFlowStepAttempt)))
+            assert len(attempts) == len(instances)
+            receipts = {attempt.instance_id: attempt.node_run_id for attempt in attempts}
             assert not list(await session.scalars(select(ProviderOperation)))
-            await require_planned_node_run(session, run)
+            for frozen_shot in frozen.shots:
+                run = runs_by_shot[str(frozen_shot.shot_id)]
+                assert receipts[instances[frozen_shot.shot_id]] == run.id
+                assert run.status == "queued"
+                snapshot = run.input_snapshot
+                assert snapshot["node_key"] == "keyframe"
+                assert snapshot["planned_execution"]["plan_hash"] == plan.plan_hash
+                workbench = snapshot["workbench_plan"]
+                assert workbench["plan_fingerprint"] == frozen_shot.command.plan_fingerprint
+                assert workbench["effective_options"] == frozen_shot.effective_options
+                assert snapshot["confirmed_compiler_wire_fingerprint"] == (
+                    frozen_shot.command.compiler_wire_fingerprint
+                )
+                await require_planned_node_run(session, run)
+            workbench = runs_by_shot[str(referenced.shot_id)].input_snapshot["workbench_plan"]
+            saved_reference, = workbench["planned_references"]
+            assert saved_reference["artifact_id"] == str(artifact.id)
+            assert saved_reference["asset_version_id"] == str(version.id)
+            assert saved_reference["fingerprint"] == artifact.content_hash
     finally:
         await engine.dispose()
         await _drop_database(dbname)
