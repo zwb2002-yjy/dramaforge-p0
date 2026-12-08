@@ -66,7 +66,9 @@ async def execute_accepted_agent_turn(
             redis = await stack.enter_async_context(Redis.from_url(
                 resolved.redis_url, decode_responses=True, socket_connect_timeout=1,
             ))
-            stream = TurnStreamEmitter(redis, TurnStreamScope(scope.project_id, turn_id))
+            stream = TurnStreamEmitter(
+                redis, TurnStreamScope(scope.workspace_id, scope.project_id, scope.user_id, turn_id),
+            )
         try:
             result = await service.execute_queued(
                 turn_id, checkpointer=checkpointer, settings=resolved, stream=stream,

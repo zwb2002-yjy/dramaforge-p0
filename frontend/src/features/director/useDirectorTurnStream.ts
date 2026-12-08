@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { subscribeWorkspaceEvents } from "../../lib/workspaceEvents";
 import { directorToolLabel } from "./agentPanelLabels";
-import { openDirectorTurnStream } from "./api";
+import { getDirectorTurnLive } from "./api";
 
 type ReadReason = "fallback" | "proposal" | "activity" | "terminal";
 type TranscriptUpdate = {
@@ -11,16 +12,14 @@ type TranscriptUpdate = {
   finished: boolean;
 };
 
-const eventNames = [
-  "turn_snapshot",
-  "thinking_step",
-  "tool_call",
-  "tool_result",
-  "token_delta",
-  "proposal_ready",
-  "turn_done",
-  "turn_error",
-] as const;
+const terminalStatuses = new Set([
+  "completed",
+  "cancelled",
+  "failed",
+  "stale",
+  "awaiting_user",
+  "rejected",
+]);
 
 export function useDirectorTurnStream({
   projectId,
@@ -45,98 +44,128 @@ export function useDirectorTurnStream({
   const scope = JSON.stringify([userId, workspaceId, projectId, turnId]);
 
   useEffect(() => {
-    if (!active || !turnId) return;
-    let closed = false;
-    let fallback: ReturnType<typeof setInterval> | undefined;
-    let cursor: bigint | null = null;
-    let source: EventSource | null = null;
-    function startFallback() {
-      if (fallback === undefined && !closed)
-        fallback = setInterval(() => notify.current("fallback"), 3000);
-    }
-    function stopFallback() {
-      clearInterval(fallback);
-      fallback = undefined;
-    }
-    function close() {
-      closed = true;
-      source?.close();
-      stopFallback();
+    if (!active || !userId || !workspaceId) return;
+    const abort = new AbortController();
+    let cursor = 0;
+    let finished = false;
+    let refreshing = false;
+    let refreshAgain = false;
+    const pending = new Map<number, Record<string, unknown>>();
+
+    function apply(data: Record<string, unknown>) {
+      const kind = data.kind;
+      let message = typeof data.message === "string" ? data.message : undefined;
+      if (kind === "tool_call" || kind === "tool_result") {
+        const label = directorToolLabel(typeof data.tool_name === "string" ? data.tool_name : "");
+        message =
+          kind === "tool_call"
+            ? `正在${label}`
+            : `${label}，${data.status === "failed" ? "未完成" : "已返回结果"}`;
+      }
+      setUpdate((old) => {
+        const prior = old?.scope === scope ? old : null;
+        const text =
+          kind === "answer_reset"
+            ? ""
+            : (prior?.text ?? "") +
+              (kind === "token_delta" && typeof data.text === "string" ? data.text : "");
+        return {
+          scope,
+          text,
+          finished: false,
+          message: message ?? prior?.message ?? "",
+          proposalIds: Array.isArray(data.proposal_ids)
+            ? data.proposal_ids.filter((id): id is string => typeof id === "string")
+            : (prior?.proposalIds ?? []),
+        };
+      });
+      if (kind === "tool_result") notify.current("activity");
+      if (kind === "proposal_ready") notify.current("proposal");
     }
 
-    // A slow connection or a browser without EventSource still reads durable receipts.
-    startFallback();
-    if (!userId || !workspaceId) return close;
-    try {
-      source = openDirectorTurnStream(projectId, turnId, workspaceId);
-    } catch {
-      return close;
+    function drain() {
+      for (const sequence of pending.keys()) if (sequence <= cursor) pending.delete(sequence);
+      let next = pending.get(cursor + 1);
+      while (next) {
+        pending.delete(++cursor);
+        apply(next);
+        next = pending.get(cursor + 1);
+      }
     }
-    if (!source) return close;
-    source.onopen = stopFallback;
-    source.onerror = startFallback;
-    for (const name of eventNames) {
-      source.addEventListener(name, (event: MessageEvent<string>) => {
-        if (closed) return;
-        let body: Record<string, unknown>;
-        try {
-          body = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-        if (!body || body.turn_id !== turnId) return;
-        const sequence = /^\d+$/.test(event.lastEventId) ? BigInt(event.lastEventId) : null;
-        if (name === "turn_snapshot") {
+
+    async function refresh() {
+      if (!turnId || !workspaceId || finished || abort.signal.aborted || refreshing) return;
+      refreshing = true;
+      const previousCursor = cursor;
+      try {
+        const snapshot = await getDirectorTurnLive(projectId, turnId, workspaceId, abort.signal);
+        if (abort.signal.aborted || snapshot.turn_id !== turnId) return;
+        finished = terminalStatuses.has(snapshot.status);
+        const sequence = snapshot.sequence ?? 0;
+        if (finished || sequence >= cursor) {
           cursor = sequence;
-        } else if (sequence !== null) {
-          if (cursor !== null && sequence <= cursor) return;
-          cursor = sequence;
-        }
-        const finished =
-          name === "turn_done" ||
-          name === "turn_error" ||
-          (name === "turn_snapshot" &&
-            ["completed", "cancelled", "failed", "stale", "awaiting_user", "rejected"].includes(
-              String(body.status),
-            ));
-        const replace = name === "turn_snapshot" || finished;
-        let message = typeof body.message === "string" ? body.message : undefined;
-        if (!message && (name === "tool_call" || name === "tool_result")) {
-          const label = directorToolLabel(typeof body.tool_name === "string" ? body.tool_name : "");
-          message =
-            name === "tool_call"
-              ? `正在${label}`
-              : `${label}，${body.status === "failed" ? "未完成" : "已返回结果"}`;
-        }
-        setUpdate((old) => {
-          const prior = old?.scope === scope ? old : null;
-          const text = replace
-            ? typeof body.text === "string"
-              ? body.text
-              : ""
-            : (prior?.text ?? "") +
-              (name === "token_delta" && typeof body.text === "string" ? body.text : "");
-          return {
+          setUpdate({
             scope,
-            text,
+            text: snapshot.text ?? "",
+            message: snapshot.message ?? "",
+            proposalIds: snapshot.proposal_ids,
             finished,
-            message: message ?? prior?.message ?? "",
-            proposalIds: Array.isArray(body.proposal_ids)
-              ? body.proposal_ids.filter((id): id is string => typeof id === "string")
-              : (prior?.proposalIds ?? []),
-          };
-        });
-        if (finished) {
-          close();
-          notify.current("terminal");
-        } else if (name === "proposal_ready") {
-          notify.current("proposal");
-        } else if (name === "tool_result") {
-          notify.current("activity");
+          });
         }
-      });
+        if (finished) notify.current("terminal");
+      } catch {
+        if (!abort.signal.aborted) notify.current("fallback");
+      } finally {
+        refreshing = false;
+      }
+      if (abort.signal.aborted || finished) return;
+      drain();
+      if (refreshAgain || (cursor > previousCursor && pending.size > 0)) {
+        // A new event may arrive after the snapshot query but before its response.
+        refreshAgain = false;
+        void refresh();
+      }
     }
-    return close;
+
+    const unsubscribe = subscribeWorkspaceEvents(workspaceId, (event) => {
+      if (finished || abort.signal.aborted) return;
+      if (event.kind === "open") {
+        if (turnId) void refresh();
+        else notify.current("fallback");
+        return;
+      }
+      if (event.kind === "fallback") {
+        notify.current("fallback");
+        if (turnId) void refresh();
+        return;
+      }
+      const { data } = event;
+      if (data.project_id !== projectId || data.actor_id !== userId) return;
+      if (!turnId) {
+        if (data.kind === "state_changed") notify.current("fallback");
+        return;
+      }
+      if (data.turn_id !== turnId) return;
+      if (data.kind === "state_changed") {
+        if (refreshing) refreshAgain = true;
+        else void refresh();
+        return;
+      }
+      if (
+        typeof data.sequence !== "number" ||
+        !Number.isSafeInteger(data.sequence) ||
+        data.sequence <= cursor
+      )
+        return;
+      pending.set(data.sequence, data);
+      if (refreshing) return;
+      drain();
+      if (pending.size > 0) void refresh();
+    });
+    return () => {
+      abort.abort();
+      unsubscribe();
+    };
   }, [active, projectId, scope, turnId, userId, workspaceId]);
 
   return update?.scope === scope ? update : null;

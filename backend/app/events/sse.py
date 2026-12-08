@@ -8,6 +8,7 @@ import logging
 from collections import deque
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from time import time
 from uuid import uuid4
 
 from redis.asyncio import Redis, from_url
@@ -16,6 +17,8 @@ from app.shared.observability import SSE_RECONNECT_TOTAL
 
 logger = logging.getLogger(__name__)
 PRODUCTION_FACTS_STREAM = "dramaforge:stream:production.facts.v1"
+DIRECTOR_TURN_STREAM = "dramaforge:stream:director.turn.v1"
+DIRECTOR_TURN_EVENT = "director.turn.v1"
 SSE_HEARTBEAT_SECONDS = 30.0
 
 
@@ -103,23 +106,32 @@ default_sse_hub = SseHub()
 
 
 class RedisSseBridge:
-    """Fan durable production facts from the dispatcher into this API process."""
+    """Fan production facts and short-lived Director updates into this API process."""
 
     def __init__(self, redis_url: str, *, hub: SseHub = default_sse_hub) -> None:
         self._redis: Redis[str] = from_url(redis_url, decode_responses=True)
         self._hub = hub
         self._last_id = "0-0"
+        self._director_id = f"{int(time() * 1000) - 900_000}-0"
 
     async def run_forever(self) -> None:
         while True:
             try:
                 batches = await self._redis.xread(
-                    {PRODUCTION_FACTS_STREAM: self._last_id}, count=100, block=1000
+                    {
+                        PRODUCTION_FACTS_STREAM: self._last_id,
+                        DIRECTOR_TURN_STREAM: self._director_id,
+                    },
+                    count=100, block=1000,
                 )
-                for _stream, messages in batches:
+                for stream, messages in batches:
                     for message_id, fields in messages:
-                        self._last_id = str(message_id)
-                        self._publish_stream_message(fields)
+                        if stream == DIRECTOR_TURN_STREAM:
+                            self._director_id = str(message_id)
+                            self._publish_director_message(fields["payload"])
+                        else:
+                            self._last_id = str(message_id)
+                            self._publish_stream_message(fields)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - Redis recovery is best effort
@@ -155,6 +167,17 @@ class RedisSseBridge:
                 "payload": payload,
             },
         )
+
+    def _publish_director_message(self, raw: str) -> None:
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if isinstance(payload, dict) and all(
+            isinstance(payload.get(key), str)
+            for key in ("workspace_id", "project_id", "actor_id", "turn_id", "kind")
+        ):
+            self._hub.publish(event=DIRECTOR_TURN_EVENT, data=payload)
 
     async def close(self) -> None:
         await self._redis.close()

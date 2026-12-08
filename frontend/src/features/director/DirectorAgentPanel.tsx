@@ -280,10 +280,6 @@ function AgentPanelScope({
       getDirectorAgentRequest(projectId, lastRequest!.threadId, lastRequest!.requestKey, signal),
     enabled: enabled && Boolean(lastRequest),
     retry: false,
-    refetchInterval: (query) => {
-      const turn = query.state.data?.turn;
-      return enabled && recovery.pending && !turn && !query.state.error ? 3000 : false;
-    },
   });
   const thread = useQuery({
     queryKey: [...base, "thread", threadId, offset ?? "latest"],
@@ -323,7 +319,7 @@ function AgentPanelScope({
     workspaceId,
     userId,
     turnId,
-    active: enabled && active && scopeVerified,
+    active: enabled && ((active && scopeVerified) || Boolean(recovery.pending && !turnId)),
     read(reason) {
       if (reason !== "activity") {
         void turns.refetch();

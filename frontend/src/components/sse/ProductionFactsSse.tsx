@@ -4,6 +4,11 @@ import { fetchCurrentUser } from "../../features/access/api";
 import { Button } from "../ui";
 import { ApiError, openEventStream } from "../../lib/api";
 import {
+  DIRECTOR_TURN_EVENT,
+  publishDirectorWorkspaceEvent,
+  setWorkspaceEventsConnected,
+} from "../../lib/workspaceEvents";
+import {
   parseProductionChange,
   productionQueryAffected,
   type ProductionChange,
@@ -64,11 +69,13 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
       );
     }
     const onOpen = () => {
+      setWorkspaceEventsConnected(workspaceId, true);
       if (missed.current) refreshCurrent();
       missed.current = false;
       setDisconnected(false);
     };
     const onError = () => {
+      setWorkspaceEventsConnected(workspaceId, false);
       if (!missed.current) {
         void fetchCurrentUser().catch((error: unknown) => {
           if (error instanceof ApiError && error.code === "UNAUTHORIZED") {
@@ -109,6 +116,9 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
       // A fixed window (not a resetting debounce) cannot starve a busy project.
       timer ??= setTimeout(flush, PRODUCTION_EVENT_BATCH_MS);
     };
+    const onDirector = (event: Event) =>
+      publishDirectorWorkspaceEvent(workspaceId, event as MessageEvent<string>);
+    source.addEventListener(DIRECTOR_TURN_EVENT, onDirector);
     source.addEventListener(PRODUCTION_FACTS_TOPIC, onProductionFacts);
     return () => {
       if (timer !== undefined) clearTimeout(timer);
@@ -116,6 +126,8 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
       source.removeEventListener(PRODUCTION_FACTS_TOPIC, onProductionFacts);
       source.removeEventListener("open", onOpen);
       source.removeEventListener("error", onError);
+      source.removeEventListener(DIRECTOR_TURN_EVENT, onDirector);
+      setWorkspaceEventsConnected(workspaceId, false);
       source.close();
     };
   }, [queryClient, workspaceId, reconnect]);

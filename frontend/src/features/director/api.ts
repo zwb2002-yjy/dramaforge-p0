@@ -1,4 +1,4 @@
-import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf, openEventStream } from "../../lib/api";
+import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
 import type { components, paths } from "../../shared/api/generated";
 import type { DirectorTurnRead, ShotDirectorSuggestion } from "./suggestion-types";
 
@@ -16,7 +16,7 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   runtimeTurnDecision: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/decision",
   runtimeTurnStop: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/stop",
   agentTurnStop: "/api/v1/projects/{project_id}/director/agent/turns/{turn_id}/stop",
-  turnStream: "/api/v1/projects/{project_id}/director/turns/{turn_id}/stream",
+  turnLive: "/api/v1/projects/{project_id}/director/turns/{turn_id}/live",
   runtimeTurnResume: "/api/v1/projects/{project_id}/director/runtime/turns/{turn_id}/resume",
   capabilities: "/api/v1/projects/{project_id}/director/capabilities",
   agentThreads: "/api/v1/projects/{project_id}/director/threads",
@@ -380,13 +380,17 @@ export async function stopDirectorAgentTurn(
   );
 }
 
-export function openDirectorTurnStream(
+export function getDirectorTurnLive(
   projectId: string,
   turnId: string,
   workspaceId: string,
-): EventSource | null {
-  const path = directorPath(projectId, "turnStream", { turn_id: turnId });
-  return openEventStream(workspaceId, path);
+  signal: AbortSignal,
+) {
+  return apiGet<components["schemas"]["TurnStreamSnapshot"]>(
+    directorPath(projectId, "turnLive", { turn_id: turnId }),
+    workspaceId,
+    signal,
+  );
 }
 
 export async function retryDirectorAgentTurn(

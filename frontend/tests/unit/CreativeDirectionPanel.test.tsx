@@ -1,3 +1,4 @@
+import { ProductionFactsSse } from "../../src/components/sse/ProductionFactsSse";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,11 +19,12 @@ function json(body: unknown, status = 200) {
   );
 }
 
-function renderPanel() {
+function renderPanel(withWorkspaceStream = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <UiProvider>
       <QueryClientProvider client={client}>
+        {withWorkspaceStream && <ProductionFactsSse workspaceId="studio" />}
         <CreativeDirectionPanel projectId={PROJECT} />
       </QueryClientProvider>
     </UiProvider>,
@@ -781,7 +783,6 @@ describe("CreativeDirectionPanel", () => {
   it("renders a partial answer before completion and restores the transcript after a reconnect", async () => {
     const connections: MockStream[] = [];
     class MockStream extends EventTarget {
-      onopen: (() => void) | null = null;
       close = vi.fn();
       constructor(
         readonly url: string,
@@ -790,11 +791,18 @@ describe("CreativeDirectionPanel", () => {
         super();
         connections.push(this);
       }
-      emit(name: string, id: string, data: Record<string, unknown>) {
+      emit(kind: string, sequence: number, data: Record<string, unknown>) {
         this.dispatchEvent(
-          new MessageEvent(name, {
-            lastEventId: id,
-            data: JSON.stringify({ turn_id: "turn", ...data }),
+          new MessageEvent("director.turn.v1", {
+            data: JSON.stringify({
+              kind,
+              sequence,
+              workspace_id: "studio",
+              project_id: PROJECT,
+              actor_id: "owner",
+              turn_id: "turn",
+              ...data,
+            }),
           }),
         );
       }
@@ -802,6 +810,8 @@ describe("CreativeDirectionPanel", () => {
     vi.stubGlobal("EventSource", MockStream);
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
     let done = false;
+    let reconnect = false;
+    let snapshots = 0;
     const writes: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -819,6 +829,16 @@ describe("CreativeDirectionPanel", () => {
           request_key: "key",
           revision: 3,
         };
+        if (url.pathname.endsWith("/director/turns/turn/live")) {
+          snapshots++;
+          return json({
+            turn_id: "turn",
+            status,
+            proposal_ids: [],
+            sequence: reconnect ? 5 : 0,
+            text: done ? "水乡的桥。" : reconnect ? "水乡的" : null,
+          });
+        }
         if (url.pathname.endsWith("/director/turns/turn")) return json(turn);
         if (url.pathname.endsWith("/requests"))
           return json({
@@ -838,34 +858,37 @@ describe("CreativeDirectionPanel", () => {
     );
     setSelectedWorkspaceId("studio");
     try {
-      const panel = renderPanel();
+      const panel = renderPanel(true);
       await waitFor(() =>
-        expect(connections[0]?.url).toBe(
-          `/api/v1/projects/${PROJECT}/director/turns/turn/stream?workspace_id=studio`,
-        ),
+        expect(connections[0]?.url).toBe("/api/v1/events/stream?workspace_id=studio"),
       );
       const stream = connections[0];
       expect(stream.options.withCredentials).toBe(true);
+      act(() => stream.dispatchEvent(new Event("open")));
+      await waitFor(() => expect(snapshots).toBe(1));
       act(() => {
-        stream.onopen?.();
-        stream.emit("thinking_step", "1", { message: "正在阅读史料" });
-        stream.emit("token_delta", "2", { text: "水" });
-        stream.emit("token_delta", "2", { text: "水" });
-        stream.emit("token_delta", "3", { turn_id: "another-turn", text: "其他项目的内容" });
+        stream.emit("thinking_step", 1, { message: "正在阅读史料" });
+        stream.emit("token_delta", 2, { text: "水" });
+        stream.emit("token_delta", 2, { text: "水" });
+        stream.emit("token_delta", 3, { turn_id: "another-turn", text: "其他项目的内容" });
       });
       expect(screen.getByText("水")).toBeVisible();
       expect(screen.getByText("正在阅读史料")).toBeVisible();
       expect(screen.queryByText("其他项目的内容")).not.toBeInTheDocument();
+      reconnect = true;
       act(() => {
-        stream.emit("turn_snapshot", "5", { status: "thinking", text: "水乡的", message: "" });
-        stream.emit("token_delta", "6", { text: "桥" });
+        stream.dispatchEvent(new Event("error"));
+        stream.dispatchEvent(new Event("open"));
+        stream.emit("token_delta", 5, { text: "旧内容" });
+        stream.emit("token_delta", 6, { text: "桥" });
       });
-      expect(screen.getByText("水乡的桥")).toBeVisible();
+      expect(await screen.findByText("水乡的桥")).toBeVisible();
       done = true;
-      act(() => stream.emit("turn_done", "7", { status: "completed", text: "水乡的桥。" }));
+      act(() => stream.emit("state_changed", 0, {}));
       await waitFor(() => expect(screen.getAllByText("水乡的桥。")).toHaveLength(1));
       await waitFor(() => expect(screen.queryByLabelText("导演正在回复")).not.toBeInTheDocument());
-      expect(stream.close).toHaveBeenCalled();
+      expect(stream.close).not.toHaveBeenCalled();
+      expect(connections).toHaveLength(1);
       expect(writes).toEqual([]);
       panel.unmount();
     } finally {

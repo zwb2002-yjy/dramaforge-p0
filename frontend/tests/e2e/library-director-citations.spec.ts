@@ -184,23 +184,18 @@ test("uploaded Chinese sources lead to exact Director citations with internal so
       const request = route.request();
       const url = new URL(request.url());
       const verb = request.method();
-      if (verb === "GET" && url.pathname === `${director}/turns/${turnId}/stream`) {
-        expect(url.searchParams.get("workspace_id")).toBe(WORKSPACE_ID);
+      if (verb === "GET" && url.pathname === `${director}/turns/${turnId}/live`) {
+        expect(request.headers()["x-workspace-id"]).toBe(WORKSPACE_ID);
         streamed++;
         completed = true;
         return route.fulfill({
-          contentType: "text/event-stream",
-          body: [
-            `id: 1\nevent: thinking_step\ndata: ${JSON.stringify({ turn_id: turnId })}\n\n`,
-            `id: 2\nevent: token_delta\ndata: ${JSON.stringify({ turn_id: turnId, text: answer })}\n\n`,
-            `id: 3\nevent: turn_done\ndata: ${JSON.stringify({
-              turn_id: turnId,
-              status: "completed",
-              text: answer,
-              citations,
-              proposal_ids: [],
-            })}\n\n`,
-          ].join(""),
+          json: {
+            turn_id: turnId,
+            status: "completed",
+            text: answer,
+            citations,
+            proposal_ids: [],
+          },
         });
       }
       if (url.pathname === director + "/threads" && verb === "GET") {

@@ -118,6 +118,7 @@ def _next_omission_after_limit(
             messages=projected.original_messages,
             tools=projected.tools,
             max_bytes=target_bytes,
+            required_user_groups=projected.required_user_groups,
         )
     except AgentContextOverflow as exc:
         # Even dropping every history group cannot reach the target; the next
@@ -316,6 +317,9 @@ class AgentModelCalls:
                     ).context_bytes,
                     max_input_tokens=input_limit,
                     minimum_omitted_history_groups=minimum_omitted_history_groups,
+                    required_user_groups=(
+                        context_evidence.required_user_groups if context_evidence is not None else 1
+                    ),
                 )
             )
             messages = list(projected.messages)
@@ -376,6 +380,7 @@ class AgentModelCalls:
                         ).context_bytes,
                         max_input_tokens=input_limit,
                         minimum_omitted_history_groups=minimum_omitted_history_groups,
+                        required_user_groups=projected.required_user_groups,
                     )
                     messages = list(projected.messages)
                     attachment_evidence[
@@ -465,6 +470,7 @@ class AgentModelCalls:
                                     turn.request_summary["limits"],
                                 ).context_bytes,
                                 minimum_omitted_history_groups=recorded_omission,
+                                required_user_groups=projected.required_user_groups,
                             )
                         except (AgentContextInvalid, AgentContextOverflow) as exc:
                             raise AgentHalt("context_stale") from exc

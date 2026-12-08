@@ -4,105 +4,76 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing
 from uuid import UUID, uuid4
 
 from app.access.models import Workspace
+from app.api.v1 import events
 from app.director import stream_emitter
 from app.director.assistant_models import DirectorMessage, DirectorThread
-from app.director.stream_emitter import TurnStreamScope, TurnStreamSnapshot, stream_turn
+from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
 from app.director.turn_models import DirectorTurn
-from app.events.sse import SseEnvelope
+from app.events.sse import DIRECTOR_TURN_EVENT, SseEnvelope
 from app.shared.db import get_session
 from app.shared.security import CSRF_COOKIE, CSRF_HEADER
 
 
-class _ReplayBus:
-    def __init__(self, scope: TurnStreamScope) -> None:
-        self.scope = scope
-        self.messages: asyncio.Queue[str] = asyncio.Queue()
-        self.buffer: list[SseEnvelope] = []
-        self.answer: str | None = None
+class _Redis:
+    def __init__(self) -> None:
+        self.frames: asyncio.Queue[dict[str, object]] = asyncio.Queue()
 
-    @asynccontextmanager
-    async def pubsub(self):
-        yield self
+    async def eval(self, _script, _keys, _topic, _key, data, *_limits):
+        await self.frames.put(json.loads(data))
 
-    async def subscribe(self, channel: str) -> None:
-        assert channel == self.scope.channel
 
-    async def get_message(self, **_kwargs):
-        return {"data": await self.messages.get()}
+async def test_answer_batch_flushes_while_waiting_and_precedes_state_change(monkeypatch):
+    monkeypatch.setattr(stream_emitter, "ANSWER_BATCH_SECONDS", 0.01)
+    scope = TurnStreamScope(uuid4(), uuid4(), uuid4(), uuid4())
+    redis = _Redis()
+    emitter = TurnStreamEmitter(redis, scope)
 
-    def push(self, event: str, **data: object) -> SseEnvelope:
-        sequence = int(self.buffer[-1].id) + 1 if self.buffer else 1
-        envelope = SseEnvelope(str(sequence), event, self.scope.data(**data))
-        self.buffer.append(envelope)
-        if event == "token_delta":
-            self.answer = (self.answer or "") + str(data["text"])
-        self.messages.put_nowait(str(sequence))
-        return envelope
+    await emitter.thinking(1)
+    assert (await redis.frames.get())["kind"] == "thinking_step"
+    await emitter.answer_delta("第一段")
+    await emitter.answer_delta("第二段")
+    assert redis.frames.empty()
+    assert await asyncio.wait_for(redis.frames.get(), 1) == scope.data(
+        kind="token_delta", text="第一段第二段",
+    )
+    await emitter.tool_call(1, "shot_get")
+    assert (await redis.frames.get())["kind"] == "answer_reset"
+    assert (await redis.frames.get())["kind"] == "tool_call"
+    await emitter.answer_delta("最终答复")
+    await emitter.notify_changed()
+    assert (await redis.frames.get())["text"] == "最终答复"
+    assert (await redis.frames.get())["kind"] == "state_changed"
 
-    async def window(self, redis, scope, cursor):
-        assert redis is self and scope == self.scope
-        first = int(self.buffer[0].id) if self.buffer else None
-        last = int(self.buffer[-1].id) if self.buffer else None
-        return stream_emitter._ReplayWindow(
-            first, last, [e for e in self.buffer if cursor is not None and int(e.id) > cursor],
-            self.answer,
+
+async def test_private_event_requires_actor_workspace_and_current_project_access(monkeypatch):
+    from app.shared.errors import NotFoundError
+
+    scope = TurnStreamScope(uuid4(), uuid4(), uuid4(), uuid4())
+    frame = SseEnvelope("1", DIRECTOR_TURN_EVENT, scope.data(kind="token_delta"))
+    checks = []
+
+    async def verify(session, *, user_id, workspace_id, project_id):
+        checks.append((user_id, workspace_id, project_id))
+        if session == "revoked":
+            raise NotFoundError("project not found")
+
+    monkeypatch.setattr(events, "select_access_scope", verify)
+    for workspace_id, actor_id in ((uuid4(), scope.actor_id), (scope.workspace_id, uuid4())):
+        assert not await events._director_event_visible(
+            None, frame, actor_id=actor_id, workspace_id=workspace_id,
         )
-
-
-async def test_first_status_tools_and_deltas_replay_once_then_end_on_durable_state(monkeypatch):
-    scope = TurnStreamScope(uuid4(), uuid4())
-    bus = _ReplayBus(scope)
-    monkeypatch.setattr(stream_emitter, "_read_window", bus.window)
-    state = TurnStreamSnapshot("queued", None, "已收到")
-
-    async def snapshot():
-        return state
-
-    async with aclosing(stream_turn(bus, scope, initial=state, read_snapshot=snapshot)) as stream:
-        initial = await anext(stream)
-        assert initial.event == "turn_snapshot" and initial.data["status"] == "queued"
-        first = bus.push("thinking_step", step=1)
-        call = bus.push("tool_call", tool_name="inspect_shot")
-        result = bus.push("tool_result", tool_name="inspect_shot", status="completed")
-        delta = bus.push("token_delta", text="第一段")
-        assert [await anext(stream) for _ in range(4)] == [first, call, result, delta]
-
-    followup = bus.push("token_delta", text="第二段")
-    async with aclosing(stream_turn(
-        bus, scope, initial=state, read_snapshot=snapshot, cursor=int(delta.id),
-    )) as resumed:
-        assert await anext(resumed) == followup
-        state = TurnStreamSnapshot("completed", "第一段第二段", None)
-        bus.messages.put_nowait("state")
-        terminal = await asyncio.wait_for(anext(resumed), 5)
-        assert terminal.event == "turn_done"
-        assert terminal.data["text"] == "第一段第二段"
-        assert int(terminal.id) > int(followup.id)
-
-
-async def test_reconnect_before_replay_window_gets_full_replacement(monkeypatch):
-    scope = TurnStreamScope(uuid4(), uuid4())
-    bus = _ReplayBus(scope)
-    monkeypatch.setattr(stream_emitter, "_read_window", bus.window)
-    old = bus.push("token_delta", text="已经发送的")
-    latest = bus.push("token_delta", text="安全答案")
-    del bus.buffer[0]
-    state = TurnStreamSnapshot("thinking", None, None)
-
-    async def snapshot():
-        return state
-
-    async with aclosing(stream_turn(
-        bus, scope, initial=state, read_snapshot=snapshot, cursor=int(old.id),
-    )) as stream:
-        replacement = await anext(stream)
-    assert replacement.event == "turn_snapshot"
-    assert replacement.id == latest.id
-    assert replacement.data["text"] == "已经发送的安全答案"
+    assert checks == []
+    assert await events._director_event_visible(
+        None, frame, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
+    )
+    assert checks == [(scope.actor_id, scope.workspace_id, scope.project_id)]
+    assert not await events._director_event_visible(
+        "revoked", frame, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
+    )
 
 
 def _register(client) -> str:
@@ -132,7 +103,7 @@ def test_stream_reads_durable_public_answer_and_preserves_workspace_and_read_onl
     workspace, turn_id, proposal_id = _register(client), uuid4(), uuid4()
     project = _project(client, workspace)
     other_project = _project(client, workspace)
-    path = f"/api/v1/projects/{project}/director/turns/{turn_id}/stream"
+    path = f"/api/v1/projects/{project}/director/turns/{turn_id}/live"
 
     async def seed():
         session_stream = client.app.dependency_overrides[get_session]()
@@ -164,10 +135,8 @@ def test_stream_reads_durable_public_answer_and_preserves_workspace_and_read_onl
     asyncio.run(seed())
     client.cookies.delete(CSRF_COOKIE)
     response = client.get(path)
-    assert response.status_code == 200 and response.headers["x-accel-buffering"] == "no"
-    assert "event: turn_done" in response.text
-    data_line = next(line[6:] for line in response.text.splitlines() if line.startswith("data: "))
-    data = json.loads(data_line)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    data = response.json()
     assert data["text"] == "这是经授权的最终答复。"
     assert data["proposal_ids"] == [str(proposal_id)]
     assert "private" not in response.text

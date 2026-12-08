@@ -1,25 +1,30 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useDirectorTurnStream } from "../../src/features/director/useDirectorTurnStream";
+import {
+  publishDirectorWorkspaceEvent,
+  setWorkspaceEventsConnected,
+  WORKSPACE_RECOVERY_INTERVAL_MS,
+} from "../../src/lib/workspaceEvents";
 
 afterEach(() => {
+  setWorkspaceEventsConnected("ws", false);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-it("polls only while disconnected and closes the old subscription when the project changes", () => {
+it("recovers via the workspace connection and rejects stale project or actor events", async () => {
   vi.useFakeTimers();
-  const sources: Stream[] = [];
-  class Stream extends EventTarget {
-    onopen: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    close = vi.fn();
-    constructor() {
-      super();
-      sources.push(this);
-    }
-  }
-  vi.stubGlobal("EventSource", Stream);
+  const get = vi.fn(async () =>
+    Response.json({
+      turn_id: "turn",
+      status: "thinking",
+      sequence: 4,
+      text: "已有",
+      proposal_ids: [],
+    }),
+  );
+  vi.stubGlobal("fetch", get);
   const read = vi.fn();
   const hook = renderHook(
     ({ projectId }) =>
@@ -33,33 +38,43 @@ it("polls only while disconnected and closes the old subscription when the proje
       }),
     { initialProps: { projectId: "p1" } },
   );
-  const first = sources[0];
-  act(() => {
-    first.onopen?.();
-    vi.advanceTimersByTime(9000);
-  });
-  expect(read).not.toHaveBeenCalled();
-  act(() => {
-    first.onerror?.();
-    vi.advanceTimersByTime(3000);
-  });
-  expect(read.mock.calls).toEqual([["fallback"]]);
-  act(() => {
-    first.onopen?.();
-    vi.advanceTimersByTime(6000);
-  });
-  expect(read).toHaveBeenCalledTimes(1);
-  hook.rerender({ projectId: "p2" });
-  expect(first.close).toHaveBeenCalledOnce();
-  act(() => {
-    first.dispatchEvent(
-      new MessageEvent("token_delta", {
-        data: JSON.stringify({ turn_id: "turn", text: "old session" }),
-        lastEventId: "12",
+  function delta(sequence: number, text: string, overrides: Record<string, string> = {}) {
+    publishDirectorWorkspaceEvent(
+      "ws",
+      new MessageEvent("director.turn.v1", {
+        data: JSON.stringify({
+          workspace_id: "ws",
+          project_id: "p1",
+          actor_id: "owner",
+          turn_id: "turn",
+          kind: "token_delta",
+          sequence,
+          text,
+          ...overrides,
+        }),
       }),
     );
+  }
+  await act(async () => {
+    setWorkspaceEventsConnected("ws", true);
+    delta(4, "重复");
+    delta(5, "新增");
+    delta(6, "另一个人", { actor_id: "different" });
+    delta(6, "另一个工作区", { workspace_id: "other" });
+    vi.advanceTimersByTime(WORKSPACE_RECOVERY_INTERVAL_MS * 2);
+  });
+  expect(hook.result.current?.text).toBe("已有新增");
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => {
+    setWorkspaceEventsConnected("ws", false);
+    vi.advanceTimersByTime(WORKSPACE_RECOVERY_INTERVAL_MS);
+  });
+  expect(read.mock.calls).toEqual([["fallback"]]);
+  expect(hook.result.current?.text).toBe("已有新增");
+  await act(async () => {
+    hook.rerender({ projectId: "p2" });
+    delta(6, "上一项目");
   });
   expect(hook.result.current).toBeNull();
   hook.unmount();
-  expect(sources[1].close).toHaveBeenCalledOnce();
 });

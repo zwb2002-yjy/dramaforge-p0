@@ -38,3 +38,10 @@ response budget, transcript excerpt tools use a separate advisory budget, and pa
 source reads keep room for their structured results. Library reads have a longer per-call
 timeout within the turn deadline. Tool result limits and timeouts from existing turns stay
 bound to the original tool snapshot.
+
+## Live conversation
+
+The worker coalesces public answer deltas over 200 ms and publishes them to the authenticated
+workspace SSE connection. The API filters Director updates by actor and current project access.
+The browser reconciles the scoped live snapshot on reconnect and displays the committed
+transcript once the turn settles. Redis projections expire and do not change turn state.

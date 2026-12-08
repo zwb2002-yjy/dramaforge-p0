@@ -669,8 +669,6 @@ export function CreativeDirectionPanel({
     queryFn: ({ signal }) => getDirectorAgentRequest(projectId, threadId!, pendingRequest!, signal),
     enabled: !!threadId && !!pendingRequest && !submitting,
     retry: false,
-    refetchInterval: (query) =>
-      pendingRequest && !query.state.data?.turn && !query.state.error ? 3000 : false,
   });
   useEffect(() => {
     if (!pendingRequest || receipt.data?.acceptance?.request_key !== pendingRequest) return;
