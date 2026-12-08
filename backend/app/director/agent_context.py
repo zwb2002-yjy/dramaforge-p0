@@ -54,6 +54,7 @@ class AgentContext:
     # Transient fitter input only. Never persist this in a tool receipt, public
     # diagnostic, or Invocation: only request_json is the actual model input.
     original_request_json: str = field(repr=False)
+    required_user_groups: int = 1
 
     @property
     def messages(self) -> tuple[AgentMessage, ...]:
@@ -144,11 +145,12 @@ def fit_agent_context(
     max_bytes: int,
     max_input_tokens: int | None = None,
     minimum_omitted_history_groups: int = 0,
+    required_user_groups: int = 1,
 ) -> AgentContext:
     """Summarize oldest complete historical turns until the request fits.
 
-    All leading system messages and the final user request with its entire
-    assistant/tool suffix are required. Tool definitions are required too.
+    All leading system messages and the current user request with each
+    accepted interjection and its entire assistant/tool suffix are required. Tool definitions are required too.
     The required content stays intact. The summary counts toward both budgets.
 
     Pass the original full transcript on every invocation, rather than feeding
@@ -191,7 +193,10 @@ def fit_agent_context(
     ]
     for group in groups:
         _validate_turn(group)
-    history, current = groups[:-1], groups[-1]
+    if type(required_user_groups) is not int or not 1 <= required_user_groups <= len(groups):
+        raise AgentContextInvalid("Required user groups exceed the available conversation")
+    history = groups[:-required_user_groups]
+    current = [row for group in groups[-required_user_groups:] for row in group]
     if minimum_omitted_history_groups > len(history):
         raise AgentContextInvalid("Minimum history omission exceeds the available history")
     original_request_json = _canonical_json({
@@ -225,6 +230,7 @@ def fit_agent_context(
                     retained_history_groups=len(history) - omitted,
                     context_hash=hashlib.sha256(encoded).hexdigest(),
                     original_request_json=original_request_json,
+                    required_user_groups=required_user_groups,
                 )
     raise AgentContextOverflow(
         required_bytes=len(encoded),
