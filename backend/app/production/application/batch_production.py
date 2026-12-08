@@ -293,6 +293,15 @@ async def prepare_batch(
             plan = await service.build_plan(
                 project=project, execution_input=execution_input, legacy_current=choice is None,
             )
+            if choice is not None and (plan.egress is None or plan.egress.blockers):
+                raise ValidationAppError(
+                    "镜头的模型或素材外发尚未获准",
+                    details={"code": (
+                        plan.egress.blockers[0]
+                        if plan.egress is not None and plan.egress.blockers
+                        else "EGRESS_PREVIEW_REQUIRED"
+                    )},
+                )
             compiler = await service.preview_compiler_contract(project=project, plan=plan)
             if (
                 compiler is None

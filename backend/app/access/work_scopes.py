@@ -380,19 +380,30 @@ async def list_pending_business_flow_scopes(
     """Find non-terminal BusinessFlow instances that still have actionable steps.
 
     The scan is the durable wakeup path for the Director worker: a lost Redis
-    job cannot lose a flow while its instance keeps a pending/ready/running step.
+    job cannot lose a runnable step or its observation of an accepted shot batch.
     """
 
+    from app.contracts.director_shot_batch import SHOT_BATCH_ACTION
     from app.director.business_flow_models import (
         DirectorBusinessFlowInstance,
         DirectorBusinessFlowStep,
+        DirectorBusinessFlowStepAttempt,
     )
 
     actionable = (
         select(DirectorBusinessFlowStep.id)
         .where(
             DirectorBusinessFlowStep.instance_id == DirectorBusinessFlowInstance.id,
-            DirectorBusinessFlowStep.status.in_(("pending", "ready", "running")),
+            or_(
+                DirectorBusinessFlowStep.status.in_(("pending", "ready", "running")),
+                (DirectorBusinessFlowStep.status == "waiting_execution") & select(
+                    DirectorBusinessFlowStepAttempt.id,
+                ).where(
+                    DirectorBusinessFlowStepAttempt.step_id == DirectorBusinessFlowStep.id,
+                    DirectorBusinessFlowStepAttempt.action_key == SHOT_BATCH_ACTION,
+                    DirectorBusinessFlowStepAttempt.node_run_id.is_not(None),
+                ).exists(),
+            ),
         )
         .exists()
     )

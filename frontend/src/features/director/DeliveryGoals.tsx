@@ -349,12 +349,13 @@ function GoalDetail({
       const result = await applyDirectorAgentProposal(projectId, target.proposal_id, {
         decisions: [{ item_id: target.decision_ref, decision: action }],
         continue_after_apply: continueAfterApply,
-        ...(action === "accepted" && target.shot_batch && {
-          shot_batch_approval: {
-            plan_hash: target.plan_hash,
-            max_provider_calls: target.shot_batch.max_provider_calls,
-          },
-        }),
+        ...(action === "accepted" &&
+          target.shot_batch && {
+            shot_batch_approval: {
+              plan_hash: target.plan_hash,
+              max_provider_calls: target.shot_batch.max_provider_calls,
+            },
+          }),
       });
       if (!result[action]?.includes(target.decision_ref)) {
         const failure = result.failed?.find((entry) => entry.item_id === target.decision_ref);
@@ -705,10 +706,14 @@ function GoalDetail({
         >
           {filmPreview && (
             <>
-              <p>{filmPreview.title} · v{decision.plan.revision}</p>
+              <p>
+                {filmPreview.title} · v{decision.plan.revision}
+              </p>
               <p>
                 制作范围 ·{" "}
-                {filmPreview.episodes.map((episode) => `第 ${episode.episode_number} 集`).join("、")}
+                {filmPreview.episodes
+                  .map((episode) => `第 ${episode.episode_number} 集`)
+                  .join("、")}
               </p>
               <p>
                 本次预计新增 {filmPreview.new_provider_calls} 次供应商操作，目标累计上限{" "}
@@ -719,13 +724,16 @@ function GoalDetail({
           {batchPreview && (
             <>
               <p>
-                {batchPreview.stage === "video" ? "批量视频" : "批量关键帧"} · {batchPreview.shots.length} 个镜头，
-                最多 {batchPreview.max_provider_calls} 次供应商操作。
+                {batchPreview.stage === "video" ? "批量视频" : "批量关键帧"} ·{" "}
+                {batchPreview.shots.length} 个镜头， 最多 {batchPreview.max_provider_calls}{" "}
+                次供应商操作。
               </p>
               <ul aria-label="批量镜头与生成设置">
                 {batchPreview.shots.map((shot) => (
                   <li key={shot.shot_id}>
-                    <strong>镜头 {shot.shot_number} · {shot.model_id}</strong>
+                    <strong>
+                      镜头 {shot.shot_number} · {shot.model_id}
+                    </strong>
                     <p>{shot.prompt}</p>
                     <dl>
                       {Object.entries(shot.options).map(([key, value]) => (
@@ -735,7 +743,9 @@ function GoalDetail({
                         </div>
                       ))}
                     </dl>
-                    {shot.approximations.length > 0 && <p>兼容调整 · {shot.approximations.join("、")}</p>}
+                    {shot.approximations.length > 0 && (
+                      <p>兼容调整 · {shot.approximations.join("、")}</p>
+                    )}
                   </li>
                 ))}
               </ul>

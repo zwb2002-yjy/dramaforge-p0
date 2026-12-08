@@ -315,3 +315,112 @@ async def test_sequential_replay_same_key_returns_frozen_receipts():
     finally:
         await engine.dispose()
         await _drop_database(dbname)
+
+
+@pytest.mark.asyncio
+async def test_confirmed_director_batch_observes_the_same_queued_workbench_run():
+    from app.access.project_data_policy import ProjectDataPolicy
+    from app.access.work_scopes import list_pending_business_flow_scopes
+    from app.contracts.director_shot_batch import ShotBatchApproval, ShotBatchProposalInput
+    from app.director.assistant_models import DirectorThread
+    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.director.business_flow_worker import execute_business_flow
+    from app.director.master_runs import MasterRunService
+    from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+    from app.director.turn_models import DirectorTurn
+    from app.execution.models import ProviderOperation
+    from app.providers.destinations import DestinationService, destination_configuration_hash
+    from app.providers.model_profiles.orm import ProductionModelProfile
+    from app.providers.models import ProviderConnection, ProviderModelBinding
+    from app.workers.planned_dispatch import require_planned_node_run
+
+    dbname = f"dramaforge_director_batch_{uuid4().hex[:8]}"
+    await _create_database(dbname)
+    engine = create_async_engine(_async_url(dbname))
+    try:
+        _alembic(dbname)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        project_id, workspace_id, actor_id, shot_id = await _seed(factory)
+        async with factory() as session:
+            await select_access_scope(
+                session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id,
+            )
+            project = await session.get(Project, project_id)
+            actor = await session.get(User, actor_id)
+            workspace = await session.get(Workspace, workspace_id)
+            profile = await session.scalar(select(ProductionModelProfile).where(
+                ProductionModelProfile.project_id == project_id,
+            ))
+            assert profile is not None
+            binding = await session.get(ProviderModelBinding, profile.image_model_binding_id)
+            assert binding is not None
+            connection = await session.get(ProviderConnection, binding.connection_id)
+            assert project is not None and actor is not None and workspace is not None
+            assert connection is not None
+            destinations = DestinationService(session, actor=actor, workspace=workspace)
+            destination = await destinations.declare(
+                binding_ref=str(binding.id), expected_revision=0,
+                expected_configuration_hash=destination_configuration_hash(binding, connection),
+                processing_location="external", purposes=["image_generation"],
+            )
+            await ProjectDataPolicy(session, actor=actor, project=project).put(
+                expected_revision=0, mode="allowlisted",
+                allowed_destination_revision_ids=[str(destination.id)],
+                allowed_purposes=["image_generation"],
+            )
+            thread = DirectorThread(
+                project_id=project_id, scope_type="project", scope_entity_id=project_id,
+                created_by=actor_id,
+            )
+            session.add(thread)
+            await session.flush()
+            turn = DirectorTurn(
+                project_id=project_id, workspace_id=workspace_id, actor_id=actor_id,
+                thread_id=thread.id, turn_kind="agent", scope_type="project",
+                scope_entity_id=project_id, request_key="test-director-batch", status="thinking",
+                context_hash="0" * 64,
+            )
+            session.add(turn)
+            await session.flush()
+            service = MasterRunService(session, actor=actor, project=project)
+            await service.create_for_origin_turn(turn_id=turn.id, goal="补齐镜头关键帧")
+            selection = ShotBatchProposalInput.model_validate({
+                "stage": "image_keyframe", "max_provider_calls": 1,
+                "shots": [{"shot_id": shot_id, "expected_shot_version": 1}],
+            })
+            plan, proposal_id = await service.propose_shot_batch(turn, selection=selection)
+            assert not list(await session.scalars(select(NodeRun)))
+            result = await ProposalService(session, actor=actor).partial_apply(
+                project=project, proposal_id=proposal_id,
+                apply_input=PartialApplyInput(
+                    decisions=[ProposalDecision(item_id=plan.decision_ref, decision="accepted")],
+                    shot_batch_approval=ShotBatchApproval(
+                        plan_hash=plan.plan_hash, max_provider_calls=1,
+                    ),
+                ),
+            )
+            assert result.accepted == [plan.decision_ref], result.failed
+            instance_id = await session.scalar(select(DirectorBusinessFlowInstance.id))
+            assert instance_id is not None
+            await session.commit()
+
+        first = await execute_business_flow(factory, instance_id=instance_id)
+        assert first["status"] == "waiting", first
+        assert first["wait_reason"] == "production_pending"
+        second = await execute_business_flow(factory, instance_id=instance_id)
+        assert second["status"] == "waiting", second
+        async with factory() as session:
+            assert instance_id in dict(await list_pending_business_flow_scopes(session, limit=10))
+            await select_access_scope(
+                session, user_id=actor_id, workspace_id=workspace_id, project_id=project_id,
+            )
+            run, = list(await session.scalars(select(NodeRun).where(
+                NodeRun.input_snapshot["planned_execution"].is_not(None),
+                NodeRun.input_snapshot["node_key"].as_string() == "keyframe",
+            )))
+            assert run.status == "queued"
+            assert not list(await session.scalars(select(ProviderOperation)))
+            await require_planned_node_run(session, run)
+    finally:
+        await engine.dispose()
+        await _drop_database(dbname)

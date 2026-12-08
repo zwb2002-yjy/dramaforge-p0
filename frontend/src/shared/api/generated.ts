@@ -10718,6 +10718,7 @@ export interface components {
              * @default false
              */
             continue_after_apply: boolean;
+            shot_batch_approval?: components["schemas"]["ShotBatchApproval"] | null;
         };
         /** PartialApplyResult */
         PartialApplyResult: {
@@ -10864,6 +10865,7 @@ export interface components {
             /** Decision Status */
             decision_status: string;
             complete_film?: components["schemas"]["CompleteFilmPreview"] | null;
+            shot_batch?: components["schemas"]["ShotBatchPreview"] | null;
             film_revision?: components["schemas"]["FilmRevisionDiff"] | null;
             delivered_film_base?: components["schemas"]["DeliveredFilmBase"] | null;
             /**
@@ -13613,6 +13615,50 @@ export interface components {
              * @default
              */
             description: string;
+        };
+        /** ShotBatchApproval */
+        ShotBatchApproval: {
+            /** Plan Hash */
+            plan_hash: string;
+            /** Max Provider Calls */
+            max_provider_calls: number;
+        };
+        /** ShotBatchPreview */
+        ShotBatchPreview: {
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "image_keyframe" | "video";
+            /** Shots */
+            shots: components["schemas"]["ShotBatchPreviewShot"][];
+            /** Max Provider Calls */
+            max_provider_calls: number;
+        };
+        /** ShotBatchPreviewShot */
+        ShotBatchPreviewShot: {
+            /**
+             * Shot Id
+             * Format: uuid
+             */
+            shot_id: string;
+            /**
+             * Scene Id
+             * Format: uuid
+             */
+            scene_id: string;
+            /** Shot Number */
+            shot_number: number;
+            /** Model Id */
+            model_id: string;
+            /** Prompt */
+            prompt: string;
+            /** Options */
+            options: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Approximations */
+            approximations: string[];
         };
         /** ShotCameraState */
         ShotCameraState: {
