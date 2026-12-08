@@ -735,6 +735,21 @@ function GoalDetail({
                       镜头 {shot.shot_number} · {shot.model_id}
                     </strong>
                     <p>{shot.prompt}</p>
+                    {shot.references.length > 0 && (
+                      <ul aria-label="参考素材">
+                        {shot.references.map((ref, index) => (
+                          <li
+                            key={`${ref.artifact_id ?? ref.asset_version_id ?? ref.purpose}:${index}`}
+                          >
+                            {ref.purpose}
+                            {ref.role && ` · ${ref.role}`} ·{" "}
+                            {ref.artifact_id ?? ref.asset_version_id ?? "无可用素材"}
+                            {ref.delivery === "approximate" && " · 近似传递"}
+                            {ref.delivery === "unsupported" && " · 不发送"}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     <dl>
                       {Object.entries(shot.options).map(([key, value]) => (
                         <div key={key}>

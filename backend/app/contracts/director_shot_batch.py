@@ -37,6 +37,16 @@ class ShotBatchProposalInput(BaseModel):
         return self
 
 
+class ShotBatchReference(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    purpose: str
+    role: str | None
+    artifact_id: UUID | None
+    asset_version_id: UUID | None
+    delivery: Literal["exact", "approximate", "unsupported"]
+
+
 class FrozenBatchShot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -46,6 +56,7 @@ class FrozenBatchShot(BaseModel):
     model_id: str
     effective_prompt: str
     effective_options: dict[str, JsonValue]
+    references: tuple[ShotBatchReference, ...] = ()
     command: ExecutionBody
 
 
@@ -87,6 +98,7 @@ class ShotBatchPreviewShot(BaseModel):
     prompt: str
     options: dict[str, JsonValue]
     approximations: list[str]
+    references: tuple[ShotBatchReference, ...]
 
 
 class ShotBatchPreview(BaseModel):
@@ -103,5 +115,6 @@ class ShotBatchPreview(BaseModel):
                 shot_id=shot.shot_id, scene_id=shot.scene_id, shot_number=shot.shot_number,
                 model_id=shot.model_id, prompt=shot.effective_prompt,
                 options=shot.effective_options, approximations=shot.command.accepted_approximations,
+                references=shot.references,
             ) for shot in batch.shots],
         )

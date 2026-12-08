@@ -454,6 +454,7 @@ class AgentModelCalls:
             if isinstance(model, ResolvedAgentTextModel):
                 prepared_request = model.prepare_request(
                     messages=messages, tools=tools, images=images, history_images=history_images,
+                    current_user_groups=projected.required_user_groups,
                     estimate_context=(
                         budget_evidence.get("counting_mode") == "estimated"
                         if isinstance(budget_evidence, dict) else
@@ -528,6 +529,7 @@ class AgentModelCalls:
                 if isinstance(model, ResolvedAgentTextModel):
                     uncompressed = model.prepare_request(
                         messages=original, tools=tools, images=images,
+                        current_user_groups=projected.required_user_groups,
                         history_images={
                             origin: tuple(frame.png for _, frame in frames)
                             for origin, frames in history_frames.items()

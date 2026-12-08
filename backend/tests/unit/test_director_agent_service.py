@@ -885,6 +885,37 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
         )) == 1
 
 
+async def test_history_retains_completed_turn_with_more_than_twelve_source_reads(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory.begin() as session:
+        original = await session.get(Shot, world.shot_id)
+        assert original is not None
+        rows = [Shot(
+            project_id=original.project_id,
+            scene_id=original.scene_id,
+            shot_number=index,
+            visual_description=f"镜头 {index}",
+        ) for index in range(2, 15)]
+        session.add_all(rows)
+        await session.flush()
+        shot_ids = [row.id for row in rows]
+    original_answer = "已逐一查看十三个镜头，请保留桥面的构图。"
+    model = ScriptedModel(
+        *(read_shot(shot_id, f"read-{index}") for index, shot_id in enumerate(shot_ids)),
+        AgentModelResponse(text=original_answer),
+    )
+    first = await submit(world, thread.id, AgentRequest(
+        content="逐一核对所有镜头", request_key="deep-history-reads",
+    ), model=model)
+    assert first.status == "completed" and first.tool_calls == 13
+    later = ScriptedModel(AgentModelResponse(text="会保留桥面的构图。"))
+    followup = await submit(world, thread.id, AgentRequest(
+        content="总结构图要求", request_key="deep-history-followup",
+    ), model=later)
+    assert followup.status == "completed"
+    assert original_answer in [message.content for message in later.calls[0]["messages"]]
+
 async def test_soft_memory_invalid_updates_preserve_answer_and_forget_never_reverts(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())

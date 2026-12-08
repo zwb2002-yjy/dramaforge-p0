@@ -329,7 +329,7 @@ def fingerprint(value: object) -> str:
 
 def retry_candidate(turn: DirectorTurn) -> bool:
     if turn.wait_reason in {"insufficient_balance", "quota_exhausted", "invalid_credentials"}:
-        return False
+        return can_resume_turn(turn)
     return (
         (
             can_resume_turn(turn)

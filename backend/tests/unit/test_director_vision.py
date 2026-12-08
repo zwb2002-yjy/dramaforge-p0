@@ -16,6 +16,7 @@ from app.access.project_data_policy import ProjectDataPolicy
 from app.assets.source_use import SourceUseService
 from app.assets.vision_media import prepare_vision_frame
 from app.config import Settings
+from app.contracts.agent import AgentMessage
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.invocation_models import DirectorInvocation
 from app.director.text_model import CapabilityTextModel
@@ -34,6 +35,21 @@ from sqlalchemy import select
 from test_director_agent_service import agent_world as agent_world
 from test_director_agent_service import execute
 
+
+def test_current_vision_stays_on_the_request_when_the_user_interjects():
+    model = ResolvedAgentTextModel(
+        model_id="frozen", resolution={}, text_model=None, native_options={},
+    )
+    messages = [
+        AgentMessage(role="user", content=text) for text in ("Earlier", "Describe", "Focus")
+    ]
+    prepared = model.prepare_request(
+        messages=messages, tools=[], images=(b"synthetic-png",), current_user_groups=2,
+    )
+    assert [message.content for message in prepared.payload.messages] == [
+        "Earlier", "Describe", "Focus",
+    ]
+    assert [len(message.media_parts) for message in prepared.payload.messages] == [0, 1, 0]
 
 @pytest.mark.parametrize(
     "case", [

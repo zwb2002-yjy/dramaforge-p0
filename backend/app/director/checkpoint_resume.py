@@ -22,7 +22,10 @@ from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import AppError
 
-_CONTINUABLE_REASONS = frozenset({"repeated_tool_call", "no_progress", "deadline_exceeded"})
+AUTOMATIC_CONTINUATION_REASONS = frozenset({"repeated_tool_call", "no_progress"})
+_CONTINUABLE_REASONS = AUTOMATIC_CONTINUATION_REASONS | {
+    "deadline_exceeded", "insufficient_balance", "quota_exhausted",
+}
 _RECALL_BYTES = 8_192
 
 

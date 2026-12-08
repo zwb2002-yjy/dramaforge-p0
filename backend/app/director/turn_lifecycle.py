@@ -55,7 +55,11 @@ from app.director.agent_tools import (
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorMessage
-from app.director.checkpoint_resume import can_continue_checkpoint, resume_context
+from app.director.checkpoint_resume import (
+    AUTOMATIC_CONTINUATION_REASONS,
+    can_continue_checkpoint,
+    resume_context,
+)
 from app.director.director_telemetry import observe_director_settlement
 from app.director.interjections import consume_interjections
 from app.director.library_citations import select_citations, visible_citations
@@ -396,7 +400,7 @@ class TurnLifecycle:
     async def _record_automatic_resume(
         self, turn_id: UUID, lease: AgentLease, ref: CheckpointRef, receipt: AgentHaltReceipt,
     ) -> bool:
-        if receipt.not_executed or receipt.reason == "deadline_exceeded":
+        if receipt.not_executed or receipt.reason not in AUTOMATIC_CONTINUATION_REASONS:
             return False
         async with self._sessions.transaction() as session:
             turn = await self._context.guard(session, turn_id, lease)

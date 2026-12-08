@@ -159,14 +159,15 @@ class ResolvedAgentTextModel:
     def prepare_request(
         self, *, messages: list[AgentMessage], tools: list[dict[str, object]],
         images: tuple[bytes, ...] = (), estimate_context: bool = False,
+        current_user_groups: int = 1,
         history_images: dict[UUID, tuple[bytes, ...]] | None = None,
     ) -> PreparedAgentTextRequest:
         wire = agent_chat_messages(messages)
         if images:
-            current = next((m for m in reversed(wire) if m.role == "user"), None)
-            if current is None:
+            users = [message for message in wire if message.role == "user"]
+            if not 1 <= current_user_groups <= len(users):
                 raise ValidationAppError("缺少本轮用户消息")
-            current.media_parts = [SecretBytes(png) for png in images]
+            users[-current_user_groups].media_parts = [SecretBytes(png) for png in images]
         replayed = False
         if history_images:
             for message, target in zip(messages, wire, strict=True):

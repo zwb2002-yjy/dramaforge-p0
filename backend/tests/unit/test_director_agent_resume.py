@@ -56,6 +56,37 @@ async def test_manual_continuation_reads_prior_receipts_without_replaying(agent_
         assert old.status == "failed" and old.revision == halted.version
 
 
+@pytest.mark.parametrize("provider_code", ["insufficient_balance", "quota_exhausted"])
+async def test_provider_funding_halt_requires_manual_checkpoint_continue(
+    agent_world, provider_code,
+):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(_repeated_reads()[0], ValidationAppError(
+        "The provider declined a known submission",
+        details={"code": "DIRECTOR_AGENT_MODEL_FAILED", "provider_code": provider_code},
+    ))
+    saver = MemorySaver()
+    source = await accept_turn(world, thread.id, AgentRequest(
+        content="查看项目后讨论", request_key="funding-halt", resume_policy="auto_on_checkpoint",
+    ), model=model)
+    halted = await world.service.execute_queued(source.turn_id, model=model, checkpointer=saver)
+    assert halted.stop_reason == provider_code and len(model.calls) == 2
+    assert halted.halt_receipt and halted.halt_receipt.can_resume and halted.retry_candidate
+    assert halted.halt_receipt.retry_class == "none"
+    next_model = ScriptedModel(AgentModelResponse(text="已根据完成的查阅结果继续。"))
+    continued, created = await world.service.retry_failed(
+        source.turn_id, expected_revision=halted.version, request_key="funding-resume",
+        model=next_model,
+    )
+    assert created and continued.turn_id != source.turn_id
+    result = await world.service.execute_queued(
+        continued.turn_id, model=next_model, checkpointer=saver,
+    )
+    assert result.status == "completed" and len(next_model.calls) == 1
+    recall = json.loads(next_model.calls[0]["messages"][0].content)
+    assert recall["completed_reads"][0]["tool"] == "project_get"
+
 async def test_explicit_auto_exploration_continues_once_with_monotonic_steps(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())

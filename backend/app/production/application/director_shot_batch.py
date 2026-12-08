@@ -8,6 +8,7 @@ from app.contracts.director_shot_batch import (
     FrozenBatchShot,
     FrozenShotBatch,
     ShotBatchProposalInput,
+    ShotBatchReference,
 )
 from app.contracts.production_commands import ExecutionBody
 from app.production.application.batch_production import prepare_batch
@@ -49,6 +50,10 @@ async def compile_director_shot_batch(
             model_id=model_id,
             effective_prompt=plan.prompt,
             effective_options=plan.effective_options,
+            references=tuple(ShotBatchReference(
+                purpose=ref.purpose, role=ref.role, artifact_id=ref.artifact_id,
+                asset_version_id=ref.asset_version_id, delivery=ref.delivery,
+            ) for ref in plan.planned_references),
             command=ExecutionBody(
                 **command_input.model_dump(
                     exclude={"project_id", "shot_id", "experiment_branch_id"},

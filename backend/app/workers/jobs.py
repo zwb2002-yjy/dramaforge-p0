@@ -103,6 +103,7 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
     from app.access.guard import select_access_scope
     from app.access.work_scopes import list_recoverable_director_turn_scopes
     from app.director.agent_leases import recover_expired
+    from app.director.stream_emitter import TurnStreamScope, notify_turn_changed
     from app.director.submission_review import review_pending_submissions
     from app.director.turn_service import DirectorTurnService
 
@@ -134,11 +135,15 @@ async def recover_interrupted_director_turns(ctx: dict[str, Any]) -> dict[str, i
                     changed = await recover_expired(
                         session, project_id=scope.project_id, turn=before
                     )
+                    stream_scope = TurnStreamScope(
+                        before.workspace_id, before.project_id, before.actor_id, before.id,
+                    )
+                    await session.commit()
                     if changed:
                         recovered += 1
+                        await notify_turn_changed(stream_scope, get_settings())
                     else:
                         unchanged += 1
-                    await session.commit()
                     continue
                 if before.runtime_execution_id is not None:
                     unchanged += 1

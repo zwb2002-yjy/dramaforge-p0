@@ -399,29 +399,32 @@ class ContextAssembler:
             )
 
         async def check_record(turn: DirectorTurn, basis: AgentSourceBasis) -> None:
-            records = list(await session.scalars(select(DirectorToolCall).where(
+            query = select(DirectorToolCall).where(
                 DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
                 DirectorToolCall.tool_name.in_(
                     FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS | ASSET_READ_TOOLS | {"history_search"}
                 ),
                 DirectorToolCall.status == "completed",
-            ).limit(13)))
-            if len(records) > 12:
-                raise self._sources.unproven_tool_source()
-            for record in records:
-                read_basis = await self._sources.checked_tool_sources(
-                    session, project=project, turn=turn, name=record.tool_name,
-                    call_id=record.call_id, receipt=record.result,
-                )
-                if (
-                    any(origin.formal_read is not None and origin not in basis.origins
-                        for origin in read_basis.origins)
-                    or any(
-                        not basis.includes_library_reference(ref) for ref in read_basis.library_refs
+            ).order_by(DirectorToolCall.id).execution_options(yield_per=32)
+            records = await session.stream_scalars(query)
+            try:
+                async for record in records:
+                    read_basis = await self._sources.checked_tool_sources(
+                        session, project=project, turn=turn, name=record.tool_name,
+                        call_id=record.call_id, receipt=record.result,
                     )
-                    or any(asset not in basis.asset_reads for asset in read_basis.asset_reads)
-                ):
-                    raise self._sources.unproven_tool_source()
+                    if (
+                        any(origin.formal_read is not None and origin not in basis.origins
+                            for origin in read_basis.origins)
+                        or any(
+                            not basis.includes_library_reference(ref)
+                            for ref in read_basis.library_refs
+                        )
+                        or any(asset not in basis.asset_reads for asset in read_basis.asset_reads)
+                    ):
+                        raise self._sources.unproven_tool_source()
+            finally:
+                await records.close()
 
         return await load_agent_history(
             session, project_id=project.id, thread_id=thread_id,

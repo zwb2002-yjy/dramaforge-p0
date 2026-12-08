@@ -299,8 +299,9 @@ def test_tool_arguments_and_identity_are_bounded(value):
 
 
 def test_neutral_response_text_usage_and_tool_count_are_bounded():
+    assert len(AgentModelResponse(text="灯" * 40_000).text) == 40_000
     with pytest.raises(ValidationError):
-        AgentModelResponse(text="x" * 32001)
+        AgentModelResponse(text="灯" * 43_000)
     with pytest.raises(ValidationError):
         AgentModelResponse(text="ok", usage={"total_tokens": float("nan")})
     with pytest.raises(ValidationError):

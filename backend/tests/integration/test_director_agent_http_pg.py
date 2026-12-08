@@ -1130,7 +1130,21 @@ async def test_disconnected_acceptance_survives_restart_recovery_and_is_executed
     from app.workers import jobs
 
     monkeypatch.setattr(jobs, "get_session_factory", lambda: agent.factory)
+    from app.director import stream_emitter
+
+    notifications = []
+
+    async def capture_notice(scope, _settings):
+        with Session(agent.database.engine) as session:
+            committed = session.get(DirectorTurn, scope.turn_id)
+            assert committed is not None and committed.status == "failed"
+        notifications.append(scope)
+
+    monkeypatch.setattr(stream_emitter, "notify_turn_changed", capture_notice)
     recovered = await jobs.recover_interrupted_director_turns({})
+    assert notifications == [stream_emitter.TurnStreamScope(
+        agent.workspace_id, agent.project_id, agent.actor_id, UUID(acceptance["turn_id"]),
+    )]
     assert recovered["recovered"] == 1
     with Session(agent.database.engine) as session:
         failed = session.get(DirectorTurn, UUID(acceptance["turn_id"]))

@@ -13659,6 +13659,24 @@ export interface components {
             };
             /** Approximations */
             approximations: string[];
+            /** References */
+            references: components["schemas"]["ShotBatchReference"][];
+        };
+        /** ShotBatchReference */
+        ShotBatchReference: {
+            /** Purpose */
+            purpose: string;
+            /** Role */
+            role: string | null;
+            /** Artifact Id */
+            artifact_id: string | null;
+            /** Asset Version Id */
+            asset_version_id: string | null;
+            /**
+             * Delivery
+             * @enum {string}
+             */
+            delivery: "exact" | "approximate" | "unsupported";
         };
         /** ShotCameraState */
         ShotCameraState: {
