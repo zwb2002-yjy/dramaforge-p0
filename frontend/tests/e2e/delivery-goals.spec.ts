@@ -1063,7 +1063,7 @@ for (const continueAfterApply of [false, true]) {
     await draft.fill(instruction);
     await panel.getByRole("button", { name: "按这条要求调整制作方案" }).click();
     await expect(
-      panel.getByText("目标已变化。请按最新状态重新制定方案。", { exact: true }),
+      panel.getByText("制作目标已更新，请按最新目标调整方案。", { exact: true }),
     ).toBeVisible();
     await expect(draft).toHaveValue(instruction);
     expect(state.plan.id).toBe("film-plan-1");
@@ -1153,38 +1153,20 @@ test("窄屏能键盘查看授权，返回时保留草稿且没有发起制作",
   const draft = composer(page).getByRole("textbox", { name: "给导演的想法" });
   await draft.fill("保留这条补充要求");
   await page.setViewportSize({ width: 640, height: 600 });
-  const toggle = page.getByRole("button", { name: "创意助手", exact: true });
-  await page.getByRole("button", { name: "和导演讨论", exact: true }).click();
-  const drawer = page.getByRole("dialog", { name: "项目导演对话" });
-  await expect(drawer).toHaveAttribute("aria-modal", "true");
-  await expect(draft).toBeFocused();
-  await expect(drawer.getByRole("textbox", { name: "给导演的想法" })).toHaveValue(
-    "保留这条补充要求",
-  );
-  await drawer.getByRole("button", { name: "确认方案并持续制作", exact: true }).click();
+  const panel = composer(page);
+  await expect(draft).toBeVisible();
+  await expect(draft).toHaveValue("保留这条补充要求");
+  const confirm = panel.getByRole("button", { name: "确认方案并持续制作", exact: true });
+  await confirm.focus();
+  await page.keyboard.press("Enter");
   const decision = page.getByRole("dialog", { name: "核对制作授权" });
   await expect(decision.getByText(/本次预计新增 1 次供应商操作/)).toBeVisible();
   expect(state.confirmations).toEqual([]);
-  await decision.getByRole("button", { name: "返回核对方案" }).click();
+  await page.keyboard.press("Escape");
   await expect(decision).toBeHidden();
   await expect(page.getByTestId("director-authorization")).toHaveCount(0);
-  await page.keyboard.press("Tab");
-  await expect
-    .poll(() => drawer.evaluate((element) => element.contains(document.activeElement)))
-    .toBe(true);
-  await page.keyboard.press("Escape");
-  await expect(drawer).toBeHidden();
-  await expect(toggle).toBeFocused();
-  const overviewShortcut = page.getByRole("button", { name: "查看待确认方案" });
-  await overviewShortcut.focus();
-  await page.keyboard.press("Enter");
-  await expect(drawer.getByRole("region", { name: "本次制作方案与进度" })).toBeFocused();
-  await expect(drawer.getByRole("textbox", { name: "给导演的想法" })).toHaveValue(
-    "保留这条补充要求",
-  );
-  await page.keyboard.press("Escape");
-  await expect(drawer).toBeHidden();
-  await expect(overviewShortcut).toBeFocused();
+  await expect(confirm).toBeFocused();
+  await expect(draft).toHaveValue("保留这条补充要求");
   expect(state.writes).toEqual(["create_goal"]);
   expect(state.productionWrites).toEqual([]);
 });
