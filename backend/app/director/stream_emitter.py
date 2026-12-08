@@ -12,11 +12,11 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.config import Settings
+from app.contracts.agent import MAX_AGENT_ANSWER_BYTES
 from app.events.sse import DIRECTOR_TURN_STREAM
 
 logger = logging.getLogger(__name__)
 ANSWER_BATCH_SECONDS = 0.2
-MAX_ANSWER_BYTES = 128_000
 REPLAY_SECONDS = 900
 REDIS_DEADLINE_SECONDS = 0.5
 
@@ -98,7 +98,7 @@ class TurnStreamEmitter:
 
     async def answer_delta(self, text: str) -> None:
         size = len(text.encode())
-        if self._failed or not text or self._answer_bytes + size > MAX_ANSWER_BYTES:
+        if self._failed or not text or self._answer_bytes + size > MAX_AGENT_ANSWER_BYTES:
             return
         self._answer_bytes += size
         self._parts.append(text)
@@ -146,7 +146,7 @@ class TurnStreamEmitter:
                 await self._redis.eval(  # type: ignore[no-untyped-call]
                     _APPEND, 2, DIRECTOR_TURN_STREAM, self._scope.answer_key,
                     json.dumps(self._scope.data(kind=kind, **data), ensure_ascii=False),
-                    REPLAY_SECONDS, MAX_ANSWER_BYTES,
+                    REPLAY_SECONDS, MAX_AGENT_ANSWER_BYTES,
                 )
         except (RedisError, TimeoutError):
             self._failed = True

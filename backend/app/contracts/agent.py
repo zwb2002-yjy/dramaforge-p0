@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 MAX_AGENT_DEADLINE_SECONDS = 7200
+MAX_AGENT_ANSWER_BYTES = 128_000
 
 
 class AgentHaltReceipt(BaseModel):
@@ -118,7 +119,7 @@ class AgentMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["system", "user", "assistant", "tool"]
-    content: str = Field(default="", max_length=32000)
+    content: str = Field(default="", max_length=MAX_AGENT_ANSWER_BYTES)
     tool_calls: list[AgentToolCall] = Field(default_factory=list, max_length=12)
     tool_call_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
     name: str | None = Field(default=None, min_length=1, max_length=160, pattern=r"\S")
@@ -129,6 +130,11 @@ class AgentMessage(BaseModel):
 
     @model_validator(mode="after")
     def validate_role(self) -> Self:
+        if self.role == "assistant":
+            if len(self.content.encode("utf-8")) > MAX_AGENT_ANSWER_BYTES:
+                raise ValueError("assistant content exceeds the Director output byte limit")
+        elif len(self.content) > 32_000:
+            raise ValueError("Director input message exceeds 32,000 characters")
         if self.history_vision_turn_id is not None and self.role != "user":
             raise ValueError("historical images belong to their original user message")
         if self.role == "tool":
@@ -157,7 +163,7 @@ class AgentMessage(BaseModel):
 class AgentModelResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(default="", max_length=32000)
+    text: str = Field(default="", max_length=MAX_AGENT_ANSWER_BYTES)
     tool_calls: list[AgentToolCall] = Field(default_factory=list, max_length=12)
     usage: dict[str, JsonValue] = Field(default_factory=dict)
     reported_cost: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -173,3 +179,10 @@ class AgentModelResponse(BaseModel):
     def validate_response(self) -> Self:
         AgentMessage(role="assistant", content=self.text, tool_calls=self.tool_calls)
         return self
+
+
+class LegacyAgentModelResponse(AgentModelResponse):
+    """Validate an already prepared invocation against the exact original schema."""
+
+    model_config = ConfigDict(title="AgentModelResponse")
+    text: str = Field(default="", max_length=32_000)

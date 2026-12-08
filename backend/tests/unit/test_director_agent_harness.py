@@ -120,6 +120,17 @@ def test_only_versioned_reply_envelopes_extract_memory_and_bad_updates_keep_the_
     assert invalid.answer == "The valid answer" and invalid.memory_status == "invalid"
 
 
+async def test_long_answer_fits_the_output_bytes_and_survives_checkpoint():
+    answer = "灯" * 40_000
+    model = FakeModel([AgentModelResponse(text=answer)])
+    harness = DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=_allow, guard=_allow,
+    )
+    state = await harness.run(messages=_inputs(), checkpoint_key="long-public-answer")
+    assert state["stop_reason"] == "completed"
+    assert state["answer"] == answer
+    assert AgentMessage.model_validate(state["messages"][-1]).content == answer
+
 @pytest.mark.parametrize("proposal", [False, True])
 async def test_reply_memory_uses_the_same_final_or_proposal_model_response(proposal):
     memory = {"version": 1, "items": [], "forget": []}

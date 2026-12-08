@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import select_access_scope
 from app.assets.vision_media import VisionFrame, resolve_visual_source
-from app.contracts.agent import AgentMessage, AgentModelResponse
+from app.contracts.agent import AgentMessage, AgentModelResponse, LegacyAgentModelResponse
 from app.director import research_discussion
 from app.director.agent_budget import estimated_input_limit, frozen_input_limit
 from app.director.agent_context import (
@@ -120,6 +120,7 @@ class _Submission:
     invocation_id: UUID
     messages: list[AgentMessage]
     prepared_request: PreparedAgentTextRequest | None
+    output_contract: type[AgentModelResponse]
 
 
 def _record_first_answer(invocation: DirectorInvocation, ttfb_ms: float | None) -> None:
@@ -285,9 +286,11 @@ class AgentModelCalls:
                 DirectorInvocation.project_id == self._sessions.project_id,
                 DirectorInvocation.turn_id == turn_id,
                 DirectorInvocation.invocation_key == f"agent:model:{step}",
-                DirectorInvocation.status != "prepared",
-            )) if strict else None
-            if previous_call is not None:
+            ))
+            restore_projection = strict and previous_call is not None and (
+                previous_call.status != "prepared"
+            )
+            if restore_projection and previous_call is not None:
                 # Restore the recorded projection before reauthorizing its actual image payload.
                 budget_evidence = previous_call.request_snapshot.get("context_budget")
                 projection = previous_call.request_snapshot.get("context_projection")
@@ -303,7 +306,7 @@ class AgentModelCalls:
                 if context_evidence is not None
                 and minimum_omitted_history_groups <= context_evidence.omitted_history_groups
                 and (input_limit is None or context_evidence.estimated_input_tokens <= input_limit)
-                and (previous_call is None
+                and (not restore_projection
                      or minimum_omitted_history_groups == context_evidence.omitted_history_groups)
                 else fit_agent_context(
                     messages=original_messages, tools=tools,
@@ -457,7 +460,7 @@ class AgentModelCalls:
                         ordinary_chat and strict and not history_images
                     ),
                 )
-                if strict and previous_call is None:
+                if strict and not restore_projection:
                     if checked is None:
                         return _PreflightRequested(
                             prepared_request=prepared_request, projected=projected,
@@ -484,6 +487,11 @@ class AgentModelCalls:
                     else {}
                 ),
             }
+            contract = AgentModelResponse
+            if previous_call is not None and (
+                previous_call.output_schema == LegacyAgentModelResponse.model_json_schema()
+            ):
+                contract = LegacyAgentModelResponse
             journal = InvocationService(session)
             invocation = await journal.prepare(
                 project_id=self._sessions.project_id,
@@ -502,12 +510,12 @@ class AgentModelCalls:
                     **({"context_budget": budget_evidence} if budget_evidence is not None else {}),
                     **attachment_evidence,
                 },
-                output_schema=AgentModelResponse.model_json_schema(),
+                output_schema=contract.model_json_schema(),
                 intent_version=turn.context_hash,
             )
             if invocation.status == "completed":
                 await self._project_model_evidence(session, turn, update_transport=False)
-                return _Replay(response=AgentModelResponse.model_validate(
+                return _Replay(response=contract.model_validate(
                     invocation.validated_output,
                 ))
             if not await journal.start(
@@ -568,6 +576,7 @@ class AgentModelCalls:
                 invocation_id=invocation_id,
                 messages=messages,
                 prepared_request=prepared_request,
+                output_contract=contract,
             )
 
     async def _generate(
@@ -617,6 +626,7 @@ class AgentModelCalls:
                 invocation_id=invocation_id,
                 **model_kwargs,
             )
+            response = submission.output_contract.model_validate(response.model_dump())
         except (Exception, asyncio.CancelledError) as exc:
             code = exc.details.get("code") if isinstance(exc, ValidationAppError) else None
             known = (

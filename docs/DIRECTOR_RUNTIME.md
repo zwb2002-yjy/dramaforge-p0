@@ -65,6 +65,8 @@ The browser reconciles the scoped live snapshot on reconnect and displays the co
 transcript once the turn settles. Redis projections expire and do not change turn state.
 The workspace stream invalidates the scoped turn, goal and final film queries when durable
 facts change. A shared timer refreshes active work in the open project while disconnected.
+New model output and live answer replay share a 128,000-byte UTF-8 cap. The bound model's
+output token limit still applies. Existing invocation receipts keep their original contract.
 The same stream publishes token totals from completed calls as the turn runs. A reconnect
 can restore those totals from the turn receipt. The conversation shows a monetary amount
 when every invocation has reported a cost. The provider's account remains authoritative
