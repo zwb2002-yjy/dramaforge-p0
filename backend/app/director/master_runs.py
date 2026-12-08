@@ -140,12 +140,21 @@ from app.director.film_revision import (
 )
 from app.director.goal_limits import reserved_production_calls
 from app.director.invocation_models import DirectorInvocation
+from app.director.master_run_control import CONTROL_OPERATIONS, MasterRunControl
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunControlReceipt,
     DirectorMasterRunPlan,
 )
 from app.director.master_run_notices import append_master_run_notice
+from app.director.master_run_state import (
+    ALLOWED_EDGES,
+    TERMINAL_STATUSES,
+    get_project_plan,
+    lock_master_run,
+    require_run_edge,
+    state_conflict,
+)
 from app.director.plan_retirement import (
     is_retired_film_plan,
     is_retired_film_plan_data,
@@ -170,7 +179,6 @@ PLAN_TOP_LEVEL_KEYS = frozenset(
 PLAN_OPTIONAL_KEYS = frozenset({"supersedes_plan_id", "change_reason", "flow_dispositions"})
 _PREVIOUS_FILM_CANDIDATE = "previous_candidate_plan_id"
 
-TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 _GENERATION_CONFIRMATION_FIELDS: dict[str, Literal[True] | set[str]] = {
     "after": True,
     "key": True,
@@ -180,19 +188,6 @@ FilmStepRecord = tuple[
     DirectorBusinessFlowInstance, DirectorBusinessFlowStep, DirectorBusinessFlowStepAttempt | None,
 ]
 
-# Frozen edges from DIRECTOR_RUNTIME; unlisted pairs are refused without a write.
-ALLOWED_EDGES: dict[str, frozenset[str]] = {
-    "planning": frozenset({"waiting", "paused", "stopping", "failed"}),
-    "waiting": frozenset({"running", "paused", "stopping", "succeeded", "failed"}),
-    "running": frozenset({"waiting", "paused", "stopping", "succeeded", "failed"}),
-    "paused": frozenset({"planning", "waiting", "stopping", "failed"}),
-    "stopping": frozenset({"cancelled"}),
-    "succeeded": frozenset(),
-    "failed": frozenset(),
-    "cancelled": frozenset(),
-}
-
-CONTROL_OPERATIONS = frozenset({"pause", "resume", "cancel"})
 DELIVERY_LIMITS = {"max_model_calls": 0, "max_tool_calls": 0, "max_provider_calls": 0}
 
 
@@ -241,18 +236,6 @@ def plan_hash(schema_version: str, plan_data: dict[str, object]) -> str:
     return hashlib.sha256(
         _canonical({"schema_version": schema_version, "plan_data": plan_data}).encode()
     ).hexdigest()
-
-
-def _request_hash(operation: str, expected_revision: int, reason: str) -> str:
-    return hashlib.sha256(
-        _canonical(
-            {"operation": operation, "expected_revision": expected_revision, "reason": reason}
-        ).encode()
-    ).hexdigest()
-
-
-def _state_conflict(code: str, message: str, **details: object) -> ConflictError:
-    return ConflictError(message, details={"code": code, **details})
 
 
 def is_unconfirmed_film_planning(run: DirectorMasterRun) -> bool:
@@ -355,6 +338,10 @@ class MasterRunService:
         self._flow_registry = flow_registry
         self._run_production = run_production
         self._film_production = film_production
+        self._control = MasterRunControl(
+            session, actor=actor, project=project, flows=self._flows(),
+            run_production=run_production,
+        )
 
     def _flows(self) -> BusinessFlowService:
         return BusinessFlowService(
@@ -367,25 +354,7 @@ class MasterRunService:
 
     # ----- reads -----------------------------------------------------------
     async def _locked(self, run_id: UUID) -> DirectorMasterRun:
-        """Project is locked first so control, plan and turn binding serialize."""
-        await self._session.scalar(
-            select(Project)
-            .where(Project.id == self._project.id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        run = await self._session.scalar(
-            select(DirectorMasterRun)
-            .where(
-                DirectorMasterRun.id == run_id,
-                DirectorMasterRun.project_id == self._project.id,
-            )
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        if run is None:
-            raise NotFoundError("master run not found")
-        return run
+        return await lock_master_run(self._session, project_id=self._project.id, run_id=run_id)
 
     async def get(self, run_id: UUID) -> DirectorMasterRun:
         require_project_scope(self._session, self._project.id)
@@ -477,15 +446,7 @@ class MasterRunService:
         return await self.plan_by_id(run.current_plan_id)
 
     async def plan_by_id(self, plan_id: UUID) -> DirectorMasterRunPlan | None:
-        return cast(
-            DirectorMasterRunPlan | None,
-            await self._session.scalar(
-                select(DirectorMasterRunPlan).where(
-                    DirectorMasterRunPlan.id == plan_id,
-                    DirectorMasterRunPlan.project_id == self._project.id,
-                )
-            ),
-        )
+        return await get_project_plan(self._session, project_id=self._project.id, plan_id=plan_id)
 
     async def list_readable_goals(
         self, *, thread_id: UUID, limit: int = 6, offset: int = 0,
@@ -595,7 +556,7 @@ class MasterRunService:
             plan.revision != request.base.plan_revision or plan.plan_hash != request.base.plan_hash
             or not await self._plan_confirmed(plan, lock=False)
         ):
-            raise _state_conflict("MASTER_RUN_PLAN_STALE", "已确认方案引用不匹配或确认依据已失效。")
+            raise state_conflict("MASTER_RUN_PLAN_STALE", "已确认方案引用不匹配或确认依据已失效。")
         basis = await require_plan_sources(
             self._session, plan=plan, project=self._project, actor_id=self._actor.id,
             thread_id=thread_id, model_resolution=model_resolution,
@@ -831,7 +792,7 @@ class MasterRunService:
         self, turn: DirectorTurn, base: FilmRevisionBase, *, lock: bool = True,
     ) -> DirectorMasterRunPlan:
         def stale() -> ConflictError:
-            return _state_conflict("MASTER_RUN_PLAN_STALE", "修订所依据的方案已变化，请重新读取。")
+            return state_conflict("MASTER_RUN_PLAN_STALE", "修订所依据的方案已变化，请重新读取。")
 
         frozen = turn.intent_snapshot.get("film_revision_bases")
         if (
@@ -908,7 +869,7 @@ class MasterRunService:
                 turn, run, await latest_pending_film_plan(self._session, run),
             )
         ):
-            raise _state_conflict("MASTER_RUN_PLAN_STALE", "待确认方案已变化，请根据最新方案继续。")
+            raise state_conflict("MASTER_RUN_PLAN_STALE", "待确认方案已变化，请根据最新方案继续。")
         if revision is not None:
             base = await self.revision_film_base(turn, revision.base)
             return await self._revise_complete_film(
@@ -973,21 +934,21 @@ class MasterRunService:
         if run.actor_id != self._actor.id:
             raise ConflictError("仅当前目标的所有者可以提交制作计划")
         if expected_run_revision != run.revision:
-            raise _state_conflict("MASTER_RUN_PLAN_STALE", "目标已变化，请重新预览")
+            raise state_conflict("MASTER_RUN_PLAN_STALE", "目标已变化，请重新预览")
         current = await self.current_plan(run)
         if is_retired_film_plan(current):
             raise retired_film_plan()
         pending = await latest_pending_film_plan(self._session, run)
         prior = pending if pending is not None else current
         if prior is not None and base is None:
-            raise _state_conflict("MASTER_RUN_PLAN_BASE_REQUIRED", "请提交当前成片方案的准确版本。")
+            raise state_conflict("MASTER_RUN_PLAN_BASE_REQUIRED", "请提交当前成片方案的准确版本。")
         if prior is None:
             matches = base is None and run.current_plan_id is None
         else:
             kind: Literal["pending", "accepted"] = "pending" if pending is not None else "accepted"
             matches = base == _film_revision_ref(run, prior, kind) and self._film_plan_intact(prior)
         if not matches:
-            raise _state_conflict("MASTER_RUN_PLAN_STALE", "原成片方案已变化，请重新读取。")
+            raise state_conflict("MASTER_RUN_PLAN_STALE", "原成片方案已变化，请重新读取。")
         plan, _ = await self._complete_film_candidate(
             run, film, source_basis=await self._manual_film_origin(run),
         )
@@ -1044,7 +1005,7 @@ class MasterRunService:
             or plan.created_by_actor_id != run.actor_id or not self._film_plan_intact(plan)
             for plan in prior
         ):
-            raise _state_conflict("MASTER_RUN_PLAN_STALE", "原成片方案已变化，请重新读取。")
+            raise state_conflict("MASTER_RUN_PLAN_STALE", "原成片方案已变化，请重新读取。")
         return merge_source_bases(
             supplied, *(read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS)) for plan in prior),
         )
@@ -1053,7 +1014,7 @@ class MasterRunService:
         if is_retired_film_plan(plan):
             raise retired_film_plan()
         if plan.schema_version != COMPLETE_FILM_SCHEMA or not await self._plan_confirmed(plan):
-            raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "当前目标没有已确认的成片计划")
+            raise state_conflict("MASTER_RUN_STATE_CONFLICT", "当前目标没有已确认的成片计划")
         self.validate_plan_data(plan.plan_data, plan.schema_version)
 
     async def _complete_film_candidate(
@@ -1072,7 +1033,7 @@ class MasterRunService:
         )
         current = await self.current_plan(run)
         if run.current_plan_id is not None and current is None:
-            raise _state_conflict("MASTER_RUN_PLAN_STALE", "当前成片方案已无法核对。")
+            raise state_conflict("MASTER_RUN_PLAN_STALE", "当前成片方案已无法核对。")
         carried: FilmReceipts = {}
         dispositions: dict[str, str] = {}
         generation_facts: dict[str, object] = {}
@@ -1096,7 +1057,7 @@ class MasterRunService:
                 raise delivered_film_stale()
         if current is None:
             if run.status not in {"planning", "paused"}:
-                raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "目标已离开规划状态")
+                raise state_conflict("MASTER_RUN_STATE_CONFLICT", "目标已离开规划状态")
             if delivered is not None and original_film is not None:
                 previous = original_film
                 if [item.episode_number for item in film.episodes] != [
@@ -1145,7 +1106,7 @@ class MasterRunService:
                 max_provider_calls = 0 if max_provider_calls is None else max_provider_calls
         else:
             if run.status != "paused":
-                raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "请从当前已暂停的成片计划修改")
+                raise state_conflict("MASTER_RUN_STATE_CONFLICT", "请从当前已暂停的成片计划修改")
             await self.require_revisable_film_plan(current)
             previous = CompleteFilmPlanInput.model_validate(current.plan_data["complete_film"])
             retained = cast(FilmReceipts, current.plan_data["carried_receipts"])
@@ -1374,7 +1335,7 @@ class MasterRunService:
                 expected = {key: value for key, value in original.items()
                             if key != "episode_semantic_hash"}
             if not film_story_receipt_matches(expected, observed, ignore_shot_versions=True):
-                raise _state_conflict(
+                raise state_conflict(
                     "COMPLETE_FILM_PLAN_STALE", "原剧本、分集或镜头结构已变化，请重新核对",
                 )
             current[number] = {**original, **observed}
@@ -1479,7 +1440,7 @@ class MasterRunService:
                     == candidate.model_dump(exclude=_GENERATION_CONFIRMATION_FIELDS)
                     for old in unfinished for candidate in episode.generations
                 ):
-                    raise _state_conflict(
+                    raise state_conflict(
                         "COMPLETE_FILM_INPUT_CHANGED",
                         "创作依据已变化，需先复核原生成结果或调整生成要求，再确认新方案",
                     )
@@ -1546,7 +1507,7 @@ class MasterRunService:
                 raise ValidationAppError("计划中的场景号或镜头号重复。")
             observed = story_episodes.get(str(number), {})
             if story is not None and not observed:
-                raise _state_conflict("COMPLETE_FILM_PLAN_STALE", "计划中有未绑定的正式分集。")
+                raise state_conflict("COMPLETE_FILM_PLAN_STALE", "计划中有未绑定的正式分集。")
             await self._check_film_episode(
                 observed, carried.get(film_episode_key(number), {}).get("save_edit"),
             )
@@ -1698,7 +1659,7 @@ class MasterRunService:
             script_id=UUID(str(story["script_document_id"])),
         )
         if not film_story_receipt_matches(story, actual):
-            raise _state_conflict("COMPLETE_FILM_PLAN_STALE", "方案所依据的剧本已变化，请重新预览")
+            raise state_conflict("COMPLETE_FILM_PLAN_STALE", "方案所依据的剧本已变化，请重新预览")
         rows = list(await self._session.scalars(select(EditSession).where(
             EditSession.project_id == self._project.id,
             EditSession.episode_id == UUID(str(story["episode_id"])),
@@ -1708,7 +1669,7 @@ class MasterRunService:
             and timeline_hash(row.timeline) == edit["timeline_hash"] for row in rows
         )
         if (edit is not None and not matches) or (edit is None and rows):
-            raise _state_conflict(
+            raise state_conflict(
                 "COMPLETE_FILM_PLAN_STALE", "作品剪辑已变更，请保留已有版本",
             )
 
@@ -1925,11 +1886,11 @@ class MasterRunService:
         self.validate_plan_data(plan_data, schema_version)
         run = await self._locked(run_id)
         if run.status in TERMINAL_STATUSES:
-            raise _state_conflict("MASTER_RUN_TERMINAL", "持续目标已结束，不能再提交计划")
+            raise state_conflict("MASTER_RUN_TERMINAL", "持续目标已结束，不能再提交计划")
         basis = plan_data["decision_basis"]
         assert isinstance(basis, dict)
         if not await self._basis_matches(run, basis):
-            raise _state_conflict(
+            raise state_conflict(
                 "MASTER_RUN_PLAN_STALE",
                 "计划依据已过期，请基于当前目标状态重新生成",
                 run_revision=run.revision,
@@ -2021,14 +1982,14 @@ class MasterRunService:
         """Persist the accepted plan: current pointer, epoch and revision advance."""
         run = await self._locked(run_id)
         if run.status in TERMINAL_STATUSES:
-            raise _state_conflict("MASTER_RUN_TERMINAL", "持续目标已结束，不能确认计划")
+            raise state_conflict("MASTER_RUN_TERMINAL", "持续目标已结束，不能确认计划")
         if run.revision != expected_revision:
-            raise _state_conflict(
+            raise state_conflict(
                 "MASTER_RUN_VERSION_CONFLICT", "目标已变化，请刷新后重新确认",
                 current_revision=run.revision,
             )
         if run.control_epoch != expected_control_epoch:
-            raise _state_conflict(
+            raise state_conflict(
                 "MASTER_RUN_EPOCH_CONFLICT", "目标控制状态已变化，请重新生成计划",
                 current_epoch=run.control_epoch,
             )
@@ -2045,7 +2006,7 @@ class MasterRunService:
             plan.decision_ref != decision_ref or plan.plan_hash != expected_plan_hash
             or plan_hash(plan.schema_version, plan.plan_data) != expected_plan_hash
         ):
-            raise _state_conflict("MASTER_RUN_PLAN_DECISION", "点选的确认项与计划内容不一致")
+            raise state_conflict("MASTER_RUN_PLAN_DECISION", "点选的确认项与计划内容不一致")
         if is_retired_film_plan(plan):
             raise retired_film_plan()
         current = await self.current_plan(run)
@@ -2054,21 +2015,21 @@ class MasterRunService:
             or run.status != "paused" or run.desired_state != "pause"
             or plan.plan_data.get("supersedes_plan_id") != str(current.id)
         ):
-            raise _state_conflict(
+            raise state_conflict(
                 "MASTER_RUN_STATE_CONFLICT", "仅可在替换已暂停的成片计划时同时继续制作。",
             )
         if current is not None and plan.revision < current.revision:
-            raise _state_conflict(
+            raise state_conflict(
                 "MASTER_RUN_PLAN_SUPERSEDED", "不能把目标退回到更早的计划快照",
                 current_plan_revision=current.revision,
             )
         basis = plan.plan_data.get("decision_basis")
         if not isinstance(basis, dict) or not await self._basis_matches(run, basis):
-            raise _state_conflict("MASTER_RUN_PLAN_STALE", "计划的原始确认依据已变化，请重新预览")
+            raise state_conflict("MASTER_RUN_PLAN_STALE", "计划的原始确认依据已变化，请重新预览")
         if plan.schema_version == COMPLETE_FILM_SCHEMA:
             pending = await latest_pending_film_plan(self._session, run)
             if pending is None or pending.id != plan.id:
-                raise _state_conflict(
+                raise state_conflict(
                     "MASTER_RUN_PLAN_STALE", "此方案已失效，请核对最新待确认方案。",
                 )
             await require_complete_film_inputs(
@@ -2080,7 +2041,7 @@ class MasterRunService:
                 self._session, project_id=run.project_id, run_id=run.id,
             )
             if reserved != plan.plan_data["provider_reservations"]:
-                raise _state_conflict("MASTER_RUN_PLAN_STALE", "作品或生产占用已变化，请重新预览")
+                raise state_conflict("MASTER_RUN_PLAN_STALE", "作品或生产占用已变化，请重新预览")
             carried = cast(FilmReceipts, plan.plan_data["carried_receipts"])
             story_before = plan.plan_data.get("story_before")
             if isinstance(story_before, dict):
@@ -2093,7 +2054,7 @@ class MasterRunService:
                 if [item.model_dump(mode="json") for item in updates] != plan.plan_data.get(
                     "story_update_previews",
                 ):
-                    raise _state_conflict(
+                    raise state_conflict(
                         "COMPLETE_FILM_PLAN_STALE", "被修改的原文已变化，请重新预览。",
                     )
             elif STORY_FLOW_KEY not in carried:
@@ -2133,7 +2094,7 @@ class MasterRunService:
                 timelines != plan.plan_data["timelines"] or facts != frozen_facts
                 or render_sources != plan.plan_data.get(RENDER_PLAN_CONTEXT_SOURCES, [])
             ):
-                raise _state_conflict(
+                raise state_conflict(
                     "COMPLETE_FILM_PLAN_STALE", "素材、模型或外发许可已变化，请重新预览",
                 )
         # A command rejection is returned per item. Roll back all changes made by
@@ -2151,7 +2112,7 @@ class MasterRunService:
         run.control_epoch += 1
         run.revision += 1
         if continue_after_apply:
-            self._require_edge(run, "waiting")
+            require_run_edge(run, "waiting")
             run.desired_state = "run"
         if run.status == "planning" or continue_after_apply:
             run.status = "waiting"
@@ -2183,136 +2144,13 @@ class MasterRunService:
         )
 
     # ----- control ---------------------------------------------------------
-    async def _receipt(
-        self, run_id: UUID, operation: str, expected_revision: int,
-    ) -> DirectorMasterRunControlReceipt | None:
-        return cast(
-            DirectorMasterRunControlReceipt | None,
-            await self._session.scalar(
-                select(DirectorMasterRunControlReceipt).where(
-                    DirectorMasterRunControlReceipt.master_run_id == run_id,
-                    DirectorMasterRunControlReceipt.expected_revision == expected_revision,
-                    DirectorMasterRunControlReceipt.operation == operation,
-                )
-            ),
-        )
 
     async def control(
-        self,
-        *,
-        run_id: UUID,
-        operation: str,
-        expected_revision: int,
-        reason: str = "",
+        self, *, run_id: UUID, operation: str, expected_revision: int, reason: str = "",
     ) -> dict[str, object]:
-        if operation not in CONTROL_OPERATIONS:
-            raise ValidationAppError("不支持的控制操作")
-        if expected_revision < 1 or len(reason) > 1000:
-            raise ValidationAppError("控制请求参数不正确")
-        digest = _request_hash(operation, expected_revision, reason)
-        run = await self._locked(run_id)
-        replay = await self._receipt(run.id, operation, expected_revision)
-        if replay is not None:
-            if replay.request_hash != digest:
-                raise _state_conflict(
-                    "MASTER_RUN_RECEIPT_CONFLICT",
-                    "同一版本与操作已经受理了不同的控制请求",
-                    operation=operation,
-                )
-            return dict(replay.result_data)
-        if run.revision != expected_revision:
-            raise _state_conflict(
-                "MASTER_RUN_VERSION_CONFLICT",
-                "目标已变化，请刷新后重新确认",
-                current_revision=run.revision,
-            )
-        result = await self._apply_control(
-            run,
-            operation=operation,
-            reason=reason,
+        return await self._control.control(
+            run_id=run_id, operation=operation, expected_revision=expected_revision, reason=reason,
         )
-        run.revision += 1
-        run.updated_at = datetime.now(UTC)
-        receipt = DirectorMasterRunControlReceipt(
-            project_id=self._project.id,
-            master_run_id=run.id,
-            actor_id=self._actor.id,
-            operation=operation,
-            expected_revision=expected_revision,
-            request_hash=digest,
-            result_revision=run.revision,
-            result_data=result,
-        )
-        self._session.add(receipt)
-        await self._session.flush()
-        await append_master_run_notice(
-            self._session,
-            project_id=self._project.id,
-            actor_id=self._actor.id,
-            notice=MasterRunChanged(
-                run_id=run.id,
-                revision=run.revision,
-                status=run.status,
-                desired_state=run.desired_state,
-                control_epoch=run.control_epoch,
-            ),
-        )
-        if operation == "resume":
-            from app.director.fixed_file_flows import reconcile_file_run
-
-            await reconcile_file_run(self._session, flows=self._flows(), run=run)
-        return dict(result)
-
-    async def _apply_control(
-        self,
-        run: DirectorMasterRun,
-        *,
-        operation: str,
-        reason: str,
-    ) -> dict[str, object]:
-        production_stop = None
-        if operation == "pause":
-            self._require_edge(run, "paused")
-            run.status = "paused"
-            run.desired_state = "pause"
-            run.control_epoch += 1
-            run.wait_reason = "user_decision"
-        elif operation == "resume":
-            if is_retired_film_plan(await self.current_plan(run)):
-                raise retired_film_plan()
-            target = "waiting" if run.current_plan_id is not None else "planning"
-            self._require_edge(run, target)
-            run.status = target
-            run.desired_state = "run"
-            run.control_epoch += 1
-            run.wait_reason = "production_pending" if target == "waiting" else None
-        elif operation == "cancel":
-            self._require_edge(run, "stopping")
-            run.status = "stopping"
-            run.desired_state = "cancel"
-            run.control_epoch += 1
-            # Unfinished flows and steps are cancelled; successes stay readable.
-            await self._flows().cancel_run(run, reason="cancelled")
-            production_stop = await run_production_stop(
-                self._session, run, production=self._run_production, request=True,
-            )
-            run.status = "cancelled"
-            run.finished_at = datetime.now(UTC)
-            run.wait_reason = None
-        return {
-            "master_run_id": str(run.id),
-            "operation": operation,
-            "expected_revision": run.revision,
-            "result_revision": run.revision + 1,
-            "status": run.status,
-            "desired_state": run.desired_state,
-            "control_epoch": run.control_epoch,
-            "unresolved_external_count": (
-                production_stop["unresolved_external_count"] if production_stop else None
-            ),
-            "production_stop": production_stop,
-            "reason": reason or None,
-        }
 
     async def _plan_confirmed(self, plan: DirectorMasterRunPlan, *, lock: bool = True) -> bool:
         query = select(DirectorProposalItem).where(
@@ -2529,7 +2367,7 @@ class MasterRunService:
             or run.desired_state != "run" or run.status not in {"waiting", "running"}
             or plan is None
         ):
-            raise _state_conflict("MASTER_RUN_STATE_CONFLICT", "目标状态已变化，请刷新后重试")
+            raise state_conflict("MASTER_RUN_STATE_CONFLICT", "目标状态已变化，请刷新后重试")
         await require_complete_film_inputs(
             self._session, project_id=run.project_id, project_version=self._project.version,
             expected=plan.plan_data["input_versions"],
@@ -2542,7 +2380,7 @@ class MasterRunService:
                 step for episode in preview.episodes for step in episode.steps
             )]
         ):
-            raise _state_conflict("COMPLETE_FILM_INPUT_CHANGED", "创作依据已变化，请核对方案")
+            raise state_conflict("COMPLETE_FILM_INPUT_CHANGED", "创作依据已变化，请核对方案")
         await self._flows().retry_complete_film(run=run, instance_id=instance_id, step_key=step_key)
         run.revision += 1
         run.wait_reason = "production_pending"
@@ -2556,47 +2394,13 @@ class MasterRunService:
         )
         return run
 
-    @staticmethod
-    def _require_edge(run: DirectorMasterRun, target: str) -> None:
-        if target not in ALLOWED_EDGES.get(run.status, frozenset()):
-            raise _state_conflict(
-                "MASTER_RUN_STATE_CONFLICT",
-                "当前状态不允许该操作",
-                status=run.status,
-                operation_target=target,
-            )
 
     async def archive(
         self, *, run_id: UUID, expected_revision: int, archived: bool,
     ) -> DirectorMasterRun:
-        run = await self._locked(run_id)
-        if run.revision != expected_revision:
-            raise _state_conflict(
-                "MASTER_RUN_VERSION_CONFLICT", "目标已变化，请刷新后重新确认",
-                current_revision=run.revision,
-            )
-        if archived:
-            if run.status not in TERMINAL_STATUSES:
-                raise _state_conflict(
-                    "MASTER_RUN_STATE_CONFLICT", "只有已结束的持续目标可以归档",
-                    status=run.status,
-                )
-            if run.archived_at is None:
-                run.archived_at = datetime.now(UTC)
-                run.revision += 1
-        elif run.archived_at is not None:
-            run.archived_at = None
-            run.revision += 1
-        run.updated_at = datetime.now(UTC)
-        await self._session.flush()
-        await append_master_run_notice(
-            self._session, project_id=self._project.id, actor_id=self._actor.id,
-            notice=MasterRunChanged(
-                run_id=run.id, revision=run.revision, status=run.status,
-                desired_state=run.desired_state, control_epoch=run.control_epoch,
-            ),
+        return await self._control.archive(
+            run_id=run_id, expected_revision=expected_revision, archived=archived,
         )
-        return run
 
     async def last_verification(self, run: DirectorMasterRun) -> dict[str, object] | None:
         current = run.delivery_verification
