@@ -107,6 +107,7 @@ async def _seed_film_gateway() -> None:
     from app.providers.contracts.text import TextContextContract
     from app.providers.litellm_gateway.management import GatewayModelWrite, GatewayReference
     from app.providers.litellm_gateway.management_service import GatewayModelService
+    from app.providers.models import ProviderConnection
     from app.providers.model_profiles.models import ModelSlotBinding
     from app.providers.model_profiles.schemas import ProjectProfileUpdate
     from app.providers.model_profiles.service import ProductionModelProfileService
@@ -125,6 +126,17 @@ async def _seed_film_gateway() -> None:
             Workspace.owner_user_id == actor.id,
         ))).one()
         session.info["selected_workspace_id"] = workspace.id
+        # A run that raced the Proxy start left a reserved connection behind and
+        # blocked every later attempt, so drop unfinished fixtures before seeding.
+        stalled = await session.scalars(select(ProviderConnection).where(
+            ProviderConnection.workspace_id == workspace.id,
+            ProviderConnection.provider_type == "litellm",
+            ProviderConnection.gateway_ref.is_not(None),
+        ))
+        for row in stalled:
+            if GatewayReference.model_validate(row.gateway_ref).state != "ready":
+                await session.delete(row)
+        await session.flush()
         connection = await GatewayModelService(session, settings=settings).register(
             workspace_id=workspace.id, actor=actor, body=GatewayModelWrite(
                 request_id=uuid4(), display_name="机构样片合成文本替身",
