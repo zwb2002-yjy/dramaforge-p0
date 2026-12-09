@@ -146,6 +146,10 @@ async def _seed_film_gateway() -> None:
                 project=project, actor_id=actor.id, body=ProjectProfileUpdate(expected_version=0),
                 bindings={ModelSlot.PLANNING_SCRIPT: binding},
             )
+            # The seeded destination is this run's synthetic upstream, so the fixture
+            # project authorizes external cloud explicitly; real projects keep the
+            # default denial until an Owner grants it in project settings.
+            project.allow_external_cloud = True
         await session.commit()
 
 
