@@ -13,7 +13,7 @@ from app.access.models import User, Workspace
 from app.access.service import AccessService
 from app.config import Settings, get_settings
 from app.shared.db import get_session
-from app.shared.errors import ForbiddenError, UnauthorizedError
+from app.shared.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.shared.security import (
     CSRF_COOKIE,
     CSRF_HEADER,
@@ -79,10 +79,16 @@ async def require_selected_workspace(
     if workspace_id is None:
         raise ForbiddenError("workspace context required")
 
-    workspace = await AccessService(session).get_workspace_for_owner(
-        workspace_id=workspace_id,
-        user=user,
-    )
+    workspace = None
+    try:
+        workspace = await AccessService(session).get_workspace_for_owner(
+            workspace_id=workspace_id,
+            user=user,
+        )
+    except ForbiddenError as exc:
+        # A workspace outside the caller's scope is indistinguishable from one
+        # that never existed, so a project request cannot probe other tenants.
+        raise NotFoundError("workspace not found") from exc
     session.info["selected_workspace_id"] = workspace.id
     return workspace
 
