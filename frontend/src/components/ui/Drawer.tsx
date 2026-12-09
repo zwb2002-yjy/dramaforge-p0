@@ -1,5 +1,5 @@
 import { Drawer as AntDrawer, Typography } from "antd";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 export function Drawer({
   open,
@@ -32,6 +32,19 @@ export function Drawer({
   className?: string;
   inline?: boolean;
 }) {
+  // Escape must keep closing the drawer after a nested dialog (such as the asset
+  // draft form) has been dismissed; the browser then leaves the key to the page.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.querySelectorAll('[role="dialog"]').length > 1) return;
+      onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   return (
     <AntDrawer
       open={open}
