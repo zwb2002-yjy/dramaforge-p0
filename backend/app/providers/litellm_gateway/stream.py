@@ -94,11 +94,17 @@ async def read_chat_stream(response: httpx.Response, on_text_delta: TextDelta) -
         if not choices:
             continue
         choice = choices[0]
-        if not isinstance(choice, dict) or choice.get("index", 0) != 0 or finish is not None:
+        if not isinstance(choice, dict) or choice.get("index", 0) != 0:
             raise ValueError("invalid chat choice")
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             raise ValueError("invalid chat delta")
+        if finish is not None:
+            # A Proxy that reports usage afterwards repeats the same choice with an
+            # empty delta and no new finish reason; only that summary is allowed.
+            if delta or choice.get("finish_reason") is not None:
+                raise ValueError("invalid chat choice")
+            continue
         tool_calls = delta.get("tool_calls")
         if tool_calls is not None:
             if not isinstance(tool_calls, list):
