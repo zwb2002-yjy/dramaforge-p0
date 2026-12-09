@@ -107,11 +107,11 @@ async def _seed_film_gateway() -> None:
     from app.providers.contracts.text import TextContextContract
     from app.providers.litellm_gateway.management import GatewayModelWrite, GatewayReference
     from app.providers.litellm_gateway.management_service import GatewayModelService
-    from app.providers.models import ProviderConnection
     from app.providers.model_profiles.models import ModelSlotBinding
     from app.providers.model_profiles.schemas import ProjectProfileUpdate
     from app.providers.model_profiles.service import ProductionModelProfileService
     from app.providers.model_profiles.slots import ModelSlot
+    from app.providers.models import ProviderConnection
     from app.shared.db import get_session_factory
     from app.shared.model_registry import load_all_models
     from mock_llm_server import FILM_MODEL, FILM_SHAPES
