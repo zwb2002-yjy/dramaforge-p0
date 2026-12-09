@@ -187,10 +187,18 @@ export function ResearchPanel({
     () => (files.data ?? []).filter((item) => item.status === "parsed" && item.source_available),
     [files.data],
   );
-  const sourceFile = parsedFiles.find((item) => item.revision_id === sourceRevisionId);
+  // A reopened result still knows the file it cites, so the analysis card can
+  // start from that citation instead of asking the owner to pick the file again.
+  const citationRevision =
+    source?.revision ?? currentRevision.data?.citations[0]?.file_revision_id ?? null;
+  const effectiveRevisionId = sourceRevisionId ?? citationRevision;
+  const effectiveExtraction =
+    expectedExtraction ??
+    parsedFiles.find((item) => item.revision_id === citationRevision)?.current_extraction_id;
+  const sourceFile = parsedFiles.find((item) => item.revision_id === effectiveRevisionId);
   const sourceChanged =
-    Boolean(expectedExtraction && files.isSuccess) &&
-    sourceFile?.current_extraction_id !== expectedExtraction;
+    Boolean(effectiveExtraction && files.isSuccess) &&
+    sourceFile?.current_extraction_id !== effectiveExtraction;
 
   const citationPage = useQuery({
     queryKey: queryKeys.source.fragments(projectId, source?.extraction, source?.offset ?? 0, ""),
@@ -650,7 +658,7 @@ export function ResearchPanel({
             <span>资料</span>
             <Select
               id="analysis-source"
-              value={sourceRevisionId ?? ""}
+              value={effectiveRevisionId ?? ""}
               onChange={(value) => {
                 setSourceRevisionId(value || null);
                 setExpectedExtraction(undefined);
