@@ -117,6 +117,7 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toEqual({
+      resume_policy: "manual",
       content: "我有自己的问题",
       intent: "conversation",
       request_key: expect.any(String),
