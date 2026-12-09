@@ -105,7 +105,11 @@ async def _seed_film_gateway() -> None:
     from app.access.models import Project, Workspace
     from app.access.service import AccessService
     from app.providers.contracts.text import TextContextContract
-    from app.providers.litellm_gateway.management import GatewayModelWrite, GatewayReference
+    from app.providers.litellm_gateway.management import (
+        GatewayManagementError,
+        GatewayModelWrite,
+        GatewayReference,
+    )
     from app.providers.litellm_gateway.management_service import GatewayModelService
     from app.providers.model_profiles.models import ModelSlotBinding
     from app.providers.model_profiles.schemas import ProjectProfileUpdate
@@ -137,7 +141,18 @@ async def _seed_film_gateway() -> None:
             if GatewayReference.model_validate(row.gateway_ref).state != "ready":
                 await session.delete(row)
         await session.flush()
-        connection = await GatewayModelService(session, settings=settings).register(
+        service = GatewayModelService(session, settings=settings)
+        # The Proxy answers management reads only after its model table is live.
+        # Seeding against a starting Proxy left a reserved reference that no later
+        # attempt could repair, so wait for the read surface first.
+        for _ in range(30):
+            try:
+                await service.client.get(uuid4())
+            except GatewayManagementError:
+                await asyncio.sleep(2)
+            else:
+                break
+        connection = await service.register(
             workspace_id=workspace.id, actor=actor, body=GatewayModelWrite(
                 request_id=uuid4(), display_name="机构样片合成文本替身",
                 base_url="http://institution-upstream-quality:9000/n13-film/v1",
