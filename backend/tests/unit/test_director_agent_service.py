@@ -917,6 +917,33 @@ async def test_history_retains_completed_turn_with_more_than_twelve_source_reads
     assert followup.status == "completed"
     assert original_answer in [message.content for message in later.calls[0]["messages"]]
 
+
+async def test_soft_memory_settles_after_more_than_twelve_source_reads(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory.begin() as session:
+        original = await session.get(Shot, world.shot_id)
+        assert original is not None
+        rows = [Shot(
+            project_id=original.project_id,
+            scene_id=original.scene_id,
+            shot_number=index,
+            visual_description=f"镜头 {index}",
+        ) for index in range(2, 15)]
+        session.add_all(rows)
+        await session.flush()
+        shot_ids = [row.id for row in rows]
+    quote = "我偏好桥面构图"
+    model = ScriptedModel(
+        *(read_shot(shot_id, f"read-{index}") for index, shot_id in enumerate(shot_ids)),
+        _memory_reply("已核对十三个镜头。", [_note("preference", "current_user", quote)]),
+    )
+    result = await submit(world, thread.id, AgentRequest(
+        content=f"逐一核对所有镜头并记住：{quote}", request_key="deep-reads-memory",
+    ), model=model)
+    assert result.status == "completed" and result.tool_calls == 13
+    assert result.memory_status == "updated"
+
 @pytest.mark.parametrize("disable", ["forget", "stale", "remove", "replace"])
 async def test_personal_creative_skill_is_explicit_scoped_and_revalidated(agent_world, disable):
     world = agent_world

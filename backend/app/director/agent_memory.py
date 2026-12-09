@@ -208,16 +208,19 @@ async def _turn_versions(session: AsyncSession, turn: DirectorTurn) -> dict[str,
     project_fact = turn.intent_snapshot.get("project_intent")
     project_version = project_fact.get("version") if isinstance(project_fact, dict) else None
     _merge_versions(versions, {f"project:{turn.project_id}": project_version})
-    tools = list(await session.scalars(select(DirectorToolCall).where(
+    # A turn has no tool-call cap, so settle from every completed receipt instead
+    # of rejecting a long turn as malformed history.
+    tools = await session.stream_scalars(select(DirectorToolCall).where(
         DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == turn.project_id,
         DirectorToolCall.status == "completed",
-    ).limit(13)))
-    if len(tools) > 12:
-        raise ValueError("unexpected tool history")
-    for tool in tools:
-        observed = tool.result.get("observed_versions")
-        if tool.result.get("ok") is True and isinstance(observed, dict):
-            _merge_versions(versions, observed)
+    ).order_by(DirectorToolCall.id))
+    try:
+        async for tool in tools:
+            receipt_versions = tool.result.get("observed_versions")
+            if tool.result.get("ok") is True and isinstance(receipt_versions, dict):
+                _merge_versions(versions, receipt_versions)
+    finally:
+        await tools.close()
     return versions
 
 
