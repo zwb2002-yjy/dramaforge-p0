@@ -56,6 +56,12 @@ const errors: Record<string, string> = {
     "所选模型读不了这份附件。请改用支持图片的模型，或只发送文字。",
   DIRECTOR_TOKEN_OPTION_UNSUPPORTED: "所选模型无法使用这组设置。请调整生成选项后再试。",
   DIRECTOR_CONTEXT_CONTRACT_STALE: "所选模型的设置已更新。请重新打开对话，核对后继续。",
+  EGRESS_EXTERNAL_CLOUD_DISABLED:
+    "这个项目还没有允许把内容发送到外部模型。请在项目的资料设置中授权后再试。",
+  EGRESS_DESTINATION_NOT_ALLOWED: "所选模型的目的地尚未获准使用。请在项目设置中核对允许的目的地。",
+  EGRESS_PURPOSE_NOT_ALLOWED: "这次用途不在目的地允许的范围内。请核对项目的资料用途设置。",
+  EGRESS_DESTINATION_PURPOSE_MISSING: "目的地没有声明这次用途。请更新连接的目的地声明后再试。",
+  EGRESS_LOCATION_UNVERIFIED: "无法核实地点的处理位置，内容尚未发送。请先确认目的地的处理位置。",
   RESEARCH_CONTEXT_SOURCE_RESTRICTED: "这份资料尚未获准用于导演解读。请查看资料的使用权限。",
   model_call_limit: "这一轮先到这里，可以把想继续讨论的内容发给导演。",
   tool_call_limit: "导演已整理本轮查到的内容，可以继续核对下一项。",
