@@ -104,6 +104,7 @@ async def _seed_film_gateway() -> None:
 
     from app.access.models import Project, Workspace
     from app.access.service import AccessService
+    from app.providers.contracts.text import TextContextContract
     from app.providers.litellm_gateway.management import GatewayModelWrite, GatewayReference
     from app.providers.litellm_gateway.management_service import GatewayModelService
     from app.providers.model_profiles.models import ModelSlotBinding
@@ -130,6 +131,13 @@ async def _seed_film_gateway() -> None:
                 base_url="http://institution-upstream-quality:9000/n13-film/v1",
                 model_id=FILM_MODEL, api_key=SecretStr("synthetic-institution-upstream-key"),
                 contract_profile="chat_tools_v1",
+                # The Director sizes every prompt from the window a connection
+                # declares, so the fixture model states one instead of leaving the
+                # request without a counted budget.
+                context_budget=TextContextContract(
+                    context_window_tokens=32_768, max_output_tokens=4_096,
+                    reserved_output_tokens=4_096,
+                ),
             ),
         )
         reference = GatewayReference.model_validate(connection.gateway_ref)
