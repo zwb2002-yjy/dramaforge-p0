@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { previewProjectIntent, updateProject } from "../../src/features/project/api";
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
 import {
+  needsWorkspaceRecovery,
   parseProductionChange,
   productionQueryAffected,
 } from "../../src/components/sse/productionInvalidation";
@@ -83,5 +84,31 @@ it("refreshes delivery goal reads only for the project that published the result
     ]) {
       expect(productionQueryAffected(query, [{ projectId: "p1", kind }])).toBe(affected);
     }
+  }
+});
+
+it("refreshes production projections only for affected projects and recovers active work offline", () => {
+  const client = new QueryClient();
+  const cases = [
+    ["production-summary", { running_runs: 1 }, true],
+    ["production-summary", { running_runs: 0 }, false],
+    ["production-run-history", { items: [{ status: "cancel_requested" }] }, true],
+    ["production-run-history", { items: [{ status: "cancelled" }] }, false],
+    ["production-todos", { items: [{ category: "generating" }] }, true],
+    ["production-todos", { items: [{ category: "missing_formal" }] }, false],
+  ] as const;
+  for (const [root, data, recovers] of cases) {
+    const key = [root, "p1"];
+    client.setQueryData(key, data);
+    const query = client.getQueryCache().find({ queryKey: key });
+    if (!query) throw new Error("Missing test query");
+    expect(productionQueryAffected(query, [{ projectId: "p1", kind: "execution_changed" }])).toBe(
+      true,
+    );
+    expect(productionQueryAffected(query, [{ projectId: "p2", kind: "execution_changed" }])).toBe(
+      false,
+    );
+    expect(needsWorkspaceRecovery(query, "p1")).toBe(recovers);
+    expect(needsWorkspaceRecovery(query, "p2")).toBe(false);
   }
 });

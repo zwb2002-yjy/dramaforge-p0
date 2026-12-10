@@ -72,12 +72,6 @@ export function ProductionTodoQueue({
     queryKey: queryKeys.production.todos(projectId),
     queryFn: () => fetchProductionTodos(projectId),
     enabled: active && Boolean(projectId),
-    refetchInterval: (query) =>
-      active &&
-      Array.isArray(query.state.data?.items) &&
-      query.state.data.items.some((item) => item.category === "generating")
-        ? 15000
-        : false,
   });
   const items = Array.isArray(query.data?.items) ? query.data.items : [];
   const counts =

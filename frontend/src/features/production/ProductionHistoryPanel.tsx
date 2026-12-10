@@ -78,13 +78,6 @@ function ProjectHistory({ projectId, active }: { projectId: string; active: bool
     queryKey: [...queryKeys.production.runHistory(projectId), cursor],
     queryFn: ({ signal }) => fetchRunHistory(projectId, cursor, signal),
     enabled: active && open && kind === "runs" && Boolean(projectId),
-    refetchInterval: (q) =>
-      active &&
-      open &&
-      kind === "runs" &&
-      q.state.data?.items.some((r) => r.status === "cancel_requested")
-        ? 2500
-        : false,
   });
   const artifacts = useQuery({
     queryKey: [...queryKeys.production.artifactHistory(projectId), cursor],

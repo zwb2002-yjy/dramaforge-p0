@@ -11,6 +11,7 @@ export type ProductionChange = {
 const PROJECT_FACTS = new Set([
   "production-summary",
   "production-run-history",
+  "production-todos",
   "production-artifact-history",
   "production-workflow-overview",
   "scenes",
@@ -131,12 +132,22 @@ const RECOVERY_STATUSES = {
 export function needsWorkspaceRecovery(query: Query, projectId: string): boolean {
   const [root, project] = query.queryKey;
   if (project !== projectId) return false;
+  const data: unknown = query.state.data;
+  const value = record(data);
+  if (root === "production-summary") {
+    return typeof value?.running_runs === "number" && value.running_runs > 0;
+  }
+  const items = Array.isArray(data) ? data : value?.items;
+  const rows: unknown[] = Array.isArray(items) ? items : [data];
+  if (root === "production-todos") {
+    return rows.some((row) => record(row)?.category === "generating");
+  }
+  if (root === "production-run-history") {
+    return rows.some((row) => record(row)?.status === "cancel_requested");
+  }
   if (root !== "director-goals" && root !== "director-turns" && root !== "edit-final-films") {
     return false;
   }
-  const data: unknown = query.state.data;
-  const items = Array.isArray(data) ? data : record(data)?.items;
-  const rows: unknown[] = Array.isArray(items) ? items : [data];
   return rows.some((row) => {
     const status = record(row)?.status;
     return typeof status === "string" && RECOVERY_STATUSES[root].has(status);

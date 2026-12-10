@@ -29,7 +29,6 @@ export function ProductionWorkspace({
     queryKey: queryKeys.production.summary(projectId),
     queryFn: ({ signal }) => fetchProductionSummary(projectId, signal),
     enabled: Boolean(projectId),
-    refetchInterval: (query) => ((query.state.data?.running_runs ?? 0) > 0 ? 10000 : false),
   });
   const shots = useQuery({
     queryKey: queryKeys.shot.list(projectId),
