@@ -253,8 +253,32 @@ test("production notices refresh formal counts and next step while retaining the
   page,
 }) => {
   const { progress, writes, errors } = await installProgressMock(page);
+  await page.route("**/production-todos", (route) =>
+    route.fulfill({
+      json: {
+        project_id: PROJECT_ID,
+        counts: progress.videos === 1 ? { generating: 1 } : {},
+        items:
+          progress.videos === 1
+            ? [
+                {
+                  shot_id: SHOT_ID,
+                  scene_id: SCENE_ID,
+                  shot_number: 1,
+                  category: "generating",
+                  stage: "video",
+                  detail: "RUNNING",
+                },
+              ]
+            : [],
+        consistency_risks: [],
+      },
+    }),
+  );
   await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   await expect(page.getByTestId("production-next-step")).toContainText("未确认正式视频");
+  const todos = page.getByTestId("production-todo-queue");
+  await expect(todos.getByRole("link", { name: /镜头 1.*生成中/ })).toBeVisible();
   await page.getByRole("radio", { name: "未完成", exact: true }).locator("..").click();
   progress.videos = 2;
   await page.evaluate(
@@ -270,6 +294,7 @@ test("production notices refresh formal counts and next step while retaining the
     { projectId: PROJECT_ID, shotId: SHOT_ID },
   );
   await expect(page.getByTestId("stat-formal-videos")).toHaveText("2", { timeout: 10000 });
+  await expect(todos.getByText("当前分类没有待处理镜头。", { exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: "未完成", exact: true })).toBeChecked();
   await expect(page.getByText("所有场景的正式产物均已齐备。")).toBeVisible();
   await expect(page.getByTestId("production-next-step")).not.toContainText("已导出成片");
