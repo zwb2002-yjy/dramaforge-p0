@@ -18,7 +18,7 @@ from app.access.egress_admission import AdmissionDecision
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
-from app.director import text_transport
+from app.director import text_admission, text_transport
 from app.director.agent_contracts import (
     AgentAcceptance,
     AgentRequest,
@@ -114,9 +114,9 @@ async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
             )
         return AgentModelResponse(text="Checked reply")
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "preflight_context", preflight)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
     thread = await world.service.open_thread(AgentThreadCreate())
     request = AgentRequest(content="看一下当前方案", request_key="strict-window")
     accepted = await accept_turn(world, thread.id, request, model=binding)
@@ -180,9 +180,9 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     async def resolve(_session, *, project):
         return binding
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "preflight_context", preflight)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
     entries = 0
     inner = world.service._model_calls.model_step
 
@@ -289,14 +289,14 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     async def resolve(_session, *, project):
         return binding
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
     inner_generate = text_transport.ResolvedAgentTextModel.generate
 
     async def capture_generate(self, **kwargs):
         submitted.append(kwargs.get("prepared_request"))
         return await inner_generate(self, **kwargs)
 
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", capture_generate)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", capture_generate)
     accepted = await accept_turn(world, thread.id, AgentRequest(
         content="继续当前方案", request_key="jump-count", limits={"context_bytes": 128000},
     ), model=binding)
@@ -446,7 +446,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     async def resolve(_session, *, project):
         return binding
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
     initial_step = []
     model_step = world.service._model_calls.model_step
 
@@ -2386,8 +2386,8 @@ async def test_connection_revision_change_stops_before_second_model_submission(
     async def generate(self, **kwargs):
         return await scripted.generate(**kwargs)
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
     result = await submit(
         world,
         thread.id,
