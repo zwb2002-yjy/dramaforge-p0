@@ -400,7 +400,7 @@ async def test_running_model_stops_at_deadline_and_preserves_ambiguous_submissio
     acceptance = await accept_turn(
         world,
         thread.id,
-        AgentRequest(content="灯会", request_key="queued-wait", limits={"deadline_seconds": 1}),
+        AgentRequest(content="灯会", request_key="queued-wait", limits={"deadline_seconds": 5}),
         model=ScriptedModel(),
     )
 
@@ -410,7 +410,10 @@ async def test_running_model_stops_at_deadline_and_preserves_ambiguous_submissio
             await asyncio.Event().wait()
 
     model = WaitingModel()
-    async with asyncio.timeout(5):
+    # The deadline must still fire while the model is running. A one-second
+    # deadline expired before the first model call on a loaded host, which
+    # measured admission latency rather than the deadline contract.
+    async with asyncio.timeout(30):
         result = await execute(world, acceptance, model=model)
     assert result.stop_reason == "deadline_exceeded" and len(model.calls) == 1
     assert result.transport_status == "unknown_submission"
