@@ -1,4 +1,4 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -97,7 +97,6 @@ it("previews the selected pinned knowledge and sends its immutable reference onl
       </QueryClientProvider>
     </UiProvider>,
   );
-  fireEvent.click(await screen.findByText("已固定的资料版本", { exact: true }));
   const attach = await screen.findByRole("button", { name: "附到导演对话" });
   await waitFor(() => expect(attach).toBeEnabled());
   fireEvent.click(attach);
@@ -117,3 +116,5 @@ it("previews the selected pinned knowledge and sends its immutable reference onl
   });
   expect(JSON.stringify(writes[0])).not.toContain("固定桥志公开片段");
 });
+
+

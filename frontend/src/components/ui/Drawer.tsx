@@ -49,6 +49,7 @@ export function Drawer({
     <AntDrawer
       open={open}
       onClose={onClose}
+      keyboard={false}
       afterOpenChange={(visible) => {
         if (visible) onOpenComplete?.();
         else onRestoreFocus?.();
