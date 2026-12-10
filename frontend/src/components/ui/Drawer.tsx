@@ -67,8 +67,8 @@ export function Drawer({
       if (modalClaimedEscapes.has(event)) return;
       // Open drawers, in DOM order. antd keeps a closed drawer's content mounted, so
       // the open modifier class — not content presence — decides which roots are up.
-      const openRoots = [...document.querySelectorAll<HTMLElement>(".ant-drawer")].filter(
-        (node) => node.className.toString().includes("ant-drawer-open"),
+      const openRoots = [...document.querySelectorAll<HTMLElement>(".ant-drawer")].filter((node) =>
+        node.className.toString().includes("ant-drawer-open"),
       );
       const ownRoot = rootRef.current?.closest(".ant-drawer") ?? null;
       if (openRoots.length === 0 || openRoots[openRoots.length - 1] !== ownRoot) return;
