@@ -66,7 +66,9 @@ async def test_read_routes_require_auth_and_exact_workspace_project(http_env, su
     foreign = await client.get(
         url, params=params, headers={"X-Workspace-Id": str(other_project.workspace_id)}
     )
-    assert foreign.status_code == 403
+    # A workspace outside the caller's scope answers like a missing one, so a
+    # project request cannot probe whether another tenant's workspace exists.
+    assert foreign.status_code == 404
     owner_headers = {"X-Workspace-Id": str(project.workspace_id)}
     foreign_project = await client.get(
         f"/api/v1/projects/{other_project.id}/{suffix}",
