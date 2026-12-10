@@ -10,11 +10,11 @@ import pytest
 from app.access.guard import select_access_scope
 from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.models import Artifact
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import _project
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from tests.fixtures.postgres_projects import _project
 
 
 @pytest.mark.asyncio

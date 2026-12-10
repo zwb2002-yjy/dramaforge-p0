@@ -5,10 +5,10 @@ import asyncio
 import pytest
 from app.assets.models import Episode, Scene
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 from test_phase10_rls_modelres_audit_pg import _seed_user_workspace_projects
 
 

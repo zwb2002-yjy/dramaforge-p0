@@ -12,6 +12,8 @@ from app.providers.models import (
     ProviderModelBinding,
 )
 from app.shared.errors import ValidationAppError
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_phase5_restart_recovery_pg import (
@@ -19,11 +21,9 @@ from test_phase5_restart_recovery_pg import (
     FAKE_PROFILE,
     FAKE_PROVIDER,
     _byok,
-    _project,
     _seed_binding,
 )
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from tests.fixtures.postgres_projects import _project
 
 
 @pytest.mark.parametrize(

@@ -6,12 +6,15 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+from app.storage.minio_store import reset_object_store_for_tests
 from sqlalchemy import create_engine, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 def sync_url(url: str) -> str:
@@ -109,6 +112,20 @@ def _alembic_script():
     config = Config(str(backend / "alembic.ini"))
     config.set_main_option("script_location", str(backend / "alembic"))
     return ScriptDirectory.from_config(config)
+
+
+@pytest.fixture
+async def pg_session() -> AsyncGenerator[AsyncSession, None]:
+    reset_object_store_for_tests()
+    engine = create_async_engine(database_url(), pool_pre_ping=True)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        try:
+            yield session
+        finally:
+            await session.rollback()
+    await engine.dispose()
+    reset_object_store_for_tests()
 
 
 BACKEND = Path(__file__).resolve().parents[2]

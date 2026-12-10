@@ -18,11 +18,11 @@ from app.director.wakeup import process_director_wakeup
 from app.editing.models import EditSession
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import _project
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from tests.fixtures.postgres_projects import _project
 
 
 async def test_editing_rejection_survives_restart_and_replays_without_mutation(pg_session):

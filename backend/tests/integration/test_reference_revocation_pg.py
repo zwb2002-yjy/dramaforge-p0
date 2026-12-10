@@ -15,9 +15,9 @@ from app.providers.models import ProviderConnectionRevision
 from app.providers.reference_delivery import issue_artifact_reference, resolve_public_reference
 from app.shared.errors import NotFoundError
 from app.storage.minio_store import get_object_store
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from starlette.requests import Request
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 
 from fixtures.final_film_seed import _seed_renderable_final_film
 from fixtures.reference_delivery_seed import seed_reference_delivery, seed_reference_result

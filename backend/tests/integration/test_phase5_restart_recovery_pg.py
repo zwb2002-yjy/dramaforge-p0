@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -28,17 +27,14 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.access.guard import select_access_scope
-from app.access.models import Project, User, Workspace
-from app.access.projects import ProjectService
+from app.access.models import Project
 from app.config import Settings, clear_settings_cache
 from app.events.models import OutboxEvent
 from app.execution.experiment_nodes import queue_branch_nodes
 from app.execution.models import (
-    GraphNode,
     NodeRun,
     ProviderOperation,
 )
-from app.production.service import GraphService
 from app.providers import registry as registry_module
 from app.providers.catalog_loader import hash_manifest
 from app.providers.catalog_models import ModelCatalogEntry
@@ -59,37 +55,15 @@ from app.providers.workspace_credentials import configured_byok_keyring
 from app.runtime.scheduler import NodeRunScheduler, WorkerRuntime
 from app.security.credentials import store_credential
 from app.shared.enums import OutboxStatus
-from app.shared.security import hash_password
-from app.storage.minio_store import reset_object_store_for_tests
 from app.workers.planned_dispatch import require_node_run_dispatch
-from pg_support import available, database_url
+from pg_support import database_url
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.postgres_projects import _project
+from tests.fixtures.production_graph_pg import _seed_graph_and_run
 from tests.fixtures.project_media import select_project_media
-
-
-def _postgres_is_available() -> bool:
-    return available(database_url())
-
-
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TEST_PG_ENABLED") != "1" or not _postgres_is_available(),
-    reason="set TEST_PG_ENABLED=1 with an explicitly configured PostgreSQL target",
-)
-
-
-@pytest.fixture
-async def pg_session() -> AsyncGenerator[AsyncSession, None]:
-    reset_object_store_for_tests()
-    engine = create_async_engine(database_url(), pool_pre_ping=True)
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    async with factory() as session:
-        try:
-            yield session
-        finally:
-            await session.rollback()
-    await engine.dispose()
-    reset_object_store_for_tests()
 
 
 def _byok(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,80 +73,6 @@ def _byok(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BYOK_PRIMARY_KEY_VERSION", "v1")
     monkeypatch.setenv("BYOK_KEYRING", f"v1:{keyring_key}")
     clear_settings_cache()
-
-
-async def _project(session: AsyncSession) -> tuple[User, UUID, UUID]:
-    suffix = uuid4().hex[:8]
-    user = User(
-        email=f"p5-{suffix}@example.com",
-        display_name="P5",
-        password_hash=hash_password("password123"),
-    )
-    session.add(user)
-    await session.flush()
-    workspace = Workspace(owner_user_id=user.id, name=f"P5Org-{suffix}")
-    session.add(workspace)
-    await session.flush()
-    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
-    project = await ProjectService(session).create_project(
-        work_type="serial_comic",
-        workspace_id=workspace.id,
-        name=f"P5Proj-{suffix}",
-        aspect_ratio="9:16",
-        actor=user,
-    )
-    await session.commit()
-    await select_access_scope(
-        session,
-        user_id=user.id,
-        workspace_id=workspace.id,
-        project_id=project.id,
-    )
-    return user, project.id, workspace.id
-
-
-async def _seed_graph_and_run(
-    session: AsyncSession,
-    *,
-    project_id: UUID,
-    user_id: UUID,
-    node_key: str,
-    node_type: str,
-    status: str = "queued",
-    snapshot: dict[str, object] | None = None,
-) -> NodeRun:
-    graph = await GraphService(session).create_graph(
-        project_id=project_id,
-        scope_type="shot",
-        scope_entity_id=uuid4(),
-        template_key="p5-restart-test",
-        created_by=user_id,
-        definition={},
-    )
-    node = GraphNode(
-        graph_version_id=graph.current_version_id,
-        node_key=node_key,
-        node_type=node_type,
-        display_name=node_key.capitalize(),
-        cacheable=True,
-    )
-    session.add(node)
-    await session.flush()
-    run = NodeRun(
-        project_id=project_id,
-        graph_version_id=graph.current_version_id,
-        graph_node_id=node.id,
-        attempt_no=1,
-        idempotency_key=f"p5:{uuid4()}",
-        input_hash=uuid4().hex * 2,
-        status=status,
-        input_snapshot=snapshot or {},
-        output_summary={},
-        created_by=user_id,
-    )
-    session.add(run)
-    await session.flush()
-    return run
 
 
 async def _seed_binding(

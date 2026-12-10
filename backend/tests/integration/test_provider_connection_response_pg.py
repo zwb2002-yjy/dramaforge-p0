@@ -22,7 +22,7 @@ from pg_support import _alembic, _async_url, _create_database, _drop_database
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_phase5_restart_recovery_pg import _project
+from tests.fixtures.postgres_projects import _project
 
 
 async def test_connection_create_patch_and_credential_responses_survive_commit():

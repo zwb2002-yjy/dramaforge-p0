@@ -21,9 +21,9 @@ from app.production.session_exports import SessionExports
 from app.runtime.scheduler import NodeRunScheduler
 from app.storage.minio_store import get_object_store
 from app.workers.render_context import resolve_manual_render_context
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 
 from fixtures.final_film_seed import _fake_enqueue, _seed_renderable_final_film
 

@@ -24,6 +24,8 @@ from app.providers.runtime import CancelResult, PollResult, ProviderResumeToken,
 from app.runtime.scheduler import NodeRunScheduler, WorkerRuntime
 from app.workers import jobs
 from app.workers.planned_dispatch import require_node_run_dispatch
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_phase5_restart_recovery_pg import (
@@ -34,11 +36,9 @@ from test_phase5_restart_recovery_pg import (
     _P5ImageCompiler,
     _P5Runtime,
     _P5VideoCompiler,
-    _project,
     _seed_binding,
 )
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from tests.fixtures.postgres_projects import _project
 
 
 @pytest.mark.asyncio
@@ -451,7 +451,7 @@ async def test_dependency_matrix_stops_before_provider(
     from app.execution.models import GraphEdge
     from app.execution.runtime_invariants import evaluate_required_dependencies
     from arq import Retry
-    from test_phase5_restart_recovery_pg import _seed_graph_and_run
+    from tests.fixtures.production_graph_pg import _seed_graph_and_run
 
     session = pg_session
     user, project_id, workspace_id = await _project(session)
@@ -580,7 +580,7 @@ async def test_dependency_matrix_stops_before_provider(
 @pytest.mark.asyncio
 async def test_queue_failure_is_durable_on_postgres(pg_session, monkeypatch, record_property):
     from app.shared.errors import ValidationAppError
-    from test_phase5_restart_recovery_pg import _seed_graph_and_run
+    from tests.fixtures.production_graph_pg import _seed_graph_and_run
 
     session = pg_session
     user, project_id, workspace_id = await _project(session)
@@ -630,7 +630,7 @@ async def test_concurrent_cancel_consumers_send_at_most_one_remote_request(
     from datetime import UTC, datetime
 
     from app.execution.provider_execution import _request_remote_cancellation_once
-    from test_phase5_restart_recovery_pg import _seed_graph_and_run
+    from tests.fixtures.production_graph_pg import _seed_graph_and_run
 
     session = pg_session
     user, project_id, workspace_id = await _project(session)
