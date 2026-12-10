@@ -18,11 +18,14 @@ export function SceneMediaGallery({
   scene,
   filter = "all",
   eager = true,
+  onFocusScene,
 }: {
   projectId: string;
   scene: SceneSummary;
   filter?: SceneMediaFilter;
   eager?: boolean;
+  /** Remembers this scene as the wall's last-used scene when a preview opens. */
+  onFocusScene?: (sceneId: string) => void;
 }) {
   const gallery = useRef<HTMLElement>(null);
   const [inViewport, setInViewport] = useState(eager);
@@ -55,12 +58,22 @@ export function SceneMediaGallery({
   const displayedShots = shots.filter((shot) =>
     shotMatchesFilter(shot, workspace.data?.overview?.[shot.id], filter),
   );
+  // "编辑镜头" opens the scene workspace at that shot instead of dropping back to
+  // the project page, so the gallery stays inside the production tool.
   const shotUrl = (shot: ShotLite) =>
-    projectWorkspaceHref(projectId, { sceneId: scene.id, shotId: shot.id });
+    projectWorkspaceHref(projectId, {
+      tool: "production",
+      focus: "structure",
+      sceneId: scene.id,
+      shotId: shot.id,
+    });
   const open = (shot: ShotLite, kind: Preview["kind"]) => {
     const artifactId =
       kind === "video" ? shot.formal_video_artifact_id : shot.formal_keyframe_artifact_id;
-    if (artifactId) setPreview({ shot, kind, artifactId });
+    if (artifactId) {
+      onFocusScene?.(scene.id);
+      setPreview({ shot, kind, artifactId });
+    }
   };
 
   return (

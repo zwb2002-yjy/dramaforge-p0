@@ -3,6 +3,7 @@ import {
   exerciseContextualDirector,
   installContextualDirectorMock,
   openSceneWithWorkspace,
+  openShotDirectorDisclosure,
 } from "./contextual-director";
 import { PROJECT_ID, SCENE_ID, SHOT_ID, installProfessionalMock } from "./professional-mocks";
 
@@ -19,6 +20,11 @@ test("director assistant keeps proposal, explicit save and persisted design in t
   expect((await summary).ok()).toBe(true);
   await expect(page.getByTestId("production-monitor")).toBeVisible();
   await expect(page.getByRole("heading", { name: "场景与镜头" })).toHaveCount(0);
+  // The contextual director lives in the scene workspace, not on the progress page.
+  await openSceneWithWorkspace(
+    page,
+    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SHOT_ID}`,
+  );
   await exerciseContextualDirector(page, state, suggestion);
   // The single design save is authoritative; no parallel canvas/board revision is created.
   expect(state.revisions).toHaveLength(0);
@@ -51,6 +57,7 @@ test("a bounded Director stop allows a new explicit instruction without resuming
     page,
     `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SHOT_ID}`,
   );
+  await openShotDirectorDisclosure(page);
   await expect(page.getByTestId("director-current-turn")).toHaveAttribute(
     "data-turn-status",
     "failed",

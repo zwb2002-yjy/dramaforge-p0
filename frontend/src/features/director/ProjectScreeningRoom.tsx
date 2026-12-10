@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button, NoClickWave } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import { fetchEditFinalFilms, fetchEditSessions } from "../editing/api";
@@ -7,7 +7,7 @@ import { EditingDeliverables } from "../editing/EditingDeliverables";
 import type { fetchShotWorkbench, ShotRead } from "../shots/api";
 import { CinematicCanvas } from "../shots/CinematicCanvas";
 import { ShotCandidateTray } from "../shots/ShotCandidateTray";
-import type { ShotCandidate } from "../shots/shotCandidates";
+import { parseShotCandidates, type ShotCandidate } from "../shots/shotCandidates";
 
 type ScreenMode = "storyboard" | "candidates" | "film";
 
@@ -25,6 +25,7 @@ type ProjectScreeningRoomProps = {
   failed: boolean;
   mode: ScreenMode;
   sessionId?: string;
+  selectedArtifactId?: string;
   onModeChange: (mode: ScreenMode) => void;
   onOpenShot: (focus: "prompts" | "generate") => void;
   onOpenScene: () => void;
@@ -41,6 +42,7 @@ export function ProjectScreeningRoom({
   failed,
   mode,
   sessionId,
+  selectedArtifactId,
   onModeChange,
   onOpenShot,
   onOpenScene,
@@ -109,6 +111,7 @@ export function ProjectScreeningRoom({
                   candidates={workbench.candidates}
                   trace={workbench.trace}
                   comparing={mode === "candidates"}
+                  selectedArtifactId={selectedArtifactId}
                   onFormalChange={onFormalChange}
                 />
               )}
@@ -128,13 +131,29 @@ function ShotScreen({
   candidates,
   trace,
   comparing,
+  selectedArtifactId,
   onFormalChange,
 }: Omit<ComponentProps<typeof CinematicCanvas>, "shot"> & {
   shot: NonNullable<ComponentProps<typeof CinematicCanvas>["shot"]>;
   comparing: boolean;
+  selectedArtifactId?: string;
   onFormalChange: () => Promise<unknown>;
 }) {
   const [candidate, setCandidate] = useState<ShotCandidate | null>(null);
+  // A thread link carries artifactId; the tray must show that candidate as selected
+  // so the discussion and the screened candidate never disagree after a reload. The
+  // URL value is applied once per distinct artifact, so the creator can still switch
+  // to another candidate without the effect snapping the selection back.
+  const appliedArtifactId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedArtifactId || appliedArtifactId.current === selectedArtifactId) return;
+    const match = parseShotCandidates(candidates).find(
+      (row) => row.artifactId === selectedArtifactId,
+    );
+    if (!match) return;
+    appliedArtifactId.current = selectedArtifactId;
+    setCandidate(match);
+  }, [candidates, selectedArtifactId]);
   return (
     <>
       <CinematicCanvas

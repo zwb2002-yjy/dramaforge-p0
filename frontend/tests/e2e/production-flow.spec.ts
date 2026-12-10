@@ -190,7 +190,8 @@ test("production flow fits a narrow viewport and stage links support keyboard na
   await action.focus();
   await expect(action).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
+  // Stage links now open the matching project tool instead of the bare project page.
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 });
@@ -206,6 +207,10 @@ test("a flow handoff generates one mock candidate only after explicit submission
     .getByTestId("production-stage-video")
     .getByRole("link", { name: "查看失败镜头" })
     .click();
+  // The handoff lands on the project page scoped to that shot; the scene surface is
+  // opened explicitly from the screening room, the same path the read-only flow uses.
+  const screen = page.getByRole("region", { name: "作品放映台" });
+  await screen.getByRole("button", { name: "制作镜头", exact: true }).click();
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   const executions = () =>
     state.editing.requests.filter(

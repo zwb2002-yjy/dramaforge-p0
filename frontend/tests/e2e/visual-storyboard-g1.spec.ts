@@ -300,7 +300,8 @@ test("100-shot overview loads visible scenes and restores the last scene used", 
   const second = page.getByTestId("scene-card").nth(1);
   await second.scrollIntoViewIfNeeded();
   await second.getByRole("button", { name: "预览镜头 6", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
+  // Two role=dialog surfaces exist (tool drawer + preview); close the preview itself.
+  await page.getByRole("button", { name: "关闭预览", exact: true }).click();
   await page.reload();
   await expect(page.getByTestId("scene-card")).toHaveCount(20);
   await expect(second.getByTestId("scene-shot-card")).toHaveCount(5);

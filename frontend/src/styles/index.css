@@ -25,9 +25,17 @@ body.df-session-recovery-active > :not(#root) {
 .df-production-stream-status {
   position: sticky;
   top: 0;
-  z-index: var(--df-z-sticky);
+  /* Recovery must stay reachable while a modal tool drawer is open; keep the
+     strip above Ant Design's drawer and mask layers. The strip itself must not
+     swallow clicks on the headers it overlaps, so only its action is hit-testable. */
+  z-index: 1200;
+  pointer-events: none;
   padding-inline: var(--df-space-4);
   background: var(--df-surface-1);
+}
+
+.df-production-stream-status button {
+  pointer-events: auto;
 }
 
 .workstation {
@@ -2264,4 +2272,17 @@ code {
   margin: 0;
   overflow-wrap: anywhere;
   font-size: 0.75rem;
+}
+
+/* An accessible page heading that keeps the layout invisible to sighted users. */
+.df-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }

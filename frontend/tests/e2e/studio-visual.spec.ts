@@ -170,6 +170,8 @@ test("the same two shot candidates remain comparable from the overview through r
     content_hash: String(index + 1).repeat(64),
   }));
   const writes: string[] = [];
+  // Review only accepts a formal artifact of the shot as its explicit target.
+  state.formalKeyframeArtifactId = ids[1];
   page.on("request", (req) => {
     if (req.method() === "POST" && req.url().includes("/api/"))
       writes.push(new URL(req.url()).pathname);
@@ -194,9 +196,11 @@ test("the same two shot candidates remain comparable from the overview through r
   };
   await expectSamePair(screen);
   await page.goto(
-    `/projects/${PROJECT_ID}?tool=review&sceneId=${SCENE_ID}&shotId=${SHOT_ID}&artifactId=${ids[1]}`,
+    `/projects/${PROJECT_ID}?tool=review&sceneId=${SCENE_ID}&shotId=${SHOT_ID}` +
+      `&artifactId=${ids[1]}&stage=formal_keyframe&reviewKind=identity`,
   );
-  const review = page.getByRole("dialog", { name: "审片", exact: true });
+  // The review surface is the tool drawer's workspace, not a named dialog.
+  const review = page.getByTestId("review-workspace");
   await expect(review.getByRole("combobox", { name: "当前镜头" })).toBeVisible();
   await expectSamePair(review);
   expect(writes).toEqual([]);

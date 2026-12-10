@@ -60,3 +60,5 @@ export function useProjectDirectorDraft(projectId: string) {
   const reader = useContext(ProjectDirectorDraftContext)?.reader;
   return () => (reader?.current?.projectId === projectId ? reader.current.read().trim() : "");
 }
+
+export const StudioModalSurfaceContext = createContext(false);

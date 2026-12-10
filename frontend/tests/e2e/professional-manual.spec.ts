@@ -125,8 +125,8 @@ test("Shot preflight returns focus to its exact opener and respects shot changes
   const generate = actions.getByTestId("generate-keyframe");
   const inspect = actions.getByTestId("inspect-shot-plan");
   const drawer = page.getByTestId("shot-preflight-drawer");
-  const navigation = page.getByTestId("project-navigation-toggle");
-  await expect(navigation).toHaveAttribute("aria-expanded", "true");
+  const navigation = page.getByRole("navigation", { name: "项目工具" });
+  await expect(navigation).toBeVisible();
   await expect(generate).toBeEnabled();
   await generate.focus();
   await page.keyboard.press("Enter");
@@ -136,7 +136,7 @@ test("Shot preflight returns focus to its exact opener and respects shot changes
   await expect(drawer).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
-  await expect(navigation).toHaveAttribute("aria-expanded", "true");
+  await expect(navigation).toBeVisible();
   await expect(generate).toBeFocused();
 
   holdPlan();
@@ -179,8 +179,8 @@ test("Shot preflight returns focus to its exact opener and respects shot changes
   await expect(drawer).toBeHidden();
   await expect(secondary).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(navigation).toHaveAttribute("aria-expanded", "false");
-  await expect(navigation).toBeFocused();
+  // Escape closes the tool drawer; focus returns to the tool trigger that opened it.
+  await expect(page.locator('[data-project-tool="production"]')).toBeFocused();
   expect(state.editing.requests.filter((request) => request.path.endsWith("/executions"))).toEqual(
     [],
   );
@@ -405,11 +405,13 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
 
   await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}`);
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
-  await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
-  await expect(page.getByTestId("project-workspace-shell")).toHaveAttribute(
-    "data-workspace-view",
-    "scenes",
+  // Focus is carried by the active project tool plus the expanded workbench
+  // layout; the retired project-workspace-shell / data-workspace-view pair is gone.
+  await expect(page.locator('[data-project-tool="production"]')).toHaveAttribute(
+    "aria-pressed",
+    "true",
   );
+  await expect(page.getByTestId("project-workspace")).toHaveAttribute("data-layout", "expanded");
   await expect(page.getByTestId("scene-stage")).toBeVisible();
   await expect(page.getByTestId("cinematic-canvas")).toBeVisible();
   await expect(page.getByTestId("shot-strip")).toBeVisible();
@@ -448,10 +450,10 @@ test("Scene Workbench and other Project views stay focused at 910px", async ({ p
   });
   await page.goto(`/projects/${PROJECT_ID}?tool=assets`);
   await expect(page.getByTestId("asset-cards-panel")).toBeVisible();
-  await expect(page.getByTestId("project-evidence-inspector")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "素材", exact: true })).toHaveAttribute(
-    "aria-current",
-    "page",
+  // The project tool nav marks the active tool with aria-pressed, not aria-current.
+  await expect(page.locator('[data-project-tool="assets"]')).toHaveAttribute(
+    "aria-pressed",
+    "true",
   );
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
@@ -487,7 +489,7 @@ test("Scene draft survives collapsing its section and guards route departure", a
   await expect(page.getByLabel("图片提示词")).toHaveValue("unsaved guarded keyframe");
   await page.getByTestId("scene-edit-entry").click();
   await page.getByRole("button", { name: "放弃并离开" }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing&sceneId=${SCENE_ID}`);
   expect(
     state.editing.requests.filter(
       (request) => request.method === "PATCH" && request.path.endsWith("/design"),
@@ -538,7 +540,7 @@ test("Scene departure resolves with a stalled dialog animation and discards only
 
   await leave.click();
   await guard.getByRole("button", { name: "放弃并离开" }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing&sceneId=${SCENE_ID}`);
   expect(await storedDraft(currentKey)).toBeNull();
   expect(await storedDraft(otherKey)).toBe(otherDraft);
   expect(

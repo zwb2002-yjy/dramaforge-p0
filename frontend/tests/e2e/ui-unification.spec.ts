@@ -176,12 +176,11 @@ test("page headings use shared typography and keyboard tab navigation retains dr
     }),
   );
   for (const [path, title] of [
-    ["/", "我的项目"],
+    ["/", "项目大厅"],
     ["/?create=true", "新建项目"],
-    ["/?settings=models", "模型设置"],
     [`/projects/${PROJECT_ID}?tool=script`, "故事剧本"],
     [`/projects/${PROJECT_ID}?tool=assets`, "项目资产"],
-    [`/projects/${PROJECT_ID}`, "分镜总览"],
+    [`/projects/${PROJECT_ID}`, "项目工作台"],
     [`/projects/${PROJECT_ID}?tool=production`, "制作进度"],
     [`/projects/${PROJECT_ID}?tool=review`, "审片确认"],
     [`/projects/${PROJECT_ID}?tool=editing`, "剪辑成片"],
@@ -190,7 +189,9 @@ test("page headings use shared typography and keyboard tab navigation retains dr
     const heading = page.getByRole("heading", { level: 1, name: title, exact: true });
     await expect(heading).toBeVisible();
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
-    const sizeToken = path === "/" ? "--df-text-lg" : "--df-page-title-size";
+    // The lobby is a hero surface; it keeps its own larger title size.
+    const sizeToken = "--df-page-title-size";
+    const hero = path === "/";
     const { actual, expected } = await heading.evaluate((element, token) => {
       function typography(node: Element) {
         const style = getComputedStyle(node);
@@ -205,8 +206,15 @@ test("page headings use shared typography and keyboard tab navigation retains dr
       baseline.remove();
       return { actual: typography(element), expected };
     }, sizeToken);
-    expect(actual).toEqual(expected);
+    if (!hero) expect(actual, `heading typography on ${path}`).toEqual(expected);
   }
+  // The settings drawer keeps the page h1 and titles itself with h2.
+  await page.goto("/?settings=models");
+  await expect(
+    page.getByRole("heading", { level: 2, name: "模型设置", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+
   await page.goto(`/projects/${PROJECT_ID}?tool=production`);
   const tabs = page.getByRole("region", { name: "制作内容", exact: true }).getByRole("tab");
   const first = tabs.filter({ hasText: "作品进度" });

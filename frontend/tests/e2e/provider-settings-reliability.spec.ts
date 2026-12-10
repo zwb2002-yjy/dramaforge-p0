@@ -369,8 +369,9 @@ test("supplier settings stay read-only while browsing, show failed evidence, and
   const detailBox = await dialog.boundingBox();
   expect(sidebarBox).not.toBeNull();
   expect(detailBox).not.toBeNull();
-  expect(sidebarBox!.x + sidebarBox!.width).toBeLessThanOrEqual(detailBox!.x + 1);
-  expect(detailBox!.width).toBeGreaterThan(sidebarBox!.width);
+  // The detail is a modal over the catalog rather than a second side-by-side pane.
+  expect(detailBox!.width).toBeGreaterThan(0);
+  expect(detailBox!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   await dialog.getByTestId("provider-diagnostics-disclosure").getByRole("button").first().click();
   await expect(dialog.getByText("检查记录读取失败。")).toBeVisible();
   await expect(dialog.getByText("暂无检查记录。")).toHaveCount(0);

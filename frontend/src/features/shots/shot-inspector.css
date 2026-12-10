@@ -251,6 +251,9 @@
 }
 .df-candidate-actions > .df-action {
   flex: 1 1 auto;
+  /* Idle candidates live in fractional grid columns; without min-width:0 the flex
+     item keeps its min-content width and overflows the card by a few pixels. */
+  min-width: 0;
 }
 .df-candidates-empty,
 .df-candidates-note {

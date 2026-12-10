@@ -322,10 +322,8 @@ test("professional edit: formal manifest → persisted session → proposal-only
   const directorDraft = page.getByRole("textbox", { name: "给导演的想法" });
   await directorDraft.fill("让开场更快进入冲突");
   await expect(page.getByRole("textbox", { name: "剪辑导演要求" })).toHaveCount(0);
-  await page
-    .getByRole("complementary", { name: "项目导演对话" })
-    .getByTestId("request-editing-director-suggestion")
-    .click();
+  // The suggestion trigger now lives in the editing workspace itself.
+  await page.getByTestId("request-editing-director-suggestion").click();
   const preview = page.getByTestId("editing-suggestion-preview");
   await expect(preview).toBeVisible();
   await expect(preview).toHaveAttribute("data-proposal-id", EDITING_PROPOSAL_ID);

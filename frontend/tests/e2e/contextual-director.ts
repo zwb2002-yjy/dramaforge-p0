@@ -12,6 +12,14 @@ export async function openSceneWithWorkspace(page: Page, target: string) {
   expect((await workspace).ok()).toBe(true);
 }
 
+export async function openShotDirectorDisclosure(page: Page) {
+  // 镜头建议 is a collapsed disclosure in the shot inspector since the drawer layout.
+  const disclosure = page.getByTestId("shot-inspector-director");
+  await expect(disclosure).toBeVisible({ timeout: 15_000 });
+  const header = disclosure.getByRole("button").first();
+  if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
+}
+
 /** Mock the real suggestion API, not the UI or the explicit design-save seam. */
 export async function installContextualDirectorMock(
   page: Page,
@@ -204,6 +212,7 @@ export async function exerciseContextualDirector(
   await expect(page).toHaveURL(target);
   await expect(page.getByTestId("scene-workspace")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("shot-design-panel")).toHaveAttribute("data-shot-id", SHOT_ID);
+  await openShotDirectorDisclosure(page);
   await expect(page.getByTestId("request-shot-director-suggestion")).toBeVisible();
   expect(writes()).toHaveLength(0);
   assertServerUnchanged();

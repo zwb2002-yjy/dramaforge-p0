@@ -3,15 +3,17 @@ import { Clapperboard, Film, LayoutTemplate, Upload } from "lucide-react";
 import { Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AttachToProjectDirector,
+  StudioModalSurfaceContext,
   StudioSelection,
   StudioSubjectContext,
   type StudioAttachment,
   type StudioSubject,
 } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
-import { Button, Drawer } from "../../components/ui";
+import { Button, Drawer, PageHeader } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import type { ProjectSearch } from "../../lib/workspaceRoutes";
+import { fetchEditSession } from "../editing/api";
 import { ProjectToolContent } from "../project/ProjectToolContent";
 import { updateProject, type ProjectRead } from "../project/api";
 import type { ProjectWorkType } from "../project/projectIntent";
@@ -95,8 +97,17 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
   const story = useQuery({
     queryKey: queryKeys.script.workspace(projectId),
     queryFn: () => fetchScriptWorkspace(projectId),
-    enabled: shots.data?.length === 0 && !planReady,
+    enabled: (shots.data?.length === 0 && !planReady) || Boolean(search.sessionId),
   });
+  // An open edit session binds the project conversation to that session's episode.
+  const editSession = useQuery({
+    // Share the editing workspace's cache entry so opening a session does not double-read it.
+    queryKey: queryKeys.editing.session(projectId, search.sessionId),
+    queryFn: () => fetchEditSession(projectId, search.sessionId!),
+    // The editing workspace owns the read while its drawer is open; it shares this key.
+    enabled: Boolean(search.sessionId) && search.tool !== "editing",
+  });
+  const editEpisodeId = search.sessionId ? (editSession.data?.episode_id ?? undefined) : undefined;
   const timeline = useMemo(() => {
     const order = new Map(scenes.data?.map((scene, index) => [scene.id, index]));
     return [...(shots.data ?? [])].sort(
@@ -124,17 +135,27 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
       client.invalidateQueries({ queryKey: queryKeys.shot.list(projectId) }),
       client.invalidateQueries({ queryKey: queryKeys.shot.review(projectId) }),
     ]);
+  // The scene workspace publishes its own subject (including unsaved design state) to
+  // the shell; the workbench owns the scope label, so it merges that dirty flag in.
+  const publishedSubject = useContext(StudioSubjectContext);
   const subject = useMemo<StudioSubject>(() => {
     const wantedShot = search.shotId;
+    const episode =
+      !wantedShot && !search.sceneId && editEpisodeId
+        ? story.data?.episodes.find((row) => row.id === editEpisodeId)
+        : undefined;
     const label = selectedShot
       ? `第${selectedShot.shot_number}镜${scene?.location_name ? ` · ${scene.location_name}` : ""}`
       : wantedShot
         ? "正在定位镜头"
-        : scene?.location_name || "项目";
+        : episode
+          ? `第 ${episode.episode_number} 集${episode.title ? ` · ${episode.title}` : ""}`
+          : scene?.location_name || "项目";
+    const episodeId = episode?.id ?? scene?.episode_id;
     return {
       label,
       context: {
-        ...(scene && { episode_id: scene.episode_id }),
+        ...(episodeId && { episode_id: episodeId }),
         selected_refs: [
           ...(scene ? [{ kind: "scene" as const, id: scene.id }] : []),
           ...(wantedShot ? [{ kind: "shot" as const, id: wantedShot }] : []),
@@ -145,8 +166,26 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
         ...(shotDetail && { [`shot:${shotDetail.id}`]: shotDetail.version }),
       },
       pending: Boolean(wantedShot && !shotDetail) || Boolean(sceneId && !wantedShot && !scene),
+      unsavedShot:
+        Boolean(publishedSubject?.unsavedShot) &&
+        Boolean(wantedShot) &&
+        Boolean(
+          publishedSubject?.context.selected_refs?.some(
+            (ref) => ref.kind === "shot" && ref.id === wantedShot,
+          ),
+        ),
     };
-  }, [scene, sceneId, search.shotId, selectedShot, shotDetail]);
+  }, [
+    editEpisodeId,
+    publishedSubject,
+    scene,
+    sceneId,
+    search.sceneId,
+    search.shotId,
+    selectedShot,
+    shotDetail,
+    story.data,
+  ]);
   const chooseTemplate = useMutation({
     mutationFn: async ({ type, text }: { type: ProjectWorkType; text: string }) => {
       if (type !== project.work_type) {
@@ -237,6 +276,8 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
       data-layout={expanded ? "expanded" : "initial"}
       className="project-studio"
     >
+      {/* The conversation surface owns the page's single h1; tool drawers use h2. */}
+      {!tool && <PageHeader title="项目工作台" className="df-visually-hidden" />}
       <nav aria-label="项目工具" className="project-studio-tools" ref={toolBar}>
         {(Object.entries(tools) as [ProjectTool, string][]).map(([value, label]) => (
           <Button
@@ -302,10 +343,18 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
                 shotDetail
                   ? {
                       shot: shotDetail,
-                      dirty: false,
+                      // Unsaved design edits must block send and apply, so the scope
+                      // reports the state the scene workspace published.
+                      dirty: Boolean(subject.unsavedShot),
                       onApplied: () => {
                         void refreshShots();
                         void preview.refetch();
+                        // The scene workspace holds the shot the editor is bound to; it
+                        // must re-read so a later conflict is detected, not silently kept.
+                        if (sceneId)
+                          void client.invalidateQueries({
+                            queryKey: queryKeys.scene.workspace(projectId, sceneId),
+                          });
                       },
                     }
                   : null
@@ -370,7 +419,10 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
             </div>
           )}
         </div>
-        {expanded && (
+        {/* The inline screening room and a tool drawer never mount together: the
+            drawer owns the work surface, so mounting both would duplicate the
+            canvas and the shot strip (two live media surfaces, duplicate ids). */}
+        {expanded && !tool && (
           <div className="project-studio-right">
             <ProjectScreeningRoom
               projectId={projectId}
@@ -379,6 +431,7 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
               loading={preview.isFetching}
               failed={preview.isError}
               sessionId={search.sessionId}
+              selectedArtifactId={search.artifactId}
               mode={filmOpen ? "film" : search.focus === "candidates" ? "candidates" : "storyboard"}
               onModeChange={(mode) => {
                 setShowFilm(mode === "film");
@@ -398,6 +451,8 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
                   focus,
                   sceneId: previewShot?.scene_id,
                   shotId: previewShot?.id,
+                  // Keep the clip the creator came from so 进入剪辑 returns to it.
+                  clipId: search.clipId,
                 })
               }
               onFormalChange={refreshShots}
@@ -431,6 +486,9 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
         open={Boolean(tool) && !search.settings}
         title={tool ? tools[tool] : "项目工具"}
         size="wide"
+        // The conversation rail keeps working beside an open tool: creators edit a shot
+        // and ask the director in the same pass, so the drawer never masks the page.
+        modal={false}
         onClose={closeTool}
         onOpenComplete={() => {
           if (!restoreToolSettingsFocus.current) return;
@@ -469,7 +527,9 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
               打开全局设置
             </Button>
             <Suspense fallback={<p role="status">正在打开项目工具…</p>}>
-              <ProjectToolContent project={project} search={search} onNavigate={onNavigate} />
+              <StudioModalSurfaceContext.Provider value>
+                <ProjectToolContent project={project} search={search} onNavigate={onNavigate} />
+              </StudioModalSurfaceContext.Provider>
             </Suspense>
           </AttachToProjectDirector.Provider>
         )}

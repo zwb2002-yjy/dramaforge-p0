@@ -122,8 +122,8 @@ test("unsaved editing changes block leaving, can return to Save and leave only a
   const { writes } = await setup(page);
   await page.goto(origin);
   await page.getByTestId("clip-subtitle-0").fill("保留这条未保存字幕");
-  await page.getByRole("button", { name: "制作工具", exact: true }).click();
-  await page.getByRole("link", { name: "分镜制作", exact: true }).click();
+  // The guard listens to in-app navigation; 打开对应分镜 leaves the editing tool.
+  await page.getByRole("link", { name: "打开对应分镜", exact: true }).click();
   const guard = page.getByRole("dialog", { name: "离开剪辑前先处理当前草稿" });
   await expect(guard).toBeVisible({ timeout: 2000 });
   await page.getByRole("button", { name: "返回保存", exact: true }).click();
@@ -132,10 +132,12 @@ test("unsaved editing changes block leaving, can return to Save and leave only a
   await page.getByTestId("save-edit-timeline").click();
   await expect(page.getByTestId("edit-session-dirty")).toHaveCount(0);
   await page.getByTestId("clip-subtitle-0").fill("明确放弃的临时修改");
-  await page.getByRole("link", { name: "分镜制作", exact: true }).click();
+  await page.getByRole("link", { name: "打开对应分镜", exact: true }).click();
   await expect(guard).toBeVisible();
   await page.getByRole("button", { name: "放弃并离开", exact: true }).click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}`);
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("tool") === null && url.searchParams.get("sceneId") !== null,
+  );
   expect(writes).toEqual([
     `/api/v1/projects/${PROJECT_ID}/edit-sessions/${EDIT_SESSION_ID}/timeline`,
   ]);
@@ -197,6 +199,12 @@ test("opening a clip's storyboard and returning preserves the exact editing sess
       url.pathname === `/projects/${PROJECT_ID}` && url.searchParams.get("sceneId") === SCENE_ID,
   );
   expect(new URL(page.url()).searchParams.get("shotId")).toBe(SECOND_SHOT_ID);
+  // The shot link lands on the project page; the scene workspace opens from the
+  // screening room's 制作镜头 action before reaching the editing entry.
+  await page
+    .getByRole("region", { name: "作品放映台" })
+    .getByRole("button", { name: "制作镜头", exact: true })
+    .click();
   await page.getByTestId("scene-edit-entry").click();
   await expect(page.getByTestId("editing-workspace")).toHaveAttribute(
     "data-session-id",

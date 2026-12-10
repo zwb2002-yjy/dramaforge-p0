@@ -50,9 +50,19 @@ test("project cards have equal frames and creation asks for type and style", asy
     })),
   );
   expect(boxes[0].height).toBeCloseTo(boxes[1].height, 0);
-  expect(
-    (await page.locator(".df-project-card .df-project-cover").last().boundingBox())!.width,
-  ).toBeLessThan(boxes[1].width / 3);
+  // Current card contract: the cover is a full-bleed 16:9 hero
+  // (.df-project-cover { width: 100%; aspect-ratio: 16/9 }), not a thumbnail.
+  const covers = await page.locator(".df-project-card .df-project-cover").evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const rect = node.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    }),
+  );
+  expect(covers).toHaveLength(2);
+  covers.forEach((cover, index) => {
+    expect(Math.abs(cover.width - boxes[index].width)).toBeLessThanOrEqual(2);
+    expect(Math.abs(cover.height - (cover.width * 9) / 16)).toBeLessThanOrEqual(2);
+  });
   await page.goto("/?create=true");
   await expect(page.getByRole("combobox", { name: "作品类型", exact: true })).toBeVisible();
   await expect(page.getByLabel("想做什么")).toBeVisible();
@@ -94,9 +104,8 @@ test("production separates progress from settings and has no duplicate scene can
   await expect(page.getByRole("checkbox", { name: "角色一致性", exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  // A desktop-expanded sidebar becomes a mobile drawer on resize. Dismiss it
-  // through the same Escape interaction available to the creator.
-  await page.keyboard.press("Escape");
+  // No sidebar drawer needs dismissing; the tool drawer keeps its tab list at 390px,
+  // so switching back to the progress view stays a keyboard-reachable action.
   await page.getByRole("tab", { name: "作品进度", exact: true }).click();
   await expect(page.getByTestId("monitor-stats")).toBeVisible();
 });

@@ -107,18 +107,21 @@ export function PageHeader({
   actions,
   children,
   className,
+  level = 1,
   ...props
 }: HTMLAttributes<HTMLElement> & {
   title: string;
   eyebrow?: string;
   description?: ReactNode;
   actions?: ReactNode;
+  /** Dialog and drawer surfaces keep the page's own h1 and use h2 for their title. */
+  level?: 1 | 2;
 }) {
   return (
     <header className={classes("df-page-header", className)} {...props}>
       <div className="df-page-header-copy">
         {eyebrow && <Typography.Text type="secondary">{eyebrow}</Typography.Text>}
-        <Typography.Title level={1}>{title}</Typography.Title>
+        <Typography.Title level={level}>{title}</Typography.Title>
         {description && (
           <Typography.Paragraph className="df-page-description" type="secondary">
             {description}

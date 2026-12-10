@@ -1,6 +1,6 @@
 # DramaForge 开发约定
 
-从 [README](README.md) 定位部署与验证命令。产品实现遵守[四项架构原则](docs/ARCHITECTURE.md)。
+文档唯一入口是 [docs/CURRENT.md](docs/CURRENT.md)，从它定位当前权威文档；从 [README](README.md) 定位部署与验证命令。产品实现遵守[四项架构原则](docs/ARCHITECTURE.md)。
 
 1. 付费制作须由用户确认本次预览和最大操作数。未知提交只核对原回执，新的付费创建需要新的明确授权。
 2. 导演提案经采用与保存进入制作。媒体沿冻结计划、NodeRun、ProviderOperation、Artifact 生成，剪辑与导出绑定正式素材及时间线版本。

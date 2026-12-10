@@ -2,6 +2,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 
 const PROJECT_ID = "project-review-evidence";
 const WORKSPACE_ID = "workspace-review-evidence";
+const SCENE_ID = "22222222-3333-4444-8555-666666666666";
 const SHOT_ID = "11111111-2222-4333-8444-555555555555";
 const ARTIFACT_ID = "99999999-8888-4777-8666-555555555555";
 
@@ -44,6 +45,32 @@ async function installMock(
     }
     if (path === `/api/v1/projects/${PROJECT_ID}/workspace-state`) {
       return json(route, method === "PATCH" ? {} : { selected_shot_id: null });
+    }
+    // Read-only project surfaces the review workspace resolves its target from.
+    if (path === `/api/v1/projects/${PROJECT_ID}/scenes` && method === "GET") {
+      return json(route, [
+        {
+          id: SCENE_ID,
+          project_id: PROJECT_ID,
+          episode_id: "episode-1",
+          scene_number: 1,
+          location_name: "雨夜街口",
+          version: 1,
+        },
+      ]);
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/shots` && method === "GET") {
+      return json(route, [
+        {
+          id: SHOT_ID,
+          project_id: PROJECT_ID,
+          scene_id: SCENE_ID,
+          shot_number: 1,
+          version: 1,
+          formal_keyframe_artifact_id: ARTIFACT_ID,
+          formal_video_artifact_id: null,
+        },
+      ]);
     }
     if (path.includes("/artifacts/") && path.endsWith("/content")) {
       return route.fulfill({
@@ -162,8 +189,10 @@ async function installMock(
 test("a candidate without review evidence can obtain the review it needs", async ({ page }) => {
   const state = { evidencePosts: 0, summaryCalls: 0, unmatched: [] as string[] };
   await installMock(page, state);
-  await page.goto(`/projects/${PROJECT_ID}?tool=review`);
-  await page.getByRole("link", { name: "审查关键帧候选 1" }).click();
+  await page.goto(
+    `/projects/${PROJECT_ID}?tool=review&sceneId=${SCENE_ID}&shotId=${SHOT_ID}` +
+      `&artifactId=${ARTIFACT_ID}&stage=formal_keyframe&reviewKind=identity`,
+  );
   await expect(page).toHaveURL(new RegExp(ARTIFACT_ID));
 
   // Without evidence no judgement is possible, and the page says so.

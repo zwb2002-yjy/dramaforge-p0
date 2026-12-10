@@ -16,6 +16,7 @@ export function Drawer({
   closeLabel = "关闭",
   className,
   inline = false,
+  modal = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -31,6 +32,11 @@ export function Drawer({
   closeLabel?: string;
   className?: string;
   inline?: boolean;
+  /**
+   * A modal drawer owns the whole surface. A non-modal one leaves the page behind it
+   * operable, so the project conversation stays usable while a tool is open.
+   */
+  modal?: boolean;
 }) {
   // Escape must keep closing the drawer after a nested dialog (such as the asset
   // draft form) has been dismissed; the browser then leaves the key to the page.
@@ -56,7 +62,14 @@ export function Drawer({
       }}
       getContainer={inline ? false : undefined}
       rootStyle={inline ? { position: "fixed" } : undefined}
-      focusable={onRestoreFocus ? { trap: true, focusTriggerAfterClose: false } : { trap: true }}
+      mask={modal ? undefined : false}
+      focusable={
+        modal
+          ? onRestoreFocus
+            ? { trap: true, focusTriggerAfterClose: false }
+            : { trap: true }
+          : { trap: false, focusTriggerAfterClose: false }
+      }
       title={
         <span role="heading" aria-level={2}>
           {kicker && (

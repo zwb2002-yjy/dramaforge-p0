@@ -239,6 +239,10 @@ test("narrow desktop exposes incomplete scenes without production writes", async
   await rememberNavigation(page);
   await action.click();
   await expect(page).toHaveURL(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}`);
+  // The next-step link lands on the project page scoped to the scene; the scene
+  // workspace opens from the screening room's explicit action.
+  const screeningRoom = page.getByRole("region", { name: "作品放映台" });
+  await screeningRoom.getByRole("button", { name: "制作镜头", exact: true }).click();
   await expect(page.getByTestId("scene-workspace")).toBeVisible();
   await expectClientNavigation(page);
   expect(writes).toEqual([]);
