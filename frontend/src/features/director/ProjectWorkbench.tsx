@@ -512,6 +512,13 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
               toolBar.current
                 ?.querySelector<HTMLElement>(`[data-project-tool="${lastTool.current}"]`)
                 ?.focus({ preventScroll: true });
+            } else if (
+              document.activeElement === null ||
+              document.activeElement === document.body
+            ) {
+              // A URL-opened tool has no remembered trigger; keep tab order sensible
+              // by giving the tool bar the focus the closed surface released.
+              toolBar.current?.focus({ preventScroll: true });
             }
           });
         }}

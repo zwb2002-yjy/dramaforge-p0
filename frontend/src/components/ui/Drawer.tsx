@@ -1,5 +1,15 @@
 import { Drawer as AntDrawer, Typography } from "antd";
-import { useEffect, type ReactNode } from "react";
+import { forwardRef, useEffect, useRef, type ReactNode } from "react";
+
+// One Escape closes exactly one surface: the first drawer that acts on the event
+// records it here, so sibling listeners (and repeated dispatch) stay silent.
+const handledEscapes = new WeakSet<KeyboardEvent>();
+
+// A marker inside the drawer title; walking up from it reaches this drawer's own
+// ant-drawer root, which is how the listener learns which drawer it belongs to.
+const DrawerRootMarker = forwardRef<HTMLSpanElement>(function DrawerRootMarker(_, ref) {
+  return <span ref={ref} hidden aria-hidden="true" />;
+});
 
 export function Drawer({
   open,
@@ -40,16 +50,24 @@ export function Drawer({
 }) {
   // Escape must keep closing the drawer after a nested dialog (such as the asset
   // draft form) has been dismissed; the browser then leaves the key to the page.
-  // Ant Design already closes the drawer that holds focus, so this listener only
-  // covers the case where focus sits outside every drawer.
+  // Ant Design's own Escape handling is disabled below, so this listener is the
+  // single owner: one Escape closes exactly one drawer. Several drawers may be
+  // open at once (a non-modal tool drawer plus a nested one); Escape belongs to
+  // the topmost open drawer, which is the last one in DOM order.
+  const rootRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      // A nested drawer is opened later and owns Escape while it is up.
-      if (document.querySelectorAll('[role="dialog"]').length > 1) return;
-      const active = document.activeElement;
-      if (active instanceof Element && active.closest(".ant-drawer")) return;
+      if (handledEscapes.has(event)) return;
+      // Open drawers, in DOM order. antd keeps a closed drawer's content mounted, so
+      // the open modifier class — not content presence — decides which roots are up.
+      const openRoots = [...document.querySelectorAll<HTMLElement>(".ant-drawer")].filter(
+        (node) => node.className.toString().includes("ant-drawer-open"),
+      );
+      const ownRoot = rootRef.current?.closest(".ant-drawer") ?? null;
+      if (openRoots.length === 0 || openRoots[openRoots.length - 1] !== ownRoot) return;
+      handledEscapes.add(event);
       onClose();
     };
     document.addEventListener("keydown", onKeyDown);
@@ -66,6 +84,10 @@ export function Drawer({
       }}
       getContainer={inline ? false : undefined}
       rootStyle={inline ? { position: "fixed" } : undefined}
+      // The document listener above already covers Escape (including the case where
+      // focus sits outside every drawer). Ant Design's own Escape handling would close
+      // a focused drawer a second time for the same keystroke, so it stays off.
+      keyboard={false}
       mask={modal ? undefined : false}
       focusable={
         modal
@@ -76,6 +98,7 @@ export function Drawer({
       }
       title={
         <span role="heading" aria-level={2}>
+          <DrawerRootMarker ref={rootRef} />
           {kicker && (
             <Typography.Text aria-hidden="true" type="secondary">
               {kicker} ·{" "}
