@@ -13,15 +13,15 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 CLAIM_SQL = """
 SELECT id FROM outbox_events

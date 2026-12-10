@@ -7,8 +7,8 @@ from uuid import uuid4
 import asyncpg
 import pytest
 from app.director.runtime.checkpoint import SUPPORTED_CHECKPOINT_VERSION
-from test_director_turn_lifecycle_pg import _admin_url, _alembic, _create_database, _drop_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import _admin_url, _alembic, _create_database, _drop_database
+from pg_support import pytestmark as pytestmark
 
 
 @pytest.mark.asyncio

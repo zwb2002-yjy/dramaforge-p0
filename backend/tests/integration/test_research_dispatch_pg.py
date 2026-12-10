@@ -23,11 +23,11 @@ from app.director.wakeup import process_director_wakeup
 from app.events.models import EventLog, OutboxEvent
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.storage.minio_store import InMemoryObjectStore
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
 
 @pytest.fixture

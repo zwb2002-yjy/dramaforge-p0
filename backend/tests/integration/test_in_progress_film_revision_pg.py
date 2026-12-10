@@ -47,6 +47,8 @@ from app.runtime.scheduler import NodeRunScheduler, RedisStreamPublisher
 from app.storage import minio_store
 from app.workers import director, jobs
 from arq import Retry
+from pg_support import _async_url
+from pg_support import pytestmark as pytestmark
 from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -62,8 +64,6 @@ from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import formal_checkpoint as formal_checkpoint
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import _async_url
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from test_project_director_research_pg import (
     _chat_text,
     _chat_tool,

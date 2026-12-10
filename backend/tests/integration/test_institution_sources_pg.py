@@ -11,16 +11,16 @@ from app.access.models import Project, User, Workspace
 from app.assets.project_files import ProjectFileService
 from app.shared.errors import NotFoundError
 from app.storage.minio_store import InMemoryObjectStore
-from sqlalchemy import text
-from sqlalchemy.exc import ProgrammingError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 @asynccontextmanager

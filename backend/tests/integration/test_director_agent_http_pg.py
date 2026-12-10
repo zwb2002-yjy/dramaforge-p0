@@ -60,19 +60,19 @@ from app.shared.model_registry import load_all_models
 from app.shared.security import CSRF_HEADER, hash_password
 from cryptography.fernet import Fernet
 from langgraph.checkpoint.memory import MemorySaver
-from pydantic import ValidationError
-from sqlalchemy import create_engine, func, select, text
-from sqlalchemy.engine import Engine
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import Session
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
     _sync_url,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from pydantic import ValidationError
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 from tests.unit.test_gateway_model_management import ProxyFixture, model
 
 PASSWORD = "synthetic-agent-http-password"

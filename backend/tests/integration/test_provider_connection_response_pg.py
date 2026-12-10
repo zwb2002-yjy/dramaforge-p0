@@ -18,10 +18,10 @@ from app.api.v1.models import (
     put_connection_credential,
 )
 from app.providers.models import ProviderConnection
+from pg_support import _alembic, _async_url, _create_database, _drop_database
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from test_phase5_restart_recovery_pg import _project
 
 

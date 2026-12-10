@@ -55,6 +55,7 @@ from app.shared.story_provenance import FormalStoryReadRef
 from app.storage import minio_store
 from app.storage.minio_store import InMemoryObjectStore, MinioObjectStore
 from app.workers import director
+from pg_support import pytestmark as pytestmark
 from PIL import Image
 from sqlalchemy import func, select, text
 from test_director_agent_http_pg import (
@@ -69,7 +70,6 @@ from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import formal_checkpoint as formal_checkpoint
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
 
 async def _seed_research(agent, store, *, key="research", result_text="研究结论是岩桥"):

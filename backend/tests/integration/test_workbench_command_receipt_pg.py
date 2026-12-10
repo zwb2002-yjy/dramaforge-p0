@@ -11,17 +11,17 @@ from app.assets.models import Shot
 from app.execution.models import NodeRun, ProviderOperation
 from app.production.workbench_execution import WorkbenchExecutionService
 from app.providers.models import ProviderModelBinding
-from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     pytestmark as pytestmark,
 )
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.unit.test_workbench_execution import _input, _seed, _seed_video_shot
 
 

@@ -7,11 +7,11 @@ from app.access.models import Project, User, Workspace
 from app.director.assistant_models import DirectorThread
 from app.director.business_flows import BusinessFlowService
 from app.director.master_runs import MasterRunService
+from pg_support import pytestmark as pytestmark
 from sqlalchemy.orm import Session
 from test_business_flows_pg import REGISTRY, _flow_spec, _plan
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.fixtures.director_master_runs import seed_master_run_plan_proposal, seed_master_run_turn
 
 

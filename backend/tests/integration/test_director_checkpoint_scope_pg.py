@@ -29,16 +29,16 @@ from app.director.runtime.wakeups import (
 )
 from app.director.turn_service import DirectorTurnService
 from app.shared.errors import NotFoundError, ValidationAppError
-from psycopg.conninfo import conninfo_to_dict
-from sqlalchemy import update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from psycopg.conninfo import conninfo_to_dict
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.unit.test_langgraph_director_runtime import (
     FakeResumeClaims,
     FakeRuntimeTools,

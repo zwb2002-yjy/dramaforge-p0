@@ -11,15 +11,15 @@ import asyncpg
 import pytest
 from app.providers.catalog_loader import CATALOG_MODELS, hash_manifest
 from app.providers.catalog_sync import sync_model_catalog
-from pg_support import alembic_head
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _admin_url,
     _async_url,
     _create_database,
     _drop_database,
+    alembic_head,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 BACKEND = Path(__file__).resolve().parents[2]
 

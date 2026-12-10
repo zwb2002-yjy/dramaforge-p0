@@ -24,16 +24,16 @@ from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError
-from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 FLOW = BusinessFlowDefinition(
     flow_key="pg_probe",

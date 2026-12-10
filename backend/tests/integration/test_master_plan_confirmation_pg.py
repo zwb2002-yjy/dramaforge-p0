@@ -11,10 +11,10 @@ from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import PLAN_COMMAND, MasterRunService
 from app.director.proposal_commands import ProposalCommandError, ProposalCommandRegistry
 from app.director.proposal_models import DirectorProposalItem
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.fixtures.director_master_runs import (
     master_plan_payload,
     seed_master_run_plan_proposal,

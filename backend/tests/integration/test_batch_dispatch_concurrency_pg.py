@@ -21,15 +21,15 @@ from app.production.models import ShotReferenceBinding
 from app.shared.errors import ConflictError
 from app.shared.security import hash_password
 from model_infra_fixture import seed_model_infra
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 async def _seed(factory) -> tuple[object, object, object, object]:

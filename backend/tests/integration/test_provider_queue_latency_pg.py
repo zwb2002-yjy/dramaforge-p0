@@ -20,10 +20,10 @@ from app.providers.runtime import ProviderResumeToken, ProviderRuntimeResolver
 from app.workers import jobs
 from arq.connections import RedisSettings, create_pool
 from arq.worker import Worker, func
+from pg_support import _alembic, _async_url, _create_database, _drop_database
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from test_provider_recovery_pg import _seed
 
 

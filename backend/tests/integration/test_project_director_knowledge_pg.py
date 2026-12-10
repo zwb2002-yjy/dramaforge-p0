@@ -20,13 +20,13 @@ from app.director.research_discussion import require_discussion_source
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import AppError
 from app.storage.minio_store import InMemoryObjectStore
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_director_agent_http_pg import _accept, _agent_scope, _settle, _turn_failure
 from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 
 
 async def test_pinned_knowledge_prompt_uses_only_public_body_and_stops_on_revocation(

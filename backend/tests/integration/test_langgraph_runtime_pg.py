@@ -14,8 +14,8 @@ from app.config import Settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.director.runtime.checkpoint import scoped_checkpointer
 from app.director.runtime.langgraph_adapter import LangGraphDirectorRuntime
-from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import _alembic, _async_url, _create_database, _drop_database
+from pg_support import pytestmark as pytestmark
 from tests.support.langgraph_process_driver import DatabaseClaims, DatabaseTools
 from tests.unit.test_langgraph_director_runtime import (
     FakeResumeClaims,

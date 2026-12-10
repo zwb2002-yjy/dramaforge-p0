@@ -9,11 +9,11 @@ from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposalItem
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.fixtures.persisted_delivery_plans import seed_persisted_flow, seed_persisted_plan
 
 

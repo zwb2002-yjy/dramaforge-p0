@@ -566,7 +566,7 @@ async def test_api_restart_outbox_reenqueues_pending_node_run_pg(
     from app.runtime.scheduler import queue_scoped_job_id
     from app.workers.dispatcher import dispatch_once
     from arq.jobs import Job
-    from test_director_turn_lifecycle_pg import (
+    from pg_support import (
         _alembic,
         _async_url,
         _create_database,

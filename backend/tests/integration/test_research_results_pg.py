@@ -10,16 +10,16 @@ from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.research import ResearchConflictError, ResearchService
 from app.assets.research_models import ResearchResultRevision
-from sqlalchemy import select, text, update
-from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 async def test_research_rls_append_only_and_current_pointer_guard():

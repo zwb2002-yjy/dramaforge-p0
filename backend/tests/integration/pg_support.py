@@ -1,11 +1,16 @@
-"""Shared PostgreSQL reachability helpers for host and container test runs."""
+"""Shared PostgreSQL reachability and isolated database fixtures for integration tests."""
 
 from __future__ import annotations
 
 import os
 import socket
+import subprocess
+import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 
+import asyncpg
+import pytest
 from sqlalchemy import create_engine, text
 
 
@@ -104,3 +109,73 @@ def _alembic_script():
     config = Config(str(backend / "alembic.ini"))
     config.set_main_option("script_location", str(backend / "alembic"))
     return ScriptDirectory.from_config(config)
+
+
+BACKEND = Path(__file__).resolve().parents[2]
+DB_USER = os.environ.get("TEST_PG_USER", "dramaforge")
+DB_PASSWORD = os.environ.get("TEST_PG_PASSWORD", "dramaforge")
+
+
+def _admin_url() -> str:
+    host, port = env_target()
+    return os.environ.get(
+        "TEST_PG_ADMIN_URL",
+        f"postgresql://{DB_USER}:{DB_PASSWORD}@{host}:{port}/postgres",
+    )
+
+
+def _sync_url(dbname: str) -> str:
+    host, port = env_target()
+    return f"postgresql+psycopg://{DB_USER}:{DB_PASSWORD}@{host}:{port}/{dbname}"
+
+
+def _async_url(dbname: str) -> str:
+    host, port = env_target()
+    return f"postgresql+asyncpg://{DB_USER}:{DB_PASSWORD}@{host}:{port}/{dbname}"
+
+
+def _pg_available() -> bool:
+    try:
+        engine = create_engine(_sync_url("dramaforge"), connect_args={"connect_timeout": 2})
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        engine.dispose()
+        return True
+    except Exception:
+        return False
+
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("TEST_PG_ENABLED") != "1" or not _pg_available(),
+    reason="requires the explicitly configured isolated PostgreSQL quality target",
+)
+
+
+async def _create_database(name: str) -> None:
+    connection = await asyncpg.connect(_admin_url())
+    try:
+        await connection.execute(f'CREATE DATABASE "{name}"')
+    finally:
+        await connection.close()
+
+
+async def _drop_database(name: str) -> None:
+    connection = await asyncpg.connect(_admin_url())
+    try:
+        await connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    finally:
+        await connection.close()
+
+
+def _alembic(dbname: str) -> None:
+    env = os.environ.copy()
+    env["DATABASE_URL"] = _async_url(dbname)
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=BACKEND,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
