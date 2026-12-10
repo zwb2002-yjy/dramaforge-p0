@@ -1316,7 +1316,7 @@ def _selected_research_fixture(monkeypatch: pytest.MonkeyPatch):
         return {"source_grants": grants, "egress": admission.evidence()}
 
     monkeypatch.setattr("app.director.research_discussion.read_discussion", discussion)
-    monkeypatch.setattr("app.director.agent_sources.require_discussion_source", authorizes)
+    monkeypatch.setattr("app.director.agent_media_sources.require_discussion_source", authorizes)
     return state
 
 

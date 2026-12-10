@@ -257,7 +257,7 @@ async def test_confirmed_film_plan_checks_source_permission_before_every_page(se
             raise ValidationAppError("source revoked", details={"code": "SOURCE_USE_BLOCKED"})
         return []
 
-    monkeypatch.setattr("app.director.agent_sources.require_source_basis", require_current_sources)
+    monkeypatch.setattr("app.director.agent_media_sources.require_source_basis", require_current_sources)
     directory = await service.read_confirmed_film_plan(
         run.id, thread_id=thread.id, model_resolution=resolution,
     )
