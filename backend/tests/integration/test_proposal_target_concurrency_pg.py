@@ -9,7 +9,7 @@ from pg_support import pg_session as pg_session
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase10_rls_modelres_audit_pg import _seed_user_workspace_projects
+from tests.fixtures.phase10_rls_projects import _seed_user_workspace_projects
 
 
 @pytest.mark.asyncio
