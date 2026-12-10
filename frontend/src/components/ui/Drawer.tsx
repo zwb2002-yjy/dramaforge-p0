@@ -40,11 +40,16 @@ export function Drawer({
 }) {
   // Escape must keep closing the drawer after a nested dialog (such as the asset
   // draft form) has been dismissed; the browser then leaves the key to the page.
+  // Ant Design already closes the drawer that holds focus, so this listener only
+  // covers the case where focus sits outside every drawer.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // A nested drawer is opened later and owns Escape while it is up.
       if (document.querySelectorAll('[role="dialog"]').length > 1) return;
+      const active = document.activeElement;
+      if (active instanceof Element && active.closest(".ant-drawer")) return;
       onClose();
     };
     document.addEventListener("keydown", onKeyDown);
@@ -55,7 +60,6 @@ export function Drawer({
     <AntDrawer
       open={open}
       onClose={onClose}
-      keyboard={false}
       afterOpenChange={(visible) => {
         if (visible) onOpenComplete?.();
         else onRestoreFocus?.();
