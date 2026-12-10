@@ -1,5 +1,11 @@
 import { Modal, Typography } from "antd";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+
+// A drawer and a modal can be open at once (the settings drawer behind the
+// provider dialog). antd closes the modal from a window-capture handler, which
+// runs before any drawer listener can inspect the DOM, so the modal claims the
+// keystroke itself: a drawer that sees a claimed event stays open.
+export const modalClaimedEscapes = new WeakSet<KeyboardEvent>();
 
 export function Dialog({
   open,
@@ -22,6 +28,15 @@ export function Dialog({
   testId?: string;
   afterClose?: () => void;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") modalClaimedEscapes.add(event);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open]);
+
   return (
     <Modal
       open={open}
