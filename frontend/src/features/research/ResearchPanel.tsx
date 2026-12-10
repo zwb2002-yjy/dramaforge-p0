@@ -1,4 +1,4 @@
-/** Project cultural research: typed findings, corrections and analysis acceptance. */
+﻿/** Project cultural research: typed findings, corrections and analysis acceptance. */
 
 import { EgressSummary } from "../../components/EgressSummary";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -47,7 +47,7 @@ import { bodyFromText, correctedBody, bodyText } from "./body";
 
 import { RevisionDetails } from "./ResearchContent";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
-import { ProjectKnowledgeReferences } from "../knowledge/ProjectKnowledgeReferences";
+import { KnowledgeReferencePicker } from "../knowledge/KnowledgeReferencePicker";
 import {
   KnowledgePublicationDialog,
   type PublicationSnapshot,
@@ -767,7 +767,7 @@ export function ResearchPanel({
           )}
         </Card>
       </div>
-      <ProjectKnowledgeReferences projectId={projectId} />
+      <KnowledgeReferencePicker projectId={projectId} />
       {publication && (
         <KnowledgePublicationDialog
           snapshot={publication}

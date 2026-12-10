@@ -318,3 +318,20 @@ export function setKnowledgeReferenceAttached(
     workspaceId,
   );
 }
+
+export function createKnowledgeReference(
+  projectId: string,
+  input: {
+    knowledge_entry_id: string;
+    knowledge_revision_id: string;
+    allowed_use: string;
+  },
+  workspaceId: string,
+): Promise<KnowledgeReference> {
+  return send<KnowledgeReference>(
+    "POST",
+    `/api/v1/projects/${projectId}/knowledge-references`,
+    input,
+    workspaceId,
+  );
+}

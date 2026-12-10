@@ -153,9 +153,5 @@ function ReferenceManager({ projectId }: { projectId: string }) {
 }
 
 export function ProjectKnowledgeReferences({ projectId }: { projectId: string }) {
-  return (
-    <Disclosure title="已固定的资料版本" lazy>
-      <ReferenceManager key={projectId} projectId={projectId} />
-    </Disclosure>
-  );
+  return <ReferenceManager key={projectId} projectId={projectId} />;
 }
