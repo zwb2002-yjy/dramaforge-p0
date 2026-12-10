@@ -194,9 +194,11 @@ try {
     $env:COMPOSE_PROJECT_NAME = $QualityProject
     $env:QUALITY_CONTRACT_DIR = $QualityContractDir
     # Capture each build's immutable identity, never re-resolve a mutable tag.
+    # A second, run-unique tag keeps the image referenced, so a concurrent gate that
+    # re-points `:local` cannot leave this run's ID dangling and collected mid-flight.
     foreach ($target in @('backend', 'frontend')) {
         $iidFile = Join-Path $QualityContractDir "$target.iid"
-        docker build -f "$SourceRoot/$target/Dockerfile.quality" -t "dramaforge-$target-quality:local" --iidfile $iidFile @BuildArgs --label "org.opencontainers.image.revision=$Revision" $SourceRoot
+        docker build -f "$SourceRoot/$target/Dockerfile.quality" -t "dramaforge-$target-quality:local" -t "dramaforge-$target-quality:$QualityProject" --iidfile $iidFile @BuildArgs --label "org.opencontainers.image.revision=$Revision" $SourceRoot
         Complete-FullStage "${target}_build" $LASTEXITCODE
         $imageId = (Get-Content -LiteralPath $iidFile -Raw).Trim()
         if ($imageId -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Build did not produce a valid image ID.' }
@@ -251,10 +253,10 @@ try {
     Save-FullBrowserGroup 'frontend' $front
 
     # Real TLS and MinIO SDK streams; isolated synthetic 256MiB fixtures.
-    Invoke-FullCompose 'media_resource' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'media-resource-quality', 'media-resource-quality')
+    Invoke-FullCompose 'media_resource' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'media-resource-quality', 'media-resource-quality')
 
     # Exercise the deployed Nginx config against a synthetic auth upstream.
-    Invoke-FullCompose 'auth_gateway' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'auth-gateway-integration-quality', 'auth-gateway-integration-quality')
+    Invoke-FullCompose 'auth_gateway' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'auth-gateway-integration-quality', 'auth-gateway-integration-quality')
 
     # The integrity-pinned proxy uses only deterministic mock models here.
     $proxyIdFile = Join-Path $QualityContractDir 'proxy.iid'
@@ -271,7 +273,7 @@ try {
     $ExecutionStages.proxy_image_identity = 0
     $Summary.image_ids.proxy = $proxyId
     $env:QUALITY_PROXY_IMAGE = $proxyId
-    Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
+    Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
 
     # The browser's real writes belong to a fresh institution project on every attempt.
     Close-FullResources
@@ -290,6 +292,11 @@ try {
     Write-Error $Summary.error -ErrorAction Continue
 }
 finally {
+    # Drop this run's unique tags; the shared `:local` tag stays as the build cache
+    # anchor. Best effort only: a cleanup failure must not change the gate result.
+    foreach ($target in @('backend', 'frontend')) {
+        docker image rm "dramaforge-$target-quality:$QualityProject" 2>$null | Out-Null
+    }
     try {
         if ($OwnResources) {
             Close-FullResources

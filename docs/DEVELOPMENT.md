@@ -30,6 +30,22 @@
 `Full` 的资源边界由脚本自己管理：独立的 `df-quality-*` Compose 项目、结束时回收容器/卷/网络、
 回执写入 `tmp/quality-contract/<project>/summary.json`。不要手工 `docker compose down` 别的项目。
 
+### 2.1 并发与共享镜像标签
+
+同一个 Docker 守护进程上**不要同时跑两个 `Full`**。质量镜像用的是固定标签
+（`dramaforge-backend-quality:local`、`dramaforge-frontend-quality:local`），后启动的一方会把标签
+重指到自己的构建上；先启动的一方随后按镜像 ID 引用时，可能拿到已被回收的 ID，Compose 会把它
+当成远程引用去拉，于是出现 `pull access denied` 之类与产品无关的失败。
+
+需要并行验证时：
+
+1. 各自使用唯一的 `COMPOSE_PROJECT_NAME`（脚本已强制 `df-quality-*` 前缀）；
+2. 构建镜像时用**唯一标签**（例如带上候选 SHA），不要复用 `:local`；
+3. 失败回执里先看是不是镜像/内存这类环境原因，再判断产品。
+
+同一台机器上可用内存低于 2048 MiB 时，浏览器与机构阶段会被启动保护拦下并记 `inconclusive`；
+这不是用例失败，也不是可以通过。
+
 ## 3. 本地复现（诊断用，不是门）
 
 容器门较慢时，可用宿主已安装的依赖做**定向复现**，结论只能作为诊断线索：
