@@ -326,7 +326,11 @@ export function CreativeDirectionPanel({
   const subject = workspaceMatches ? selectedSubject : null;
   const scopedShot = subject?.context.selected_refs?.find((ref) => ref.kind === "shot")?.id;
   const media =
-    !workspaceMatches || (subject && studio?.media?.shotId !== scopedShot) ? null : studio?.media;
+    // A shot-scoped thread only shows that shot's media. A project-level thread may
+    // reference whatever surface the creator is looking at (review player, tray).
+    !workspaceMatches || (scopedShot && studio?.media?.shotId !== scopedShot)
+      ? null
+      : studio?.media;
   const preview = selection ? null : media;
   const shotDirty = Boolean(subject?.unsavedShot);
   const scopePending = Boolean(subject?.pending);

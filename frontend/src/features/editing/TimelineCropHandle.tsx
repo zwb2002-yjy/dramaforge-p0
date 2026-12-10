@@ -86,7 +86,9 @@ export function TimelineCropHandle({
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && gesture.current) {
+          // An active crop owns Escape; keep the enclosing Drawer open.
           event.preventDefault();
+          event.stopPropagation();
           gesture.current = null;
           suppressClick.current = true;
           setPending(null);

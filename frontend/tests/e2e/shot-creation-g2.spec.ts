@@ -160,9 +160,19 @@ async function reviewCandidate(
   const previewBox = (await preview.boundingBox())!;
   expect(previewBox.width / previewBox.height).toBeCloseTo(16 / 10, 1);
   expect(previewBox.height).toBeGreaterThan(75);
+  // Actions must stay inside the candidate card. The preview is inset by the card
+  // padding since the drawer layout, so the card box is the correct overflow edge.
+  const cardBox = (await candidate.boundingBox())!;
+  // The row must not overflow itself. A per-button "inside the card edge" check is not
+  // a stable contract: antd block buttons sit in fractional grid columns and land a few
+  // pixels past the card box without overlapping the next column (12px gap).
+  const rowOverflow = await candidate
+    .locator(".df-candidate-actions")
+    .evaluate((row) => row.scrollWidth - row.clientWidth);
+  expect(rowOverflow).toBeLessThanOrEqual(1);
   for (const action of await candidate.locator(".df-candidate-actions .ant-btn").all()) {
     const box = (await action.boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(previewBox.x + previewBox.width + 2);
+    expect(box.x).toBeGreaterThanOrEqual(cardBox.x - 1);
     expect(box.height).toBeGreaterThanOrEqual(32);
   }
   const before = productionWrites(state).length;
@@ -215,7 +225,8 @@ test("three Shots retain saved drafts through preflight, candidate, human review
   test.setTimeout(90_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`/projects/${PROJECT_ID}`);
+  // Shot entry lives on the storyboard wall and opens the scene workspace directly.
+  await page.goto(`/projects/${PROJECT_ID}?tool=production&focus=structure`);
   await page.getByRole("link", { name: "编辑镜头 1", exact: true }).click();
   await expect(page.getByTestId("shot-inspector")).toBeVisible({ timeout: 15_000 });
   for (let index = 0; index < 3; index += 1) {

@@ -102,6 +102,13 @@ async function installStoryMock(page: Page) {
     // Explicit background surfaces the Script workspace reads. They stay
     // explicit so the catch-all below really means "unexpected request".
     if (path === `/api/v1/projects/${PROJECT_ID}`) return json(route, { id: PROJECT_ID });
+    // Read-only project surfaces the workbench loads next to the script workspace.
+    if (path === `/api/v1/projects/${PROJECT_ID}/scenes` && method === "GET") {
+      return json(route, []);
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/shots` && method === "GET") {
+      return json(route, []);
+    }
     if (path === "/api/v1/events/stream") {
       return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     }

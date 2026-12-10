@@ -24,7 +24,8 @@ import { queryKeys } from "../../lib/queryKeys";
 import "./settings-page.css";
 
 function SettingsHeader({ title }: { title: string }) {
-  return <PageHeader title={title} />;
+  // Settings render inside a drawer: the page keeps the single h1.
+  return <PageHeader title={title} level={2} />;
 }
 
 const ENVIRONMENT_LABELS: Record<string, string> = {

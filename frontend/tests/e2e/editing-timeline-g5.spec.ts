@@ -716,10 +716,12 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
   await expect(
     page.getByRole("spinbutton", { name: "时间线播放头（秒）", exact: true }),
   ).toHaveAttribute("aria-valuenow", "0.1");
+  // The editing workspace renders inside the wide tool drawer, so its container stays
+  // narrower than the viewport and the cut controls stack at every tested width.
   for (const [width, stacked] of [
     [1100, true],
     [1440, true],
-    [1920, false],
+    [1920, true],
   ] as const) {
     await page.setViewportSize({ width, height: 1000 });
     await expect

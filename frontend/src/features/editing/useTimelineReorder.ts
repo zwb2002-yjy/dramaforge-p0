@@ -49,14 +49,16 @@ export function useTimelineReorder({
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && gesture.current) {
+        // An active drag owns Escape; do not let an enclosing Drawer close too.
         event.preventDefault();
+        event.stopPropagation();
         suppressClick.current = true;
         cancel();
       }
     };
-    document.addEventListener("keydown", escape);
+    document.addEventListener("keydown", escape, true);
     return () => {
-      document.removeEventListener("keydown", escape);
+      document.removeEventListener("keydown", escape, true);
       cancelAnimationFrame(frame.current);
     };
   }, [cancel]);

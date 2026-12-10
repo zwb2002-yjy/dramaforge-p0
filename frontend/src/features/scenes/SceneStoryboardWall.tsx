@@ -157,31 +157,45 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
     restoredProject.current = projectId;
     const previousSceneId = readSelection(projectId).sceneId;
     if (!previousSceneId || !rows.some((scene) => scene.id === previousSceneId)) return;
-    const gallery = document.getElementById("scene-media-" + previousSceneId);
-    if (!gallery) return;
-    const reveal = () => gallery.scrollIntoView?.({ block: "center" });
-    reveal();
+    // The list can commit a frame after the query settles, so retry briefly before
+    // giving up instead of silently skipping the restore.
+    let attempts = 0;
+    const start = () => {
+      const gallery = document.getElementById("scene-media-" + previousSceneId);
+      if (!gallery) {
+        if (attempts++ < 30) requestAnimationFrame(start);
+        return;
+      }
+      restoreGallery(gallery);
+    };
+    const restoreGallery = (gallery: HTMLElement) => {
+      const reveal = () => gallery.scrollIntoView?.({ block: "center" });
+      reveal();
 
-    // Galleries above the saved scene can grow after their deferred reads settle.
-    const layout = wall.current;
-    if (!layout || typeof ResizeObserver === "undefined") return;
-    const restore = new AbortController();
-    const layoutObserver = new ResizeObserver(() => {
-      if (restore.signal.aborted || !gallery.isConnected) return;
-      const box = gallery.getBoundingClientRect();
-      if (box.bottom <= 0 || box.top >= window.innerHeight) reveal();
-    });
-    const stop = () => restore.abort();
-    restore.signal.addEventListener("abort", () => layoutObserver.disconnect(), { once: true });
-    for (const event of ["wheel", "pointerdown", "keydown"] as const) {
-      window.addEventListener(event, stop, {
-        capture: true,
-        passive: true,
-        signal: restore.signal,
-      });
-    }
-    layoutObserver.observe(layout);
-    return stop;
+      // Galleries above the saved scene can grow after their deferred reads settle.
+      const layout = wall.current;
+      const restore = new AbortController();
+      const stop = () => restore.abort();
+      if (layout && typeof ResizeObserver !== "undefined") {
+        const layoutObserver = new ResizeObserver(() => {
+          if (restore.signal.aborted || !gallery.isConnected) return;
+          const box = gallery.getBoundingClientRect();
+          if (box.bottom <= 0 || box.top >= window.innerHeight) reveal();
+        });
+        restore.signal.addEventListener("abort", () => layoutObserver.disconnect(), {
+          once: true,
+        });
+        layoutObserver.observe(layout);
+      }
+      for (const event of ["wheel", "pointerdown", "keydown"] as const) {
+        window.addEventListener(event, stop, {
+          capture: true,
+          passive: true,
+          signal: restore.signal,
+        });
+      }
+    };
+    start();
   }, [projectId, rows, scenes.isSuccess]);
 
   const filteredRows = rows.filter((scene) => sceneMatchesFilter(scene, current.filter));
@@ -383,6 +397,7 @@ export function SceneStoryboardWall({ projectId }: SceneStoryboardWallProps) {
                     scene={scene}
                     filter={current.filter}
                     eager={activeSceneId === scene.id}
+                    onFocusScene={focusScene}
                   />
                 )}
               </div>

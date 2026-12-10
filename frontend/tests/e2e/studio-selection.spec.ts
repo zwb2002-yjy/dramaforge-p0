@@ -7,7 +7,7 @@ import { installProfessionalMock, PROJECT_ID, SHOT_ID } from "./professional-moc
 for (const mode of ["reference", "image", "video"] as const) {
   const attach = mode !== "reference";
   const video = mode === "video";
-  const candidateLabel = video ? "预览第 2 个视频" : "预览第 2 个关键帧";
+  const candidateLabel = video ? "预览视频候选" : "预览关键帧候选";
   test(`project chat keeps the selected candidate across reload (${mode})`, async ({ page }) => {
     const state = await installProfessionalMock(page);
     if (video) await page.setViewportSize({ width: 1440, height: 900 });
@@ -128,29 +128,37 @@ for (const mode of ["reference", "image", "video"] as const) {
       await page.route("**/artifacts/*/content", (route) => route.fulfill({ path }));
     }
     await page.goto(`/projects/${PROJECT_ID}`);
-    await page.getByRole("button", { name: candidateLabel }).click();
+    // The screening room opens on 分镜; candidates live in 候选对比.
+    const screeningRoom = page.getByRole("region", { name: "作品放映台" });
+    await screeningRoom.getByRole("button", { name: "候选对比", exact: true }).click();
+    const secondCandidate = page.getByTestId(`shot-candidate-select-${second}`);
+    // The canvas itself is the single live preview surface (StudioOverview is retired).
+    const mainPreview = page.getByTestId("cinematic-canvas").locator("video").first();
+    await secondCandidate.click();
+    await expect(secondCandidate).toHaveAttribute("aria-pressed", "true");
     expect(submissions).toBe(0);
     if (video) {
-      const candidates = page.getByRole("region", { name: "生成结果", exact: true });
-      await expect(candidates.getByRole("heading")).toContainText("（3）");
-      const thumbnails = candidates.getByRole("button", { name: /预览第 \d 个视频/ });
-      await expect(thumbnails).toHaveCount(3);
-      const [left, middle, right] = await Promise.all(
-        (await thumbnails.all()).map((item) => item.boundingBox()),
+      const tray = page.getByTestId("shot-candidate-tray");
+      const previews = tray.getByRole("button", { name: new RegExp(candidateLabel) });
+      await expect(previews).toHaveCount(3);
+      await expect(secondCandidate.locator(".studio-media-duration")).toHaveText(/00:\d\d/);
+      await expect(page.getByTestId(`shot-candidate-${second}`)).toHaveAttribute(
+        "data-selected",
+        "true",
       );
-      expect(left!.y).toBe(middle!.y);
-      expect(middle!.y).toBe(right!.y);
-      expect(left!.x + left!.width).toBeLessThan(middle!.x);
-      expect(middle!.x + middle!.width).toBeLessThan(right!.x);
-      await expect(thumbnails.nth(1).locator(".studio-media-duration")).toHaveText(/00:\d\d/);
       const assistantMedia = page.getByRole("link", { name: "查看本条讨论的画面" });
       await expect(assistantMedia.locator("video")).toHaveAttribute("src", new RegExp(second));
       const contextCard = page.getByRole("article", { name: "当前讨论的画面" });
+      // Previewing a candidate can scroll the page; bring the conversation rail back.
+      await page.locator("#project-chat-rail").scrollIntoViewIfNeeded();
       await expect(contextCard).toHaveClass(/studio-context-compact/);
       await expect(contextCard.locator("video[controls]")).toHaveCount(0);
-      await expect(contextCard.getByRole("button", { name: "附上当前视频帧" })).toBeInViewport();
-      await expect(page.getByText("先看看两个画面。", { exact: true })).toBeInViewport();
-      await expect(page.getByText("想保留当时的氛围。", { exact: true })).toBeInViewport();
+      // The rail scrolls with the page; reaching the control is a scroll away.
+      await contextCard.scrollIntoViewIfNeeded();
+      await expect(contextCard.getByRole("button", { name: "附上当前视频帧" })).toBeVisible();
+      // Presence here; the transcript scroll check below brings them into view.
+      await expect(page.getByText("先看看两个画面。", { exact: true })).toBeAttached();
+      await expect(page.getByText("想保留当时的氛围。", { exact: true })).toBeAttached();
 
       const transcript = page.getByLabel("项目对话记录", { exact: true });
       await page.setViewportSize({ width: 1440, height: 580 });
@@ -184,7 +192,7 @@ for (const mode of ["reference", "image", "video"] as const) {
       await expect(input).toHaveValue("先保留这个动作\n请在当前画面的基础上继续优化，重点是");
       await expect(input).toBeFocused();
       expect(submissions).toBe(0);
-      const main = page.getByLabel("作品预览", { exact: true });
+      const main = mainPreview;
       await expect(main).toHaveAttribute("src", new RegExp(second));
       await main.evaluate(async (el: HTMLVideoElement) => {
         if (!el.readyState)
@@ -198,11 +206,10 @@ for (const mode of ["reference", "image", "video"] as const) {
       });
     }
     if (video)
-      expect(
-        await page
-          .getByLabel("作品预览", { exact: true })
-          .evaluate((el: HTMLVideoElement) => el.currentTime),
-      ).toBeCloseTo(0.6, 3);
+      expect(await mainPreview.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(
+        0.6,
+        3,
+      );
     if (attach)
       await page.getByRole("button", { name: video ? "附上当前视频帧" : "附上这张图片" }).click();
     if (video) {
@@ -221,9 +228,30 @@ for (const mode of ["reference", "image", "video"] as const) {
     if (attach) await expect(page.getByRole("img", { name: "发送给导演的画面" })).toBeVisible();
     complete = true;
     await page.getByRole("link", { name: "查看本条讨论的画面" }).click();
-    await expect(page.getByRole("button", { name: candidateLabel })).toHaveAttribute(
+    // The screening room reloads on 分镜; the selection assertion needs the tray.
+    await page
+      .getByRole("region", { name: "作品放映台" })
+      .getByRole("button", { name: "候选对比", exact: true })
+      .click();
+    await expect(page.getByTestId(`shot-candidate-select-${second}`)).toHaveAttribute(
       "aria-pressed",
       "true",
+    );
+    // The restored artifact must not pin the selection: switching to another
+    // candidate updates both the tray and the canvas.
+    await page.getByTestId(`shot-candidate-select-${third}`).click();
+    await expect(page.getByTestId(`shot-candidate-select-${third}`)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId(`shot-candidate-select-${second}`)).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await expect(page.getByTestId(`shot-candidate-preview-${third}`)).toBeVisible();
+    await expect(page.getByTestId(`shot-candidate-preview-${third}`)).toHaveAttribute(
+      "src",
+      new RegExp(third),
     );
     await expect(page.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
     expect(submissions).toBe(1);

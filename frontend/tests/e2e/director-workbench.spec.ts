@@ -90,7 +90,9 @@ test("copies only the scoped legacy draft and preserves a nonempty project draft
   await expect(transfer).toBeDisabled();
   await history.getByRole("button", { name: "复制旧草稿到剪贴板" }).click();
   await expect(history).toContainText("已复制旧草稿");
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(legacy);
+  // Windows clipboard normalizes line endings; compare the text the user sees.
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied.replace(/\r\n/g, "\n")).toBe(legacy);
   await expect(draft).toHaveValue(saved);
   await draft.fill("");
   await transfer.click();

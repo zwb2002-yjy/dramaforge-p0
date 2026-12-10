@@ -387,20 +387,21 @@ async function installAgentMock(
 }
 
 async function revealProjectDirector(page: Page) {
-  await expect(page.getByTestId("project-workspace-shell")).toBeVisible();
-  const toggle = page.locator("#studio-chat-toggle");
-  if ((await toggle.isVisible()) && (await toggle.getAttribute("aria-expanded")) === "false")
-    await toggle.click();
+  // The project director conversation is a permanent rail inside the workbench
+  // (aside#project-chat-rail, data-testid="creative-direction"); there is no
+  // separate expand control to click any more.
+  await expect(page.getByTestId("creative-direction")).toBeVisible();
 }
 
 async function openAgent(page: Page) {
-  await page.goto(
-    `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SHOT_ID}`,
-  );
+  // The conversation rail must stay interactive, so the project tools stay closed and
+  // the shot scope is carried by sceneId/shotId.
+  await page.goto(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}&focus=director`);
   await revealProjectDirector(page);
   const rail = page.locator("#project-chat-rail");
   await expect(rail).toHaveAccessibleName("项目导演对话");
-  await expect(rail.getByTestId("director-current-scope")).toContainText("镜头 1");
+  // Current scope label reads 当前讨论 · 第<N>镜 · <scene location>.
+  await expect(rail.getByTestId("director-current-scope")).toContainText(/第1镜\s*·\s*雨夜街口/);
   const composer = page.getByLabel("给导演的想法", { exact: true });
   await expect(composer).toHaveCount(1);
   await expect(composer).toBeVisible();
@@ -414,7 +415,23 @@ async function sendInstruction(page: Page) {
   await page.getByTestId("director-agent-send").click();
 }
 
+async function openStudio(page: Page) {
+  // The scene workspace lives in the production tool drawer and needs a scene focus.
+  if (
+    !(await page
+      .getByTestId("scene-workspace")
+      .isVisible()
+      .catch(() => false))
+  ) {
+    await page.goto(
+      `/projects/${PROJECT_ID}?tool=production&focus=structure&sceneId=${SCENE_ID}&shotId=${SHOT_ID}`,
+    );
+  }
+  await expect(page.getByTestId("scene-workspace")).toBeVisible({ timeout: 15_000 });
+}
+
 async function openPrompts(page: Page) {
+  await openStudio(page);
   if (!(await page.getByLabel("图片提示词", { exact: true }).isVisible())) {
     await page
       .getByTestId("shot-design-prompts")
@@ -473,6 +490,8 @@ test("unsaved shot drafts block Agent send and Apply without discarding local ed
   await openAgent(page);
   await sendInstruction(page);
   await expect(page.getByTestId("director-agent-proposal")).toBeVisible();
+  // The shot design lives in the tool surface; the conversation rail stays usable beside it.
+  await openStudio(page);
   await page.getByLabel("画面描述", { exact: true }).fill("尚未保存的地方文化画面修改");
   await expect(page.getByTestId("director-agent-dirty-guard")).toBeVisible();
   await expect(page.getByTestId("director-agent-send")).toBeDisabled();
@@ -569,7 +588,8 @@ test("restored Agent identity never follows another shot or workspace", async ({
   await expect(page.getByTestId("director-agent-proposal")).toBeVisible();
   const writes = mock.requests.filter((item) => item.method === "POST").length;
   await page.getByTestId(`shot-strip-card-${SECOND_SHOT_ID}`).click();
-  await expect(page.getByTestId("director-current-scope")).toContainText("镜头 2");
+  // Scope label format: 当前讨论 · 第<N>镜 · <scene location>.
+  await expect(page.getByTestId("director-current-scope")).toContainText("第2镜");
   await expect(page.getByTestId("director-agent-proposal")).toHaveCount(0);
   await expect(page.getByLabel("给导演的想法", { exact: true })).toHaveValue("");
   expect(mock.requests.filter((item) => item.method === "POST")).toHaveLength(writes);
@@ -735,9 +755,12 @@ test("a project draft persists into a scene and only the explicitly attached can
   await composer.fill("河岸候选如何取景？");
   await openAgent(page);
   await expect(composer).toHaveValue("河岸候选如何取景？");
+  // Candidates live in the screening room's 候选对比 mode.
+  await page
+    .getByRole("region", { name: "作品放映台" })
+    .getByRole("button", { name: "候选对比", exact: true })
+    .click();
   const first = page.getByTestId(`shot-candidate-select-${artifacts[0].id}`);
-  if (!(await first.isVisible()))
-    await page.getByRole("button", { name: "候选 2", exact: true }).click();
   await first.click();
   await expect(panel.getByAltText("当前选中的画面")).toHaveAttribute(
     "src",
@@ -849,7 +872,7 @@ test("switching the persisted edit preserves the project thread and binds each r
     },
   );
   const bodies = await installProjectConversation(page);
-  await page.goto(`/projects/${PROJECT_ID}?tool=editing&sessionId=${cuts[0].id}`);
+  await page.goto(`/projects/${PROJECT_ID}?sessionId=${cuts[0].id}`);
   await revealProjectDirector(page);
   const panel = page.getByRole("complementary", { name: "项目导演对话" });
   const composer = panel.getByRole("textbox", { name: "给导演的想法" });
@@ -860,8 +883,12 @@ test("switching the persisted edit preserves the project thread and binds each r
   await expect(composer).toHaveValue("");
   expect(bodies[0]).toMatchObject({ ui_context: { episode_id: "episode-1", selected_refs: [] } });
   await composer.fill("下一集的结尾需检查。");
+  // Switching sessions happens in the editing tool; close it to talk to the director.
+  await page.locator('[data-project-tool="editing"]').click();
   await page.getByRole("button", { name: "切换已有剪辑" }).click();
   await page.getByRole("button", { name: /剪辑第二集/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("editing-workspace")).toHaveCount(0);
   await expect(panel.getByTestId("director-current-scope")).toHaveText("当前讨论 · 第 2 集 · 送灯");
   await expect(composer).toHaveValue("下一集的结尾需检查。");
   expect(bodies).toHaveLength(1);
