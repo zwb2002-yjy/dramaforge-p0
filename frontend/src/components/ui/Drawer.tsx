@@ -1,5 +1,6 @@
 import { Drawer as AntDrawer, Typography } from "antd";
 import { forwardRef, useEffect, useRef, type ReactNode } from "react";
+import { modalClaimedEscapes } from "./Dialog";
 
 // One Escape closes exactly one surface: the first drawer that acts on the event
 // records it here, so sibling listeners (and repeated dispatch) stay silent.
@@ -60,6 +61,10 @@ export function Drawer({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (handledEscapes.has(event)) return;
+      // An open antd Modal claims its own Escape via a window-capture listener
+      // (Dialog), because antd closes the modal before a drawer listener can
+      // still observe it in the DOM.
+      if (modalClaimedEscapes.has(event)) return;
       // Open drawers, in DOM order. antd keeps a closed drawer's content mounted, so
       // the open modifier class — not content presence — decides which roots are up.
       const openRoots = [...document.querySelectorAll<HTMLElement>(".ant-drawer")].filter(
@@ -70,6 +75,8 @@ export function Drawer({
       handledEscapes.add(event);
       onClose();
     };
+    // Bubble phase: an active timeline gesture consumes Escape at capture on its
+    // own element and stops propagation, so a drag never closes this drawer.
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
