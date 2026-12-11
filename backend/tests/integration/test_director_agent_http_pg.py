@@ -1664,7 +1664,7 @@ async def test_public_media_first_direct_declaration_orders_with_source_read(
     from app.assets.source_use import SourceUseService
     from app.storage.minio_store import reset_object_store_for_tests
     from PIL import Image
-    from test_project_director_research_pg import _assert_pg_wait
+    from tests.fixtures.postgres_locking import _assert_pg_wait
 
     agent = http_agent
     image = BytesIO()

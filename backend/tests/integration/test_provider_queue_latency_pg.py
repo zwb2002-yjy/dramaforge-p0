@@ -24,7 +24,7 @@ from pg_support import _alembic, _async_url, _create_database, _drop_database
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_provider_recovery_pg import _seed
+from tests.fixtures.provider_recovery_pg import _seed
 
 
 @pytest.mark.skipif(not os.environ.get("TEST_DIRECTOR_REDIS_URL"), reason="isolated Redis required")

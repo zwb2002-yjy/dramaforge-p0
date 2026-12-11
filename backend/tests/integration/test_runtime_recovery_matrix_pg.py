@@ -28,7 +28,8 @@ from pg_support import pg_session as pg_session
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import (
+from tests.fixtures.postgres_projects import _project
+from tests.fixtures.production_test_support import (
     _FAKE_MANIFEST,
     FAKE_PROFILE,
     FAKE_PROVIDER,
@@ -38,7 +39,6 @@ from test_phase5_restart_recovery_pg import (
     _P5VideoCompiler,
     _seed_binding,
 )
-from tests.fixtures.postgres_projects import _project
 
 
 @pytest.mark.asyncio

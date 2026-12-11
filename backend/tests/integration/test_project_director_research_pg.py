@@ -70,6 +70,7 @@ from test_director_agent_http_pg import agent_destinations as agent_destinations
 from test_director_agent_http_pg import formal_checkpoint as formal_checkpoint
 from test_director_agent_http_pg import http_agent as http_agent
 from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.postgres_locking import _assert_pg_wait
 
 
 async def _seed_research(agent, store, *, key="research", result_text="研究结论是岩桥"):
@@ -1520,20 +1521,6 @@ async def test_plan_read_rechecks_real_research_and_does_not_send_after_revocati
                 model_resolution=agent_destinations[0][1],
             )
         assert withdrawn.value.details["code"] == "RESEARCH_CONTEXT_SOURCE_RESTRICTED"
-
-
-async def _assert_pg_wait(agent, *, waiter, waiting_pid, holder_pid):
-    async with agent.factory() as observer, asyncio.timeout(10):
-        while not waiter.done():
-            blockers = await observer.scalar(
-                text("SELECT pg_blocking_pids(:pid)"), {"pid": waiting_pid}
-            )
-            if holder_pid in blockers:
-                return
-            await asyncio.sleep(0.01)
-    if waiter.done():
-        await waiter
-    raise AssertionError("The two application-role transactions must actually wait on PostgreSQL")
 
 
 @pytest.mark.parametrize("first", ["marker", "revocation"])
