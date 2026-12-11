@@ -16,9 +16,9 @@ from pg_support import pytestmark as pytestmark
 from sqlalchemy import Delete, delete, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
-from test_director_agent_http_pg import http_database as http_database
 from tests.fixtures.asset_adoption import _counts, _display, _eligibility, _from_artifact, _media
 from tests.fixtures.asset_adoption import world as world
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.private_asset_edit import (
     _adopt,
     _clip,
