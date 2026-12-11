@@ -71,6 +71,18 @@
   [CI](.github/workflows/ci.yml) and the
   [container quality config](docker-compose.quality.yml). Do not invent
   commands or substitute host-installed dependencies for container gates.
+- Take the exit status from the verification command itself. `pwsh -Command`
+  reports only the last statement, and it flattens any non-zero native status to
+  1, so a failing gate followed by a successful command reads as green. Run each
+  gate in its own call, or end the script with `exit $LASTEXITCODE`; only that
+  form preserves the real code. Read `rg` 1 as "no match", never as a failed
+  search; 2 and above are real errors.
+- When a gate redirects output to a log, read that log in the same call and exit
+  with the captured code; an empty result does not prove the gate passed.
+- Resolve repository documentation paths with `Test-Path` before reading them
+  inside a worktree, and fall back to `git show HEAD:<path>` when the branch
+  predates the file. Never continue from a guessed rule because the authority
+  document could not be read.
 - Report outcomes truthfully: uncommitted work is reported as such; do not
   fabricate formal completion, evidence, or release claims.
 
