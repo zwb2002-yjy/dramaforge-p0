@@ -149,7 +149,7 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
     async def resolve(*_, **__):
         return model
 
-    monkeypatch.setattr("app.director.text_transport.resolve_agent_text_model", resolve)
+    monkeypatch.setattr("app.director.text_admission.resolve_agent_text_model", resolve)
     async with w.factory() as session:
         project = await session.get(Project, w.service.project_id)
         actor = await session.get(User, w.service.actor_id)
