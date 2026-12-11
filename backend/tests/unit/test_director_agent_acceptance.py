@@ -590,7 +590,7 @@ async def test_selected_candidate_is_bound_to_messages_and_replay(agent_world: A
 
 
 @pytest.mark.parametrize("code", ["insufficient_balance", "quota_exhausted"])
-async def test_upstream_account_rejection_has_non_retryable_safe_halt_receipt(agent_world, code):
+async def test_initial_funding_rejection_allows_only_an_explicit_new_turn(agent_world, code):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
 
@@ -612,6 +612,7 @@ async def test_upstream_account_rejection_has_non_retryable_safe_halt_receipt(ag
     assert result.status == "failed" and result.stop_reason == code
     assert result.transport_status == "failed" and len(model.calls) == 1
     assert result.halt_receipt and result.halt_receipt.retry_class == "none"
+    assert not result.halt_receipt.can_resume and result.retry_candidate
     assert "继续讨论" in result.halt_receipt.next_step
     assert "private account information" not in str(result)
     async with world.factory() as session:
@@ -619,3 +620,32 @@ async def test_upstream_account_rejection_has_non_retryable_safe_halt_receipt(ag
             select(DirectorRuntimeControl).where(DirectorRuntimeControl.turn_id == result.turn_id)
         )
         assert control.checkpoint_ref is not None
+
+    class DifferentBinding(ScriptedModel):
+        resolution = {**ScriptedModel.resolution, "connection_revision": "r2"}
+
+    different_binding = DifferentBinding()
+    with pytest.raises(ConflictError) as changed:
+        await world.service.retry_failed(
+            acceptance.turn_id, expected_revision=result.version, request_key=f"{code}-retry",
+            model=different_binding,
+        )
+    assert changed.value.details["code"] == "DIRECTOR_AGENT_RETRY_MODEL_CHANGED"
+    assert not different_binding.calls
+
+    followup = ScriptedModel(AgentModelResponse(text="已继续核对灯会目标。"))
+    continued, created = await world.service.retry_failed(
+        acceptance.turn_id, expected_revision=result.version, request_key=f"{code}-retry",
+        model=followup,
+    )
+    assert created and continued.turn_id != acceptance.turn_id
+    assert not followup.calls
+    successor = await _turn(world, continued.turn_id)
+    assert "resume_checkpoint" not in successor.intent_snapshot
+    assert successor.intent_snapshot["retry_of_turn_id"] == str(acceptance.turn_id)
+    original = await _turn(world, acceptance.turn_id)
+    assert original.status == "failed" and original.revision == result.version
+
+    completed = await execute(world, continued, model=followup)
+    assert completed.status == "completed" and len(followup.calls) == 1
+    assert len(model.calls) == 1
