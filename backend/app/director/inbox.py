@@ -19,7 +19,7 @@ async def receive_production_event(
 ) -> UUID:
     """Re-read the authenticated durable event, never trust a stream's payload.
 
-    The caller establishes database RLS from trusted event ownership discovery.
+    The caller resolves project ownership from the durable event.
     A duplicate cannot recreate a completed wakeup. Failure to enqueue after
     commit is recoverable by scanning wakeups whose completed_at is NULL.
     """

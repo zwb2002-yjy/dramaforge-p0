@@ -13,40 +13,209 @@ const EDIT_SESSIONS_PATH = `/api/v1/projects/${PROJECT_ID}/edit-sessions`;
 const EDIT_SESSION_PATH = `${EDIT_SESSIONS_PATH}/${EDIT_SESSION_ID}`;
 const MANIFEST_PATH = `/api/v1/projects/${PROJECT_ID}/opencut-manifest`;
 
+test("export voices are previewed and confirmed per operation after selecting a connection", async ({
+  page,
+}) => {
+  const materialFingerprint = "b".repeat(64);
+  const state = await installProfessionalMock(page, {
+    preparedFilmFingerprint: materialFingerprint,
+  });
+  const binding = "88888888-8888-4888-8888-888888888888";
+  const requests: string[] = [];
+  const story = "河灯沿着水面慢慢漂远。";
+  await page.route("**/api/v1/workspaces/*/model-bindings", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: binding,
+          connection_name: "工作室语音",
+          model_id: "narrator",
+          enabled: true,
+          media_type: "voice",
+          purpose: "voice",
+          voice_ids: ["soft", "clear"],
+        },
+      ],
+    }),
+  );
+  await page.route("**/final-film/prepare*", async (route) => {
+    const body = route.request().postDataJSON();
+    const action = new URL(route.request().url()).pathname.split("/").pop()!;
+    requests.push(action);
+    expect(body.voice_selection.binding_id).toBe(binding);
+    const voice = body.voice_selection.voice_id;
+    const fingerprint = (voice === "soft" ? "a" : "c").repeat(64);
+    if (action === "prepare-preview")
+      return route.fulfill({
+        json: {
+          project_id: PROJECT_ID,
+          edit_session_id: EDIT_SESSION_ID,
+          timeline_version: 1,
+          preparation_fingerprint: fingerprint,
+          operations: [
+            {
+              operation_key: voice,
+              shot_number: 1,
+              kind: "voice",
+              dialogue: story,
+              requires_provider: true,
+              model_identity: { model_id: "narrator" },
+            },
+          ],
+          reuse: [],
+          blockers: [],
+          max_external_model_operations: 1,
+        },
+      });
+    expect(voice).toBe("clear");
+    expect(body.preparation_fingerprint).toBe(fingerprint);
+    if (action === "prepare-authorizations") {
+      expect(body.operation_keys).toEqual(["clear"]);
+      return route.fulfill({ json: ["grant-for-clear"] });
+    }
+    expect(body.command_authorization_ids).toEqual(["grant-for-clear"]);
+    return route.fulfill({
+      status: 202,
+      json: { node_run_ids: [], preparation_fingerprint: materialFingerprint },
+    });
+  });
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
+  await page.getByTestId("create-edit-session").click();
+  await page.getByText("本次导出配音", { exact: true }).click();
+  await page.getByRole("combobox", { name: "本次语音模型" }).click();
+  await page.getByRole("option", { name: "narrator · 工作室语音" }).click();
+  const voice = page.getByRole("combobox", { name: "本次音色" });
+  await voice.click();
+  await page.getByRole("option", { name: "soft", exact: true }).click();
+  await page.getByTestId("export-final-film").click();
+  const confirm = page.getByRole("button", { name: "确认所选操作并导出" });
+  await expect(confirm).toBeDisabled();
+  await expect(page.getByText("「" + story + "」")).toBeVisible();
+  await page.getByRole("checkbox", { name: /配音.*narrator/ }).check();
+  await voice.click();
+  await page.getByRole("option", { name: "clear", exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await page.getByTestId("export-final-film").click();
+  await expect(confirm).toBeDisabled();
+  expect(requests).toEqual(["prepare-preview", "prepare-preview"]);
+  await page.getByRole("checkbox", { name: /配音.*narrator/ }).check();
+  const rendering = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v1/projects/${PROJECT_ID}/final-film/render`,
+  );
+  await confirm.click();
+  const render = await rendering;
+  expect(render.ok()).toBe(true);
+  expect(await render.request().headerValue("Idempotency-Key")).toBe(
+    `final-${EDIT_SESSION_ID}-1-${materialFingerprint}`,
+  );
+  await expect(page.getByTestId("final-film-result")).toContainText(
+    "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  );
+  expect(requests).toEqual([
+    "prepare-preview",
+    "prepare-preview",
+    "prepare-authorizations",
+    "prepare",
+  ]);
+  expect(
+    state.editing.requests.filter(({ path }) => path.endsWith("/final-film/render")),
+  ).toHaveLength(1);
+});
+
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
+
+test("Final Film export prepares and renders the exact persisted timeline", async ({ page }) => {
+  const state = await installProfessionalMock(page);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
+  await page.getByTestId("create-edit-session").click();
+  await expect(page.getByTestId("edit-session-editor")).toBeVisible();
+
+  await page.getByTestId("export-final-film").click();
+
+  const result = page.getByTestId("final-film-result");
+  await expect(result).toContainText("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+  await expect(page.getByTestId("final-film-player")).toHaveAttribute(
+    "src",
+    `/api/v1/projects/${PROJECT_ID}/artifacts/cccccccc-cccc-4ccc-8ccc-cccccccccccc/content?workspace_id=workspace-professional`,
+  );
+  const finalFilmWrites = state.editing.requests.filter((request) =>
+    request.path.includes("/final-film/"),
+  );
+  expect(finalFilmWrites).toEqual([
+    {
+      method: "POST",
+      path: `/api/v1/projects/${PROJECT_ID}/final-film/prepare-preview`,
+      body: { edit_session_id: EDIT_SESSION_ID, expected_timeline_version: 1 },
+    },
+    {
+      method: "POST",
+      path: `/api/v1/projects/${PROJECT_ID}/final-film/prepare`,
+      body: {
+        edit_session_id: EDIT_SESSION_ID,
+        expected_timeline_version: 1,
+        preparation_fingerprint: "a".repeat(64),
+        command_authorization_ids: [],
+      },
+    },
+    {
+      method: "POST",
+      path: `/api/v1/projects/${PROJECT_ID}/final-film/render`,
+      body: {
+        edit_session_id: EDIT_SESSION_ID,
+        expected_timeline_version: 1,
+        name: "V1 Final Film",
+      },
+    },
+  ]);
+});
 
 test("professional edit: formal manifest → persisted session → proposal-only suggestion", async ({
   page,
 }) => {
   const state = await installProfessionalMock(page);
+  await page.route(`**${EDIT_SESSIONS_PATH}`, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const session = state.editing.session;
+    return route.fulfill({
+      json: state.editing.created
+        ? [{ ...session, clip_count: session.timeline.clips.length }]
+        : [],
+    });
+  });
   const initialProductionFacts = {
     shotVersion: state.shotVersion,
     visual: state.visual,
     assets: clone(state.assets),
-    experiments: clone(state.experiments),
     annotations: clone(state.annotations),
     revisions: clone(state.revisions),
-    board: clone(state.board),
   };
 
   // The production monitor consumes the current formal OpenCut v2 contract.
-  await page.goto(`/projects/${PROJECT_ID}/production`);
-  await expect(page.getByTestId("professional-workbench")).toBeVisible();
-  await expect(page.getByText(/正式镜头 2 个 · 3 条轨道/)).toBeVisible();
+  await page.goto(`/projects/${PROJECT_ID}?tool=production`);
+  await expect(page.getByTestId("production-monitor")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "剪辑成片" })).toHaveCount(0);
 
   // No session yet: the edit page is a read-only formal manifest preview.
-  await page.goto(`/projects/${PROJECT_ID}/edit`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
   await expect(page.getByTestId("editing-workspace")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "剪辑交接" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "剪辑成片" })).toBeVisible();
   await expect(page.getByTestId("editing-read-only")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "正式时间线" })).toBeVisible();
-  await expect(
-    page.getByText("当前展示正式时间线的只读预览；你可以继续已有会话，或显式创建新会话。"),
-  ).toBeVisible();
+  const inventory = page.getByTestId("editing-source-inventory");
+  await expect(inventory.getByRole("table")).toBeHidden();
+  await inventory.getByRole("button", { name: /^正式素材清单/ }).click();
+  await expect(inventory.getByRole("table")).toBeVisible();
+  await expect(page.getByRole("region", { name: "已有剪辑会话" })).toContainText("暂无剪辑会话");
   const formalPreviewClip = page.getByTestId("editing-clip").first();
-  await expect(formalPreviewClip).toContainText("正式视频 · 0–5 秒 · 片段 1 · 镜头 #1");
+  await expect(formalPreviewClip.getByRole("cell")).toHaveText([
+    "正式视频",
+    "片段 1 · 镜头 #1",
+    "0–5 秒",
+    "正式素材已交付",
+  ]);
   await expect(formalPreviewClip).toContainText("正式素材已交付");
   await expect(formalPreviewClip).not.toContainText(/[0-9a-f]{8}-[0-9a-f-]{27,}/i);
   await expect(formalPreviewClip).not.toContainText("artifact-video");
@@ -54,7 +223,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
 
   // Creation is explicit and unique: one CSRF fetch followed by one POST.
   await page.getByTestId("create-edit-session").click();
-  await expect(page).toHaveURL(`/projects/${PROJECT_ID}/edit?sessionId=${EDIT_SESSION_ID}`);
+  await expect(page).toHaveURL(`/projects/${PROJECT_ID}?tool=editing&sessionId=${EDIT_SESSION_ID}`);
   await expect(page.getByTestId("edit-session-editor")).toBeVisible();
   await expect(page.getByTestId("edit-session-version")).toHaveText("v1");
   await expect(page.getByTestId("edit-session-lineage")).toContainText("lineage_readonly");
@@ -72,7 +241,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
     body: {},
   });
   expect(state.editing.requests.filter((request) => request.path === MANIFEST_PATH)).toHaveLength(
-    2,
+    1,
   );
 
   // Reorder and duration edits stay local until the explicit save.
@@ -104,7 +273,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
   expect(saveRequests[0]).toEqual({
     method: "PATCH",
     path: `${EDIT_SESSION_PATH}/timeline`,
-    body: { timeline: savedTimeline },
+    body: { timeline: savedTimeline, expected_session_version: 1 },
   });
   expect(saveRequests[0].body).not.toHaveProperty("production_lineage");
   expect(JSON.stringify(saveRequests[0].body)).not.toContain("production_lineage");
@@ -130,6 +299,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
   ]);
 
   // Export is read-only and uses the same exact persisted session identity.
+  await page.getByText("更多操作", { exact: true }).click();
   await page.getByTestId("export-edit-session").click();
   const exportPanel = page.getByTestId("edit-session-export");
   await expect(exportPanel).toContainText("dramaforge-edit-v1");
@@ -148,7 +318,11 @@ test("professional edit: formal manifest → persisted session → proposal-only
   // it is not an implicit timeline apply or save.
   const timelineBeforeSuggestion = clone(state.editing.session.timeline);
   const lineageBeforeSuggestion = clone(state.editing.session.production_lineage);
-  await page.getByTestId("editing-director-suggestion-instruction").fill("让开场更快进入冲突");
+  await page.getByRole("button", { name: "导演剪辑建议", exact: true }).click();
+  const directorDraft = page.getByRole("textbox", { name: "给导演的想法" });
+  await directorDraft.fill("让开场更快进入冲突");
+  await expect(page.getByRole("textbox", { name: "剪辑导演要求" })).toHaveCount(0);
+  // The suggestion trigger now lives in the editing workspace itself.
   await page.getByTestId("request-editing-director-suggestion").click();
   const preview = page.getByTestId("editing-suggestion-preview");
   await expect(preview).toBeVisible();
@@ -202,6 +376,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
       request.path === `${EDIT_SESSION_PATH}/director-suggestion` && request.method === "POST",
   );
   expect(suggestionRequests).toHaveLength(1);
+  await expect(directorDraft).toHaveValue("让开场更快进入冲突");
   expect(suggestionRequests[0]).toEqual({
     method: "POST",
     path: `${EDIT_SESSION_PATH}/director-suggestion`,
@@ -235,9 +410,7 @@ test("professional edit: formal manifest → persisted session → proposal-only
     shotVersion: state.shotVersion,
     visual: state.visual,
     assets: state.assets,
-    experiments: state.experiments,
     annotations: state.annotations,
     revisions: state.revisions,
-    board: state.board,
   }).toEqual(initialProductionFacts);
 });

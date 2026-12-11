@@ -1,68 +1,49 @@
-# MODEL_PROVIDER — 模型供应与 Provider 权威
+# 模型连接、验证与执行
 
-Status: current（入口见 [CURRENT.md](CURRENT.md)）；
-Provider 接入契约见 [adr/0005-provider-plugin-driven-configuration.md](adr/0005-provider-plugin-driven-configuration.md)。
+## 配置工作区连接
 
-## 分层
+- **导演文本**。在模型设置登记工作区的 LiteLLM 网关模型，选择聊天或工具调用合同，保存后为导演指定该模型。登记结果包含部署版本、配置指纹和密钥修订。修改上游地址、模型或密钥会形成新的配置身份。
+- **图片、视频与配音**。先选择服务协议，填写服务地址和认证方式，再读取远端模型目录。支持手填 ID 的协议也可填写精确模型名。把该模型与相应的本地合同绑定，在项目里为关键帧、视频或配音选定具体绑定。通用 Images 使用 `openai_images_v2`，通用 WAV 配音使用 `openai_speech_v1`。
+- **凭据**。需要认证的连接应保存工作区自己的密钥。只有明确支持匿名访问的协议才可选无认证。出站访问按连接目的地和资料权限校验。日志、诊断及共享证据应仅使用脱敏字段。
 
-| 层 | 位置 | 职责 |
-|---|---|---|
-| ProviderPlugin + ModelCatalogEntry | backend/app/providers（registry、catalog_*） | 只读插件契约：供应商名称、Base URL、协议、模型 ID、能力列表；前端不写死任何供应商事实 |
-| ModelManifest | backend/app/providers/manifest.py | 对外能力唯一事实源：模型、模式、参考槽位、输入约束 |
-| Workspace Provider Connection / Credential | providers/connection*.py, workspace_credentials.py, security/ | BYOK 加密凭据（Fernet）、不可变 connection/credential revision、key rotation 审计；界面不回读 Key |
-| Production Model Profile | providers/model_profiles/ | 项目/工作台级模型绑定与冻结 |
-| ExecutionModelResolution | providers/model_resolution.py, execution_identity.py | 执行身份：冻结 model、binding、connection/credential revision、mode 与 reference identity |
-| Compiler / Runtime | providers/adapters_v2.py, runtime.py | unified-v1：把冻结的执行计划编译为具体 Provider 请求 |
-| Reference delivery | providers/reference_delivery.py, reference_roles.py | 严格参考槽位校验、有序多参考传输（不做 `dict[role, artifact]`）、URL/bytes 决策 |
-| 文本通道 | providers/litellm_adapter.py + infra/litellm | 官方 LiteLLM Proxy 独立 Runtime，OpenAI 兼容 HTTP 面；DramaForge 不安装 litellm SDK |
+资料库默认使用离线全文检索。语义检索可配置已登记为 embedding 的 LiteLLM 部署，
+在同一 `.env` 设置 `LITELLM_EMBEDDING_MODEL`、`LITELLM_EMBEDDING_REVISION`、
+`LITELLM_EMBEDDING_DIMENSIONS` 和 `LITELLM_EMBEDDING_LOCATION`。工作台复用现有受限
+Proxy 数据凭据，并核验部署身份。新安装的 PostgreSQL 会自动启用镜像自带的 pgvector，
+缺少扩展或模型时继续使用全文。外部部署另须绑定 `LITELLM_EMBEDDING_DESTINATION_REVISION_ID`
+所指的登记目的地，且项目和资料均已允许外发。
 
-已接入 adapter：agnes、minimax、volcengine（Seedance / Seedream）、openai、
-azure_tts、local_tts、comfyui、fake（测试）。固定契约 fixture 在
-`fixtures/providers/contracts/`（由 `backend/tests/unit/test_provider_catalog.py`
-校验）。
+## 自检与模型准入
 
-## 不可绕过的规则
+连接自检使用 `auth_models` 读取远端目录。可用目录记录具体连接修订、请求结果及精确返回的模型 ID。目录为空、请求失败或没有该 ID 时，请核对服务地址、协议、凭据及账号可见范围。
 
-1. **无静默回退**：选择 X 不静默运行 Y；unsupported input fail-closed 且不
-   产生 Provider 请求。
-2. **Image Generate / Image Edit 真正分离**，不共用一个能力描述。
-3. **输入模式由 InputModeSpec 声明**，不能用普通字段互斥替代。
-4. **参考槽位严格校验**：未声明的 input slot 不能被 validator 忽略；
-   多参考必须有序传输。
-5. **Capability 与 Mode 职责分离**，能力词汇收敛。
-6. 凭证只在加密层流动：不写入 `.env.example`、Git、日志或证据文件；
-   ProviderOperation 记录 provider、完整模型 ID、Profile、引用
-   Artifact ID/哈希、提交状态和远端任务 ID，但绝不记录 Key、签名 URL
-   或原始私密素材。
+| 需要判断的事实 | 查看位置 |
+|---|---|
+| 协议能否编译所选参数和参考素材 | 目录合同与项目中的编译预览 |
+| 当前账号对该模型的访问 | 当前连接和凭据修订的验证记录 |
+| 本次能否创建任务 | 已启用的具体绑定、用途、目录版本、执行资格、资料外发权限和用户确认 |
+| 真实模型是否产出合格的结果 | 与该绑定对应的生产记录、可播放或可查看的产物及人工质量验收 |
 
-## 冻结的接入合同（真实账号）
+图片、视频和语音的文件合同随代码交付。目录以供应商、协议、模型 ID、修订号标识一条记录。发布新修订时同步数据库并保留历史操作引用的身份。模型设置仅列出当前随包发布的修订。对官方证据不足或无法确认实际远端模型能力的绑定，执行预览显示具体阻断原因。注册通用协议后仍需验证目标工作区的绑定。详细参数与当前准入状态见[自动生成的支持矩阵](generated/MODEL_SUPPORT.md)。
 
-| 供应商 | 插件 / Profile | 默认视频模型 | 调用方式 | 当前产品范围 |
-|---|---|---|---|---|
-| MiniMax | `minimax/minimax_cn_v1` | `MiniMax-H3` | `POST /v2/video_generation`，异步查询并下载 | 一个公网 HTTPS 首帧，768P，5 秒，比例继承首帧，不声明原生音频 |
-| 火山方舟 | `volcengine/ark_cn_v1` | `doubao-seedance-2-0-260128` | `POST /contents/generations/tasks`，按任务 ID 查询 | 一个公网 HTTPS 首帧；音频、时长、多参考和可信素材能力尚未进入产品合同 |
+## 确认、执行与恢复
 
-Seedance 1.0 Pro 旧目录项保留以避免既有绑定失效；新连接优先 Seedance 2.0。
-模型 ID 是否对账号可见以当天账号探测结果为准。
+生成前展示模型、用途、参数、参考资料和本次允许创建的操作数。批量确认绑定预览指纹。生产记录冻结连接与凭据版本、远端模型 ID、目录修订及合同哈希，后续通过原 `ProviderOperation` 登记可用的 `Artifact`。
 
-## 真实接入流程与停止条件
+导演对话会实时显示查阅进度和答复。较早的轮次会在接近模型输入上限时压缩成简短摘要，原消息仍可从会话读取。对话长度可使用带余量的离线估算。提交仍绑定当前模型、连接及本次请求。
 
-流程：前端"模型供应商插件"面板 → 选择插件、确认 Base URL → 保存加密 Key →
-先运行不付费的"认证 / 模型目录"（401/403 或目录缺失即停止）→ 创建精确的
-视频模型绑定（变为 `account_verified`，不连带同供应商其他模型）→ 写入按
-官方定价的单次保守价格快照 → 按单次正数预算、经 Owner 明确授权后运行付费
-探测。
+文本连接可按服务商公布的数据填写真实模型 ID、上下文窗口和输出预留。导演用这些声明为该连接分配提示预算。本地估算和受控部署的严格窗口检查各自按配置执行。
 
-通过标准：任务成功后视频被下载并物化为 DramaForge Artifact（只拿到供应商
-短期 URL 不算完成）；实际费用不超过本次授权；能力探测成功不等于质量合格。
+导演提交结果待核实时，后台尝试匹配原调用回执。界面的「查看状态」读取已有结果。缺少能查询的上游标识时，状态会说明原因。选择「重新发起」并确认后会建立另一条请求，原请求的身份和记录各自保留。
 
-立即停止的情况：
+遇到网络超时或不确定响应，先查看原操作状态。已有远端任务 ID 时，继续查询和下载同一任务。已发送且缺少可查询标识时，保留“提交结果待核实”，由操作者核对供应商记录。任何新建均需当前资格及新的显式确认。模型耗用与实际费用在供应商账号查看。
 
-- 模型 ID 不可见、401/403、地区或账号权限不符；
-- 供应商提交结果为 `unknown_submission`（先对账，未经新授权不重发）；
-- 价格未知、币种不一致、参考 Artifact 不可读取，或需要超出当前合同的
-  音频 / 多参考 / 首尾帧 / 时长 / 分辨率参数；
-- 任何页面、日志或证据文件出现 Key 或可复用下载凭证。
+## 维护与验收
 
-付费操作（探测、试拍、生产、修复）每次都需要独立的正数预算与 Owner 明确
-授权；能力边界细节见 [PRODUCTION_RUNTIME.md](PRODUCTION_RUNTIME.md)。
+修改合同须提供同一版本的编译及响应处理测试。新增或替换参数时更新修订和对应的合同样本。从仓库根目录执行以下命令生成支持矩阵。加 `--check` 可校验已提交的内容。
+
+```sh
+PYTHONPATH=backend uv run --project backend python scripts/generate_model_support_docs.py
+```
+
+只读自检及离线合同验证可在开发阶段完成。真实生成、三类作品的画面和音频效果，由 Owner 在独立验收环境明确触发并审看。发布签收见[发布指南](RELEASE.md)。

@@ -1,0 +1,94 @@
+.df-project-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  grid-template-areas: "sample task";
+  align-items: start;
+  gap: clamp(var(--df-space-4), 2.4vw, var(--df-space-8));
+  max-width: var(--df-settings-page-max);
+  margin-inline: auto;
+}
+
+.df-project-entry[hidden] {
+  display: none;
+}
+
+.df-project-entry[data-task="account"] {
+  min-height: max(0px, calc(var(--df-workstation-height) - var(--df-space-12)));
+  align-items: center;
+}
+
+.df-entry-panel {
+  grid-area: task;
+}
+
+.df-entry-panel > .ant-card-body {
+  padding: clamp(var(--df-space-4), 2.6vw, var(--df-space-8));
+}
+
+.df-entry-panel > .ant-card-body > [role="alert"] {
+  margin-block-start: var(--df-space-4);
+}
+
+.df-entry-auth-form {
+  display: grid;
+  gap: var(--df-space-4);
+}
+
+.df-entry-auth-actions > button {
+  width: 100%;
+}
+
+.df-entry-loading {
+  margin: 0;
+  min-height: var(--df-control-height);
+}
+
+.df-entry-sample {
+  grid-area: sample;
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--df-institution-border);
+  border-radius: var(--df-radius-container-lg);
+  background: var(--df-surface-screen);
+}
+
+.df-entry-sample img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+}
+
+.df-entry-sample figcaption {
+  position: absolute;
+  inset-block-end: var(--df-space-3);
+  inset-inline-start: var(--df-space-3);
+  margin: 0;
+  padding: var(--df-space-1) var(--df-space-3);
+  border-radius: var(--df-radius-chip);
+  background: var(--df-institution-header);
+  color: var(--df-text-primary);
+  font-size: var(--df-font-size-caption);
+}
+
+.df-workspace-management .df-settings-card {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (max-width: 799px) {
+  .df-project-entry {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "task" "sample";
+    max-width: var(--df-form-page-max);
+  }
+
+  .df-project-entry[data-task="account"] {
+    min-height: 0;
+  }
+}

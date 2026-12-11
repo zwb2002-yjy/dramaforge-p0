@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
+from app.assets.scene_service import SceneStructureService
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.models import ProductionGraph, ShotReferenceBinding
 from app.production.service import GraphService
 from app.shared.base import Base
 from app.shared.enums import ProjectStage
+from app.shared.errors import ValidationAppError
 from app.workbench.scene_service import SceneWorkspaceService, ShotWorkbenchService
+from app.workbench.shot_service import ShotDesignService
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -81,7 +86,8 @@ async def _add_node_run(
     project_id,
     shot_id,
     user,
-    status: str = "succeeded",
+    # ``node_runs.status`` is a database enum: seed only a value it can store.
+    status: str = "completed",
     attempt_no: int = 1,
 ) -> NodeRun:
     existing_graph = (
@@ -123,6 +129,19 @@ async def _add_node_run(
         )
         session.add(node)
         await session.flush()
+    result_artifact = None
+    if status in {"completed", "cached", "completed_after_cancel"}:
+        result_artifact = Artifact(
+            project_id=project_id,
+            artifact_type="image",
+            storage_state="available",
+            object_key=f"trace/{uuid4().hex}.png",
+            content_hash=uuid4().hex * 2,
+            mime_type="image/png",
+            byte_size=1,
+        )
+        session.add(result_artifact)
+        await session.flush()
     run = NodeRun(
         project_id=project_id,
         graph_version_id=current_version_id,
@@ -132,12 +151,136 @@ async def _add_node_run(
         input_hash=uuid4().hex * 2,
         input_snapshot={"shot_id": str(shot_id), "node_key": "keyframe"},
         status=status,
+        result_artifact_id=result_artifact.id if result_artifact is not None else None,
         created_by=user.id,
     )
     session.add(run)
     await session.flush()
+    if result_artifact is not None:
+        result_artifact.produced_by_run_id = run.id
+        await session.flush()
     return run
 
+
+async def test_shot_workbench_exposes_exact_media_candidates() -> None:
+    engine, session = await _make_env()
+    try:
+        user, project, _episode, _scene, shot = await _seed(session)
+        run = await _add_node_run(
+            session,
+            project_id=project.id,
+            shot_id=shot.id,
+            user=user,
+            status="completed",
+        )
+        workbench = await ShotWorkbenchService(session).get_workbench(
+            project_id=project.id, shot_id=shot.id, actor=user
+        )
+        rows = [row for row in workbench["candidates"] if row.get("artifact_id") is not None]
+        assert len(rows) == 1
+        assert rows[0]["artifact_id"] == run.result_artifact_id
+        assert rows[0]["stage"] == "image_keyframe"
+        assert rows[0]["node_run_id"] == run.id
+    finally:
+        await session.close()
+        await engine.dispose()  # type: ignore[union-attr]
+
+
+async def test_scene_copy_is_an_independent_editable_draft(session: AsyncSession) -> None:
+    user, project, _, scene, shot = await _seed(session)
+    run = await _add_node_run(
+        session, project_id=project.id, shot_id=shot.id, user=user, status="completed"
+    )
+    artifact_id = run.result_artifact_id
+    session.add(ShotReferenceBinding(
+        project_id=project.id, shot_id=shot.id, stage="both", artifact_id=artifact_id,
+        resolution_mode="direct_artifact", purpose="identity", label="Lead", created_by=user.id,
+    ))
+    scene.design_state = {
+        "visual_override": {"palette": ["blue"], "asset_id": str(artifact_id)},
+        "continuity_context": {"scene_id": str(scene.id), "story_exit_target": "rain stops"},
+        "creative_capabilities": {"snapshot_hash": "original"},
+        "blocking_2d": {"lead": {"x": 0.5, "y": 1, "binding_id": "old"}},
+    }
+    shot.director_state = {
+        "camera": {"movement": "pan", "source_run": str(run.id)},
+        "generation_settings": {"video": {"mode_id": "old", "native_options": {"seed": 42}}},
+        "model_overrides": {"video_model_id": "old-provider/model"},
+        "voice": {"voice_id": "old-voice", "rate_percent": 10},
+        "video_reference_risk": {"artifact_id": str(artifact_id)},
+        "gaze": {"target_type": "asset", "target": str(artifact_id)},
+        "workflow_participations": [{"workflow_id": "old"}],
+    }
+    shot.formal_keyframe_artifact_id = artifact_id
+    shot.status = "completed"
+    await session.flush()
+    copy = await SceneStructureService(session).copy(
+        project_id=project.id, scene_id=scene.id, actor=user
+    )
+    duplicate = (await session.scalars(select(Shot).where(Shot.scene_id == copy.id))).one()
+    assert copy.id != scene.id and duplicate.id != shot.id
+    assert copy.design_state == {
+        "visual_override": {"palette": ["blue"]},
+        "continuity_context": {"story_exit_target": "rain stops"},
+        "blocking_2d": {"lead": {"x": 0.5, "y": 1}},
+    }
+    assert duplicate.director_state == {
+        "camera": {"movement": "pan"}, "voice": {"rate_percent": 10}
+    }
+    assert duplicate.dialogue == shot.dialogue and duplicate.image_prompt == shot.image_prompt
+    assert duplicate.status == "draft" and duplicate.formal_keyframe_artifact_id is None
+    new_workspace = await ShotWorkbenchService(session).get_workbench(
+        project_id=project.id, shot_id=duplicate.id, actor=user
+    )
+    assert new_workspace["candidates"] == [] and new_workspace["references"] == []
+    copy.design_state = {}
+    duplicate.dialogue = "separate draft"
+    await session.flush()
+    await session.refresh(scene)
+    await session.refresh(shot)
+    assert scene.design_state["creative_capabilities"] == {"snapshot_hash": "original"}
+    assert shot.dialogue == "Hi" and shot.formal_keyframe_artifact_id == artifact_id
+    assert "generation_settings" in shot.director_state
+    original = await ShotWorkbenchService(session).get_workbench(
+        project_id=project.id, shot_id=shot.id, actor=user
+    )
+    assert original["references"][0]["artifact_id"] == artifact_id
+
+
+async def test_historical_shot_model_fields_are_hidden_from_editing_and_preserved_on_save(
+    session: AsyncSession,
+) -> None:
+    user, project, _, scene, shot = await _seed(session)
+    history = {"model_overrides": {"video_model_id": "old-provider/model"}}
+    shot.director_state = {**history, "action": {"description": "before"}}
+    await session.flush()
+    original_version = shot.version
+    workspace = await SceneWorkspaceService(session).get_workspace(
+        project_id=project.id, scene_id=scene.id, actor=user
+    )
+    workbench = await ShotWorkbenchService(session).get_workbench(
+        project_id=project.id, shot_id=shot.id, actor=user
+    )
+    draft = workspace["shots"][0]["director_state"]
+    assert draft == {"action": {"description": "before"}}
+    assert workbench["shot"]["director_state"] == draft
+    assert workbench["prompt"]["director_state"] == draft
+
+    service = ShotDesignService(session)
+    with pytest.raises(ValidationAppError, match="binding ID"):
+        await service.update_shot_design(
+            project_id=project.id, shot_id=shot.id, actor=user,
+            expected_version=original_version, director_state=history,
+        )
+    updated = await service.update_shot_design(
+        project_id=project.id, shot_id=shot.id, actor=user, expected_version=original_version,
+        director_state={**draft, "action": {"description": "after"}},
+        video_prompt="an ordinary edit",
+    )
+    assert updated.version == original_version + 1
+    await session.refresh(shot)
+    assert shot.director_state == {**history, "action": {"description": "after"}}
+    assert shot.video_prompt == "an ordinary edit"
 
 async def test_trace_marks_unknown_provider_submission_for_manual_reconciliation() -> None:
     """A possibly-billed submission must be visible instead of inviting a retry."""
@@ -317,6 +460,80 @@ async def test_shot_workbench_snapshot_aggregates_and_warns_old_version() -> Non
         assert len(warnings) == 1
         assert warnings[0]["asset_name"] == "林墨"
         assert warnings[0]["current_version_number"] == 2
+    finally:
+        await session.close()
+        await engine.dispose()  # type: ignore[union-attr]
+
+async def test_scene_and_shot_render_the_same_node_run_identically() -> None:
+    """B6: one NodeRun must not render differently between the two views."""
+    engine, session = await _make_env()
+    try:
+        user, project, _episode, scene, shot = await _seed(session)
+        run = await _add_node_run(
+            session, project_id=project.id, shot_id=shot.id, user=user, status="failed"
+        )
+        run.error_code = "PROVIDER_FAILED"
+        run.error_summary = "Agnes video HTTP 503; no task ID: Old private prompt fragment"
+        session.add(
+            ProviderOperation(
+                node_run_id=run.id,
+                attempt_no=1,
+                purpose="primary",
+                operation_kind="video.generate",
+                actual_provider="agnes",
+                actual_model="agnes-video-v2.0",
+                request_fingerprint=uuid4().hex * 2,
+                status="unknown_submission",
+            )
+        )
+        await session.flush()
+
+        workspace = await SceneWorkspaceService(session).get_workspace(
+            project_id=project.id, scene_id=scene.id, actor=user
+        )
+        scene_rows = {str(row["node_run_id"]): row for row in workspace["trace"][str(shot.id)]}
+        workbench = await ShotWorkbenchService(session).get_workbench(
+            project_id=project.id, shot_id=shot.id, actor=user
+        )
+        shot_rows = {str(row["node_run_id"]): row for row in workbench["trace"]}
+
+        assert scene_rows[str(run.id)] == shot_rows[str(run.id)]
+        assert scene_rows[str(run.id)]["error_summary"] == "Agnes video HTTP 503; no task ID"
+        assert "Old private prompt fragment" in run.error_summary
+        assert scene_rows[str(run.id)]["operation_outcome_unknown"] is True
+    finally:
+        await session.close()
+        await engine.dispose()  # type: ignore[union-attr]
+
+
+async def test_scene_and_shot_trace_order_is_creation_then_attempt_not_completion() -> None:
+    engine, session = await _make_env()
+    try:
+        user, project, _episode, scene, shot = await _seed(session)
+        runs = [
+            await _add_node_run(
+                session, project_id=project.id, shot_id=shot.id, user=user,
+                status="failed", attempt_no=attempt,
+            )
+            for attempt in (1, 2, 3)
+        ]
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        # Insert order, completion order and creation order deliberately differ.
+        runs[0].created_at = start + timedelta(seconds=1)
+        runs[1].created_at = start
+        runs[2].created_at = start + timedelta(seconds=1)
+        for index, run in enumerate(runs):
+            run.finished_at = start + timedelta(seconds=20 - index)
+        await session.flush()
+        scene_view = await SceneWorkspaceService(session).get_workspace(
+            project_id=project.id, scene_id=scene.id, actor=user,
+        )
+        shot_view = await ShotWorkbenchService(session).get_workbench(
+            project_id=project.id, shot_id=shot.id, actor=user,
+        )
+        expected = [runs[2].id, runs[0].id, runs[1].id]
+        assert [row["node_run_id"] for row in scene_view["trace"][str(shot.id)]] == expected
+        assert [row["node_run_id"] for row in shot_view["trace"]] == expected
     finally:
         await session.close()
         await engine.dispose()  # type: ignore[union-attr]

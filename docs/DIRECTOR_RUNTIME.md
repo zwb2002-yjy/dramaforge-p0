@@ -1,98 +1,114 @@
-# DIRECTOR_RUNTIME — 导演编排 Runtime 权威
+# Director Runtime
 
-Status: current（入口见 [CURRENT.md](CURRENT.md)）；
-决策背景见 [adr/0007-director-runtime-langgraph.md](adr/0007-director-runtime-langgraph.md)。
+The Director uses a checkpointed tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The current [architecture principles](ARCHITECTURE.md) govern those transitions.
 
-Director Runtime 是**独立于生产执行的编排 runtime**：它驱动导演轮次、提案和
-用户决策，但从不拥有媒体、NodeRun、Formal 或任何 Canonical 创作事实的写权。
-生产执行见 [PRODUCTION_RUNTIME.md](PRODUCTION_RUNTIME.md)。
+## Turn execution
 
-## 核心概念
+The worker starts the two-hour wall clock when it adopts an accepted turn. Queue wait is recorded separately. The model's final answer and the user's pending proposal decision end the turn naturally. The loop stops after 180 seconds without a new result or on the fifth identical read-only call and result (third for other tools). A halt preserves a bounded receipt with the stopping point, completed tool results and continuation guidance. Balance and quota rejections stop the turn and prompt the user to check their connection. Known authentication and content rejections also end the turn. An ambiguous provider submission keeps its original evidence and cannot be replayed.
 
-| 概念 | 含义 |
-|---|---|
-| DirectorThread | 用户对话容器（持久）。 |
-| DirectorMessage | Thread 内的用户/系统消息。 |
-| DirectorTurn | 一次**有界**导演任务/轮次；保留当前业务身份。 |
-| DirectorInvocation | 单次文本模型调用身份：稳定 invocation_key、冻结模型身份、submission 状态、用量、成本与经验证响应。 |
-| Proposal | 类型化 diff 提案（story / shot / editing 等），只能通过 typed command registry 应用；Assistant 永远 proposal-only。 |
-| NextAction | 导演给出的下一步建议；不是自动执行。 |
-| 用户决策 | 用户对 Proposal 的接受 / 部分接受 / 拒绝，持久化记录。 |
-| BusinessCheckpoints | 业务检查点（授权、确认）持久化，供恢复使用。 |
+Continuation is manual by default. A safe read checkpoint can be continued through
+the authenticated retry action. The new turn carries only the prior read results
+whose receipt and source access still validate under the original model binding.
+After a known balance or quota rejection on the first model call of a standalone
+conversation, the authenticated retry action starts a new turn on the original
+binding after the account is restored. The failed turn and its invocation remain
+available for review. To use a different binding, select the new connection and
+start a fresh discussion request in the same thread.
+Standalone read-only exploration may opt in to `auto_on_checkpoint`. A worker
+can continue once from a safe checkpoint in its active lease and remaining
+execution time. An unfinished operation, ambiguous submission or expired
+worker lease prevents checkpoint continuation.
 
-三种身份不得混淆：DirectorThread（对话容器）、DirectorTurn（轮次业务身份）、
-`runtime_execution_id`（实现层检查点执行身份，与 Turn 及 engine_version 绑定）。
+## Conversation history and memory
 
-## 引擎与检查点
+The active prompt uses a bounded window of complete turns and evidence-backed pinned memory. The `history_search` tool can recover excerpts outside that window from completed turns in the current actor's project conversation. Results identify the exact message and turn and are advisory. Search excludes inaccessible history and messages suppressed by the current memory record. It applies the same source checks as prompt assembly. Each search has its own result limit.
 
-- `DIRECTOR_RUNTIME_ENGINE` 选择**新启动**轮次的引擎，默认 `legacy`；
-  `langgraph` 只在硬门满足时分配给新轮次。选择一个引擎绝不静默运行另一个。
-- `langgraph` 需要 `DIRECTOR_CHECKPOINT_DATABASE_URL`（只给 worker-director），
-  使用私有 `director_runtime_checkpoints` schema（迁移 `20260910_0066`，
-  角色 `dramaforge_director_checkpoint`，对 `PUBLIC` / `dramaforge_app` REVOKE，
-  不进应用 model registry）。
-- 引擎身份按 Turn 全有或全无（`ck_director_turn_engine_binding`），
-  `runtime_execution_id` 唯一。
-- 代码位置：`backend/app/director/runtime`（engine ports、路由、投影、唤醒、
-  LangGraph adapter）；`backend/app/director/turn_service.py` 保留查询/CAS/
-  业务校验能力，但单一 Runtime adapter 负责流程推进。
+A connection that explicitly supports image input can replay visual attachments from the
+three most recent complete turns in the active history window. The original user message
+carries the image, rebuilt from the exact source and transform frozen on that turn.
+Compaction drops its image with its message. Current attachments take priority within the
+shared four-image and 4 MiB request limits, followed by complete historical attachment
+groups in newest-first order. A text-only connection receives the authorized transcript.
+Before preflight and generation, the worker rechecks the selected connection, original
+source revisions and current `director_text` and `vision_input` destination permissions.
+Invocation evidence records source identities and prepared image hashes.
 
-## Worker、Inbox 与唤醒
+The turn settlement transaction validates memory candidates, records outcomes and publishes the assistant message under the existing lease and context checks. Changes in source permission exclude affected content from model-visible memory. Version-stale facts remain historical evidence and cannot authorize any formal write.
 
-- `worker-director`（`arq app.workers.director.WorkerSettings`）消费
-  `dramaforge:director` 队列；Provider 调用被禁用。
-- `director_inbox` / `director_wakeups`：跨进程丢失情况下保留原子回执/唤醒。
-- `director_runtime_controls` / `director_runtime_wakeups` /
-  `director_runtime_signal_claims`：控制 epoch、唤醒与信号认领，
-  支撑 resume fencing。
-- 导演 Worker 停止时，MANUAL 生产路径必须仍能完成全流程
-  （空项目 → MP4/SRT）。
+Memory candidates are settled in the current transaction. A rejected update records a bounded
+`director.memory_audit` event with reason codes and keeps the valid answer. The conversation
+memory disclosure shows authorized active and stale notes and the number forgotten in the last
+successful update. Stale notes remain advisory and are excluded from evidence labels for new
+pinned notes. Tool metrics count authorized search hits without recording queries or excerpts.
 
-## 有界 Agent loop
+### Personal creative skill
 
-每次唤醒先读取最新已提交事实，再执行有限步骤：
+A user can explicitly save an active pinned preference as their personal creative skill for the current project. Eligible preferences quote the user's own messages and have no attached source dependencies. The action records an immutable version referencing the exact preference in its original thread. Replacing or removing it records a new version. Director uses at most one current version across that actor's conversations in the project as advisory text, subject to current user instructions and formal facts.
 
-```text
-读取事实与上下文 → 模型提出动作 → 结构与业务校验
-  ├─ 读取类 → 只读工具 → 继续
-  ├─ 建议/写入类 → 提案与授权 Gate
-  │    ├─ 等待用户 → 持久暂停（保存检查点，释放 Worker）
-  │    └─ 条件满足 → 提交业务命令（异步生产 → 持久暂停）
-  └─ 结束/受阻 → 完成或解释阻塞
-有效唤醒 → 回到读取事实
-```
+Before use, Director rechecks the source against the latest authorized memory in its origin thread and freezes the selected skill version for the turn. A forgotten, replaced or stale source stops contributing to the prompt. Model-visible history and memory also exclude assistant responses that relied on a version that can no longer be used. User-visible transcripts retain their original records. The skill contributes no tool, model selection or production authorization.
 
-运行护栏（可调，不是产品镜头数量限制）：每轮模型调用上限、只读工具上限、
-Schema 修复上限、总时限、无进展阈值、每次唤醒最多提交 1 个生产命令。
-禁止在图节点里长期 sleep、无限轮询 NodeRun 或让模型进程等待视频完成。
+## Model window and history budget
 
-## 状态权威
+The selected text connection can declare its model window, input cap and output reserve.
+New turns freeze the selected connection's prompt budget at admission. The prompt receives
+five sixths of the available input window after a 128-token framing reserve. The estimate
+counts the serialized text and tool definitions. Complete historical turns are retained or
+compacted within that budget. Required instructions, the current turn, and matched tool
+receipts stay intact. The preflight of a strictly verified connection still checks its
+exact outgoing request before submission.
 
-| 数据 | 唯一权威 |
-|---|---|
-| 用户消息和决定 | Director domain 持久记录（模型上下文只是引用） |
-| Proposal 内容及应用结果 | Proposal / 业务应用记录（检查点不拥有第二份可修改事实） |
-| 当前流程位置 / interrupt | 被指定的 Runtime engine（DirectorTurn.status 是外部可读投影） |
-| 控制 epoch、租约、stop 请求 | Director runtime 控制记录 |
-| 已受理命令及关联执行 | 既有命令回执、NodeRun（检查点只保存 command_key/receipt 引用） |
-| 生产结果与 Formal | 既有生产/资产事实（事件和导演缓存可滞后） |
-| 文本调用结果 | Director invocation 审计记录（恢复时复用经校验结果） |
+The default prompt byte budget follows a declared window up to the runtime's 512,000-byte
+transport cap. Other supplied byte budgets remain limits. Connections with no declared
+window keep the current byte budget. Existing turns retain their recorded prompt limits and
+projection behavior.
 
-## 与 Production Runtime 的契约
+New turns freeze a result budget for each tool. Identity and status reads use a small
+response budget, transcript excerpt tools use a separate advisory budget, and paginated
+source reads keep room for their structured results. Library reads have a longer per-call
+timeout within the turn deadline. Tool result limits and timeouts from existing turns stay
+bound to the original tool snapshot.
 
-- 业务命令：服务端持久化稳定 `command_key`（首次提交前持久化，与已批准动作
-  及输入指纹绑定）、`expected_versions` 乐观并发、`plan_fingerprint` 冻结
-  计划哈希、`authorization_ref` 持久授权引用；`origin` 只是关联数据。
-- 返回统一 Receipt：同 key 同 payload 返回原回执；同 key 不同 payload 冲突；
-  accepted 表示受理而非媒体完成。
-- 生产命令入口拥有自己的事务，不接受导演事务对象；生产不反查导演数据库。
-- 文本通道复用现有模型解析与 LiteLLM adapter（见
-  [MODEL_PROVIDER.md](MODEL_PROVIDER.md)）。
+## Live conversation
 
-## 恢复
+The worker coalesces public answer deltas over 200 ms and publishes them to the authenticated
+workspace SSE connection. The API filters Director updates by actor and current project access.
+The browser reconciles the scoped live snapshot on reconnect and displays the committed
+transcript once the turn settles. Redis projections expire and do not change turn state.
+The workspace stream invalidates the scoped turn, goal and final film queries when durable
+facts change. A shared timer refreshes active work in the open project while disconnected.
+New model output and live answer replay share a 128,000-byte UTF-8 cap. The bound model's
+output token limit still applies. Existing invocation receipts keep their original contract.
+The same stream publishes token totals from completed calls as the turn runs. A reconnect
+can restore those totals from the turn receipt. The conversation shows a monetary amount
+when every invocation has reported a cost. The provider's account remains authoritative
+for billing.
 
-- 可恢复轮次通过数据库函数/授权（迁移 20260908_0057–0060）跨进程重启恢复，
-  复用经校验的 invocation 结果，不重复付费调用。
-- 唤醒重放由 `wakeup_replay.py` 与 worker 启动恢复承担。
-- Assistant 边界：Shot 建议为非持久响应；editing 建议持久化
-  DirectorProposal/DirectorProposalItem 并只能经 typed command registry 应用。
+## Interjections and interrupted turns
+
+The operator can send a text interjection to the currently accepted turn. The actor, project,
+workspace and thread are checked before enqueueing. Request keys identify individual commands
+within a turn. A turn accepts at most eight commands and 12,000 UTF-8 bytes in total. The worker
+injects them in sequence at guarded model boundaries. The checkpoint records the last injected
+sequence. The final acceptance check and enqueue both lock the turn, and pending formal proposals
+retain their existing explicit decision gate.
+
+The transcript distinguishes pending, consumed and unused interjections. Consumed interjections
+appear before the final answer in completed model history. Failed and cancelled turns contribute
+recent advisory status and reason codes to the model. These advisories exclude unfinished answers
+and tool results and confer no authority.
+
+## Runtime monitoring
+
+The worker can expose aggregate Prometheus metrics on its internal service port.
+Set `WORKER_METRICS_PORT=9100` for the Compose worker and scrape `worker:9100`
+from the monitoring network. Import the [Director runtime dashboard](../infra/grafana/director-runtime.json)
+into Grafana and select the Prometheus data source. The dashboard shows prompt compaction,
+halt reasons, memory settlement and recall, and model token totals. Metrics contain counts
+and bounded status labels. Compaction and token totals use completed turns. The worker port
+defaults to disabled and Compose leaves it inside the network.
+
+## 镜头批量制作提案
+
+在项目目标对话中，导演可以建议同一制作阶段的一组现有镜头，并为每个镜头指定已存在的模型绑定。计划使用镜头已保存的提示词、参考和制作设置。修改这些输入须先采用并保存，再预览批次。预览冻结镜头版本、实际解析的模型、有效输出设置、解析后的参考版本和素材、计划指纹及编译指纹，并显示本次操作数和用户可授权的上限。
+
+Owner 在查看预览后明确确认该计划的指纹和本次 Provider 操作数上限。确认前只保存待确认的提案与计划。确认在同一事务应用计划并建立登记的镜头 BusinessFlow，每个流程最多受理一个原生产命令。开始提交前校验当前计划、确认项、控制代次、项目和镜头版本以及冻结的编译结果。变更后须重新预览。已受理流程只观察原 NodeRun 回执，未知提交保留原回执和未决状态。候选采用和正式保存继续由对应的用户操作决定。

@@ -1,0 +1,83 @@
+.df-resource-page {
+  container: resource-page / inline-size;
+}
+.df-resource-browser {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--df-space-4);
+  align-items: start;
+}
+.df-resource-browser > * {
+  min-width: 0;
+}
+.df-resource-picker,
+.df-resource-reader {
+  min-width: 0;
+  padding: var(--df-space-4);
+  border: 1px solid var(--df-institution-border);
+  border-radius: var(--df-radius-container);
+  background: var(--df-institution-panel);
+  overflow-wrap: anywhere;
+}
+.df-resource-picker ul,
+.df-resource-picker .df-record-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.df-resource-picker li + li {
+  border-top: 1px solid var(--df-institution-border);
+}
+.df-resource-picker .df-resource-select {
+  display: grid;
+  justify-items: start;
+  align-content: center;
+  gap: var(--df-space-1);
+  height: auto;
+  padding-block: var(--df-space-2);
+  white-space: normal;
+  text-align: start;
+}
+.df-resource-select > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.df-resource-picker .df-resource-select[aria-pressed="true"] {
+  background: var(--df-institution-active);
+  border-color: var(--df-institution-accent);
+}
+.df-resource-stack {
+  display: grid;
+  gap: var(--df-space-4);
+}
+.df-resource-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--df-space-2);
+}
+.df-resource-reader .df-resource-divider {
+  border-top: 1px solid var(--df-institution-border);
+  margin-block: var(--df-space-4) 0;
+  padding-block-start: var(--df-space-4);
+}
+.df-resource-reader .df-resource-prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.df-resource-compare {
+  display: grid;
+  gap: var(--df-space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--df-asset-card-min)), 1fr));
+}
+.df-resource-compare > article {
+  padding: var(--df-space-3);
+  border: 1px solid var(--df-institution-border);
+  border-radius: var(--df-radius-container);
+}
+/* The project rail and director narrow the reader independently of viewport width. */
+@container resource-page (max-width: 32rem) {
+  .df-resource-browser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

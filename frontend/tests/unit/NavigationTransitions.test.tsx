@@ -1,9 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createMemoryHistory, createRouter } from "@tanstack/react-router";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { routeTree } from "../../src/routeTree.gen";
+import { getRememberedProjectPath } from "../../src/lib/navigationPreferences";
+
+vi.mock("../../src/features/director/ProjectWorkbench", () => ({
+  ProjectWorkbench: () => <section data-testid="project-workspace" />,
+}));
 
 function json(body: unknown): Promise<Response> {
   return Promise.resolve(
@@ -14,24 +19,46 @@ function json(body: unknown): Promise<Response> {
   );
 }
 
-function mockFetch(): void {
-  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+function mockFetch() {
+  return vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
     const url = String(input);
     if (url.endsWith("/health")) return json({ status: "ok", db: "up" });
     if (url.endsWith("/api/v1/auth/me")) {
       return json({ id: "owner-1", display_name: "创作者", email: "owner@example.com" });
     }
     if (url.endsWith("/api/v1/workspaces")) return json([{ id: "workspace-1", name: "空间" }]);
+    if (url.endsWith("/api/v1/workspaces/workspace-1/projects")) {
+      return json([
+        {
+          id: "project-1",
+          workspace_id: "workspace-1",
+          name: "作品",
+          stage: "planning",
+          aspect_ratio: "16:9",
+        },
+      ]);
+    }
+    if (/\/(provider-plugins|provider-connections|model-profiles|projects)$/.test(url))
+      return json([]);
     if (url.includes("/workspace-state")) return json({ state: { last_view: "production" } });
-    if (url.includes("/projects/project-1")) return json({ id: "project-1", name: "作品" });
+    if (url.endsWith("/shots")) return json([]);
+    if (url.endsWith("/opencut-manifest")) return json({ tracks: [] });
+    if (url.includes("/projects/project-1"))
+      return json({
+        id: "project-1",
+        name: "作品",
+        workspace_id: "workspace-1",
+        aspect_ratio: "16:9",
+      });
     return json({});
   });
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, prepareClient?: (client: QueryClient) => void) {
   const history = createMemoryHistory({ initialEntries: [path] });
   const router = createRouter({ routeTree, history });
   const queryClient = new QueryClient();
+  prepareClient?.(queryClient);
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -40,56 +67,58 @@ function renderAt(path: string) {
   return router;
 }
 
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
 afterEach(() => vi.restoreAllMocks());
 
-/**
- * Regression guard for the permanent L1 entries: leaving a Project route for
- * Settings must not be replaced by the Project's last-view restoration, which
- * used to fire while the outgoing route was still mounted.
- */
-it("keeps the Settings entry reachable from a Project route", async () => {
+it("remembers the canonical project location and excludes the settings drawer", async () => {
   mockFetch();
-  const router = renderAt("/projects/project-1/production");
-  await screen.findByTestId("professional-workbench");
-
-  fireEvent.click(screen.getByRole("link", { name: "设置" }));
-
-  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/account"));
-  expect(await screen.findByTestId("account-settings-page")).toBeInTheDocument();
+  renderAt("/projects/project-1?sceneId=scene-1&shotId=shot-1&settings=account");
+  await screen.findByTestId("project-workspace");
+  await vi.waitFor(() =>
+    expect(getRememberedProjectPath("project-1")).toBe(
+      "/projects/project-1?sceneId=scene-1&shotId=shot-1",
+    ),
+  );
 });
 
-it("keeps the Project Lobby entry reachable from a Project route", async () => {
-  mockFetch();
-  const router = renderAt("/projects/project-1/production");
-  await screen.findByTestId("professional-workbench");
-
-  fireEvent.click(screen.getByRole("link", { name: "项目" }));
-
+it("keeps an explicit lobby navigation independent of a pending project transition", async () => {
+  const fetchMock = mockFetch();
+  const original = fetchMock.getMockImplementation()!;
+  let finishRead!: () => void;
+  let beginRead!: () => void;
+  const requestStarted = new Promise<void>((resolve) => {
+    beginRead = resolve;
+  });
+  const response = new Promise<Response>((resolve) => {
+    finishRead = () =>
+      resolve(Response.json({ id: "project-1", name: "作品", workspace_id: "workspace-1" }));
+  });
+  fetchMock.mockImplementation((input, init) => {
+    if (String(input).endsWith("/api/v1/projects/project-1")) {
+      beginRead();
+      return response;
+    }
+    return original(input, init);
+  });
+  const router = renderAt("/projects/project-1");
+  await requestStarted;
+  fireEvent.click(screen.getByRole("link", { name: "项目大厅" }));
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
+  finishRead();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
 });
 
-it("still restores the last Project view when entering the project root", async () => {
-  mockFetch();
-  const router = renderAt("/projects/project-1");
-  await vi.waitFor(() =>
-    expect(router.state.location.pathname).toBe("/projects/project-1/production"),
-  );
-});
-
-it("restores again when the Project root is re-entered without remounting its layout", async () => {
-  mockFetch();
-  const router = renderAt("/projects/project-1");
-  await vi.waitFor(() =>
-    expect(router.state.location.pathname).toBe("/projects/project-1/production"),
-  );
-
-  await router.navigate({
-    to: "/projects/$projectId",
-    params: { projectId: "project-1" },
+it("keeps the old browser URLs out of production routes", () => {
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
   });
-
-  await vi.waitFor(() =>
-    expect(router.state.location.pathname).toBe("/projects/project-1/production"),
-  );
-  expect(screen.queryByText("正在恢复上次创作位置…")).not.toBeInTheDocument();
+  expect(Object.keys(router.routesByPath).sort()).toEqual([
+    "/",
+    "/knowledge",
+    "/projects/$projectId",
+  ]);
 });

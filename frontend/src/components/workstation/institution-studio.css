@@ -1,0 +1,69 @@
+.institution-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(14rem, 29.8vw, 30rem);
+  align-items: start;
+  min-width: 0;
+  min-height: var(--df-workstation-height);
+}
+
+.institution-stage > main {
+  min-width: 0;
+}
+
+.institution-director-host,
+.institution-stage > .institution-director-slot {
+  display: contents;
+}
+
+.institution-stage > .institution-director-drawer {
+  top: var(--df-workstation-top);
+  height: var(--df-workstation-height);
+}
+
+.institution-director-drawer .institution-director-slot,
+.institution-director-drawer .institution-director {
+  height: 100%;
+}
+
+.institution-director-drawer .institution-director {
+  position: static;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.qc-project-shell[data-workspace-view="overview"] .qc-project-canvas {
+  padding: 0;
+}
+
+.df-global-shell[data-primary-section="project"] .df-inspector {
+  --df-inspector-topbar-height: var(--df-workstation-top);
+}
+
+.institution-director {
+  --df-director-top-gap: var(--df-space-2);
+  --df-director-bottom-gap: var(--df-space-4);
+  position: sticky;
+  top: calc(var(--df-workstation-top) + var(--df-director-top-gap));
+  height: max(
+    0px,
+    calc(var(--df-workstation-height) - var(--df-director-top-gap) - var(--df-director-bottom-gap))
+  );
+  min-width: 0;
+  min-height: 0;
+  margin: var(--df-director-top-gap) var(--df-space-2) var(--df-director-bottom-gap) 0;
+  overflow: auto;
+}
+
+@media (min-width: 800px) {
+  .institution-brandbar .studio-chat-toggle {
+    display: none;
+  }
+}
+
+@media (max-width: 799px) {
+  .institution-stage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

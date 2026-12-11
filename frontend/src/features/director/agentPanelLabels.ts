@@ -1,0 +1,137 @@
+import { ApiError } from "../../lib/api";
+import { isDirectorTargetChanged } from "./api";
+
+const toolNames: Record<string, string> = {
+  project_get: "读取项目",
+  project_intent_get: "理解创作要求",
+  goal_state_get: "读取制作目标",
+  director_ledger_get: "核对已作决定",
+  director_history_read: "回读之前的对话",
+  scenes_list: "查看场景",
+  scene_get: "读取场景",
+  shots_list: "查看镜头",
+  shot_get: "读取镜头",
+  assets_list: "查看项目素材",
+  asset_get: "读取素材",
+  film_materials_list: "核对可用素材",
+  creative_skill_list: "发现可用工作方法",
+  creative_skill_prepare: "准备创作方法",
+  creative_skill_run: "组合工作方法",
+  shot_prompt_propose: "提出镜头修改",
+  project_delivery_plan_propose: "制定制作方案",
+};
+
+export function directorToolLabel(name: string): string {
+  return toolNames[name] ?? "核对项目资料";
+}
+
+const labels: Record<string, string> = {
+  queued: "等待导演处理",
+  thinking: "导演分析中",
+  completed: "本轮已完成",
+  failed: "本轮未完成",
+  cancelled: "已停止",
+  awaiting_user: "等你确认",
+  awaiting_execution: "等待制作结果",
+  pending: "待处理",
+  running: "进行中",
+  succeeded: "已完成",
+};
+
+export function agentStatusLabel(value?: string | null): string {
+  if (isDirectorTargetChanged(value)) return "这次修改的内容已更新";
+  return value ? (labels[value] ?? "正在核对进度") : "尚未开始";
+}
+const largeRequest = "这条要求较长。请聚焦一个场景或镜头，其余内容可以在下一条消息中继续。";
+const reconnect = "导演暂时连不上所选模型。请稍后再试，或到模型设置查看连接。";
+const errors: Record<string, string> = {
+  context_limit: largeRequest,
+  DIRECTOR_CONTEXT_TOO_LARGE: largeRequest,
+  DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: largeRequest,
+  DIRECTOR_TOKEN_CONTEXT_LIMIT: largeRequest,
+  DIRECTOR_MODEL_CONTEXT_UNKNOWN: reconnect,
+  DIRECTOR_TOKEN_COUNTER_UNVERIFIED: reconnect,
+  DIRECTOR_TOKEN_COUNT_UNAVAILABLE: reconnect,
+  DIRECTOR_TOKEN_CONTENT_UNSUPPORTED:
+    "所选模型读不了这份附件。请改用支持图片的模型，或只发送文字。",
+  DIRECTOR_TOKEN_OPTION_UNSUPPORTED: "所选模型无法使用这组设置。请调整生成选项后再试。",
+  DIRECTOR_CONTEXT_CONTRACT_STALE: "所选模型的设置已更新。请重新打开对话，核对后继续。",
+  EGRESS_EXTERNAL_CLOUD_DISABLED:
+    "这个项目还没有允许把内容发送到外部模型。请在项目的资料设置中授权后再试。",
+  EGRESS_DESTINATION_NOT_ALLOWED: "所选模型的目的地尚未获准使用。请在项目设置中核对允许的目的地。",
+  EGRESS_PURPOSE_NOT_ALLOWED: "这次用途不在目的地允许的范围内。请核对项目的资料用途设置。",
+  EGRESS_DESTINATION_PURPOSE_MISSING: "目的地没有声明这次用途。请更新连接的目的地声明后再试。",
+  EGRESS_LOCATION_UNVERIFIED: "无法核实地点的处理位置，内容尚未发送。请先确认目的地的处理位置。",
+  RESEARCH_CONTEXT_SOURCE_RESTRICTED: "这份资料尚未获准用于导演解读。请查看资料的使用权限。",
+  model_call_limit: "这一轮先到这里，可以把想继续讨论的内容发给导演。",
+  tool_call_limit: "导演已整理本轮查到的内容，可以继续核对下一项。",
+  model_output_truncated: "回复没有写完。可以请导演从上一段继续，或分步说明。",
+  DIRECTOR_AGENT_TOOLS_UNAVAILABLE:
+    "这个模型无法读取项目内容。请在模型设置中选择支持工具对话的连接。",
+  DIRECTOR_CHECKPOINT_NOT_CONFIGURED: "导演暂时无法保存对话。请稍后再试。",
+  DIRECTOR_AGENT_THREAD_BUSY: "上一条消息还在处理中。可以补充要求，也可以等它完成。",
+  DIRECTOR_INTERJECTION_CLOSED: "本轮已结束或正在收尾。可以保留文字，等待下一轮发送。",
+  DIRECTOR_INTERJECTION_KEY_REUSED: "这条插话的回执与当前文字不一致，请核对会话。",
+  DIRECTOR_INTERJECTION_LIMIT: "本轮插话已达到上限。可以在下一轮补充要求。",
+  DIRECTOR_INTERJECTION_SCOPE: "当前工作空间已变更，请重新打开这段对话。",
+  DIRECTOR_AGENT_CSRF_UNAVAILABLE: "消息尚未发出。请刷新页面后重试。",
+  PROPOSAL_STALE: "要修改的内容已更新，请按最新版本重新生成建议。",
+  proposal_target_changed: "要修改的内容已更新，请按最新版本重新生成建议。",
+  PROPOSAL_VERSION_REQUIRED: "这条建议缺少原稿依据，请让导演重新读取后再提议。",
+  MASTER_RUN_VERSION_CONFLICT: "制作目标已更新，请按最新目标调整方案。",
+  MASTER_RUN_EPOCH_CONFLICT: "制作进度已变化，请重新查看可用操作。",
+  MASTER_RUN_STATE_CONFLICT: "制作进度已变化，请重新查看可用操作。",
+  MASTER_RUN_PLAN_STALE: "制作依据已更新，请按最新内容调整方案。",
+  COMPLETE_FILM_INPUT_CHANGED: "作品或素材已更新，请重新查看方案。",
+  COMPLETE_FILM_GENERATION_SLOT_OCCUPIED: "这个镜头正在制作，请查看制作进度。",
+  DELIVERY_OUTPUT_SLOT_UNAVAILABLE: "这一集已有交付任务，请查看制作进度。",
+  PLAN_CONFIRMATION_UNAVAILABLE: "方案已更新，请查看最新版本。",
+  PLAN_APPLY_CHOICE_CONFLICT: "这个方案已经处理，请查看最新状态。",
+};
+
+export function agentErrorCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  return typeof error.details.code === "string" ? error.details.code : error.code;
+}
+
+export function agentErrorMessage(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof ApiError) {
+    return errors[agentErrorCode(error) ?? ""] ?? "操作未完成，请重新查看进度。";
+  }
+  return "连接暂时中断，请重新查看进度。";
+}
+
+export function agentTurnFailureMessage(reason?: string | null): string {
+  return errors[reason ?? ""] ?? "导演未能完成这条要求。请查看模型连接后再试。";
+}
+
+export function agentAdvisoryLabel(
+  advisory?: { status: "failed" | "cancelled"; reason?: string | null } | null,
+): string | null {
+  if (advisory?.status === "cancelled") return "复盘 · 本轮已取消";
+  if (advisory?.status === "failed") return `复盘 · ${agentTurnFailureMessage(advisory.reason)}`;
+  return null;
+}
+
+export function agentInterjectionLabel(status?: string | null): string | null {
+  if (status === "pending") return "运行中插话 · 等待导演读取";
+  if (status === "consumed") return "运行中插话 · 已纳入本轮";
+  if (status === "unused") return "运行中插话 · 本轮结束前未读取";
+  return null;
+}
+
+export function agentMemoryStatusLabel(status?: string | null): string | null {
+  if (status === "updated") return "讨论记录已更新。";
+  if (status === "invalid") return "本轮讨论记录未能更新。先前的讨论仍可查看。";
+  if (status === "missing") return "本轮未更新讨论记录，可从对话历史回读。";
+  return null;
+}
+
+export function agentProposalResultLabel(status: string, items: string[]): string {
+  if (isDirectorTargetChanged(status) || items.some(isDirectorTargetChanged)) return "建议已过期";
+  if (items.length && items.every((item) => item === "accepted")) return "建议已采纳";
+  if (items.length && items.every((item) => item === "rejected")) return "建议已拒绝";
+  if (items.includes("failed")) return "建议未能全部处理";
+  return status === "applied" || status === "decided" ? "建议已处理" : "正在核对建议";
+}

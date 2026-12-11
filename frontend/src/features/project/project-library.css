@@ -1,0 +1,238 @@
+.df-project-lobby[data-view="library"] {
+  width: 100%;
+  min-width: 0;
+  margin: auto;
+  padding: clamp(20px, 3vw, 48px);
+  background: var(--df-institution-canvas);
+}
+.df-lobby-studio {
+  max-width: 1280px;
+  margin-inline: auto;
+  display: grid;
+  gap: clamp(20px, 2.5vw, 36px);
+}
+.lobby-heading .df-page-header {
+  margin: 0;
+  align-items: flex-start;
+}
+.lobby-heading .df-page-header h1 {
+  font-size: clamp(1.65rem, 3vw, 2.6rem);
+  line-height: 1.18;
+}
+.df-workspace-filter,
+.df-project-filters,
+.df-project-card-meta,
+.project-card-title {
+  display: flex;
+  align-items: center;
+  gap: var(--df-space-3);
+  min-width: 0;
+}
+.df-workspace-filter {
+  margin-top: var(--df-space-3);
+  flex-wrap: wrap;
+}
+.df-workspace-filter .ant-form-item {
+  margin: 0;
+  min-width: 0;
+}
+.lobby-templates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--df-space-3);
+}
+.lobby-template.ant-btn {
+  justify-content: flex-start;
+  min-width: 0;
+  height: auto;
+  min-height: 4.2rem;
+  padding: var(--df-space-4);
+  border-color: var(--df-institution-border);
+  color: var(--df-text-primary);
+  background: var(--df-institution-panel);
+  border-radius: var(--df-radius-container);
+}
+.lobby-template svg {
+  color: var(--df-institution-accent);
+}
+.df-project-filters {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-block-end: var(--df-space-4);
+}
+.df-project-search {
+  width: min(100%, 19rem);
+}
+.df-project-total,
+.df-project-card-meta {
+  color: var(--df-text-secondary);
+  font-size: var(--df-font-size-caption);
+}
+.df-project-grid.df-record-list,
+.df-project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: clamp(12px, 1.4vw, 24px);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.df-project-grid > li {
+  min-width: 0;
+}
+.df-project-card {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+.df-project-card > .ant-card-body {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+.df-project-cover {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  aspect-ratio: 16/9;
+  background: linear-gradient(145deg, #254440, #112d31 60%, #1c373a);
+  color: #dbe8df;
+}
+.df-project-cover[data-work-type="single_comic"] {
+  background: linear-gradient(155deg, #474358, #282d44 65%, #202738);
+}
+.df-project-cover[data-work-type="serial_comic"] {
+  background: linear-gradient(150deg, #574737, #382e25 65%, #433b30);
+}
+.df-project-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.df-project-placeholder {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.45rem;
+  height: 100%;
+  opacity: 0.82;
+}
+.df-project-placeholder small {
+  font-size: 0.7rem;
+}
+.project-kind {
+  position: absolute;
+  inset-block-start: 0.7rem;
+  inset-inline-start: 0.7rem;
+  padding: 0.17rem 0.55rem;
+  border-radius: var(--df-radius-chip);
+  color: #fff;
+  background: rgba(20, 29, 30, 0.8);
+  font-size: 0.72rem;
+}
+.df-project-card-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: var(--df-space-4);
+}
+.project-card-title {
+  justify-content: space-between;
+}
+.df-project-card h2 {
+  margin: 0;
+  font-size: var(--df-text-lg);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.df-project-goal {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--df-text-secondary);
+}
+.df-project-card-meta {
+  flex-wrap: wrap;
+  column-gap: 0.7rem;
+  row-gap: 0.2rem;
+  margin-top: auto;
+}
+.df-project-card progress {
+  width: 100%;
+  height: 3px;
+  accent-color: var(--df-institution-accent);
+}
+.df-project-open.ant-btn {
+  position: static;
+  align-self: flex-start;
+  padding-inline: 0;
+}
+.df-project-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--df-radius-container);
+}
+.df-project-card:has(.df-project-open:focus-visible) {
+  outline: 2px solid var(--df-institution-accent);
+  outline-offset: 2px;
+}
+.df-project-menu {
+  position: relative;
+  z-index: 2;
+}
+.df-project-more {
+  display: flex;
+  justify-content: center;
+  margin-block-start: var(--df-space-5);
+}
+@media (max-width: 650px) {
+  .lobby-templates {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.35rem;
+  }
+  .lobby-template.ant-btn {
+    min-height: 2.85rem;
+    padding: 0.6rem 0.85rem;
+  }
+  .df-project-filters,
+  .df-project-search {
+    width: 100%;
+  }
+  .df-project-lobby[data-view="library"] {
+    padding: var(--df-space-3);
+  }
+}
+.df-model-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--df-space-3);
+  padding-block: var(--df-space-2);
+  border-bottom: 1px solid var(--df-border-subtle);
+  color: var(--df-text-secondary);
+  font-size: var(--df-font-size-caption);
+}
+.df-model-notice > div {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: var(--df-space-1);
+}
+.df-model-notice > svg {
+  color: var(--df-warning);
+  flex-shrink: 0;
+}
+.df-model-notice[data-state="error"] > svg {
+  color: var(--df-danger-text);
+}
+.df-model-notice[data-state="loading"] > svg {
+  color: var(--df-text-muted);
+}

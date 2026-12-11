@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
@@ -14,18 +15,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import User
 from app.access.projects import ProjectService
+from app.assets.episodes import lock_episode_project, require_new_episode_capacity
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
+from app.events.models import EventLog
 from app.shared.errors import ValidationAppError
+from app.shared.story_provenance import (
+    STORY_CONTENT_AUTHORED_EVENT,
+    StoryAuthoredReceipt,
+    StoryEntityVersion,
+)
 
 _SCENE_RE = re.compile(
-    r"^##\s*Scene\s+(\d+)\s*[—\-–:]\s*(.+?)(?:\s*/\s*(.+))?\s*$",
+    r"^##\s*(?:Scene\s+|场景\s*)(\d+)\s*[—\-–:：]\s*(.+?)(?:\s*/\s*(.+))?\s*$",
     re.IGNORECASE,
 )
 _SHOT_RE = re.compile(
-    r"^###\s*Shot\s+(\d+)\s*[—\-–:]\s*(.+)$",
+    r"^###\s*(?:Shot\s+|镜头\s*)(\d+)\s*[—\-–:：]\s*(.+)$",
     re.IGNORECASE,
 )
-_EPISODE_RE = re.compile(r"^#\s*Episode\s+(\d+)\s*[—\-–:]\s*(.+)$", re.IGNORECASE)
+_EPISODE_RE = re.compile(
+    r"^#\s*(?:Episode\s+(\d+)|第\s*(\d+)\s*集)\s*[—\-–:：]\s*(.+)$", re.IGNORECASE
+)
 
 # First-release bound for one pasted/uploaded script. The browser converts the
 # file to text, so the same limit is enforced on both sides and stated in the UI.
@@ -86,6 +96,43 @@ class ImportResult:
     outcome: str = IMPORT_OUTCOME_CREATED
 
 
+def _script_lines(text: str) -> Iterator[tuple[int, str]]:
+    offset = 0
+    for line in text.split("\n"):
+        yield offset, line.rstrip()
+        offset += len(line) + 1
+
+
+def script_scope_range(
+    text: str, *, scene_number: int, shot_number: int | None = None,
+) -> tuple[int, int]:
+    """Locate canonical scene/shot headings while preserving original character offsets."""
+    start: int | None = None
+    ranges: list[tuple[int, int]] = []
+    in_scene = False
+    matched_scenes = 0
+    for offset, line in _script_lines(text):
+        if scene := _SCENE_RE.match(line):
+            if start is not None:
+                ranges.append((start, offset))
+                start = None
+            in_scene = int(scene.group(1)) == scene_number
+            matched_scenes += int(in_scene)
+            if in_scene and shot_number is None:
+                start = offset
+        elif in_scene and shot_number is not None and (shot := _SHOT_RE.match(line)):
+            if start is not None:
+                ranges.append((start, offset))
+                start = None
+            if int(shot.group(1)) == shot_number:
+                start = offset
+    if start is not None:
+        ranges.append((start, len(text)))
+    if matched_scenes != 1 or len(ranges) != 1:
+        raise ValidationAppError("请指定冻结故事中的唯一场景或镜头。")
+    return ranges[0]
+
+
 def parse_script_markdown(text: str) -> ParsedScript:
     """Parse a simple markdown script fixture into episodes/scenes/shots.
 
@@ -105,7 +152,6 @@ def parse_script_markdown(text: str) -> ParsedScript:
     size_error = script_text_size_error(text)
     if size_error is not None:
         raise ValidationAppError(size_error, details={"code": "SCRIPT_TEXT_TOO_LARGE"})
-    lines = text.replace("\r\n", "\n").split("\n")
     episode_number = 1
     title = "Untitled"
     synopsis_parts: list[str] = []
@@ -117,6 +163,12 @@ def parse_script_markdown(text: str) -> ParsedScript:
         nonlocal cur_shot, cur_scene
         if cur_shot is None or cur_scene is None:
             return
+        try:
+            duration = Decimal(str(cur_shot.get("duration") or "3"))
+        except InvalidOperation as exc:
+            raise ValidationAppError("镜头时长必须填写秒数") from exc
+        if not duration.is_finite() or not Decimal("0.001") <= duration <= 120:
+            raise ValidationAppError("镜头时长须在 0.001 到 120 秒之间")
         cur_scene["shots"].append(
             ParsedShot(
                 shot_number=int(cur_shot["shot_number"]),
@@ -124,6 +176,7 @@ def parse_script_markdown(text: str) -> ParsedScript:
                 visual=str(cur_shot.get("visual") or "").strip() or "visual pending",
                 dialogue=str(cur_shot.get("dialogue") or "").strip(),
                 camera_move=str(cur_shot.get("camera_move") or "static"),
+                duration_seconds=duration,
             )
         )
         cur_shot = None
@@ -144,21 +197,25 @@ def parse_script_markdown(text: str) -> ParsedScript:
         )
         cur_scene = None
 
-    for raw in lines:
-        line = raw.rstrip()
+    episode_header_seen = False
+    for _, line in _script_lines(text):
         if not line.strip():
             continue
         m_ep = _EPISODE_RE.match(line)
         if m_ep:
             flush_scene()
-            episode_number = int(m_ep.group(1))
-            title = m_ep.group(2).strip()
+            if episode_header_seen:
+                raise ValidationAppError("逐集导入只接受一集。多集草稿请在连续剧的剧本提案中采用。")
+            episode_header_seen = True
+            episode_number = int(m_ep.group(1) or m_ep.group(2))
+            title = m_ep.group(3).strip()
             continue
         m_sc = _SCENE_RE.match(line)
         if m_sc:
             flush_scene()
             loc = m_sc.group(2).strip()
             tod = (m_sc.group(3) or "day").strip()
+            tod = {"日间": "day", "夜间": "night"}.get(tod, tod)
             cur_scene = {
                 "scene_number": int(m_sc.group(1)),
                 "location_name": loc,
@@ -172,7 +229,9 @@ def parse_script_markdown(text: str) -> ParsedScript:
             flush_shot()
             cur_shot = {
                 "shot_number": int(m_sh.group(1)),
-                "shot_type": m_sh.group(2).strip() or "medium",
+                "shot_type": {"中景": "medium", "特写": "close_up", "远景": "wide"}.get(
+                    m_sh.group(2).strip(), m_sh.group(2).strip()
+                ),
                 "visual": "",
                 "dialogue": "",
                 "camera_move": "static",
@@ -180,12 +239,22 @@ def parse_script_markdown(text: str) -> ParsedScript:
             continue
         low = line.strip()
         if cur_shot is not None:
-            if low.lower().startswith("visual:"):
-                cur_shot["visual"] = low.split(":", 1)[1].strip()
-            elif low.lower().startswith("dialogue:"):
-                cur_shot["dialogue"] = low.split(":", 1)[1].strip()
-            elif low.lower().startswith("camera:"):
-                cur_shot["camera_move"] = low.split(":", 1)[1].strip()
+            field = re.match(
+                r"^(visual|画面|dialogue|对白|camera|运镜|duration|时长)\s*[:：]\s*(.*)$",
+                low, re.IGNORECASE,
+            )
+            if field:
+                key = {
+                    "visual": "visual",
+                    "画面": "visual",
+                    "dialogue": "dialogue",
+                    "对白": "dialogue",
+                    "camera": "camera_move",
+                    "运镜": "camera_move",
+                    "duration": "duration",
+                    "时长": "duration",
+                }[field.group(1).lower()]
+                cur_shot[key] = field.group(2).strip()
             elif not cur_shot["visual"]:
                 cur_shot["visual"] = low
             else:
@@ -210,6 +279,22 @@ def parse_script_markdown(text: str) -> ParsedScript:
     )
 
 
+def parse_serial_draft(text: str) -> list[ParsedScript]:
+    """Read the numbered episodes explicitly present in a serial proposal."""
+    lines = text.splitlines(keepends=True)
+    starts = [index for index, line in enumerate(lines) if _EPISODE_RE.match(line.rstrip())]
+    if len(starts) < 2:
+        return [parse_script_markdown(text)]
+    starts[0] = 0
+    episodes = [
+        parse_script_markdown("".join(lines[start:end]))
+        for start, end in zip(starts, [*starts[1:], len(lines)], strict=True)
+    ]
+    if len({item.episode_number for item in episodes}) != len(episodes):
+        raise ValidationAppError("同一草稿中出现了重复集号，请核对分集标题。")
+    return episodes
+
+
 async def import_script(
     session: AsyncSession,
     *,
@@ -218,12 +303,25 @@ async def import_script(
     filename: str,
     text: str,
     actor: User | None = None,
+    authored_by_owner: bool = False,
 ) -> ImportResult:
     """Persist ScriptDocument + Episode + Scenes + Shots under an owned project."""
+    if authored_by_owner and (actor is None or actor.id != actor_id):
+        raise ValidationAppError("Owner-authored script import requires the authenticated owner")
     if actor is not None:
         await ProjectService(session).get_project_for_owner(project_id=project_id, actor=actor)
     parsed = parse_script_markdown(text)
+    scene_numbers: set[int] = set()
+    for scene_input in parsed.scenes:
+        numbers = [shot.shot_number for shot in scene_input.shots]
+        if scene_input.scene_number in scene_numbers or len(numbers) != len(set(numbers)):
+            raise ValidationAppError(
+                "scene numbers and shot numbers within each scene must be unique",
+                details={"code": "SCRIPT_DUPLICATE_NUMBER"},
+            )
+        scene_numbers.add(scene_input.scene_number)
     content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    project = await lock_episode_project(session, project_id)
     existing_doc = (
         await session.execute(
             select(ScriptDocument)
@@ -271,9 +369,7 @@ async def import_script(
             .scalars()
             .all()
         )
-        shots_by_scene_number = {
-            (shot.scene_id, shot.shot_number): shot for shot in existing_shots
-        }
+        shots_by_scene_number = {(shot.scene_id, shot.shot_number): shot for shot in existing_shots}
         expected_shot_count = sum(len(scene.shots) for scene in parsed.scenes)
         ordered_shots: list[Shot] = []
         for parsed_scene in parsed.scenes:
@@ -308,6 +404,15 @@ async def import_script(
             outcome=IMPORT_OUTCOME_REUSED,
         )
 
+    existing = await session.scalar(
+        select(Episode).where(
+            Episode.project_id == project_id,
+            Episode.episode_number == parsed.episode_number,
+        )
+    )
+    if existing is None:
+        await require_new_episode_capacity(session, project)
+
     fmt = "md" if filename.lower().endswith(".md") else "txt"
     doc = ScriptDocument(
         project_id=project_id,
@@ -321,14 +426,6 @@ async def import_script(
     await session.flush()
 
     # Upsert episode by number
-    existing = (
-        await session.execute(
-            select(Episode).where(
-                Episode.project_id == project_id,
-                Episode.episode_number == parsed.episode_number,
-            )
-        )
-    ).scalar_one_or_none()
     if existing is None:
         ep = Episode(
             project_id=project_id,
@@ -369,9 +466,7 @@ async def import_script(
         .scalars()
         .all()
     )
-    shots_by_scene_number = {
-        (shot.scene_id, shot.shot_number): shot for shot in existing_shots
-    }
+    shots_by_scene_number = {(shot.scene_id, shot.shot_number): shot for shot in existing_shots}
     shots_by_number: dict[int, Shot | None] = {}
     for shot in existing_shots:
         if shot.shot_number in shots_by_number:
@@ -380,6 +475,9 @@ async def import_script(
             shots_by_number[shot.shot_number] = shot
 
     shot_ids: list[UUID] = []
+    authored: list[StoryEntityVersion] = []
+    if authored_by_owner and existing is None:
+        authored.append(StoryEntityVersion(kind="episode", id=ep.id, version=ep.version))
     assigned_shot_ids: set[UUID] = set()
     global_order = 0
     for sc in parsed.scenes:
@@ -395,6 +493,10 @@ async def import_script(
             session.add(scene)
             await session.flush()
             scenes_by_number[sc.scene_number] = scene
+            if authored_by_owner:
+                authored.append(
+                    StoryEntityVersion(kind="scene", id=scene.id, version=scene.version)
+                )
         else:
             scene.location_name = sc.location_name
             scene.time_of_day = sc.time_of_day
@@ -422,6 +524,10 @@ async def import_script(
                 )
                 session.add(shot)
                 await session.flush()
+                if authored_by_owner:
+                    authored.append(
+                        StoryEntityVersion(kind="shot", id=shot.id, version=shot.version)
+                    )
             else:
                 shot.scene_id = scene.id
                 shot.shot_number = sh.shot_number
@@ -435,6 +541,17 @@ async def import_script(
             assigned_shot_ids.add(shot.id)
             shot_ids.append(shot.id)
 
+    for target in authored:
+        receipt = StoryAuthoredReceipt(
+            operation="script_import", target=target, input_hash=doc.content_hash,
+            script_document_id=doc.id, script_version=doc.version,
+        )
+        session.add(EventLog(
+            project_id=project_id, actor_id=actor_id,
+            aggregate_type=target.kind, aggregate_id=target.id,
+            event_type=STORY_CONTENT_AUTHORED_EVENT, schema_version=1,
+            payload=receipt.model_dump(mode="json"),
+        ))
     await session.flush()
     return ImportResult(
         script_document_id=doc.id,

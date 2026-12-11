@@ -7,18 +7,23 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.guard import select_access_scope
 from app.access.models import User
 from app.contracts.director_runtime import ResumeSignal, RuntimeInput, RuntimeScope
 from app.contracts.production_commands import ExecutionReceipt
 from app.contracts.production_facts import ExecutionFact
+from app.director.plan_retirement import is_retired_film_attempt, retired_film_plan
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease
+from app.director.runtime.fence import lock_workflow_scope
+from app.director.runtime.heartbeat import LeaseHeartbeat
 from app.director.runtime.ports import RuntimeDecisionFact, RuntimeProposalFact
+from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.production.application.authorization import ProductionAuthorizations
 from app.production.application.facts import ProductionFacts
 from app.production.command_models import ProductionCommandAuthorization
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 
@@ -35,6 +40,12 @@ class DirectorDomainRuntimeTools:
         self._factory = factory
         self._scope = scope
         self._turn_id = turn_id
+        self._lease: RuntimeLease | None = None
+        self._heartbeat: LeaseHeartbeat | None = None
+
+    def bind_lease(self, lease: RuntimeLease, heartbeat: LeaseHeartbeat) -> None:
+        self._lease = lease
+        self._heartbeat = heartbeat
 
     async def propose(self, request: RuntimeInput) -> RuntimeProposalFact:
         self._assert_request(request)
@@ -180,6 +191,19 @@ class DirectorDomainRuntimeTools:
             )
         async with self._factory() as session:
             await self._set_scope(session)
+            turn = None
+            if request.engine_version == engine_version(WORKFLOW_V2):
+                if self._lease is None or self._heartbeat is None:
+                    raise ConflictError(
+                        "Director runtime authorization has no lease",
+                        details={"code": "DIRECTOR_RUNTIME_LEASE_STALE"},
+                    )
+                self._heartbeat.check()
+                turn = await lock_workflow_scope(
+                    session, self._scope, turn_id=self._turn_id,
+                    execution_id=request.runtime_execution_id,
+                )
+                await DirectorRuntimeControlService(session).check(self._lease)
             actor = await session.get(User, self._scope.actor_id)
             grant = await session.scalar(select(ProductionCommandAuthorization).where(
                 ProductionCommandAuthorization.id == request.authorization_ref,
@@ -188,7 +212,17 @@ class DirectorDomainRuntimeTools:
             ))
             if actor is None or grant is None or grant.command_key != command_key:
                 raise NotFoundError("Production authorization not found")
-            receipt = await ProductionAuthorizations(session).submit(
+            authorizations = ProductionAuthorizations(session)
+            if (
+                turn is not None and turn.business_flow_step_attempt_id is not None
+                and grant.status != "accepted"
+                and await is_retired_film_attempt(
+                    session, project_id=self._scope.project_id,
+                    attempt_id=turn.business_flow_step_attempt_id,
+                )
+            ):
+                raise retired_film_plan()
+            receipt = await authorizations.submit(
                 actor=actor,
                 project_id=self._scope.project_id,
                 authorization_id=request.authorization_ref,
@@ -232,7 +266,7 @@ class DirectorDomainRuntimeTools:
         return turn
 
     async def _set_scope(self, session: AsyncSession) -> None:
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=self._scope.actor_id,
             workspace_id=self._scope.workspace_id,

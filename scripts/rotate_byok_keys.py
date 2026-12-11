@@ -15,8 +15,12 @@ import json
 import sys
 from pathlib import Path
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "backend"))
@@ -25,9 +29,6 @@ from app.config import get_settings  # noqa: E402
 from app.security.byok_keyring import parse_keyring  # noqa: E402
 from app.security.credentials import rotate_credentials  # noqa: E402
 from app.shared.model_registry import load_all_models  # noqa: E402
-
-
-ROTATION_ROLE = "dramaforge_byok_rotation"
 
 
 def _rotation_session_factory(
@@ -45,18 +46,6 @@ def _rotation_session_factory(
     )
 
 
-async def _activate_rotation_role(session: AsyncSession) -> None:
-    """Require the constrained maintenance role before credential access."""
-    await session.execute(text(f"SET LOCAL ROLE {ROTATION_ROLE}"))
-    bypasses_rls = await session.scalar(
-        text("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user")
-    )
-    if bypasses_rls is not True:
-        raise RuntimeError(
-            "BYOK rotation requires the dramaforge_byok_rotation maintenance role"
-        )
-
-
 async def _rotate(actor_label: str) -> dict[str, object]:
     # Rotation touches credential rows with workspace foreign keys. Load the
     # complete registry so SQLAlchemy can resolve those mappings when flushing.
@@ -67,15 +56,9 @@ async def _rotate(actor_label: str) -> dict[str, object]:
         encoded=settings.byok_keyring,
         legacy_key=settings.byok_fernet_key,
     )
-    database_url = settings.byok_rotation_database_url.strip()
-    if not database_url:
-        raise RuntimeError(
-            "BYOK_ROTATION_DATABASE_URL is required and must use a maintenance login"
-        )
-    factory, engine = _rotation_session_factory(database_url)
+    factory, engine = _rotation_session_factory(settings.database_url)
     try:
         async with factory() as session:
-            await _activate_rotation_role(session)
             result = await rotate_credentials(
                 session,
                 keyring=keyring,

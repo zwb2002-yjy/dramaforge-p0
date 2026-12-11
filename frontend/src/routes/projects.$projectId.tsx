@@ -1,83 +1,71 @@
+import { createRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Outlet, createRoute, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
-
-import { ProjectWorkspaceShell } from "../components/workstation/ProjectWorkspaceShell";
-import { useProjectWorkspaceState, workspaceViewFromPath } from "../hooks/useProjectWorkspaceState";
-import { ApiError, fetchProject } from "../lib/api";
+import { useEffect } from "react";
+import { ProjectWorkbench } from "../features/director/ProjectWorkbench";
+import { fetchProject } from "../features/project/api";
 import { queryKeys } from "../lib/queryKeys";
-import { getRememberedProjectPath, rememberProjectPath } from "../lib/navigationPreferences";
+import { ApiError } from "../lib/api";
+import {
+  projectWorkspaceHref,
+  readProjectSearch,
+  type NavigateProject,
+} from "../lib/workspaceRoutes";
+import { rememberProjectPath } from "../lib/navigationPreferences";
+import { Alert, Button } from "../components/ui";
 import { rootRoute } from "./__root";
 
 export const projectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId",
-  component: ProjectLayout,
+  validateSearch: readProjectSearch,
+  component: ProjectPage,
 });
 
-function ProjectLayout() {
+function ProjectPage() {
   const { projectId } = projectRoute.useParams();
-  const navigate = useNavigate();
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const view = workspaceViewFromPath(pathname);
-  const atRoot = view === null;
-  const workspaceState = useProjectWorkspaceState(projectId);
+  const search = projectRoute.useSearch();
+  const navigate = projectRoute.useNavigate();
   const project = useQuery({
     queryKey: queryKeys.project.detail(projectId),
-    queryFn: async () => {
-      try {
-        return await fetchProject(projectId);
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 404) return null;
-        throw error;
-      }
-    },
-    enabled: projectId !== "demo",
+    queryFn: () => fetchProject(projectId),
+    staleTime: 30_000,
     retry: false,
   });
-
-  const lastRemembered = useRef<string | null>(null);
   useEffect(() => {
-    if (view) rememberProjectPath(projectId, pathname);
-    if (view && lastRemembered.current !== `${projectId}:${view}`) {
-      lastRemembered.current = `${projectId}:${view}`;
-      workspaceState.rememberLastView(view);
+    if (project.isSuccess) {
+      rememberProjectPath(projectId, projectWorkspaceHref(projectId, readProjectSearch(search)));
     }
-  }, [view, workspaceState, projectId, pathname]);
+  }, [projectId, project.isSuccess, search]);
+  const onNavigate: NavigateProject = (next, options) => {
+    void navigate({ search: (before) => ({ ...before, ...next }), replace: options?.replace });
+  };
 
-  // Restore the last view with an imperative replace instead of rendering a
-  // <Navigate> element, and require that the router's current pathname is still
-  // the project root. During a navigation away (for example the permanent
-  // Settings entry) the router reports the next route at the parent path while
-  // the old view is still committing; restoring there would outrun the user's
-  // own navigation and replace it.
-  const currentPathname = useRouterState({ select: (state) => state.location.pathname });
-  const atProjectRoot = currentPathname === `/projects/${projectId}`;
-  useEffect(() => {
-    if (!atProjectRoot || workspaceState.isLoading) return;
-    const restoreTarget = workspaceState.lastView ?? "scenes";
-    void navigate({
-      to: getRememberedProjectPath(projectId) ?? `/projects/${projectId}/${restoreTarget}`,
-      replace: true,
-    });
-  }, [atProjectRoot, workspaceState.isLoading, workspaceState.lastView, navigate, projectId]);
-
-  const projectRead = project.data ?? undefined;
-  const activeView = view ?? "overview";
-
+  const renewing =
+    project.error instanceof ApiError &&
+    project.error.code === "UNAUTHORIZED" &&
+    project.data?.id === projectId;
+  if (project.isError && !renewing) {
+    return (
+      <Alert
+        type="error"
+        title="无法读取项目"
+        description={project.error.message}
+        action={<Button onClick={() => void project.refetch()}>重试</Button>}
+      />
+    );
+  }
+  if (!project.data)
+    return (
+      <p className="df-page" role="status">
+        正在读取项目…
+      </p>
+    );
   return (
-    <ProjectWorkspaceShell
-      projectId={projectId}
-      projectName={projectRead?.name ?? (projectId === "demo" ? "演示项目" : "短剧项目")}
-      activeView={activeView}
-    >
-      {project.isError && (
-        <div className="flash err">
-          无法读取项目事实：
-          {project.error instanceof Error ? project.error.message : "未知错误"}
-        </div>
-      )}
-      {atRoot ? <p className="muted">正在恢复上次创作位置…</p> : <Outlet />}
-    </ProjectWorkspaceShell>
+    <ProjectWorkbench
+      key={projectId}
+      project={project.data}
+      search={search}
+      onNavigate={onNavigate}
+    />
   );
 }

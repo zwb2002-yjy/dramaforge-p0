@@ -1,4 +1,4 @@
-"""Alembic environment. Migrations start with S1; BOOT-0 only keeps the project layout."""
+"""Run PostgreSQL migrations against the complete application metadata."""
 
 from __future__ import annotations
 

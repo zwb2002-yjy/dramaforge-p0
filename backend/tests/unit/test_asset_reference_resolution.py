@@ -6,7 +6,6 @@ from decimal import Decimal
 from uuid import uuid4
 
 from app.access.models import Project, User, Workspace
-from app.api.v1.references import BindingCreate, ShotReferenceService
 from app.assets.models import (
     Asset,
     AssetVersion,
@@ -17,6 +16,10 @@ from app.assets.models import (
 )
 from app.assets.version_service import AssetVersionService
 from app.execution.models import Artifact
+from app.production.shot_reference_bindings import (
+    BindingCreate,
+    ShotReferenceService,
+)
 from app.shared.base import Base
 from app.shared.enums import ProjectStage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -169,6 +172,7 @@ async def test_current_formal_and_pinned_version_resolution() -> None:
                 asset_id=asset.id,
                 resolution_mode="current_formal",
                 label="@林墨",
+                sort_order=10,
             ),
         )
         await service.create_binding(
@@ -181,14 +185,19 @@ async def test_current_formal_and_pinned_version_resolution() -> None:
                 asset_version_id=version_v1.id,
                 resolution_mode="pinned_version",
                 label="pinned v1",
+                sort_order=1,
             ),
         )
         await session.flush()
 
-        resolved = await service.resolve_shot(
-            project_id=project.id, shot_id=shot.id, actor=user
-        )
+        resolved = await service.resolve_shot(project_id=project.id, shot_id=shot.id, actor=user)
         assert len(resolved) == 4  # 2 per binding, same v1 artifacts
+        assert [item.purpose for item in resolved] == [
+            "style",
+            "style",
+            "identity",
+            "identity",
+        ]  # persisted binding order, not the order of create calls
         artifact_ids = {item.artifact_id for item in resolved}
         assert artifact_ids == {artifacts[0].id, artifacts[1].id}
 
@@ -245,9 +254,7 @@ async def test_asset_rename_does_not_break_binding() -> None:
         # Rename the asset: the binding stores the UUID, not the prompt text.
         asset.name = "林墨·成年"
         await session.flush()
-        resolved = await service.resolve_shot(
-            project_id=project.id, shot_id=shot.id, actor=user
-        )
+        resolved = await service.resolve_shot(project_id=project.id, shot_id=shot.id, actor=user)
         assert len(resolved) == 2
         assert {item.artifact_id for item in resolved} == {
             artifacts[0].id,

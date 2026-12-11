@@ -1,15 +1,32 @@
+import { getSelectOption, expectSelectValue, selectValue } from "./selectValue";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render as renderDOM, screen, waitFor, within } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EditingWorkspace } from "../../src/features/editing/EditingWorkspace";
 import { queryKeys } from "../../src/lib/queryKeys";
-import type { OpenCutManifestRead } from "../../src/lib/api";
+import type { OpenCutManifestRead } from "../../src/features/editing/api";
+import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
 
 const PROJECT_ID = "project-1";
 const SCENE_ID = "scene-1";
 const SHOT_ID = "shot-1";
 const SESSION_ID = "edit-session-1";
+
+function render(ui: ReactElement) {
+  return renderDOM(ui, {
+    wrapper: ({ children }) => (
+      <ProjectDirectorDraft projectId={PROJECT_ID}>{children}</ProjectDirectorDraft>
+    ),
+  });
+}
+
+function fillDirectorDraft(text: string) {
+  const toggle = screen.getByRole("button", { name: /^导演剪辑建议$/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText("给导演的想法"), { target: { value: text } });
+}
 
 function json(body: unknown, status = 200): Promise<Response> {
   return Promise.resolve(
@@ -26,6 +43,7 @@ function json(body: unknown, status = 200): Promise<Response> {
 function mockEditingFetch(implementation: typeof fetch) {
   return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = String(input);
+    if ((init?.method ?? "GET") === "GET" && url.endsWith("/assets")) return json([]);
     if (
       (init?.method ?? "GET") === "GET" &&
       (url.endsWith("/edit-sessions") || url.endsWith("/final-films"))
@@ -288,6 +306,243 @@ afterEach(() => {
 });
 
 describe("EditingWorkspace", () => {
+  it("selects exact adopted project members in the draft before a single explicit Save", async () => {
+    const assetRows = [
+      { id: "still-a", media: "image", caption: "红底" },
+      { id: "still-b", media: "image", caption: "绿底" },
+      { id: "voice", media: "audio", caption: "音轨" },
+    ].map(({ id, media, caption }) => ({
+      asset_id: `asset-${media}`,
+      asset_name: "本项目素材",
+      asset_version_id: `version-${media}`,
+      version_number: 4,
+      asset_version_reference_id: id,
+      artifact_id: `artifact-${id}`,
+      label: caption,
+      media_kind: media,
+      duration_seconds: media === "audio" ? 1.5 : null,
+      preview_url: `/api/v1/projects/${PROJECT_ID}/artifacts/artifact-${id}/content?edit_content_hash=${"a".repeat(64)}`,
+    }));
+    const writes: unknown[] = [];
+    mockEditingFetch((input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) {
+        return json(persistedSession({ clips: [], metadata: {} }));
+      }
+      if (url.includes("/editing/asset-sources?")) {
+        const params = new URL(url, "http://test").searchParams;
+        expect(params.get("limit")).toBe("30");
+        return params.get("cursor") === "after-filtered-page"
+          ? json({ items: assetRows, next_cursor: null })
+          : json({ items: [], next_cursor: "after-filtered-page" });
+      }
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+      if (init?.method === "PATCH") {
+        const patch = JSON.parse(String(init.body));
+        writes.push(patch);
+        return json(persistedSession(patch.timeline, 2));
+      }
+      return json({});
+    });
+    renderPersistedSession();
+    const choose = async (id: string) => {
+      fireEvent.click(await screen.findByRole("button", { name: "选用本项目素材" }));
+      await selectValue(await screen.findByLabelText("选择已采用素材成员"), id);
+    };
+    fireEvent.click(await screen.findByRole("button", { name: "选用本项目素材" }));
+    fireEvent.click(await screen.findByRole("button", { name: "加载更多素材" }));
+    await selectValue(await screen.findByLabelText("选择已采用素材成员"), "still-a");
+    const add = screen.getByRole("button", { name: "添加为新片段" });
+    const pictured = screen.getByAltText("已采用图片预览");
+    fireEvent.load(pictured);
+    expect(add).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("图片停留时长（秒）"), { target: { value: "1.25" } });
+    fireEvent.click(add);
+    expect(screen.getByAltText("片段 1 原始图片预览")).toHaveAttribute(
+      "src",
+      pictured.getAttribute("src"),
+    );
+
+    await choose("still-b");
+    fireEvent.load(screen.getByAltText("已采用图片预览"));
+    fireEvent.change(screen.getByLabelText("图片停留时长（秒）"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "替换当前片段画面" }));
+    expect(screen.getAllByTestId("edit-session-clip")).toHaveLength(1);
+    expect(screen.queryByLabelText("片段 1 入点")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("片段 1 时长")).toHaveValue(2);
+
+    await choose("voice");
+    const decoded = screen.getByLabelText("已采用音频试听");
+    Object.defineProperty(decoded, "duration", { value: 1.5 });
+    fireEvent.loadedMetadata(decoded);
+    fireEvent.click(screen.getByRole("button", { name: "用作当前片段音轨" }));
+    expect(screen.getByLabelText("片段 1 配音试听")).toHaveAttribute(
+      "src",
+      decoded.getAttribute("src"),
+    );
+    expect(writes).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("save-edit-timeline"));
+    const source = (media: string, reference: string) => ({
+      kind: "asset_version",
+      asset_id: `asset-${media}`,
+      asset_version_id: `version-${media}`,
+      asset_version_reference_id: reference,
+    });
+    await waitFor(() =>
+      expect(writes).toEqual([
+        {
+          expected_session_version: 1,
+          timeline: {
+            schema_version: 2,
+            metadata: {},
+            clips: [
+              {
+                id: expect.any(String),
+                order: 1,
+                duration_seconds: 2,
+                source_in_seconds: 0,
+                source_out_seconds: null,
+                source: source("image", "still-b"),
+                audio_source: source("audio", "voice"),
+                audio_id: null,
+                muted: false,
+              },
+            ],
+          },
+        },
+      ]),
+    );
+    // Heaviest interaction chain in this file (three picker rounds); on a
+    // loaded verification host it legitimately needs more than the 15s
+    // default, and a mid-test kill also poisons the following tests.
+  }, 90_000);
+
+  it.each(["append", "replace", "audio", "image"] as const)(
+    "selects linked public media in the draft before Save (%s)",
+    async (action) => {
+      const image = action === "image";
+      const video = action !== "audio" && !image;
+      const old = {
+        ...DEFAULT_SESSION_TIMELINE.clips[1],
+        order: 1,
+        source_in_seconds: 1,
+        source_out_seconds: 5,
+        audio_volume: 0.6,
+      };
+      const initial = {
+        metadata: { music_artifact_id: "bgm", music_volume: 0.7 },
+        clips: action === "append" || image ? [] : [old],
+      };
+      const writes: unknown[] = [];
+      mockEditingFetch((input, init) => {
+        const url = String(input);
+        if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession(initial));
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+        if (url.includes("/public-asset-links?"))
+          return json({
+            items: [{ id: "link", publication_id: "pub", availability: "available", version: 2 }],
+            next_offset: null,
+          });
+        if (url.endsWith("/public-assets/pub"))
+          return json({
+            id: "pub",
+            safe_name: "灯会素材",
+            usable: true,
+            items: [
+              {
+                id: "media",
+                media_kind: image ? "image" : video ? "video" : "audio",
+                preview_available: true,
+              },
+            ],
+          });
+        if (init?.method === "PATCH") {
+          const patch = JSON.parse(String(init.body));
+          writes.push(patch);
+          return json(persistedSession(patch.timeline, 2));
+        }
+        return json({});
+      });
+      renderPersistedSession();
+      fireEvent.click(await screen.findByText("选用公共素材"));
+      // The linked publication is fetched after the picker opens; on a loaded
+      // verification host that second round trip can exceed the default margin.
+      fireEvent.click(
+        await screen.findByRole(
+          "button",
+          { name: image ? "预览图片" : video ? "预览视频" : "试听音频" },
+          { timeout: 20_000 },
+        ),
+      );
+      const media = image
+        ? screen.getByAltText("公共图片预览")
+        : screen.getByLabelText(video ? "公共视频预览" : "公共音频试听");
+      expect(media.getAttribute("src")).toContain(
+        `/projects/${PROJECT_ID}/public-asset-links/link/items/media/content`,
+      );
+      const apply = screen.getByRole("button", {
+        name:
+          action === "audio"
+            ? "用作当前片段音轨"
+            : action === "replace"
+              ? "替换当前片段画面"
+              : "添加为新片段",
+      });
+      expect(apply).toBeDisabled();
+      if (image) {
+        fireEvent.load(media);
+        expect(apply).toBeDisabled();
+        fireEvent.change(screen.getByLabelText("图片停留时长（秒）"), {
+          target: { value: "2.5" },
+        });
+      } else {
+        Object.defineProperty(media, "duration", { value: 2.5 });
+        fireEvent.loadedMetadata(media);
+      }
+      if (action === "replace") {
+        expect(apply).toBeDisabled();
+        fireEvent.click(screen.getByRole("checkbox", { name: /原裁切超出/ }));
+      }
+      expect(screen.getByTestId("save-edit-timeline")).toBeDisabled();
+      fireEvent.click(apply);
+      expect(writes).toHaveLength(0);
+      if (action === "audio")
+        expect(screen.getByLabelText("镜头 1 配音试听")).toHaveAttribute(
+          "src",
+          media.getAttribute("src"),
+        );
+      if (image) {
+        expect(screen.getByAltText("片段 1 原始图片预览")).toHaveAttribute(
+          "src",
+          media.getAttribute("src"),
+        );
+        expect(screen.queryByLabelText("片段 1 入点")).not.toBeInTheDocument();
+      }
+      fireEvent.click(screen.getByTestId("save-edit-timeline"));
+      const source = {
+        kind: "public_material",
+        publication_id: "pub",
+        publication_item_id: "media",
+        public_asset_link_id: "link",
+      };
+      const clip =
+        action === "append" || image
+          ? { id: expect.any(String), order: 1, duration_seconds: 2.5, source }
+          : action === "replace"
+            ? { ...old, source, source_in_seconds: 0, source_out_seconds: 2.5 }
+            : { ...old, audio_id: null, muted: false, audio_source: source };
+      await waitFor(() =>
+        expect(writes).toEqual([
+          {
+            expected_session_version: 1,
+            timeline: { schema_version: 2, metadata: initial.metadata, clips: [clip] },
+          },
+        ]),
+      );
+    },
+    60_000,
+  );
+
   it("loads the real manifest GET and renders project, scene, shot, and storage lineage", async () => {
     const calls: Array<{ method: string; url: string }> = [];
     mockEditingFetch((input, init) => {
@@ -298,13 +553,17 @@ describe("EditingWorkspace", () => {
     renderWorkspace();
 
     const clip = await screen.findByTestId("editing-clip");
-    expect(clip).toHaveTextContent("正式视频 · 0–3 秒 · 片段 1 · 镜头 #1");
+    expect(
+      within(clip)
+        .getAllByRole("cell", { hidden: true })
+        .map((cell) => cell.textContent),
+    ).toEqual(["正式视频", "片段 1 · 镜头 #1", "0–3 秒", "正式素材已交付"]);
     expect(clip).toHaveTextContent("正式素材已交付");
     expect(clip).not.toHaveTextContent(SCENE_ID);
     expect(clip).not.toHaveTextContent(SHOT_ID);
     expect(clip).not.toHaveTextContent("artifact-formal");
     expect(
-      screen.getByText("当前展示正式时间线的只读预览；你可以继续已有会话，或显式创建新会话。"),
+      screen.getByText("选择已有剪辑，或用正式镜头和已采用的素材创建时间线。"),
     ).toBeInTheDocument();
     expect(calls).toEqual([{ method: "GET", url: "/api/v1/projects/project-1/opencut-manifest" }]);
     expect(screen.getByTestId("editing-read-only")).toHaveTextContent("只读");
@@ -365,7 +624,42 @@ describe("EditingWorkspace", () => {
     expect(screen.getByTestId("editing-workspace")).toHaveAttribute("data-session-id", SESSION_ID);
     expect(screen.getByTestId("edit-session-lineage")).toHaveTextContent("lineage_readonly");
     expect(screen.getAllByTestId("edit-session-clip")).toHaveLength(2);
-    expect(calls).toEqual([`/api/v1/projects/${PROJECT_ID}/edit-sessions/${SESSION_ID}`]);
+    expect(calls).toEqual([
+      `/api/v1/projects/${PROJECT_ID}/edit-sessions/${SESSION_ID}`,
+      `/api/v1/projects/${PROJECT_ID}/opencut-manifest`,
+    ]);
+  });
+
+  it("keeps raw identifiers out of the creative surface", async () => {
+    // The plan forbids ordinary creative UI from showing interface/database
+    // fields, hashes or internal ids; they belong in a marked read-only
+    // diagnostics block that is collapsed by default.
+    mockEditingFetch((input) => {
+      const url = String(input);
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession());
+      if (url.endsWith("/assets")) return json([]);
+      return json({});
+    });
+    renderPersistedSession();
+    await screen.findByTestId("edit-session-facts");
+
+    const facts = screen.getByTestId("edit-session-facts");
+    // Raw lineage fields stay inside the collapsed diagnostics block: the
+    // default-visible part of the panel carries no interface/database names.
+    const diagnostics = screen.getByTestId("edit-session-diagnostics");
+    const visible = (facts.textContent ?? "").replace(diagnostics.textContent ?? "", "");
+    expect(visible).not.toMatch(/\b(artifact_id|shot_id|scene_id|episode_id)\b/);
+    expect(visible).not.toContain("artifact-formal");
+    // The identifiers are still available, just inside the diagnostics block.
+    expect(
+      within(screen.getByTestId("edit-session-diagnostics")).getByText(SESSION_ID),
+    ).toBeInTheDocument();
+
+    // Clip audio is chosen by name, not by pasting an Artifact id.
+    const audioControl = screen.getByTestId("clip-audio-0");
+    expect(audioControl).toHaveClass("ant-select");
+    expect(within(audioControl as HTMLElement).getByText("沿用镜头对白")).toBeInTheDocument();
+    expect(screen.getByTestId("clip-diagnostics-0")).not.toHaveAttribute("open");
   });
 
   it("edits only local clip order/duration until an explicit save", async () => {
@@ -383,8 +677,9 @@ describe("EditingWorkspace", () => {
     fireEvent.click(screen.getByTestId("move-clip-down-0"));
     expect(screen.getByTestId("edit-session-dirty")).toHaveTextContent("未保存");
     expect(screen.getByDisplayValue("2.25")).toBeInTheDocument();
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     expect(calls[0].url).toContain(`/edit-sessions/${SESSION_ID}`);
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
     expect(screen.getByTestId("save-edit-timeline")).toBeEnabled();
   });
 
@@ -424,6 +719,7 @@ describe("EditingWorkspace", () => {
     const patch = calls.find((call) => call.url.endsWith("/timeline"));
     expect(patch?.method).toBe("PATCH");
     expect(patch?.body).toEqual({
+      expected_session_version: 1,
       timeline: {
         clips: [
           {
@@ -481,7 +777,12 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     expect(await screen.findByDisplayValue("1.75")).toBeInTheDocument();
-    expect(calls.some((url) => url.endsWith("/opencut-manifest"))).toBe(false);
+    expect(calls.some((url) => url.endsWith("/opencut-manifest"))).toBe(true);
+    expect(screen.getByLabelText("片段 1 原始视频预览")).toHaveAttribute(
+      "src",
+      `/api/v1/projects/${PROJECT_ID}/artifacts/artifact-formal-2/content`,
+    );
+    expect(screen.getByTestId("save-edit-timeline")).toBeDisabled();
     expect(screen.getByTestId("edit-session-lineage")).toHaveTextContent("lineage_readonly");
   });
 
@@ -513,6 +814,7 @@ describe("EditingWorkspace", () => {
     expect(within(exportPanel).queryByText("artifact-formal")).not.toBeInTheDocument();
     expect(calls).toEqual([
       { method: "GET", url: `/api/v1/projects/${PROJECT_ID}/edit-sessions/${SESSION_ID}` },
+      { method: "GET", url: `/api/v1/projects/${PROJECT_ID}/opencut-manifest` },
       { method: "GET", url: `/api/v1/projects/${PROJECT_ID}/edit-sessions/${SESSION_ID}/export` },
     ]);
   });
@@ -539,6 +841,34 @@ describe("EditingWorkspace", () => {
     expect(screen.getByDisplayValue("2.25")).toBeInTheDocument();
   });
 
+  it("keeps the local draft and explains how to recover from a stale save conflict", async () => {
+    mockEditingFetch((input) => {
+      const url = String(input);
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession());
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-stale" });
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}/timeline`)) {
+        return json(
+          {
+            detail: "edit session version conflict",
+            code: "CONFLICT",
+            details: { expected_session_version: 1, actual_session_version: 2 },
+          },
+          409,
+        );
+      }
+      return json({});
+    });
+    renderPersistedSession();
+    await screen.findByTestId("edit-session-editor");
+    fireEvent.change(screen.getByLabelText("镜头 1 时长"), { target: { value: "2.25" } });
+    fireEvent.click(screen.getByTestId("save-edit-timeline"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("本地未保存草稿已保留");
+    expect(screen.getByRole("alert")).toHaveTextContent("重新加载后手动合并");
+    expect(screen.getByTestId("edit-session-dirty")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("2.25")).toBeInTheDocument();
+  });
+
   it("requests a proposal with the current session version and keeps it separate from timeline save", async () => {
     const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
     mockEditingFetch((input, init) => {
@@ -554,9 +884,7 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "让开场更快进入冲突" },
-    });
+    fillDirectorDraft("让开场更快进入冲突");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
 
     const preview = await screen.findByTestId("editing-suggestion-preview");
@@ -626,9 +954,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "让开场更快进入冲突" },
-    });
+    fillDirectorDraft("让开场更快进入冲突");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-apply-all"));
@@ -642,6 +968,7 @@ describe("EditingWorkspace", () => {
     const clips = (patchBody?.timeline as { clips: Array<Record<string, unknown>> })?.clips;
     expect(clips?.map((clip) => clip.id)).toEqual(["clip-2", "clip-1"]);
     expect(clips?.[1]).toMatchObject({ id: "clip-1", duration_seconds: 2.5 });
+    expect(patchBody?.expected_session_version).toBe(1);
     expect(patchBody).not.toHaveProperty("production_lineage");
   });
 
@@ -668,9 +995,7 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "把第一段字幕拆成两个节拍" },
-    });
+    fillDirectorDraft("把第一段字幕拆成两个节拍");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     expect(screen.getAllByTestId("editing-suggestion-operation")).toHaveLength(3);
@@ -707,9 +1032,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "只调整第一段停顿" },
-    });
+    fillDirectorDraft("只调整第一段停顿");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
 
@@ -740,9 +1063,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-reject"));
@@ -769,9 +1090,7 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-reject"));
@@ -797,9 +1116,7 @@ describe("EditingWorkspace", () => {
     });
     const client = renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     fireEvent.click(screen.getByTestId("editing-suggestion-reject"));
@@ -820,15 +1137,45 @@ describe("EditingWorkspace", () => {
   });
 
   it("exports Final Film from the persisted EditSession timeline with idempotency", async () => {
-    const calls: Array<{ method: string; url: string; headers?: Record<string, string> }> = [];
+    const calls: Array<{
+      method: string;
+      url: string;
+      headers: Record<string, string>;
+      body?: unknown;
+    }> = [];
     mockEditingFetch((input, init) => {
       const url = String(input);
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      calls.push({ method: init?.method ?? "GET", url, headers });
+      calls.push({
+        method: init?.method ?? "GET",
+        url,
+        headers,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
       if (url.endsWith(`/edit-sessions/${SESSION_ID}`) && (init?.method ?? "GET") === "GET") {
         return json(persistedSession());
       }
       if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-final" });
+      if (url.endsWith("/final-film/prepare-preview"))
+        return json({
+          project_id: PROJECT_ID,
+          edit_session_id: SESSION_ID,
+          timeline_version: 1,
+          preparation_fingerprint: "a".repeat(64),
+          blockers: [],
+          reuse: [],
+          max_external_model_operations: 1,
+          operations: [
+            {
+              operation_key: "voice-1",
+              kind: "voice",
+              shot_id: "shot-1",
+              requires_provider: true,
+              model_identity: { model_id: "fixture-voice" },
+            },
+          ],
+        });
+      if (url.endsWith("/final-film/prepare-authorizations")) return json(["grant-1"]);
       if (url.endsWith("/final-film/prepare")) {
         return json({
           project_id: PROJECT_ID,
@@ -836,6 +1183,7 @@ describe("EditingWorkspace", () => {
           timeline_version: 1,
           shot_ids: ["shot-1", "shot-2"],
           node_run_ids: [],
+          preparation_fingerprint: "a".repeat(64),
           status: "queued",
         });
       }
@@ -864,12 +1212,24 @@ describe("EditingWorkspace", () => {
     await screen.findByTestId("edit-session-editor");
     fireEvent.click(screen.getByTestId("export-final-film"));
 
+    const confirm = await screen.findByRole("button", { name: "确认所选操作并导出" });
+    expect(confirm).toBeDisabled();
+    expect(calls.some((call) => call.url.endsWith("/final-film/prepare"))).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox", { name: /fixture-voice/ }));
+    fireEvent.click(confirm);
     const result = await screen.findByTestId("final-film-result");
     expect(result).toHaveTextContent("artifact-final-1");
     expect(result).toHaveTextContent("15.233");
     const renderCall = calls.find((call) => call.url.endsWith("/final-film/render"));
     expect(renderCall?.method).toBe("POST");
-    expect(renderCall?.headers?.["Idempotency-Key"]).toBe(`final-${PROJECT_ID}-${SESSION_ID}-1`);
+    expect(renderCall?.body).toEqual({
+      edit_session_id: SESSION_ID,
+      expected_timeline_version: 1,
+      name: "V1 Final Film",
+    });
+    expect(renderCall?.headers?.["Idempotency-Key"]).toBe(
+      `final-${SESSION_ID}-1-${"a".repeat(64)}`,
+    );
     expect(screen.getByTestId("final-film-player")).toHaveAttribute(
       "src",
       `/api/v1/projects/${PROJECT_ID}/artifacts/artifact-final-1/content`,
@@ -902,38 +1262,6 @@ describe("EditingWorkspace", () => {
     expect(calls.some((url) => url.endsWith("/final-film/prepare"))).toBe(false);
   });
 
-  it("requests a proactive editing suggestion without a user instruction", async () => {
-    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
-    mockEditingFetch((input, init) => {
-      const url = String(input);
-      const body = init?.body
-        ? (JSON.parse(String(init.body)) as Record<string, unknown>)
-        : undefined;
-      calls.push({ method: init?.method ?? "GET", url, body });
-      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession());
-      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-proactive" });
-      if (url.endsWith("/director-proactive-suggestion")) return json(editingSuggestion());
-      return json({});
-    });
-    renderPersistedSession();
-    await screen.findByTestId("edit-session-editor");
-    fireEvent.click(screen.getByTestId("request-proactive-editing-suggestion"));
-
-    const preview = await screen.findByTestId("editing-suggestion-preview");
-    expect(preview).toHaveAttribute("data-proposal-id", "proposal-1");
-    const request = calls.find((call) => call.url.endsWith("/director-proactive-suggestion"));
-    expect(request?.method).toBe("POST");
-    expect(request?.url).toBe(
-      `/api/v1/projects/${PROJECT_ID}/edit-sessions/${SESSION_ID}/director-proactive-suggestion`,
-    );
-    expect(request?.body).toEqual({
-      expected_session_version: 1,
-      request_key: expect.stringMatching(/^editing-proactive:[0-9a-f-]{36}$/),
-    });
-    expect(request?.body).not.toHaveProperty("user_instruction");
-    expect(calls.some((call) => call.url.endsWith("/director-suggestion"))).toBe(false);
-  });
-
   it("marks a pending preview stale when the loaded session version changes", async () => {
     mockEditingFetch((input) => {
       const url = String(input);
@@ -944,9 +1272,7 @@ describe("EditingWorkspace", () => {
     });
     const queryClient = renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
 
@@ -976,9 +1302,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "这段表演不到位，需要补拍，时间线无法解决。" },
-    });
+    fillDirectorDraft("这段表演不到位，需要补拍，时间线无法解决。");
     fireEvent.click(screen.getByTestId("request-repair-routing"));
 
     const result = await screen.findByTestId("editing-repair-routing-result");
@@ -1005,9 +1329,7 @@ describe("EditingWorkspace", () => {
 
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "把停顿放长一点" },
-    });
+    fillDirectorDraft("把停顿放长一点");
     fireEvent.click(screen.getByTestId("request-repair-routing"));
 
     const result = await screen.findByTestId("editing-repair-routing-result");
@@ -1034,9 +1356,7 @@ describe("EditingWorkspace", () => {
       });
       renderPersistedSession();
       await screen.findByTestId("edit-session-editor");
-      fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-        target: { value: "请给建议" },
-      });
+      fillDirectorDraft("请给建议");
       fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
 
       expect(await screen.findByTestId("editing-suggestion-error")).toHaveTextContent(
@@ -1057,12 +1377,12 @@ describe("EditingWorkspace", () => {
     });
     renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
+    fillDirectorDraft("");
     const button = screen.getByTestId("request-editing-director-suggestion");
-    expect(button).toBeDisabled();
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "   \n  " },
-    });
-    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.getByTestId("editing-suggestion-error")).toHaveTextContent("请先在项目导演");
+    fillDirectorDraft("   \n  ");
+    fireEvent.click(button);
     expect(calls.some((url) => url.endsWith("/director-suggestion"))).toBe(false);
   });
 
@@ -1080,9 +1400,7 @@ describe("EditingWorkspace", () => {
     });
     const queryClient = renderPersistedSession();
     await screen.findByTestId("edit-session-editor");
-    fireEvent.change(screen.getByTestId("editing-director-suggestion-instruction"), {
-      target: { value: "调整节奏" },
-    });
+    fillDirectorDraft("调整节奏");
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     expect(await screen.findByTestId("editing-suggestion-pending")).toBeInTheDocument();
 
@@ -1165,4 +1483,118 @@ describe("EditingWorkspace", () => {
     expect(screen.queryByText("正式素材待交付")).not.toBeInTheDocument();
     expect(requestCount).toBe(2);
   });
+});
+
+it("does not offer an Asset identity where the renderer requires an audio Artifact", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const url = String(input);
+    if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession());
+    if (url.endsWith("/assets"))
+      return json([{ id: "asset-not-an-audio-artifact", kind: "audio", name: "声音设定" }]);
+    if (url.endsWith("/edit-sessions") || url.endsWith("/final-films")) return json([]);
+    return json({});
+  });
+  renderPersistedSession();
+  const control = await screen.findByTestId("clip-audio-0");
+  await waitFor(() => expect(screen.getByTestId("edit-session-editor")).toBeInTheDocument());
+  expect(within(control).queryByRole("option", { name: "声音设定" })).not.toBeInTheDocument();
+  expect(getSelectOption(screen.getByTestId("clip-audio-0"), "沿用镜头对白")).toBeInTheDocument();
+});
+
+it("saves chosen audio Artifacts and an explicit mute only through timeline Save", async () => {
+  let saved = persistedSession();
+  const patches: Array<Record<string, unknown>> = [];
+  const requests: string[] = [];
+  mockEditingFetch((input, init) => {
+    const url = String(input);
+    requests.push(url);
+    if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(saved);
+    if (url.includes("/production-history/artifacts?"))
+      return json({
+        items: [
+          {
+            id: "artifact-real-audio",
+            object_key: "audio/result.wav",
+            content_hash: "h",
+            byte_size: 16000,
+            mime_type: "audio/wav",
+            storage_state: "available",
+            duration_seconds: "2.5",
+            produced_by_run_id: null,
+            width: null,
+            height: null,
+          },
+        ],
+        next_cursor: null,
+      });
+    if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-audio" });
+    if (url.endsWith("/timeline")) {
+      const body = JSON.parse(String(init?.body));
+      patches.push(body);
+      saved = persistedSession(body.timeline, saved.version + 1);
+      return json(saved);
+    }
+    return json({});
+  });
+  renderPersistedSession();
+  await screen.findByTestId("edit-session-editor");
+  expect(requests.some((url) => url.includes("/production-history/artifacts"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "选择镜头 1 配音" }));
+  fireEvent.click(await screen.findByRole("button", { name: "使用音频 1" }));
+  expectSelectValue(screen.getByTestId("clip-audio-0"), "artifact-real-audio");
+  fireEvent.click(screen.getByText("背景音乐（可选）"));
+  fireEvent.click(screen.getByRole("button", { name: "选择背景音乐" }));
+  fireEvent.click(await screen.findByRole("button", { name: "使用音频 1" }));
+  expect(patches).toEqual([]);
+  expect(screen.getByTestId("export-final-film")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("save-edit-timeline"));
+  await waitFor(() => expect(patches).toHaveLength(1));
+  expect(patches[0]).toMatchObject({
+    expected_session_version: 1,
+    timeline: { metadata: { music_artifact_id: "artifact-real-audio" } },
+  });
+  expect(saved.timeline).toMatchObject({
+    clips: [
+      expect.objectContaining({ audio_id: "artifact-real-audio", muted: false }),
+      expect.objectContaining({ audio_id: "audio-2" }),
+    ],
+  });
+  expect(patches[0]).not.toHaveProperty("production_lineage");
+  await waitFor(() => expect(screen.getByTestId("save-edit-timeline")).toBeDisabled());
+  await selectValue(screen.getByTestId("clip-audio-0"), "__muted__");
+  expect(patches).toHaveLength(1);
+  fireEvent.click(screen.getByTestId("save-edit-timeline"));
+  await waitFor(() => expect(patches).toHaveLength(2));
+  expect(patches[1]).toMatchObject({ expected_session_version: 2 });
+  expect(saved.timeline).toMatchObject({
+    clips: [
+      expect.objectContaining({ audio_id: "", muted: true }),
+      expect.objectContaining({ audio_id: "audio-2" }),
+    ],
+  });
+  // This case renders the full editing workspace twice; keep a host-speed margin
+  // above the global 15s so a loaded CI host reports a real failure, not a timeout.
+}, 60_000);
+
+it("selects the same clip in the visual timeline, source preview and inspector without saving", async () => {
+  const writes: string[] = [];
+  mockEditingFetch((input, init) => {
+    const url = String(input);
+    if ((init?.method ?? "GET") !== "GET") writes.push(url);
+    if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession());
+    return json({});
+  });
+  renderPersistedSession();
+  await screen.findByTestId("editing-visual-track");
+  expect(screen.getByTestId("editing-track-clip-0")).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByTestId("editing-track-clip-1"));
+  expect(screen.getByTestId("editing-track-clip-1")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("editing-clip-focus-1")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getAllByTestId("edit-session-clip")[1]).toHaveAttribute("data-selected", "true");
+  expect(screen.getByLabelText("片段 2 原始视频预览")).toHaveAttribute(
+    "src",
+    `/api/v1/projects/${PROJECT_ID}/artifacts/artifact-formal-2/content`,
+  );
+  expect(screen.getByTestId("save-edit-timeline")).toBeDisabled();
+  expect(writes).toEqual([]);
 });

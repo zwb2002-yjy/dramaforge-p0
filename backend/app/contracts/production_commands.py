@@ -10,7 +10,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from app.production.reference_intents import ShotReferenceIntent
+from app.contracts.shot_reference import ShotReferenceIntent
 
 
 class ExecutionPlanBody(BaseModel):
@@ -20,7 +20,6 @@ class ExecutionPlanBody(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     semantic_intent: dict[str, JsonValue] = Field(default_factory=dict)
     mode_id: str = Field(min_length=1, max_length=120)
-    requested_model_id: str | None = None
     requested_binding_id: UUID | None = None
     accept_approximations: bool = False
     references: list[ShotReferenceIntent] = Field(default_factory=list)
@@ -29,7 +28,11 @@ class ExecutionPlanBody(BaseModel):
 
 class ExecutionBody(ExecutionPlanBody):
     plan_fingerprint: str = Field(min_length=64, max_length=64)
+    compiler_wire_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     accepted_approximations: list[str] = Field(default_factory=list)
+    planned_output_options: dict[str, JsonValue] | None = Field(
+        default=None, max_length=5, exclude_if=lambda value: value is None,
+    )
 
 
 class ExecutionReceipt(BaseModel):

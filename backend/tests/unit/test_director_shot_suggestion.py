@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from copy import deepcopy
 from decimal import Decimal
 from uuid import uuid4
 
@@ -15,22 +15,10 @@ from app.director.suggestion import (
     ShotDirectorSuggestionRequest,
     ShotDirectorSuggestionService,
 )
-from app.shared.base import Base
 from app.shared.enums import ProjectStage
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-
-@pytest.fixture
-async def session() -> AsyncGenerator[AsyncSession, None]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-    async with factory() as db_session:
-        yield db_session
-    await engine.dispose()
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def _seed(session: AsyncSession) -> tuple[User, Project, Scene, Shot]:
@@ -108,6 +96,9 @@ def _request(
 @pytest.mark.asyncio
 async def test_suggestion_reads_server_truth_and_does_not_mutate(session: AsyncSession) -> None:
     user, project, scene, shot = await _seed(session)
+    history = {"video_model_id": "old-video"}
+    shot.director_state = {**shot.director_state, "model_overrides": history}
+    await session.flush()
     result = await ShotDirectorSuggestionService(
         session, transport=DeterministicShotDirectorSuggestionTransport()
     ).suggest(
@@ -125,8 +116,10 @@ async def test_suggestion_reads_server_truth_and_does_not_mutate(session: AsyncS
     assert shot.version == 5
     assert shot.image_prompt == "A cinematic keyframe"
     assert shot.video_prompt == "A slow turn toward the window"
+    assert "model_overrides" not in result.suggested_director_state.root
     stored = (await session.execute(select(Shot).where(Shot.id == shot.id))).scalar_one()
     assert stored.version == 5
+    assert stored.director_state["model_overrides"] == history
 
 
 @pytest.mark.asyncio
@@ -275,10 +268,65 @@ async def test_nested_forbidden_field_families_fail_closed(
 
 
 @pytest.mark.asyncio
-async def test_existing_design_extensions_are_preserved_in_valid_suggestion(
+async def test_director_state_the_design_endpoint_would_reject_fails_closed(
+    session: AsyncSession,
+) -> None:
+    """A suggestion must be savable.
+
+    The suggestion service accepted any design-only state map, but the design
+    save endpoint validates the canonical shot director state.  A model that
+    emitted `continuity_constraints` as plain strings therefore produced a
+    proposal the user could accept and was then unable to save: the design PATCH
+    answered "Request validation failed" and the work was stranded in the draft.
+    """
+    user, project, scene, shot = await _seed(session)
+
+    class ShapeBrokenTransport:
+        async def generate(self, _context: ShotDirectorSuggestionContext) -> object:
+            return {
+                "base_shot_version": shot.version,
+                "suggested_image_prompt": "restrained street scene",
+                "suggested_video_prompt": "slow restrained movement",
+                "suggested_director_state": {
+                    "action": {"description": "小幅动作"},
+                    "continuity_constraints": ["身份跨镜头稳定", "造型配色一致"],
+                },
+                "change_summary": "把情绪调得更克制",
+            }
+
+    with pytest.raises(ValidationAppError) as raised:
+        await ShotDirectorSuggestionService(
+            session, transport=ShapeBrokenTransport()
+        ).suggest(
+            project_id=project.id,
+            actor=user,
+            request=_request(scene, shot),
+        )
+    assert raised.value.details["code"] == "INVALID_DIRECTOR_SUGGESTION_STATE"
+    assert shot.version == 5
+
+
+@pytest.mark.asyncio
+async def test_suggestion_carries_historical_planning_as_current_design_fields(
     session: AsyncSession,
 ) -> None:
     user, project, scene, shot = await _seed(session)
+    participations = [
+        {
+            "asset_id": str(uuid4()),
+            "asset_version_id": str(uuid4()),
+            "screen_role": "primary",
+            "importance": 75,
+            "position": "窗边",
+        }
+    ]
+    original = {
+        **shot.director_state,
+        "workflow_template_key": "single-character-monologue-v1",
+        "workflow_participations": participations,
+    }
+    shot.director_state = deepcopy(original)
+    await session.flush()
     result = await ShotDirectorSuggestionService(
         session, transport=DeterministicShotDirectorSuggestionTransport()
     ).suggest(
@@ -286,14 +334,17 @@ async def test_existing_design_extensions_are_preserved_in_valid_suggestion(
         actor=user,
         request=_request(scene, shot),
     )
-    assert result.suggested_director_state.root["workflow_template_key"] == "single-pass-v1"
-    assert result.suggested_director_state.root["framing"] == {
-        "shot_size": "medium",
-        "angle": "eye_level",
-    }
-    assert shot.version == 5
-    assert shot.image_prompt == "A cinematic keyframe"
-    assert shot.video_prompt == "A slow turn toward the window"
+    suggested = result.suggested_director_state.root
+    assert suggested["production_template_key"] == "single-character-monologue-v1"
+    assert suggested["production_participations"] == participations
+    assert suggested["production_planning_version"] == 2
+    assert "workflow_template_key" not in suggested and "workflow_participations" not in suggested
+    assert suggested["framing"] == {"shot_size": "medium", "angle": "eye_level"}
+    stored = await session.get(Shot, shot.id, populate_existing=True)
+    assert stored is not None and stored.director_state == original
+    assert stored.version == 5
+    assert stored.image_prompt == "A cinematic keyframe"
+    assert stored.video_prompt == "A slow turn toward the window"
 
 
 def test_request_rejects_canonical_design_fields() -> None:

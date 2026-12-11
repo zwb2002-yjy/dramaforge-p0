@@ -7,19 +7,58 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.contracts.production_facts import ExecutionFact, ExecutionTrackingFact
-from app.execution.models import NodeRun
+from app.access.guard import require_project_scope
+from app.contracts.production_facts import (
+    ExecutionFact,
+    ExecutionTrackingFact,
+    FlowExecutionObservation,
+)
+from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.models import GraphVersion, ProductionGraph
 from app.shared.errors import ValidationAppError
 
 
 class ProductionFacts:
     def __init__(self, session: AsyncSession) -> None:
-        # Callers establish authenticated workspace scope before constructing
-        # this reader. Explicit project/shot predicates supplement database RLS.
         self._session = session
 
+    async def flow_observation(
+        self, project_id: UUID, node_run_id: UUID,
+    ) -> FlowExecutionObservation | None:
+        require_project_scope(self._session, project_id)
+        node = await self._session.get(NodeRun, node_run_id, populate_existing=True)
+        if node is None or node.project_id != project_id:
+            return None
+        raw_segments = node.input_snapshot.get("segment_run_ids")
+        segment_ids = tuple(UUID(str(item)) for item in raw_segments) if isinstance(
+            raw_segments, list,
+        ) else ()
+        operations = (await self._session.execute(
+            select(ProviderOperation.id, ProviderOperation.status)
+            .join(NodeRun, NodeRun.id == ProviderOperation.node_run_id)
+            .where(
+                ProviderOperation.node_run_id.in_((node.id, *segment_ids)),
+                NodeRun.project_id == project_id,
+            )
+            .order_by(ProviderOperation.attempt_no, ProviderOperation.id)
+        )).all()
+        artifact = (
+            await self._session.get(Artifact, node.result_artifact_id)
+            if node.result_artifact_id else None
+        )
+        artifact_id = (
+            artifact.id if (
+                artifact is not None and artifact.project_id == project_id
+                and artifact.storage_state == "available" and artifact.deleted_at is None
+            ) else None
+        )
+        return FlowExecutionObservation(
+            node.id, node.status, node.error_code, artifact_id, segment_ids,
+            tuple((row.id, row.status) for row in operations),
+        )
+
     async def tracking(self, *, project_id: UUID, run_id: UUID) -> ExecutionTrackingFact:
+        require_project_scope(self._session, project_id)
         result = await self._session.execute(
             select(NodeRun, ProductionGraph.scope_entity_id)
             .join(GraphVersion, GraphVersion.id == NodeRun.graph_version_id)
@@ -47,6 +86,7 @@ class ProductionFacts:
     async def executions(
         self, *, project_id: UUID, shot_id: UUID, run_ids: tuple[UUID, ...],
     ) -> tuple[ExecutionFact, ...]:
+        require_project_scope(self._session, project_id)
         if not run_ids:
             raise ValidationAppError(
                 "Execution fact lookup requires a run link",

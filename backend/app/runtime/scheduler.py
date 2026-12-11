@@ -3,24 +3,34 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from redis.asyncio import Redis, from_url
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
+from app.access.work_scopes import (
+    ProjectScope,
+    list_pending_outbox_event_scopes,
+    list_queued_node_run_scopes,
+    select_node_run_scope,
+)
 from app.config import get_settings
+from app.contracts.production_film import PlannedMediaSourceProof
 from app.events.outbox import OutboxDispatcher, StreamPublisher
 from app.execution.models import GraphNode, NodeRun
-from app.shared.db import (
-    NodeRunRlsScope,
-    list_pending_outbox_event_rls_scopes,
-    list_queued_node_run_rls_scopes,
-    set_node_run_rls_context,
-    set_rls_context,
+from app.execution.scheduling import (
+    due_node_runs,
+    node_run_dispatch_generation,
+    provider_retry_delay,
 )
 from app.shared.errors import (
+    AppError,
     NodeRunAlreadyClaimedError,
     NotFoundError,
     ProviderRateLimitedError,
@@ -28,6 +38,7 @@ from app.shared.errors import (
     ProviderTaskPendingError,
     ValidationAppError,
 )
+from app.shared.production_source_evidence import SOURCE_ADMISSION_FAILURES
 
 
 def queue_scoped_job_id(
@@ -79,9 +90,20 @@ class RedisStreamPublisher(StreamPublisher):
     async def publish(self, topic: str, payload: dict[str, object]) -> str:
         try:
             client = self._client()
-            fields = {k: str(v) if not isinstance(v, str) else v for k, v in payload.items()}
-            msg_id = await client.xadd(f"dramaforge:stream:{topic}", fields)
-            self.messages.append((topic, {**payload, "_stream_id": msg_id}))
+            fields = {
+                key: (
+                    json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+                    if isinstance(value, (dict, list))
+                    else str(value)
+                )
+                for key, value in payload.items()
+            }
+            msg_id = await client.xadd(
+                f"dramaforge:stream:{topic}",
+                fields,
+                maxlen=10_000,
+                approximate=True,
+            )
             return str(msg_id)
         except Exception as exc:
             # APP_ENV=test only: allow in-memory publisher for unit tests without Redis.
@@ -109,7 +131,13 @@ class NodeRunScheduler:
         publisher: StreamPublisher | None = None,
     ) -> None:
         self._session = session
-        self._dispatcher = OutboxDispatcher(session, publisher=publisher)
+        self._dispatcher = OutboxDispatcher(
+            session,
+            publisher=publisher if publisher is not None else RedisStreamPublisher(
+                get_settings().redis_url
+            ),
+            sse_hub=None,
+        )
         self.enqueued_job_ids: list[str] = []
 
     async def dispatch_pending(
@@ -120,18 +148,14 @@ class NodeRunScheduler:
     ) -> int:
         """Claim outbox + enqueue Arq jobs for queued NodeRuns (no Adapter here)."""
         count = 0
-        event_scopes = await list_pending_outbox_event_rls_scopes(
+        event_scopes = await list_pending_outbox_event_scopes(
             self._session,
             limit=20,
             project_id=project_id,
         )
         for event_scope in event_scopes:
-            await set_rls_context(
-                self._session,
-                user_id=event_scope.user_id,
-                workspace_id=event_scope.workspace_id,
-                project_id=event_scope.project_id,
-            )
+            # Outbox delivery uses the durable event identity. A pending notice can
+            # outlive access to a project and must still leave the delivery queue.
             event = await self._dispatcher.claim_one_by_event_id(
                 event_id=event_scope.event_id,
                 worker_id=worker_id,
@@ -140,7 +164,10 @@ class NodeRunScheduler:
                 await self._session.rollback()
                 continue
             try:
-                await self._dispatcher.publish_leased(event)
+                await self._dispatcher.publish_leased(
+                    event,
+                    workspace_id=event_scope.workspace_id,
+                )
                 await self._session.commit()
                 count += 1
             except Exception as exc:  # noqa: BLE001
@@ -150,7 +177,7 @@ class NodeRunScheduler:
                 except Exception:  # noqa: BLE001
                     await self._session.rollback()
 
-        candidates = await list_queued_node_run_rls_scopes(
+        candidates = await list_queued_node_run_scopes(
             self._session,
             limit=50,
             project_id=project_id,
@@ -158,66 +185,67 @@ class NodeRunScheduler:
         )
         for run_id, node_run_scope in candidates:
             try:
-                await set_rls_context(
+                await select_access_scope(
                     self._session,
                     user_id=node_run_scope.user_id,
                     workspace_id=node_run_scope.workspace_id,
                     project_id=node_run_scope.project_id,
                 )
+                candidate = await self._session.scalar(
+                    select(NodeRun)
+                    .where(
+                        NodeRun.id == run_id,
+                        NodeRun.project_id == node_run_scope.project_id,
+                        due_node_runs(datetime.now(UTC)),
+                    )
+                    .with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
+                )
+                if candidate is None:
+                    await self._session.rollback()
+                    continue
                 job_id = await self._enqueue_node_run(run_id)
                 await self._session.commit()
                 self.enqueued_job_ids.append(job_id)
                 count += 1
             except Exception as exc:  # noqa: BLE001
                 await self._session.rollback()
-                await set_rls_context(
+                await select_access_scope(
                     self._session,
                     user_id=node_run_scope.user_id,
                     workspace_id=node_run_scope.workspace_id,
                     project_id=node_run_scope.project_id,
                 )
                 await self._mark_queue_failed(run_id, error=str(exc))
+        await self._dispatcher.pending_count()
         return count
 
-    async def enqueue_node_run_only(self, node_run_id: UUID) -> str:
-        """Write Outbox, COMMIT, then enqueue Arq. Never executes Adapter.
-
-        Order is intentional: Worker must never observe a Redis job before the
-        NodeRun/Outbox rows are durable. On enqueue failure, NodeRun is marked
-        failed with QUEUE_UNAVAILABLE (no silent 200+queued).
-        """
-        from datetime import UTC, datetime
+    async def stage_node_run_enqueue(self, run: NodeRun) -> None:
+        """Stage durable dispatch in the caller's project transaction."""
         from uuid import uuid4
 
         from app.events.models import OutboxEvent
-        from app.shared.db import set_node_run_rls_context
         from app.shared.enums import OutboxStatus
 
-        if (
-            await set_node_run_rls_context(
-                self._session,
-                node_run_id=node_run_id,
-            )
-            is None
-        ):
-            raise NotFoundError("node_run not found")
-        run = await self._session.get(NodeRun, node_run_id)
-        if run is None:
-            raise NotFoundError("node_run not found")
-        # Durable Outbox fact before Arq (NodeRun → Outbox → commit → Arq)
-        existing = await self._session.execute(
-            select(OutboxEvent).where(
+        node_run_id = run.id
+        # Durable Outbox fact before Arq (NodeRun → Outbox → commit → Arq).
+        # The lookup is pushed into SQL and served by the partial expression
+        # index, so enqueue cost stays flat as a project's history grows.
+        dispatch_generation = node_run_dispatch_generation(run)
+        existing = await self._session.scalar(
+            select(OutboxEvent.id)
+            .where(
                 OutboxEvent.project_id == run.project_id,
                 OutboxEvent.topic == "node_run.enqueue",
+                OutboxEvent.payload["node_run_id"].as_string() == str(node_run_id),
+                func.coalesce(
+                    OutboxEvent.payload["dispatch_generation"].as_string(), ""
+                )
+                == dispatch_generation,
             )
+            .limit(1)
         )
-        dispatch_generation = str((run.input_snapshot or {}).get("dispatch_generation") or "")
-        has_enqueue_event = any(
-            str((event.payload or {}).get("node_run_id")) == str(node_run_id)
-            and str((event.payload or {}).get("dispatch_generation") or "") == dispatch_generation
-            for event in existing.scalars().all()
-        )
-        if not has_enqueue_event:
+        if existing is None:
             self._session.add(
                 OutboxEvent(
                     event_id=uuid4(),
@@ -236,11 +264,35 @@ class NodeRunScheduler:
                 )
             )
         await self._session.flush()
+
+    async def enqueue_node_run_only(
+        self,
+        node_run_id: UUID,
+        *,
+        before_commit: Callable[[], Awaitable[None]] | None = None,
+    ) -> str:
+        """Write Outbox, COMMIT, then enqueue Arq. Never executes Adapter.
+
+        Order is intentional: Worker must never observe a Redis job before the
+        NodeRun/Outbox rows are durable. ``before_commit`` lets a caller add facts
+        (for example a replay audit) that must persist in the same transaction as
+        the queue transition. On enqueue failure, NodeRun is marked failed with
+        QUEUE_UNAVAILABLE (no silent 200+queued).
+        """
+        if await select_node_run_scope(self._session, node_run_id=node_run_id) is None:
+            raise NotFoundError("node_run not found")
+        run = await self._session.get(NodeRun, node_run_id)
+        if run is None:
+            raise NotFoundError("node_run not found")
+        await self.stage_node_run_enqueue(run)
+        if before_commit is not None:
+            await before_commit()
+            await self._session.flush()
         # COMMIT first — eliminate flush-then-Redis race
         await self._session.commit()
         try:
             if (
-                await set_node_run_rls_context(
+                await select_node_run_scope(
                     self._session,
                     node_run_id=node_run_id,
                 )
@@ -249,7 +301,7 @@ class NodeRunScheduler:
                 raise NotFoundError("node_run not found")
             job_id = await self._enqueue_node_run(node_run_id)
         except Exception as exc:
-            await set_node_run_rls_context(
+            await select_node_run_scope(
                 self._session,
                 node_run_id=node_run_id,
             )
@@ -261,11 +313,14 @@ class NodeRunScheduler:
         run = await self._session.get(NodeRun, node_run_id)
         if run is None:
             return
+        if (run.output_summary or {}).get("status") == "provider_pending":
+            # A Redis outage cannot turn a known remote task into a new Create.
+            # Due NodeRun/Outbox facts remain available to the next dispatcher.
+            return
         if run.status == "queued":
             run.status = "failed"
             run.error_code = "QUEUE_UNAVAILABLE"
             run.error_summary = error[:500]
-            from datetime import UTC, datetime
 
             run.finished_at = datetime.now(UTC)
             await self._session.commit()
@@ -274,8 +329,7 @@ class NodeRunScheduler:
         """Enqueue on Redis/Arq. Fail closed — never return local:* as success."""
         import asyncio
 
-        from arq import create_pool
-        from arq.connections import RedisSettings
+        from app.runtime.queue_pool import queue_pool
 
         settings = get_settings()
         run = await self._session.get(NodeRun, node_run_id)
@@ -294,49 +348,48 @@ class NodeRunScheduler:
         stable_job_id = queue_scoped_job_id(
             queue_name=queue_name,
             node_run_id=node_run_id,
-            dispatch_generation=(
-                str((getattr(run, "input_snapshot", None) or {}).get("dispatch_generation") or "")
-                or None
-                if run is not None
-                else None
-            ),
+            dispatch_generation=node_run_dispatch_generation(run) if run is not None else None,
         )
 
         async def _arq() -> str:
-            redis_settings = RedisSettings.from_dsn(settings.redis_url)
-            # Fail fast in broken/missing Redis environments (unit tests, local misconfig).
-            redis_settings.conn_timeout = 1
-            redis_settings.conn_retries = 0
-            redis_settings.conn_retry_delay = 0
-            redis = await create_pool(redis_settings)
-            try:
-                job = await redis.enqueue_job(
-                    "execute_node_run",
-                    str(node_run_id),
-                    _job_id=stable_job_id,
-                    _queue_name=queue_name,
-                )
-                if job is None:
-                    # Already enqueued with same job id — treat as success (idempotent)
-                    return stable_job_id
-                return str(job.job_id)
-            finally:
-                await redis.close()
+            redis = await queue_pool(settings.redis_url)
+            job = await redis.enqueue_job(
+                "execute_node_run",
+                str(node_run_id),
+                _job_id=stable_job_id,
+                _queue_name=queue_name,
+            )
+            if job is None:
+                return stable_job_id
+            return str(job.job_id)
 
         try:
             return await asyncio.wait_for(_arq(), timeout=8.0)
         except Exception as exc:
             raise ValidationAppError(
                 f"QUEUE_UNAVAILABLE: Redis/Arq enqueue failed ({type(exc).__name__}: {exc}). "
-                "NodeRun marked failed; start Redis + workers (docker compose up -d)."
+                "Start Redis + workers (docker compose up -d)."
             ) from exc
 
 
 class WorkerRuntime:
     """Worker-side poller: executes queued NodeRuns via product_path (Adapter OK here)."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self, session: AsyncSession, *,
+        before_planned_dispatch: (
+            Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
+        ) = None,
+    ) -> None:
         self._session = session
+        self._before_planned_dispatch = before_planned_dispatch or self._unconfigured_dispatch
+
+    @staticmethod
+    async def _unconfigured_dispatch(_session: AsyncSession, _run: NodeRun) -> None:
+        raise ValidationAppError(
+            "新制作请求缺少可用的授权检查。",
+            details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
+        )
 
     async def _rollback_if_active(self) -> None:
         """Clear only an active transaction; do not expire committed ORM state."""
@@ -347,6 +400,21 @@ class WorkerRuntime:
         """Close a transaction opened while inspecting a terminal run."""
         if self._session.in_transaction():
             await self._session.commit()
+
+    async def _defer_rejected_create(self, run_id: UUID, error: ProviderRateLimitedError) -> None:
+        await self._rollback_if_active()
+        if await select_node_run_scope(self._session, node_run_id=run_id) is None:
+            return
+        run = await self._session.get(NodeRun, run_id)
+        if run is not None and run.status == "running":
+            run.status, run.started_at = "queued", None
+            run.next_attempt_at = datetime.now(UTC) + timedelta(
+                seconds=provider_retry_delay(
+                    error.details.get("retry_after_seconds"),
+                    now=datetime.now(UTC),
+                )
+            )
+        await self._commit_if_active()
 
     async def process_queued(self, *, limit: int = 20) -> int:
         from app.execution.composite_media import composite_inputs_pending
@@ -359,16 +427,16 @@ class WorkerRuntime:
             fail_run_for_dependency,
         )
 
-        candidates = await list_queued_node_run_rls_scopes(self._session, limit=limit)
+        candidates = await list_queued_node_run_scopes(self._session, limit=limit)
         n = 0
         deferred = candidates
         while deferred:
-            next_deferred: list[tuple[UUID, NodeRunRlsScope]] = []
+            next_deferred: list[tuple[UUID, ProjectScope]] = []
             progressed = False
             for run_id, scope in deferred:
                 current: NodeRun | None = None
                 try:
-                    await set_rls_context(
+                    await select_access_scope(
                         self._session,
                         user_id=scope.user_id,
                         workspace_id=scope.workspace_id,
@@ -378,6 +446,10 @@ class WorkerRuntime:
                     if current is None:
                         continue
                     if current.status == "cancelled":
+                        # Do not carry this candidate's read transaction into the
+                        # next iteration: a long loop must not keep an idle
+                        # transaction (and its snapshot/locks) open.
+                        await self._rollback_if_active()
                         progressed = True
                         continue
                     dependency = await evaluate_required_dependencies(self._session, run=current)
@@ -403,6 +475,7 @@ class WorkerRuntime:
                         self._session,
                         node_run_id=run_id,
                         already_claimed=True,
+                        before_planned_dispatch=self._before_planned_dispatch,
                     )
                     await self._session.commit()
                     progressed = True
@@ -416,17 +489,8 @@ class WorkerRuntime:
                 except ProviderTaskCancelledError:
                     await self._commit_if_active()
                     progressed = True
-                except ProviderRateLimitedError:
-                    await self._rollback_if_active()
-                    # Requeue the claimed run so a later dispatch retries after
-                    # Retry-After (plan §11.2: 429 follows Retry-After).
-                    if await set_node_run_rls_context(self._session, node_run_id=run_id) is None:
-                        continue
-                    current = await self._session.get(NodeRun, run_id)
-                    if current is not None and current.status == "running":
-                        current.status = "queued"
-                        await self._session.flush()
-                        await self._commit_if_active()
+                except ProviderRateLimitedError as exc:
+                    await self._defer_rejected_create(run_id, exc)
                     next_deferred.append((run_id, scope))
                     continue
                 except Exception as exc:  # noqa: BLE001
@@ -438,14 +502,18 @@ class WorkerRuntime:
                         await self._commit_if_active()
                     else:
                         await self._rollback_if_active()
-                    if await set_node_run_rls_context(self._session, node_run_id=run_id) is None:
+                    if await select_node_run_scope(self._session, node_run_id=run_id) is None:
                         continue
                     current = await self._session.get(NodeRun, run_id)
                     if current is not None and current.status in {"queued", "running"}:
                         current.status = "failed"
-                        current.error_code = getattr(exc, "code", None) or "NODE_EXECUTION_FAILED"
+                        detail = exc.details.get("code") if isinstance(exc, AppError) else None
+                        current.error_code = (
+                            detail
+                            if isinstance(detail, str) and detail in SOURCE_ADMISSION_FAILURES
+                            else getattr(exc, "code", None) or "NODE_EXECUTION_FAILED"
+                        )
                         current.error_summary = str(exc)[:500]
-                        from datetime import UTC, datetime
 
                         current.finished_at = datetime.now(UTC)
                         await self._session.flush()
@@ -467,7 +535,7 @@ class WorkerRuntime:
             fail_run_for_dependency,
         )
 
-        if await set_node_run_rls_context(self._session, node_run_id=node_run_id) is None:
+        if await select_node_run_scope(self._session, node_run_id=node_run_id) is None:
             raise NotFoundError("node_run not found")
         current = await self._session.get(NodeRun, node_run_id)
         if current is None:
@@ -495,6 +563,7 @@ class WorkerRuntime:
                 self._session,
                 node_run_id=node_run_id,
                 already_claimed=True,
+                before_planned_dispatch=self._before_planned_dispatch,
             )
         except ProviderTaskPendingError:
             await self._rollback_if_active()
@@ -502,5 +571,8 @@ class WorkerRuntime:
         except ProviderTaskCancelledError:
             await self._commit_if_active()
             return True
+        except ProviderRateLimitedError as exc:
+            await self._defer_rejected_create(node_run_id, exc)
+            return False
         await self._session.commit()
         return True

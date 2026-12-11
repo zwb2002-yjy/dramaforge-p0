@@ -1,12 +1,20 @@
-"""Shared PostgreSQL reachability helpers for host and container test runs."""
+"""Shared PostgreSQL reachability and isolated database fixtures for integration tests."""
 
 from __future__ import annotations
 
 import os
 import socket
+import subprocess
+import sys
+from collections.abc import AsyncGenerator
+from pathlib import Path
 from urllib.parse import urlsplit
 
+import asyncpg
+import pytest
+from app.storage.minio_store import reset_object_store_for_tests
 from sqlalchemy import create_engine, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 def sync_url(url: str) -> str:
@@ -94,34 +102,6 @@ def alembic_head() -> str:
     return head
 
 
-def alembic_ancestor(steps: int) -> str:
-    """Revision ``steps`` ancestors before the current head (0 == head)."""
-    script = _alembic_script()
-    revision = alembic_head()
-    for _ in range(steps):
-        parent = script.get_revision(revision).down_revision
-        if parent is None:
-            raise AssertionError("migration chain is shorter than the requested ancestor")
-        # A merge revision has several parents; follow the first deterministically.
-        revision = parent.split(",")[0] if isinstance(parent, str) else parent[0]
-    return revision
-
-
-def alembic_parent(revision: str) -> str:
-    """The revision immediately before ``revision``.
-
-    Downgrade targets must be named by the revision a migration actually sits on
-    top of. Counting steps back from the head looks equivalent but silently
-    retargets itself every time a later migration is added, which makes a
-    downgrade assertion pass or fail for the wrong reason.
-    """
-    script = _alembic_script()
-    parent = script.get_revision(revision).down_revision
-    if parent is None:
-        raise AssertionError(f"revision {revision} has no parent")
-    return parent.split(",")[0] if isinstance(parent, str) else parent[0]
-
-
 def _alembic_script():
     from pathlib import Path
 
@@ -132,3 +112,87 @@ def _alembic_script():
     config = Config(str(backend / "alembic.ini"))
     config.set_main_option("script_location", str(backend / "alembic"))
     return ScriptDirectory.from_config(config)
+
+
+@pytest.fixture
+async def pg_session() -> AsyncGenerator[AsyncSession, None]:
+    reset_object_store_for_tests()
+    engine = create_async_engine(database_url(), pool_pre_ping=True)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        try:
+            yield session
+        finally:
+            await session.rollback()
+    await engine.dispose()
+    reset_object_store_for_tests()
+
+
+BACKEND = Path(__file__).resolve().parents[2]
+DB_USER = os.environ.get("TEST_PG_USER", "dramaforge")
+DB_PASSWORD = os.environ.get("TEST_PG_PASSWORD", "dramaforge")
+
+
+def _admin_url() -> str:
+    host, port = env_target()
+    return os.environ.get(
+        "TEST_PG_ADMIN_URL",
+        f"postgresql://{DB_USER}:{DB_PASSWORD}@{host}:{port}/postgres",
+    )
+
+
+def _sync_url(dbname: str) -> str:
+    host, port = env_target()
+    return f"postgresql+psycopg://{DB_USER}:{DB_PASSWORD}@{host}:{port}/{dbname}"
+
+
+def _async_url(dbname: str) -> str:
+    host, port = env_target()
+    return f"postgresql+asyncpg://{DB_USER}:{DB_PASSWORD}@{host}:{port}/{dbname}"
+
+
+def _pg_available() -> bool:
+    try:
+        engine = create_engine(_sync_url("dramaforge"), connect_args={"connect_timeout": 2})
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        engine.dispose()
+        return True
+    except Exception:
+        return False
+
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("TEST_PG_ENABLED") != "1" or not _pg_available(),
+    reason="requires the explicitly configured isolated PostgreSQL quality target",
+)
+
+
+async def _create_database(name: str) -> None:
+    connection = await asyncpg.connect(_admin_url())
+    try:
+        await connection.execute(f'CREATE DATABASE "{name}"')
+    finally:
+        await connection.close()
+
+
+async def _drop_database(name: str) -> None:
+    connection = await asyncpg.connect(_admin_url())
+    try:
+        await connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    finally:
+        await connection.close()
+
+
+def _alembic(dbname: str) -> None:
+    env = os.environ.copy()
+    env["DATABASE_URL"] = _async_url(dbname)
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=BACKEND,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

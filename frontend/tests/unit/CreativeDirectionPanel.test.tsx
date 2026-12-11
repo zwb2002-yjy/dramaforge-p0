@@ -1,0 +1,1094 @@
+import { ProductionFactsSse } from "../../src/components/sse/ProductionFactsSse";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
+import { UiProvider } from "../../src/components/ui";
+import { StudioSelection } from "../../src/components/workstation/StudioSelection";
+import { CreativeDirectionPanel } from "../../src/features/script/CreativeDirectionPanel";
+
+const PROJECT = "11111111-1111-4111-8111-111111111111";
+
+function json(body: unknown, status = 200) {
+  return Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
+}
+
+function renderPanel(withWorkspaceStream = false) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <UiProvider>
+      <QueryClientProvider client={client}>
+        {withWorkspaceStream && <ProductionFactsSse workspaceId="studio" />}
+        <CreativeDirectionPanel projectId={PROJECT} />
+      </QueryClientProvider>
+    </UiProvider>,
+  );
+}
+
+async function openDirectionTool() {
+  fireEvent.click(screen.getByRole("button", { name: "创意助手工具" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "创作方向" }));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+});
+
+describe("CreativeDirectionPanel", () => {
+  it("discloses active and expired discussion memory and reports forgotten entries", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/threads")) return json(thread);
+        if (path.endsWith("/threads/thread")) {
+          return json({
+            ...thread,
+            messages: [],
+            offset: 0,
+            limit: 20,
+            total: 0,
+            has_more: false,
+            has_previous: false,
+            memory: {
+              items: [
+                { id: "a", status: "active", quotes: ["保留拱洞"], evidence_message_ids: ["m1"] },
+                {
+                  id: "b",
+                  status: "stale",
+                  quotes: ["原镜头用广角"],
+                  evidence_message_ids: ["m2"],
+                },
+              ],
+              forgotten_in_last_update: 1,
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: /^对话记忆$/ }));
+    expect(screen.getByText("保留拱洞")).toBeVisible();
+    expect(screen.getByText("已过期，仅供回顾。", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("上次更新已忘记 1 条记忆。")).toBeInTheDocument();
+  });
+
+  it("saves and removes a versioned personal creative skill on explicit clicks", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const quote = "喜欢低饱和画面";
+    const preferenceId = "a".repeat(64);
+    let skill: {
+      version: number;
+      status: string;
+      quotes: string[];
+      source_preference_id?: string;
+    } | null = null;
+    const mutations: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (url.pathname.endsWith("/threads")) return json(thread);
+        if (url.pathname.endsWith("/personal-creative-skill")) {
+          mutations.push([init?.method, init?.body, url.searchParams.get("expected_version")]);
+          skill =
+            init?.method === "PUT"
+              ? {
+                  version: 1,
+                  status: "active",
+                  quotes: [quote],
+                  source_preference_id: preferenceId,
+                }
+              : { version: 2, status: "removed", quotes: [] };
+          return json(skill);
+        }
+        if (url.pathname.endsWith("/threads/thread")) {
+          return json({
+            ...thread,
+            messages: [],
+            offset: 0,
+            limit: 20,
+            total: 0,
+            has_more: false,
+            has_previous: false,
+            personal_creative_skill: skill,
+            memory: {
+              items: [
+                {
+                  id: preferenceId,
+                  status: "active",
+                  quotes: [quote],
+                  evidence_message_ids: ["m1"],
+                  personal_skill_eligible: true,
+                },
+              ],
+              forgotten_in_last_update: 0,
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "对话记忆" }));
+    expect(mutations).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "保存为项目个人创作技能" }));
+    expect(await screen.findByText(/个人创作技能 · 第 1 版/)).toBeVisible();
+    expect(mutations[0]).toEqual([
+      "PUT",
+      JSON.stringify({
+        source_thread_id: thread.id,
+        source_preference_id: preferenceId,
+        expected_version: 0,
+      }),
+      null,
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "移除个人创作技能" }));
+    await waitFor(() =>
+      expect(screen.queryByText(/个人创作技能 · 第 1 版/)).not.toBeInTheDocument(),
+    );
+    expect(mutations[1]).toEqual(["DELETE", undefined, "1"]);
+  });
+
+  it("keeps the transcript at the newest message while content grows and leaves it alone otherwise", async () => {
+    const observers: ManualResizeObserver[] = [];
+    class ManualResizeObserver implements ResizeObserver {
+      readonly targets = new Set<Element>();
+      readonly callback: ResizeObserverCallback;
+      disconnected = false;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.disconnected = true;
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", ManualResizeObserver);
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const messages = [{ id: "first", role: "assistant", content: "已有对话", turn_id: null }];
+    const page = {
+      ...thread,
+      messages,
+      offset: 0,
+      limit: 20,
+      total: 1,
+      has_more: false,
+      has_previous: false,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/threads")) return json(thread);
+        return json(page);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const player: { current: HTMLVideoElement | null } = { current: null };
+    const show = vi.fn();
+    const view = (id: string, video = false) => (
+      <UiProvider>
+        <QueryClientProvider client={client}>
+          <StudioSelection.Provider
+            value={{
+              media: {
+                id,
+                shotId: id,
+                url: `/fixture/${id}`,
+                video,
+                player,
+                contentHash: "a".repeat(64),
+              },
+              attachment: null,
+              showAttachment: show,
+              show,
+            }}
+          >
+            <CreativeDirectionPanel projectId={PROJECT} />
+          </StudioSelection.Provider>
+        </QueryClientProvider>
+      </UiProvider>
+    );
+    const rendered = render(view("image-one"));
+    await screen.findByText("已有对话");
+    const log = screen.getByRole("log", { name: "项目对话记录" });
+    let contentHeight = 600;
+    let viewportHeight = 200;
+    let scrollTop = 0;
+    Object.defineProperties(log, {
+      scrollHeight: { configurable: true, get: () => contentHeight },
+      clientHeight: { configurable: true, get: () => viewportHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      },
+    });
+    rendered.rerender(view("image-two"));
+    expect(screen.getByRole("img", { name: "当前选中的画面" })).toHaveAttribute(
+      "src",
+      "/fixture/image-two",
+    );
+    // Selecting same-size media must not move the transcript the user is reading.
+    expect(log.scrollTop).toBe(0);
+    // jsdom reports no layout, so geometry can only arrive through observer entries.
+    // The tracked content element is the one the transcript observes beside the log.
+    const observer = observers.find((item) => item.targets.size === 2 && item.targets.has(log))!;
+    const content = [...observer.targets].find((target) => target !== log)!;
+    const resize = (nextContent: number, nextViewport = viewportHeight) => {
+      contentHeight = nextContent;
+      viewportHeight = nextViewport;
+      const entries = [
+        { target: log, height: viewportHeight },
+        { target: content, height: contentHeight },
+      ].map(
+        ({ target, height }) =>
+          ({
+            target,
+            contentRect: {
+              x: 0,
+              y: 0,
+              top: 0,
+              left: 0,
+              right: 300,
+              bottom: height,
+              width: 300,
+              height,
+              toJSON: () => ({ width: 300, height }),
+            },
+            borderBoxSize: [{ inlineSize: 300, blockSize: height }],
+            contentBoxSize: [{ inlineSize: 300, blockSize: height }],
+            devicePixelContentBoxSize: [{ inlineSize: 300, blockSize: height }],
+          }) satisfies ResizeObserverEntry,
+      );
+      act(() => observer.callback(entries, observer));
+    };
+    resize(600);
+    expect(log.scrollTop).toBe(400);
+    rendered.rerender(view("video-three", true));
+    resize(600); // The same size again: a media selection render leaves the position alone.
+    expect(log.scrollTop).toBe(400);
+    resize(800); // A loaded media/context block genuinely changes the content's height.
+    expect(log.scrollTop).toBe(600);
+    fireEvent.wheel(log, { deltaY: -100 });
+    log.scrollTop = 120;
+    fireEvent.scroll(log);
+    act(() => {
+      client.setQueryData(["direction-thread", PROJECT, thread.id], {
+        ...page,
+        messages: [...messages, { id: "late", role: "assistant", content: "晚到的回复" }],
+        total: 2,
+      });
+    });
+    await screen.findByText("晚到的回复");
+    resize(1000);
+    resize(1000, 150);
+    // Reading older messages keeps its place even though the content keeps growing.
+    expect(log.scrollTop).toBe(120);
+    log.scrollTop = 850;
+    fireEvent.scroll(log); // Returning to the bottom resumes following real size changes.
+    resize(1200);
+    expect(log.scrollTop).toBe(1050);
+    resize(1200, 250);
+    expect(log.scrollTop).toBe(950);
+    rendered.unmount();
+    // No observable alternative in jsdom: a live observer would keep writing to the
+    // detached list after the panel is gone.
+    expect(observer.disconnected).toBe(true);
+  });
+
+  it.each([false, true])(
+    "preserves the input after a context failure and prioritizes unknown submission=%s",
+    async (unknownSubmission) => {
+      const messages: Array<Record<string, unknown>> = [];
+      const writes: string[] = [];
+      const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input), "http://local.test");
+          if (init?.method === "POST") writes.push(url.pathname);
+          if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+          if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+          if (url.pathname.endsWith("/threads"))
+            return json(init?.method === "POST" ? thread : null);
+          if (url.pathname.endsWith("/threads/thread/messages")) {
+            const body = JSON.parse(String(init?.body));
+            messages.push(body);
+            return json(
+              {
+                thread_id: thread.id,
+                turn_id: "turn",
+                request_key: body.request_key,
+                status: "queued",
+              },
+              202,
+            );
+          }
+          if (url.pathname.endsWith("/requests"))
+            return json({
+              acceptance: { request_key: messages.at(-1)?.request_key },
+              turn: {
+                status: "failed",
+                stop_reason: "context_limit",
+                transport_status: unknownSubmission ? "unknown_submission" : "succeeded",
+              },
+            });
+          return json({ ...thread, messages: [] });
+        }),
+      );
+      renderPanel();
+      const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+      fireEvent.change(composer, { target: { value: "保留古桥的完整历史依据" } });
+      fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+      await screen.findByText(
+        unknownSubmission ? /模型还没有返回确定结果/ : /请聚焦一个场景或镜头/,
+      );
+      expect(composer).toHaveValue(unknownSubmission ? "" : "保留古桥的完整历史依据");
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        content: "保留古桥的完整历史依据",
+        intent: "conversation",
+      });
+      expect(writes).toEqual([
+        `/api/v1/projects/${PROJECT}/director/threads`,
+        `/api/v1/projects/${PROJECT}/director/threads/thread/messages`,
+      ]);
+      if (unknownSubmission)
+        expect(screen.queryByText(/请聚焦一个场景或镜头/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("continues an unfinished plan in the same goal without confirming or creating another goal", async () => {
+    const messages: Array<Record<string, unknown>> = [];
+    const writes: string[] = [];
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const goal = {
+      id: "goal",
+      project_id: PROJECT,
+      source_thread_id: thread.id,
+      goal: "两集灯会短片",
+      status: "planning",
+      desired_state: "run",
+      current_plan_id: null,
+      revision: 4,
+      available_actions: [],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (init?.method === "POST") writes.push(url.pathname);
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (url.pathname.endsWith("/threads")) return json(init?.method === "POST" ? thread : null);
+        if (url.pathname.endsWith("/threads/thread/messages")) {
+          const body = JSON.parse(String(init?.body));
+          messages.push(body);
+          return json(
+            {
+              thread_id: thread.id,
+              turn_id: `turn-${messages.length}`,
+              master_run_id: goal.id,
+              request_key: body.request_key,
+              accepted_revision: 1,
+              status: "queued",
+            },
+            202,
+          );
+        }
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: { request_key: messages.at(-1)?.request_key },
+            turn: { status: "awaiting_user", transport_status: "succeeded" },
+          });
+        if (url.pathname.endsWith("/master-runs/goal")) return json(goal);
+        if (url.pathname.endsWith("/plans")) return json([]);
+        return json({ ...thread, messages: [] });
+      }),
+    );
+    renderPanel();
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "两集灯会短片" } });
+    fireEvent.click(screen.getByRole("button", { name: "制定完整制作方案" }));
+    const continuePlan = await screen.findByRole("button", { name: "按这条要求继续制定方案" });
+    await waitFor(() => expect(composer).toHaveValue(""));
+    fireEvent.change(composer, { target: { value: "每集五秒，先讲扎灯再讲游灯" } });
+    fireEvent.click(continuePlan);
+    await waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages[0].intent).toBe("create_goal");
+    expect(messages[1]).toMatchObject({
+      intent: "revise_goal",
+      master_run_id: goal.id,
+      expected_run_revision: 4,
+      content: "每集五秒，先讲扎灯再讲游灯",
+    });
+    expect(messages[1].request_key).not.toBe(messages[0].request_key);
+    expect(writes).toEqual([
+      `/api/v1/projects/${PROJECT}/director/threads`,
+      `/api/v1/projects/${PROJECT}/director/threads/thread/messages`,
+      `/api/v1/projects/${PROJECT}/director/threads/thread/messages`,
+    ]);
+  });
+
+  it("sends an explicit interjection to the current turn and keeps one acceptance", async () => {
+    setSelectedWorkspaceId("studio");
+    const writes: Array<{ target: string; body: Record<string, unknown> }> = [];
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    let firstKey = "";
+    let commandContent = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (url.includes("/threads?")) return json(thread);
+        if (url.endsWith("/threads/thread/messages")) {
+          const body = JSON.parse(String(init?.body));
+          firstKey = body.request_key;
+          writes.push({ target: "new-turn", body });
+          return json({ thread_id: "thread", turn_id: "turn-1", request_key: firstKey }, 202);
+        }
+        if (url.endsWith("/agent/turns/turn-1/interjections")) {
+          const body = JSON.parse(String(init?.body));
+          expect((init?.headers as Record<string, string>)["X-Workspace-Id"]).toBe("studio");
+          commandContent = body.content;
+          writes.push({ target: "turn-1", body });
+          return json(
+            { turn_id: "turn-1", message_id: "command", sequence: 1, consumed: false },
+            202,
+          );
+        }
+        if (url.includes("/requests?")) {
+          return json({
+            acceptance: { thread_id: "thread", turn_id: "turn-1", request_key: firstKey },
+            turn: { turn_id: "turn-1", thread_id: "thread", status: "thinking", version: 2 },
+          });
+        }
+        return json({
+          ...thread,
+          messages: commandContent
+            ? [
+                {
+                  id: "command",
+                  role: "user",
+                  turn_id: "turn-1",
+                  content: commandContent,
+                  interjection_status: "pending",
+                },
+              ]
+            : [],
+        });
+      }),
+    );
+    const panel = renderPanel();
+    try {
+      const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+      fireEvent.change(composer, { target: { value: "先制定灯会故事" } });
+      fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+      const interject = await screen.findByRole("button", { name: "在本轮插话" });
+      fireEvent.change(composer, { target: { value: "补充一下，只用一个人物" } });
+      fireEvent.click(interject);
+      expect(await screen.findByText("运行中插话 · 等待导演读取")).toBeVisible();
+      expect(composer).toHaveValue("");
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toMatchObject({
+        target: "new-turn",
+        body: { content: "先制定灯会故事", intent: "conversation" },
+      });
+      expect(writes[1]).toMatchObject({
+        target: "turn-1",
+        body: {
+          content: "补充一下，只用一个人物",
+          thread_id: "thread",
+        },
+      });
+      expect(writes[1].body.request_key).not.toBe(firstKey);
+    } finally {
+      panel.unmount();
+      setSelectedWorkspaceId(null);
+    }
+  });
+
+  it("compares the director's alternatives and saves only after the owner chooses and confirms", async () => {
+    const options = [
+      { direction: "观察扎灯工序", reason: "由动作串起时间", cultural_basis: "合成访谈记录" },
+      {
+        direction: "从孩子视角游灯市",
+        reason: "视角相对集中",
+        cultural_basis: "灯市布置待核实，人物为虚构",
+      },
+    ];
+    const content = options
+      .map((o) => `方向：${o.direction}\n理由：${o.reason}\n文化依据：${o.cultural_basis}`)
+      .join("\n\n");
+    const posts: unknown[] = [];
+    let saved: Record<string, unknown> = {
+      profile_version: 3,
+      direction: "已有方向",
+      comparison: null,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+        if (url.includes("/threads?"))
+          return json({ id: "thread", scope_type: "project", scope_entity_id: PROJECT });
+        if (url.includes("/threads/thread?"))
+          return json({
+            messages: [
+              {
+                id: "response",
+                role: "assistant",
+                content,
+                knowledge_ref: {
+                  reference_id: "project-reference",
+                  revision_id: "fixed-knowledge-version",
+                  content_hash: "1".repeat(64),
+                },
+              },
+            ],
+          });
+        if (url.endsWith("/creative-direction") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body));
+          posts.push(body);
+          saved = { profile_version: 4, direction: body.direction, comparison: body.comparison };
+        }
+        return json(saved);
+      }),
+    );
+    const first = renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "比较这组方向" }));
+    expect(await screen.findByLabelText("方向 2 · 文化依据或待核实之处")).toHaveValue(
+      options[1].cultural_basis,
+    );
+    expect(screen.getByLabelText("创作方向")).toHaveValue("已有方向");
+    fireEvent.click(screen.getByRole("button", { name: "选方向 2 为草稿" }));
+    expect(screen.getByLabelText("创作方向")).toHaveValue(options[1].direction);
+    expect(posts).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "保存创作方向" }));
+    await waitFor(() =>
+      expect(posts).toEqual([
+        {
+          expected_profile_version: 3,
+          direction: options[1].direction,
+          comparison: { options, selected_index: 1, source_message_id: "response" },
+        },
+      ]),
+    );
+    first.unmount();
+    renderPanel();
+    await openDirectionTool();
+    fireEvent.click(await screen.findByRole("button", { name: "比较故事方向" }));
+    expect(await screen.findByRole("group", { name: "方向 2（已选）" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看原讨论与依据" }));
+    expect(await screen.findByText("知识版本 · fixed-knowledge-version")).toBeInTheDocument();
+    expect(screen.getByLabelText("方向 1 · 叙事理由")).toHaveValue(options[0].reason);
+    fireEvent.change(screen.getByLabelText("方向 1 · 叙事理由"), { target: { value: "" } });
+    expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();
+    expect(posts).toHaveLength(1);
+  });
+  it("loads and saves the direction with the profile version", async () => {
+    const posts: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-test" });
+        if (init?.method === "POST") {
+          posts.push({ url, body: JSON.parse(String(init.body)) });
+          return json({ profile_version: 3, direction: "明代江南，克制含蓄。" });
+        }
+        return json({ profile_version: 2, direction: "旧方向" });
+      }),
+    );
+    renderPanel();
+    await openDirectionTool();
+    const textarea = await screen.findByLabelText("创作方向");
+    await waitFor(() => expect(textarea).toHaveValue("旧方向"));
+    fireEvent.change(textarea, { target: { value: "明代江南，克制含蓄。" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存创作方向" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]?.body).toEqual({
+      expected_profile_version: 2,
+      direction: "明代江南，克制含蓄。",
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("创作方向已保存。");
+  });
+
+  it("opens only on send, preserves newer typing, and restores replies in a fresh tab by reading", async () => {
+    const THREAD = "66666666-6666-4666-8666-666666666666";
+    const ref = { id: THREAD, scope_type: "project", scope_entity_id: PROJECT };
+    const assistant = "以石桥与灯火为对景。";
+    const posts: string[] = [];
+    let opened = false,
+      completed = false;
+    let finish!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+        if (init?.method === "POST") posts.push(url.pathname);
+        if (url.pathname.endsWith("/director/threads")) {
+          if (init?.method === "POST") opened = true;
+          else expect(url.searchParams.get("scope_entity_id")).toBe(PROJECT);
+          return json(opened ? ref : null);
+        }
+        if (url.pathname.endsWith("/messages")) {
+          expect(JSON.parse(String(init?.body))).toMatchObject({
+            content: "请解释画面",
+            intent: "conversation",
+          });
+          await new Promise<void>((r) => {
+            finish = r;
+          });
+          completed = true;
+          return json(
+            {
+              thread_id: THREAD,
+              turn_id: "turn",
+              request_key: JSON.parse(String(init?.body)).request_key,
+              status: "queued",
+            },
+            202,
+          );
+        }
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: {
+              thread_id: THREAD,
+              turn_id: "turn",
+              request_key: url.searchParams.get("request_key"),
+            },
+            turn: { turn_id: "turn", status: "completed", transport_status: "succeeded" },
+          });
+        if (url.pathname.endsWith(THREAD))
+          return json({
+            ...ref,
+            messages: completed
+              ? [{ id: "answer", turn_id: "turn", role: "assistant", content: assistant }]
+              : [],
+          });
+        return json({ profile_version: 1, direction: "" });
+      }),
+    );
+    const first = renderPanel();
+    const input = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(input, { target: { value: "请解释画面" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(posts).toHaveLength(0);
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(posts).toHaveLength(2));
+    fireEvent.change(input, { target: { value: "下一条意见" } });
+    finish();
+    expect(await screen.findByText(assistant)).toBeTruthy();
+    expect(input).toHaveValue("下一条意见");
+    fireEvent.click(screen.getByRole("button", { name: "回复操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "采用为方向草稿" }));
+    await waitFor(() => expect(screen.getByLabelText("创作方向")).toHaveValue(assistant));
+    first.unmount();
+    sessionStorage.clear();
+    renderPanel();
+    expect(await screen.findByText(assistant)).toBeTruthy();
+    expect(posts).toHaveLength(2);
+  });
+
+  it("points model configuration refusals to the project and keeps the composer usable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+        if (url.endsWith("/messages"))
+          return json(
+            {
+              title: "model unavailable",
+              details: { code: "MODEL_PROFILE_NO_AVAILABLE_MODEL", request_accepted: false },
+            },
+            422,
+          );
+        if (url.endsWith("/director/threads"))
+          return json({ id: "thread", scope_type: "project", scope_entity_id: PROJECT });
+        if (url.includes("/threads?")) return json(null);
+        return json({ messages: [] });
+      }),
+    );
+    renderPanel();
+    const input = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(input, { target: { value: "给灯会一个开场" } });
+    const send = screen.getByRole("button", { name: "发送给导演" });
+    fireEvent.click(send);
+    expect(await screen.findByRole("link", { name: "配置项目模型" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(PROJECT),
+    );
+    expect(send).toBeEnabled();
+    expect(input).toHaveValue("给灯会一个开场");
+  });
+
+  it("observes an ambiguous submission without replay and reuses its key on explicit retry", async () => {
+    const keys: string[] = [];
+    const thread = {
+      id: "original",
+      scope_type: "project",
+      scope_entity_id: PROJECT,
+      messages: [],
+    };
+    let completed = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+        if (url.endsWith("/messages")) {
+          keys.push(JSON.parse(String(init?.body)).request_key);
+          if (keys.length === 1) throw new TypeError("连接中断");
+          completed = true;
+          return json({ thread_id: thread.id, request_key: keys[0], status: "queued" }, 202);
+        }
+        if (url.includes("/requests?"))
+          return completed
+            ? json({ turn: { status: "completed", transport_status: "succeeded" } })
+            : json({ code: "AGENT_REQUEST_NOT_FOUND" }, 404);
+        return json(thread);
+      }),
+    );
+    renderPanel();
+    fireEvent.change(screen.getByRole("textbox", { name: "给导演的想法" }), {
+      target: { value: "草稿" },
+    });
+    const send = screen.getByRole("button", { name: "发送给导演" });
+    fireEvent.click(send);
+    const retry = await screen.findByRole("button", { name: "继续发送原消息" });
+    expect(keys).toHaveLength(1);
+    expect(send).toBeDisabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(keys).toEqual([keys[0], keys[0]]));
+  });
+
+  it("restores the user's draft when settings navigation reloads before account discovery", async () => {
+    setSelectedWorkspaceId("workspace-1");
+    const key = `df.project.director.${PROJECT}.user-1.workspace-1.draft`;
+    sessionStorage.setItem(key, "走过石桥");
+    let authorize!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) {
+          await new Promise<void>((r) => {
+            authorize = r;
+          });
+          return json({ id: "user-1" });
+        }
+        if (url.includes("/threads?")) return json(null);
+        return json({ messages: [] });
+      }),
+    );
+    renderPanel();
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    expect(composer).toHaveValue("");
+    expect(sessionStorage.getItem(key)).toBe("走过石桥");
+    authorize();
+    await waitFor(() => expect(composer).toHaveValue("走过石桥"));
+    fireEvent.change(composer, { target: { value: "走过石桥，看见灯会" } });
+    await waitFor(() => expect(sessionStorage.getItem(key)).toBe("走过石桥，看见灯会"));
+    setSelectedWorkspaceId(null);
+  });
+
+  it("keeps the save button disabled for a blank direction", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => json({ profile_version: 1, direction: "" })),
+    );
+    renderPanel();
+    await openDirectionTool();
+    const button = await screen.findByRole("button", { name: "保存创作方向" });
+    expect(button).toBeDisabled();
+  });
+
+  it("places the director's suggested next step in the composer without submitting it", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const next = "继续核对第二场的镜头";
+    const writes: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (init?.method === "POST") writes.push(url.pathname);
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/threads")) return json(thread);
+        if (url.pathname.endsWith("/director/turns/turn"))
+          return json({
+            id: "turn",
+            thread_id: thread.id,
+            request_key: "key",
+            turn_kind: "agent",
+            status: "completed",
+          });
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: { thread_id: thread.id, turn_id: "turn", request_key: "key" },
+            turn: {
+              turn_id: "turn",
+              status: "completed",
+              stop_reason: "tool_call_limit",
+              next_step: next,
+            },
+          });
+        return json({
+          ...thread,
+          messages: [{ id: "m", turn_id: "turn", role: "assistant", content: "已核对第一场。" }],
+        });
+      }),
+    );
+    renderPanel();
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "保留原来的结尾" } });
+    fireEvent.click(await screen.findByRole("button", { name: next }));
+    expect(composer).toHaveValue("保留原来的结尾\n" + next);
+    expect(writes).toEqual([]);
+  });
+
+  it("renders a partial answer before completion and restores the transcript after a reconnect", async () => {
+    const connections: MockStream[] = [];
+    class MockStream extends EventTarget {
+      close = vi.fn();
+      constructor(
+        readonly url: string,
+        readonly options: EventSourceInit,
+      ) {
+        super();
+        connections.push(this);
+      }
+      emit(kind: string, sequence: number, data: Record<string, unknown>) {
+        this.dispatchEvent(
+          new MessageEvent("director.turn.v1", {
+            data: JSON.stringify({
+              kind,
+              sequence,
+              workspace_id: "studio",
+              project_id: PROJECT,
+              actor_id: "owner",
+              turn_id: "turn",
+              ...data,
+            }),
+          }),
+        );
+      }
+    }
+    vi.stubGlobal("EventSource", MockStream);
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    let done = false;
+    let reconnect = false;
+    let snapshots = 0;
+    const writes: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (init?.method === "POST") writes.push(url.pathname);
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/threads")) return json(thread);
+        const status = done ? "completed" : "thinking";
+        const turn = {
+          id: "turn",
+          turn_kind: "agent",
+          status,
+          thread_id: "thread",
+          request_key: "key",
+          revision: 3,
+        };
+        if (url.pathname.endsWith("/director/turns/turn/live")) {
+          snapshots++;
+          return json({
+            turn_id: "turn",
+            status,
+            proposal_ids: [],
+            sequence: reconnect ? 5 : 0,
+            text: done ? "水乡的桥。" : reconnect ? "水乡的" : null,
+          });
+        }
+        if (url.pathname.endsWith("/director/turns/turn")) return json(turn);
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: { request_key: "key", thread_id: "thread", turn_id: "turn" },
+            turn: { ...turn, turn_id: "turn", version: 3 },
+          });
+        return json({
+          ...thread,
+          messages: [
+            { id: "question", role: "user", turn_id: "turn", content: "讲讲水乡" },
+            ...(done
+              ? [{ id: "answer", role: "assistant", turn_id: "turn", content: "水乡的桥。" }]
+              : []),
+          ],
+        });
+      }),
+    );
+    setSelectedWorkspaceId("studio");
+    try {
+      const panel = renderPanel(true);
+      await waitFor(() =>
+        expect(connections[0]?.url).toBe("/api/v1/events/stream?workspace_id=studio"),
+      );
+      const stream = connections[0];
+      expect(stream.options.withCredentials).toBe(true);
+      act(() => stream.dispatchEvent(new Event("open")));
+      await waitFor(() => expect(snapshots).toBe(1));
+      act(() => {
+        stream.emit("thinking_step", 1, { message: "正在阅读史料" });
+        stream.emit("token_delta", 2, { text: "水" });
+        stream.emit("token_delta", 2, { text: "水" });
+        stream.emit("token_delta", 3, { turn_id: "another-turn", text: "其他项目的内容" });
+      });
+      expect(screen.getByText("水")).toBeVisible();
+      expect(screen.getByText("正在阅读史料")).toBeVisible();
+      expect(screen.queryByText("其他项目的内容")).not.toBeInTheDocument();
+      reconnect = true;
+      act(() => {
+        stream.dispatchEvent(new Event("error"));
+        stream.dispatchEvent(new Event("open"));
+        stream.emit("token_delta", 5, { text: "旧内容" });
+        stream.emit("token_delta", 6, { text: "桥" });
+      });
+      expect(await screen.findByText("水乡的桥")).toBeVisible();
+      done = true;
+      act(() => stream.emit("state_changed", 0, {}));
+      await waitFor(() => expect(screen.getAllByText("水乡的桥。")).toHaveLength(1));
+      await waitFor(() => expect(screen.queryByLabelText("导演正在回复")).not.toBeInTheDocument());
+      expect(stream.close).not.toHaveBeenCalled();
+      expect(connections).toHaveLength(1);
+      expect(writes).toEqual([]);
+      panel.unmount();
+    } finally {
+      setSelectedWorkspaceId(null);
+    }
+  });
+
+  it.each([
+    ["failed", "unknown_submission"],
+    ["cancelled", "submission_started"],
+  ])(
+    "reads %s receipts and starts a separate turn only after confirmation",
+    async (status, transport) => {
+      const writes: string[] = [];
+      let statusReads = 0;
+      let newKey = "";
+      let recovered = false;
+      const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+      const turn = {
+        id: "turn",
+        thread_id: thread.id,
+        request_key: "old-request",
+        revision: 3,
+        status,
+        transport_status: transport,
+        output_snapshot: {},
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input), "http://local.test");
+          if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+          if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+          if (init?.method === "POST") {
+            writes.push(url.pathname);
+            expect(url.pathname).toMatch(/agent\/turns\/turn\/retry$/);
+            const body = JSON.parse(String(init.body));
+            expect(body.expected_revision).toBe(3);
+            expect(body.confirm_unknown_submission).toBe(true);
+            expect(body.request_key).not.toBe(turn.request_key);
+            newKey = body.request_key;
+            expect(sessionStorage.getItem(`df.project.director.${PROJECT}.pending-request`)).toBe(
+              newKey,
+            );
+            if (status === "cancelled")
+              return Promise.reject(new TypeError("connection lost after receipt"));
+            return json({
+              thread_id: thread.id,
+              turn_id: "new-turn",
+              request_key: body.request_key,
+            });
+          }
+          if (url.pathname.endsWith("/threads")) return json(thread);
+          if (url.pathname.endsWith("/director/turns/turn")) return json(turn);
+          if (url.pathname.endsWith("/requests")) {
+            statusReads++;
+            if (newKey && url.searchParams.get("request_key") === newKey) {
+              recovered = true;
+              return json({
+                acceptance: { thread_id: thread.id, request_key: newKey, turn_id: "new-turn" },
+                turn: {
+                  turn_id: "new-turn",
+                  thread_id: thread.id,
+                  status: "completed",
+                  transport_status: "succeeded",
+                },
+              });
+            }
+            return json({
+              acceptance: { thread_id: thread.id, request_key: turn.request_key },
+              turn: {
+                ...turn,
+                turn_id: turn.id,
+                retry_candidate: true,
+                submission_check: "unverifiable",
+              },
+            });
+          }
+          return json({
+            ...thread,
+            messages: [{ id: "m", role: "user", turn_id: "turn", content: "核对拍摄进度" }],
+          });
+        }),
+      );
+      renderPanel();
+      const refresh = await screen.findByRole("button", { name: "查看状态" });
+      const before = statusReads;
+      fireEvent.click(refresh);
+      await waitFor(() => expect(statusReads).toBeGreaterThan(before));
+      expect(writes).toEqual([]);
+      fireEvent.change(screen.getByRole("textbox", { name: "给导演的想法" }), {
+        target: { value: "核对拍摄进度" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      expect(writes).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "重新发起" }));
+      fireEvent.click(screen.getByRole("button", { name: "确认重新发起" }));
+      await waitFor(() => expect(recovered).toBe(true));
+      await waitFor(() =>
+        expect(writes).toEqual([`/api/v1/projects/${PROJECT}/director/agent/turns/turn/retry`]),
+      );
+    },
+  );
+});

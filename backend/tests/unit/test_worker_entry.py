@@ -5,13 +5,14 @@ from __future__ import annotations
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.access.models import Project, Workspace
+from app.access.work_scopes import ProjectScope
 from app.config import clear_settings_cache
-from app.execution.models import NodeRun
-from app.shared.db import NodeRunRlsScope
+from app.delivery.models import Export
+from app.execution.models import NodeRun, ProviderOperation
 from app.shared.errors import (
     ProviderRateLimitedError,
     ProviderTaskCancelledError,
@@ -20,6 +21,7 @@ from app.shared.errors import (
 from app.workers.jobs import _worker_failure_code, execute_node_run
 from app.workers.main import describe_worker, main
 from arq import Retry
+from sqlalchemy.sql.dml import Update
 
 
 def test_describe_worker_default() -> None:
@@ -80,9 +82,15 @@ class _FakeSession:
         self.workspace = workspace
         self.commits = 0
         self.rollbacks = 0
+        self.locked_node_reads: list[UUID] = []
+        self.updates: list[Update] = []
 
-    async def get(self, model: object, ident: object) -> object | None:
+    async def get(
+        self, model: object, ident: object, *, with_for_update: bool = False
+    ) -> object | None:
         if model is NodeRun and ident == self.run.id:
+            if with_for_update:
+                self.locked_node_reads.append(self.run.id)
             return self.run
         if model is Project and self.project is not None and ident == self.run.project_id:
             return self.project
@@ -94,6 +102,13 @@ class _FakeSession:
         ):
             return self.workspace
         return None
+
+    async def scalar(self, statement: object) -> NodeRun:
+        # Worker admission now locks/reloads the NodeRun before taking its lease.
+        return self.run
+
+    async def execute(self, statement: Update) -> None:
+        self.updates.append(statement)
 
     async def commit(self) -> None:
         self.commits += 1
@@ -144,10 +159,10 @@ async def test_worker_persists_unhandled_provider_failure(
     def factory() -> _SessionContext:
         return _SessionContext(next(sessions))
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args
         scope_calls.append(kwargs)
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -167,7 +182,7 @@ async def test_worker_persists_unhandled_provider_failure(
         return SimpleNamespace(action="ready")
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr(
         "app.execution.runtime_invariants.evaluate_required_dependencies",
         ready,
@@ -181,6 +196,11 @@ async def test_worker_persists_unhandled_provider_failure(
     assert workspace.owner_user_id != run.created_by
     assert scope_calls[0] == {"node_run_id": run.id}
     assert first.rollbacks == 1
+    assert fallback.locked_node_reads == [run.id]
+    assert [update.table.name for update in fallback.updates] == [
+        Export.__tablename__,
+        ProviderOperation.__tablename__,
+    ]
     assert fallback.commits == 1
     assert run.status == "failed"
     assert run.error_code == "PROVIDER_FAILED"
@@ -215,9 +235,9 @@ async def test_worker_retries_composite_while_source_media_is_pending(
     def factory() -> _SessionContext:
         return _SessionContext(first)
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args, kwargs
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -235,7 +255,7 @@ async def test_worker_retries_composite_while_source_media_is_pending(
         return SimpleNamespace(action="ready")
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr(
         "app.execution.runtime_invariants.evaluate_required_dependencies",
         ready,
@@ -268,9 +288,9 @@ async def test_worker_honors_provider_retry_after_and_requeues_same_run(
     def factory() -> _SessionContext:
         return _SessionContext(next(sessions))
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args, kwargs
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -290,7 +310,7 @@ async def test_worker_honors_provider_retry_after_and_requeues_same_run(
         raise ProviderRateLimitedError(retry_after_seconds=17)
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr("app.execution.runtime_invariants.evaluate_required_dependencies", ready)
     monkeypatch.setattr("app.execution.product_path.claim_media_node_run", claim)
     monkeypatch.setattr("app.execution.product_path.execute_media_node_run", rate_limited)
@@ -302,6 +322,8 @@ async def test_worker_honors_provider_retry_after_and_requeues_same_run(
     assert first.rollbacks == 1
     assert fallback.commits == 1
     assert run.status == "queued"
+    assert run.started_at is None
+    assert (run.next_attempt_at - datetime.now(UTC)).total_seconds() > 15
     assert run.id == first.run.id == fallback.run.id
 
 
@@ -317,9 +339,9 @@ async def test_worker_reports_confirmed_provider_cancellation_without_failure_re
     project, workspace = _worker_scope(run)
     first = _FakeSession(run, project=project, workspace=workspace)
 
-    async def resolve_scope(*args: object, **kwargs: object) -> NodeRunRlsScope:
+    async def resolve_scope(*args: object, **kwargs: object) -> ProjectScope:
         _ = args, kwargs
-        return NodeRunRlsScope(
+        return ProjectScope(
             user_id=workspace.owner_user_id,
             workspace_id=workspace.id,
             project_id=run.project_id,
@@ -343,7 +365,7 @@ async def test_worker_reports_confirmed_provider_cancellation_without_failure_re
         return _SessionContext(first)
 
     monkeypatch.setattr("app.workers.jobs.get_session_factory", lambda: factory)
-    monkeypatch.setattr("app.workers.jobs.set_node_run_rls_context", resolve_scope)
+    monkeypatch.setattr("app.workers.jobs.select_node_run_scope", resolve_scope)
     monkeypatch.setattr("app.execution.runtime_invariants.evaluate_required_dependencies", ready)
     monkeypatch.setattr("app.execution.product_path.claim_media_node_run", claim)
     monkeypatch.setattr("app.execution.product_path.execute_media_node_run", cancelled)
