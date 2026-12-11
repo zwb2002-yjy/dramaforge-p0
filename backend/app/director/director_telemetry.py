@@ -1,4 +1,4 @@
-"""Aggregate metrics from committed Director turn settlements."""
+"""Aggregate metrics from committed Director turn and tool receipts."""
 
 from prometheus_client import Counter, Histogram
 
@@ -25,6 +25,19 @@ TOKENS = Counter(
     "dramaforge_director_tokens_total", "Reported model tokens in completed Director turns",
     ["kind"],
 )
+PROMPT_TOKEN_ABSOLUTE_ERROR = Histogram(
+    "dramaforge_director_prompt_token_absolute_error",
+    "Absolute difference between estimated and reported prompt tokens per pass in completed turns",
+    ["direction"],
+    buckets=(0, 32, 128, 512, 2048, 8192, 32768, 131072),
+)
+TOOL_DENIALS = Counter(
+    "dramaforge_director_tool_denials_total",
+    "Director tool receipts with ToolPermissionDenied",
+    ["risk"],
+)
+
+_TOOL_RISKS = {"READ": "read", "PROPOSE": "propose"}
 
 _HALT_REASONS = frozenset({
     "context_invalid", "context_limit", "context_stale", "repeated_tool_call",
@@ -33,6 +46,10 @@ _HALT_REASONS = frozenset({
     "model_stop_unsupported", "permission_denied", "unknown_submission", "model_failed",
     "proposal_target_changed", "research_permission_changed", "VISION_PERMISSION_CHANGED",
 })
+
+
+def observe_director_tool_denial(risk: str) -> None:
+    TOOL_DENIALS.labels(_TOOL_RISKS.get(risk, "unknown")).inc()
 
 
 def observe_director_settlement(
@@ -63,7 +80,15 @@ def observe_director_settlement(
     if not isinstance(passes, list):
         return
     for model_pass in passes:
-        compaction = model_pass.get("compaction") if isinstance(model_pass, dict) else None
+        if not isinstance(model_pass, dict):
+            continue
+        estimate = model_pass.get("estimated_prompt_tokens")
+        reported = model_pass.get("prompt_tokens")
+        if type(estimate) is int and estimate >= 0 and type(reported) is int and reported >= 0:
+            error = estimate - reported
+            direction = "over" if error > 0 else "under" if error < 0 else "exact"
+            PROMPT_TOKEN_ABSOLUTE_ERROR.labels(direction).observe(abs(error))
+        compaction = model_pass.get("compaction")
         if not isinstance(compaction, dict):
             continue
         before, after = compaction.get("before"), compaction.get("after")

@@ -317,6 +317,7 @@ class ToolAdmission:
 class AgentToolAudit:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        self.new_denial_risk: str | None = None
 
     async def _lock_turn(self, *, project_id: UUID, turn_id: UUID) -> DirectorTurn:
         turn = await self._session.scalar(
@@ -469,6 +470,9 @@ class AgentToolAudit:
         )
         row.status = "completed"
         await self._session.flush()
+        error = row.result.get("error")
+        if isinstance(error, dict) and error.get("code") == "ToolPermissionDenied":
+            self.new_denial_risk = _provenance(row)["risk"]
         return dict(row.result)
 
     async def _interrupt(self, row: DirectorToolCall, status: str) -> None:
