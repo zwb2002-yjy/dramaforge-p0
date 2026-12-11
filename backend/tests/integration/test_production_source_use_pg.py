@@ -72,17 +72,8 @@ from PIL import Image
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
-from test_asset_adoption_pg import AdoptionWorld
-from test_asset_adoption_pg import world as world
-from test_project_director_research_pg import (
-    _chat_text,
-    _chat_tool,
-    _seed_film,
-    _seed_research,
-    _set_file_use,
-)
-from test_project_director_research_pg import formal_checkpoint as formal_checkpoint
-from test_project_director_research_pg import formal_story_world as formal_story_world
+from tests.fixtures.asset_adoption import AdoptionWorld
+from tests.fixtures.asset_adoption import world as world
 from tests.fixtures.director_http_pg import (
     HttpDatabase,
     _accept,
@@ -93,8 +84,17 @@ from tests.fixtures.director_http_pg import (
     _turn_failure,
 )
 from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
+from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
+from tests.fixtures.research_formal_story import (
+    _chat_text,
+    _chat_tool,
+    _seed_film,
+    _seed_research,
+    _set_file_use,
+)
+from tests.fixtures.research_formal_story import formal_story_world as formal_story_world
 from tests.unit import model_infra_fixture
 from tests.unit.model_infra_fixture import seed_model_infra
 
