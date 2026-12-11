@@ -305,5 +305,3 @@ async def research_model_identity(
             [resolution.get("gateway_reference") or {}, resolution.get("native_options") or {}]
         ),
     }
-
-

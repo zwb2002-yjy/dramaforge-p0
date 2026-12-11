@@ -322,4 +322,3 @@ async def _plan_origin_basis(
         if origin is None:
             raise _unproven()
     return read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
-

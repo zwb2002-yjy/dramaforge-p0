@@ -637,5 +637,3 @@ async def _story_event_sources(
                     source_basis_hash=content_hash(checked[event.event_id].model_dump(mode="json")),
                 ))
     return result
-
-

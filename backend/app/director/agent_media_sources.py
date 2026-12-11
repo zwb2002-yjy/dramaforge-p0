@@ -508,4 +508,3 @@ async def require_plan_sources(
         thread_id=thread_id, model_resolution=model_resolution,
     )
     return basis
-

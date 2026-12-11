@@ -230,5 +230,3 @@ def _evidence_reported_cost(turn: DirectorTurn) -> str | None:
     if status == "reported" and amount is not None:
         return str(amount)
     return str(turn.provider_cost) if turn.provider_cost is not None else None
-
-
