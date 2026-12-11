@@ -26,8 +26,8 @@ from pg_support import _async_url
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from test_director_agent_http_pg import HttpDatabase
-from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.director_http_pg import HttpDatabase
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.public_asset_seed import seed_generated_artifact_lineage, seed_media_run
 
 DISPLAY = {

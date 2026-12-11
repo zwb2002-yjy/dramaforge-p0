@@ -23,7 +23,7 @@ def api(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, Any]]:
     from app.providers.litellm_gateway.management import GatewayManagementClient
     from app.providers.litellm_gateway.management_service import GatewayModelService
     from cryptography.fernet import Fernet
-    from test_gateway_model_management import ProxyFixture
+    from tests.fixtures.gateway_model_management import ProxyFixture
 
     monkeypatch.setenv("LITELLM_GATEWAY_URL", "http://proxy.internal:4000")
     monkeypatch.setenv("LITELLM_API_KEY", "synthetic-internal-data-key")
@@ -372,7 +372,7 @@ def test_effective_text_preview_and_project_media_keep_distinct_identities(
     from cryptography.fernet import Fernet
     from model_infra_fixture import seed_model_infra
     from sqlalchemy import select
-    from test_gateway_model_management import ProxyFixture
+    from tests.fixtures.gateway_model_management import ProxyFixture
 
     monkeypatch.setenv("BYOK_PRIMARY_KEY_VERSION", "v1")
     monkeypatch.setenv("BYOK_KEYRING", f"v1:{Fernet.generate_key().decode('ascii')}")

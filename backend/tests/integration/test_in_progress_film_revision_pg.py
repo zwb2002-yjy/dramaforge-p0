@@ -52,18 +52,6 @@ from pg_support import pytestmark as pytestmark
 from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_agent_http_pg import (
-    HttpAgent,
-    _accept,
-    _agent_scope,
-    _open_thread,
-    _settle,
-    _turn_failure,
-)
-from test_director_agent_http_pg import agent_destinations as agent_destinations
-from test_director_agent_http_pg import formal_checkpoint as formal_checkpoint
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
 from test_project_director_research_pg import (
     _chat_text,
     _chat_tool,
@@ -73,6 +61,18 @@ from test_project_director_research_pg import (
     _seed_research,
     _set_file_use,
 )
+from tests.fixtures.director_http_pg import (
+    HttpAgent,
+    _accept,
+    _agent_scope,
+    _open_thread,
+    _settle,
+    _turn_failure,
+)
+from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
+from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.unit import model_infra_fixture
 
 ORIGINAL_PROMPT = "蓝色纸灯讲述石桥的旧故事。"

@@ -12,8 +12,8 @@ from app.execution.models import NodeRun, ProviderOperation
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.persisted_delivery_plans import seed_persisted_flow, seed_persisted_plan
 
 

@@ -10,8 +10,8 @@ from app.assets.research_bodies import content_hash
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 
 
 async def test_owner_scoped_knowledge_and_legacy_projections(http_agent):

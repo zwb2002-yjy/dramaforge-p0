@@ -10,8 +10,8 @@ from pg_support import _async_url, alembic_head
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_agent_http_pg import HttpDatabase
-from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.director_http_pg import HttpDatabase
+from tests.fixtures.director_http_pg import http_database as http_database
 
 
 async def test_voice_concat_enum_preserves_populated_graph(

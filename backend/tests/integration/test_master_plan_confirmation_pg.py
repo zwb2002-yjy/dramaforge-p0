@@ -13,8 +13,8 @@ from app.director.proposal_commands import ProposalCommandError, ProposalCommand
 from app.director.proposal_models import DirectorProposalItem
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.director_master_runs import (
     master_plan_payload,
     seed_master_run_plan_proposal,

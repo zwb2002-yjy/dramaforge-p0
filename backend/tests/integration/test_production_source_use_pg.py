@@ -74,18 +74,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 from test_asset_adoption_pg import AdoptionWorld
 from test_asset_adoption_pg import world as world
-from test_director_agent_http_pg import (
-    HttpDatabase,
-    _accept,
-    _agent_scope,
-    _open_thread,
-    _public_vision_fixture,
-    _settle,
-    _turn_failure,
-)
-from test_director_agent_http_pg import agent_destinations as agent_destinations
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
 from test_project_director_research_pg import (
     _chat_text,
     _chat_tool,
@@ -95,6 +83,18 @@ from test_project_director_research_pg import (
 )
 from test_project_director_research_pg import formal_checkpoint as formal_checkpoint
 from test_project_director_research_pg import formal_story_world as formal_story_world
+from tests.fixtures.director_http_pg import (
+    HttpDatabase,
+    _accept,
+    _agent_scope,
+    _open_thread,
+    _public_vision_fixture,
+    _settle,
+    _turn_failure,
+)
+from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.unit import model_infra_fixture
 from tests.unit.model_infra_fixture import seed_model_infra
 

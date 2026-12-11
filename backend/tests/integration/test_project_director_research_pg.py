@@ -58,7 +58,7 @@ from app.workers import director
 from pg_support import pytestmark as pytestmark
 from PIL import Image
 from sqlalchemy import func, select, text
-from test_director_agent_http_pg import (
+from tests.fixtures.director_http_pg import (
     _accept,
     _agent_scope,
     _execute,
@@ -66,10 +66,10 @@ from test_director_agent_http_pg import (
     _settle,
     _turn_failure,
 )
-from test_director_agent_http_pg import agent_destinations as agent_destinations
-from test_director_agent_http_pg import formal_checkpoint as formal_checkpoint
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
+from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.postgres_locking import _assert_pg_wait
 
 

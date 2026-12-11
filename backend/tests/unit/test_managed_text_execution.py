@@ -22,7 +22,7 @@ from app.providers.workspace_credentials import (
     WorkspaceCredentialConfigurationError,
     runtime_text_gateway_settings,
 )
-from test_gateway_model_management import fixture, model
+from tests.fixtures.gateway_model_management import fixture, model
 
 
 async def test_managed_selection_has_no_discovery_or_external_transport(session, monkeypatch):

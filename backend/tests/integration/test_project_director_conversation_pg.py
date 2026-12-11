@@ -4,9 +4,9 @@ import json
 
 import httpx
 from pg_support import pytestmark as pytestmark
-from test_director_agent_http_pg import _accept, _execute, _settle
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
+from tests.fixtures.director_http_pg import _accept, _execute, _settle
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 
 
 async def test_project_conversation_reopens_with_history_and_current_shot(http_agent):

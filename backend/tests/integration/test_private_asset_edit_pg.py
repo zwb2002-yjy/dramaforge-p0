@@ -37,9 +37,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from test_asset_adoption_pg import AdoptionWorld, _failure
 from test_asset_adoption_pg import world as world
-from test_director_agent_http_pg import HttpDatabase
-from test_director_agent_http_pg import http_database as http_database
 from test_timeline_render_ffmpeg import _decode_whole_file
+from tests.fixtures.director_http_pg import HttpDatabase
+from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.private_edit_media import write_private_edit_media
 from tests.fixtures.public_asset_seed import seed_generated_artifact_lineage, seed_media_run
 
