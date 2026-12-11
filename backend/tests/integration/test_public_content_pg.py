@@ -13,11 +13,11 @@ from app.assets.source_use import SourceUseService
 from app.assets.source_use_models import SourceUseRevision
 from app.execution.models import Artifact
 from app.storage.minio_store import reset_object_store_for_tests
+from pg_support import _async_url
+from pg_support import pytestmark as pytestmark
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import _async_url
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 
 from fixtures.public_asset_seed import _seed_asset
 from fixtures.reference_delivery_seed import seed_reference_result

@@ -15,16 +15,16 @@ from app.events.models import OutboxEvent
 from app.shared.errors import AppError, ConflictError
 from app.storage.minio_store import InMemoryObjectStore
 from app.workers.project_files import process_project_files
-from sqlalchemy import func, insert, select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import func, insert, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 async def test_concurrent_source_admission_and_rls_at_migration_head():

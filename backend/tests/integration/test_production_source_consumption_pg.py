@@ -12,14 +12,14 @@ from app.assets.source_use_models import ArtifactSourceUse, SourceUseSubject
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.service import GraphService
 from app.shared.production_source_evidence import PRODUCTION_SOURCE_GRANTS
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import Delete, delete, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
-from test_asset_adoption_pg import _counts, _display, _eligibility, _from_artifact, _media
-from test_asset_adoption_pg import http_database as http_database
-from test_asset_adoption_pg import pytestmark as pytestmark
-from test_asset_adoption_pg import world as world
-from test_private_asset_edit_pg import (
+from tests.fixtures.asset_adoption import _counts, _display, _eligibility, _from_artifact, _media
+from tests.fixtures.asset_adoption import world as world
+from tests.fixtures.director_http_pg import http_database as http_database
+from tests.fixtures.private_asset_edit import (
     _adopt,
     _clip,
     _empty_session,
@@ -27,7 +27,7 @@ from test_private_asset_edit_pg import (
     _seed_member,
     _timeline,
 )
-from test_private_asset_edit_pg import editor as editor
+from tests.fixtures.private_asset_edit import editor as editor
 from tests.fixtures.private_edit_media import write_private_edit_media
 from tests.fixtures.public_asset_seed import seed_generated_artifact_lineage
 

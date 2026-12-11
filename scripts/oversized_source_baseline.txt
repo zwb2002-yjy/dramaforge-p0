@@ -9,14 +9,11 @@ backend/app/assets/project_files.py
 backend/app/assets/public_assets.py
 backend/app/assets/research.py
 backend/app/assets/research_analysis.py
-backend/app/director/agent_sources.py
 backend/app/director/agent_tools.py
-backend/app/director/business_flows.py
 backend/app/director/complete_film_plan.py
 backend/app/director/film_revision.py
 backend/app/director/master_runs.py
 backend/app/director/proposal_commands.py
-backend/app/director/text_transport.py
 backend/app/editing/timeline_schema.py
 backend/app/execution/media_submission.py
 backend/app/execution/provider_execution.py

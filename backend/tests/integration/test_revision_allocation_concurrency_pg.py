@@ -13,10 +13,10 @@ from app.providers.models import ProviderConnection
 from app.providers.openai_compatible_media import OPENAI_IMAGES_PROFILE
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.security.credentials import store_credential
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 from tests.unit.test_review_gate import _artifact, _env, _review_run
 
 

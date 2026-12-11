@@ -11,10 +11,11 @@ from app.production.final_film_uploads import (
 )
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import InMemoryObjectStore
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select, text
-from test_phase5_restart_recovery_pg import _project, _seed_graph_and_run
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from tests.fixtures.postgres_projects import _project
+from tests.fixtures.production_graph_pg import _seed_graph_and_run
 
 
 @pytest.mark.parametrize("phase", ["claimed", "encoding", "old_export"])

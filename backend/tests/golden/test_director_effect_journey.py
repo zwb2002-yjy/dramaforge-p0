@@ -11,7 +11,7 @@ import pytest
 from app.access.models import Project
 from app.assets.models import Scene, Shot
 from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
-from app.director import agent_memory, context_assembler, text_transport
+from app.director import agent_memory, context_assembler, text_admission
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorToolCall
 from app.director.effect_metrics import (
@@ -136,7 +136,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
             f"scene:{scene.id}", f"episode:{scene.episode_id}",
         }
     budget = {"context_window_tokens": 32000, "reserved_output_tokens": 1500}
-    model = text_transport.ResolvedAgentTextModel(
+    model = text_admission.ResolvedAgentTextModel(
         model_id="fixture/golden",
         resolution={"model_id": "fixture/golden", "text_context_budget": budget},
         text_model=None,
@@ -149,8 +149,8 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
     async def generate(self, *, messages, tools, on_answer_delta=None, **_):
         return await upstream.reply(messages, tools, on_answer_delta)
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
     thread = await world.service.open_thread(AgentThreadCreate())
     collected: list[TurnFacts] = []
     accepted_ordinal = 0

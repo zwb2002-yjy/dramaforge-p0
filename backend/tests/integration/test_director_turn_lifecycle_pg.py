@@ -3,94 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 import uuid
-from pathlib import Path
 
-import asyncpg
 import pytest
 from app.access.guard import select_access_scope
 from app.director.turn_service import DirectorTurnService
 from app.shared.errors import ConflictError
-from pg_support import env_target
+from pg_support import (
+    _alembic,
+    _async_url,
+    _create_database,
+    _drop_database,
+    _sync_url,
+)
+from pg_support import (
+    pytestmark as pytestmark,
+)
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
-BACKEND = Path(__file__).resolve().parents[2]
-DB_USER = os.environ.get("TEST_PG_USER", "dramaforge")
-DB_PASSWORD = os.environ.get("TEST_PG_PASSWORD", "dramaforge")
-
-
-def _host() -> str:
-    return env_target()[0]
-
-
-def _port() -> str:
-    return env_target()[1]
-
-
-def _admin_url() -> str:
-    return os.environ.get(
-        "TEST_PG_ADMIN_URL",
-        f"postgresql://{DB_USER}:{DB_PASSWORD}@{_host()}:{_port()}/postgres",
-    )
-
-
-def _sync_url(dbname: str) -> str:
-    return f"postgresql+psycopg://{DB_USER}:{DB_PASSWORD}@{_host()}:{_port()}/{dbname}"
-
-
-def _async_url(dbname: str) -> str:
-    return f"postgresql+asyncpg://{DB_USER}:{DB_PASSWORD}@{_host()}:{_port()}/{dbname}"
-
-
-def _pg_available() -> bool:
-    try:
-        engine = create_engine(_sync_url("dramaforge"), connect_args={"connect_timeout": 2})
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-        engine.dispose()
-        return True
-    except Exception:
-        return False
-
-
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TEST_PG_ENABLED") != "1" or not _pg_available(),
-    reason="requires the explicitly configured isolated PostgreSQL quality target",
-)
-
-
-async def _create_database(name: str) -> None:
-    connection = await asyncpg.connect(_admin_url())
-    try:
-        await connection.execute(f'CREATE DATABASE "{name}"')
-    finally:
-        await connection.close()
-
-
-async def _drop_database(name: str) -> None:
-    connection = await asyncpg.connect(_admin_url())
-    try:
-        await connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-    finally:
-        await connection.close()
-
-
-def _alembic(dbname: str) -> None:
-    env = os.environ.copy()
-    env["DATABASE_URL"] = _async_url(dbname)
-    result = subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
-        cwd=BACKEND,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.asyncio

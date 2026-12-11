@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from app.access.guard import select_access_scope
@@ -24,37 +24,17 @@ from app.director.master_runs import MasterRunService
 from app.director.proposal_models import DirectorProposal
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError
-from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-
-FLOW = BusinessFlowDefinition(
-    flow_key="pg_probe",
-    definition_key="pg_probe",
-    definition_version="1",
-    state_schema_version="business-flow-state-v1",
-    scope_type="project",
-    steps=(
-        FlowStepSpec(step_key="read", tool_name="project_get", action_kind="read"),
-        FlowStepSpec(
-            step_key="propose",
-            tool_name="shot_prompt_propose",
-            action_kind="proposal",
-            dependencies=("read",),
-        ),
-    ),
-    completion_rule_ids=("all_required_steps_succeeded", "no_unresolved_external"),
-    resume_rule_id="retain_completed_steps",
-    graph_entrypoint="pg_probe",
-)
-REGISTRY = BusinessFlowDefinitionRegistry((FLOW,))
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from tests.fixtures.business_flow_plans import REGISTRY, _flow_spec, _plan
 
 
 class StaticExecutor:
@@ -116,37 +96,6 @@ async def _seed(session):
     session.add(proposal)
     await session.flush()
     return owner, workspace, project, other_project, thread, turn, proposal
-
-
-def _flow_spec(project_id: UUID, *, mark: str = "keep") -> dict[str, object]:
-    return {
-        "flow_key": "pg_probe",
-        "definition_key": "pg_probe",
-        "definition_version": "1",
-        "scope_type": "project",
-        "scope_entity_id": str(project_id),
-        "input": {"mark": mark},
-    }
-
-
-def _plan(run, *, flows, current_plan=None, dispositions=None):
-    data = {
-        "goal": run.goal,
-        "flows": flows,
-        "dependencies": [],
-        "completion": [{"rule_id": "all_required_steps_succeeded"}],
-        "input_versions": {},
-        "limits": {"max_steps": 3},
-        "decision_basis": {
-            "expected_run_revision": run.revision,
-            "expected_control_epoch": run.control_epoch,
-            "current_plan_id": str(run.current_plan_id) if run.current_plan_id else None,
-            "current_plan_revision": current_plan.revision if current_plan else None,
-        },
-    }
-    if dispositions is not None:
-        data["flow_dispositions"] = dispositions
-    return data
 
 
 async def _apply_first_plan(factory, *, mark: str = "keep"):

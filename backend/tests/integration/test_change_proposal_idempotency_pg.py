@@ -16,10 +16,10 @@ from app.api.v1.storyboard import (
     create_shot_change_proposal,
 )
 from app.assets.models import ShotChangeProposal
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 from tests.unit.test_review_gate import _env
 
 

@@ -271,7 +271,7 @@ async def test_query_current_media_binding_and_text_slot_are_distinct(
     from app.providers.litellm_gateway.management import GatewayManagementClient, GatewayModelWrite
     from app.providers.litellm_gateway.management_service import GatewayModelService
     from cryptography.fernet import Fernet
-    from test_gateway_model_management import ProxyFixture
+    from tests.fixtures.gateway_model_management import ProxyFixture
 
     cfg = get_settings().model_copy(
         update={

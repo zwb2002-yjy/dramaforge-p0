@@ -9,6 +9,11 @@ The worker starts the two-hour wall clock when it adopts an accepted turn. Queue
 Continuation is manual by default. A safe read checkpoint can be continued through
 the authenticated retry action. The new turn carries only the prior read results
 whose receipt and source access still validate under the original model binding.
+After a known balance or quota rejection on the first model call of a standalone
+conversation, the authenticated retry action starts a new turn on the original
+binding after the account is restored. The failed turn and its invocation remain
+available for review. To use a different binding, select the new connection and
+start a fresh discussion request in the same thread.
 Standalone read-only exploration may opt in to `auto_on_checkpoint`. A worker
 can continue once from a safe checkpoint in its active lease and remaining
 execution time. An unfinished operation, ambiguous submission or expired

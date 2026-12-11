@@ -5,12 +5,12 @@ from uuid import UUID
 
 import pytest
 from app.assets.models import Episode, Scene, Shot
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
-from test_director_agent_http_pg import http_agent as http_agent
-from test_director_agent_http_pg import http_database as http_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
 
 
 async def test_scene_decisions_serialize_and_preserve_prior_content(http_agent):

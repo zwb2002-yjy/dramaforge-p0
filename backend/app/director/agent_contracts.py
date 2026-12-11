@@ -327,11 +327,29 @@ def fingerprint(value: object) -> str:
     ).hexdigest()
 
 
-def retry_candidate(turn: DirectorTurn) -> bool:
-    if turn.wait_reason in {"insufficient_balance", "quota_exhausted", "invalid_credentials"}:
-        return can_resume_turn(turn)
+def _can_retry_initial_funding_rejection(turn: DirectorTurn) -> bool:
+    receipt = turn.output_snapshot.get("halt_receipt")
     return (
-        (
+        turn.status == "failed"
+        and turn.transport_status == "failed"
+        and turn.intent_snapshot.get("intent") == "conversation"
+        and turn.master_run_id is None
+        and not turn.token_usage
+        and isinstance(receipt, dict)
+        and receipt.get("reason") == turn.wait_reason
+        and receipt.get("phase") == "model"
+        and receipt.get("model_step") == 1
+        and receipt.get("tool_step") == 0
+    )
+
+
+def retry_candidate(turn: DirectorTurn) -> bool:
+    if turn.wait_reason in {"insufficient_balance", "quota_exhausted"}:
+        allowed = can_resume_turn(turn) or _can_retry_initial_funding_rejection(turn)
+    elif turn.wait_reason == "invalid_credentials":
+        allowed = can_resume_turn(turn)
+    else:
+        allowed = (
             can_resume_turn(turn)
             or (turn.status in {"failed", "cancelled"} and submission_check(turn) is not None)
             or (turn.status == "stale" and turn.wait_reason == "proposal_target_changed")
@@ -342,6 +360,8 @@ def retry_candidate(turn: DirectorTurn) -> bool:
                 and not turn.token_usage
             )
         )
+    return (
+        allowed
         and turn.proposal_id is None
         and not turn.output_snapshot.get("proposal_ids")
         and isinstance(turn.request_summary.get("request"), dict)

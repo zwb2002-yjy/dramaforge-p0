@@ -8,10 +8,10 @@ import pytest
 from app.events.models import OutboxDeadLetter, OutboxEvent
 from app.events.outbox import OutboxDispatcher, StreamPublisher
 from app.shared.enums import OutboxStatus
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 
 
 @pytest.mark.asyncio

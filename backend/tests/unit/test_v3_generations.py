@@ -139,7 +139,7 @@ class TestReadSurface:
         from app.providers.litellm_gateway.management import GatewayManagementClient
         from app.providers.litellm_gateway.management_service import GatewayModelService
         from cryptography.fernet import Fernet
-        from test_gateway_model_management import ProxyFixture, model
+        from tests.fixtures.gateway_model_management import ProxyFixture, model
 
         client, factory = api
         workspace_id = _register(client)

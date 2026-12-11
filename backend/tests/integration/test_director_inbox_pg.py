@@ -10,10 +10,10 @@ from app.contracts.domain_events import ExecutionAccepted
 from app.director.inbox import receive_production_event
 from app.director.inbox_models import DirectorInbox, DirectorWakeup
 from app.production.application.events import append_production_notice
+from pg_support import _alembic, _async_url, _create_database, _drop_database
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.unit.test_workbench_execution import _seed
 
 

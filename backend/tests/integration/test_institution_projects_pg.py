@@ -23,15 +23,15 @@ from app.director.proposal_commands import ProposalCommandError, ProposalCommand
 from app.events.models import EventLog, OutboxEvent
 from app.shared.errors import AppError, ConflictError, NotFoundError
 from app.workers.director import execute_agent_turn
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 @asynccontextmanager

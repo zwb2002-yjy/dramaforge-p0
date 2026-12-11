@@ -23,10 +23,10 @@ from app.execution.models import NodeRun
 from app.production.models import RepairRequest, RepairStep
 from app.production.repair_service import RepairService
 from app.shared.errors import AppError
+from pg_support import _alembic, _async_url, _create_database, _drop_database
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.unit.test_repair_staged import _seed, _seed_model_infra
 
 

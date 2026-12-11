@@ -18,7 +18,7 @@ from app.access.egress_admission import AdmissionDecision
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
-from app.director import text_transport
+from app.director import text_admission, text_transport
 from app.director.agent_contracts import (
     AgentAcceptance,
     AgentRequest,
@@ -38,6 +38,7 @@ from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.base import Base
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.observability import metrics_payload
 from app.shared.production_source_evidence import MediaContextSourceGrant
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import ValidationError
@@ -114,9 +115,9 @@ async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
             )
         return AgentModelResponse(text="Checked reply")
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "preflight_context", preflight)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
     thread = await world.service.open_thread(AgentThreadCreate())
     request = AgentRequest(content="看一下当前方案", request_key="strict-window")
     accepted = await accept_turn(world, thread.id, request, model=binding)
@@ -180,9 +181,9 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     async def resolve(_session, *, project):
         return binding
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "preflight_context", preflight)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
     entries = 0
     inner = world.service._model_calls.model_step
 
@@ -289,14 +290,14 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     async def resolve(_session, *, project):
         return binding
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
     inner_generate = text_transport.ResolvedAgentTextModel.generate
 
     async def capture_generate(self, **kwargs):
         submitted.append(kwargs.get("prepared_request"))
         return await inner_generate(self, **kwargs)
 
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", capture_generate)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", capture_generate)
     accepted = await accept_turn(world, thread.id, AgentRequest(
         content="继续当前方案", request_key="jump-count", limits={"context_bytes": 128000},
     ), model=binding)
@@ -446,7 +447,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     async def resolve(_session, *, project):
         return binding
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
     initial_step = []
     model_step = world.service._model_calls.model_step
 
@@ -723,6 +724,14 @@ async def replay(
     return acceptance, await execute(world, acceptance, model=model)
 
 
+def _metric_value(sample: str) -> float:
+    for line in metrics_payload().decode().splitlines():
+        name, _, value = line.partition(" ")
+        if name == sample:
+            return float(value)
+    return 0.0
+
+
 @pytest.mark.parametrize("failure", [None, "before_delta", "after_delta"])
 async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_passes(
     agent_world, failure,
@@ -766,9 +775,16 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
             world.service.actor_id, accepted.turn_id,
         ),
     )
+    error_metric = "dramaforge_director_prompt_token_absolute_error"
+    directions = ("under", "exact", "over")
+    counts = [f'{error_metric}_count{{direction="{value}"}}' for value in directions]
+    sums = [f'{error_metric}_sum{{direction="{value}"}}' for value in directions]
+    before_count = sum(_metric_value(sample) for sample in counts)
+    before_sum = sum(_metric_value(sample) for sample in sums)
     result = await world.service.execute_queued(
         accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
     )
+    await stream.notify_changed()
     if failure:
         assert result.transport_status == "unknown_submission"
         assert result.stop_reason == "unknown_submission"
@@ -796,6 +812,13 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
     async with world.factory() as session:
         turn = await session.get(DirectorTurn, accepted.turn_id)
         assert all(turn.response_summary["context"][key] == value for key, value in latest.items())
+    # A worker replay reads terminal evidence without observing it again.
+    assert await execute(world, accepted, model=model) == result
+    expected_error = 0 if failure else sum(
+        abs(row["estimated_prompt_tokens"] - row["prompt_tokens"]) for row in latest["passes"]
+    )
+    assert sum(_metric_value(sample) for sample in counts) - before_count == (0 if failure else 2)
+    assert sum(_metric_value(sample) for sample in sums) - before_sum == expected_error
 
 
 def _memory_reply(answer, items=(), forget=(), **extra):
@@ -2063,6 +2086,9 @@ async def test_scope_denial_skips_reads_or_halts_proposals_and_preserves_receipt
         AgentModelResponse(text="已核对项目。另一个镜头不在当前范围内。"),
     )
     request = AgentRequest(content="Inspect another shot", request_key="denied-once")
+    risk = "read" if tool_name == "shot_get" else "propose"
+    sample = f'dramaforge_director_tool_denials_total{{risk="{risk}"}}'
+    before_denials = _metric_value(sample)
     result = await submit(world, thread.id, request, model=model)
     assert result.proposal_ids == []
     calls = 2 if tool_name == "shot_get" else 1
@@ -2074,6 +2100,7 @@ async def test_scope_denial_skips_reads_or_halts_proposals_and_preserves_receipt
     assert len(model.calls) == result.tool_calls == calls
     _acceptance, replayed = await replay(world, thread.id, request, model=model)
     assert replayed == result and len(model.calls) == calls
+    assert _metric_value(sample) - before_denials == 1
     async with world.factory() as session:
         audits = list(await session.scalars(select(DirectorToolCall)))
         assert len(audits) == calls
@@ -2386,8 +2413,8 @@ async def test_connection_revision_change_stops_before_second_model_submission(
     async def generate(self, **kwargs):
         return await scripted.generate(**kwargs)
 
-    monkeypatch.setattr(text_transport, "resolve_agent_text_model", resolve)
-    monkeypatch.setattr(text_transport.ResolvedAgentTextModel, "generate", generate)
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
     result = await submit(
         world,
         thread.id,

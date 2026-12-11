@@ -10,156 +10,52 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from functools import wraps
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
-from app.assets.models import Episode, Scene, Shot
+from app.assets.models import Shot
 from app.config import clear_settings_cache, get_settings
-from app.director import agent_worker
 from app.director.agent_sources import (
     freeze_media_context_sources,
     read_source_basis,
     require_source_basis,
 )
 from app.director.agent_tools import ToolExecutor
-from app.director.agent_worker import execute_accepted_agent_turn
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
-from app.director.context_assembler import ContextAssembler
 from app.director.invocation_models import DirectorInvocation
 from app.director.master_runs import MasterRunService
-from app.director.model_calls import AgentModelCalls
-from app.director.proposal_bridge import ProposalBridge
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.director.runtime import checkpoint
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.runtime.versions import AGENT_V2
-from app.director.text_transport import content_hash
 from app.director.turn_models import DirectorTurn
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
-from app.main import create_app
-from app.production.model_tools import DirectorModelTools
-from app.providers.destinations import DestinationService
-from app.providers.litellm_gateway.client import LiteLLMGatewayClient
-from app.providers.litellm_gateway.management import GatewayManagementClient, GatewayReference
+from app.providers.litellm_gateway.management import GatewayReference
 from app.providers.litellm_gateway.management_service import GatewayModelService
-from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection
-from app.shared.db import get_session
 from app.shared.errors import AppError
-from app.shared.model_registry import load_all_models
-from app.shared.security import CSRF_HEADER, hash_password
-from cryptography.fernet import Fernet
-from langgraph.checkpoint.memory import MemorySaver
-from pydantic import ValidationError
-from sqlalchemy import create_engine, func, select, text
-from sqlalchemy.engine import Engine
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
-from test_director_turn_lifecycle_pg import (
-    _alembic,
-    _async_url,
-    _create_database,
-    _drop_database,
-    _sync_url,
+from tests.fixtures.director_http_pg import (
+    SUGGESTED_PROMPT,
+    HttpAgent,
+    _accept,
+    _agent_scope,
+    _execute,
+    _open_thread,
+    _public_vision_fixture,
+    _settle,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
-from tests.unit.test_gateway_model_management import ProxyFixture, model
-
-PASSWORD = "synthetic-agent-http-password"
-SUGGESTED_PROMPT = "Keep the documented stone arches and the original bridge proportions."
-
-
-@dataclass(frozen=True)
-class HttpDatabase:
-    name: str
-    engine: Engine
-
-
-@pytest.fixture(scope="module")
-def http_database() -> Iterator[HttpDatabase]:
-    dbname = f"dramaforge_agent_http_{uuid4().hex[:8]}"
-    asyncio.run(_create_database(dbname))
-    engine = create_engine(_sync_url(dbname))
-    try:
-        _alembic(dbname)
-        load_all_models()
-        yield HttpDatabase(dbname, engine)
-    finally:
-        engine.dispose()
-        asyncio.run(_drop_database(dbname))
-
-
-@dataclass
-class SyntheticChat:
-    shot_id: UUID
-    requests: list[dict] = field(default_factory=list)
-    timeout_after_submission: bool = False
-    fixture_errors: list[dict[str, object]] = field(default_factory=list)
-
-    async def handle(self, request: httpx.Request) -> httpx.Response:
-        assert request.method == "POST"
-        assert str(request.url) == "http://proxy.internal:4000/v1/chat/completions"
-        assert request.headers["Authorization"] == "Bearer restricted-data-key"
-        body = json.loads(request.content)
-        self.requests.append(body)
-        if self.timeout_after_submission:
-            raise httpx.ReadTimeout("Synthetic response lost after POST", request=request)
-        names = {tool["function"]["name"] for tool in body["tools"]}
-        assert {"shot_get", "shot_prompt_propose"} <= names
-        assert body["parallel_tool_calls"] is False
-        if len(self.requests) == 1:
-            name, call_id = "shot_get", "read-shot"
-            arguments = {"shot_id": str(self.shot_id)}
-        elif len(self.requests) == 2:
-            last = body["messages"][-1]
-            assert last["role"] == "tool" and last["tool_call_id"] == "read-shot"
-            receipt = json.loads(last["content"])
-            assert receipt["ok"] is True and receipt["data"]["id"] == str(self.shot_id)
-            name, call_id = "shot_prompt_propose", "propose-shot"
-            arguments = {
-                "shot_id": receipt["data"]["id"],
-                "expected_version": receipt["data"]["version"],
-                "image_prompt": SUGGESTED_PROMPT,
-                "rationale": "Preserve the supplied cultural reference.",
-            }
-        else:
-            raise AssertionError("The Agent must stop at the pending proposal")
-        return httpx.Response(
-            200,
-            json={
-                "model": body["model"],
-                "choices": [
-                    {
-                        "finish_reason": "tool_calls",
-                        "message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [
-                                {
-                                    "id": call_id,
-                                    "type": "function",
-                                    "function": {
-                                        "name": name,
-                                        "arguments": json.dumps(arguments),
-                                    },
-                                }
-                            ],
-                        },
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-            },
-        )
+from tests.fixtures.director_http_pg import http_agent as http_agent
+from tests.fixtures.director_http_pg import http_database as http_database
+from tests.fixtures.gateway_model_management import model
 
 
 async def test_same_response_memory_persists_message_roots_under_pg_rls(http_agent, monkeypatch):
@@ -224,451 +120,6 @@ async def test_same_response_memory_persists_message_roots_under_pg_rls(http_age
     assert visible.status_code == 200
     assert "记下这个讨论偏好。" in visible.text
     assert "producer_invocation_id" not in visible.text
-
-
-@dataclass
-class HttpAgent:
-    database: HttpDatabase
-    client: httpx.AsyncClient
-    app: object
-    factory: async_sessionmaker[AsyncSession]
-    workspace_id: UUID
-    other_workspace_id: UUID
-    project_id: UUID
-    shot_id: UUID
-    other_shot_id: UUID
-    chat: SyntheticChat
-    csrf: str
-    actor_id: UUID
-    management: ProxyFixture
-    captured_failures: list[dict[str, object]] = field(default_factory=list)
-
-    @property
-    def threads_path(self) -> str:
-        return f"/api/v1/projects/{self.project_id}/director/threads"
-
-    @property
-    def headers(self) -> dict[str, str]:
-        return {CSRF_HEADER: self.csrf}
-
-
-@pytest.fixture
-async def http_agent(
-    http_database: HttpDatabase,
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[HttpAgent]:
-    contract = getattr(request, "param", "chat_tools_v1")
-    for key, value in {
-        "APP_ENV": "test",
-        "SESSION_SECRET": "synthetic-agent-http-session-secret",
-        "SESSION_COOKIE_SECURE": "false",
-        "BYOK_FERNET_KEY": Fernet.generate_key().decode(),
-        "BYOK_KEYRING": "",
-        "BYOK_PRIMARY_KEY_VERSION": "legacy",
-        "LITELLM_GATEWAY_URL": "http://proxy.internal:4000",
-        "LITELLM_API_KEY": "restricted-data-key",
-        "LITELLM_MODEL_ADMIN_KEY": "restricted-model-admin",
-        "DATABASE_URL": _async_url(http_database.name),
-    }.items():
-        monkeypatch.setenv(key, value)
-    clear_settings_cache()
-    settings = get_settings()
-    admin_engine = create_async_engine(_async_url(http_database.name))
-    app_engine = create_async_engine(_async_url(http_database.name))
-    admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
-    app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
-    try:
-        async with admin_factory() as session:
-            owner = User(
-                email=f"http-{uuid4().hex}@example.com",
-                display_name="Culture owner",
-                password_hash=hash_password(PASSWORD),
-            )
-            session.add(owner)
-            await session.flush()
-            workspace = Workspace(owner_user_id=owner.id, name="Culture")
-            other_workspace = Workspace(owner_user_id=owner.id, name="Different workspace")
-            session.add_all([workspace, other_workspace])
-            await session.flush()
-            project = Project(
-                workspace_id=workspace.id, name="Bridge film", aspect_ratio="16:9", budget_limit=0,
-                allow_external_cloud=True,
-            )
-            session.add(project)
-            await session.flush()
-            episode = Episode(project_id=project.id, episode_number=1)
-            session.add(episode)
-            await session.flush()
-            scene = Scene(
-                episode_id=episode.id, scene_number=1, location_name="Old bridge", time_of_day="day"
-            )
-            session.add(scene)
-            await session.flush()
-            shots = [
-                Shot(
-                    project_id=project.id,
-                    scene_id=scene.id,
-                    shot_number=number,
-                    visual_description=f"Original visual {number}",
-                    image_prompt=f"Original image {number}",
-                    video_prompt="Original video",
-                )
-                for number in (1, 2)
-            ]
-            session.add_all(shots)
-            await session.commit()
-            management = ProxyFixture()
-            manager = GatewayModelService(
-                session,
-                settings=settings,
-                client=GatewayManagementClient(
-                    settings,
-                    transport=httpx.MockTransport(management.handle),
-                ),
-            )
-            connection = await manager.register(
-                workspace_id=workspace.id,
-                actor=owner,
-                body=model().model_copy(
-                    update={
-                        "contract_profile": contract,
-                    }
-                ),
-            )
-            reference = GatewayReference.model_validate(connection.gateway_ref)
-            session.add(
-                ProductionModelProfile(
-                    workspace_id=workspace.id,
-                    project_id=project.id,
-                    name="Configured director",
-                    created_by=owner.id,
-                    updated_by=owner.id,
-                    bindings={
-                        "planning.script": {
-                            "model_id": f"litellm/{connection.id}/{reference.alias}",
-                            "enabled": True,
-                            "native_options": {},
-                        }
-                    },
-                )
-            )
-            await session.commit()
-            # Synthetic configuration only, never a generation probe.
-            assert management.creates == 1
-
-        chat = SyntheticChat(shots[0].id)
-        original_client_init = LiteLLMGatewayClient.__init__
-
-        async def observe_text_request(request):
-            try:
-                return await chat.handle(request)
-            except Exception as exc:
-                chat.fixture_errors.append(
-                    {
-                        "type": type(exc).__name__,
-                        "message": str(exc).partition("\n")[0][:200],
-                    }
-                )
-                raise
-
-        def inject_text_transport(self, *, settings=None, transport=None, timeout_s=None):
-            original_client_init(
-                self,
-                settings=settings,
-                transport=httpx.MockTransport(observe_text_request),
-                timeout_s=timeout_s,
-            )
-
-        monkeypatch.setattr(LiteLLMGatewayClient, "__init__", inject_text_transport)
-
-        @asynccontextmanager
-        async def checkpoint(_settings, *, project_id):
-            assert project_id == project.id
-            yield MemorySaver()
-
-        # The Worker owns the checkpoint scope; the HTTP acceptance never opens it.
-        monkeypatch.setattr(agent_worker, "scoped_checkpointer", checkpoint)
-
-        async def sessions() -> AsyncIterator[AsyncSession]:
-            async with app_factory() as session:
-                yield session
-
-        app = create_app(settings)
-        app.dependency_overrides[get_session] = sessions
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-        ) as client:
-            login = await client.post(
-                "/api/v1/auth/login",
-                json={
-                    "email": owner.email,
-                    "password": PASSWORD,
-                },
-            )
-            assert login.status_code == 200, login.text
-            workspaces = await client.get("/api/v1/workspaces")
-            assert workspaces.status_code == 200, workspaces.text
-            assert str(workspace.id) in {item["id"] for item in workspaces.json()}
-            client.headers["X-Workspace-Id"] = str(workspace.id)
-            csrf = await client.get("/api/v1/auth/csrf")
-            assert csrf.status_code == 200, csrf.text
-            yield HttpAgent(
-                http_database,
-                client,
-                app,
-                app_factory,
-                workspace.id,
-                other_workspace.id,
-                project.id,
-                shots[0].id,
-                shots[1].id,
-                chat,
-                csrf.json()["csrf_token"],
-                owner.id,
-                management,
-            )
-        app.dependency_overrides.clear()
-    finally:
-        await app_engine.dispose()
-        await admin_engine.dispose()
-        clear_settings_cache()
-
-
-async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, Project]:
-    await select_access_scope(
-        session,
-        user_id=agent.actor_id,
-        workspace_id=agent.workspace_id,
-        project_id=agent.project_id,
-    )
-    session.info["selected_workspace_id"] = agent.workspace_id
-    actor = await session.get(User, agent.actor_id)
-    project = await session.get(Project, agent.project_id)
-    assert actor is not None and project is not None
-    return actor, project
-
-
-@pytest.fixture
-async def formal_checkpoint(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch):
-    """Select the migrated PostgreSQL checkpointer for Formal READ probes."""
-    assert http_agent.database.name.startswith("dramaforge_agent_http_")
-    monkeypatch.setattr(agent_worker, "scoped_checkpointer", checkpoint.scoped_checkpointer)
-    await checkpoint.verify_checkpoint_store(get_settings())
-    yield
-
-
-@pytest.fixture
-async def agent_destinations(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch):
-    """Two real destination revisions served by independent synthetic upstreams."""
-    agent = http_agent
-    original = GatewayManagementClient.__init__
-
-    def observed(method, handler):
-        @wraps(handler)
-        async def run(*args, **kwargs):
-            try:
-                return await handler(*args, **kwargs)
-            except Exception as exc:
-                causes = []
-                cause = exc
-                while cause is not None:
-                    details = getattr(cause, "details", None)
-                    causes.append(
-                        {
-                            "type": type(cause).__name__,
-                            "code": details.get("code") if isinstance(details, dict) else None,
-                            "assertion": str(cause).partition("\n")[0][:160]
-                            if isinstance(cause, (AssertionError, AppError))
-                            else None,
-                            "validation": cause.errors(
-                                include_input=False,
-                                include_context=False,
-                                include_url=False,
-                            )
-                            if isinstance(cause, ValidationError)
-                            else None,
-                        }
-                    )
-                    cause = cause.__cause__
-                agent.captured_failures.append({"method": method, "causes": causes})
-                raise
-
-        return run
-
-    monkeypatch.setattr(
-        ContextAssembler, "execution_inputs",
-        observed("execution_inputs", ContextAssembler.execution_inputs),
-    )
-    monkeypatch.setattr(
-        AgentModelCalls, "model_step", observed("model_step", AgentModelCalls.model_step),
-    )
-    monkeypatch.setattr(
-        ProposalBridge, "tool_step", observed("tool_step", ProposalBridge.tool_step),
-    )
-    monkeypatch.setattr(
-        MasterRunService,
-        "propose_complete_film",
-        observed(
-            "propose_complete_film",
-            MasterRunService.propose_complete_film,
-        ),
-    )
-
-    def inject(self, settings, *, transport=None):
-        original(
-            self, settings, transport=transport or httpx.MockTransport(agent.management.handle)
-        )
-
-    monkeypatch.setattr(GatewayManagementClient, "__init__", inject)
-    async with agent.factory() as session:
-        actor, _ = await _agent_scope(agent, session)
-        current = (await session.scalars(
-            select(ProviderConnection).where(
-                ProviderConnection.workspace_id == agent.workspace_id,
-                ProviderConnection.provider_type == "litellm",
-            )
-        )).one()
-        current_ref = GatewayReference.model_validate(current.gateway_ref)
-        alternate = await GatewayModelService(session).register(
-            workspace_id=agent.workspace_id,
-            actor=actor,
-            body=model().model_copy(
-                update={
-                    "base_url": "http://second-origin:4000/v1",
-                    "model_id": "physical-local-test",
-                    "contract_profile": current_ref.contract_profile,
-                }
-            ),
-        )
-        alternate_ref = GatewayReference.model_validate(alternate.gateway_ref)
-        await session.commit()
-
-    targets = []
-    for ref, location in ((current_ref, "external"), (alternate_ref, "local")):
-        async with agent.factory() as session:
-            actor, _ = await _agent_scope(agent, session)
-            workspace = await session.get(Workspace, agent.workspace_id)
-            assert workspace is not None
-            model_id = f"litellm/{ref.connection_id}/{ref.alias}"
-            frozen = ref.execution_reference()
-            target = await DestinationService(session, actor=actor, workspace=workspace).declare(
-                binding_ref=model_id,
-                expected_revision=0,
-                expected_configuration_hash=content_hash(frozen),
-                processing_location=location,
-                purposes=["research_text", "director_text", "vision_input"],
-            )
-            await session.commit()
-            targets.append((target.id, {"model_id": model_id, "gateway_reference": frozen}))
-    assert targets[0][0] != targets[1][0]
-    return targets
-
-
-async def _open_thread(agent: HttpAgent, *, project_scope: bool = False) -> str:
-    response = await agent.client.post(
-        agent.threads_path,
-        json={
-            "scope_type": "project" if project_scope else "shot",
-            "scope_entity_id": str(agent.project_id if project_scope else agent.shot_id),
-        },
-        headers=agent.headers,
-    )
-    assert response.status_code == 201, response.text
-    return str(response.json()["id"])
-
-
-async def _accept(
-    agent: HttpAgent,
-    thread_id: str,
-    body: dict[str, object],
-    *,
-    expected_status: int = 202,
-) -> dict:
-    response = await agent.client.post(
-        f"{agent.threads_path}/{thread_id}/messages",
-        json=body,
-        headers=agent.headers,
-    )
-    assert response.status_code == expected_status, response.text
-    return response.json()
-
-
-async def _execute(agent: HttpAgent, turn_id: str) -> dict[str, object]:
-    """Run the product worker adoption path for one accepted Turn."""
-    from app.production.application.run_facts import ProductionRunFacts
-    from app.production.film_port import FilmProduction
-
-    return await execute_accepted_agent_turn(
-        agent.factory,
-        turn_id=UUID(turn_id),
-        settings=get_settings(),
-        model_tools=DirectorModelTools(agent.factory),
-        film_production_factory=FilmProduction,
-        run_production_factory=ProductionRunFacts,
-    )
-
-
-async def _state(agent: HttpAgent, thread_id: str, request_key: str) -> dict:
-    response = await agent.client.get(
-        f"{agent.threads_path}/{thread_id}/requests",
-        params={"request_key": request_key},
-    )
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
-async def _settle(
-    agent: HttpAgent,
-    thread_id: str,
-    acceptance: dict,
-    *,
-    attempts: int = 3,
-) -> dict:
-    """Execute accepted work and read the durable receipt until it is terminal."""
-    for _attempt in range(attempts):
-        await _execute(agent, str(acceptance["turn_id"]))
-        state = await _state(agent, thread_id, str(acceptance["request_key"]))
-        if state["turn"]["status"] in {"completed", "failed", "cancelled", "stale"}:
-            return state
-    raise AssertionError("accepted Agent work did not reach a terminal receipt")
-
-
-async def _turn_failure(agent, result):
-    turn_id = UUID(result["turn_id"])
-    async with agent.factory() as session:
-        await _agent_scope(agent, session)
-        turn = await session.get(DirectorTurn, turn_id)
-        calls = await session.scalars(
-            select(DirectorToolCall).where(
-                DirectorToolCall.turn_id == turn_id,
-            )
-        )
-        invocations = await session.scalars(
-            select(DirectorInvocation).where(
-                DirectorInvocation.turn_id == turn_id,
-            )
-        )
-        diagnostic = {
-            "stop_reason": result["stop_reason"],
-            "transport_status": result["transport_status"],
-            "last_error": turn.last_error,
-            "tools": [
-                (
-                    call.tool_name,
-                    call.status,
-                    call.result.get("error"),
-                    call.result.get("error_code"),
-                )
-                for call in calls
-            ],
-            "invocations": [
-                (call.invocation_key, call.status, call.error_code) for call in invocations
-            ],
-            "exceptions": agent.captured_failures,
-            "mock_transport_exceptions": agent.chat.fixture_errors,
-        }
-    return json.dumps(diagnostic, ensure_ascii=False, default=str, indent=2)
 
 
 @pytest.mark.asyncio
@@ -1545,114 +996,6 @@ async def test_director_reads_original_execution_diagnostics_under_pg_rls(http_a
         )) == 0
 
 
-async def _public_vision_fixture(agent, store, png, case, tmp_path):
-    import io
-    import subprocess
-
-    from app.assets.public_assets import PublicAssetService, PublicDisplay
-    from app.assets.source_use import SourceUseService
-    from app.execution.models import Artifact
-    from PIL import Image
-
-    from fixtures.public_asset_seed import _seed_asset, seed_generated_artifact_lineage
-    from fixtures.reference_delivery_seed import seed_reference_result
-
-    admin = create_async_engine(_async_url(agent.database.name))
-    try:
-        async with async_sessionmaker(admin, expire_on_commit=False)() as db:
-            ws = await db.get(Workspace, agent.other_workspace_id)
-            owner = await db.get(User, ws.owner_user_id)
-            src = Project(workspace_id=ws.id, name="Library source",
-                          aspect_ratio="16:9", budget_limit=0)
-            db.add(src)
-            await db.flush()
-            version, media = await _seed_asset(
-                db, project=src, owner=owner,
-                media_kind="video" if case == "public_video" else "image", seed_lineage=False,
-            )
-            if case == "public_video":
-                output = tmp_path / "source.mp4"
-                subprocess.run([
-                    "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
-                    "testsrc2=size=320x180:rate=4:duration=2", "-threads", "1", str(output),
-                ], check=True, timeout=20)
-                stored = await store.put_bytes(
-                    object_key=media.object_key, data=output.read_bytes(), mime_type="video/mp4",
-                )
-            else:
-                stored = await store.put_bytes(
-                    object_key=media.object_key, data=png, mime_type="image/png",
-                )
-            media.content_hash, media.byte_size = stored.content_hash, stored.byte_size
-            media.mime_type = "video/mp4" if case == "public_video" else "image/png"
-            uses = SourceUseService(db, actor=owner, project=src)
-            subject = media
-            if case in {"public_revoked", "public_inherited"}:
-                if case == "public_revoked":
-                    await uses.declare(
-                        artifact_id=media.id,
-                        allowed_uses=["creation", "library_reference", "external_processing"],
-                        statement="Synthetic derivative",
-                        request_key="derived",
-                    )
-                source_image = io.BytesIO()
-                Image.new("RGB", (64, 32), "#204060").save(source_image, format="PNG")
-                source_blob = await store.put_bytes(
-                    object_key=f"fixture/{uuid4()}.png",
-                    data=source_image.getvalue(), mime_type="image/png",
-                )
-                subject = Artifact(
-                    project_id=src.id, artifact_type="image", storage_state="available",
-                    object_key=source_blob.object_key, content_hash=source_blob.content_hash,
-                    mime_type=source_blob.mime_type, byte_size=source_blob.byte_size,
-                )
-                db.add(subject)
-                await db.flush()
-            else:
-                await seed_generated_artifact_lineage(
-                    db, project=src, owner=owner, artifact=media, asset_id=version.asset_id,
-                )
-            library_uses = ["library_reference"]
-            if case in {"public_revoked", "public_inherited"}:
-                library_uses.append("creation")
-            if case == "public_inherited":
-                library_uses.extend(("external_processing", "export"))
-            revision = await uses.declare(
-                artifact_id=subject.id, allowed_uses=library_uses,
-                statement="Synthetic library use", request_key="library",
-            )
-            if case in {"public_revoked", "public_inherited"}:
-                await seed_reference_result(
-                    db, project=src, owner=owner, artifact=media, source=subject,
-                    source_revision=revision,
-                )
-            use_version = 0 if case == "public_inherited" else revision.result_version
-            publication = await PublicAssetService(db, actor=owner).publish(
-                version.id,
-                display=PublicDisplay(name="Public frame", description="", style_labels=[]),
-            )
-            await db.commit()
-    finally:
-        await admin.dispose()
-    links = f"/api/v1/projects/{agent.project_id}/public-asset-links"
-    link = await agent.client.post(links, headers=agent.headers, json={
-        "request_key": "library", "publication_id": str(publication.id),
-    })
-    assert link.status_code == 201, link.text
-    link_id, item_id = link.json()["id"], str(publication.items[0].id)
-    item_path = f"{links}/{link_id}/items/{item_id}"
-    head = await agent.client.head(item_path + "/content")
-    assert head.status_code == 200 and head.headers["ETag"] == f'"{stored.content_hash}"'
-    target = media.id if case == "public_inherited" else subject.id
-    artifact = f"/api/v1/projects/{src.id}/artifacts/{target}"
-    use_headers = {**agent.headers, "X-Workspace-Id": str(ws.id)}
-    part = {"kind": "public_asset", "public_asset_link_id": link_id,
-            "publication_item_id": item_id, "expected_content_hash": stored.content_hash}
-    if case == "public_video":
-        part["transform"] = {"frame_time_ms": 750}
-    return artifact, use_headers, use_version, part, item_path, link_id
-
-
 @pytest.mark.parametrize("first", ["source_read", "first_restrictive_declaration"])
 async def test_public_media_first_direct_declaration_orders_with_source_read(
     http_agent,
@@ -1664,7 +1007,7 @@ async def test_public_media_first_direct_declaration_orders_with_source_read(
     from app.assets.source_use import SourceUseService
     from app.storage.minio_store import reset_object_store_for_tests
     from PIL import Image
-    from test_project_director_research_pg import _assert_pg_wait
+    from tests.fixtures.postgres_locking import _assert_pg_wait
 
     agent = http_agent
     image = BytesIO()

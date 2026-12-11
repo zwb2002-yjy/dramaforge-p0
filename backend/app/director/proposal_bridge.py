@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -60,6 +60,7 @@ from app.director.delivered_film import (
     delivered_film_input,
     delivered_film_stale,
 )
+from app.director.director_telemetry import observe_director_tool_denial
 from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmPlanSectionRead,
@@ -176,6 +177,14 @@ class ProposalBridge:
         self._registry = registry
         self._model_tools = model_tools
 
+    @asynccontextmanager
+    async def _tool_transaction(self) -> AsyncIterator[tuple[AsyncSession, AgentToolAudit]]:
+        async with self._sessions.transaction() as session:
+            audit = AgentToolAudit(session)
+            yield session, audit
+        if audit.new_denial_risk is not None:
+            observe_director_tool_denial(audit.new_denial_risk)
+
     async def tool_step(
         self,
         context: ToolContext,
@@ -184,7 +193,7 @@ class ProposalBridge:
         step: int,
     ) -> dict[str, Any]:
         started_at = perf_counter()
-        async with self._sessions.transaction() as session:
+        async with self._tool_transaction() as (session, audit):
             turn = await self._context.guard(session, context.turn_id, lease)
             try:
                 specs = self._registry.frozen_specs(context, turn.intent_snapshot.get("tools"))
@@ -192,7 +201,6 @@ class ProposalBridge:
                 raise AgentHalt("tool_contract_changed") from exc
             spec = next((item for item in specs if item.name == call.name), None)
             skill_snapshot = turn.intent_snapshot.get("skills")
-            audit = AgentToolAudit(session)
             if (
                 lease.runtime is not None
                 and turn.master_run_id is not None
@@ -595,7 +603,7 @@ class ProposalBridge:
             context=context,
             recheck=recheck,
         )
-        async with self._sessions.transaction() as session:
+        async with self._tool_transaction() as (session, audit):
             # Stop, admission and receipt publication share Project -> Turn lock order.
             await self._sessions.lock_project(session)
             late_turn = await self._sessions.turn(session, context.turn_id)
@@ -603,7 +611,7 @@ class ProposalBridge:
                 # A tool that returns after the stop is acknowledged must still
                 # leave its outcome on the audit row: the guard below would
                 # raise first and drop the evidence entirely.
-                await AgentToolAudit(session).complete(
+                await audit.complete(
                     project_id=self._sessions.project_id,
                     turn_id=context.turn_id,
                     call_id=call.call_id,
@@ -634,7 +642,7 @@ class ProposalBridge:
                     )
                 except AppError as exc:
                     raise AgentHalt("context_stale") from exc
-            receipt = await AgentToolAudit(session).complete(
+            receipt = await audit.complete(
                 project_id=self._sessions.project_id,
                 turn_id=context.turn_id,
                 call_id=call.call_id,
