@@ -12,7 +12,7 @@ import {
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { Button, Drawer, PageHeader } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
-import type { ProjectSearch } from "../../lib/workspaceRoutes";
+import { selectEditSession, type ProjectSearch } from "../../lib/workspaceRoutes";
 import { fetchEditSession } from "../editing/api";
 import { ProjectToolContent } from "../project/ProjectToolContent";
 import { updateProject, type ProjectRead } from "../project/api";
@@ -61,6 +61,7 @@ const templates = [
 ] as const;
 
 export type ProjectWorkbenchProps = {
+  onResume?: () => void;
   project: ProjectRead;
   search: ProjectSearch;
   onNavigate: (next: Partial<ProjectSearch>, options?: { replace?: boolean }) => void;
@@ -70,7 +71,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   return <ProjectStudio key={props.project.id} {...props} />;
 }
 
-function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
+function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkbenchProps) {
   const projectId = project.id;
   const client = useQueryClient();
   const showAttachment = useContext(StudioSelection)?.showAttachment;
@@ -104,10 +105,13 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
     // Share the editing workspace's cache entry so opening a session does not double-read it.
     queryKey: queryKeys.editing.session(projectId, search.sessionId),
     queryFn: () => fetchEditSession(projectId, search.sessionId!),
-    // The editing workspace owns the read while its drawer is open; it shares this key.
-    enabled: Boolean(search.sessionId) && search.tool !== "editing",
+    enabled: Boolean(search.sessionId),
+    staleTime: 10_000,
+    retry: false,
   });
-  const editEpisodeId = search.sessionId ? (editSession.data?.episode_id ?? undefined) : undefined;
+  const activeEditSession =
+    editSession.data?.id === search.sessionId ? editSession.data : undefined;
+  const editEpisodeId = activeEditSession?.episode_id ?? undefined;
   const timeline = useMemo(() => {
     const order = new Map(scenes.data?.map((scene, index) => [scene.id, index]));
     return [...(shots.data ?? [])].sort(
@@ -138,34 +142,41 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
   // The scene workspace publishes its own subject (including unsaved design state) to
   // the shell; the workbench owns the scope label, so it merges that dirty flag in.
   const publishedSubject = useContext(StudioSubjectContext);
+  const useEditSession = Boolean(
+    search.sessionId && (search.tool === "editing" || (!search.shotId && !search.sceneId)),
+  );
   const subject = useMemo<StudioSubject>(() => {
-    const wantedShot = search.shotId;
+    const scopedScene = useEditSession ? undefined : scene;
+    const scopedShot = useEditSession ? undefined : selectedShot;
+    const wantedShot = useEditSession ? undefined : search.shotId;
     const episode =
-      !wantedShot && !search.sceneId && editEpisodeId
+      useEditSession && editEpisodeId
         ? story.data?.episodes.find((row) => row.id === editEpisodeId)
         : undefined;
-    const label = selectedShot
-      ? `第${selectedShot.shot_number}镜${scene?.location_name ? ` · ${scene.location_name}` : ""}`
+    const label = scopedShot
+      ? `第${scopedShot.shot_number}镜${scopedScene?.location_name ? ` · ${scopedScene.location_name}` : ""}`
       : wantedShot
         ? "正在定位镜头"
         : episode
           ? `第 ${episode.episode_number} 集${episode.title ? ` · ${episode.title}` : ""}`
-          : scene?.location_name || "项目";
-    const episodeId = episode?.id ?? scene?.episode_id;
+          : scopedScene?.location_name || "项目";
+    const episodeId = useEditSession ? editEpisodeId : scopedScene?.episode_id;
     return {
       label,
       context: {
         ...(episodeId && { episode_id: episodeId }),
         selected_refs: [
-          ...(scene ? [{ kind: "scene" as const, id: scene.id }] : []),
+          ...(scopedScene ? [{ kind: "scene" as const, id: scopedScene.id }] : []),
           ...(wantedShot ? [{ kind: "shot" as const, id: wantedShot }] : []),
         ],
       },
       expectedVersions: {
-        ...(scene && { [`scene:${scene.id}`]: scene.version }),
-        ...(shotDetail && { [`shot:${shotDetail.id}`]: shotDetail.version }),
+        ...(scopedScene && { [`scene:${scopedScene.id}`]: scopedScene.version }),
+        ...(!useEditSession && shotDetail && { [`shot:${shotDetail.id}`]: shotDetail.version }),
       },
-      pending: Boolean(wantedShot && !shotDetail) || Boolean(sceneId && !wantedShot && !scene),
+      pending: useEditSession
+        ? !activeEditSession
+        : Boolean(wantedShot && !shotDetail) || Boolean(sceneId && !wantedShot && !scene),
       unsavedShot:
         Boolean(publishedSubject?.unsavedShot) &&
         Boolean(wantedShot) &&
@@ -180,8 +191,9 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
     publishedSubject,
     scene,
     sceneId,
-    search.sceneId,
     search.shotId,
+    useEditSession,
+    activeEditSession,
     selectedShot,
     shotDetail,
     story.data,
@@ -291,6 +303,11 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
             {label}
           </Button>
         ))}
+        {onResume && (
+          <Button type="button" tone="ghost" onClick={onResume}>
+            继续上次工作
+          </Button>
+        )}
       </nav>
       <div className="project-studio-grid">
         <div className="project-studio-conversation">
@@ -340,7 +357,7 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
               projectId={projectId}
               projectWorkspaceId={project.workspace_id}
               shotScope={
-                shotDetail
+                !useEditSession && shotDetail
                   ? {
                       shot: shotDetail,
                       // Unsaved design edits must block send and apply, so the scope
@@ -456,7 +473,7 @@ function ProjectStudio({ project, search, onNavigate }: ProjectWorkbenchProps) {
                 })
               }
               onFormalChange={refreshShots}
-              onSelectSession={(sessionId) => onNavigate({ sessionId })}
+              onSelectSession={(sessionId) => onNavigate(selectEditSession(sessionId))}
             />
             {shots.isError && <p role="alert">镜头列表加载失败。</p>}
             {timeline.length > 0 && (

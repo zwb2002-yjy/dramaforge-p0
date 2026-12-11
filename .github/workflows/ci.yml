@@ -178,6 +178,9 @@ jobs:
               git config --global --add safe.directory /workspace
               python scripts/repo_guardrails.py --repo-root /workspace
               python scripts/check_source_structure.py
+              python scripts/check_canonical_surface.py
+              python scripts/check_provider_authority.py
+              python scripts/arch_import_scan.py --check
             '
 
   container-gates:

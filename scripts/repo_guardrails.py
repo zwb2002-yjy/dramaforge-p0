@@ -20,12 +20,30 @@ SECRET_PATTERN = (
 )
 
 
+ROOT_FILES = {
+    ".dockerignore", ".env.example", ".gitattributes", ".gitignore",
+    "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md",
+    "SECURITY.md", "THIRD_PARTY_NOTICES.md", "CODE_OF_CONDUCT.md", "release.env.example",
+    "docker-compose.yml", "docker-compose.build.yml", "docker-compose.dev.yml",
+    "docker-compose.offline.yml", "docker-compose.quality.yml", "install.ps1", "install.sh",
+}
+ROOT_DIRECTORIES = {
+    ".agents", ".claude", ".github", ".githooks", "backend", "docs", "fixtures", "frontend",
+    "infra", "scripts",
+}
+
+
 def check_index(repo_root: Path) -> list[str]:
     git = ["git", "-C", str(repo_root)]
     tracked = subprocess.check_output([*git, "ls-files", "--cached", "-z"])
     errors = []
     for entry in tracked.split(b"\0"):
+        if not entry:
+            continue
         path = PurePosixPath(os.fsdecode(entry))
+        allowed_roots = ROOT_FILES if len(path.parts) == 1 else ROOT_DIRECTORIES
+        if path.parts[0] not in allowed_roots:
+            errors.append(f"Unregistered repository path: {str(path)!r}")
         name = path.name.lower()
         if (
             name in CREDENTIAL_NAMES

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Coordinate a packaged, single-host upgrade and its separately authorized reopening."""
 
 from __future__ import annotations
@@ -123,6 +124,17 @@ def compose(project: str, files: list[Path], env: Path, *args: str) -> str:
     for file in files:
         command.extend(("-f", str(file)))
     return docker(*command, *args)
+
+
+def require_supported_migration(source_head: str, target_head: str) -> None:
+    """Reject a retired database lineage before any backup or maintenance switch."""
+    target_uses_initial_schema = re.fullmatch(r"\d{4}_\w+", target_head) is not None
+    source_uses_retired_chain = re.fullmatch(r"\d{8}_\d{4}", source_head) is not None
+    need(
+        not (target_uses_initial_schema and source_uses_retired_chain),
+        "This database uses the retired migration chain. Install into a separate empty instance "
+        "and retain the existing database and volumes.",
+    )
 
 
 def run_migration(project: str, files: list[Path], env: Path, state: Path, image_id: str) -> None:
@@ -317,8 +329,10 @@ def daemon_facts(project: str, sha: str, image: str, mode: str, head: str | None
             [
                 "python",
                 "-c",
-                "import urllib.request as u;print(u.build_opener(u.ProxyHandler({})).open("
-                "'http://localhost:8000/health',timeout=8).read().decode())",
+                (
+                    "import urllib.request as u;print(u.build_opener(u.ProxyHandler({})).open("
+                    "'http://localhost:8000/health',timeout=8).read().decode())"
+                ),
             ]
             if role == "api"
             else ["python", "-m", "app.workers.process_readiness", role]
@@ -780,9 +794,10 @@ def run_upgrade(root: Path, config_path: Path, *, offline: bool, open_normal: bo
         for key in ("repository", "staging_parent"):
             absolute(cfg[key], directory=True)
         facts = daemon_facts(project, source_sha, source_image, "normal")
+        require_supported_migration(facts["api"]["migration_head"], manifest["migration_head"])
         if offline:
             need(
-                not set(old[k] for k in IDENTITY[2:]) & set(release[k] for k in IDENTITY[2:]),
+                not {old[k] for k in IDENTITY[2:]} & {release[k] for k in IDENTITY[2:]},
                 "an offline upgrade requires distinct release image tags",
             )
             archive = (root / "images.tar.gz").resolve(strict=True)

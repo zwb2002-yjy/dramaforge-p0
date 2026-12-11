@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -192,6 +192,46 @@ describe("ProductionFactsSse", () => {
     view.unmount();
     expect(source?.closed).toBe(true);
   });
+  it("rechecks production facts after a stale read already in flight", async () => {
+    const client = new QueryClient();
+    const key = ["production-summary", "project-1"];
+    client.setQueryData(key, "cached");
+    let resolveStale!: (value: string) => void;
+    const stale = new Promise<string>((resolve) => {
+      resolveStale = resolve;
+    });
+    const queryFn = vi.fn().mockReturnValueOnce(stale).mockResolvedValue("fresh");
+    const observer = new QueryObserver(client, { queryKey: key, queryFn, refetchOnMount: false });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ProductionFactsSse workspaceId="workspace-1" />
+      </QueryClientProvider>,
+    );
+    try {
+      const read = observer.refetch();
+      FakeEventSource.instances[0]!.emit(
+        "production.facts.v1",
+        JSON.stringify({
+          topic: "production.facts.v1",
+          project_id: "project-1",
+          payload: { project_id: "project-1" },
+        }),
+      );
+      await waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true));
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      resolveStale("stale");
+      await read;
+      await waitFor(() => expect(client.getQueryData(key)).toBe("fresh"));
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      resolveStale("stale");
+      unsubscribe();
+      view.unmount();
+      client.clear();
+    }
+  });
+
   it("coalesces bursts and does not refresh settings, scripts, drafts or another shot", async () => {
     const client = new QueryClient();
     const entries = [

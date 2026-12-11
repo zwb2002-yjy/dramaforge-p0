@@ -75,13 +75,7 @@ digest-addressed application images. The installer generates unique secrets in
 the verified backend image and saves the verified backend and frontend image IDs
 in `.env`. Compose resolves every application service to its recorded image ID
 before startup. Same-release restarts reuse those recorded IDs.
-It first requires `migrate`, `database-bootstrap`, and `litellm-bootstrap` to
-exit successfully, then checks the health of the long-running services without
-restarting those initialization jobs. A failed initialization or unhealthy
-runtime prevents the installer from reporting readiness.
-Initialization also generates a separate `DIRECTOR_CHECKPOINT_PASSWORD` and
-its local `DIRECTOR_CHECKPOINT_DATABASE_URL`; the release workflow supplies
-the checkpoint password explicitly when validating and smoke-testing Compose.
+PostgreSQL initializes the application and LiteLLM databases and their roles on a fresh volume. The API runs the migration and model catalog sync before serving requests. The installer waits for the services to become healthy before reporting readiness.
 
 Open `http://localhost:8080`. A clean instance lets the first person create the
 Owner account. Public registration is closed after that bootstrap unless an
@@ -267,8 +261,9 @@ media execution still uses the existing queue. Apply migrations through the
 candidate head (see [DATA_MODEL.md](DATA_MODEL.md); confirm with `alembic heads`) before
 updating the dispatcher and media workers. This rollout is not implied by a source-only push.
 
-The current unreleased schema has a one-way cleanup head (see [DATA_MODEL.md](DATA_MODEL.md)).
-Use a fresh development database and retain old environment volumes separately. Do not translate
+The current migration chain starts with an empty database (see [DATA_MODEL.md](DATA_MODEL.md)).
+The packaged upgrade preflight rejects an instance on the retired date-numbered chain before taking it offline.
+Use a separate fresh instance and retain the existing database and volumes separately. Do not translate
 old queued requests, relabel old image identities, or stamp past unapplied migrations.
 
 PostgreSQL, Redis, MinIO and the LiteLLM database use `restart: unless-stopped` plus bounded
@@ -360,10 +355,7 @@ its restore entrypoint is `scripts/p0_backup_restore.py` (see
 
 ## Director runtime engine
 
-`DIRECTOR_RUNTIME_ENGINE` only accepts `langgraph`. Both API and worker-director receive
-`DIRECTOR_CHECKPOINT_DATABASE_URL`; the dedicated checkpoint password is required and
-`database-bootstrap` provisions the private schema role. Worker startup verifies the store.
-Manual production remains available independently of the Director worker.
+The Director runs on LangGraph. API and the unified Worker use the configured application database for checkpoint storage. The Worker runs the dispatcher and three separate queues in one process.
 
 ## AIOS/AISphere handoff boundary
 

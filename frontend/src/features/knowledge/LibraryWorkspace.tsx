@@ -9,6 +9,7 @@ import {
 } from "../../lib/navigationPreferences";
 import type { ResearchSource } from "../project-files/ProjectFilesPanel";
 import { LibraryEditor } from "./LibraryEditor";
+import { KnowledgeRevisionActions } from "./KnowledgeRevisionActions";
 import {
   changeCloudAccess,
   libraryChunks,
@@ -339,6 +340,7 @@ function LibraryDesk({
             key={selected.revision_id}
             item={selected}
             projectId={projectId}
+            workspaceId={workspaceId}
             refresh={refresh}
             onEdit={() => setEditing(selected)}
             onFiles={() =>
@@ -358,14 +360,14 @@ function LibraryDesk({
           workspaceId={workspaceId}
           item={editing === "new" ? undefined : editing}
           onClose={() => setEditing(null)}
-          onSaved={(id) => {
+          onSaved={(id, operation) => {
             setEditing(null);
             setSelectedId(id);
             setCategory("");
             setOffset(0);
             setTerm("");
             setSearch("");
-            setNotice("条目已保存。");
+            setNotice(operation === "save_draft" ? "草稿已保存。" : "条目已发布。");
             void refresh();
           }}
         />
@@ -440,6 +442,7 @@ function CloudAccess({ projectId }: { projectId: string }) {
 function LibraryReader({
   item,
   projectId,
+  workspaceId,
   refresh,
   onEdit,
   onFiles,
@@ -447,6 +450,7 @@ function LibraryReader({
 }: {
   item: LibraryItem;
   projectId?: string;
+  workspaceId: string;
   refresh: () => Promise<unknown>;
   onEdit: () => void;
   onFiles: () => void;
@@ -477,6 +481,8 @@ function LibraryReader({
       <div className="knowledge-document-heading">
         <small>{kindLabels[item.kind]}</small>
         <h2>{item.title}</h2>
+        {item.status === "draft" && <small>草稿</small>}
+        {item.status === "withdrawn" && <small>已撤回</small>}
         {!!item.tags?.length && <p>{item.tags.join(" · ")}</p>}
       </div>
       <div className="knowledge-actions">
@@ -497,6 +503,9 @@ function LibraryReader({
           <small>{uses[item.permission]}</small>
         )}
         {item.kind === "knowledge" && item.can_edit && <Button onClick={onEdit}>编辑条目</Button>}
+        {item.kind === "knowledge" && item.can_edit && (
+          <KnowledgeRevisionActions item={item} workspaceId={workspaceId} refresh={refresh} />
+        )}
         {item.kind === "project_file" && <Button onClick={onFiles}>解析记录</Button>}
         {item.kind === "public_asset" && item.preview_item_id && projectId && (
           <Button onClick={onMedia}>采用素材</Button>

@@ -75,7 +75,9 @@ class SourceRetrieval:
     def _postgres(self) -> bool:
         return self._session.get_bind().dialect.name == "postgresql"
 
-    def _sources(self, scope: LibraryScope | None, *, current: bool) -> Subquery:
+    def _sources(
+        self, scope: LibraryScope | None, *, current: bool, manage_own: bool = False,
+    ) -> Subquery:
         none_id = sql_cast(null(), Uuid)
         none_text = sql_cast(null(), String)
         empty_tags = literal([], type_=JSON_DOCUMENT)
@@ -127,7 +129,10 @@ class SourceRetrieval:
             if current:
                 knowledge = knowledge.where(
                     KnowledgeEntry.current_revision_id == KnowledgeRevision.id,
-                    published,
+                    (published | (
+                        (KnowledgeEntry.owner_user_id == self._actor_id)
+                        & (KnowledgeEntry.workspace_id == self._workspace_id)
+                    )) if manage_own else published,
                 )
             shared_media = select(literal(1)).select_from(LibrarySearchChunk).where(
                 LibrarySearchChunk.kind == "public_asset",
@@ -229,7 +234,7 @@ class SourceRetrieval:
     ) -> tuple[list[LibraryItem], int]:
         _validate_page(limit, offset, maximum=100)
         await self._authorize(scope)
-        source = self._sources(scope, current=True)
+        source = self._sources(scope, current=True, manage_own=audience == "library")
         select_items = select(source)
         if category is not None:
             select_items = select_items.where(self._category(source.c.tags, category))

@@ -94,3 +94,14 @@ export type NavigateProject = (
   next: Partial<ProjectSearch>,
   options?: { replace?: boolean },
 ) => void;
+
+export function selectEditSession(sessionId: string): Partial<ProjectSearch> {
+  return {
+    sessionId,
+    clipId: undefined,
+    episodeId: undefined,
+    sceneId: undefined,
+    shotId: undefined,
+    artifactId: undefined,
+  };
+}

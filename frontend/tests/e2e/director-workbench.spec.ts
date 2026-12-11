@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentPanelStorageKey } from "../../src/features/director/agentPanelStorage";
 import {
+  EDIT_SESSION_ID,
   PROJECT_ID,
   SCENE_ID,
   SHOT_ID,
@@ -212,4 +213,52 @@ test("the timeline changes the left Director context and preserves its draft unt
   expect(JSON.stringify(sent[0])).not.toContain(SHOT_ID);
   await expect(draft).toHaveValue("保留片段里的动作节奏");
   expect(writes).toEqual([`POST ${messages}`]);
+});
+
+test("binds a Director message to the active cut even with stale shot links", async ({ page }) => {
+  const state = await installProfessionalMock(page);
+  await installProjectConversation(page);
+  state.editing.created = true;
+  await page.route(`**/api/v1/projects/${PROJECT_ID}/script`, (route) =>
+    route.fulfill({
+      json: { episodes: [{ id: "episode-2", episode_number: 2, title: "第二集" }] },
+    }),
+  );
+  const sessionPath = "/api/v1/projects/" + PROJECT_ID + "/edit-sessions/" + EDIT_SESSION_ID;
+  await page.route("**" + sessionPath, (route) =>
+    route.fulfill({
+      json: { ...state.editing.session, episode_id: "episode-2" },
+    }),
+  );
+  const messages = directorPath + "/threads/" + projectThread + "/messages";
+  await page.route("**" + messages, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.fulfill({ status: 422, json: { code: "VALIDATION_ERROR", detail: "fixture" } });
+  });
+  const current = new URLSearchParams({
+    sceneId: SCENE_ID,
+    shotId: SHOT_ID,
+    tool: "editing",
+    sessionId: EDIT_SESSION_ID,
+  });
+  await page.goto("/projects/" + PROJECT_ID + "?" + current);
+  const director = page.getByRole("complementary", { name: "项目导演对话" });
+  await director.getByRole("textbox", { name: "给导演的想法" }).fill("调整当集节奏");
+  const sent = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === messages,
+  );
+  await director.getByRole("button", { name: "发送给导演", exact: true }).click();
+  expect((await sent).postDataJSON()).toMatchObject({
+    ui_context: { episode_id: "episode-2", selected_refs: [] },
+  });
+});
+
+test("resumes a remembered tool only from the explicit project action", async ({ page }) => {
+  await installProfessionalMock(page);
+  await page.goto("/projects/" + PROJECT_ID + "?tool=script");
+  await expect(page.getByRole("dialog", { name: "剧本精修" })).toBeVisible();
+  await page.goto("/projects/" + PROJECT_ID);
+  await expect(page.getByRole("dialog", { name: "剧本精修" })).toHaveCount(0);
+  await page.getByRole("button", { name: "继续上次工作" }).click();
+  await expect(page.getByRole("dialog", { name: "剧本精修" })).toBeVisible();
 });

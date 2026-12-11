@@ -309,3 +309,11 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
     assert not list(state.glob(".env.candidate-*"))
     assert not list(state.glob("compose-images-*"))
     assert not (bundle / ".dramaforge-upgrade.lock").exists()
+
+
+def test_retired_migration_chain_requires_separate_install(upgrade):
+    with pytest.raises(upgrade.UpgradeError, match="separate empty instance"):
+        upgrade.require_supported_migration("20261203_0145", "0004_director_personal_skill")
+    upgrade.require_supported_migration(
+        "0003_director_interjections", "0004_director_personal_skill",
+    )

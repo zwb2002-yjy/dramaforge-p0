@@ -48,7 +48,7 @@ afterEach(() => {
   setSelectedWorkspaceId(null);
 });
 
-it("saves a new entry immediately and keeps its selected tags and internal-only permission", async () => {
+it("saves a draft without publishing and keeps its selected tags and internal-only permission", async () => {
   const writes: Record<string, unknown>[] = [];
   vi.stubGlobal(
     "fetch",
@@ -61,7 +61,7 @@ it("saves a new entry immediately and keeps its selected tags and internal-only 
       }
       if (url.pathname.endsWith("/library/items"))
         return json({
-          items: writes.length ? [{ ...item, permission: "internal_only" }] : [],
+          items: writes.length ? [{ ...item, status: "draft", permission: "internal_only" }] : [],
           total: writes.length,
           next_offset: null,
         });
@@ -77,8 +77,8 @@ it("saves a new entry immediately and keeps its selected tags and internal-only 
   fireEvent.change(within(dialog).getByLabelText(/使用范围/), {
     target: { value: "internal_only" },
   });
-  fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-  await screen.findByText("条目已保存。");
+  fireEvent.click(within(dialog).getByRole("button", { name: "保存草稿" }));
+  await screen.findByText("草稿已保存。");
   expect(writes).toHaveLength(1);
   expect(writes[0]).toMatchObject({
     title: "水乡志",
@@ -86,7 +86,7 @@ it("saves a new entry immediately and keeps its selected tags and internal-only 
     tags: ["风俗", "地方志"],
     body: { schema_version: 1, text: hit.text },
   });
-  expect(writes[0]).not.toHaveProperty("operation");
+  expect(writes[0]).toHaveProperty("operation", "save_draft");
   expect(await screen.findByLabelText("当前资料使用范围")).toHaveValue("internal_only");
 });
 
@@ -185,6 +185,7 @@ it("edits the full version and preserves its source constraints when only the ti
             {
               id: "rev",
               shared_content_state: "complete",
+              allowed_uses: ["research"],
               body: { schema_version: 1, text: fullText, evidence_note: "original" },
             },
           ],
@@ -199,7 +200,9 @@ it("edits the full version and preserves its source constraints when only the ti
   const content = await within(editor).findByLabelText("正文");
   expect(content).toHaveValue(fullText);
   fireEvent.change(within(editor).getByLabelText("标题"), { target: { value: "修订题名" } });
-  fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
+  fireEvent.click(within(editor).getByRole("button", { name: "预览发布" }));
+  expect(writes).toHaveLength(0);
+  fireEvent.click(await screen.findByRole("button", { name: "确认发布" }));
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({
     expected_version: 2,
@@ -207,6 +210,33 @@ it("edits the full version and preserves its source constraints when only the ti
     body: { text: fullText, evidence_note: "original" },
   });
   expect(writes[0]).not.toHaveProperty("allow_ai");
-  expect(writes[0]).not.toHaveProperty("allowed_uses");
+  expect(writes[0]).toHaveProperty("allowed_uses", ["research"]);
   expect(writes[0]).not.toHaveProperty("source_links");
+});
+
+it("waits for explicit confirmation before publishing an entry", async () => {
+  const writes: Record<string, unknown>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://local.test").pathname;
+      if (path.endsWith("/auth/csrf")) return json({ csrf_token: "local" });
+      if (path.endsWith("/knowledge/entries") && init?.method === "POST") {
+        writes.push(JSON.parse(String(init.body)));
+        return json({ entry_id: "doc", revision_id: "rev" }, 201);
+      }
+      return json({ items: [], total: 0, next_offset: null });
+    }),
+  );
+  display(<LibraryWorkspace scope="institution" />);
+  fireEvent.click(await screen.findByRole("button", { name: "写条目" }));
+  const editor = await screen.findByRole("dialog", { name: "写知识条目" });
+  fireEvent.change(within(editor).getByLabelText("标题"), { target: { value: "水乡志" } });
+  fireEvent.change(within(editor).getByLabelText("正文"), { target: { value: hit.text } });
+  fireEvent.click(within(editor).getByRole("button", { name: "预览发布" }));
+  const confirm = await screen.findByRole("button", { name: "确认发布" });
+  expect(writes).toHaveLength(0);
+  fireEvent.click(confirm);
+  await screen.findByText("条目已发布。");
+  expect(writes).toEqual([expect.objectContaining({ operation: "publish", title: "水乡志" })]);
 });

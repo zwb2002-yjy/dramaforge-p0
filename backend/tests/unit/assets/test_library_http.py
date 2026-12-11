@@ -299,3 +299,28 @@ def test_shared_institution_items_require_switching_to_their_workspace_to_edit(l
 
     assert client.post(f"{note_path}/revisions", headers=headers, json=update).status_code == 201
     assert client.patch(media_path, headers=headers, json=withdrawal).status_code == 200
+
+
+def test_knowledge_draft_remains_manageable_but_unsearchable_until_published(library_http):
+    client, _, _, workspace, _ = library_http
+    headers = {CSRF_HEADER: _csrf(client)}
+    entries = "/api/v1/knowledge/entries"
+    content = {"title": "河渠修复日志", "body": {"text": "河渠修复日志"}}
+    response = client.post(entries, headers=headers, json={
+        **content, "workspace_id": workspace, "kind": "summary",
+        "operation": "save_draft", "request_key": "new-draft",
+    })
+    assert response.status_code == 201, response.text
+    draft = response.json()
+    assert draft["publication_status"] == "draft"
+    items = client.get("/api/v1/library/items", params={"scope": "institution"}).json()["items"]
+    assert any(row["source_id"] == draft["entry_id"] and row["status"] == "draft" for row in items)
+    search = "/api/v1/library/search"
+    assert client.get(search, params={"q": "河渠"}).json() == []
+    response = client.post(f"{entries}/{draft['entry_id']}/revisions", headers=headers, json={
+        **content, "expected_version": draft["result_entry_version"],
+        "operation": "publish", "request_key": "confirm-publish",
+    })
+    assert response.status_code == 201, response.text
+    assert response.json()["publication_status"] == "published"
+    assert client.get(search, params={"q": "河渠"}).json()

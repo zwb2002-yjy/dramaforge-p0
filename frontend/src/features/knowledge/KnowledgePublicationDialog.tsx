@@ -17,6 +17,7 @@ import {
 export type PublicationSnapshot = KnowledgeContent & {
   workspaceId: string;
   kind: ResearchKind;
+  allowAi?: boolean;
   entry?: { id: string; version: number };
   sourceLabel?: string;
 };

@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryFilters } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchCurrentUser } from "../../features/access/api";
 import { Button } from "../ui";
@@ -53,15 +53,39 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
     const currentProject = () => window.location.pathname.match(/^\/projects\/([^/]+)/)?.[1];
     const pending = new Map<string, ProductionChange>();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    const followup = new Set<string>();
+    async function refreshFacts(filters: QueryFilters) {
+      const busy = queryClient
+        .getQueryCache()
+        .findAll({ ...filters, type: "active", fetchStatus: "fetching" })
+        .filter((query) => !followup.has(query.queryHash));
+      for (const query of busy) followup.add(query.queryHash);
+      const refresh = queryClient.invalidateQueries(filters, { cancelRefetch: false });
+      await Promise.all(
+        busy.map(async (query) => {
+          try {
+            await query.promise;
+          } catch {
+            // A failed original read still needs the trailing refresh.
+          } finally {
+            followup.delete(query.queryHash);
+          }
+          if (!disposed) {
+            void queryClient.invalidateQueries(
+              { queryKey: query.queryKey, exact: true },
+              { cancelRefetch: false },
+            );
+          }
+        }),
+      );
+      await refresh;
+    }
     const flush = () => {
       timer = undefined;
       const changes = [...pending.values()];
       pending.clear();
-      void queryClient.invalidateQueries(
-        { predicate: (query) => productionQueryAffected(query, changes) },
-        // A busy stream must not repeatedly abort an in-flight fact read.
-        { cancelRefetch: false },
-      );
+      void refreshFacts({ predicate: (query) => productionQueryAffected(query, changes) });
     };
     const unsubscribe = subscribeWorkspaceEvents(workspaceId, (event) => {
       if (event.kind === "director" && event.data.kind === "state_changed") {
@@ -74,10 +98,10 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
       if (event.kind !== "fallback") return;
       const projectId = currentProject();
       if (projectId) {
-        void queryClient.invalidateQueries(
-          { type: "active", predicate: (query) => needsWorkspaceRecovery(query, projectId) },
-          { cancelRefetch: false },
-        );
+        void refreshFacts({
+          type: "active",
+          predicate: (query) => needsWorkspaceRecovery(query, projectId),
+        });
       }
     });
     const source = openEventStream(workspaceId);
@@ -143,6 +167,7 @@ function WorkspaceStream({ workspaceId }: { workspaceId: string }) {
     source.addEventListener(DIRECTOR_TURN_EVENT, onDirector);
     source.addEventListener(PRODUCTION_FACTS_TOPIC, onProductionFacts);
     return () => {
+      disposed = true;
       if (timer !== undefined) clearTimeout(timer);
       pending.clear();
       source.removeEventListener(PRODUCTION_FACTS_TOPIC, onProductionFacts);

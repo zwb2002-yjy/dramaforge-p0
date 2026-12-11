@@ -1,12 +1,16 @@
 import { useBlocker } from "@tanstack/react-router";
 import { lazy, useRef, useState } from "react";
 import { Button, Dialog } from "../../components/ui";
-import type { NavigateProject, ProjectSearch } from "../../lib/workspaceRoutes";
+import {
+  projectWorkspaceHref,
+  selectEditSession,
+  type NavigateProject,
+  type ProjectSearch,
+} from "../../lib/workspaceRoutes";
 import { timelineCopy } from "../editing/timelineCopy";
 import { reviewOriginSearch, reviewTargetSearch } from "../review/reviewTarget";
 import { UnsavedChangesDialog } from "../scenes/UnsavedChangesDialog";
 import { discardStoredShotDraft } from "../shots/shotDraftStorage";
-import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import type { ProjectRead } from "./api";
 import {
   LazyAssetCardsPanel,
@@ -195,8 +199,8 @@ function EditingTool({ project, search, onNavigate }: Props) {
         onSelectedClipChange={(selected) => {
           if (selected !== clipId) onNavigate({ clipId: selected }, { replace: true });
         }}
-        onSessionSelected={(sessionId) => onNavigate({ sessionId, clipId: undefined })}
-        onSessionCreated={(sessionId) => onNavigate({ sessionId, clipId: undefined })}
+        onSessionSelected={(sessionId) => onNavigate(selectEditSession(sessionId))}
+        onSessionCreated={(sessionId) => onNavigate(selectEditSession(sessionId))}
       />
       <Dialog
         open={blocker.status === "blocked"}

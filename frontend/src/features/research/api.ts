@@ -198,8 +198,16 @@ export function readKnowledgeEntry(entryId: string): Promise<KnowledgeEntryRead>
   return apiGet<KnowledgeEntryRead>(`/api/v1/knowledge/entries/${entryId}`);
 }
 
-export function listKnowledgeRevisions(entryId: string): Promise<KnowledgeRevisionPage> {
-  return apiGet<KnowledgeRevisionPage>(`/api/v1/knowledge/entries/${entryId}/revisions`);
+export function listKnowledgeRevisions(
+  entryId: string,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<KnowledgeRevisionPage> {
+  return apiGet<KnowledgeRevisionPage>(
+    `/api/v1/knowledge/entries/${entryId}/revisions?limit=30&offset=${offset}`,
+    undefined,
+    signal,
+  );
 }
 
 type KnowledgeCreate = components["schemas"]["KnowledgeCreate"];
@@ -207,6 +215,7 @@ export type KnowledgeContent = Pick<KnowledgeCreate, "title" | "body"> & {
   allowedUses: NonNullable<KnowledgeCreate["allowed_uses"]>;
   publicSourceNotes?: components["schemas"]["KnowledgeRevisionRead"]["public_source_notes"];
   sourceLinks?: KnowledgeCreate["source_links"];
+  tags?: KnowledgeCreate["tags"];
 };
 
 function knowledgeContent(input: KnowledgeContent) {
@@ -214,8 +223,9 @@ function knowledgeContent(input: KnowledgeContent) {
     title: input.title,
     body: input.body,
     allowed_uses: input.allowedUses,
-    public_source_notes: input.publicSourceNotes ?? [],
-    source_links: input.sourceLinks ?? [],
+    public_source_notes: input.publicSourceNotes,
+    source_links: input.sourceLinks,
+    tags: input.tags,
   };
 }
 
@@ -224,6 +234,7 @@ export function createKnowledgeEntry(
     requestKey: string;
     workspaceId: string;
     kind: ResearchKind;
+    allowAi?: boolean;
     operation: "save_draft" | "publish";
   },
 ): Promise<components["schemas"]["KnowledgeReceiptRead"]> {
@@ -234,6 +245,7 @@ export function createKnowledgeEntry(
       request_key: input.requestKey,
       workspace_id: input.workspaceId,
       kind: input.kind,
+      allow_ai: input.allowAi,
       operation: input.operation,
       ...knowledgeContent(input),
     },
@@ -273,12 +285,17 @@ export function acceptResearchCandidate(
 
 export function withdrawKnowledgeEntry(
   entryId: string,
-  input: { requestKey: string; expectedVersion: number },
+  input: { requestKey: string; expectedVersion: number; workspaceId?: string },
 ): Promise<{ revision_id: string }> {
-  return send("POST", `/api/v1/knowledge/entries/${entryId}/withdraw`, {
-    request_key: input.requestKey,
-    expected_version: input.expectedVersion,
-  });
+  return send(
+    "POST",
+    `/api/v1/knowledge/entries/${entryId}/withdraw`,
+    {
+      request_key: input.requestKey,
+      expected_version: input.expectedVersion,
+    },
+    input.workspaceId,
+  );
 }
 
 export async function readFixedKnowledge(entryId: string, revisionId: string, signal: AbortSignal) {

@@ -94,6 +94,7 @@ def main() -> int:
     errors = [
         *(f"New source file exceeds {MAX_LINES} lines: {path}"
           for path in sorted(oversized - baseline)),
+        *(f"Stale source size exemption: {path}" for path in sorted(baseline - oversized)),
         *(f"New backend import cycle edge: {edge}"
           for edge in sorted(cycle_edges)),
     ]
