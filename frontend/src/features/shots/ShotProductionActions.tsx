@@ -850,6 +850,7 @@ export function ShotProductionActions({
     delegate.isPending ||
     confirmApproximation.isPending ||
     Boolean(pendingApproximation);
+  const restoreRetry = useRef<number | null>(null);
   const restorePreflightFocus = useCallback(() => {
     const opener = preflightOpener.current;
     const section = productionActions.current;
@@ -869,13 +870,38 @@ export function ShotProductionActions({
       button.disabled ||
       (opener.primaryAction && section.dataset.nextAction !== opener.primaryAction)
     ) {
-      if (!busy) preflightOpener.current = null;
+      if (busy) return;
+      // The action settled but the opener is not focusable yet: the button is
+      // re-enabled a paint later, and focusing a disabled control does nothing.
+      // Retry across a few frames instead of dropping the record and losing focus.
+      if (restoreRetry.current === null) {
+        let remaining = 6;
+        const retry = () => {
+          restoreRetry.current = null;
+          if (remaining-- <= 0) {
+            preflightOpener.current = null;
+            return;
+          }
+          restorePreflightFocus();
+          if (preflightOpener.current) {
+            restoreRetry.current = window.setTimeout(retry, 50);
+          }
+        };
+        restoreRetry.current = window.setTimeout(retry, 50);
+      }
       return;
     }
     preflightOpener.current = null;
     button.focus();
   }, [busy, scope]);
   useEffect(restorePreflightFocus, [restorePreflightFocus]);
+  useEffect(
+    () => () => {
+      if (restoreRetry.current !== null) window.clearTimeout(restoreRetry.current);
+      restoreRetry.current = null;
+    },
+    [],
+  );
   const keyframeDisabled =
     busy ||
     Boolean(keyframeStatus) ||
