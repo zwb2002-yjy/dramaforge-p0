@@ -2112,6 +2112,44 @@ async def test_scope_denial_skips_reads_or_halts_proposals_and_preserves_receipt
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
 
 
+async def test_director_metrics_count_checkpoint_evidence_once(agent_world: AgentWorld) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    denied = AgentModelResponse(tool_calls=[AgentToolCall(
+        name="shot_execution_diagnostics", call_id="denied",
+        arguments={"shot_id": str(world.shot_id)},
+    )], usage={"prompt_tokens": 0})
+    repeated_reads = [
+        AgentModelResponse(tool_calls=[
+            AgentToolCall(name="project_get", call_id=f"read-{index}", arguments={}),
+        ], usage={"prompt_tokens": 0})
+        for index in range(5)
+    ]
+    model = ScriptedModel(
+        denied, *repeated_reads, denied, AgentModelResponse(text="已核对项目现状。"),
+    )
+    request = AgentRequest(
+        content="Check the project", request_key="checkpoint-telemetry",
+        resume_policy="auto_on_checkpoint",
+    )
+    samples = (
+        'dramaforge_director_prompt_token_absolute_error_count{direction="over"}',
+        'dramaforge_director_tool_denials_total{risk="read"}',
+    )
+    before = [_metric_value(sample) for sample in samples]
+
+    result = await submit(world, thread.id, request, model=model)
+
+    assert result.status == "completed" and len(model.calls) == 8
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn.response_summary["automatic_resume_checkpoint"]
+    observed = [
+        _metric_value(sample) - value for sample, value in zip(samples, before, strict=True)
+    ]
+    assert observed == [7, 1]
+
+
 async def test_model_receives_only_safe_proposal_field_diagnostics(agent_world: AgentWorld) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
