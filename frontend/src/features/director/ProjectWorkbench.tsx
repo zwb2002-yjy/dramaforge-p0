@@ -105,7 +105,7 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
     // Share the editing workspace's cache entry so opening a session does not double-read it.
     queryKey: queryKeys.editing.session(projectId, search.sessionId),
     queryFn: () => fetchEditSession(projectId, search.sessionId!),
-    enabled: Boolean(search.sessionId),
+    enabled: Boolean(search.sessionId) && search.tool !== "editing",
     staleTime: 10_000,
     retry: false,
   });
