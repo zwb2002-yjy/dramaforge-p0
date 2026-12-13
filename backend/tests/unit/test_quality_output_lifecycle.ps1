@@ -46,6 +46,11 @@ if ($Scenario) {
                 if ($global:QualityLifecycleMemoryReads % 2 -eq 0) { return 2047 }
                 return 2048
             }
+            # The first attempt is admitted; everything after it is refused.
+            { $_ -in @('smoke-retry-stops-earlier', 'smoke-role-env-blocked') } {
+                if ($global:QualityLifecycleMemoryReads -eq 1) { return 2048 }
+                return 2047
+            }
             'smoke-probe-failed' { return }
             default { return 2048 }
         }
@@ -271,6 +276,9 @@ if ($Scenario) {
                 "$internal|df-quality-lifecycle-test"
                 return
             }
+            # Only this run's own tag may be dropped; any other removal falls through
+            # and is rejected like an unrecognised command.
+            if ($command -match '^image rm dramaforge-(?:backend|frontend)-quality:df-quality-lifecycle-test$') { return }
             if ($command -notmatch '^compose --env-file .*isolated\.env --project-directory .*candidate-source -p df-quality-lifecycle-test(?:-institution-[12])? -f .*candidate-source[\\/]docker-compose\.quality\.yml ') {
                 throw 'Candidate Compose read caller resources or .env.'
             }
@@ -311,6 +319,13 @@ if ($Scenario) {
             }
             if ($command -notmatch '^compose --env-file .*isolated\.env .* -p df-quality-cccccccc-spec-[a-f0-9]{12}-institution-[12] ') {
                 throw 'Smoke attempted to use an inherited or external resource scope.'
+            }
+            if ($command -match ' exec -T institution-api-quality ' -and
+                $global:QualityLifecycleScenario -eq 'smoke-role-env-blocked') {
+                # The probe died for an environmental reason; it is no product verdict.
+                $global:LASTEXITCODE = 37
+                'Error: ENOMEM: cannot allocate memory'
+                return
             }
             if ($command -match ' up ' -and $command -notmatch 'up .*--no-build .*--pull never') {
                 throw 'Smoke attempted to build or pull images.'
@@ -443,6 +458,7 @@ $scenarios += @('smoke-exit0-trace', 'smoke-exit0-enomem', 'smoke-diagnostics-fa
 $scenarios += @('smoke-exit0-short-entry', 'smoke-exit0-trace-log',
     'candidate-frontend-memory-low', 'candidate-institution-memory-low', 'candidate-browser-empty',
     'candidate-frontend-memory-low-db-failed')
+$scenarios += @('smoke-retry-stops-earlier', 'smoke-role-env-blocked')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
     $sourceRoot = Join-Path $testRoot 'offline-source'
@@ -618,6 +634,19 @@ try {
     }
     Write-Output 'PASS offline-archive-lifecycle'
 
+    # Only a tag unique to this run may be dropped. The shared `:local` images
+    # must outlive every run, and nothing may be pruned or removed by Compose.
+    function Assert-SharedQualityImagesRetained([string]$Name, [string]$Calls) {
+        $dropped = @([regex]::Matches($Calls, '(?m)^image (?:rm|prune)[^\r\n]*') |
+            ForEach-Object { $_.Value.Trim() })
+        if ($Calls -match '--rmi' -or @($dropped | Where-Object {
+                $_ -cnotin @('image rm dramaforge-backend-quality:df-quality-lifecycle-test',
+                    'image rm dramaforge-frontend-quality:df-quality-lifecycle-test')
+            }).Count) {
+            throw "${Name}: shared quality images must be retained."
+        }
+    }
+
     foreach ($name in $scenarios) {
         $caseRoot = Join-Path $testRoot $name
         New-Item -ItemType Directory -Path (Join-Path $caseRoot 'scripts') -Force | Out-Null
@@ -659,6 +688,7 @@ try {
             $owns = $name -notin @('candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision')
             if ([bool]($calls -match ' down --volumes --remove-orphans') -ne $owns -or
                 (-not $owns -and $calls -match 'compose .* (up|run) ')) { throw "${name}: improper resource ownership." }
+            Assert-SharedQualityImagesRetained $name $calls
             $githubOutput = Join-Path $caseRoot 'github-output.txt'
             if ((Test-Path -LiteralPath $githubOutput) -ne $owns -or
                 ($owns -and 'cleanup_owned=true' -notin (Get-Content -LiteralPath $githubOutput))) {
@@ -776,7 +806,8 @@ try {
         if ($name.StartsWith('smoke-')) {
             $expected = switch ($name) {
                 { $_ -in @('smoke-success','smoke-oom-recover','smoke-trace-recover') -or $_.StartsWith('smoke-exit0-') } { 0 }
-                { $_ -in @('smoke-memory-low','smoke-memory-depleted','smoke-probe-failed','smoke-oom-blocked') } { 75 }
+                { $_ -in @('smoke-memory-low','smoke-memory-depleted','smoke-probe-failed','smoke-oom-blocked',
+                    'smoke-retry-stops-earlier','smoke-role-env-blocked') } { 75 }
                 'smoke-browser-failed' { 29 }
                 'smoke-exit137' { 137 }
                 default { 1 }
@@ -823,6 +854,32 @@ try {
                         $probes[0].memory_checks[0].available_mib -ne 2048 -or $probes[0].memory_checks[1].available_mib -ne 2047)) {
                         throw 'Institution did not recheck memory after dependencies and role were ready.'
                     }
+                }
+                if ($name -eq 'smoke-memory-low' -and ($summary.product_checks.institution_internal_network.outcome -ne 'not_run' -or
+                    $summary.product_checks.institution_db_role.outcome -ne 'not_run')) {
+                    throw 'A run that never started reported a stage check.'
+                }
+                if ($name -eq 'smoke-memory-depleted' -and ($summary.product_checks.institution_internal_network.outcome -ne 'passed' -or
+                    $summary.product_checks.institution_db_role.outcome -ne 'passed')) {
+                    throw 'Stages that passed before browser admission were not reported as passed.'
+                }
+                if ($name -eq 'smoke-retry-stops-earlier' -and ($calls -match ' run .*--name .* institution-browser-quality' -or
+                    $attempts[0].browser_started -or $attempts[1].browser_started -or
+                    $attempts[0].stages.institution_db_role -ne 0 -or @($attempts[1].stages.PSObject.Properties).Count -or
+                    'memory_below_minimum' -notin $probes[0].reasons -or 'memory_below_minimum' -notin $probes[1].reasons -or
+                    $summary.product_checks.institution_internal_network.outcome -ne 'passed' -or
+                    $summary.product_checks.institution_internal_network.exit -ne 0 -or
+                    $summary.product_checks.institution_db_role.outcome -ne 'passed' -or
+                    $summary.product_checks.institution_db_role.exit -ne 0)) {
+                    throw 'A retry that stopped first hid the stages the earlier attempt had passed.'
+                }
+                if ($name -eq 'smoke-role-env-blocked' -and ($attempts[0].exit -ne 37 -or
+                    $attempts[0].stages.institution_db_role -ne 37 -or 'memory_error_log' -notin $probes[0].reasons -or
+                    $attempts[0].browser_started -or $attempts[1].browser_started -or
+                    $summary.product_checks.institution_internal_network.outcome -ne 'passed' -or
+                    $summary.product_checks.institution_db_role.outcome -ne 'inconclusive' -or
+                    $null -ne $summary.product_checks.institution_db_role.exit)) {
+                    throw 'An environment-blocked role probe became a product result or hid the passed stage.'
                 }
                 if ($name -in @('smoke-oom-recover', 'smoke-trace-recover', 'smoke-oom-blocked') -or $name.StartsWith('smoke-exit0-')) {
                     $why = switch ($name) {
@@ -919,6 +976,18 @@ try {
                 if (-not $match.Success -or $match.Index -le $position) { throw "${name}: missing or reordered stage $stage" }
                 $position = $match.Index
             }
+            # Another gate can re-point the shared `:local` tags mid-run. Each build
+            # therefore also carries a tag unique to this run, dropped only at the end.
+            foreach ($target in @('backend', 'frontend')) {
+                $unique = "dramaforge-${target}-quality:df-quality-lifecycle-test"
+                $build = [regex]::Match($calls, "(?m)^build [^\r\n]*/${target}/Dockerfile\.quality[^\r\n]*")
+                $drops = [regex]::Matches($calls, "(?m)^image rm $([regex]::Escape($unique))")
+                if (-not $build.Success -or
+                    -not $build.Value.Contains("-t dramaforge-${target}-quality:local -t $unique ") -or
+                    $drops.Count -ne 1 -or $drops[0].Index -lt $position) {
+                    throw "${name}: ${target} did not keep its run-unique image tag until the stages ended."
+                }
+            }
         }
         if ($name -eq 'child-link') {
             $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
@@ -926,9 +995,7 @@ try {
                 throw 'Failed output cleanup was reported as success.'
             }
         }
-        if ($calls -match '(?m)^image (?:rm|prune)\b' -or $calls -match '--rmi') {
-            throw "${name}: shared quality images must be retained."
-        }
+        Assert-SharedQualityImagesRetained $name $calls
         Write-Output "PASS $name"
     }
 } finally {

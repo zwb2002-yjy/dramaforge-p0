@@ -300,15 +300,20 @@ function Get-QualityBrowserProductCheck([Collections.IDictionary]$Group) {
 
 function Get-QualityInstitutionProductChecks([Collections.IDictionary]$Group) {
     $checks = [ordered]@{}
-    $last = $Group.attempts[-1]
+    $attempts = @($Group.attempts)
     foreach ($name in 'institution_internal_network', 'institution_db_role') {
-        if ($last.stages -and $last.stages.Contains($name)) {
-            $checks[$name] = Get-QualityCheckResult $last.stages[$name]
-            if ($last.outcome -eq 'inconclusive' -and $last.stages[$name] -ne 0) {
+        # A retry can stop before the attempt ahead of it, so each stage is read
+        # from the latest attempt that actually recorded it.
+        $checks[$name] = @{ outcome = 'not_run'; exit = $null }
+        for ($index = $attempts.Count - 1; $index -ge 0; $index--) {
+            $attempt = $attempts[$index]
+            if (-not $attempt.stages -or -not $attempt.stages.Contains($name)) { continue }
+            if ($attempt.outcome -eq 'inconclusive' -and $attempt.stages[$name] -ne 0) {
                 $checks[$name] = @{ outcome = 'inconclusive'; exit = $null }
+            } else {
+                $checks[$name] = Get-QualityCheckResult $attempt.stages[$name]
             }
-        } else {
-            $checks[$name] = @{ outcome = 'not_run'; exit = $null }
+            break
         }
     }
     $checks.institution_browser = Get-QualityBrowserProductCheck $Group

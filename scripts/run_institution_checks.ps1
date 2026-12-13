@@ -86,7 +86,10 @@ exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
     if ($group.image_state_error) { $result.retry_image_state_error = $group.image_state_error }
     $last = $group.attempts[-1]
     $result.browser_exit = $last.browser_exit
-    $result.cleanup_exit = $last.cleanup_exit
+    # A retry can stop before it owns anything; keep the last cleanup that ran.
+    foreach ($attempt in @($group.attempts)) {
+        if ($null -ne $attempt.cleanup_exit) { $result.cleanup_exit = $attempt.cleanup_exit }
+    }
     if ($group.outcome -eq 'passed') { $result.passed = $last.passed }
     if ($result.exit -eq 0 -and @($result.product_checks.Values | Where-Object { $_.outcome -ne 'passed' }).Count) {
         throw 'Institution smoke did not complete all product checks.'
