@@ -537,7 +537,7 @@ URI 无效或与指定目标库不符时，恢复校验返回 `RESTORE_DB_DSN_IN
 维护容器验证实际 PG 集群和数据库、核对已部署 API、checkpoint、Proxy 的端点，并在没有其他数据库客户端的情况下锁定源表。
 捕获专用 MinIO 服务的全部桶、列出的对象、当前 schema、未决操作数量与身份摘要；无法完整表示的多版本对象历史会明确拒绝。
 同一物理数据库按实际 schema 拆分或去重。恢复时核对 Proxy 表结构与未决操作身份摘要。
-独立 checkpoint 存储可通过 `--checkpoint-db` 指定 Compose 数据服务，并配置对应的 `MAINTENANCE_CHECKPOINT_DATABASE_URL` 管理 DSN。
+checkpoint 存储当前与主库同源：捕获直接按主库 DSN 处理 `director_runtime_checkpoints`，没有独立的存储选择参数或 checkpoint 专用管理 DSN。
 正式部署仅支持确认归属于单一 Compose 项目的本地存储服务，此路径不向容器授予 Docker socket 权限。
 捕获失败按原运行集合重新启动。宿主意外掉电或恢复就绪失败时检查 `<项目>-cold-backup-lock` 的
 `org.dramaforge.maintenance.original-writers` 标签、实际进程状态及未决操作，确认捕获进程已停止后由维护负责人处理。

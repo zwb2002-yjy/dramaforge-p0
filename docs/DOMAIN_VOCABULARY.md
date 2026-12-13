@@ -35,15 +35,15 @@ Updated: 2026-10-08；迁移状态统一见 [DATA_MODEL.md](DATA_MODEL.md)。
 | **AssetVersionReference** | Shot/Production 对某个 AssetVersion 的显式身份引用——**唯一身份引用源**，不存在 Character/CharacterReference 兼容层 | `assets/models.py::AssetVersionReference` |
 | **Candidate** | 生产出来但未被用户选定的结果。**没有 Candidate 表**：候选直接从 NodeRun + Artifact 派生 | `production/formal_selection.py::list_formal_candidates` |
 | **Formal** | 用户显式确认后的正式结果。Keyframe 与 Video 各记录一个正式 Artifact 引用 | `production/formal_selection.py::set_formal_keyframe` / `set_formal_video` / `require_formal_keyframe`；列为 `Shot.formal_keyframe_artifact_id`、`Shot.formal_video_artifact_id` |
-| **Experiment** | 隔离的 Shot 实验分支与采纳；**复用同一图引擎，不是第二条生产链** | `production/models.py::ExperimentBranch`、`production/experiment_service.py` |
+| **Experiment** | 隔离的 Shot 实验分支与采纳；**复用同一图引擎，不是第二条生产链** | `production/models.py::ExperimentBranch`、`execution/experiment_nodes.py`、`execution/branches.py`、`shared/execution_branch.py` |
 | **Review** | 对生产结果的标注与决策；只读生产事实、只写评审事实 | `delivery/models.py::ReviewAnnotation`、`production/service.py` |
 | **Repair** | 有证据的显式修复计划，绝不静默重跑 | `production/repair_service.py` |
 | **EditSession** | 剪辑会话及其 timeline 版本（成片领域） | `editing/models.py::EditSession`、`editing/timeline_builder.py` |
 | **FinalFilm** | 绑定 timeline 版本渲染出的成片交付（MP4 + SRT）。**不是独立持久化实体**，是 `final-film-v1` ProductionGraph 的渲染结果读模型 | `production/final_film.py`（`FinalFilmRead`、`queue_final_film_render`）、`production/timeline_renderer.py`、`production/timeline_subtitles.py` |
-| **OpenCut** | 剪辑时间线的开放清单/交换格式能力：把 EditSession timeline 投影为可检视清单，**不是第二条剪辑主链或独立 Runtime** | `api/v1/opencut.py`、`editing` 相关投影 |
+| **OpenCut** | 剪辑时间线的开放清单/交换格式能力：把 EditSession timeline 投影为可检视清单，**不是第二条剪辑主链或独立 Runtime** | `api/v1/review_editing.py`（`opencut-manifest`）、`editing` 相关投影 |
 | **Export** | 对外导出记录与条目 | `delivery/models.py::Export`、`delivery/models.py::ExportItem` |
 | **Delivery** | 交付域：人工审片决定、导出与交付读模型（Review/Delivery）。**不是独立主链终点之外的第二产品路径**；Final Film 经 Export 完成交付 | `delivery/models.py`（`ReviewAnnotation`、`HumanReviewDecision`、`Export`、`ExportItem`） |
-| **Resonance** | 前端表现层的受控视觉例外（共鸣舞台），**不是产品实体或第二主链**；仅允许在既定局部范围内偏离全局 Visual System | 见 [frontend/design/README.md](../frontend/design/README.md) §5.5 |
+| **Resonance** | 前端表现层的受控视觉例外（共鸣舞台），**不是产品实体或第二主链**；仅允许在既定局部范围内偏离全局 Visual System | 见 [FRONTEND_WORKBENCH](FRONTEND_WORKBENCH.md#设计系统) |
 
 ---
 

@@ -10,7 +10,7 @@ Migration authority: [DATA_MODEL.md](DATA_MODEL.md)
 
 N13 expands the existing project Director surfaces. `AgentRequest.intent` supports durable `supplement` linked to a predecessor and explicit `revise_goal` bound to the current goal revision. `continue_goal` with `purpose=discussion` permits scoped discussion while paused without resuming execution. Acceptance and result reads retain predecessor, goal, retry origin, proposal-item identifiers and bounded context/usage evidence.
 
-`POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` requires `expected_revision` and a new `request_key`; the original submitted intent is read server-side and uncertain or already-effectful calls are not replayed. A turn that stopped on a pre-submission context change (`stale`) has sent nothing to the provider, so it is retryable under the same rule; `unknown_submission` and `submission_started` turns stay excluded. `POST /projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown` records a user's manual review of an indeterminate submission (turn transport `unknown_submission` or a terminal `submission_started`) and closes that turn: it never resubmits, the Invocation keeps `unknown_submission`, the same `request_key` is idempotent, and any other turn state is rejected with `DIRECTOR_AGENT_UNKNOWN_ACK_UNAVAILABLE`. `GET /projects/{project_id}/director/turns/{turn_id}/skill-product` reads an owned successful method result by `call_id`.
+`POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` requires `expected_revision` and a new `request_key`; the original submitted intent is read server-side and already-effectful calls are not replayed. A turn that stopped on a pre-submission context change (`stale`) has sent nothing to the provider, so it is retryable under the same rule. A turn whose transport is `unknown_submission` or still `submission_started` is indeterminate: retrying it requires `confirm_unknown_submission=true`, which accepts a separate request built from the recorded intent; the original turn keeps its recorded transport status and is not resubmitted; without the flag it is refused with 409 `DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED`. `GET /projects/{project_id}/director/turns/{turn_id}/skill-product` reads an owned successful method result by `call_id`.
 
 `PlanRead.complete_film` projects the typed per-episode production scope, frozen sources and generation facts, changes, outputs and instance-scoped step receipts. Each episode's `story_updates` shows the verified current text and proposed replacement for adopted objects. Confirming its existing proposal item authorizes the listed operations. A paused replacement may include the explicit `continue_after_apply` choice. `POST /projects/{project_id}/director/master-runs/{run_id}/retry-step` requires current revision, instance and step identity. `RunRead.retryable_steps` identifies eligible targets, and `production_stop` reports original operations after cancellation. Exact schema and optional fields are defined by the current generated OpenAPI.
 
@@ -153,23 +153,15 @@ project count, are the reason a used workspace stays undeletable.
 | Surface | Module | Current responsibility |
 |---|---|---|
 | Auth and workspaces | auth.py | session, CSRF, owner bootstrap, workspace CRUD |
-| Projects | projects.py | project shell, V1 CreativeTemplate profile and confirmed project deletion |
-| Script | scripts.py | script import, ScriptDocument/Episode/Scene/Shot reads, Shot canvas proposals |
-| Story | story.py | proposal-first Story authoring: generate, preview and partial apply through the shared command registry |
-| Assets | assets.py | Asset, AssetVersion, AssetVersionReference, asset cards and tags |
-| References | references.py | explicit ShotReferenceBinding CRUD and `@Asset` resolution |
-| Scenes | scenes.py, workflow_overview.py | scene structure, workspace snapshot, structural commands, read-only project workflow view |
-| Workbench | workbench.py | workspace state, Shot design, execution-plan preview, execution dispatch, formal selection, trace, staged repair (`repair-plan`, `repairs`, `repairs/{id}`, `repairs/{id}/step-plan`, `repairs/{id}/steps`, `repairs/{id}/close`) |
-| Director Assistant | director.py | proposal-only Shot suggestion (`/director/shots/{shot_id}/suggestion`), bounded Director turns, runtime start/control/resume signals, read-only runtime capabilities |
-| Review | review.py | evidence annotations and annotation decisions, plus the human review decision (`review-summary`, `review-decisions`) that admits an exact Artifact |
-| Batch production / todo | batch_production.py | read-only per-Shot plan preview, explicit bounded Owner dispatch through the canonical command path, and server-fact-driven production todo / consistency risk projection |
-| Production monitor | production.py | Artifact bytes/frames and project snapshot; queue dispatch belongs to Workers, not a second user command |
-| Providers | provider_connections.py, provider_references.py, generations.py, model_profiles.py, model_candidates.py, model_inspection.py | read-only model catalog/capabilities/manifest, connection/credential revisions, capability probe, reference delivery, model profiles (binding validation is an invariant of the save path, not a separate endpoint) and read-only candidates; media generation has no second write surface |
-| Editing | editing.py, opencut.py, final_film.py | EditSession timeline, user-directed suggestion, export, OpenCut manifest, Final Film bound to a timeline version |
-| Creative capabilities | creative_capabilities.py, workflow_planning.py | provider-neutral intent/capability planning and the read-only workflow-state aggregation; workflow/participation freeze is a domain action for Director/Workbench, not an HTTP surface |
+| Projects and Shot workbench | projects.py | project shell, creative direction, voice options and confirmed project deletion; workspace state, Shot design and workbench read, execution-plan preview, explicit execution dispatch and receipt, formal keyframe/video selection, per-shot `trace`, staged repair (`repair-plan`, `repairs`, `repairs/{id}`, `repairs/{id}/step-plan`, `repairs/{id}/steps`, `repairs/{id}/close`) |
+| Story, scenes, shots and assets | storyboard.py | proposal-first Story authoring: generate, preview and partial apply through the shared command registry; script import; Shot canvas and change proposals; scene workspace with reorder, copy, split and merge; Asset / AssetVersion / asset cards and tags with asset execution plans; explicit ShotReferenceBinding CRUD and `@Asset` resolution |
+| Director Assistant | director.py | conversation threads, messages and requests; proposal read and Apply; personal creative skill; proposal-only Shot suggestion (`/director/shots/{shot_id}/suggestion`); turn interjection, stop, retry, live read, read-only tools and skill product; bounded runtime turns and shot executions with decision and resume signals; read-only runtime capabilities |
+| Review, editing and delivery | review_editing.py | evidence annotations and annotation decisions, plus the human review decision (`review-summary`, `review-decisions`, `review-evidence`) that admits an exact Artifact; EditSession timeline, episode, preview plan, user-directed suggestion, export and rendered content; episode deliveries; OpenCut manifest; Final Film bound to a timeline version (prepare, render, runs) |
+| Production, MasterRun and capabilities | production.py | Artifact bytes, frames and vision previews and project snapshot; production summary, readiness, history, node-run status and cancel; read-only per-Shot plan preview, explicit bounded Owner batch dispatch through the canonical command path, and server-fact-driven production todos; MasterRun plans and control (`pause`, `resume`, `cancel`, `retry-step`) with BusinessFlow reads; read-only production workflow overview and the creative-capability catalog, provenance and freeze. Queue dispatch belongs to Workers, not a second user command |
+| Models and providers | models.py | read-only model catalog/capabilities/manifest, workspace model profiles (binding validation is an invariant of the save path, not a separate endpoint), effective bindings, execution-model preflight, read-only candidates, compile preview and run snapshot, connection/gateway/credential revisions, capability probe, provider destinations and reference delivery; media generation has no second write surface |
+| Knowledge, files and public assets | knowledge.py | knowledge entries and revisions, project knowledge references, project files, revisions and extractions with source use, research results and analyses, public assets and project links, egress policy, and library items, search, originals and permissions |
 | Events | events.py | SSE subscription with Last-Event-ID resume |
-| Maintenance | maintenance.py | Owner-only recovery: list persisted failures; replay one Director wakeup, Outbox dead letter, or `POST /maintenance/media-node-runs/{node_run_id}/replay` with the expected failure identity. Media replay reuses the frozen operation/result and never creates a new paid generation. |
-| Worker tick | worker.py | token-protected development-only HTTP tick when no separate Arq worker is running; unavailable outside development |
+| Maintenance | maintenance.py | Owner-only recovery: list persisted failures; replay one Director wakeup, Outbox dead letter, or `POST /maintenance/media-node-runs/{node_run_id}/replay` with the expected failure identity. Media replay reuses the frozen operation/result and never creates a new paid generation. Also serves the token-protected development-only `/worker/tick` used when no separate Arq worker is running; unavailable outside development |
 
 Scene workspace 与 Shot workbench 的每镜头 `trace` 共用查询：按 NodeRun 的
 `created_at DESC, attempt_no DESC, id DESC` 返回，默认每镜头最近 20 条（项目扫描上限
@@ -213,7 +205,7 @@ Scene workspace 与 Shot workbench 的每镜头 `trace` 共用查询：按 NodeR
 - GET /projects/{project_id}/shots/{shot_id}/generations/{run_id}/snapshot: safe requested /
   planned / compiled / observed evidence from the exact authorized run, no raw payload or secrets.
 
-Ownership: api/v1/model_inspection.py → production/model_inspection.py → existing resolvers,
+Ownership: api/v1/models.py → production/model_inspection.py → existing resolvers,
 Workbench reads and provider compilers. Account status remains not_checked; compiler acceptance
 is not executable readiness. No new schema migration or second generation write path.
 
@@ -391,8 +383,8 @@ HTTP 状态与业务状态须一致解释，`unknown_submission` 不返回引导
 |---|---|
 | `GET …/model-capabilities?stage=…&mode_id=…` | 解析当前 Binding；返回同合同的参数 schema、可编辑性/映射限制、来源与身份；显式 `model_id` 目录查询不等于当前选择或账号资格 |
 | `PATCH …/shots/{shot_id}/design` | 在既有 `director_state` 下校验并保存 typed `generation_settings`，与原始 prompt 分开；保留其它设计字段，校验 `expected_version`，返回保存后的版本；结构见 DATA_MODEL |
-| `POST …/shots/{shot_id}/execution-plan` | 从已保存 Shot、阶段设置和当前解析身份形成单一冻结编译结果；允许接受已声明的近似（`allow_approximation=True`）并更新计划指纹；返回完整安全投影和确认指纹，不接受任意调用方参数 JSON 绕过保存 |
-| `POST …/shots/{shot_id}/compile-preview` | 保留只读诊断用途，复用同一构建/编译结果的安全投影；严格拒绝任何模型近似（`allow_approximation=False`，触发即阻断且返回 `MODEL_APPROXIMATION_NOT_ACCEPTED`）；删除独立拼五秒和拒绝所有 native_options 的重复构造；诊断成功仍不表示账号或传输验证通过 |
+| `POST …/shots/{shot_id}/execution-plan` | 从已保存 Shot、阶段设置和当前解析身份形成单一冻结编译结果；允许接受已声明的近似（请求体 `accept_approximations`）并更新计划指纹；返回完整安全投影和确认指纹，不接受任意调用方参数 JSON 绕过保存 |
+| `POST …/shots/{shot_id}/compile-preview` | 保留只读诊断用途，复用同一构建/编译结果的安全投影；计划按允许未接受近似的方式构建，存在能力缺口时如实返回 `readiness=blocked` 与 `UNACCEPTED_CAPABILITY_GAP`；请求不得切换项目或带 `accept_approximations`（422）；删除独立拼五秒和拒绝所有 native_options 的重复构造；诊断成功仍不表示账号或传输验证通过 |
 | `POST …/shots/{shot_id}/executions` | 精确指纹、输入版本、已接受近似及命令身份；受理前原子验证，失败不创建 NodeRun/排队/create；成功将同一语义请求冻结到原 NodeRun |
 | `GET …/shots/{shot_id}/executions/receipt` | 按原命令查询；恢复只观察已受理事实；404 也不作为自动另开命令的依据 |
 
@@ -619,7 +611,8 @@ repair cannot be abandoned to unlock another submission before reconciliation.
 | `GET /projects/{project_id}/director/threads/{thread_id}` | limit/offset 分页 user/assistant 消息和关联 Turn；内部记忆元数据与来源证明不原样公开 |
 | `GET /projects/{project_id}/director/turns/{turn_id}` | 扩展既有读取，展示消息、工具活动、提案及等待/完成/失败状态 |
 | `POST /projects/{project_id}/director/agent/turns/{turn_id}/stop` | expected_revision + request_key；仅 Agent，Workflow 使用原 runtime stop；已退役通用 stop 路径保持 404 |
-| `POST /projects/{project_id}/director/agent/turns/{turn_id}/acknowledge-unknown` | expected_revision + request_key；只对 `unknown_submission` 或终态仍为 `submission_started`（提交已受理但结果未决）的终态 Agent 轮次记录人工核对并结束该轮，不重发、不改写原 Invocation；同键幂等，其他状态 409 `DIRECTOR_AGENT_UNKNOWN_ACK_UNAVAILABLE` |
+| `POST /projects/{project_id}/director/agent/turns/{turn_id}/interjections` | thread_id + request_key + content[1..4000]；向进行中的 Agent 轮次追加用户消息，**202** 返回 `{turn_id,message_id,sequence,consumed}`；同键返回原记录 |
+| `POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` | expected_revision + 新 request_key + 可选 `confirm_unknown_submission`；按原受理意图受理一个新请求，不重放已生效的调用；来源为 `unknown_submission` 或仍为 `submission_started` 时必须显式确认，否则 409 `DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED` |
 | `GET /projects/{project_id}/director/turns/{turn_id}/tools` | limit/offset 分页工具身份、状态、hash、观察版本和安全错误；不返回参数或完整结果 |
 | `GET /projects/{project_id}/director/proposals/{proposal_id}` | 读取 Agent 轮次实际创建的待采纳提案及其 items；无 Agent 关联的提案不通过此入口访问 |
 | `POST /projects/{project_id}/director/proposals/{proposal_id}/apply` | 用户逐项 accepted/rejected，重验版本并返回实际决定。完整制作计划通过持久业务步骤推进。暂停后的替换计划可明确选择确认并继续。 |
@@ -681,7 +674,7 @@ PDF 和音视频在块之间轮转并复用同一 attempt 的已校验私有回�
 ## 机构版三级模型配置 API
 
 依据Owner N06/N08，持久字段唯一归[DATA_MODEL](DATA_MODEL.md#三级配置的项目唯一来源)，
-选择/解析规则归[MODEL_PROVIDER](MODEL_PROVIDER.md#机构版三级模型配置收敛)。
+选择/解析规则归[MODEL_PROVIDER](MODEL_PROVIDER.md#配置工作区连接)。
 复用原model-profile及生产预览/提交路径，不新增可直接生成的“模型管理API”。
 工作空间的 model-profiles 路径管理语言模型方案。项目默认及旧媒体核对通过如下项目路径读写。
 
@@ -1544,9 +1537,9 @@ API-S04：原current兼容与新机构准入不可伪装，Edge退役入口零�
 
 ## 机构版 API 合同：分集剪辑、成片与交付
 
-已读取editing.py/final_film.py及工作区中原有未提交FinalFilm实现，不覆盖该代码。
-当前EditSession无episode_id，create只有name；FinalFilm prepare会调用queue_branch_nodes准备语音/字幕/合成，
-render已有原NodeRun与幂等指纹。下列设计扩展这条链，不新建另一成片Runtime。
+本节合同的 HTTP 面在 `api/v1/review_editing.py`，不新建另一成片Runtime。EditSession 带可选的分集归属
+（`PATCH …/edit-sessions/{session_id}/episode`）；FinalFilm prepare会调用queue_branch_nodes准备语音/字幕/合成，
+render沿用原NodeRun与幂等指纹。
 
 ### 剪辑作用域与保存
 
@@ -1604,8 +1597,9 @@ items:[{operation_key,outcome:accepted|reused|blocked,receipt:ExecutionReceipt|n
 `{edit_session_id,expected_timeline_version,timeline_hash,preparation_fingerprint,name:string[1..200]}`。
 先项目鉴权并按原键/请求规范hash查已受理回执，再读取当前timeline执行新请求；同键同请求回原NodeRun，
 同键异payload409。不能先验证新会话版本而把已受理旧导出当失败，再引导用户换key重做。
-新请求校验保存版本/hash/范围、正式来源及审片资格、尾部准备完成、来源用途/导出规格；
-缺配音/字幕/合成时409 `FINAL_FILM_PREPARATION_REQUIRED`并给只读预览入口，不隐式新生成。
+新请求校验保存版本/hash/范围、正式来源及审片资格、来源用途/导出规格。尾部准备由只读
+`POST …/final-film/prepare-preview` 列出（各项 `reason_code=PREPARATION_REQUIRED`），有待执行项或
+阻断时工作台停在预览，待用户逐项批准并完成准备后才提交导出；导出请求没有单独的准备类错误码，也不隐式新生成。
 `FinalFilmJobRead`沿现有字段增加episode_id/timeline_hash；结果从原NodeRun快照及Export读取，不能从当前会话推断。
 失败只标当前导出任务，不改Shot/资产/其他集；原版本导出完成不因会话后来编辑而丢失或重标为新版。
 

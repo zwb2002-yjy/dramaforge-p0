@@ -36,23 +36,21 @@ Editing草稿，保留固定来源与用途校验，Save/Export仍独立；这�
 三类作品主旅程验收仍覆盖真实故事/分集/场镜及生产，不用一个素材直接导出的快捷路径冒充完整创作能力。
 资产和剪辑来源使用 API.md 的机构版公开合同。
 
-- `/` — Project Lobby and `POST /projects`;
-- `/projects/$projectId` — project workspace shell (script / assets / scenes /
-  production / review / edit entry points);
-- `/projects/$projectId/script` — generate/recover Story Proposal, explicitly Apply, and import/read ScriptDocument;
-- `/projects/$projectId/assets` — Asset and AssetVersion management;
-- `/projects/$projectId/scenes` and `/projects/$projectId/scenes/$sceneId` —
-  Scene / Shot workbench;
-- `/projects/$projectId/production` — separate progress, generation-task, version-experiment
-  and advanced-override views; Scene/Shot authoring stays in the scenes workspace;
-- `/projects/$projectId/review` — review and repair workspace;
-- `/projects/$projectId/edit` — EditSession timeline, suggestions and export;
-- `/settings` with `/account`, `/workspaces`, `/models`, `/defaults` and
-  `/projects/$projectId` — account, workspace, model connection, default
-  preference and project settings;
-- `/design-preview` — development-only design-system showcase; absent from production builds.
+The production router registers exactly three routes; `npm run routes:check` compiles
+the real router and compares this list:
 
-Quick routes and Quick mock product routes are deleted. Server state lives in
+- `/` — Project Lobby and `POST /projects`;
+- `/knowledge` — the independent knowledge library, with an optional `project` parameter;
+- `/projects/$projectId` — the single project workspace. Its areas are selected by
+  search parameters instead of sub-routes: `tool=script|materials|assets|review|editing|production`,
+  `focus=director|prompts|generate|candidates|structure|storyboard`, and the current
+  object (`sceneId`, `shotId`, `episodeId`, `sessionId`, `clipId`, `artifactId`, ...).
+
+Settings open on the same routes through `settings=account|workspace|models|operations`;
+with `settings=models`, `settingsProject=true` opens the project's model settings and
+`settingsFocus=voice` is read only together with it.
+
+The `/design-preview` prototype route and the Quick routes are deleted. Server state lives in
 TanStack Query; layout and selection use component or router state. No Zustand store is active.
 
 ## Identity ownership

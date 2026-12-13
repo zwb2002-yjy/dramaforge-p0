@@ -5,11 +5,11 @@
 
 ## 版本来源
 
-默认 Compose 与质量拓扑采用 `ghcr.io/berriai/litellm:v1.96.0`；默认部署镜像可由
-`LITELLM_IMAGE` 显式覆盖，质量拓扑的镜像由 `docker-compose.quality.yml` 固定。
-该版本是项目采用的基线，不表示上游最新版本。默认与质量拓扑均锁定 digest
+默认部署镜像与质量拓扑采用 `ghcr.io/berriai/litellm:v1.96.0`；前者固定在
+`infra/litellm/Dockerfile` 的基础镜像，后者由 `docker-compose.quality.yml` 固定，没有运行时覆盖变量。
+该版本是项目采用的基线，不表示上游最新版本。两处均锁定 digest
 `sha256:90d8de0ea6fbb3cad145d1019d00a0149ae400b1e18e2011a60f1988f143f672`；
-显式覆盖镜像时须重新完成兼容验证，不能沿用默认镜像的证据。
+变更任一处的基础镜像时须重新完成兼容验证，不能沿用默认镜像的证据。
 
 升级应核对 Compose、配置语法及下列回归，不因外部最新版本自动替换已验证依赖。
 

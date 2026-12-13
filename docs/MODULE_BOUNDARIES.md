@@ -224,7 +224,7 @@ facade / compatibility import；当前未发布策略要求直接更新调用方
 | 机制 | 位置 |
 |---|---|
 | 退役表面禁止回归（源码扫描 + FORBIDDEN_FILES） | `scripts/check_canonical_surface.py` |
-| 仓库目录与敏感文件规则 | `scripts/check_directory_compliance.py` |
+| 仓库目录与敏感文件规则 | `scripts/repo_guardrails.py` |
 | generated OpenAPI 一致性 | `scripts/check-generated-api.mjs` |
 | 浏览器统一传输入口 | `frontend/eslint.config.js`（由 lint 执行）、`apiTransportBoundary.test.ts` 与 SSE 行为回归；DTO 权威门不替代此检查 |
 | 容器质量门 | `docker-compose.quality.yml`、[DEVELOPMENT.md](DEVELOPMENT.md) |

@@ -203,9 +203,10 @@ CI/Release 另保留 `always()` 回收以覆盖取消场景；仅当入口通过
 测试主体再 `SET ROLE dramaforge_app`）。Worker 测试中注入 typed error 或 claim 是为了
 隔离编排行为，不替代 PG 的 claim/RLS 语义。
 
-当前前端 dev 工具链的 critical/high 已通过 vitest 5 / vite 补丁升级消除；剩余
-moderate 项来自 minimatch/eslint/openapi 工具链，不进入生产 bundle。依赖审计结果只对
-当次 lockfile 有效，任何依赖变化都必须重新核对，不能把一次审计当作长期结论。
+当前前端 dev 工具链的 critical/high 已通过 vitest 5 / vite 补丁升级以及 `ws`、
+`cross-spawn` 的兼容版本更新消除；剩余 moderate 项来自 typescript-eslint / minimatch
+工具链，不进入生产 bundle。依赖审计结果只对当次 lockfile 有效，任何依赖变化都必须
+重新核对，不能把一次审计当作长期结论。
 
 常规 merge 到 `dev` 后不再原样重复 PR 全量质量门；发布候选和
 `dev -> main` 仍执行完整验证。周度完整安全扫描由
@@ -227,14 +228,16 @@ CI/Release 用 run ID 和 attempt 绑定项目。显式设置 `COMPOSE_PROJECT_N
 使用 `df-quality-` 前缀；项目已有容器（含停止状态）、网络或卷时拒绝运行，输出目录非空
 也拒绝覆盖。结束时只回收本次创建的资源，不再在启动时清空旧质量栈。可通过
 `QUALITY_CONTRACT_DIR` 指定本任务的空输出目录。前后端质量镜像分别固定为
-`dramaforge-backend-quality:local`、`dramaforge-frontend-quality:local`，不随 Compose 项目名
-生成新镜像标签。Full 构建通过 `--iidfile` 捕获各自的不可变 ID，所有后续 Compose 服务
-通过 `QUALITY_BACKEND_IMAGE` / `QUALITY_FRONTEND_IMAGE` 使用本次 ID；共享标签被其他构建
-覆盖也不会切换执行源码。不同运行仍必须使用独立项目和输出目录；不要对活跃任务做全局 prune。
+`dramaforge-backend-quality:local`、`dramaforge-frontend-quality:local`。Full 构建通过
+`--iidfile` 捕获各自的不可变 ID，所有后续 Compose 服务通过 `QUALITY_BACKEND_IMAGE` /
+`QUALITY_FRONTEND_IMAGE` 使用本次 ID；共享标签被其他构建覆盖也不会切换执行源码。同一
+Docker 守护进程上的并发门重指共享标签后，本次镜像 ID 可能失去引用并在后续阶段前被回收；
+因此每次构建同时打上以本次 Compose 项目名命名的唯一标签，运行结束时删除该唯一标签，
+删除失败不改变门的结果。不同运行仍必须使用独立项目和输出目录；不要对活跃任务做全局 prune。
 Playwright 结果写入该目录的 `playwright-results/`。普通 Full 在全部检查及容器回收成功后，
 清理本次独占且位于仓库 `tmp/` 内的临时输出，保留 `summary.json` 和归属标记。发生浏览器环境重试时，
 即使最终通过也保留该次浏览器结果及首次失败日志和错误上下文。两个固定质量镜像保留，供后续构建与
-发布步骤复用，不再逐次创建并删除项目镜像。固定标签不等于 Docker 层缓存自动清空，
+发布步骤复用；每次运行只增删自己的唯一标签，不删除固定镜像。固定标签不等于 Docker 层缓存自动清空，
 也不授权清除其他任务的旧镜像或全局 prune。
 失败、中断和容器回收失败保留输出与镜像。已有非空目录仍拒绝覆盖；外部路径不自动删除，
 目录归属变化或内部链接使清理失败并保留材料。正式候选需要保留成功输出时显式传
@@ -424,6 +427,9 @@ CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果
 新增或修改机构 spec，在集成候选前必须先用干净工作树冒烟该 spec。将 `QUALITY_BACKEND_IMAGE` 与 `QUALITY_FRONTEND_IMAGE` 设为由当前 HEAD 构建的不可变镜像 ID（构建时加 `--label org.opencontainers.image.revision=<HEAD>`），再执行 `./scripts/run_institution_checks.ps1 -Spec frontend/tests/institution/complete-film.spec.ts`。此定向结果不替代 Full。
 冒烟成功后清理本次截图与 trace，保留已校验的媒体、日志和摘要。失败尝试仅保留现有的 `error-context.md`、
 诊断日志及必要的运行摘要和归属标记。
+摘要中的机构阶段检查项（内网、数据库角色）与 `cleanup_exit` 取最近一次实际执行了该项的尝试：重试比
+上一次停得更早时，此前已通过的阶段不改记为 `not_run`；从未执行仍为 `not_run`，环境阻断的尝试中未通过的
+阶段记为 `inconclusive`。Full 的机构浏览器组使用同一规则。
 
 原 `docker-compose.quality.yml` 和 Full 协调脚本使用候选对应的隔离 fixture 服务：
 institution-api-quality、institution-dispatcher-quality、institution-worker-default/director/heavy-quality、

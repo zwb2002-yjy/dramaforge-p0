@@ -1,4 +1,8 @@
-# ADR 0002 · End Director turns at natural completion or a bounded halt
+# ADR 0011: End Director turns at natural completion or a bounded halt
+
+**状态：Accepted（已实现）**
+**日期：2026-12-08**
+**当前实现权威：[DIRECTOR_RUNTIME.md](../DIRECTOR_RUNTIME.md)**
 
 A Director turn completes when the model returns a final answer or a durable proposal reaches the user's Apply decision. Remove per-turn model and tool totals from execution policy. Master Run authorization limits, model context constraints and single tool contracts still apply.
 

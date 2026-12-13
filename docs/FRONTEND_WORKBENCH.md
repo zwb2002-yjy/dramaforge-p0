@@ -6,9 +6,8 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 也不证明某个运行实例已部署当前代码。标记「已实现」的能力仍须以代码与运行版本核对；
 「本轮」「待执行」「计划」表示**历史批次或未实施计划**。下文 UI-01 至 UI-13 是
 **完整验收未完成的开发合同**，已存在的部分须复用，不得将全部目标当作现状或发布证据。与 API.md / PRODUCT.md 冲突时
-以后者与代码为准。视觉具体值唯一归
-[frontend/design/README.md](../frontend/design/README.md)；本文只保留工作台结构、
-状态归属与用户门约束。
+以后者与代码为准。视觉具体值唯一归 `frontend/design/` 下的样式表（见「设计系统」）；
+本文只保留工作台结构、状态归属与用户门约束。
 
 ## 技术栈
 
@@ -71,8 +70,8 @@ Owner N10提供的首版参考图进一步收敛展示：左侧上方为项目�
 素材分类区显示故事内容、人物形象、场景环境、图片素材、视频素材及公共资产入口。「内容」和「故事内容」指向同一故事页并共用当前页判断。
 这是对N08十项入口的分组呈现，不删除任何能力。中央以大预览和下方横向候选为核心，不默认铺满流程卡/配置面板；
 右侧对话显示当前结果卡，底部提供快捷修改与持续输入。采用、模型设置、失败诊断按需展开。
-参考文件已原样保存在[设计目录](../frontend/design/prototypes/owner-reference.png)，与用户提供的临时原件hash一致；
-不把临时路径当作永久唯一输入位置。
+参考图随原型画廊一并退役（提交 `583f0d1b`），只通过 Git 历史追溯：
+`git show 583f0d1b^:frontend/design/prototypes/owner-reference.png`；不把临时路径当作永久唯一输入位置。
 用户要求先固定大体交互、后迭代细节；此图不是现有产品运行证据，也不授权复制其中虚构生成状态为真实事实。
 
 当前项目入口已接入同一产品路由的三栏外壳。创建和打开项目首先显示项目概览；已保存的工作位置可从概览继续。项目左侧提供素材分类，中央以作品预览和下方横向候选呈现真实产物。选择候选会同步常驻导演栏的当前画面，已有对话中的关联产物可返回对应预览。快捷建议填入当前草稿，发送由用户显式触发。「持续目标」从导演栏直接打开，创作方向和项目模型从导演栏工具打开。
@@ -395,14 +394,13 @@ frontend/src/
 
 ## 设计系统
 
-视觉具体值与使用约束的唯一来源是
-[frontend/design/README.md](../frontend/design/README.md) 及其引用的
-`tokens.css` / `theme.css` / `components.css` / `typography.css`：
+视觉具体值与使用约束的唯一来源是 `frontend/design/` 下的
+`tokens.css` / `theme.css` / `components.css` / `typography.css`（由 `main.tsx` 引入）：
 
 - `--df-*` Token 是颜色、排版、间距、圆角、阴影、时长、层级的唯一来源，禁止硬编码；
 - verdigris 管主交互，brass 管注意/介入/人工确认，语义状态色独立；
-- Resonance 是受控例外的独立表现世界（见 design README §5.5），不是第二产品路径；
-- `/design-preview` 仅在 `import.meta.env.DEV` 注册，生产构建下不存在。
+- Resonance 是受控例外的独立表现世界（定义见 [DOMAIN_VOCABULARY](DOMAIN_VOCABULARY.md)），不是第二产品路径；
+- `/design-preview` 原型页已删除；生产路由检查把注册路由限定为 `/`、`/knowledge` 和 `/projects/$projectId`。
 
 ## 工作台外壳与信息架构
 

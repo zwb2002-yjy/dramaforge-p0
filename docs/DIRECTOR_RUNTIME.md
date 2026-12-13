@@ -2,6 +2,7 @@
 
 The Director uses a checkpointed tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The current [architecture principles](ARCHITECTURE.md) govern those transitions.
 
+<a id="director-agent-target"></a>
 ## Turn execution
 
 The worker starts the two-hour wall clock when it adopts an accepted turn. Queue wait is recorded separately. The model's final answer and the user's pending proposal decision end the turn naturally. The loop stops after 180 seconds without a new result or on the fifth identical read-only call and result (third for other tools). A halt preserves a bounded receipt with the stopping point, completed tool results and continuation guidance. Balance and quota rejections stop the turn and prompt the user to check their connection. Known authentication and content rejections also end the turn. An ambiguous provider submission keeps its original evidence and cannot be replayed.

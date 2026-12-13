@@ -84,7 +84,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 约束 | 唯一权威 | 现有执行机制及边界 |
 |---|---|---|
 | 主链、两个 Runtime、创意语义合同与唯一生产事实链 | CANONICAL_ARCHITECTURE | 架构 Review + 对应行为测试；不能靠名称/字符串扫描证明全部符合 |
-| 模块依赖与真实债务 | MODULE_BOUNDARIES（规则）、ARCHITECTURE_MAPPING（差距） | `arch_import_scan.py --check`、`test_architecture_gate.py`、baseline；仅检查已覆盖依赖、新增债务和过期豁免 |
+| 模块依赖与真实债务 | MODULE_BOUNDARIES（规则）、ARCHITECTURE_MAPPING（差距） | `arch_import_scan.py --check` 与 `scripts/architecture-baseline.json`；仅检查已覆盖依赖、新增债务和过期豁免 |
 | 共享领域术语 | DOMAIN_VOCABULARY | 类型/公共合同与 Review；不检查普通变量或逐字文案 |
 | 用户门、执行身份、幂等、恢复、RLS | CURRENT 表中对应领域权威 | 现有 Unit、PG Integration、关键 E2E；静态 import 门不能替代行为验证 |
 | 退役表面、目录与敏感文件、Provider 权威 | ARCHITECTURE 退役边界、目录策略、MODEL_PROVIDER | `check_canonical_surface.py` 检查代码标识符及精确合同字符串，忽略普通说明；目录与凭据由 `repo_guardrails.py` 检查，Provider 由 `check_provider_authority.py` 检查。静态引用检查不替代动态注册与实际行为验证 |

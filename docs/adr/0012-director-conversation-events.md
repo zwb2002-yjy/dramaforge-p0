@@ -1,4 +1,8 @@
-# Director conversation events and interjections
+# ADR 0012: Director conversation events and interjections
+
+**状态：Accepted（已实现）**
+**日期：2026-12-08**
+**当前实现权威：[DIRECTOR_RUNTIME.md](../DIRECTOR_RUNTIME.md)**
 
 Director answer deltas share the existing workspace SSE connection. The worker batches public
 answer text in 200 ms windows and writes private frames with a per-turn sequence. The API checks

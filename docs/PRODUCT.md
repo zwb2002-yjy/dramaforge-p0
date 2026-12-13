@@ -243,7 +243,7 @@ D6落实机构界面，D7冻结API/Event/状态机和测试。本节不直接新
   ADR 0008）。
 - **Resonance** 是前端表现层受控例外（共鸣舞台），不是第二产品路径；见
   [DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md) 与
-  [frontend/design/README.md](../frontend/design/README.md) §5.5。
+  [FRONTEND_WORKBENCH.md](FRONTEND_WORKBENCH.md#设计系统)。
 - 公网部署的入口与 HTTPS 边界见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 能力三态（唯一判定表）

@@ -53,9 +53,11 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 | ExecuteKeyframeResult、_input_hash、shared/ids.py | 无独立用户能力；前者有 ExecuteNodeResult，后者只是未使用包装 | 删除别名/死函数，不改变当前执行 DTO 与 ID 策略 |
 | checkpoint、Outbox、credential revision、reference token | 属恢复、隔离、投递和审计事实 | 保留，不按空表或缺前端按钮清空 |
 | Agnes/MiniMax/Ark HubClient、Registry client factory | 真实唯一消费者是连接探测；新建探测已被付费门阻断，只读查询可由现有 Runtime 完成 | 删除兼容类和不可达生成探测分支；只读已存在任务查询复用同一 Runtime、精确连接修订和远端任务 ID，不创建新任务 |
-| frontend/lib/api.ts 的领域封装 | 各 feature 的真实业务消费者与通用传输混在一处 | 领域请求迁至各 feature API，调用方/测试直接更新；共享层只保留传输/CSRF/错误及通用读取 URL，不保留旧重新导出 |
+| `frontend/src/lib/api.ts` 的领域封装 | 各 feature 的真实业务消费者与通用传输混在一处 | 领域请求迁至各 feature API，调用方/测试直接更新；共享层只保留传输/CSRF/错误及通用读取 URL，不保留旧重新导出 |
 
-视频设计尚未实现、存量数据需要单独保管，不能把本表解释成发布完成记录。
+视频设计尚未实现、存量数据需要单独保管，不能把本表解释成发布完成记录。除 video-frames 的设计与
+存量数据处置外，表中的退役与迁移各项均已在当前源码落地（2026-12-13 核对）；对象列保留被处置对象的
+原名称只为说明决定，不表示这些代码仍然存在。
 
 ## 4. 尚未解决的结构问题
 
@@ -84,8 +86,7 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 7. **（已解决，编号保留）ShotReferenceIntent 旧导入入口已清退**：唯一类型定义与唯一导入
    入口均为 `contracts/shot_reference.py`；`production/reference_intents.py` 只保留
    `PURPOSE_TO_ROLE` 与 `compile_references` 实现，不再重新导出该类型；
-   `production/workbench_execution.py` 与全部测试直接引用 contracts，
-   `test_architecture_gate.py` 的旧入口等价性断言已改为中立合同保护（合同归属与序列化往返）。
+   `production/workbench_execution.py` 与全部测试直接引用 contracts，不再保留旧入口等价性断言。
    编号保留以维持其他文档的交叉引用，它不再计入未解决债务或 Owner 收敛顺序。
 8. **Provider 对 execution/models 的事实依赖**：与对 production/runtime 业务的
    依赖应分别判断；在修改 MODULE_BOUNDARIES 规则前，不把现状自动宣告合规。
@@ -106,7 +107,7 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
     查询边界，保留归属、可用性、幂等和 Editing 不改写生产事实的约束，不能放宽 domain 方向。
 
 上述是物理包中的真实差距。Backend API / Worker 标签拆分仅纠正入站分类，未扩大 import
-允许集，也不能证明应用职责已全部分离。`api/v1/worker.py` 的 `/worker/tick` 仍是
+允许集，也不能证明应用职责已全部分离。`api/v1/maintenance.py` 的 `/worker/tick` 仍是
 development + worker token 限定的同步调试入口，经同一 WorkerRuntime/生产链执行；
 其保留或退役须单独决定，不能把“生产环境拒绝”表述成“入口已删除”。
 
@@ -129,7 +130,7 @@ Model Adaptation 的物理归属不是已批准迁移任务。现有编译、冻
 |---|---|---|---|
 | 问题2：Save失效传播 | `workbench/shot_service.py`、明确的应用编排/端口及直接调用测试；移除对 DirectorTurnService 的直接依赖 | 同事务、权限、expected version、stale revision、失败回滚 | `test_director_turn_service.py` 及对应 API/PG 并发回归；原边消失、无新增边；Full 由协调者在整合候选上执行 |
 | 问题3：文本端口 | `director/text_model.py`、`text_transport.py`、中立文本DTO及实现注入；先提出具体所有权方案 | 模型/连接精确身份、未知提交不重放、错误语义、测试 seam | 现有文本调用/网关/Director恢复单测与 PG；Protocol、DTO、构造同时解耦，不保留旧转发别名 |
-| 问题9：组合根分类 | `shared/model_registry.py`、`rls_scopes.py` 及其进程初始化消费者；写前固定所有权方案 | ORM注册完整、RLS、不信任队列声称的归属 | Alembic metadata、Worker recovery、跨租户 PG；不能仅搬目录放行 |
+| 问题9：组合根分类 | `shared/model_registry.py` 及其进程初始化消费者；写前固定所有权方案 | ORM注册完整、RLS、不信任队列声称的归属 | Alembic metadata、Worker recovery、跨租户 PG；不能仅搬目录放行 |
 | 问题6：创意初始化 | `access/projects.py` 与应用层初始化输入及对应测试 | Project/Profile 原子创建、归属、编译/冻结版本 | Project/Creative初始化单测与事务失败回归；不复制模板/编译规则 |
 | 媒体底层审计 | 先只读 `execution/composite_media.py`、`media_io.py`、`production/timeline_renderer.py` | 镜头复合与时间线渲染职责、Formal、源 Artifact | 比较超时/取消/临时文件/probe；无等价证据则 KEEP；获具体写权后跑真实FFmpeg集成 |
 | 测试/夹具治理 | 指定业务模块的现有测试与fixture，先交行为/风险覆盖对照 | 用户门、幂等、RLS、恢复、未知提交等独立风险覆盖 | 先证明重复断言等价，再合并；按 DEVELOPMENT 容器定向命令及受影响PG/E2E，不按文件数验收 |
