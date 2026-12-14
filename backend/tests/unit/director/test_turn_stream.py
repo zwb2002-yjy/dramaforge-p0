@@ -7,25 +7,109 @@ import json
 from contextlib import aclosing
 from uuid import UUID, uuid4
 
+import pytest
 from app.access.models import Workspace
 from app.api.v1 import events
+from app.contracts.agent import AgentModelResponse
 from app.director import stream_emitter
+from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorMessage, DirectorThread
+from app.director.personal_skill import DirectorPersonalSkillSave
+from app.director.research_discussion import ResearchDiscussionRef
 from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
 from app.director.turn_models import DirectorTurn
 from app.events.sse import DIRECTOR_TURN_EVENT, SseEnvelope
 from app.shared.db import get_session
 from app.shared.security import CSRF_COOKIE, CSRF_HEADER
+from langgraph.checkpoint.memory import MemorySaver
+from tests.unit.test_director_agent_service import (
+    ScriptedModel,
+    _memory_reply,
+    _note,
+    _selected_research_fixture,
+    accept_turn,
+    submit,
+)
+from tests.unit.test_director_agent_service import agent_world as agent_world
 
 
 class _Redis:
     def __init__(self) -> None:
         self.frames: asyncio.Queue[dict[str, object]] = asyncio.Queue()
         self.limits: list[tuple[object, ...]] = []
+        self.first_delta = asyncio.Event()
 
     async def eval(self, _script, _keys, _topic, _key, data, *limits):
         self.limits.append(limits)
-        await self.frames.put(json.loads(data))
+        frame = json.loads(data)
+        await self.frames.put(frame)
+        if frame["kind"] == "token_delta":
+            self.first_delta.set()
+
+
+@pytest.mark.parametrize("context", ["plain", "inherited", "skill", "research"])
+async def test_live_model_text_requires_unrestricted_inputs(agent_world, monkeypatch, context):
+    world = agent_world
+    service = world.service
+    thread = await service.open_thread(AgentThreadCreate())
+    research = None
+    if context in {"inherited", "skill"}:
+        quote = "我偏好素雅画风"
+        saved = await submit(world, thread.id, AgentRequest(
+            content=quote, request_key="save-style",
+        ), model=ScriptedModel(_memory_reply("已记下。", [
+            _note("preference", "current_user", quote),
+        ])))
+        assert saved.memory_status == "updated"
+        [note] = (await service.read_thread(thread.id))["memory"].items
+        if context == "skill":
+            await service.update_personal_creative_skill(
+                expected_version=0, source=DirectorPersonalSkillSave(
+                    source_thread_id=thread.id, source_preference_id=note.id, expected_version=0,
+                ),
+            )
+        thread = await service.open_thread(AgentThreadCreate(
+            scope_type="shot", scope_entity_id=world.shot_id,
+        ))
+    elif context == "research":
+        _selected_research_fixture(monkeypatch)
+        research = ResearchDiscussionRef(
+            result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+        )
+
+    redis = _Redis()
+    answer = "讨论答复正文"
+
+    class StreamingModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            response = await super().generate(**kwargs)
+            if context == "skill":
+                await service.update_personal_creative_skill(expected_version=1)
+            await kwargs["on_answer_delta"](response.text)
+            if context == "plain":
+                # The user must see unrestricted text while the provider is still running.
+                await asyncio.wait_for(redis.first_delta.wait(), 2)
+            return response
+
+    model = StreamingModel(AgentModelResponse(text=answer))
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="讨论构图", request_key="stream-style", research_ref=research,
+    ), model=model)
+    stream = TurnStreamEmitter(redis, TurnStreamScope(
+        service.workspace_id, service.project_id, service.actor_id, accepted.turn_id,
+    ))
+    result = await service.execute_queued(
+        accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
+    )
+    await stream.notify_changed()
+    assert len(model.calls) == 1
+    assert result.status == ("stale" if context == "skill" else "completed")
+    frames = [redis.frames.get_nowait() for _ in range(redis.frames.qsize())]
+    assert frames[-1]["kind"] == "state_changed"
+    deltas = [frame["text"] for frame in frames if frame["kind"] == "token_delta"]
+    assert deltas == ([answer] if context == "plain" else [])
+    if context != "plain":
+        assert answer not in json.dumps(frames, ensure_ascii=False)
 
 
 async def test_answer_batch_flushes_while_waiting_and_precedes_state_change(monkeypatch):

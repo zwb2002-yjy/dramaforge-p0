@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from app.assets.models import Episode, Scene, Shot
 from app.assets.source_retrieval import SourceRetrieval
 from app.config import Settings
 from app.contracts.agent import AgentModelResponse, AgentToolCall
+from app.director import stream_emitter
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentTurnResult
 from app.director.agent_harness import DirectorAgentHarness
@@ -37,6 +39,8 @@ from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.checkpoint import scoped_checkpointer
 from app.director.runtime.models import DirectorRuntimeControl
+from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
+from app.director.stream_read import read_turn_stream_snapshot
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -50,6 +54,7 @@ from pg_support import (
     _sync_url,
 )
 from pg_support import pytestmark as pytestmark
+from redis.asyncio import Redis
 from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
@@ -850,10 +855,8 @@ async def test_forgotten_ancestor_cannot_return_from_checkpoint(
         )) == 1
 
 
-@pytest.mark.parametrize("when", ["after_read", "inflight", "before_restore"])
-async def test_revoked_library_passage_never_reaches_another_model_call(
-    memory_runtime, memory_pg_settings, monkeypatch, when,
-):
+@pytest.fixture
+async def library_lookup(memory_runtime):
     runtime = memory_runtime
     passage = "老桥修缮档案记载，隐蔽的燕尾榫上刻有松纹。"
     async with runtime.factory.begin() as session:
@@ -881,6 +884,15 @@ async def test_revoked_library_passage_never_reaches_another_model_call(
     lookup = _read_response(
         "knowledge_search", "lookup", query="老桥", scope="institution", top_k=1,
     )
+    return passage, lookup, revoke
+
+
+@pytest.mark.parametrize("when", ["after_read", "inflight", "before_restore"])
+async def test_revoked_library_passage_never_reaches_another_model_call(
+    memory_runtime, memory_pg_settings, library_lookup, monkeypatch, when,
+):
+    runtime = memory_runtime
+    passage, lookup, revoke = library_lookup
     if when != "before_restore":
         service = runtime.service()
 
@@ -943,6 +955,78 @@ async def test_revoked_library_passage_never_reaches_another_model_call(
             DirectorInvocation.turn_id == retry.turn_id,
         ))
         assert not read_source_basis(invocation.request_snapshot["source_basis"]).library_refs
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_DIRECTOR_REDIS_URL"), reason="isolated Redis required")
+@pytest.mark.parametrize("withdraw", [True, False])
+async def test_library_answer_waits_for_settlement_in_stream_and_snapshot(
+    memory_runtime, library_lookup, monkeypatch, withdraw,
+):
+    runtime = memory_runtime
+    passage, lookup, revoke = library_lookup
+    answer = AgentModelResponse(text=f"根据资料，{passage}", usage={"completion_tokens": 23})
+    settings = Settings(app_env="development", redis_url=os.environ["TEST_DIRECTOR_REDIS_URL"])
+    topic = f"dramaforge:test:director:{uuid4().hex}"
+    monkeypatch.setattr(stream_emitter, "DIRECTOR_TURN_STREAM", topic)
+
+    async def snapshot():
+        async with runtime.factory() as session:
+            return await read_turn_stream_snapshot(session, scope=scope, settings=settings)
+
+    class LibraryModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            response = await super().generate(**kwargs)
+            if len(self.calls) == 2:
+                await kwargs["on_answer_delta"]("根据资料，")
+                if withdraw:
+                    await revoke(accepted.turn_id)
+                await kwargs["on_answer_delta"](passage)
+                self.live = await snapshot()
+            return response
+
+    model = LibraryModel(lookup, answer)
+    service = runtime.service()
+    accepted, created = await service.accept(runtime.thread_id, AgentRequest(
+        content="查阅老桥修缮档案", request_key="library-stream",
+    ), model=model)
+    assert created
+    scope = TurnStreamScope(
+        runtime.workspace_id, runtime.project_id, runtime.actor_id, accepted.turn_id,
+    )
+    async with Redis.from_url(settings.redis_url, decode_responses=True) as redis:
+        try:
+            stream = TurnStreamEmitter(redis, scope)
+            result = await service.execute_queued(
+                accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
+            )
+            await stream.notify_changed()  # Drain even a delta queued just before model return.
+            frames = [json.loads(row["payload"]) for _, row in await redis.xrange(topic)]
+            kinds = [frame["kind"] for frame in frames]
+            assert {"thinking_step", "tool_call", "tool_result", "metrics"} <= set(kinds)
+            assert kinds[-1] == "state_changed" and "token_delta" not in kinds
+            assert passage not in json.dumps(frames, ensure_ascii=False)
+            assert await redis.hget(scope.answer_key, "text") is None
+            assert model.live.status == "thinking" and model.live.text is None
+            [operation] = model.live.operations
+            assert (operation.tool_name, operation.status) == ("knowledge_search", "completed")
+            final = await snapshot()
+            assert final.status == ("stale" if withdraw else "completed")
+            assert final.text == (None if withdraw else answer.text)
+        finally:
+            await redis.delete(topic, scope.answer_key)
+
+    assert await runtime.service().execute_queued(
+        accepted.turn_id, model=model, checkpointer=MemorySaver(),
+    ) == result
+    assert len(model.calls) == 2 and passage in model.calls[1]["messages"][-1].content
+    async with runtime.factory() as session:
+        invocation = await session.get(DirectorInvocation, model.calls[1]["invocation_id"])
+        assert invocation.turn_id == accepted.turn_id and invocation.status == "completed"
+        assert invocation.validated_output["text"] == answer.text
+        assert invocation.token_usage == answer.usage
+        assert invocation.response_summary["context_metrics"]["ttfb_ms"] >= 0
+    if withdraw:
+        await _assert_fenced(runtime, accepted.turn_id, result, calls=2, reads=1)
 
 
 async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agent_runtime):

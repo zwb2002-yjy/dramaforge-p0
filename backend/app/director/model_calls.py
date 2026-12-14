@@ -56,6 +56,7 @@ from app.director.history_vision import (
 )
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
+from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
@@ -126,6 +127,7 @@ class _Submission:
     messages: list[AgentMessage]
     prepared_request: PreparedAgentTextRequest | None
     output_contract: type[AgentModelResponse]
+    allow_live_answer: bool
 
 
 def _record_first_answer(invocation: DirectorInvocation, ttfb_ms: float | None) -> None:
@@ -606,11 +608,18 @@ class AgentModelCalls:
                 "source_basis": sources.model_dump(mode="json"),
             }
             turn.revision += 1
+            memory = turn.intent_snapshot.get("conversation_memory_selection", {})
             return _Submission(
                 invocation_id=invocation_id,
                 messages=messages,
                 prepared_request=prepared_request,
                 output_contract=contract,
+                allow_live_answer=(
+                    not sources.has_sources
+                    and PERSONAL_SKILL_VERSION not in turn.intent_snapshot
+                    and isinstance(memory, dict)
+                    and not memory.get("inherited_ids")
+                ),
             )
 
     async def _generate(
@@ -636,7 +645,9 @@ class AgentModelCalls:
             nonlocal ttfb_ms
             if text and ttfb_ms is None:
                 ttfb_ms = (monotonic_ns() - started) / 1_000_000
-            if on_answer_delta is not None:
+            # Redis batches are replayable. Only the settled transcript may expose
+            # answers based on inputs that can be revoked while the model runs.
+            if submission.allow_live_answer and on_answer_delta is not None:
                 await on_answer_delta(text)
 
         # There is no open application transaction while awaiting the network.
