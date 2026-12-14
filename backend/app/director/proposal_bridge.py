@@ -35,6 +35,7 @@ from app.director.agent_harness import (
 from app.director.agent_history import AgentHistory, HistorySearchInput, HistorySearchRead
 from app.director.agent_leases import AgentLease
 from app.director.agent_memory import include_memory_hits
+from app.director.agent_paging import PageFits
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_source_basis import MaterialRead
 from app.director.agent_sources import (
@@ -75,6 +76,7 @@ from app.director.library_tools import (
     KnowledgeSearchInput,
     LibraryRead,
     LibraryRequest,
+    SearchWindow,
     read_library,
 )
 from app.director.master_run_models import DirectorMasterRunPlan
@@ -579,12 +581,18 @@ class ProposalBridge:
             read_sources = result.source_basis
             return GoalFilmPlanRead(master_run_id=result.master_run_id, page=result.page)
 
+        search_window = SearchWindow()
+
         async def library_reader(
             session: AsyncSession, scope: ToolContext, request: LibraryRequest,
+            binding: str, fits: PageFits,
         ) -> LibraryRead:
             nonlocal read_sources
             query_sources = None
-            if (
+            if isinstance(request, KnowledgeSearchInput) and request.cursor:
+                turn = await self._sessions.turn(session, scope.turn_id, lock=False)
+                search_window.restore(turn, request.cursor)
+            elif (
                 isinstance(request, KnowledgeSearchInput) and request.scope != "institution"
                 and get_settings().litellm_embedding_location == "external"
             ):
@@ -594,7 +602,7 @@ class ProposalBridge:
             result, refs = await read_library(
                 session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
                 project_id=scope.project_id, request=request,
-                query_sources=query_sources,
+                query_sources=query_sources, scope=binding, fits=fits, search_window=search_window,
             )
             read_sources = merge_source_bases(
                 *(AgentSourceBasis(library_refs=(
@@ -682,6 +690,8 @@ class ProposalBridge:
                 turn, call_id=call.call_id, receipt=receipt, basis=read_sources,
                 story_refs=story_refs,
             )
+            if call.name == "knowledge_search" and receipt.get("ok") is True:
+                search_window.remember(turn, call.call_id, receipt)
         if call.name == "history_search" and read_result.ok:
             count = len(HistorySearchRead.model_validate(read_result.data).hits)
             DIRECTOR_HISTORY_SEARCHES_TOTAL.labels(result="hit" if count else "empty").inc()

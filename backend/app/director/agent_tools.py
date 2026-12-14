@@ -426,17 +426,21 @@ _DEFINITIONS = (
     _Definition(
         "knowledge_search",
         "Search authorized culture passages or project references. Use first for "
-        "library documents, cultural facts or project sources.",
+        "library documents, cultural facts or project sources. Keep arguments and pass "
+        "next_cursor as cursor to continue. Join fragments of one chunk in character order.",
         KnowledgeSearchInput, LibraryPassages,
     ),
     _Definition(
         "knowledge_read_chunk",
-        "Read 1–4 authorized passages by exact library doc_id and inclusive zero-based range.",
+        "Read 1–4 authorized passages by exact library doc_id and inclusive zero-based range. "
+        "Keep that range and pass next_cursor as cursor until complete. Join each chunk's "
+        "fragments by [start,end) character offsets.",
         KnowledgeReadInput, LibraryPassages,
     ),
     _Definition(
         "project_reference_list",
-        "List the project's AI-referenceable documents without reading their text.",
+        "List the project's AI-referenceable documents without reading their text. "
+        "Keep limit and offset and pass next_cursor as cursor to continue.",
         ReferenceListInput, LibraryReferences,
     ),
     _Definition(
@@ -767,7 +771,7 @@ class ToolExecutor:
         execution_diagnostics_reader: ExecutionDiagnosticsReader | None = None,
         goal_film_plan_reader: GoalFilmPlanReader | None = None,
         library_reader: Callable[
-            [AsyncSession, ToolContext, LibraryRequest], Awaitable[LibraryRead],
+            [AsyncSession, ToolContext, LibraryRequest, str, PageFits], Awaitable[LibraryRead],
         ] | None = None,
     ) -> None:
         self._factory = factory
@@ -1037,7 +1041,13 @@ class ToolExecutor:
             if isinstance(inputs, (KnowledgeSearchInput, KnowledgeReadInput, ReferenceListInput)):
                 if self._library_reader is None:
                     raise _failure("ToolPermissionDenied", "Library reads are unavailable.")
-                return await self._library_reader(session, context, inputs)
+                binding = _hash([
+                    definition.name, str(context.thread_id), str(context.turn_id),
+                    context.scope_type, str(context.scope_entity_id), observed,
+                    context.goal_planning, context.goal_revision, project.allow_external_cloud,
+                    project.external_cloud_revision,
+                ])
+                return await self._library_reader(session, context, inputs, binding, fits)
             if isinstance(inputs, GoalStateInput):
                 goal = await read_goal_state(
                     session,
