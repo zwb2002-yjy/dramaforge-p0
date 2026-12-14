@@ -30,6 +30,13 @@ if ($Scenario) {
     $global:QualityLifecycleScenario = $Scenario
     $global:QualityLifecycleMemoryReads = 0
     $global:QualityLifecycleBrowserExits = @{}
+    $global:QualityLifecycleTags = @{}
+    $global:QualityLifecycleImages = @{}
+    if ($Scenario -eq 'cached') {
+        foreach ($service in 'auth-gateway-quality', 'litellm-quality', 'litellm-db-quality') {
+            $global:QualityLifecycleImages[$service] = $true
+        }
+    }
     function Read-FixtureAvailableMemory {
         $global:QualityLifecycleMemoryReads++
         switch ($global:QualityLifecycleScenario) {
@@ -143,6 +150,58 @@ if ($Scenario) {
         $command = $args -join ' '
         Add-Content -LiteralPath $global:QualityLifecycleCallsPath -Value $command
         $global:LASTEXITCODE = 0
+        if ($args[0] -eq 'build') {
+            $target = if ($command -match 'infra[\\/]litellm[\\/]Dockerfile') { 'proxy' }
+                elseif ($command -match 'backend/Dockerfile') { 'backend' } else { 'frontend' }
+            if ($target -eq 'frontend' -and $global:QualityLifecycleScenario -eq 'frontend-build-failed') {
+                $global:LASTEXITCODE = 18
+                return
+            }
+            $digit = @{backend = 'a'; frontend = 'b'; proxy = 'd'}[$target]
+            $imageId = 'sha256:' + ($digit * 64)
+            for ($i = 0; $i -lt $args.Count; $i++) {
+                if ($args[$i] -eq '-t') { $global:QualityLifecycleTags[$args[$i + 1]] = $imageId }
+            }
+        }
+        if ($command -match '^image inspect --format \{\{\.Id\}\} (\S+)$') {
+            $tag = $args[-1]
+            if ($global:QualityLifecycleScenario -eq 'tag-reassigned' -and $tag -like 'dramaforge-backend-*') {
+                return 'sha256:' + ('e' * 64)
+            }
+            if (-not $global:QualityLifecycleTags.ContainsKey($tag)) { $global:LASTEXITCODE = 1; return }
+            return $global:QualityLifecycleTags[$tag]
+        }
+        if ($command -match '^image rm ') {
+            if ($global:QualityLifecycleScenario -eq 'tag-cleanup-failed') { $global:LASTEXITCODE = 26 }
+            return
+        }
+        if ($args[0] -eq 'compose' -and 'pull' -in $args) {
+            # A warm runner has the images but no registry access. A cold runner
+            # can only start the gateway and LiteLLM with explicitly fetched services.
+            $missingOnly = $command -match ' pull --policy missing '
+            foreach ($service in $args | Where-Object { $_ -like '*-quality' }) {
+                if ($missingOnly -and $global:QualityLifecycleImages[$service]) { continue }
+                if ($global:QualityLifecycleScenario -in @('cached', 'pull-failed', 'candidate-pull-failed', 'pull-cleanup-failed')) {
+                    $global:LASTEXITCODE = 42
+                    return
+                }
+                $global:QualityLifecycleImages[$service] = $true
+            }
+        }
+        if ($command -match ' up .* --pull missing postgres-quality redis-quality minio-quality$') {
+            if ($global:QualityLifecycleScenario -eq 'stateful-failed') { $global:LASTEXITCODE = 41 }
+        } elseif ($args[0] -eq 'compose' -and $command -match ' (up|run) ') {
+            if ($command -notmatch ' --pull never ' -or $env:QUALITY_PROXY_IMAGE -cne ('sha256:' + ('d' * 64))) {
+                throw 'A runtime stage allowed a pull or used an unpinned proxy.'
+            }
+            if ($args[-1] -eq 'auth-gateway-integration-quality' -and -not $global:QualityLifecycleImages['auth-gateway-quality']) {
+                throw 'Cold start without the gateway image.'
+            }
+            if ($args[-1] -eq 'litellm-integration-quality' -and
+                (-not $global:QualityLifecycleImages['litellm-quality'] -or -not $global:QualityLifecycleImages['litellm-db-quality'])) {
+                throw 'Cold start without LiteLLM or its database.'
+            }
+        }
         if ($command -match '^container ls .* --filter name=\^/') { return }
         if ($command -match '^container rm --force ') { return }
         if ($command -match '^container inspect ' -and $args[-1] -match '^(.*)-(frontend|institution)-browser-([12])$') {
@@ -247,6 +306,7 @@ if ($Scenario) {
         if ($global:QualityLifecycleScenario.StartsWith('candidate-')) {
             if ($command -match '^(container|network|volume) ls .*label=com\.docker\.compose\.project=df-quality-lifecycle-test') {
                 if (($global:QualityLifecycleScenario -eq 'candidate-existing-scope' -and $args[0] -eq 'volume') -or
+                    ($global:QualityLifecycleScenario -eq 'candidate-late-conflict' -and $global:QualityLifecycleTags.Count -and $args[0] -eq 'network') -or
                     ($global:QualityLifecycleScenario -eq 'candidate-cleanup-remnant' -and $global:QualityLifecycleDown -and $args[0] -eq 'container')) {
                     'earlier-resource'
                 }
@@ -254,18 +314,22 @@ if ($Scenario) {
             }
             if ($args[0] -eq 'build') {
                 $root = Join-Path $global:QualityLifecycleOutputPath 'candidate-source'
-                $proxy = $command -match 'infra[\\/]litellm[\\/]Dockerfile'
-                $context = if ($proxy) { Join-Path $root 'infra/litellm' } else { $root }
+                $context = if ($target -eq 'proxy') { Join-Path $root 'infra/litellm' } else { $root }
                 if ($args[-1] -cne $context -or "org.opencontainers.image.revision=$global:QualityLifecycleCandidate" -notin $args -or
+                    ($target -eq 'proxy' -and "DRAMAFORGE_SOURCE_COMMIT=$global:QualityLifecycleCandidate" -notin $args) -or
                     (Get-Content -LiteralPath (Join-Path $root 'input.txt')) -cne 'candidate bytes' -or
                     (Test-Path -LiteralPath (Join-Path $root '.env'))) { throw 'Candidate build consumed caller content.' }
                 $iidIndex = [Array]::IndexOf($args, '--iidfile')
-                $digit = if ($proxy) { 'd' } elseif ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
-                Set-Content -LiteralPath $args[$iidIndex + 1] -Value ('sha256:' + ($digit * 64)) -NoNewline
+                Set-Content -LiteralPath $args[$iidIndex + 1] -Value $imageId -NoNewline
                 return
             }
             if ($command.StartsWith('image inspect ')) {
+                if ($global:QualityLifecycleScenario -eq 'candidate-wrong-id' -and $args[-1] -eq ('sha256:' + ('b' * 64))) {
+                    "sha256:$('c' * 64)|$global:QualityLifecycleCandidate"
+                    return
+                }
                 $revision = if ($global:QualityLifecycleScenario -eq 'candidate-bad-revision') { 'e' * 40 }
+                    elseif ($global:QualityLifecycleScenario -eq 'candidate-proxy-mismatch' -and $args[-1] -eq ('sha256:' + ('d' * 64))) { $global:QualityLifecycleCallerHead }
                     else { $global:QualityLifecycleCandidate }
                 "$($args[-1])|$revision"
                 return
@@ -276,16 +340,13 @@ if ($Scenario) {
                 "$internal|df-quality-lifecycle-test"
                 return
             }
-            # Only this run's own tag may be dropped; any other removal falls through
-            # and is rejected like an unrecognised command.
-            if ($command -match '^image rm dramaforge-(?:backend|frontend)-quality:df-quality-lifecycle-test$') { return }
             if ($command -notmatch '^compose --env-file .*isolated\.env --project-directory .*candidate-source -p df-quality-lifecycle-test(?:-institution-[12])? -f .*candidate-source[\\/]docker-compose\.quality\.yml ') {
                 throw 'Candidate Compose read caller resources or .env.'
             }
             if ($env:QUALITY_BACKEND_IMAGE -cne ('sha256:' + ('a' * 64)) -or
                 $env:QUALITY_FRONTEND_IMAGE -cne ('sha256:' + ('b' * 64))) { throw 'Candidate used unpinned images.' }
             if ($command -match ' ps -q ') { 'synthetic-container'; return }
-            if ($command -match ' run --rm --no-deps backend-quality$') {
+            if ($command -match ' run --rm --no-deps --pull never backend-quality$') {
                 Set-Content -LiteralPath (Join-Path $env:QUALITY_CONTRACT_DIR 'openapi.json') -Value '{}'
             }
             if ($command -match ' exec -T institution-api-quality ') {
@@ -349,9 +410,7 @@ if ($Scenario) {
             $iidIndex = [Array]::IndexOf($args, '--iidfile')
             if ($iidIndex -lt 0) { throw 'A build must return its own immutable image ID.' }
             if ("org.opencontainers.image.revision=$('f' * 40)" -notin $args) { throw 'Default Full did not bind caller HEAD.' }
-            $digit = if ($command -match 'infra[\\/]litellm[\\/]Dockerfile') { 'd' }
-                elseif ($command -match 'backend/Dockerfile') { 'a' } else { 'b' }
-            $identity = if ($global:QualityLifecycleScenario -eq 'invalid-id') { 'not-an-image' } else { 'sha256:' + ($digit * 64) }
+            $identity = if ($global:QualityLifecycleScenario -eq 'invalid-id') { 'not-an-image' } else { $imageId }
             Set-Content -LiteralPath $args[$iidIndex + 1] -Value $identity -NoNewline
             Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'openapi.json') -Value '{}'
             if ($global:QualityLifecycleScenario -eq 'owner-changed') {
@@ -371,7 +430,7 @@ if ($Scenario) {
                 throw 'A runtime stage resolved shared mutable tags instead of build IDs.'
             }
         }
-        if ($command -match ' down ' -and $global:QualityLifecycleScenario -eq 'cleanup-failed') {
+        if ($command -match ' down ' -and $global:QualityLifecycleScenario -in @('cleanup-failed', 'pull-cleanup-failed')) {
             $global:LASTEXITCODE = 19
         }
         if ($global:QualityLifecycleScenario -eq 'institution-start-failed' -and
@@ -459,6 +518,8 @@ $scenarios += @('smoke-exit0-short-entry', 'smoke-exit0-trace-log',
     'candidate-frontend-memory-low', 'candidate-institution-memory-low', 'candidate-browser-empty',
     'candidate-frontend-memory-low-db-failed')
 $scenarios += @('smoke-retry-stops-earlier', 'smoke-role-env-blocked')
+$scenarios += @('cached', 'stateful-failed', 'pull-failed', 'pull-cleanup-failed', 'frontend-build-failed', 'tag-reassigned',
+    'tag-cleanup-failed', 'candidate-pull-failed', 'candidate-proxy-mismatch', 'candidate-wrong-id', 'candidate-late-conflict')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
     $sourceRoot = Join-Path $testRoot 'offline-source'
@@ -634,16 +695,68 @@ try {
     }
     Write-Output 'PASS offline-archive-lifecycle'
 
-    # Only a tag unique to this run may be dropped. The shared `:local` images
-    # must outlive every run, and nothing may be pruned or removed by Compose.
-    function Assert-SharedQualityImagesRetained([string]$Name, [string]$Calls) {
+    function Assert-QualityTagOwnership([string]$Name, [string]$Calls) {
+        # Derive the allowed removals from this invocation's builds, never the
+        # project name. Failed builds and tags now pointing elsewhere are excluded.
+        $expected = @()
+        foreach ($build in [regex]::Matches($Calls, '(?m)^build [^\r\n]*')) {
+            if ($build.Value -cnotmatch ' -t dramaforge-(backend|frontend|proxy)-quality:local -t (dramaforge-\1-quality:df-quality-[a-f0-9]{32}) ') {
+                throw "${Name}: build did not retain both shared and private references."
+            }
+            $target = $Matches[1]
+            $tag = $Matches[2]
+            if ($Name -in @('failed', 'invalid-id') -or ($Name -eq 'frontend-build-failed' -and $target -eq 'frontend') -or
+                ($Name -eq 'tag-reassigned' -and $target -eq 'backend')) { continue }
+            $expected += "image rm $tag"
+        }
         $dropped = @([regex]::Matches($Calls, '(?m)^image (?:rm|prune)[^\r\n]*') |
             ForEach-Object { $_.Value.Trim() })
-        if ($Calls -match '--rmi' -or @($dropped | Where-Object {
-                $_ -cnotin @('image rm dramaforge-backend-quality:df-quality-lifecycle-test',
-                    'image rm dramaforge-frontend-quality:df-quality-lifecycle-test')
-            }).Count) {
-            throw "${Name}: shared quality images must be retained."
+        if ($Calls -match '--rmi|(?m)^(?:rmi|system prune) ' -or
+            (($expected | Sort-Object) -join ',') -cne (($dropped | Sort-Object) -join ',')) {
+            throw "${Name}: unexpected image cleanup. Expected [$expected], got [$dropped]."
+        }
+        if ($dropped.Count -and $Calls.IndexOf($dropped[0]) -lt $Calls.LastIndexOf(' down --volumes')) {
+            throw "${Name}: image tags released before Compose cleanup."
+        }
+    }
+
+    function Assert-QualityImagePreparation([string]$Name, [string]$Calls, $Summary) {
+        $pulls = [regex]::Matches($Calls, '(?m)^compose [^\r\n]* pull [^\r\n]*')
+        $start = $Calls.IndexOf(' up -d --no-build --pull missing postgres-quality redis-quality minio-quality')
+        if ($start -lt 0 -or $pulls.Count -ne 1 -or $pulls[0].Index -le $start -or
+            $pulls[0].Value -notmatch ' pull --policy missing auth-gateway-quality litellm-quality litellm-db-quality$') {
+            throw "${Name}: unexpected third-party image preparation."
+        }
+        if ($Name -in @('pull-failed', 'candidate-pull-failed', 'pull-cleanup-failed', 'candidate-proxy-mismatch')) {
+            $badProxy = $Name -eq 'candidate-proxy-mismatch'
+            $cleanupFailed = $Name -eq 'pull-cleanup-failed'
+            $exit = if ($badProxy) { 1 } else { 42 }
+            if ($Summary.outcome -ne 'failed' -or $Summary.exit -ne $exit -or
+                $Summary.execution_stages.image_pull -ne $(if ($badProxy) { 0 } else { 42 }) -or
+                $Summary.execution_stages.cleanup -ne $(if ($cleanupFailed) { 19 } else { 0 }) -or
+                [bool]$Summary.cleanup_error -ne $cleanupFailed -or
+                [regex]::Matches($Calls, ' down --volumes --remove-orphans').Count -ne 1 -or
+                $Calls.Substring($pulls[0].Index) -match ' (up|run) ' -or
+                @($Summary.product_checks.PSObject.Properties.Value | Where-Object outcome -ne 'not_run').Count -or
+                ($badProxy -and $Summary.execution_stages.proxy_image_identity -ne 1) -or
+                (-not $badProxy -and $Calls -match 'proxy\.iid')) {
+                throw "${Name}: failed preparation lost its exit, skipped owned cleanup or reached product tests."
+            }
+            return
+        }
+        $firstTest = $Calls.IndexOf(' run --rm --no-deps --pull never backend-quality')
+        if ($firstTest -le $pulls[0].Index -or $Summary.execution_stages.image_pull -ne 0 -or
+            $Summary.image_ids.proxy -cne ('sha256:' + ('d' * 64)) -or
+            $Summary.browser_groups.frontend.attempts[0].image_ids.proxy -cne $Summary.image_ids.proxy -or
+            $Summary.browser_groups.institution.attempts[0].image_ids.proxy -cne $Summary.image_ids.proxy) {
+            throw "${Name}: preparation did not pin the proxy before tests."
+        }
+        foreach ($target in 'backend', 'frontend', 'proxy') {
+            $identity = $Summary.image_ids.$target
+            if ($Summary.execution_stages."${target}_image_identity" -ne 0 -or
+                $Calls.Substring(0, $firstTest) -notmatch ('image inspect .*revision.* ' + [regex]::Escape($identity))) {
+                throw "${Name}: the $target image was not verified before tests."
+            }
         }
     }
 
@@ -677,6 +790,7 @@ try {
             $expectedCode = switch ($name) {
                 'candidate-success' { 0 }
                 'candidate-frontend-oom' { 0 }
+                'candidate-pull-failed' { 42 }
                 { $_ -in @('candidate-db-failed', 'candidate-frontend-memory-low-db-failed') } { 37 }
                 { $_ -in @('candidate-frontend-memory-low', 'candidate-institution-memory-low') } { 75 }
                 'candidate-bootstrap-cancel' { 130 }
@@ -685,10 +799,11 @@ try {
             if ($resultCode -ne $expectedCode) { throw "${name}: expected exit $expectedCode, got $resultCode. $result" }
             $callsFile = Join-Path $caseRoot 'calls.txt'
             $calls = if (Test-Path -LiteralPath $callsFile) { Get-Content -LiteralPath $callsFile -Raw } else { '' }
-            $owns = $name -notin @('candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision')
+            $owns = $name -notin @('candidate-missing', 'candidate-existing-scope', 'candidate-bad-revision',
+                'candidate-wrong-id', 'candidate-late-conflict')
             if ([bool]($calls -match ' down --volumes --remove-orphans') -ne $owns -or
-                (-not $owns -and $calls -match 'compose .* (up|run) ')) { throw "${name}: improper resource ownership." }
-            Assert-SharedQualityImagesRetained $name $calls
+                (-not $owns -and $calls -match 'compose .* (pull|up|run) ')) { throw "${name}: improper resource ownership." }
+            Assert-QualityTagOwnership $name $calls
             $githubOutput = Join-Path $caseRoot 'github-output.txt'
             if ((Test-Path -LiteralPath $githubOutput) -ne $owns -or
                 ($owns -and 'cleanup_owned=true' -notin (Get-Content -LiteralPath $githubOutput))) {
@@ -703,13 +818,21 @@ try {
                 if (Test-Path -LiteralPath $output) { throw "${name}: rejected candidate created output." }
             } else {
                 $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-                if ($summary.head -eq $summary.candidate -or -not $summary.worktree_clean -or
+                if ($summary.head -eq $summary.candidate -or $summary.oci_revision -cne $summary.candidate -or -not $summary.worktree_clean -or
                     $summary.exit -ne $expectedCode -or $summary.archive_sha256 -notmatch '^[a-f0-9]{64}$') {
                     throw "${name}: incorrect caller or candidate summary."
                 }
                 if ((Test-Path -LiteralPath (Join-Path $output 'candidate-source')) -ne ($name -eq 'candidate-cleanup-remnant')) {
                     throw "${name}: incorrect sealed source lifetime."
                 }
+            }
+            if ($name -in @('candidate-success', 'candidate-frontend-oom', 'candidate-pull-failed', 'candidate-proxy-mismatch')) {
+                Assert-QualityImagePreparation $name $calls $summary
+            }
+            if (($name -eq 'candidate-bad-revision' -and $summary.execution_stages.backend_image_identity -ne 1) -or
+                ($name -eq 'candidate-wrong-id' -and $summary.execution_stages.frontend_image_identity -ne 1) -or
+                ($name -eq 'candidate-late-conflict' -and $summary.error -notmatch 'already has network resources')) {
+                throw "${name}: expected preflight refusal was not recorded."
             }
             if ($name -in @('candidate-success', 'candidate-frontend-oom')) {
                 if ($summary.outcome -ne 'passed' -or $summary.institution_last_line.Trim() -cne '11 passed (100s)' -or
@@ -737,7 +860,7 @@ try {
                 if ($attempts.Count -ne 2 -or $attempts[0].outcome -ne 'inconclusive' -or
                     'container_oom_killed' -notin $summary.environment_probes.frontend[0].reasons -or $attempts[1].outcome -ne 'passed' -or
                     $attempts[0].image_ids.frontend -ne $attempts[1].image_ids.frontend -or
-                    [regex]::Matches($calls,' run --rm --no-deps backend-quality').Count -ne 1 -or
+                    [regex]::Matches($calls,' run --rm --no-deps --pull never backend-quality').Count -ne 1 -or
                     $summary.browser_groups.institution.attempts.Count -ne 1 -or
                     'browser_environment_retry=true' -notin (Get-Content -LiteralPath $githubOutput) -or
                     -not (Test-Path -LiteralPath (Join-Path $output 'playwright-results/frontend-attempt-1/browser.log'))) {
@@ -916,6 +1039,9 @@ try {
             continue
         }
         $expectedCode = if ($name -eq 'failed') { 17 }
+            elseif ($name -eq 'frontend-build-failed') { 18 }
+            elseif ($name -eq 'stateful-failed') { 41 }
+            elseif ($name -in @('pull-failed', 'pull-cleanup-failed')) { 42 }
             elseif ($name -eq 'institution-start-failed') { 23 }
             elseif ($name -eq 'institution-browser-failed') { 29 }
             elseif ($name -eq 'institution-role-failed') { 37 }
@@ -936,12 +1062,15 @@ try {
             if ((Get-Content -LiteralPath (Join-Path $output 'sentinel') -Raw).Trim() -ne 'keep') {
                 throw 'Existing output was changed.'
             }
-            if (Select-String -LiteralPath (Join-Path $caseRoot 'calls.txt') -Pattern ' build | down ') {
-                throw 'Rejected preflight must not build or tear down resources.'
-            }
         }
         $callsFile = Join-Path $caseRoot 'calls.txt'
         $calls = if (Test-Path -LiteralPath $callsFile) { Get-Content -LiteralPath $callsFile -Raw } else { '' }
+        $githubOutput = Join-Path $caseRoot 'github-output.txt'
+        if ($name -in @('nonempty', 'failed', 'frontend-build-failed', 'invalid-id') -and
+            ($calls -match '(?m)^compose ' -or (Test-Path -LiteralPath $githubOutput) -or
+                ($name -eq 'nonempty' -and $calls -match '(?m)^build '))) {
+            throw "${name}: rejected preflight or build claimed resources."
+        }
         if ($name -in @('institution-start-failed', 'institution-network-failed', 'institution-role-failed') -and
             $calls -match ' run .*institution-browser-quality') {
             throw 'Failed institution startup must not execute browser tests.'
@@ -953,8 +1082,24 @@ try {
             if ($calls -notmatch '-p dramaforge-install-synthetic down --volumes --remove-orphans') {
                 throw "${name}: owned install resources were not reclaimed."
             }
+        } elseif ($name -in @('stateful-failed', 'cleanup-failed')) {
+            $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
+            if ($summary.exit -ne $expectedCode -or [regex]::Matches($calls, ' down --volumes --remove-orphans').Count -ne 1 -or
+                'cleanup_owned=true' -notin (Get-Content -LiteralPath $githubOutput) -or
+                ($name -eq 'stateful-failed' -and ($summary.execution_stages.stateful_start -ne 41 -or
+                    $summary.execution_stages.cleanup -ne 0 -or $calls -match ' (pull|run) ')) -or
+                ($name -eq 'cleanup-failed' -and $summary.execution_stages.cleanup -ne 19)) {
+                throw "${name}: missing or repeated cleanup, or failure exit lost."
+            }
+        } elseif ($name -in @('pull-failed', 'pull-cleanup-failed')) {
+            $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
+            Assert-QualityImagePreparation $name $calls $summary
+            if ('cleanup_owned=true' -notin (Get-Content -LiteralPath $githubOutput)) {
+                throw "${name}: stateful startup omitted CI cleanup ownership."
+            }
         } elseif ($expectedCode -eq 0) {
             $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
+            Assert-QualityImagePreparation $name $calls $summary
             if ($summary.head -cne ('f' * 40) -or -not $summary.worktree_clean -or $summary.candidate -or
                 $summary.end_head -cne $summary.head -or -not $summary.end_worktree_clean -or
                 $summary.input_kind -cne 'worktree' -or $summary.exit -ne 0 -or
@@ -976,26 +1121,6 @@ try {
                 if (-not $match.Success -or $match.Index -le $position) { throw "${name}: missing or reordered stage $stage" }
                 $position = $match.Index
             }
-            # Stages that never pull need the third-party images fetched once, before them.
-            $pulls = [regex]::Matches($calls, 'compose [^\r\n]* pull [^\r\n]*')
-            $firstNever = [regex]::Match($calls, '--pull never')
-            if ($pulls.Count -ne 1 -or
-                $pulls[0].Value -notmatch ' pull auth-gateway-quality litellm-quality litellm-db-quality$' -or
-                -not $firstNever.Success -or $pulls[0].Index -gt $firstNever.Index) {
-                throw "${name}: third-party images were not fetched before the stages that never pull."
-            }
-            # Another gate can re-point the shared `:local` tags mid-run. Each build
-            # therefore also carries a tag unique to this run, dropped only at the end.
-            foreach ($target in @('backend', 'frontend')) {
-                $unique = "dramaforge-${target}-quality:df-quality-lifecycle-test"
-                $build = [regex]::Match($calls, "(?m)^build [^\r\n]*/${target}/Dockerfile\.quality[^\r\n]*")
-                $drops = [regex]::Matches($calls, "(?m)^image rm $([regex]::Escape($unique))")
-                if (-not $build.Success -or
-                    -not $build.Value.Contains("-t dramaforge-${target}-quality:local -t $unique ") -or
-                    $drops.Count -ne 1 -or $drops[0].Index -lt $position) {
-                    throw "${name}: ${target} did not keep its run-unique image tag until the stages ended."
-                }
-            }
         }
         if ($name -eq 'child-link') {
             $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
@@ -1003,7 +1128,7 @@ try {
                 throw 'Failed output cleanup was reported as success.'
             }
         }
-        Assert-SharedQualityImagesRetained $name $calls
+        Assert-QualityTagOwnership $name $calls
         Write-Output "PASS $name"
     }
 } finally {

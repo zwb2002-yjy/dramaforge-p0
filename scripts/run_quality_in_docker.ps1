@@ -94,6 +94,8 @@ $QualityContractDir = if ($PreviousContract) {
 $Compose = @('compose', '-f', 'docker-compose.quality.yml')
 $SourceRoot = $RepoRoot
 $OwnResources = $false
+$RunTag = 'df-quality-' + [guid]::NewGuid().ToString('N')
+$OwnedTags = [ordered]@{}
 $FullExit = 1
 $Clock = [Diagnostics.Stopwatch]::StartNew()
 $ExecutionStages = [ordered]@{}
@@ -152,12 +154,43 @@ function Save-FullBrowserGroup([string]$Kind, [Collections.IDictionary]$Group) {
 
 function Invoke-FullCompose([string]$Name, [string[]]$Arguments) {
     docker @Compose @Arguments
-    Complete-FullStage $Name $LASTEXITCODE
+    $rc = $LASTEXITCODE
+    Complete-FullStage $Name $rc
+}
+
+function New-FullImage([string]$Target) {
+    $context = $SourceRoot
+    $dockerfile = "$SourceRoot/$Target/Dockerfile.quality"
+    $options = $BuildArgs
+    if ($Target -eq 'proxy') {
+        $context = Join-Path $SourceRoot 'infra/litellm'
+        $dockerfile = "$context/Dockerfile"
+        $options = @('--build-arg', "DRAMAFORGE_SOURCE_COMMIT=$Revision")
+    }
+    # Project names can be reused. Keep each image referenced until the last
+    # browser attempt even if a concurrent build moves :local.
+    $tag = "dramaforge-$Target-quality:$RunTag"
+    $iidFile = Join-Path $QualityContractDir "$Target.iid"
+    docker build -f $dockerfile -t "dramaforge-$Target-quality:local" -t $tag --iidfile $iidFile @options --label "org.opencontainers.image.revision=$Revision" $context
+    $rc = $LASTEXITCODE
+    Complete-FullStage "${Target}_build" $rc
+    $ExecutionStages["${Target}_image_identity"] = 1
+    $imageId = (Get-Content -LiteralPath $iidFile -Raw).Trim()
+    if ($imageId -cnotmatch '^sha256:[0-9a-f]{64}$') { throw "The $Target build did not produce a valid image ID." }
+    $OwnedTags[$tag] = $imageId
+    $identity = [string](docker image inspect --format '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' $imageId)
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0 -or $identity -cne "$imageId|$Revision") {
+        throw "The built $Target image ID or OCI revision does not match the Full input."
+    }
+    $ExecutionStages["${Target}_image_identity"] = 0
+    $Summary.image_ids[$Target] = $imageId
 }
 
 function Close-FullResources {
     docker @Compose down --volumes --remove-orphans
-    $ExecutionStages.cleanup = $LASTEXITCODE
+    $rc = $LASTEXITCODE
+    $ExecutionStages.cleanup = $rc
     $Summary.remaining_resources = Get-QualityProjectResourceCounts $QualityProject
     if (@($Summary.remaining_resources.Values | Where-Object { $_ -gt 0 }).Count) {
         throw 'Full left resources in its owned Compose project.'
@@ -193,25 +226,10 @@ try {
     }
     $env:COMPOSE_PROJECT_NAME = $QualityProject
     $env:QUALITY_CONTRACT_DIR = $QualityContractDir
-    # Capture each build's immutable identity, never re-resolve a mutable tag.
-    # A second, run-unique tag keeps the image referenced, so a concurrent gate that
-    # re-points `:local` cannot leave this run's ID dangling and collected mid-flight.
-    foreach ($target in @('backend', 'frontend')) {
-        $iidFile = Join-Path $QualityContractDir "$target.iid"
-        docker build -f "$SourceRoot/$target/Dockerfile.quality" -t "dramaforge-$target-quality:local" -t "dramaforge-$target-quality:$QualityProject" --iidfile $iidFile @BuildArgs --label "org.opencontainers.image.revision=$Revision" $SourceRoot
-        Complete-FullStage "${target}_build" $LASTEXITCODE
-        $imageId = (Get-Content -LiteralPath $iidFile -Raw).Trim()
-        if ($imageId -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Build did not produce a valid image ID.' }
-        $ExecutionStages["${target}_image_identity"] = 1
-        $identity = [string](docker image inspect --format '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' $imageId)
-        if ($LASTEXITCODE -ne 0 -or $identity -cne "$imageId|$Revision") {
-            throw "The built $target image ID or OCI revision does not match the Full input."
-        }
-        $ExecutionStages["${target}_image_identity"] = 0
-        $Summary.image_ids[$target] = $imageId
-        if ($target -eq 'backend') { $env:QUALITY_BACKEND_IMAGE = $imageId }
-        else { $env:QUALITY_FRONTEND_IMAGE = $imageId }
-    }
+    New-FullImage 'backend'
+    $env:QUALITY_BACKEND_IMAGE = $Summary.image_ids.backend
+    New-FullImage 'frontend'
+    $env:QUALITY_FRONTEND_IMAGE = $Summary.image_ids.frontend
 
     # Start the stateful test dependencies independently. Waiting for their
     # health state avoids the Windows Compose wait/abort behavior that can keep
@@ -222,7 +240,7 @@ try {
         # The CI fallback receives ownership only after the last preflight check.
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'cleanup_owned=true' -Encoding utf8
     }
-    Invoke-FullCompose 'stateful_start' @('up', '-d', 'postgres-quality', 'redis-quality', 'minio-quality')
+    Invoke-FullCompose 'stateful_start' @('up', '-d', '--no-build', '--pull', 'missing', 'postgres-quality', 'redis-quality', 'minio-quality')
 
     $ExecutionStages.stateful_ready = 1
     foreach ($service in @("postgres-quality", "redis-quality", "minio-quality")) {
@@ -245,13 +263,13 @@ try {
     }
     Complete-FullStage 'stateful_ready' 0
 
-    # Every later stage starts with --pull never, so a mutable tag is never
-    # re-resolved mid-run. The third-party images those stages need are fetched
-    # once here: a fresh runner holds none of them.
-    Invoke-FullCompose 'image_pull' @('pull', 'auth-gateway-quality', 'litellm-quality', 'litellm-db-quality')
+    # Pull only missing external images, without including locally built dependencies.
+    Invoke-FullCompose 'image_pull' @('pull', '--policy', 'missing', 'auth-gateway-quality', 'litellm-quality', 'litellm-db-quality')
+    New-FullImage 'proxy'
+    $env:QUALITY_PROXY_IMAGE = $Summary.image_ids.proxy
 
     # Backend publishes the OpenAPI contract into the shared contract directory.
-    Invoke-FullCompose 'backend_quality' @('run', '--rm', '--no-deps', 'backend-quality')
+    Invoke-FullCompose 'backend_quality' @('run', '--rm', '--no-deps', '--pull', 'never', 'backend-quality')
 
     # Frontend consumes the contract only after backend quality has completed.
     $front = Invoke-QualityBrowserGroup 'frontend' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
@@ -264,20 +282,6 @@ try {
     Invoke-FullCompose 'auth_gateway' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'auth-gateway-integration-quality', 'auth-gateway-integration-quality')
 
     # The integrity-pinned proxy uses only deterministic mock models here.
-    $proxyIdFile = Join-Path $QualityContractDir 'proxy.iid'
-    $proxyContext = Join-Path $SourceRoot 'infra/litellm'
-    docker build -f "$proxyContext/Dockerfile" --iidfile $proxyIdFile --build-arg "DRAMAFORGE_SOURCE_COMMIT=$Revision" --label "org.opencontainers.image.revision=$Revision" $proxyContext
-    Complete-FullStage 'proxy_build' $LASTEXITCODE
-    $proxyId = (Get-Content -Raw -LiteralPath $proxyIdFile).Trim()
-    if ($proxyId -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Proxy build did not produce a valid image ID.' }
-    $ExecutionStages.proxy_image_identity = 1
-    $identity = [string](docker image inspect --format '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' $proxyId)
-    if ($LASTEXITCODE -ne 0 -or $identity -cne "$proxyId|$Revision") {
-        throw 'The built proxy image ID or OCI revision does not match the Full input.'
-    }
-    $ExecutionStages.proxy_image_identity = 0
-    $Summary.image_ids.proxy = $proxyId
-    $env:QUALITY_PROXY_IMAGE = $proxyId
     Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
 
     # The browser's real writes belong to a fresh institution project on every attempt.
@@ -297,13 +301,9 @@ try {
     Write-Error $Summary.error -ErrorAction Continue
 }
 finally {
-    # Drop this run's unique tags; the shared `:local` tag stays as the build cache
-    # anchor. Best effort only: a cleanup failure must not change the gate result.
-    foreach ($target in @('backend', 'frontend')) {
-        docker image rm "dramaforge-$target-quality:$QualityProject" 2>$null | Out-Null
-    }
     try {
-        if ($OwnResources) {
+        # A failed explicit close must retain its first exit and sealed inputs.
+        if ($OwnResources -and -not $ExecutionStages.Contains('cleanup')) {
             Close-FullResources
         }
     } catch {
@@ -311,6 +311,21 @@ finally {
         $Summary.cleanup_error = $_.Exception.Message
         Write-Error $Summary.cleanup_error -ErrorAction Continue
     } finally {
+        # A missing or reassigned tag is no longer ours to remove. Tag cleanup
+        # is best effort and must preserve the stage exit and caller environment.
+        foreach ($tag in $OwnedTags.Keys) {
+            try {
+                $currentId = [string](docker image inspect --format '{{.Id}}' $tag 2>$null)
+                $rc = $LASTEXITCODE
+                if ($rc -ne 0 -or $currentId -cne $OwnedTags[$tag]) {
+                    Write-Warning "Retaining unverified quality tag $tag."
+                    continue
+                }
+                docker image rm $tag 2>$null | Out-Null
+                $rc = $LASTEXITCODE
+                if ($rc -ne 0) { Write-Warning "Could not remove quality tag $tag (exit $rc)." }
+            } catch { Write-Warning "Could not clean up quality tag $tag." }
+        }
         $env:COMPOSE_PROJECT_NAME = $PreviousProject
         $env:QUALITY_CONTRACT_DIR = $PreviousContract
         $env:QUALITY_BACKEND_IMAGE = $PreviousBackendImage
