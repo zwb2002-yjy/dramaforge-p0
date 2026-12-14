@@ -166,7 +166,10 @@ async def _propose_voice_revision(world, shot_id, speaker, binding, retained_aud
     return plan, request, turn["turn_id"]
 
 
-async def test_revised_speaker_voice_is_confirmed_once_and_delivered(comic, monkeypatch, tmp_path):
+@pytest.mark.parametrize("speech_duration", [1.5, 3])
+async def test_revised_speaker_voice_is_confirmed_once_and_delivered(
+    comic, monkeypatch, tmp_path, speech_duration,
+):
     agent, cast, store, files, publisher = comic
     thread = await _open_thread(agent, project_scope=True)
     old_choice = await comic_flow._choose_ending(agent, thread)
@@ -179,7 +182,8 @@ async def test_revised_speaker_voice_is_confirmed_once_and_delivered(comic, monk
     requests = []
     revised_audio = tmp_path / "alan-revised.wav"
     film._ffmpeg(
-        "-f", "lavfi", "-i", "sine=frequency=1320:sample_rate=24000:duration=1.5", revised_audio,
+        "-f", "lavfi", "-i",
+        f"sine=frequency=1320:sample_rate=24000:duration={speech_duration}", revised_audio,
     )
 
     def speech(request):
@@ -213,11 +217,20 @@ async def test_revised_speaker_voice_is_confirmed_once_and_delivered(comic, monk
     monkeypatch.setattr("app.security.credentials.read_credential_by_id", fixture_key)
 
     async def delivered(steps):
+        if speech_duration > 2:
+            return any(row["step_key"] == "save_edit" and row["receipt_code"] == (
+                "COMPLETE_FILM_VOICE_DURATION_MISMATCH"
+            ) for row in film._status_evidence(steps))
         return film._receipt(steps, comic_flow.EPISODE, "deliver") is not None
 
     finished = await film._drain(world, plan["id"], set(flows), delivered)
     assert len(requests) == 1
     assert requests[0]["input"] == comic_flow.REVISED and requests[0]["voice"] == "v2"
+    if speech_duration > 2:
+        final = await film._state(world)
+        assert final["episodes"][1]["edits"] == [] and final["renders"] == []
+        assert [await comic_flow._pinned_media(world, track) for track in tracks] == original_bytes
+        return
     receipt = film._receipt(finished, comic_flow.EPISODE, "deliver")
     voice_receipt = film._receipt(finished, film_media_key(1, VOICE_KEY), "adopt_media")
     assert voice_receipt["shot_id"] == str(ids[1])

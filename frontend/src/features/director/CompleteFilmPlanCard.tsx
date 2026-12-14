@@ -7,7 +7,7 @@ import type { components } from "../../shared/api/generated";
 import { FinalFilmPlayback } from "../editing/FinalFilmPlayback";
 import { replayRecoveryItem } from "../maintenance/api";
 import { HumanReviewDecisionPanel } from "../review";
-import { filmStepNames } from "./completeFilmLabels";
+import { filmStepNames, filmStepWaitReasons } from "./completeFilmLabels";
 import { FilmStoryUpdates } from "./FilmStoryUpdates";
 import "./complete-film-plan.css";
 
@@ -135,7 +135,12 @@ function FilmStep({
       ) : actionable && step.review_target ? (
         <FilmCandidateReview projectId={projectId} target={step.review_target} />
       ) : (
-        step.wait_reason && <p>这一步有待处理事项，请查看目标中的等待原因。</p>
+        step.wait_reason && (
+          <p>
+            {filmStepWaitReasons[step.wait_reason] ??
+              "这一步有待处理事项，请查看目标中的等待原因。"}
+          </p>
+        )
       )}
     </li>
   );

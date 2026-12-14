@@ -60,6 +60,17 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it("explains why an overlong new voice needs an updated plan", () => {
+    const plan = fixture();
+    plan.episodes[0].steps.unshift({
+      key: "save_edit", flow_key: "episode-1", status: "waiting_user", retryable: false,
+      wait_reason: "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
+    });
+    render(<UiProvider><CompleteFilmPlanCard projectId="project-1" plan={plan} /></UiProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    expect(screen.getByText("新配音长于片段，请调整片段时长并重新确认方案。")).toBeVisible();
+  });
+
   it("shows a new voice operation with its frozen voice and dialogue before confirmation", () => {
     const plan = fixture();
     plan.new_provider_calls = 1;

@@ -808,7 +808,10 @@ async def _resolve_generated_clips(
     rows = await session.scalars(
         select(Artifact)
         .where(
-            Artifact.id.in_({selection.artifact_id for selection in adopted.values()}),
+            Artifact.id.in_(
+                {selection.artifact_id for selection in adopted.values()}
+                | {voice.artifact_id for voice in voices.values()},
+            ),
             Artifact.project_id == project_id,
             Artifact.storage_state == "available",
             Artifact.deleted_at.is_(None),
@@ -826,6 +829,21 @@ async def _resolve_generated_clips(
             if voice is None:
                 raise _stale("时间线缺少已批准配音的原产物回执。")
             await require_film_voice(session, voice)
+            audio_artifact = artifacts.get(voice.artifact_id)
+            if audio_artifact is None or audio_artifact.duration_seconds is None:
+                raise _stale("新配音缺少可核对的实际时长。")
+            voice_duration = float(audio_artifact.duration_seconds)
+            clip_duration = float(str(clip["duration_seconds"]))
+            if voice_duration > clip_duration + 0.001:
+                raise ValidationAppError(
+                    "生成的配音长于本段画面，请调整片段时长后重新确认剪辑。",
+                    details={
+                        "code": "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
+                        "shot_id": str(voice.shot_id),
+                        "voice_duration_seconds": voice_duration,
+                        "clip_duration_seconds": clip_duration,
+                    },
+                )
             clip.pop("audio_source")
             clip["audio_id"] = str(voice.artifact_id)
             bound_audio[f"{clip['id']}:audio"] = str(voice.artifact_id)

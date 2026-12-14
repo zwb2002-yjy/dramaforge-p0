@@ -6,3 +6,7 @@ export const filmStepNames: Record<string, string> = {
   queue_export: "渲染成片",
   deliver: "核验并交付文件",
 };
+
+export const filmStepWaitReasons: Record<string, string> = {
+  COMPLETE_FILM_VOICE_DURATION_MISMATCH: "新配音长于片段，请调整片段时长并重新确认方案。",
+};
