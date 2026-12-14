@@ -83,13 +83,17 @@ def master_run_basis(run: DirectorMasterRun) -> dict[str, object]:
     }
 
 
-async def _require_question(
-    session: AsyncSession, request: AgentRequest, latest: DirectorTurn | None,
-) -> None:
-    stale = ConflictError(
+def stale_question() -> ConflictError:
+    return ConflictError(
         "问题或当前对象已变化，请查看最新对话。",
         details={"code": "DIRECTOR_QUESTION_STALE", "request_accepted": False},
     )
+
+
+async def _require_question(
+    session: AsyncSession, request: AgentRequest, latest: DirectorTurn | None,
+) -> DirectorTurn:
+    stale = stale_question()
     if latest is None or latest.status != "completed":
         raise stale
     message = await session.scalar(select(DirectorMessage).where(
@@ -105,6 +109,16 @@ async def _require_question(
             or latest.intent_snapshot.get("ui_context") != ui
             or latest.input_versions != request.expected_versions):
         raise stale
+    # A damaged summary must not turn a sourced option into a source-free one.
+    sent = await session.scalar(select(DirectorInvocation.request_snapshot["source_basis"]).where(
+        DirectorInvocation.project_id == latest.project_id,
+        DirectorInvocation.turn_id == latest.id,
+        DirectorInvocation.invocation_key == f"agent:model:{latest.step_count}",
+        DirectorInvocation.status == "completed",
+        DirectorInvocation.intent_version == fingerprint(latest.intent_snapshot),
+    ))
+    if sent is None or sent != latest.response_summary.get("source_basis"):
+        raise stale
     if latest.master_run_id is not None:
         run = await session.get(DirectorMasterRun, latest.master_run_id)
         if (run is None or run.project_id != latest.project_id or run.actor_id != latest.actor_id
@@ -113,6 +127,7 @@ async def _require_question(
                     mode="json",
                 )):
             raise stale
+    return latest
 
 
 class AgentAdmission:
@@ -228,8 +243,11 @@ class AgentAdmission:
                     },
                 )
             deferred = active is not None
+            question_turn = None
             if request.question_message_id is not None:
-                await _require_question(session, request, await session.scalar(tail_query))
+                question_turn = await _require_question(
+                    session, request, await session.scalar(tail_query),
+                )
             discussion = request.question_message_id is not None or request.purpose == "discussion"
             discussion = discussion or (
                 request.intent == "supplement"
@@ -265,6 +283,7 @@ class AgentAdmission:
                     admitted_at=admitted_at,
                     model=model,
                     discussion=discussion,
+                    question_turn=question_turn,
                 )
                 resolution = model.resolution
                 if (
@@ -278,8 +297,6 @@ class AgentAdmission:
                             "code": "DIRECTOR_AGENT_RETRY_MODEL_CHANGED",
                         },
                     )
-            if request.question_message_id is not None:
-                snapshot["question_message_id"] = str(request.question_message_id)
             if request.predecessor_turn_id is not None:
                 snapshot["predecessor_turn_id"] = str(request.predecessor_turn_id)
             if retry_source is not None:
@@ -347,6 +364,11 @@ class AgentAdmission:
                     **({"history_selection": history.audit} if history is not None else {}),
                 },
             )
+            if question_turn is not None:
+                try:
+                    await self._context.require_active_sources(session, turn=turn, project=project)
+                except (AgentHalt, AppError) as exc:
+                    raise stale_question() from exc
             session.add(turn)
             await session.flush()
             try:

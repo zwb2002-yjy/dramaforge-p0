@@ -14,14 +14,19 @@ from app.access.models import Project, ProjectCreativeProfile
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
 from app.director import research_discussion
-from app.director.agent_admission import goal_allows_text, master_run_basis
+from app.director.agent_admission import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_budget import (
     DEFAULT_TOKENS_PER_BYTE,
     estimated_input_limit,
     planned_context_bytes,
 )
 from app.director.agent_context import DIRECTOR_PROMPT_VERSION
-from app.director.agent_contracts import AgentRequest, AgentUIContext, SelectedReference
+from app.director.agent_contracts import (
+    AgentRequest,
+    AgentUIContext,
+    SelectedReference,
+    fingerprint,
+)
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_facts import (
     has_execution_artifact_receipt,
@@ -130,6 +135,19 @@ def _admission_clock(admitted_at: datetime, offset: int | None) -> dict[str, obj
     return clock
 
 
+def _with_question_sources(turn: DirectorTurn, basis: AgentSourceBasis) -> AgentSourceBasis:
+    """Never reinterpret an unproven historical choice as independent user wording."""
+    snapshot = turn.intent_snapshot
+    request = turn.request_summary.get("request")
+    message_id = request.get("question_message_id") if isinstance(request, dict) else None
+    if message_id is None and "question_message_id" not in snapshot:
+        return basis
+    if (not message_id or snapshot.get("question_message_id") != message_id
+            or not snapshot.get("question_turn_id") or fingerprint(snapshot) != turn.context_hash):
+        raise stale_question()
+    return merge_source_bases(basis, read_source_basis(snapshot.get("question_source_basis")))
+
+
 class ContextAssembler:
     def __init__(
         self,
@@ -157,6 +175,7 @@ class ContextAssembler:
         model: ResolvedAgentTextModel | None = None,
         discussion: bool = False,
         admitted_at: datetime | None = None,
+        question_turn: DirectorTurn | None = None,
     ) -> tuple[ResolvedAgentTextModel, dict[str, object], AgentHistory]:
         thread_id = thread.id
         # A deferred supplement can start on a different day from the original request.
@@ -293,7 +312,7 @@ class ContextAssembler:
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
                 max_turn_groups=history_scan_groups(context_bytes, model_budget, tokens_per_byte),
-                replay_vision=replay_vision, memory=memory,
+                replay_vision=replay_vision, memory=memory, question_turn=question_turn,
             )
         except AgentHistoryInvalid as exc:
             raise ValidationAppError(
@@ -334,6 +353,16 @@ class ContextAssembler:
             "project_intent": project_intent.model_dump(mode="json"),
             "director_ledger": ledger.model_dump(mode="json"),
         }
+        if request.question_message_id is not None:
+            if (
+                question_turn is None or question_turn.thread_id != thread_id
+                or question_turn.scope_type != thread.scope_type
+                or question_turn.scope_entity_id != thread.scope_entity_id
+            ):
+                raise stale_question()
+            snapshot["question_message_id"] = str(request.question_message_id)
+            snapshot["question_turn_id"] = str(question_turn.id)
+            snapshot["question_source_basis"] = question_turn.response_summary["source_basis"]
         if profile is not None:
             direction = profile.strategy_snapshot.get("creative_direction")
             snapshot["confirmed_direction"] = {
@@ -445,6 +474,7 @@ class ContextAssembler:
         suppressed_messages: frozenset[UUID] = frozenset(),
         replay_vision: bool = False,
         memory: MemorySelection | None = None,
+        question_turn: DirectorTurn | None = None,
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -459,6 +489,8 @@ class ContextAssembler:
             nonlocal personal_skill, personal_skill_checked
             if turn.actor_id != self._sessions.actor_id or (memory and not memory.allows(turn)):
                 raise ConflictError("History outside current discussion scope")
+            if _with_question_sources(turn, basis) != basis:
+                raise stale_question()
             if PERSONAL_SKILL_VERSION in turn.intent_snapshot:
                 if not personal_skill_checked:
                     personal_skill = await read_personal_skill(
@@ -497,7 +529,7 @@ class ContextAssembler:
             finally:
                 await records.close()
 
-        return await load_agent_history(
+        history = await load_agent_history(
             session, project_id=project.id, thread_id=thread_id,
             max_turn_groups=max_turn_groups, offset_groups=offset_groups,
             model_visible=True, source_check=check, record_check=check_record,
@@ -505,6 +537,18 @@ class ContextAssembler:
             search=search, search_actor_id=self._sessions.actor_id,
             suppressed_messages=suppressed_messages,
         )
+        # A mandatory choice retains its origin even when the prompt scans no history.
+        # The same active notes and skill must also be selected for the new turn's guards.
+        if question_turn is not None and question_turn.id not in history.selected_turn_ids:
+            denied = history.audit.get("denied_model_turn_ids")
+            if isinstance(denied, list) and str(question_turn.id) in denied:
+                raise stale_question()
+            try:
+                basis = read_source_basis(question_turn.response_summary.get("source_basis"))
+                await check_record(question_turn, basis)
+            except AppError as exc:
+                raise stale_question() from exc
+        return history
 
     async def execution_inputs(
         self,
@@ -648,7 +692,11 @@ class ContextAssembler:
             )
         messages.extend(history.messages)
         messages.append(AgentMessage(role="user", content=message.content))
-        return messages, merge_source_bases(history.source_basis, plan_sources, memory.sources)
+        try:
+            sources = merge_source_bases(history.source_basis, plan_sources, memory.sources)
+            return messages, _with_question_sources(turn, sources)
+        except AppError as exc:
+            raise AgentHalt("context_stale") from exc
 
     async def selected_personal_skill(
         self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
@@ -672,7 +720,12 @@ class ContextAssembler:
                 scope_entity_id=turn.scope_entity_id, ui=request.ui_context,
                 requested=request.memory_scope,
             )
-            selected = await self._memory_cache.select(
+            # A choice quotes a prior answer. Even a local preference can become
+            # version-stale while this reply is in flight, without another chat turn.
+            cache = self._memory_cache
+            if request.question_message_id is not None:
+                cache = MemorySelectionCache()
+            selected = await cache.select(
                 session, turn_id=turn.id, project=project, actor_id=self._sessions.actor_id,
                 thread_id=turn.thread_id, scope_type=turn.scope_type,
                 scope_entity_id=turn.scope_entity_id,
@@ -703,6 +756,29 @@ class ContextAssembler:
                 raise AgentHalt("context_stale") from exc
             if row.version != source["source_version"]:
                 raise AgentHalt("context_stale")
+
+    async def require_active_sources(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
+    ) -> None:
+        # Before the first invocation there is no response summary basis yet. A choice
+        # already carries the original answer's sources, independent of history fitting.
+        basis = (
+            read_source_basis(turn.response_summary["source_basis"])
+            if "source_basis" in turn.response_summary else AgentSourceBasis()
+        )
+        basis = _with_question_sources(turn, basis)
+        if not basis.has_sources:
+            return
+        admission = await director_egress_decision(
+            session, project=project, resolution=dict(turn.model_resolution),
+            vision=any(source.kind == "vision" for source in basis.origins),
+        )
+        if not admission.allowed:
+            raise AgentHalt("context_stale")
+        await self._sources.check_turn_sources(
+            session, turn=turn, project=project, basis=basis,
+            external_processing=admission.processing_location != "local",
+        )
 
     async def guard(
         self, session: AsyncSession, turn_id: UUID, lease: AgentLease,
@@ -766,20 +842,8 @@ class ContextAssembler:
         await self.selected_memory(session, turn=turn, project=project)
         # The provider may finish after a grant was withdrawn. The invocation still
         # owns that response, but no later tool, proposal or message may consume it.
-        if "source_basis" in turn.response_summary:
-            try:
-                basis = read_source_basis(turn.response_summary["source_basis"])
-                if basis.has_sources:
-                    admission = await director_egress_decision(
-                        session, project=project, resolution=dict(turn.model_resolution),
-                        vision=any(source.kind == "vision" for source in basis.origins),
-                    )
-                    if not admission.allowed:
-                        raise AgentHalt("context_stale")
-                    await self._sources.check_turn_sources(
-                        session, turn=turn, project=project, basis=basis,
-                        external_processing=admission.processing_location != "local",
-                    )
-            except AppError as exc:
-                raise AgentHalt("context_stale") from exc
+        try:
+            await self.require_active_sources(session, turn=turn, project=project)
+        except AppError as exc:
+            raise AgentHalt("context_stale") from exc
         return turn
