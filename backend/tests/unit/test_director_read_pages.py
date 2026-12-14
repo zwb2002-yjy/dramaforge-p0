@@ -463,12 +463,14 @@ async def test_history_oversize_text_round_trips_with_audited_fragments(planning
             offset = fragment["end"]
             parts.append(fragment["text"])
             assert page["source_range_hash"] == original
-        if page["next_cursor"] is None:
+        assert page["has_more"] and page["next_cursor"]
+        if offset == len(long_text):
             break
-        assert page["has_more"] and page["next_offset_groups"] is None
         args["cursor"] = page["next_cursor"]
     assert len(parts) > 1 and "".join(parts) == long_text and offset == len(long_text)
-    assert page["next_offset_groups"] == 1 and not page["has_more"]
+    older = await _journal(w, {**args, "cursor": page["next_cursor"]}, step + 1, HISTORY)
+    assert [row["content"] for row in older["messages"]] == ["上次", "早期"]
+    assert older["next_cursor"] is None and not older["has_more"]
     assert (await _read(w, {**args, "limit_groups": 2}, name=HISTORY)).error.code == "ContextStale"
     async with w.factory() as session:
         message = await session.get(DirectorMessage, UUID(int=21))
@@ -483,7 +485,7 @@ async def test_history_reauthorizes_complete_groups_before_every_continuation(pl
     await _transcript(w, [("早", "桥" * 3000), ("晚", "水" * 3000)])
     revoked = False
 
-    async def history_reader(session, context, **request):
+    async def history_reader(session, context, *, collect_sources=True, **request):
         async def check(turn, basis):
             if revoked and turn.id == UUID(int=1):
                 raise ValidationAppError("revoked")
@@ -505,3 +507,99 @@ async def test_history_reauthorizes_complete_groups_before_every_continuation(pl
     assert denied.error.code == "ContextStale" and denied.data is None
     fresh = await _read(w, {}, name=HISTORY)
     assert [row["content"] for row in fresh.data["messages"]] == ["晚", "水" * 3000]
+
+
+async def test_history_cross_group_cursor_binds_original_query_thread_and_position(planning):
+    w = planning
+    await _transcript(w, [("早", "笔记"), ("中", "大纲"), ("晚", "草稿")])
+    args = {"limit_groups": 1, "offset_groups": 1}
+    first = await _journal(w, args, 1, HISTORY)
+    assert first["selected_turn_ids"] == [str(UUID(int=2))]
+    assert first["has_more"] and first["next_cursor"]
+    args["cursor"] = first["next_cursor"]
+    tampered = "1:" + args["cursor"].split(":", 1)[1]
+    for request, context in (
+        ({**args, "offset_groups": 0}, w.context),
+        ({**args, "limit_groups": 2}, w.context),
+        ({**args, "cursor": tampered}, w.context),
+        (args, w.context.model_copy(update={"thread_id": uuid4()})),
+    ):
+        denied = await _read(w, request, name=HISTORY, context=context)
+        assert denied.error.code == "ContextStale" and denied.data is None
+    second = await _journal(w, args, 2, HISTORY)
+    assert [row["content"] for row in second["messages"]] == ["早", "笔记"]
+    assert second["next_cursor"] is None and not second["has_more"]
+    async with w.factory() as session:
+        project = await session.get(Project, w.context.project_id)
+        project.version += 1
+        await session.commit()
+    denied = await _read(w, args, name=HISTORY)
+    assert denied.error.code == "ContextStale" and denied.data is None
+
+
+@pytest.mark.parametrize("change", ["original_revoked", "target_revoked", "target_edited"])
+async def test_history_cross_group_cursor_revalidates_both_windows(planning, change):
+    w = planning
+    await _transcript(w, [("早", "笔记"), ("晚", "草稿")])
+    revoked = None
+
+    async def history_reader(session, context, *, collect_sources=True, **request):
+        async def check(turn, basis):
+            if turn.id == revoked:
+                raise ValidationAppError("revoked")
+
+        return await load_agent_history(
+            session, project_id=context.project_id, thread_id=context.thread_id,
+            model_visible=True, record_check=check, **request,
+        )
+
+    w = replace(w, executor=ToolExecutor(w.factory, history_reader=history_reader))
+    args = {"limit_groups": 1}
+    first = await _journal(w, args, 1, HISTORY)
+    assert first["selected_turn_ids"] == [str(UUID(int=2))] and first["next_cursor"]
+    if change.endswith("revoked"):
+        revoked = UUID(int=2 if change == "original_revoked" else 1)
+    else:
+        async with w.factory() as session:
+            message = await session.get(DirectorMessage, UUID(int=11))
+            message.content = "已修订的笔记"
+            await session.commit()
+    denied = await _read(w, {**args, "cursor": first["next_cursor"]}, name=HISTORY)
+    assert denied.error.code == "ContextStale" and denied.data is None
+    fresh = await _read(w, {**args, "offset_groups": 1}, name=HISTORY)
+    assert fresh.ok
+    expected = {"original_revoked": ["早", "笔记"], "target_revoked": [],
+                "target_edited": ["早", "已修订的笔记"]}
+    assert [row["content"] for row in fresh.data["messages"]] == expected[change]
+
+
+async def test_history_cross_group_cursor_keeps_prior_windows_across_empty_pages(planning):
+    w = planning
+    await _transcript(w, [("一", "甲"), ("二", "乙"), ("三", "丙"), ("四", "丁")])
+
+    async def history_reader(session, context, *, collect_sources=True, **request):
+        async def check(turn, basis):
+            if turn.id == UUID(int=2):
+                raise ValidationAppError("revoked")
+
+        return await load_agent_history(
+            session, project_id=context.project_id, thread_id=context.thread_id,
+            model_visible=True, record_check=check, **request,
+        )
+
+    w = replace(w, executor=ToolExecutor(w.factory, history_reader=history_reader))
+    args = {"limit_groups": 1}
+    for step, selected in enumerate(([4], [3], []), 1):
+        page = await _journal(w, args, step, HISTORY)
+        assert page["selected_turn_ids"] == [str(UUID(int=key)) for key in selected]
+        assert page["has_more"] and page["next_cursor"]
+        args["cursor"] = page["next_cursor"]
+    final = await _journal(w, args, 4, HISTORY)
+    assert [row["content"] for row in final["messages"]] == ["一", "甲"]
+    assert not final["has_more"]
+    async with w.factory() as session:
+        earlier = await session.get(DirectorMessage, UUID(int=31))
+        earlier.content = "已修订的丙"
+        await session.commit()
+    denied = await _read(w, args, name=HISTORY)
+    assert denied.error.code == "ContextStale" and denied.data is None

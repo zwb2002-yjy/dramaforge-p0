@@ -225,6 +225,7 @@ class AgentHistoryReader(Protocol):
     async def __call__(
         self, session: AsyncSession, context: ToolContext, *, max_turn_groups: int,
         offset_groups: int, search: HistorySearchInput | None = None,
+        collect_sources: bool = True,
     ) -> AgentHistory: ...
 
 
@@ -522,9 +523,9 @@ _DEFINITIONS = (
     ),
     _Definition(
         "director_history_read",
-        "Read advisory history. Keep offset_groups and limit_groups while following next_cursor "
-        "(join text by message_id and character range), then use next_offset_groups. "
-        "If evidence is too large, request fewer groups.",
+        "Read advisory history. Pass next_cursor as cursor with the original offset_groups "
+        "and limit_groups to continue, including across older groups. Join text by message_id "
+        "and character range. If evidence is too large, request fewer groups.",
         HistoryRangeInput,
         HistoryRangeRead,
     ),
@@ -625,6 +626,24 @@ _MODEL_DEFINITIONS = (
         ModelCompilePreviewRead,
     ),
 )
+
+
+_READ_INPUTS = {
+    definition.name: definition.inputs
+    for definition in (*_DEFINITIONS, _EPISODE_GET)
+    if definition.risk == "READ"
+}
+
+
+def read_arguments_identity(name: str, arguments: dict[str, object]) -> str | None:
+    """Use the executor's input schema without running a read or opening a session."""
+    schema = _READ_INPUTS.get(name)
+    if schema is None:
+        return None
+    try:
+        return _hash(schema.model_validate(arguments).model_dump(mode="json"))
+    except ValidationError:
+        return None
 
 
 class ToolRegistry:
@@ -1117,23 +1136,26 @@ class ToolExecutor:
                         session, project=project, actor_id=context.actor_id, scope=page_scope,
                         request=inputs, fits=fits, external=context.external_materials,
                     )
-                try:
-                    if self._history_reader is None:
-                        history = await load_agent_history(
-                            session, project_id=project.id, thread_id=context.thread_id,
-                            max_turn_groups=inputs.limit_groups, offset_groups=inputs.offset_groups,
-                            model_visible=True,
+                limit_groups = inputs.limit_groups
+
+                async def load_range(offset_groups: int, collect_sources: bool) -> AgentHistory:
+                    try:
+                        if self._history_reader is None:
+                            return await load_agent_history(
+                                session, project_id=project.id, thread_id=context.thread_id,
+                                max_turn_groups=limit_groups, offset_groups=offset_groups,
+                                model_visible=True,
+                            )
+                        return await self._history_reader(
+                            session, context, max_turn_groups=limit_groups,
+                            offset_groups=offset_groups, collect_sources=collect_sources,
                         )
-                    else:
-                        history = await self._history_reader(
-                            session, context, max_turn_groups=inputs.limit_groups,
-                            offset_groups=inputs.offset_groups,
-                        )
-                except AgentHistoryInvalid as exc:
-                    raise PageChanged from exc
-                return history_page(
-                    history, thread_id=context.thread_id, request=inputs,
-                    scope=page_scope, fits=fits,
+                    except AgentHistoryInvalid as exc:
+                        raise PageChanged from exc
+
+                return await history_page(
+                    load_range, thread_id=context.thread_id, request=inputs,
+                    scope=_hash([page_scope, observed]), fits=fits,
                 )
             if isinstance(inputs, CreativeMethodInput):
                 return self._skill_method(inputs)

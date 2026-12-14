@@ -501,6 +501,7 @@ class ProposalBridge:
             max_turn_groups: int,
             offset_groups: int,
             search: HistorySearchInput | None = None,
+            collect_sources: bool = True,
         ) -> AgentHistory:
             nonlocal read_sources
             turn = await self._sessions.turn(session, context.turn_id)
@@ -520,12 +521,14 @@ class ProposalBridge:
                 max_turn_groups=max_turn_groups, offset_groups=offset_groups, search=search,
                 suppressed_messages=suppressed_messages, memory=memory,
             )
-            read_sources = history.source_basis
             if search is not None:
                 history = await include_memory_hits(
                     session, history=history, memory=memory, search=search,
                 )
-                read_sources = merge_source_bases(read_sources, memory.sources)
+            if collect_sources:
+                read_sources = history.source_basis
+                if search is not None:
+                    read_sources = merge_source_bases(read_sources, memory.sources)
             return history
 
         async def read_execution_diagnostics(

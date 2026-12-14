@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
+from uuid import UUID
 
 import pytest
 from app.contracts.agent import (
@@ -89,8 +90,8 @@ async def test_independent_reads_overlap_and_messages_keep_requested_order() -> 
 
     calls = [
         _call("project_get", "read-project"),
-        _call("shot_get", "read-shot"),
-        _call("assets_list", "read-assets"),
+        _call("assets_list", "read-default-assets"),
+        _call("assets_list", "read-more-assets", offset=20),
         _call("scenes_list", "next-batch"),
     ]
     model = FakeModel([
@@ -107,7 +108,9 @@ async def test_independent_reads_overlap_and_messages_keep_requested_order() -> 
             if step > 1:
                 release[step - 2].set()
         else:
-            assert completion_order == ["read-assets", "read-shot", "read-project"]
+            assert completion_order == [
+                "read-more-assets", "read-default-assets", "read-project",
+            ]
         completion_order.append(call.call_id)
         return {"call_id": call.call_id, "ok": True, "data": {}}
 
@@ -124,11 +127,20 @@ async def test_independent_reads_overlap_and_messages_keep_requested_order() -> 
     ]
 
 
-@pytest.mark.parametrize("last", ["shot_prompt_propose", "history_search", "assets_list"])
-async def test_mixed_or_duplicate_message_keeps_even_leading_reads_serial(last):
+@pytest.mark.parametrize(("name", "earlier", "last", "tail"), [
+    ("assets_list", {"offset": 2, "limit": 1}, "shot_prompt_propose", {}),
+    ("assets_list", {"offset": 2, "limit": 1}, "history_search", {}),
+    ("assets_list", {"offset": 2, "limit": 1}, "assets_list", {"limit": 1, "offset": 2}),
+    ("assets_list", {}, "assets_list", {"limit": 20, "offset": 0}),
+    ("assets_list", {"limit": 20, "offset": 0}, "assets_list", {}),
+    ("asset_get", {"asset_id": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"},
+     "asset_get", {"asset_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+    ("assets_list", {}, "assets_list", {"offset": -1}),
+])
+async def test_ineligible_message_keeps_even_leading_reads_serial(name, earlier, last, tail):
     calls = [
-        _call("project_get", "first"), _call("assets_list", "second", offset=2, limit=1),
-        _call("scenes_list", "third"), _call(last, "fourth", limit=1, offset=2),
+        _call("project_get", "first"), _call(name, "second", **earlier),
+        _call("scenes_list", "third"), _call(last, "fourth", **tail),
     ]
     model = FakeModel([AgentModelResponse(tool_calls=calls), AgentModelResponse(text="done")])
     events = []
@@ -152,9 +164,10 @@ async def test_mixed_or_duplicate_message_keeps_even_leading_reads_serial(last):
     ("guard", "cancelled"), ("halt", "context_stale"), ("deadline", "deadline_exceeded"),
 ])
 async def test_parallel_halt_withholds_batch_and_accounts_for_tail(failure, reason):
-    calls = [_call(name, f"r{i}") for i, name in enumerate((
-        "project_get", "scenes_list", "assets_list", "shot_get",
-    ))]
+    calls = [
+        _call("project_get", "r0"), _call("scenes_list", "r1"), _call("assets_list", "r2"),
+        _call("shot_get", "r3", shot_id=str(UUID(int=1))),
+    ]
     model = FakeModel([AgentModelResponse(tool_calls=calls)])
     started = set()
     clock = 0
@@ -194,9 +207,10 @@ async def test_parallel_halt_withholds_batch_and_accounts_for_tail(failure, reas
 
 
 async def test_worker_cancellation_drains_parallel_reads_without_starting_tail():
-    calls = [_call(name, f"r{i}") for i, name in enumerate((
-        "project_get", "scenes_list", "assets_list", "shot_get",
-    ))]
+    calls = [
+        _call("project_get", "r0"), _call("scenes_list", "r1"), _call("assets_list", "r2"),
+        _call("shot_get", "r3", shot_id=str(UUID(int=1))),
+    ]
     model = FakeModel([AgentModelResponse(tool_calls=calls)])
     ready = asyncio.Event()
     started, closed = set(), set()

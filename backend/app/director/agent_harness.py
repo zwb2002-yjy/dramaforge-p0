@@ -36,6 +36,7 @@ from app.director.agent_context import (
     AgentContextOverflow,
     fit_agent_context,
 )
+from app.director.agent_tools import read_arguments_identity
 from app.director.answer_stream import public_answer
 from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
 from app.director.runtime.versions import AGENT_V2
@@ -406,12 +407,14 @@ class DirectorAgentHarness:
     def _batch_size(self, pending: list[AgentToolCall]) -> int:
         # Decide for the whole assistant message. A proposal, dependent read or
         # duplicate anywhere in it keeps even the leading reads sequential.
-        for index, call in enumerate(pending):
-            if call.name not in self._parallel_reads or any(
-                previous.name == call.name and previous.arguments == call.arguments
-                for previous in pending[:index]
-            ):
+        seen: set[tuple[str, str]] = set()
+        for call in pending:
+            if call.name not in self._parallel_reads:
                 return 1
+            arguments = read_arguments_identity(call.name, call.arguments)
+            if arguments is None or (call.name, arguments) in seen:
+                return 1
+            seen.add((call.name, arguments))
         return 3
 
     async def _execute_batch(
