@@ -123,6 +123,24 @@ def _source_observations(
     for clip in raw_clips:
         if not isinstance(clip, dict):
             raise _invalid("无效的方案剪辑片段")
+        if clip.get("audio_id") is not None:
+            raise _invalid("方案音轨必须使用确切的已许可来源")
+        if (audio_source := clip.get("audio_source")) is not None:
+            audio_snapshot = clip.get("audio_selection_snapshot")
+            if (
+                not isinstance(audio_source, dict)
+                or audio_source.get("kind") not in {"asset_version", "public_material"}
+                or not isinstance(audio_snapshot, dict)
+                or audio_snapshot.get("media_kind") != "audio"
+                or not isinstance(audio_snapshot.get("artifact_id"), str)
+                or not isinstance(audio_snapshot.get("artifact_hash"), str)
+            ):
+                raise _invalid("方案音轨缺少有效的冻结来源")
+            observations.append((
+                f"{clip['id']}:audio",
+                {key: value for key, value in audio_source.items() if value is not None},
+                audio_snapshot["artifact_id"], audio_snapshot["artifact_hash"], "audio",
+            ))
         snapshot = clip.get("selection_snapshot")
         source = clip.get("source")
         if (
@@ -140,8 +158,6 @@ def _source_observations(
                 "shot_formal",
                 "shot_formal_keyframe",
             }
-            or clip.get("audio_source") is not None
-            or clip.get("audio_id") is not None
             or not isinstance(snapshot, dict)
             or not isinstance(snapshot.get("artifact_id"), str)
             or not isinstance(snapshot.get("artifact_hash"), str)

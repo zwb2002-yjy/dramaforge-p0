@@ -333,10 +333,12 @@ export function CompleteFilmPlanCard({
                   <p>
                     {
                       episode.source_facts.find(
-                        (fact) => fact.clip_id === "film-clip-" + (index + 1),
+                        (fact) =>
+                          fact.clip_id === "film-clip-" + (index + 1) && fact.role !== "audio",
                       )?.display_name
                     }
                   </p>
+                  {clip.audio_source && <p>使用已确认的固定版本音轨。</p>}
                 </li>
               ))}
             </ol>

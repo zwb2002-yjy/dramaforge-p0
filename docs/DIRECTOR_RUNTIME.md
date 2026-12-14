@@ -132,6 +132,10 @@ timeout within the turn deadline. Tool result limits and timeouts from existing 
 bound to the original tool snapshot.
 
 `film_materials_list` pages through eligible private references and linked public members.
+The inventory includes licensed image, video and audio members. A complete-film clip can
+bind one fixed `audio_source` through its existing project or public-library reference.
+The plan freezes that audio's identity and hash before Apply, checks current permissions
+again at Save and Export, and keeps its audio source fact distinct from the visual fact.
 `knowledge_read_chunk`, `knowledge_search`, `project_reference_list` and `director_history_read`
 can continue a bounded selection. Follow `next_cursor` with the original arguments. A changed
 scope, query, revision or authorization invalidates the cursor. History continuations use the

@@ -67,7 +67,7 @@ async def _private(
     while True:
         # The edit list applies creation permission BEFORE returning the visible rows.
         page = await list_private_edit_media(
-            session, project_id, slot="visual", limit=16, cursor=cursor,
+            session, project_id, slot=None, limit=16, cursor=cursor,
         )
         if page.items:
             allowed = {row.id: (row.version, row.ai_permission_revision) for row in (
@@ -85,7 +85,7 @@ async def _private(
                     media = await read_private_edit_media(
                         session, project_id=project_id,
                         reference_id=item.asset_version_reference_id,
-                        media_kinds=("image", "video"), purpose="export",
+                        media_kinds=("image", "video", "audio"), purpose="export",
                         asset_id=item.asset_id, version_id=item.asset_version_id,
                     )
                     if external:
@@ -133,7 +133,10 @@ async def _public(
             if not card.usable:
                 continue
             for member in card.items:
-                if not member.preview_available or member.media_kind not in {"image", "video"}:
+                if (
+                    not member.preview_available
+                    or member.media_kind not in {"image", "video", "audio"}
+                ):
                     continue
                 ids = {
                     "project_id": project_id, "link_id": link.id,

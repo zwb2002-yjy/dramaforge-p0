@@ -48,7 +48,7 @@ async def freeze_material_context_sources(
                     reference_id=UUID(str(source["asset_version_reference_id"])),
                     asset_id=UUID(str(source["asset_id"])),
                     version_id=UUID(str(source["asset_version_id"])),
-                    media_kinds=("image", "video"), purpose="export",
+                    media_kinds=("image", "video", "audio"), purpose="export",
                 )
                 artifact_id, digest, revisions = (
                     media.artifact.id, media.artifact.content_hash, media.revisions,

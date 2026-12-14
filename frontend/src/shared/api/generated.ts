@@ -6586,6 +6586,7 @@ export interface components {
              * @default
              */
             subtitle: string;
+            audio_source?: components["schemas"]["ClipSource"] | null;
         };
         /** CompleteFilmDraftExecution */
         CompleteFilmDraftExecution: {
@@ -6938,6 +6939,11 @@ export interface components {
             /** Clip Id */
             clip_id: string;
             /**
+             * Role
+             * @enum {string}
+             */
+            role: "visual" | "audio";
+            /**
              * Artifact Id
              * Format: uuid
              */
@@ -6948,7 +6954,7 @@ export interface components {
              * Media Kind
              * @enum {string}
              */
-            media_kind: "image" | "video";
+            media_kind: "image" | "video" | "audio";
             /** Display Name */
             display_name: string;
             /** Width */

@@ -61,7 +61,11 @@ from app.contracts.production_film import (
     ProductionFilmPort,
 )
 from app.director.complete_film_inputs import CompleteFilmInputChange
-from app.editing.timeline_schema import ClipSource, normalize_timeline_for_save
+from app.editing.timeline_schema import (
+    ClipSource,
+    normalize_timeline_for_save,
+    observe_clip_audio_source,
+)
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import media_execution_hash
 
@@ -105,21 +109,24 @@ class CompleteFilmClip(BaseModel):
     source_in_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
     source_out_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     subtitle: str = ""
+    audio_source: ClipSource | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_source_and_range(self) -> Self:
-        source = self.source
-        if isinstance(source, ClipSource) and not (
-            source.kind == "public_material"
-            and source.publication_id
-            and source.publication_item_id
-            and source.public_asset_link_id
-            or source.kind == "asset_version"
-            and source.asset_id
-            and source.asset_version_id
-            and source.asset_version_reference_id
-        ):
-            raise ValueError("Use an exact, already licensed public or project material.")
+        for source in (self.source, self.audio_source):
+            if isinstance(source, ClipSource) and not (
+                source.kind == "public_material"
+                and source.publication_id
+                and source.publication_item_id
+                and source.public_asset_link_id
+                or source.kind == "asset_version"
+                and source.asset_id
+                and source.asset_version_id
+                and source.asset_version_reference_id
+            ):
+                raise ValueError("Use an exact, already licensed public or project material.")
         if self.source_out_seconds is not None and (
             self.source_out_seconds - self.source_in_seconds < self.duration_seconds - 0.001
         ):
@@ -222,9 +229,10 @@ class CompleteFilmPlanInput(BaseModel):
 
 class CompleteFilmSourceFact(BaseModel):
     clip_id: str
+    role: Literal["visual", "audio"]
     artifact_id: UUID
     artifact_hash: str
-    media_kind: Literal["image", "video"]
+    media_kind: Literal["image", "video", "audio"]
     display_name: str
     width: int | None = None
     height: int | None = None
@@ -477,6 +485,10 @@ async def freeze_timeline(
     }
     timeline = await normalize_timeline_for_save(session, project_id=project_id, timeline=draft)
     frozen = cast(list[dict[str, object]], timeline["clips"])
+    for frozen_clip in frozen:
+        if isinstance(audio := frozen_clip.get("audio_selection_snapshot"), dict):
+            audio.pop("confirmed_at", None)
+            audio["display_name"] = "已选音轨"
     for (index, intent), frozen_clip in zip(fixed, frozen, strict=True):
         frozen_clip["order"] = index
         source = intent.source
@@ -585,6 +597,15 @@ async def freeze_timeline(
         observed.pop("confirmed_at", None)
     for index, clip_intent in enumerate(film.clips, 1):
         if isinstance(clip_intent.source, GeneratedFilmSource):
+            audio = {}
+            if clip_intent.audio_source is not None:
+                audio = {"audio_selection_snapshot": {
+                    **await observe_clip_audio_source(
+                        session, project_id=project_id, source=clip_intent.audio_source,
+                        clip_id=f"film-clip-{index}",
+                    ),
+                    "display_name": "已选音轨",
+                }}
             frozen.insert(
                 index - 1,
                 {
@@ -592,6 +613,7 @@ async def freeze_timeline(
                     "id": f"film-clip-{index}",
                     "order": index,
                     "subtitle_enabled": bool(clip_intent.subtitle),
+                    **audio,
                 },
             )
     return timeline

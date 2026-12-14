@@ -43,6 +43,7 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
       source_facts: [
         {
           clip_id: "film-clip-1",
+          role: "visual",
           artifact_id: `image-${number}`,
           artifact_hash: "a".repeat(64),
           media_kind: "image",
@@ -59,6 +60,33 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it("shows selected audio while keeping the visual source label", () => {
+    const plan = fixture();
+    plan.episodes[0].clips[0].audio_source = {
+      kind: "asset_version",
+      asset_id: "voice-asset",
+      asset_version_id: "voice-version",
+      asset_version_reference_id: "voice-reference",
+    };
+    plan.episodes[0].source_facts.unshift({
+      clip_id: "film-clip-1",
+      role: "audio",
+      artifact_id: "voice-artifact",
+      artifact_hash: "b".repeat(64),
+      media_kind: "audio",
+      display_name: "已选音轨",
+    });
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    fireEvent.click(screen.getByRole("button", { name: "本集故事与片段安排" }));
+    expect(screen.getByText("本集素材1")).toBeVisible();
+    expect(screen.getByText("使用已确认的固定版本音轨。")).toBeVisible();
+  });
+
   it.each(["current", "replaced"] as const)(
     "binds a rejection in the director conversation to the %s review evidence",
     async (evidence) => {
