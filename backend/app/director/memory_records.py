@@ -175,6 +175,9 @@ class MemorySelection:
     inherited_ids: frozenset[str] = frozenset()
     hidden_turns: frozenset[UUID] = frozenset()
     stale_reasons: dict[str, str] = field(default_factory=dict)
+    # Resolve these from the quoted answers' own frozen turns, including existing records.
+    # This is a read projection only. Never copy parent notes into a child's record.
+    answer_dependencies: dict[str, frozenset[str]] = field(default_factory=dict)
 
     @property
     def audit(self) -> dict[str, object]:
@@ -197,6 +200,13 @@ class MemorySelection:
     def allows(self, turn: DirectorTurn) -> bool:
         """A mixed or revoked group is omitted as a whole, including its answer."""
         if self.historical_update_restricted or turn.id in self.hidden_turns:
+            return False
+        # The unresolved direction is still available to the user in the transcript.
+        # Do not promote it to a later instruction through history or search.
+        update = turn.response_summary.get("memory_update")
+        if isinstance(update, dict) and update.get("status") == "invalid" and (
+            update.get("reasons") in (["exception_unconfirmed"], ["replacement_unavailable"])
+        ):
             return False
         previous = turn.intent_snapshot.get("conversation_memory_selection")
         if not isinstance(previous, dict) or not self.focus:
@@ -305,9 +315,9 @@ async def _versions_match(
     return True
 
 
-async def _root_message(
+async def _root_dependencies(
     session: AsyncSession, root: MemoryRoot, *, project: Project, actor_id: UUID, thread_id: UUID,
-) -> DirectorMessage | None:
+) -> frozenset[str] | None:
     result = await session.execute(select(DirectorMessage, DirectorTurn).join(
         DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
     ).where(
@@ -324,14 +334,20 @@ async def _root_message(
         return None
     if row.content[root.start:root.start + len(root.quote)] != root.quote:
         return None
-    if row.role == "assistant":
-        from app.director.personal_skill import check_turn_personal_skill
+    if row.role == "user":
+        return frozenset()
+    from app.director.personal_skill import check_turn_personal_skill
 
-        try:
-            await check_turn_personal_skill(session, project=project, actor_id=actor_id, turn=turn)
-        except ConflictError:
-            return None
-    return row
+    try:
+        await check_turn_personal_skill(session, project=project, actor_id=actor_id, turn=turn)
+    except ConflictError:
+        return None
+    # A paraphrase has a new message identity. Its original memory dependencies do not.
+    previous = turn.intent_snapshot.get("conversation_memory_selection")
+    active = previous.get("active_ids") if isinstance(previous, dict) else None
+    if not isinstance(active, list) or not all(isinstance(key, str) for key in active):
+        return None
+    return frozenset(active)
 
 
 async def read_local_record(
@@ -387,7 +403,8 @@ async def read_local_record(
         invalid[reason] = invalid.get(reason, 0) + 1
 
     version_checks: dict[str, bool] = {}
-    root_checks: dict[str, bool] = {}
+    root_checks: dict[str, frozenset[str] | None] = {}
+    answer_dependencies: dict[str, frozenset[str]] = {}
     source_checks: dict[str, bool] = {}
     producers: dict[UUID, bool] = {}
     entries = record.entries if preference_only is None else tuple(
@@ -422,16 +439,23 @@ async def read_local_record(
                 check_profile=not item.independent_of_profile,
             )
         roots_valid = True
+        dependencies: set[str] = set()
         for root in item.roots:
             key = _hash(root.model_dump(mode="json"))
             if key not in root_checks:
-                root_checks[key] = await _root_message(
+                root_checks[key] = await _root_dependencies(
                     session, root, project=project, actor_id=actor_id, thread_id=thread_id,
-                ) is not None
-            roots_valid &= root_checks[key]
+                )
+            required = root_checks[key]
+            if required is None:
+                roots_valid = False
+                break
+            dependencies.update(required)
         if not roots_valid:
             invalidate("quoted_message")
             continue
+        if dependencies:
+            answer_dependencies[item.id] = frozenset(dependencies)
         source_key = _hash(item.sources.model_dump(mode="json"))
         if source_key not in source_checks:
             try:
@@ -457,7 +481,7 @@ async def read_local_record(
         message.id, digest, tuple(valid), len(entries) - len(valid),
         record.suppressed, record.historical_update_restricted, invalid, tuple(stale),
         forgotten if type(forgotten) is int and 0 <= forgotten <= 16 else 0,
-        owned=record.entries,
+        owned=record.entries, answer_dependencies=answer_dependencies,
         stale_reasons={item.id: ("entity_or_profile_version" if item.scope_type
                                  else "scope_unconfirmed") for item in stale},
     )

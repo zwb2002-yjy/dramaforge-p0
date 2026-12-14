@@ -3363,16 +3363,15 @@ async def test_untrusted_memory_never_reactivates_old_text(agent_world, damage):
     assert transcript["messages"][0]["content"] == original
     if damage == "legacy":
         assert transcript["memory"].items[0].stale_reason == "scope_unconfirmed"
-    if damage != "corrupt":
-        fresh = await submit(world, thread.id, AgentRequest(content=original, request_key="new"),
-                             model=ScriptedModel(_memory_reply("重新记住", [
-                                 _note("constraint", "current_user", original),
-                             ])))
-        assert fresh.memory_status == "updated"
-        new_page = await world.service.read_thread(thread.id)
-        [current] = [note for note in new_page["memory"].items if note.status == "active"]
-        assert current.evidence_message_ids == [new_page["messages"][-2]["id"]]
-        assert current.id != identity
+    fresh = await submit(world, thread.id, AgentRequest(content=original, request_key="new"),
+                         model=ScriptedModel(_memory_reply("重新记住", [
+                             _note("constraint", "current_user", original),
+                         ])))
+    assert fresh.memory_status == "updated"
+    new_page = await world.service.read_thread(thread.id)
+    [current] = [note for note in new_page["memory"].items if note.status == "active"]
+    assert current.evidence_message_ids == [new_page["messages"][-2]["id"]]
+    assert current.id != identity
 
 
 async def test_memory_capacity_and_ambiguous_target_do_not_displace_rules(agent_world):

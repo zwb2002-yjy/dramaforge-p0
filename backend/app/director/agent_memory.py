@@ -12,7 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.agent_read_service import AgentReadService
-from app.contracts.agent import AgentMessage, ConversationMemoryUpdate, parse_director_reply
+from app.contracts.agent import (
+    AgentMessage,
+    ConversationMemoryUpdate,
+    MemoryItemInput,
+    parse_director_reply,
+)
 from app.director.agent_history import AgentHistory, HistorySearchHit, HistorySearchInput, _started
 from app.director.agent_sources import (
     AgentSourceBasis,
@@ -48,7 +53,16 @@ from app.director.memory_records import (
     _versions_match,
     read_local_record,
 )
-from app.director.memory_scope import LEVELS, MemoryFocus, Scope
+from app.director.memory_scope import (
+    LEVELS,
+    MemoryFocus,
+    Scope,
+    confirms_exception,
+    confirms_scope_choice,
+    conflicting_quotes,
+    resolve_focus,
+    supports_correction,
+)
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, ValidationAppError
 
@@ -109,8 +123,19 @@ async def select_memory(
     if preference_only is not None:
         return local
     inherited: list[MemoryEntry] = []
-    if focus and scope_type != "project":
-        for parent in await focus.ancestor_threads(session, thread_scope=scope_type):
+    # A thread read shows only its own notes. Verify any foreign dependencies without
+    # exposing the parent quotes in the thread read or counting them as local writes.
+    chain = focus
+    if chain is None and scope_type != "project" and (
+        local.answer_dependencies or any(item.exception_to for item in local.entries)
+    ):
+        chain = await resolve_focus(
+            AgentReadService(session, actor_id=actor_id, workspace_id=project.workspace_id,
+                             project_id=project.id),
+            project_id=project.id, scope_type=scope_type, scope_entity_id=scope_entity_id,
+        )
+    if chain and scope_type != "project":
+        for parent in await chain.ancestor_threads(session, thread_scope=scope_type):
             notes = await read_local_record(
                 session, project=project, actor_id=actor_id, thread_id=parent.id,
                 scope_type=parent.scope_type, scope_entity_id=parent.scope_entity_id,
@@ -119,7 +144,7 @@ async def select_memory(
             inherited.extend(item for item in notes.entries if (
                 item.kind in {"preference", "constraint", "rejection"}
                 and not item.sources.has_sources and all(r.role == "user" for r in item.roots)
-                and item.scope_type and focus.path.get(item.scope_type) == item.scope_entity_id
+                and item.scope_type and chain.path.get(item.scope_type) == item.scope_entity_id
             ))
         # Removing a saved personal skill must also stop automatic reuse of its quote.
         if inherited:
@@ -146,14 +171,30 @@ async def select_memory(
     stale = [i for i in local.stale_entries if applies(i)]
     reasons = dict(local.stale_reasons)
     live = {i.id for i in candidates}
-    # Exceptions are directional. An orphaned exception is never silently promoted.
-    for level in LEVELS:
-        for item in candidates:
-            if item.scope_type == level and item.exception_to and item.exception_to not in live:
-                live.discard(item.id)
-                if item not in inherited:
-                    stale.append(item)
-                    reasons[item.id] = "exception_parent_changed"
+
+    def answer_allowed(note: MemoryEntry) -> bool:
+        return local.answer_dependencies.get(note.id, frozenset()).issubset(live)
+
+    # An answer can quote another derived note. Remove the whole dependent chain, even
+    # when the roots are in a different order or the exception itself has gone stale.
+    while True:
+        missing = {
+            item.id for item in candidates if item.id in live and (
+                (item.exception_to and item.exception_to not in live)
+                or not answer_allowed(item)
+            )
+        }
+        if not missing:
+            break
+        live.difference_update(missing)
+    stale = [i for i in stale if answer_allowed(i)]
+    for item in candidates:
+        if (item.exception_to and item.exception_to not in live and item not in inherited
+                and answer_allowed(item)):
+            stale.append(item)
+            reasons[item.id] = "exception_parent_changed"
+    if focus is None:
+        live.difference_update(item.id for item in inherited)
     visible = tuple(i for i in candidates if i.id in live)
     if focus and not _fits(visible):
         raise ValidationAppError(
@@ -363,6 +404,85 @@ def _discard_shared_quotes(entries: dict[str, MemoryEntry], removed: MemoryEntry
             del entries[identity]
 
 
+def _check_rule_change(
+    item: MemoryItemInput, *, scope: Scope, rules: list[MemoryEntry],
+    roots: tuple[MemoryRoot, ...], current: DirectorMessage | None, turn_id: UUID,
+    question_turn_id: UUID | None,
+) -> None:
+    """Only the user's own competing directions can establish a local exception."""
+    if item.kind in {"suggestion", "open_question"} and not item.exception_to:
+        return
+    broader: set[str] = set()
+    same: set[str] = set()
+    confirmed = True
+    choice = current is not None and confirms_scope_choice(current.content, scope) and any(
+        root.message_id == current.id and root.quote.strip() == current.content.strip()
+        for root in roots
+    )
+    for rule in rules:
+        if not rule.scope_type or rule.kind in {"suggestion", "open_question"}:
+            continue
+        # Check sibling items in either order. Previously confirmed child exceptions
+        # are re-evaluated on read when the user changes a parent rule.
+        narrower = LEVELS.index(rule.scope_type) > LEVELS.index(scope)
+        if narrower and rule.producer_turn_id != turn_id:
+            continue
+        for root in roots:
+            if root.role != "user":
+                continue
+            conflicts = [
+                clause for old in rule.roots if old.role == "user"
+                for clause in conflicting_quotes(old.quote, root.quote)
+            ]
+            if not conflicts:
+                continue
+            if rule.producer_turn_id == turn_id:
+                raise MemoryRejection("exception_unconfirmed")
+            if rule.scope_type == scope:
+                same.add(rule.id)
+            else:
+                broader.add(rule.id)
+                if choice and root.turn_id == question_turn_id:
+                    continue
+                if current is None or root.message_id != current.id or not all(
+                    confirms_exception(clause, scope, current.content) for clause in conflicts
+                ):
+                    confirmed = False
+    if broader or item.exception_to:
+        if not confirmed or not item.exception_to or broader != {item.exception_to}:
+            raise MemoryRejection("exception_unconfirmed")
+        # An exception does not itself authorize removal of unrelated local notes.
+        if set(item.replaces) - same:
+            raise MemoryRejection("replacement_unavailable")
+    if same and set(item.replaces) != same:
+        raise MemoryRejection("exception_unconfirmed")
+
+
+def _check_replacement(
+    old: MemoryEntry, *, item: MemoryItemInput, roots: tuple[MemoryRoot, ...],
+    current: DirectorMessage, peers: list[MemoryEntry],
+) -> None:
+    if item.kind == "accepted_discussion" and old.kind == "suggestion" and any(
+        root.role == "assistant" and root in old.roots for root in roots
+    ):
+        return
+    # A correction may refer to an old quotation outside the new evidence substring
+    # (the workbench prepares exactly this form). A second unrelated ID is not consent.
+    unique = sum(peer.kind == old.kind for peer in peers) == 1
+    current_quotes = [root.quote for root in roots if root.message_id == current.id]
+    if any(
+        supports_correction(source.quote, current.content, evidence=quote, unique=unique)
+        for source in old.roots for quote in current_quotes
+    ):
+        return
+    if (unique and item.kind == old.kind == "preference" and any(
+        re.match(r"我偏好|我更喜欢|i prefer\b", quote.strip(), re.I)
+        for quote in current_quotes
+    )):
+        return
+    raise MemoryRejection("replacement_unavailable")
+
+
 def invalid_memory_audit(
     reason: MemoryAuditReason, *, previous: dict[str, object] | None = None,
 ) -> MemoryUpdateResult:
@@ -401,11 +521,28 @@ async def complete_memory(
     sent_raw = invocation.request_snapshot.get("messages")
     sent = [row for row in sent_raw if isinstance(row, dict)] if isinstance(sent_raw, list) else []
     current = labels.get("current_user")
+    # Admission verifies the choice against the latest assistant question. Only its
+    # own visible user request can supply the detail omitted by a scope-only reply.
+    question_id = turn.intent_snapshot.get("question_message_id")
+    question_turn_id = next((
+        label.message.turn_id for key, label in labels.items()
+        if key.startswith("h") and label.message.role == "assistant"
+        and str(label.message.id) == question_id
+    ), None)
     try:
         update = ConversationMemoryUpdate.model_validate(raw_update)
         focus = selected.focus
-        if not focus or selected.invalidated_reasons.get("record"):
+        if not focus:
             raise MemoryRejection("selection_unavailable")
+        # Never reconstruct a damaged record from an earlier one. The first replacement
+        # starts empty, retains the closed history boundary, and needs fresh user evidence.
+        if selected.invalidated_reasons.get("record") and (
+            not selected.historical_update_restricted or not update.items or update.forget
+            or any(item.replaces or item.exception_to or any(
+                e.source != "current_user" for e in item.evidence
+            ) for item in update.items)
+        ):
+            raise MemoryRejection("historical_update_restricted")
         entries = {item.id: item for item in selected.owned}
         writable = {i.id for i in (*selected.entries, *selected.stale_entries)} & entries.keys()
         suppressed = {key: list(value) for key, value in selected.suppressed.items()}
@@ -472,10 +609,15 @@ async def complete_memory(
                         entry_sources,
                         read_source_basis(origin.response_summary.get("source_basis")),
                     )
-            # Production state (Formal, binding, generated, exported) never becomes
-            # consensus, whoever's wording names it: a note that mentions it either
-            # asserts a fact memory may not decide or repeats an instruction the
-            # answer already carries. Rejection fails closed and keeps the answer.
+            # An assistant cannot make an inherited quote writable by repeating it.
+            if any(
+                original.quote in root.quote
+                for root in roots if root.role == "assistant"
+                for note in selected.entries if note.id in selected.inherited_ids
+                for original in note.roots
+            ):
+                raise MemoryRejection("root_turn_unavailable")
+            # Formal state, model bindings and execution receipts are never memory.
             if any(_forbidden(root.quote) for root in roots):
                 raise MemoryRejection("production_fact_not_memory")
             user_roots = [root for root in roots if root.role == "user"]
@@ -501,16 +643,25 @@ async def complete_memory(
             if (not scope or scope not in focus.path
                     or LEVELS.index(scope) < LEVELS.index(turn.scope_type)):
                 raise MemoryRejection("scope_unconfirmed")
-            if item.exception_to:
-                parent = next((i for i in selected.entries if i.id == item.exception_to), None)
-                if (not parent or not parent.scope_type or item.exception_to in item.replaces
-                        or LEVELS.index(scope) <= LEVELS.index(parent.scope_type)
-                        or not re.search(r"仅|只|例外|破例|only|exception", wording, re.I)):
-                    raise MemoryRejection("exception_unconfirmed")
+            rules = [
+                i for i in selected.entries if i.id in selected.inherited_ids or i.id in entries
+            ]
+            rules.extend(i for i in entries.values() if i.producer_turn_id == turn.id)
+            _check_rule_change(
+                item, scope=scope, roots=roots, current=current.message if current else None,
+                rules=rules, turn_id=turn.id, question_turn_id=question_turn_id,
+            )
             for replaced in item.replaces:
-                if (replaced not in writable or replaced not in entries
+                if (current is None or replaced not in writable or replaced not in entries
                         or entries[replaced].scope_entity_id != focus.path[scope]):
                     raise MemoryRejection("replacement_unavailable")
+                _check_replacement(
+                    entries[replaced], item=item, roots=roots, current=current.message,
+                    peers=[
+                        i for i in (*selected.entries, *selected.stale_entries)
+                        if i.scope_entity_id == focus.path[scope] and i.id in writable
+                    ],
+                )
                 old_entry = entries.pop(replaced)
                 _suppress(suppressed, old_entry)
                 _discard_shared_quotes(entries, old_entry)
@@ -536,6 +687,13 @@ async def complete_memory(
                 raw["independent_of_profile"] = True
             entry = MemoryEntry.model_validate({"id": _hash(raw), **raw})
             entries[entry.id] = entry
+        if any(
+            entry.producer_turn_id == turn.id and entry.exception_to
+            and entry.exception_to not in entries
+            and entry.exception_to not in selected.inherited_ids
+            for entry in entries.values()
+        ):
+            raise MemoryRejection("exception_unconfirmed")
         if len(suppressed) > 128:
             # Preserve all live notes while closing imports from old conversation history.
             suppressed = dict(list(suppressed.items())[-128:])
