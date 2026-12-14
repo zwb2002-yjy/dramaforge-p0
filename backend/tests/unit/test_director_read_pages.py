@@ -129,6 +129,8 @@ async def _public(w):
         artifacts = []
         for number in range(1, 8):
             version, artifact = await _seed_asset(session, project=project, owner=owner)
+            asset = await session.get(Asset, version.asset_id)
+            asset.name = f"公开素材{number}"
             versions.append(version)
             artifacts.append(artifact)
             uses = ["library_reference"]
