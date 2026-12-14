@@ -6586,7 +6586,8 @@ export interface components {
              * @default
              */
             subtitle: string;
-            audio_source?: components["schemas"]["ClipSource"] | null;
+            /** Audio Source */
+            audio_source?: components["schemas"]["ClipSource"] | components["schemas"]["GeneratedFilmSource"] | components["schemas"]["DeliveredMediaSource"] | null;
         };
         /** CompleteFilmDraftExecution */
         CompleteFilmDraftExecution: {
@@ -6622,7 +6623,7 @@ export interface components {
             selection_rule: "approved_plan_technical_selection_v1";
             draft_shot: components["schemas"]["CompleteFilmDraftShot"];
             /** Execution */
-            execution: components["schemas"]["CompleteFilmDraftExecution"] | components["schemas"]["CompleteFilmDraftImageExecution"];
+            execution: components["schemas"]["CompleteFilmDraftExecution"] | components["schemas"]["CompleteFilmDraftImageExecution"] | components["schemas"]["CompleteFilmDraftVoiceExecution"];
             first_frame?: components["schemas"]["CompleteFilmFirstFrame"] | null;
         };
         /** CompleteFilmDraftImageExecution */
@@ -6680,6 +6681,38 @@ export interface components {
             scene_number: number;
             /** Shot Number */
             shot_number: number;
+        };
+        /** CompleteFilmDraftVoiceExecution */
+        CompleteFilmDraftVoiceExecution: {
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "voice";
+            /**
+             * Mode Id
+             * @constant
+             */
+            mode_id: "speech";
+            /** Prompt */
+            prompt: string;
+            /**
+             * Requested Binding Id
+             * Format: uuid
+             */
+            requested_binding_id: string;
+            /** Voice Id */
+            voice_id: string;
+            /**
+             * Rate Percent
+             * @default 0
+             */
+            rate_percent: number;
+            /**
+             * Speaker Asset Version Id
+             * Format: uuid
+             */
+            speaker_asset_version_id: string;
         };
         /** CompleteFilmEpisodeInput */
         CompleteFilmEpisodeInput: {
@@ -6842,6 +6875,7 @@ export interface components {
             previous_formal_artifact_id?: string | null;
             egress: components["schemas"]["EgressPreview"];
             reference_scope?: components["schemas"]["CompleteFilmFirstFrameApproval"] | null;
+            voice_execution?: components["schemas"]["VoiceExecutionSpec"] | null;
         };
         /** CompleteFilmPlanInput */
         CompleteFilmPlanInput: {
@@ -15356,10 +15390,7 @@ export interface components {
              */
             max_edge: number;
         };
-        /**
-         * VoiceCommandSelection
-         * @description One export's explicit speech model and voice, independent of project defaults.
-         */
+        /** VoiceCommandSelection */
         VoiceCommandSelection: {
             /**
              * Binding Id
@@ -15406,10 +15437,7 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /**
-         * VoiceExecutionSpec
-         * @description Frozen speech identity: a voice-model binding or a historical local engine.
-         */
+        /** VoiceExecutionSpec */
         VoiceExecutionSpec: {
             /**
              * Engine

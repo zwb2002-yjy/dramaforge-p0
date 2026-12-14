@@ -136,6 +136,13 @@ The inventory includes licensed image, video and audio members. A complete-film 
 bind one fixed `audio_source` through its existing project or public-library reference.
 The plan freezes that audio's identity and hash before Apply, checks current permissions
 again at Save and Export, and keeps its audio source fact distinct from the visual fact.
+An adopted character shot can also declare a speech generation slot with its exact dialogue,
+speaking AssetVersion, Binding, voice and rate. The plan previews its frozen voice identity
+and counts the operation before confirmation. The existing shot voice worker produces the
+audio, and the original generation/adoption receipts bind it to the clip before Save.
+The sender rechecks plan control, shot version, speaker, source permissions and destination.
+Unknown submissions retain their original operation. A later goal can reuse the delivered
+take through the original export's audio binding after current source permissions validate.
 `knowledge_read_chunk`, `knowledge_search`, `project_reference_list` and `director_history_read`
 can continue a bounded selection. Follow `next_cursor` with the original arguments. A changed
 scope, query, revision or authorization invalidates the cursor. History continuations use the

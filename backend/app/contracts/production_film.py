@@ -17,6 +17,7 @@ from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody
 from app.shared.production_source_evidence import MAX_MEDIA_CONTEXT_SOURCES, MediaContextSourceGrant
+from app.shared.voice import VoiceExecutionSpec
 
 FilmGenerationKey = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,48}$")]
 
@@ -83,6 +84,17 @@ class CompleteFilmDraftImageExecution(BaseModel):
     output: CompleteFilmDraftImageOutput
 
 
+class CompleteFilmDraftVoiceExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    stage: Literal["voice"]
+    mode_id: Literal["speech"]
+    prompt: str = Field(min_length=1, max_length=20000)
+    requested_binding_id: UUID
+    voice_id: str = Field(min_length=1, max_length=120)
+    rate_percent: int = Field(default=0, ge=-30, le=30)
+    speaker_asset_version_id: UUID
+
+
 class CompleteFilmFirstFrame(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     generation_key: FilmGenerationKey
@@ -94,7 +106,11 @@ class CompleteFilmFirstFrame(BaseModel):
 
 class CompleteFilmDraftGeneration(CompleteFilmGenerationScope):
     draft_shot: CompleteFilmDraftShot
-    execution: CompleteFilmDraftExecution | CompleteFilmDraftImageExecution
+    execution: (
+        CompleteFilmDraftExecution
+        | CompleteFilmDraftImageExecution
+        | CompleteFilmDraftVoiceExecution
+    )
     first_frame: CompleteFilmFirstFrame | None = None
 
     @model_validator(mode="after")
@@ -133,6 +149,9 @@ class CompleteFilmGenerationPreview(BaseModel):
     previous_formal_artifact_id: UUID | None = None
     egress: EgressPreview
     reference_scope: CompleteFilmFirstFrameApproval | None = None
+    voice_execution: VoiceExecutionSpec | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_compiler_evidence(self) -> Self:

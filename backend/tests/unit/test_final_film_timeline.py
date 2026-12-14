@@ -1322,7 +1322,6 @@ async def test_single_export_voice_uses_the_confirmed_choice_without_editing_pro
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch, has_other_default: bool
 ) -> None:
     from app.access.models import Workspace
-    from app.assets.voice import VoiceCommandSelection
     from app.execution.models import ProviderOperation
     from app.production.final_film import (
         approve_preparation,
@@ -1333,6 +1332,7 @@ async def test_single_export_voice_uses_the_confirmed_choice_without_editing_pro
     from app.providers.model_profiles.service import ProductionModelProfileService
     from app.providers.models import ProviderConnection, ProviderModelBinding
     from app.shared.errors import ConflictError
+    from app.shared.voice import VoiceCommandSelection
     from sqlalchemy import func
 
     project, user, edit, *_ = await _seed_renderable_final_film(session, canonical_graph=True)

@@ -10,13 +10,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from app.assets.voice import VoiceCommandSelection
 from app.director.editing_suggestion import (
     EditingDirectorSuggestionCandidate,
 )
 from app.director.text_transport import DirectorInvocationEvidence
 from app.production.series_delivery import SeriesDeliverySummary
 from app.shared.errors import ValidationAppError
+from app.shared.voice import VoiceCommandSelection
 
 
 class AnnotationCreateBody(BaseModel):

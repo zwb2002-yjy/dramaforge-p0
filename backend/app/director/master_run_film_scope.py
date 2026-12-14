@@ -164,7 +164,8 @@ class MasterRunFilmScope:
                             )
                         else:
                             await production.require_selection(
-                                cast(dict[str, object], adopted["technical_selection"]),
+                                cast(dict[str, object], adopted.get("technical_selection")
+                                     or adopted["voice_selection"]),
                             )
                     gen_facts[key] = retained_facts[key]
                 else:

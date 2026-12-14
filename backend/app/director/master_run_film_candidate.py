@@ -530,8 +530,9 @@ class MasterRunFilmCandidate:
             originals = {item.episode_number: item for item in delivered.episodes}
             for entry in film.episodes:
                 number = entry.episode_number
-                keys = {clip.source.generation_key for clip in entry.clips
-                        if isinstance(clip.source, DeliveredMediaSource)}
+                keys = {source.generation_key for clip in entry.clips
+                        for source in (clip.source, clip.audio_source)
+                        if isinstance(source, DeliveredMediaSource)}
                 if not keys or number in retained_deliveries:
                     continue
                 possible = delivered_media.get(number, {})

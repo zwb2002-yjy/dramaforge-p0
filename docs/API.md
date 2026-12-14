@@ -14,11 +14,19 @@ N13 expands the existing project Director surfaces. `AgentRequest.intent` suppor
 
 `PlanRead.complete_film` projects the typed per-episode production scope, frozen sources and generation facts, changes, outputs and instance-scoped step receipts. Each episode's `story_updates` shows the verified current text and proposed replacement for adopted objects. Confirming its existing proposal item authorizes the listed operations. A paused replacement may include the explicit `continue_after_apply` choice. `POST /projects/{project_id}/director/master-runs/{run_id}/retry-step` requires current revision, instance and step identity. `RunRead.retryable_steps` identifies eligible targets, and `production_stop` reports original operations after cancellation. Exact schema and optional fields are defined by the current generated OpenAPI.
 
-Complete-film clips accept an optional fixed `audio_source` using the existing licensed
-project asset-version or public-library reference. Per-clip source facts declare their
-`visual` or `audio` role and freeze the selected artifact hash. Audio selection is checked
-through the canonical Editing verifier, including clips whose visual is still a generation
-slot. This field selects an existing audio source and creates zero speech operations.
+Complete-film clips accept `audio_source` through a licensed project asset-version or
+public-library reference, an approved `generated_media` speech slot, or an exact
+`delivered_media` reference from the selected original export. Fixed source facts declare
+their `visual` or `audio` role and selected artifact hash. Editing verifies the selected
+audio during Save and Export, including clips whose visual is still a generation slot.
+
+A speech slot uses the existing draft-shot generation shape with `execution.stage=voice`,
+`mode_id=speech`, the adopted shot's full dialogue, explicit Binding, voice ID, rate and
+speaking character AssetVersion. The preview freezes `VoiceExecutionSpec` and the egress
+decision, and counts one new provider operation. Apply authorizes its persisted BusinessFlow
+attempt. The voice worker rechecks the approved plan, shot, speaker and destination before
+sending. Its audio Artifact is selected into the typed timeline through the original receipt.
+Subsequent goals can retain this take under the original export identity and current rights.
 
 `PlanRead.film_revision` is the typed local-edit comparison: exact base identity, actual before/after summaries with truncation flags, preserved episodes, affected generation keys and operation-count changes. It does not authorize execution or replace the complete new plan preview. The existing exact-plan GET remains the read-only source for the original plan.
 

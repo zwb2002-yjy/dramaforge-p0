@@ -338,7 +338,13 @@ export function CompleteFilmPlanCard({
                       )?.display_name
                     }
                   </p>
-                  {clip.audio_source && <p>使用已确认的固定版本音轨。</p>}
+                  {clip.audio_source && (
+                    <p>
+                      {clip.audio_source.kind === "generated_media"
+                        ? "使用本方案批准的新配音。"
+                        : "使用已确认的固定版本音轨。"}
+                    </p>
+                  )}
                 </li>
               ))}
             </ol>
@@ -359,11 +365,26 @@ export function CompleteFilmPlanCard({
                 key={generation.key}
                 title={"第 " + (index + 1) + " 项生成 · " + facts.model_id}
               >
-                <p>
-                  模型修订 {facts.model_revision}，画幅{" "}
-                  {facts.output_aspect_ratio ?? "由有效模型规格决定"}，规格{" "}
-                  {facts.output_size ?? facts.output_resolution ?? "由有效模型规格决定"}。
-                </p>
+                {facts.voice_execution ? (
+                  <>
+                    {"draft_shot" in generation && (
+                      <p>
+                        第 {generation.draft_shot.scene_number} 场 · 第{" "}
+                        {generation.draft_shot.shot_number} 镜配音
+                      </p>
+                    )}
+                    <p>
+                      音色 {facts.voice_execution.voice}，语速调整{" "}
+                      {facts.voice_execution.rate_percent}%，输出 WAV。
+                    </p>
+                  </>
+                ) : (
+                  <p>
+                    模型修订 {facts.model_revision}，画幅{" "}
+                    {facts.output_aspect_ratio ?? "由有效模型规格决定"}，规格{" "}
+                    {facts.output_size ?? facts.output_resolution ?? "由有效模型规格决定"}。
+                  </p>
+                )}
                 {facts.duration_seconds != null && (
                   <p>本次向供应商申请 {facts.duration_seconds} 秒视频。</p>
                 )}

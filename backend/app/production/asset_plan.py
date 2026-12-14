@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import Asset, AssetVersionReference
-from app.assets.voice import VoiceExecutionSpec
 from app.contracts.egress_preview import EgressPreview
 from app.production.execution_plan import fingerprint_plan
 from app.production.media_egress import media_egress_preview
@@ -34,6 +33,7 @@ from app.providers.models import ProviderModelBinding
 from app.providers.reference_roles import canonical_reference_role
 from app.providers.validator import validate_parameter
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.voice import VoiceExecutionSpec
 
 
 class AssetCreativeRequirementChange(BaseModel):

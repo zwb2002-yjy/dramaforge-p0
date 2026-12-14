@@ -214,8 +214,9 @@ def validate_plan_data(
             for episode in film.episodes:
                 number = episode.episode_number
                 proof = delivered_render_media(plan_data, number)
-                referenced = {clip.source.generation_key for clip in episode.clips
-                              if isinstance(clip.source, DeliveredMediaSource)}
+                referenced = {source.generation_key for clip in episode.clips
+                              for source in (clip.source, clip.audio_source)
+                              if isinstance(source, DeliveredMediaSource)}
                 if (
                     (number not in retained and
                      referenced != (set(proof.bindings) if proof else set()))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
@@ -77,7 +77,7 @@ class DeliveredMediaBinding(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     clip_id: str
-    source_kind: Literal["shot_formal", "shot_formal_keyframe"]
+    source_kind: Literal["shot_formal", "shot_formal_keyframe", "shot_voice"]
     shot_id: UUID
     artifact_id: UUID
     artifact_hash: Digest
@@ -113,3 +113,4 @@ class DeliveredEpisodeSnapshot:
     evidence: DeliveredEpisodeEvidence
     timeline: dict[str, Any]
     technical_selections: list[dict[str, object]]
+    voice_selections: list[dict[str, object]] = field(default_factory=list)

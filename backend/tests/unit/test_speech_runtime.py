@@ -7,13 +7,13 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from app.assets.voice import VoiceExecutionSpec
 from app.providers.errors import ProviderError, ProviderNotConfiguredError
 from app.providers.speech_http import SpeechProtocolError
 from app.providers.speech_runtime import build_voice_model_adapter
 from app.providers.voice_binding import VoiceBindingStatus
 from app.providers.voice_config import freeze_voice_execution, voice_identity
 from app.shared.errors import ValidationAppError
+from app.shared.voice import VoiceExecutionSpec
 
 WAV = b"RIFF" + b"\x00" * 4 + b"WAVE" + b"\x00" * 4
 BINDING_ID = uuid4()

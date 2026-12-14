@@ -216,7 +216,8 @@ async def _advance_complete_film(
                     )
                 if step.step_key == "adopt_media":
                     await require_film_production(film_production).require_selection(
-                        cast(dict[str, object], retained["technical_selection"]),
+                        cast(dict[str, object], retained.get("technical_selection")
+                             or retained["voice_selection"]),
                     )
                 receipt = {**retained, "retained": True}
             else:

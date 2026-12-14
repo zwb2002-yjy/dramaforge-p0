@@ -52,6 +52,7 @@ from app.contracts.production_commands import ExecutionBody
 from app.contracts.production_film import (
     CompleteFilmDraftExecution,
     CompleteFilmDraftGeneration,
+    CompleteFilmDraftVoiceExecution,
     CompleteFilmGeneration,
     CompleteFilmGenerationFacts,
     CompleteFilmGenerationInput,
@@ -109,7 +110,7 @@ class CompleteFilmClip(BaseModel):
     source_in_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
     source_out_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     subtitle: str = ""
-    audio_source: ClipSource | None = Field(
+    audio_source: ClipSource | GeneratedFilmSource | DeliveredMediaSource | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
 
@@ -156,11 +157,17 @@ class CompleteFilmEpisodeInput(BaseModel):
             )
             for generation in self.generations
         }
-        used = {
-            clip.source.generation_key
-            for clip in self.clips
-            if isinstance(clip.source, GeneratedFilmSource)
-        }
+        used = set()
+        for clip in self.clips:
+            for reference, audio in ((clip.source, False), (clip.audio_source, True)):
+                if not isinstance(reference, GeneratedFilmSource):
+                    continue
+                command = commands.get(reference.generation_key)
+                if command is None or (command.execution.stage == "voice") != audio:
+                    raise ValueError("生成来源必须绑定同集的对应画面或配音生成槽。")
+                if audio and clip.subtitle and clip.subtitle != command.execution.prompt:
+                    raise ValueError("配音片段的字幕须与已批准的对白一致。")
+                used.add(reference.generation_key)
         for command in self.generations:
             if not isinstance(command, CompleteFilmDraftGeneration) or command.first_frame is None:
                 continue
@@ -458,6 +465,27 @@ async def freeze_timeline(
         for index, clip in enumerate(film.clips, 1)
         if not isinstance(clip.source, GeneratedFilmSource)
     ]
+    delivered_audio = {}
+    for index, clip in enumerate(film.clips, 1):
+        if not isinstance(clip.audio_source, DeliveredMediaSource):
+            continue
+        binding = (delivered_media or {}).get(clip.audio_source.generation_key)
+        if binding is None or binding.source_kind != "shot_voice":
+            raise ValidationAppError("音轨没有绑定原作配音回执。")
+        delivered_audio_media = await read_media_source(session, artifact_id=binding.artifact_id)
+        if delivered_audio_media is None or delivered_audio_media.project_id != project_id or (
+            delivered_audio_media.artifact_type != "audio"
+            or delivered_audio_media.content_hash != binding.artifact_hash
+            or delivered_audio_media.storage_state != "available"
+        ):
+            raise ValidationAppError("原作配音已无法核对。")
+        delivered_audio[index] = {
+            "audio_id": str(binding.artifact_id),
+            "audio_selection_snapshot": {
+                "artifact_id": str(binding.artifact_id), "artifact_hash": binding.artifact_hash,
+                "media_kind": "audio", "display_name": "原作配音",
+            },
+        }
     sources = {}
     for index, clip in fixed:
         source = clip.source
@@ -465,6 +493,8 @@ async def freeze_timeline(
             binding = (delivered_media or {}).get(source.generation_key)
             if binding is None:
                 raise ValidationAppError("成片片段没有绑定原作正式素材。")
+            if binding.source_kind == "shot_voice":
+                raise ValidationAppError("画面不能使用原作配音来源。")
             source = ClipSource(
                 kind=binding.source_kind, shot_id=binding.shot_id, artifact_id=binding.artifact_id,
             )
@@ -474,6 +504,11 @@ async def freeze_timeline(
         "clips": [
             {
                 **clip.model_dump(mode="json", exclude_none=True),
+                **({"audio_source": None}
+                   if isinstance(clip.audio_source, (GeneratedFilmSource, DeliveredMediaSource))
+                   else {}),
+                **({"audio_id": delivered_audio[index]["audio_id"]}
+                   if index in delivered_audio else {}),
                 "source": sources[index].model_dump(mode="json", exclude_none=True),
                 "id": f"film-clip-{index}",
                 "order": contiguous_order,
@@ -491,6 +526,10 @@ async def freeze_timeline(
             audio["display_name"] = "已选音轨"
     for (index, intent), frozen_clip in zip(fixed, frozen, strict=True):
         frozen_clip["order"] = index
+        if index in delivered_audio:
+            frozen_clip.update(delivered_audio[index])
+        if isinstance(intent.audio_source, GeneratedFilmSource):
+            frozen_clip["audio_source"] = intent.audio_source.model_dump(mode="json")
         source = intent.source
         observed = cast(dict[str, object], frozen_clip["selection_snapshot"])
         if isinstance(source, DeliveredMediaSource):
@@ -598,7 +637,7 @@ async def freeze_timeline(
     for index, clip_intent in enumerate(film.clips, 1):
         if isinstance(clip_intent.source, GeneratedFilmSource):
             audio = {}
-            if clip_intent.audio_source is not None:
+            if isinstance(clip_intent.audio_source, ClipSource):
                 audio = {"audio_selection_snapshot": {
                     **await observe_clip_audio_source(
                         session, project_id=project_id, source=clip_intent.audio_source,
@@ -614,8 +653,11 @@ async def freeze_timeline(
                     "order": index,
                     "subtitle_enabled": bool(clip_intent.subtitle),
                     **audio,
+                    **delivered_audio.get(index, {}),
                 },
             )
+            if index in delivered_audio:
+                frozen[index - 1].pop("audio_source", None)
     return timeline
 
 
@@ -1080,6 +1122,27 @@ async def freeze_generation(
 ) -> CompleteFilmGenerationFacts:
     """Bind the stage to its declared storyboard before asking production to preview."""
     known_shot_id = None
+    if isinstance(generation, CompleteFilmDraftGeneration) and isinstance(
+        generation.execution, CompleteFilmDraftVoiceExecution,
+    ):
+        slot = generation.draft_shot
+        slots = story_receipt.get("shot_slots", {})
+        shot_id = slots.get(slot.slot) if isinstance(slots, dict) else None
+        shot = await session.scalar(select(Shot).where(
+            Shot.project_id == project.id, Shot.id == UUID(shot_id),
+        ).with_for_update(read=True)) if isinstance(shot_id, str) else None
+        if shot is None:
+            raise ValidationAppError("配音须绑定本作品已采用的角色镜头。")
+        dialogue = shot.dialogue.strip()
+        for change in story_updates:
+            if change.before.shot_id == shot.id and isinstance(change.after, ShotStoryText):
+                dialogue = change.after.dialogue.strip()
+        if generation.execution.prompt != dialogue:
+            raise ValidationAppError("配音须使用本次方案采用后的完整镜头对白。")
+        return await require_film_production(production).preview_generation(
+            project_id=project.id, actor_id=actor.id, generation=generation,
+            known_shot_id=shot.id,
+        )
     if isinstance(generation, CompleteFilmDraftGeneration):
         script = parse_script_markdown(film.story_markdown)
         slot = generation.draft_shot
@@ -1091,6 +1154,8 @@ async def freeze_generation(
             if shot.shot_number == slot.shot_number
         ]
         body = generation.execution
+        if isinstance(body, CompleteFilmDraftVoiceExecution):
+            raise ValidationAppError("配音须绑定已采用的角色镜头。")
         video = isinstance(body, CompleteFilmDraftExecution)
         slots = story_receipt.get("shot_slots")
         saved_shot_id = slots.get(slot.slot) if isinstance(slots, dict) else None
