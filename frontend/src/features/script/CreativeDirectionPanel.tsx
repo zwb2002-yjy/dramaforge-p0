@@ -667,7 +667,7 @@ function ProjectDiscussion({
   const previous = useQuery({
     queryKey: ["project-conversation-last-turn", projectId, threadId, lastTurnId],
     queryFn: () => getDirectorTurn(projectId, lastTurnId!),
-    enabled: !!lastTurnId && !pendingRequest,
+    enabled: !!lastTurnId && (!pendingRequest || pendingAnswer),
     retry: false,
   });
   const observed =
@@ -979,16 +979,18 @@ function ProjectDiscussion({
         queryKey: ["direction-thread", projectId],
       });
     },
-    onError: (cause, { input }) => {
+    onError: (cause, { input, reuseKey }) => {
       if (!mounted.current || getSelectedWorkspaceId() !== workspaceId) return;
       const rejected = cause instanceof ApiError && cause.details.request_accepted === false;
-      if (rejected) {
+      const answerReplay = Boolean(input.question_message_id && reuseKey);
+      // A rejection of this attempt (including client-side CSRF failure) does not settle the original.
+      if (rejected && !answerReplay) {
         sessionStorage.removeItem(pendingKey);
         sessionStorage.removeItem(pendingKey + ":body");
         sessionStorage.removeItem(pendingKey + ":intent");
         setPendingRequest(null);
       }
-      if (rejected && input.question_message_id && cause.status === 409) {
+      if (rejected && !answerReplay && input.question_message_id && cause.status === 409) {
         setAnsweredId(input.question_message_id);
         setError("问题或讨论对象已更新，请查看最新对话。草稿已保留。");
         void queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] });
@@ -996,7 +998,11 @@ function ProjectDiscussion({
       }
       const code = agentErrorCode(cause) ?? "";
       if (input.question_message_id && rejected && code === "DIRECTOR_AGENT_CSRF_UNAVAILABLE") {
-        setError("无法连接到工作台，回答尚未发送。请恢复连接后重新选择。");
+        setError(
+          answerReplay
+            ? "这次重试尚未发送，原回答仍待核对。"
+            : "无法连接到工作台，回答尚未发送。请恢复连接后重新选择。",
+        );
         return;
       }
       if (rejected && input.intent === "revise_goal" && cause.status === 409) {
@@ -1303,7 +1309,7 @@ function ProjectDiscussion({
     retryTurn.mutate(intent);
   }
 
-  const canAnswer = Boolean(
+  const questionTargetReady = Boolean(
     replyTarget &&
     historyOffset === null &&
     composerReady &&
@@ -1313,10 +1319,9 @@ function ProjectDiscussion({
     !previous.isError &&
     !previous.isFetching &&
     (!observedTurn?.assistant_message_id || observedTurn.assistant_message_id === last?.id) &&
-    !send.isPending &&
-    !awaitingReply &&
-    last?.id !== answeredId,
+    !send.isPending,
   );
+  const canAnswer = questionTargetReady && !awaitingReply && last?.id !== answeredId;
   function answerQuestion(id: string, option: string) {
     if (
       !canAnswer ||
@@ -1347,6 +1352,41 @@ function ProjectDiscussion({
         ...replyTarget,
       },
     });
+  }
+
+  // A missing receipt only describes this read. Replay must keep the original identity and body.
+  const frozenAnswer =
+    pendingAnswer && receipt.isSuccess && receipt.data === null && !acceptedPending
+      ? readPendingMessage(pendingKey)
+      : null;
+  const canResendAnswer = Boolean(
+    questionTargetReady &&
+    !thread.isFetching &&
+    !receipt.isFetching &&
+    !submitting &&
+    replyTarget &&
+    frozenAnswer?.intent === "conversation" &&
+    frozenAnswer.resume_policy === "manual" &&
+    frozenAnswer.question_message_id &&
+    frozenAnswer.question_message_id === last?.id &&
+    last?.question?.options.includes(frozenAnswer.content) &&
+    sameTarget(replyTarget, frozenAnswer.ui_context, frozenAnswer.expected_versions ?? {}),
+  );
+  function resendAnswer() {
+    if (
+      !canResendAnswer ||
+      !frozenAnswer ||
+      !pendingRequest ||
+      submitLock.current ||
+      sessionStorage.getItem(pendingKey) !== pendingRequest ||
+      getSelectedWorkspaceId() !== workspaceId
+    )
+      return;
+    submitLock.current = true;
+    followLatest.current = true;
+    setModelSetup(false);
+    setError(null);
+    send.mutate({ input: frozenAnswer, reuseKey: pendingRequest });
   }
 
   function submitMessage(reuseKey?: string, continuing = false, action?: "revise_goal") {
@@ -2164,12 +2204,12 @@ function ProjectDiscussion({
         )}
         {awaitingReply && !live?.finished && !live?.text && !live?.message && (
           <p role="status">
-            {receipt.data === null
-              ? pendingAnswer
-                ? "暂未查到回答回执，请重新读取。草稿和附件已保留。"
-                : "暂未找到这条消息。可以再查一次，也可以继续发送原消息。"
-              : receipt.isError || receiptMismatch
-                ? "暂未确认本次消息的处理状态。请重新读取原回执。"
+            {receipt.isError || receiptMismatch
+              ? "暂未确认本次消息的处理状态。请重新读取原回执。"
+              : receipt.data === null && !(pendingAnswer && acceptedPending)
+                ? pendingAnswer
+                  ? "暂未查到回答回执。草稿和附件已保留。"
+                  : "暂未找到这条消息。可以再查一次，也可以继续发送原消息。"
                 : turnSummary?.queued_reason === "waiting_predecessor"
                   ? "补充要求已接收，将在前一轮结束后按最新项目内容处理。"
                   : activeTurn?.status === "awaiting_execution"
@@ -2217,6 +2257,11 @@ function ProjectDiscussion({
                 重新读取本次回执
               </Button>
             )}
+          {canResendAnswer && (
+            <Button tone="ghost" onClick={resendAnswer}>
+              重试原回答
+            </Button>
+          )}
           {pendingRequest &&
             !pendingAnswer &&
             receipt.data === null &&

@@ -53,12 +53,13 @@ function setup(attachment: StudioAttachment | null = null) {
   const ref = { id: threadId, scope_type: "project", scope_entity_id: projectId };
   const writes: string[] = [];
   const sent: Record<string, unknown>[] = [];
+  const accepted: Record<string, unknown>[] = [];
   const lookups: string[] = [];
   const showAttachment = vi.fn();
   const state = {
     disconnected: false,
-    lost: false,
-    found: true,
+    disconnectBeforeAcceptance: false,
+    lookupError: false,
     stale: false,
     hasQuestion: true,
     items: [] as Record<string, unknown>[],
@@ -79,17 +80,15 @@ function setup(attachment: StudioAttachment | null = null) {
           },
         ]
       : []),
-    ...(state.found && !state.stale
-      ? sent.flatMap((body, index) => [
-          { id: `input-${index}`, role: "user", turn_id: `answer-${index}`, content: body.content },
-          {
-            id: `output-${index}`,
-            role: "assistant",
-            turn_id: `answer-${index}`,
-            content: `已答复 ${index + 1}`,
-          },
-        ])
-      : []),
+    ...accepted.flatMap((body, index) => [
+      { id: `input-${index}`, role: "user", turn_id: `answer-${index}`, content: body.content },
+      {
+        id: `output-${index}`,
+        role: "assistant",
+        turn_id: `answer-${index}`,
+        content: `已答复 ${index + 1}`,
+      },
+    ]),
   ];
   vi.stubGlobal(
     "fetch",
@@ -123,7 +122,7 @@ function setup(attachment: StudioAttachment | null = null) {
           thread_id: threadId,
           project_id: projectId,
           status: "completed",
-          request_key: id === "ask" ? "asked" : sent.at(-1)?.request_key,
+          request_key: id === "ask" ? "asked" : accepted.at(-1)?.request_key,
           input_versions: shot().expectedVersions,
           output_snapshot: {},
         });
@@ -132,27 +131,32 @@ function setup(attachment: StudioAttachment | null = null) {
         const body = JSON.parse(String(init?.body));
         sent.push(body);
         await state.waitForAcceptance;
-        if (state.lost) throw new TypeError("response lost");
-        if (state.stale)
+        if (state.disconnectBeforeAcceptance) throw new TypeError("disconnected before acceptance");
+        let index = accepted.findIndex((row) => row.request_key === body.request_key);
+        const replayed = index >= 0;
+        if (!replayed && state.stale)
           return Response.json(
             { code: "STALE", details: { request_accepted: false } },
             { status: 409 },
           );
+        if (!replayed) index = accepted.push(body) - 1;
         return Response.json(
           {
             thread_id: threadId,
-            turn_id: `answer-${sent.length - 1}`,
+            turn_id: `answer-${index}`,
             request_key: body.request_key,
             master_run_id: body.intent === "create_goal" ? "successor" : null,
           },
-          { status: 202 },
+          { status: replayed ? 200 : 202 },
         );
       }
       if (route.endsWith("/requests")) {
         const key = url.searchParams.get("request_key")!;
-        const index = sent.findIndex((row) => row.request_key === key);
-        if (index >= 0) lookups.push(key);
-        if (index >= 0 && !state.found)
+        const index = accepted.findIndex((row) => row.request_key === key);
+        const submitted = sent.some((row) => row.request_key === key);
+        if (submitted) lookups.push(key);
+        if (submitted && state.lookupError) throw new TypeError("receipt read failed");
+        if (submitted && index < 0)
           return Response.json({ code: "AGENT_REQUEST_NOT_FOUND" }, { status: 404 });
         const turn = { turn_id: index < 0 ? "ask" : `answer-${index}`, thread_id: threadId };
         return Response.json({
@@ -180,7 +184,7 @@ function setup(attachment: StudioAttachment | null = null) {
       </QueryClientProvider>
     </UiProvider>
   );
-  return { state, view, writes, sent, lookups, showAttachment };
+  return { client, state, view, writes, sent, accepted, lookups, showAttachment };
 }
 
 const hash = "b".repeat(64);
@@ -312,9 +316,8 @@ it("retires a refused stale question even if the transcript read still contains 
 });
 
 it("only reads the original answer key across a lost response, reload and delayed acceptance", async () => {
-  const { view, state, sent, lookups, writes } = setup();
-  state.lost = true;
-  state.found = false;
+  const { view, state, sent, accepted, lookups, writes } = setup();
+  state.disconnectBeforeAcceptance = true;
   const panel = render(view());
   const option = await choose();
   change("明确收束");
@@ -325,7 +328,7 @@ it("only reads the original answer key across a lost response, reload and delaye
   render(view());
   const refresh = await screen.findByRole("button", { name: "重新读取本次回执" });
   expect(editor()).toHaveValue("明确收束");
-  state.found = true;
+  accepted.push(sent[0]); // The original request reaches admission after the missing read.
   fireEvent.click(refresh);
   await screen.findByText("已答复 1");
   await waitFor(() => expect(button("发送给导演")).toBeEnabled());
@@ -333,6 +336,106 @@ it("only reads the original answer key across a lost response, reload and delaye
   expect(lookups.length).toBeGreaterThan(1);
   expect(new Set(lookups)).toEqual(new Set([sent[0].request_key]));
   expect(writes).toEqual([path]);
+});
+
+it("explicitly replays an unaccepted answer after reload and repeated missing receipts", async () => {
+  const attachment = attachments[1];
+  const { client, view, state, sent, accepted, lookups, writes, showAttachment } =
+    setup(attachment);
+  state.disconnectBeforeAcceptance = true;
+  const panel = render(view());
+  const choice = await choose();
+  change("继续修改的草稿");
+  fireEvent.click(choice);
+  await screen.findByRole("button", { name: "重试原回答" });
+  expect(accepted).toEqual([]);
+
+  panel.unmount();
+  client.clear();
+  render(view());
+  await screen.findByRole("button", { name: "重试原回答" });
+  for (let i = 0; i < 2; i++) {
+    const reads = lookups.length;
+    await act(async () => {
+      fireEvent.click(button("重新读取本次回执"));
+    });
+    expect(lookups.length).toBeGreaterThan(reads);
+    await screen.findByRole("button", { name: "重试原回答" });
+  }
+  expect(writes).toEqual([path]);
+  expect(button("发送给导演")).toBeDisabled();
+  expect(await choose()).toBeDisabled();
+  change("重连后改过的草稿");
+  const changedOffset = new Date().getTimezoneOffset() + 60;
+  vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(changedOffset);
+  state.disconnectBeforeAcceptance = false;
+  const resend = button("重试原回答");
+  act(() => {
+    resend.click();
+    resend.click();
+  });
+  await screen.findByText("已答复 1");
+  await waitFor(() => expect(button("发送给导演")).toBeEnabled());
+  expect(writes).toEqual([path, path]);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(accepted).toEqual([sent[0]]);
+  expect(new Set(lookups)).toEqual(new Set([sent[0].request_key]));
+  expect(editor()).toHaveValue("重连后改过的草稿");
+  expect(screen.getByText(attachment.label)).toBeVisible();
+  expect(showAttachment).not.toHaveBeenCalled();
+});
+
+it("keeps an unresolved answer scoped and pending when a replay cannot reach the POST", async () => {
+  const { view, state, sent, accepted, writes } = setup();
+  state.disconnectBeforeAcceptance = true;
+  const panel = render(view());
+  const choice = await choose();
+  change("原项目的草稿");
+  fireEvent.click(choice);
+  await screen.findByRole("button", { name: "重试原回答" });
+
+  for (const target of [shot("6"), shot("5", "2", 5)]) {
+    panel.rerender(view(target));
+    expect(screen.queryByRole("button", { name: "重试原回答" })).toBeNull();
+    expect(button("发送给导演")).toBeDisabled();
+  }
+  panel.rerender(view(shot("6"), "another-project"));
+  expect(screen.queryByRole("button", { name: "重试原回答" })).toBeNull();
+  panel.rerender(view());
+  await screen.findByRole("button", { name: "重试原回答" });
+  expect(editor()).toHaveValue("原项目的草稿");
+  state.lookupError = true;
+  fireEvent.click(button("重新读取本次回执"));
+  await screen.findByText(/暂未确认本次消息的处理状态/);
+  expect(screen.queryByRole("button", { name: "重试原回答" })).toBeNull();
+
+  state.lookupError = false;
+  fireEvent.click(button("重新读取本次回执"));
+  state.disconnected = true;
+  fireEvent.click(await screen.findByRole("button", { name: "重试原回答" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("原回答仍待核对");
+  expect(button("发送给导演")).toBeDisabled();
+  expect(await choose()).toBeDisabled();
+  expect(editor()).toHaveValue("原项目的草稿");
+  expect(writes).toEqual([path]);
+  expect(sent).toHaveLength(1);
+  expect(accepted).toEqual([]);
+});
+
+it("reuses an acceptance that becomes durable after a missing receipt", async () => {
+  const { view, state, sent, accepted, writes } = setup();
+  state.disconnectBeforeAcceptance = true;
+  render(view());
+  fireEvent.click(await choose());
+  const resend = await screen.findByRole("button", { name: "重试原回答" });
+  accepted.push(sent[0]); // The original admission wins the race with the replay.
+  state.disconnectBeforeAcceptance = false;
+  fireEvent.click(resend);
+  await screen.findByText("已答复 1");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "重试原回答" })).toBeNull());
+  expect(writes).toEqual([path, path]);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(accepted).toEqual([sent[0]]);
 });
 
 it("sends one explicit reference per ordinary message from the main composer", async () => {
