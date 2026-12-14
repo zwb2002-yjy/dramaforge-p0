@@ -271,7 +271,7 @@ async def require_film_materials_page(
 async def require_material_reads(
     session: AsyncSession, *, project: Project, actor_id: UUID, reads: tuple[MaterialRead, ...],
     external: bool,
-) -> None:
+) -> tuple[FilmMaterialsRead, ...]:
     """Check only the members actually sent. A new, unrelated asset is not a revocation."""
     from app.director.agent_audit import result_fingerprint
     from app.director.assistant_models import DirectorToolCall
@@ -317,6 +317,7 @@ async def require_material_reads(
         for page in pages:
             if digest([current[digest(item)] for item in page.items]) != page.page_hash:
                 raise PageChanged
+        return tuple(pages)
     except (KeyError, PageChanged, ValidationError) as exc:
         raise ValidationAppError(
             "素材内容或许可已变化，请重新读取。", details={"code": "CONTEXT_STALE"},

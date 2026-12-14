@@ -39,6 +39,7 @@ from app.director.asset_sources import require_asset_reads
 from app.director.film_materials import require_material_reads
 from app.director.library_citations import validate_library_references
 from app.director.master_run_models import DirectorMasterRunPlan
+from app.director.material_context_sources import freeze_material_context_sources
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
@@ -418,6 +419,10 @@ async def freeze_media_context_sources(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
         library_uses=uses | {"research"}, frozen_render=purpose == "render",
     )
+    grants.extend(await freeze_material_context_sources(
+        session, project=project, actor_id=actor_id, reads=basis.material_reads,
+        uses=uses, offset=len(grants),
+    ))
     if basis.library_refs or basis.asset_reads:
         origin_ids = ({ref.origin_turn_id for ref in basis.library_refs}
                       | {ref.origin_turn_id for ref in basis.asset_reads})

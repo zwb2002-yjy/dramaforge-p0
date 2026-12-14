@@ -25,7 +25,12 @@ from app.director.agent_history import load_agent_history
 from app.director.agent_paging import digest, encoded
 from app.director.agent_proposals import DeliveryPlanProposalInput
 from app.director.agent_source_basis import MaterialRead
-from app.director.agent_sources import AgentSourceBasis, merge_source_bases, require_source_basis
+from app.director.agent_sources import (
+    AgentSourceBasis,
+    freeze_media_context_sources,
+    merge_source_bases,
+    require_source_basis,
+)
 from app.director.agent_tools import ToolExecutor, _Definition
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.film_materials import require_film_materials_page
@@ -603,3 +608,38 @@ async def test_history_cross_group_cursor_keeps_prior_windows_across_empty_pages
         await session.commit()
     denied = await _read(w, args, name=HISTORY)
     assert denied.error.code == "ContextStale" and denied.data is None
+
+
+@pytest.mark.parametrize("catalog", ["private", "public"])
+async def test_material_page_freezes_render_grants_without_external_permission(planning, catalog):
+    w = planning
+    if catalog == "private":
+        await _private(w, 1)
+    else:
+        await _public(w)
+    page = await _journal(w, {"limit": 1}, 1)
+    source = page["items"][0]["source"]
+    async with w.factory() as session:
+        row = await session.scalar(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == w.context.turn_id,
+        ))
+        receipt = MaterialRead(
+            origin_turn_id=w.context.turn_id, call_id=row.call_id,
+            result_hash=row.result["result_hash"],
+        )
+        [grant] = await freeze_media_context_sources(
+            session, basis=AgentSourceBasis(material_reads=(receipt,)),
+            project=await session.get(Project, w.context.project_id),
+            actor_id=w.context.actor_id, thread_id=w.context.thread_id, purpose="render",
+        )
+        assert grant.origin_turn_id == receipt.origin_turn_id
+        assert grant.origin_snapshot_hash == receipt.result_hash
+        assert grant.source_revisions and grant.artifact_id
+        if catalog == "private":
+            ref = await session.get(
+                AssetVersionReference, UUID(source["asset_version_reference_id"]),
+            )
+            assert grant.artifact_id == ref.artifact_id and grant.access is None
+        else:
+            assert str(grant.access.public_asset_link_id) == source["public_asset_link_id"]
+            assert str(grant.access.publication_item_id) == source["publication_item_id"]
