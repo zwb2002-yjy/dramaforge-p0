@@ -95,7 +95,7 @@ LLM management uses the owned workspace connection surface; writes require CSRF:
 
 | Method | Workspace-relative path | Contract |
 |---|---|---|
-| POST | `/provider-connections/gateway` | `GatewayModelWrite`; one durable request ID, upstream model ID/URL/Key; returns a non-secret connection reference |
+| POST | `/provider-connections/gateway` | `GatewayModelWrite` binds a durable request ID and upstream model ID/URL/Key. `parallel_calls` defaults to false and requires a tools contract. Returns a non-secret connection reference |
 | PUT | `/provider-connections/{id}/gateway` | New immutable target version; old references remain readable |
 | PUT | `/provider-connections/{id}/gateway/credential` | `GatewayKeyWrite`; same model/alias, new upstream Key revision |
 | POST | `/provider-connections/{id}/gateway/reconcile` | Read back exact Proxy deployment ID; never repeats submission |

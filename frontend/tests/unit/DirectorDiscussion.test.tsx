@@ -56,6 +56,7 @@ function setup(attachment: StudioAttachment | null = null) {
   const lookups: string[] = [];
   const showAttachment = vi.fn();
   const state = {
+    disconnected: false,
     lost: false,
     found: true,
     stale: false,
@@ -97,7 +98,10 @@ function setup(attachment: StudioAttachment | null = null) {
       const route = url.pathname;
       if (init?.method && init.method !== "GET") writes.push(route);
       if (route.endsWith("/auth/me")) return Response.json({ id: "owner" });
-      if (route.endsWith("/auth/csrf")) return Response.json({ csrf_token: "csrf" });
+      if (route.endsWith("/auth/csrf")) {
+        if (state.disconnected) throw new TypeError("server unreachable");
+        return Response.json({ csrf_token: "csrf" });
+      }
       if (!route.includes(projectId)) return Response.json(null);
       if (route.endsWith("/threads")) return Response.json(ref);
       if (route.endsWith(`/threads/${threadId}`)) {
@@ -501,19 +505,31 @@ it("localizes unconfirmed scope and changed exception parents without offering s
 });
 
 it("does not queue an offline choice for automatic delivery after reconnect", async () => {
-  const { view, writes } = setup();
+  const { view, writes, state } = setup();
   render(view());
   const choice = await choose();
   const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  state.disconnected = true;
   change("继续修改的草稿");
   fireEvent.click(choice);
-  expect(screen.getByRole("alert")).toHaveTextContent("回答尚未发送");
+  expect(await screen.findByRole("alert")).toHaveTextContent("回答尚未发送");
+  state.disconnected = false;
   online.mockRestore();
   await act(async () => {
     window.dispatchEvent(new Event("online"));
   });
   expect(writes).toEqual([]);
   expect(editor()).toHaveValue("继续修改的草稿");
+});
+
+it("can answer on a reachable local installation without internet access", async () => {
+  const { view, writes } = setup();
+  render(view());
+  const choice = await choose();
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  fireEvent.click(choice);
+  await screen.findByText("已答复 1");
+  expect(writes).toEqual([path]);
 });
 
 it("cannot settle an old project's choice into the new project's composer", async () => {

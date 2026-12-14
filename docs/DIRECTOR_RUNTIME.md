@@ -66,6 +66,10 @@ read-only discussion. The original draft and attachments stay in place. A succes
 proposal stops at the review gate. Other discussion reads can continue. Apply, Save, Formal selection and Export stay
 explicit actions and are never offered as a choice.
 
+The server verifies the originating invocation, selected notes, personal skill and permissions
+before accepting a choice. Its source references stay attached even when the question falls
+outside the retained history. A repeated request key returns the original admission.
+
 A connection that explicitly supports image input can replay visual attachments from the
 three most recent complete turns in the active history window. The original user message
 carries the image, rebuilt from the exact source and transform frozen on that turn.
@@ -127,10 +131,31 @@ source reads keep room for their structured results. Library reads have a longer
 timeout within the turn deadline. Tool result limits and timeouts from existing turns stay
 bound to the original tool snapshot.
 
+`film_materials_list` pages through eligible private references and linked public members.
+`knowledge_read_chunk`, `knowledge_search`, `project_reference_list` and `director_history_read`
+can continue a bounded selection. Follow `next_cursor` with the original arguments. A changed
+scope, query, revision or authorization invalidates the cursor. Follow `next_offset_groups`
+only after finishing the current history range. Long passages carry their citation and
+character range. Receipts include the exact page, and the byte budget includes the envelope.
+The original search ranking is reused without sending another embedding query.
+
+Material pages expose eligible source pointers and descriptive metadata. They do not grant
+access to media bytes. The journal links each page to its turn and result hash. Later prompts
+and checkpoints check the actual members and current grants, including external processing
+where applicable. A checkpoint drops changed story reads even for hand-written shots.
+
+Parallel tool calls require an explicit declaration on the accepted connection and a frozen
+read-only tool set. Project discussions can run up to three independent inventory reads at
+once, each in its own session. Results return in request order. Mixed calls, repeated arguments,
+scoped reads and production planning run sequentially. The model may issue one call at a time.
+
 ## Live conversation
 
 The worker coalesces public answer deltas over 200 ms and publishes them to the authenticated
 workspace SSE connection. The API filters Director updates by actor and current project access.
+Answers that depend on revocable sources, inherited notes or a personal skill stay out of
+the live stream and Redis replay until the authorized transcript is committed. Operation
+progress and first-token timing remain available while the worker checks the answer.
 The browser reconciles the scoped live snapshot on reconnect and displays the committed
 transcript once the turn settles. Redis projections expire and do not change turn state.
 The workspace stream invalidates the scoped turn, goal and final film queries when durable

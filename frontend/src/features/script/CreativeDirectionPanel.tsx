@@ -885,6 +885,9 @@ function ProjectDiscussion({
   });
 
   const send = useMutation({
+    // Local installations can be reachable even when the browser reports no internet.
+    // Check CSRF immediately and never queue a write for a later reconnect.
+    networkMode: "always",
     retry: false,
     mutationFn: async ({ input, reuseKey }: { input: ConversationInput; reuseKey?: string }) => {
       const opened = threadId ? null : await openProjectDirectorThread(projectId);
@@ -992,6 +995,10 @@ function ProjectDiscussion({
         return;
       }
       const code = agentErrorCode(cause) ?? "";
+      if (input.question_message_id && rejected && code === "DIRECTOR_AGENT_CSRF_UNAVAILABLE") {
+        setError("无法连接到工作台，回答尚未发送。请恢复连接后重新选择。");
+        return;
+      }
       if (rejected && input.intent === "revise_goal" && cause.status === 409) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
         composerInput.current?.focus();
@@ -1326,10 +1333,6 @@ function ProjectDiscussion({
       threadId,
     ]);
     if (cached?.messages.at(-1)?.id !== id) return;
-    if (navigator.onLine === false) {
-      setError("网络已断开，回答尚未发送。请联网后重新选择。");
-      return;
-    }
     submitLock.current = true;
     followLatest.current = true;
     setModelSetup(false);

@@ -6,6 +6,8 @@
 - **图片、视频与配音**。先选择服务协议，填写服务地址和认证方式，再读取远端模型目录。支持手填 ID 的协议也可填写精确模型名。把该模型与相应的本地合同绑定，在项目里为关键帧、视频或配音选定具体绑定。通用 Images 使用 `openai_images_v2`，通用 WAV 配音使用 `openai_speech_v1`。
 - **凭据**。需要认证的连接应保存工作区自己的密钥。只有明确支持匿名访问的协议才可选无认证。出站访问按连接目的地和资料权限校验。日志、诊断及共享证据应仅使用脱敏字段。
 
+工具协作连接可单独声明 `parallel_calls`，默认关闭。只有确认上游支持工具调用、结果回传和并行调用时才启用。切换到纯文本会清除声明，变更能力需重新填写 Key 并创建连接版本。登记或核验配置不能证明真实模型会并行选择工具。运行时按受理版本和本轮授权的工具集决定是否允许并发，具体范围见 [Director Runtime](DIRECTOR_RUNTIME.md)。
+
 资料库默认使用离线全文检索。语义检索可配置已登记为 embedding 的 LiteLLM 部署，
 在同一 `.env` 设置 `LITELLM_EMBEDDING_MODEL`、`LITELLM_EMBEDDING_REVISION`、
 `LITELLM_EMBEDDING_DIMENSIONS` 和 `LITELLM_EMBEDDING_LOCATION`。工作台复用现有受限
