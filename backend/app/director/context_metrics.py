@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
@@ -70,9 +72,11 @@ def _message_bucket(message: TextMessage, *, historical: bool) -> str:
 
 def _prompt_buckets(
     messages: list[TextMessage], tools: Sequence[dict[str, Any]],
+    required_user_groups: int,
 ) -> dict[str, int]:
     buckets = dict.fromkeys(_BUCKETS, 0)
-    current = max(index for index, message in enumerate(messages) if message.role == "user")
+    users = [index for index, message in enumerate(messages) if message.role == "user"]
+    current = users[-required_user_groups]
     for index, message in enumerate(messages):
         bucket = _message_bucket(message, historical=index < current)
         buckets[bucket] += _wire_bytes(openai_chat_message(message))
@@ -86,6 +90,19 @@ def _prompt_buckets(
     return buckets
 
 
+def _text_type(messages: list[TextMessage], required_user_groups: int) -> str:
+    # Classify the user's request, without the English instructions or the tool schema.
+    if any(message.media_parts for message in messages):
+        return "multimodal"
+    users = [message.content or "" for message in messages if message.role == "user"]
+    content = "".join(users[-required_user_groups:])
+    han = re.search(r"[\u3400-\u9fff]", content)
+    latin = re.search(r"[a-zA-Z]", content)
+    if han and latin:
+        return "mixed"
+    return "han" if han else "latin" if latin else "other"
+
+
 def measure_context(
     *,
     step: int,
@@ -97,20 +114,42 @@ def measure_context(
     omitted_history_groups: int,
     window_omitted_groups: int | None,
     tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
+    required_user_groups: int = 1,
+    prompt_version: str | None = None,
+    model_identity: str | None = None,
+    omission_reasons: Sequence[str] = (),
+    directory_bytes: int = 0,
 ) -> dict[str, object]:
-    buckets = _prompt_buckets(messages, tools)
+    buckets = _prompt_buckets(messages, tools, required_user_groups)
     prompt_bytes = sum(buckets.values())
-    after = 4 + estimated_tokens(prompt_bytes, tokens_per_byte)
+    text_type = _text_type(messages, required_user_groups)
+    # PNG wire bytes have no reliable conversion to visual tokens. Preserve the
+    # preflight and reported usage, but exclude images from text error histograms.
+    after = (
+        None if text_type == "multimodal" else 4 + estimated_tokens(prompt_bytes, tokens_per_byte)
+    )
     before = after
     if original_messages is not None:
-        before = 4 + estimated_tokens(
-            sum(_prompt_buckets(original_messages, tools).values()), tokens_per_byte,
-        )
+        before = None
+        if not any(row.media_parts for row in original_messages):
+            earlier = _prompt_buckets(original_messages, tools, required_user_groups)
+            before = 4 + estimated_tokens(sum(earlier.values()), tokens_per_byte)
+    schema = json.dumps(tools, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    reasons = list(omission_reasons)
+    if window_omitted_groups and "history_window" not in reasons:
+        reasons.append("history_window")
     bucket_tokens = {
-        name: estimated_tokens(count, tokens_per_byte) for name, count in buckets.items()
+        name: estimated_tokens(count, tokens_per_byte) if after is not None else None
+        for name, count in buckets.items()
     }
     return {
         "step": step,
+        "model_identity": model_identity,
+        "text_type": text_type,
+        "prompt_version": prompt_version,
+        "tools_count": len(tools),
+        "tools_digest": hashlib.sha256(schema.encode()).hexdigest(),
+        "tools_schema_share": buckets["tools_schema"] / prompt_bytes,
         "window_tokens": budget.context_window_tokens if budget is not None else None,
         "reserved_output_tokens": budget.reserved_output_tokens if budget is not None else None,
         "estimated_prompt_tokens": after,
@@ -126,6 +165,8 @@ def measure_context(
         "compaction": {
             "before": before, "after": after, "boundary": omitted_history_groups,
             "window_omitted_groups": window_omitted_groups,
+            "omission_reasons": reasons,
+            "directory_bytes": directory_bytes,
         },
     }
 
@@ -140,10 +181,14 @@ def context_with_usage(
     prompt = _token_count(usage.get("prompt_tokens"))
     completion = _token_count(usage.get("completion_tokens"))
     window = _token_count(measured.get("window_tokens"))
+    estimate = _token_count(measured.get("estimated_prompt_tokens"))
     return {
         **measured,
         "prompt_tokens": prompt,
         "completion_tokens": completion,
+        "prompt_token_error": (
+            estimate - prompt if estimate is not None and prompt is not None else None
+        ),
         "utilization": prompt / window if prompt is not None and window else None,
     }
 

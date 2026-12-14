@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -20,6 +20,7 @@ from app.director.agent_budget import (
     estimated_input_limit,
     planned_context_bytes,
 )
+from app.director.agent_context import DIRECTOR_PROMPT_VERSION
 from app.director.agent_contracts import AgentRequest, AgentUIContext, SelectedReference
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_facts import (
@@ -118,6 +119,15 @@ Respond in the user's language.
 """
 
 
+def _admission_clock(admitted_at: datetime, offset: int | None) -> dict[str, object]:
+    instant = utc(admitted_at).astimezone(UTC)
+    clock: dict[str, object] = {"now": instant.isoformat()}
+    if offset is not None:
+        clock["utc_offset_minutes"] = offset
+        clock["local_date"] = (instant + timedelta(minutes=offset)).date().isoformat()
+    return clock
+
+
 class ContextAssembler:
     def __init__(
         self,
@@ -144,8 +154,15 @@ class ContextAssembler:
         deadline: datetime | None,
         model: ResolvedAgentTextModel | None = None,
         discussion: bool = False,
+        admitted_at: datetime | None = None,
     ) -> tuple[ResolvedAgentTextModel, dict[str, object], AgentHistory]:
         thread_id = thread.id
+        # A deferred supplement can start on a different day from the original request.
+        if admitted_at is None and request.predecessor_turn_id is not None:
+            queued = await session.get(DirectorTurn, turn_id)
+            if queued is not None:
+                admitted_at = queued.created_at
+        admitted_at = utc(admitted_at or datetime.now(UTC)).astimezone(UTC)
         try:
             model = model or await resolve_agent_text_model(session, project=project)
         except AppError as exc:
@@ -250,6 +267,7 @@ class ContextAssembler:
         input_limit = estimated_input_limit(model_budget)
         calibration = await sample_context_calibration(
             session, project_id=self._sessions.project_id, model_resolution=model.resolution,
+            admitted_at=admitted_at,
         )
         tokens_per_byte = (
             DEFAULT_TOKENS_PER_BYTE if calibration is None else calibration.tokens_per_byte
@@ -280,10 +298,8 @@ class ContextAssembler:
         )
         snapshot: dict[str, object] = {
             "intent": request.intent,
-            # Frozen with the request: a replay or resume reads the same "today".
-            "now": datetime.now(UTC).replace(microsecond=0).isoformat(),
-            **({"utc_offset_minutes": request.utc_offset_minutes}
-               if request.utc_offset_minutes is not None else {}),
+            "prompt_version": DIRECTOR_PROMPT_VERSION,
+            **_admission_clock(admitted_at, request.utc_offset_minutes),
             **({PERSONAL_SKILL_VERSION: skill.version}
                if skill and skill.status == "active" else {}),
             **({"context_input_limit": input_limit} if input_limit is not None else {}),
@@ -489,6 +505,9 @@ class ContextAssembler:
         assert turn.thread_id is not None
         message = await self._sessions.user_message(session, turn)
         snapshot = turn.intent_snapshot or {}
+        version = snapshot.get("prompt_version")
+        if version is not None and version != DIRECTOR_PROMPT_VERSION:
+            raise AgentHalt("context_stale")
         skills = snapshot.get("skills")
         creative_state = snapshot.get("creative_state")
         project = await self._sessions.reader(session).project()
@@ -516,6 +535,7 @@ class ContextAssembler:
         time_context = {
             **({"now": snapshot["now"]} if isinstance(snapshot.get("now"), str) else {}),
             **({"utc_offset_minutes": offset} if type(offset) is int else {}),
+            **({"local_date": snapshot["local_date"]} if "local_date" in snapshot else {}),
             **(
                 {
                     "history_range": {
@@ -533,6 +553,8 @@ class ContextAssembler:
                 "The user's clock is utc_offset_minutes ahead of UTC: read today, "
                 "tomorrow and other relative dates in that clock."
             ] if "utc_offset_minutes" in time_context else []),
+            *(["local_date is the user's date when this request was accepted."]
+              if "local_date" in time_context else []),
             *([
                 "history_range gives when the retained earlier turns of this conversation "
                 "happened; a history_search hit carries the time of its own turn."
@@ -581,6 +603,7 @@ class ContextAssembler:
                     content=json.dumps(
                         {
                             "recorded_facts": facts,
+                            **({"prompt_version": version} if version is not None else {}),
                             "instruction": "These read-only snapshots grant no actions. "
                             "Read current goal state and receipts before describing progress.",
                         },

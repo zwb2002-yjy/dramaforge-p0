@@ -64,7 +64,8 @@ def frozen_calibration(snapshot: dict[str, object]) -> ContextCalibration | None
     tokens, byte_count, samples = raw.get("tokens"), raw.get("bytes"), raw.get("samples")
     if (
         type(tokens) is not int or type(byte_count) is not int or type(samples) is not int
-        or tokens <= 0 or byte_count <= 0 or samples < CALIBRATION_MIN_SAMPLES
+        or tokens <= 0 or byte_count <= 0
+        or not CALIBRATION_MIN_SAMPLES <= samples <= CALIBRATION_SAMPLE_LIMIT
     ):
         return None
     return ContextCalibration(tokens, byte_count, samples)

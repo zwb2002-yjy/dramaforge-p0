@@ -26,6 +26,7 @@ from app.director.agent_budget import (
     frozen_tokens_per_byte,
 )
 from app.director.agent_context import (
+    DIRECTOR_PROMPT_VERSION,
     AgentContext,
     fit_agent_context,
     next_omission_after_limit,
@@ -42,6 +43,7 @@ from app.director.agent_sources import (
     merge_source_bases,
     read_source_basis,
 )
+from app.director.context_calibration import model_identity
 from app.director.context_metrics import (
     DirectorUsageRead,
     context_with_usage,
@@ -175,6 +177,7 @@ class AgentModelCalls:
         # The strict proxy count runs outside the transaction. Rebuild every admission
         # check and prove the counted and rebuilt requests match before submission.
         checked: PreparedAgentTextRequest | None = None
+        counted_requests: set[str] = set()
         minimum_omitted_history_groups = 0
         for _attempt in range(_MAX_CONTEXT_PREFLIGHTS):
             outcome = await self._model_call_pass(
@@ -190,6 +193,13 @@ class AgentModelCalls:
                     outcome, model=model, prepared=prepared, lease=lease,
                     turn_id=turn_id, tools=tools, on_answer_delta=on_answer_delta, stream=stream,
                 )
+            identity = outcome.prepared_request.wire_identity()
+            if (
+                identity in counted_requests
+                or outcome.projected.omitted_history_groups < minimum_omitted_history_groups
+            ):
+                raise AgentHalt("context_limit")
+            counted_requests.add(identity)
             try:
                 outcome.prepared_request.context_budget_receipt = (
                     await model.preflight_context(outcome.prepared_request)
@@ -234,6 +244,8 @@ class AgentModelCalls:
                     if preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
                     else preflight_code
                 ) from exc
+            if outcome.prepared_request.wire_identity() != identity:
+                raise AgentHalt("context_stale")
             checked = outcome.prepared_request
         raise AgentHalt("context_limit")
 
@@ -328,8 +340,9 @@ class AgentModelCalls:
             )
             messages = list(projected.messages)
             project = await self._sessions.reader(session).project()
+            identity = model_identity(turn.model_resolution)
             if isinstance(model, ResolvedAgentTextModel):
-                if model.resolution != turn.model_resolution:
+                if model_identity(model.resolution) != identity:
                     raise AgentHalt("context_stale")
                 try:
                     await model.validate_current(session, project=project)
@@ -458,6 +471,7 @@ class AgentModelCalls:
                 origin: tuple(frame.png for _, frame in frames)
                 for origin, frames in replayed.items()
             }
+            version = turn.intent_snapshot.get("prompt_version")
             if isinstance(model, ResolvedAgentTextModel):
                 prepared_request = model.prepare_request(
                     messages=messages, tools=tools, images=images, history_images=history_images,
@@ -468,6 +482,9 @@ class AgentModelCalls:
                         ordinary_chat and strict and not history_images
                     ),
                 )
+                if images and version == DIRECTOR_PROMPT_VERSION:
+                    # Current attachments, like replayed ones, must bind the counted bytes.
+                    prepared_request.bind_media_identity = True
                 if strict and not restore_projection:
                     if checked is None:
                         return _PreflightRequested(
@@ -531,7 +548,7 @@ class AgentModelCalls:
             ):
                 raise AgentHalt("unknown_submission")
             uncompressed = None
-            if projected.omitted_history_groups:
+            if projected.omitted_history_groups or projected.directory_bytes:
                 original = list(projected.original_messages)
                 if isinstance(model, ResolvedAgentTextModel):
                     uncompressed = model.prepare_request(
@@ -559,6 +576,13 @@ class AgentModelCalls:
                 omitted_history_groups=projected.omitted_history_groups,
                 window_omitted_groups=window_omissions if type(window_omissions) is int else None,
                 tokens_per_byte=tokens_per_byte,
+                required_user_groups=projected.required_user_groups,
+                prompt_version=(
+                    DIRECTOR_PROMPT_VERSION if version == DIRECTOR_PROMPT_VERSION else None
+                ),
+                model_identity=identity,
+                omission_reasons=projected.omission_reasons,
+                directory_bytes=projected.directory_bytes,
             )
             invocation.response_summary = {
                 **invocation.response_summary, "context_metrics": measured,
@@ -731,6 +755,12 @@ class AgentModelCalls:
                 reported_cost=response.reported_cost,
             )
             _record_first_answer(invocation, ttfb_ms)
+            measured = invocation.response_summary.get("context_metrics")
+            if isinstance(measured, dict):
+                invocation.response_summary = {
+                    **invocation.response_summary,
+                    "context_metrics": context_with_usage(measured, invocation.token_usage),
+                }
             await session.commit()
         try:
             async with self._sessions.transaction() as session:
@@ -763,7 +793,7 @@ class AgentModelCalls:
         passes: list[tuple[int, dict[str, object]]] = []
         for invocation in invocations:
             for key, value in invocation.token_usage.items():
-                if isinstance(value, int) and not isinstance(value, bool):
+                if type(value) is int and value >= 0:
                     usage[key] = usage.get(key, 0) + value
             measures = invocation.response_summary.get("context_metrics")
             if isinstance(measures, dict):

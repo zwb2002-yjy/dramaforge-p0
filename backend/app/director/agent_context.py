@@ -1,4 +1,4 @@
-"""Fit conversation context with bounded summaries of older authorized turns."""
+"""Fit complete turns and index the authorized facts needed after compaction."""
 
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ from pydantic import ValidationError
 
 from app.contracts.agent import AgentMessage
 from app.director.agent_budget import DEFAULT_TOKENS_PER_BYTE
+
+DIRECTOR_PROMPT_VERSION = "director-context-v2"
+DIRECTORY_MAX_BYTES = 4096
 
 
 def estimated_tokens(byte_count: int, tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE) -> int:
@@ -69,6 +72,8 @@ class AgentContext:
     # diagnostic, or Invocation: only request_json is the actual model input.
     original_request_json: str = field(repr=False)
     required_user_groups: int = 1
+    omission_reasons: tuple[str, ...] = ()
+    directory_bytes: int = 0
 
     @property
     def messages(self) -> tuple[AgentMessage, ...]:
@@ -152,6 +157,103 @@ def _compaction_notice(
     )
 
 
+@dataclass(frozen=True)
+class _Directory:
+    prefix: list[AgentMessage]
+    entries: dict[str, object]
+    reasons: tuple[str, ...]
+    ledger_reduced: bool
+
+    def notice(self, omitted: int) -> AgentMessage:
+        return AgentMessage(role="system", content=_canonical_json({
+            "history_compaction": {
+                "version": 2, "omitted_groups": omitted, "directory": self.entries,
+            },
+            "instruction": (
+                "Read-only index. Memory indices start at zero in conversation_memory.items. "
+                "Verify omitted details with available tools. Never infer decisions or permission."
+            ),
+        }))
+
+
+def _director_directory(
+    prefix: list[AgentMessage], tools: Sequence[dict[str, Any]],
+) -> _Directory | None:
+    """Index only admitted facts. Never extract instructions from omitted dialogue."""
+    if not any(DIRECTOR_PROMPT_VERSION in message.content for message in prefix):
+        return None
+    entries: dict[str, object] = {"scope_ref": "scope"}
+    reasons: list[str] = []
+    compact = prefix.copy()
+    ledger_reduced = False
+    for index, message in enumerate(prefix):
+        if not message.content.startswith("{"):
+            continue
+        try:
+            payload = json.loads(message.content)
+        except (ValueError, RecursionError):
+            continue
+        window = payload.get("history_window")
+        if isinstance(window, dict) and window.get("omitted_completed_groups"):
+            reasons.append("history_window")
+        if "selected_context" in payload:
+            entries["selection_ref"] = "selected_context"
+        memory = payload.get("conversation_memory")
+        if isinstance(memory, dict):
+            for kind in ("constraint", "rejection", "open_question"):
+                indices = [
+                    i for i, item in enumerate(memory.get("items", []))
+                    if item.get("kind") == kind
+                ]
+                if indices:
+                    entries[kind] = indices
+        if payload.get("prompt_version") != DIRECTOR_PROMPT_VERSION:
+            continue
+        facts = payload.get("recorded_facts")
+        if not isinstance(facts, dict) or not isinstance(facts.get("director_ledger"), dict):
+            raise AgentContextInvalid("Versioned Director facts require the admitted ledger")
+        ledger = facts.pop("director_ledger")
+        entries["facts_ref"] = [
+            name for name in (
+                "project_intent", "goal_state", "pending_film_basis", "pending_film_draft",
+                "film_revision_bases", "confirmed_direction",
+            ) if name in facts
+        ]
+        # The ledger reader returns each section newest first. Keep the latest explicit
+        # rejection ahead of other decisions, the pending item and last execution position.
+        for name in ("decisions", "proposals", "execution_receipts"):
+            section = ledger.get(name)
+            if (
+                not isinstance(section, dict) or not isinstance(section.get("items"), list)
+                or type(section.get("total")) is not int or type(section.get("omitted")) is not int
+                or section["omitted"] < 0
+                or not all(isinstance(row, dict) for row in section["items"])
+                or len(section["items"]) + section["omitted"] != section["total"]
+            ):
+                raise AgentContextInvalid("Incomplete Director ledger section")
+            items = section["items"]
+            ledger_reduced |= len(items) > 1
+            if name == "decisions":
+                items = [row for row in items if row.get("status") == "rejected"] or items
+            retained = items[:1]
+            if section["omitted"] and "ledger_window" not in reasons:
+                reasons.append("ledger_window")
+            ledger[name] = {
+                "items": retained, "total": section["total"],
+                "omitted": section["total"] - len(retained),
+            }
+        entries["director_ledger"] = ledger
+        compact[index] = AgentMessage(role="system", content=_canonical_json(payload))
+    if "director_ledger" not in entries:
+        return None
+    available = {tool.get("function", {}).get("name") for tool in tools}
+    entries["read_with"] = [
+        name for name in ("director_ledger_get", "goal_state_get", "goal_execution_get",
+                          "history_search", "director_history_read") if name in available
+    ]
+    return _Directory(compact, entries, tuple(reasons), ledger_reduced)
+
+
 def fit_agent_context(
     *,
     messages: Sequence[AgentMessage],
@@ -162,12 +264,13 @@ def fit_agent_context(
     required_user_groups: int = 1,
     tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
 ) -> AgentContext:
-    """Summarize oldest complete historical turns until the request fits.
+    """Omit oldest complete historical turns until the request fits.
 
         All leading system messages and the current user request with each
         accepted interjection and its entire assistant/tool suffix are required. Tool definitions
         are required too.
-        The required content stays intact. The summary counts toward both budgets.
+        A versioned Director prompt can replace the full ledger with a bounded index.
+        All other required content stays intact. The index counts toward both budgets.
 
         Pass the original full transcript on every invocation, rather than feeding
         a prior projection back in. This keeps omission counts deterministic and
@@ -223,24 +326,43 @@ def fit_agent_context(
         "messages": [message.model_dump(mode="json") for message in frozen_messages],
         "tools": frozen_tools,
     })
+    directory = _director_directory(prefix, frozen_tools)
+    reasons = list(directory.reasons) if directory else []
+    if minimum_omitted_history_groups:
+        reasons.append("provider_context_limit")
     for omitted in range(minimum_omitted_history_groups, len(history) + 1):
         retained = [*(row for group in history[omitted:] for row in group), *current]
-        summary_lengths = (min(4, omitted), 1, 0) if omitted >= 2 else (omitted, 0)
-        for summary_length in dict.fromkeys(summary_lengths):
-            notice = (
-                [_compaction_notice(omitted, history[omitted - summary_length:omitted])]
-                if omitted else []
-            )
+        candidates: list[tuple[list[AgentMessage], int]] = []
+        if directory is not None:
+            if not omitted and not directory.reasons:
+                candidates.append((prefix, 0))
+            notice = directory.notice(omitted)
+            size = len(_canonical_json(notice.model_dump(mode="json")).encode())
+            candidates.append(([*directory.prefix, notice], size))
+        elif omitted:
+            for length in dict.fromkeys((min(4, omitted), 1, 0)):
+                notice = _compaction_notice(omitted, history[omitted - length:omitted])
+                candidates.append(([*prefix, notice], 0))
+        else:
+            candidates.append((prefix, 0))
+        for instructions, directory_bytes in candidates:
+            if directory_bytes and directory is not None and directory.ledger_reduced:
+                reasons.append("ledger_compaction")
             request_json = _canonical_json({
                 "messages": [
-                    message.model_dump(mode="json") for message in [*prefix, *notice, *retained]
+                    message.model_dump(mode="json") for message in [*instructions, *retained]
                 ],
                 "tools": frozen_tools,
             })
             encoded = request_json.encode("utf-8")
             estimate = 4 + estimated_tokens(len(encoded), tokens_per_byte)
-            if len(encoded) <= max_bytes and (
-                max_input_tokens is None or estimate <= max_input_tokens
+            if len(encoded) > max_bytes:
+                reasons.append("byte_limit")
+            if max_input_tokens is not None and estimate > max_input_tokens:
+                reasons.append("estimated_input_limit")
+            if (
+                directory_bytes <= DIRECTORY_MAX_BYTES and len(encoded) <= max_bytes
+                and (max_input_tokens is None or estimate <= max_input_tokens)
             ):
                 return AgentContext(
                     request_json=request_json,
@@ -251,6 +373,8 @@ def fit_agent_context(
                     context_hash=hashlib.sha256(encoded).hexdigest(),
                     original_request_json=original_request_json,
                     required_user_groups=required_user_groups,
+                    omission_reasons=tuple(dict.fromkeys(reasons)),
+                    directory_bytes=directory_bytes,
                 )
     raise AgentContextOverflow(
         required_bytes=len(encoded),
