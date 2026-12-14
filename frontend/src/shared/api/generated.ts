@@ -9497,6 +9497,11 @@ export interface components {
              * @enum {string}
              */
             contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
+            /**
+             * Parallel Calls
+             * @default false
+             */
+            parallel_calls: boolean;
             context_budget?: components["schemas"]["TextContextContract"];
         };
         /** GatewayKeyWrite */
@@ -9515,6 +9520,17 @@ export interface components {
         /** GatewayModelWrite */
         GatewayModelWrite: {
             /**
+             * Contract Profile
+             * @default chat_text_v1
+             * @enum {string}
+             */
+            contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
+            /**
+             * Parallel Calls
+             * @default false
+             */
+            parallel_calls: boolean;
+            /**
              * Request Id
              * Format: uuid
              */
@@ -9530,16 +9546,21 @@ export interface components {
              * Format: password
              */
             api_key: string;
+            context_budget?: components["schemas"]["TextContextContract"];
+        };
+        /** GatewayReference */
+        GatewayReference: {
             /**
              * Contract Profile
              * @default chat_text_v1
              * @enum {string}
              */
             contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
-            context_budget?: components["schemas"]["TextContextContract"];
-        };
-        /** GatewayReference */
-        GatewayReference: {
+            /**
+             * Parallel Calls
+             * @default false
+             */
+            parallel_calls: boolean;
             /**
              * Deployment Id
              * Format: uuid
@@ -9584,12 +9605,6 @@ export interface components {
              * @enum {string}
              */
             operation: "create" | "rotate_key";
-            /**
-             * Contract Profile
-             * @default chat_text_v1
-             * @enum {string}
-             */
-            contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
             context_budget?: components["schemas"]["TextContextContract"];
             /** Error Code */
             error_code?: string | null;

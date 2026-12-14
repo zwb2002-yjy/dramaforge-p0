@@ -127,6 +127,7 @@ function gatewayConnection(
       state: "ready",
       operation: "create",
       contract_profile: contractProfile,
+      parallel_calls: false,
       error_code: null,
     },
   };
@@ -517,6 +518,7 @@ describe("AddProviderDialog", () => {
         model_id: "physical-chat",
         contract_profile: contractProfile,
         api_key: "sk-gw",
+        parallel_calls: false,
       });
     },
   );
@@ -524,6 +526,50 @@ describe("AddProviderDialog", () => {
 
 describe("GatewayModelEditor", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("versions explicit parallel reads and clears the capability for plain text", async () => {
+    const saved = gatewayConnection("chat_tools_v1");
+    let parallel = false;
+    const calls = mockApi(({ method, url, body }) => {
+      if (url.endsWith("/gateway/configuration"))
+        return json({
+          base_url: "https://my-text.test/v1",
+          contract_profile: "chat_tools_v1",
+          parallel_calls: parallel,
+        });
+      if (method === "PUT" && url.endsWith("/gateway")) {
+        parallel = (body as GatewayModelWrite).parallel_calls;
+        return json({
+          ...saved,
+          connection_revision_id: "revision-2",
+          gateway_ref: { ...saved.gateway_ref, parallel_calls: parallel },
+        });
+      }
+      return undefined;
+    });
+    wrap(<GatewayModelEditor workspaceId={WS} connection={saved} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("服务地址")).toHaveValue("https://my-text.test/v1"),
+    );
+    const control = screen.getByLabelText("并行工具调用");
+    expectSelectValue(control, "off");
+    await selectValue(control, "supported");
+    const save = screen.getByRole("button", { name: "保存 LLM 配置" });
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("需重新填写 Key");
+    expect(calls.every(({ method }) => method === "GET")).toBe(true);
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-key" } });
+    fireEvent.click(save);
+    await screen.findByText("配置已核验，上游生成尚未验证。");
+    expect(calls.filter(({ method }) => method !== "GET")).toMatchObject([
+      { method: "PUT", body: { parallel_calls: true, contract_profile: "chat_tools_v1" } },
+    ]);
+    expectSelectValue(screen.getByLabelText("并行工具调用"), "supported");
+    await selectValue(screen.getByLabelText("协作方式"), "chat_text_v1");
+    expect(screen.queryByLabelText("并行工具调用")).not.toBeInTheDocument();
+    await selectValue(screen.getByLabelText("协作方式"), "chat_tools_vision_v1");
+    expectSelectValue(screen.getByLabelText("并行工具调用"), "off");
+  });
 
   it.each(["chat_text_v1", "chat_tools_v1"] as const)(
     "preserves saved %s when renaming a connection",

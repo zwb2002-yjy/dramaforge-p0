@@ -73,11 +73,16 @@ test("空项目缺少导演模型时保留一句创意，查看项目配置后�
   const refusal = await sending;
   expect(refusal.status()).toBe(422);
   expect(await refusal.json()).toMatchObject({ details: { request_accepted: false } });
-  await expect(panel.getByRole("alert").filter({ hasText: "没有可用的导演文本模型" })).toBeVisible();
+  await expect(
+    panel.getByRole("alert").filter({ hasText: "没有可用的导演文本模型" }),
+  ).toBeVisible();
   await expect(draft).toHaveValue(idea);
   await panel.getByRole("link", { name: "配置项目模型" }).click();
   const settings = page.getByTestId("global-settings-drawer");
-  await settings.getByTestId("model-profile-settings").getByRole("button", { name: "语言模型", exact: true }).click();
+  await settings
+    .getByTestId("model-profile-settings")
+    .getByRole("button", { name: "语言模型", exact: true })
+    .click();
   await expect(settings.getByRole("button", { name: "保存语言模型" })).toBeVisible();
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(settings).toBeHidden();
@@ -137,7 +142,9 @@ test("灯会日期表解析失败后只重试该文件，修复新版并保留�
   await expect(page.getByText(/解析失败：source_table_invalid。原件仍保留/)).toBeVisible({
     timeout: 45_000,
   });
-  await expect.poll(async () => (await current(note.id)).status, { timeout: 45_000 }).toBe("parsed");
+  await expect
+    .poll(async () => (await current(note.id)).status, { timeout: 45_000 })
+    .toBe("parsed");
   const independent = await current(note.id);
   expect(independent.current_extraction_id).toEqual(expect.any(String));
   const revision = `${root}/file-revisions/${table.revision_id}`;
@@ -153,13 +160,15 @@ test("灯会日期表解析失败后只重试该文件，修复新版并保留�
     file_revision_id: table.revision_id,
     accepted_attempt: 2,
   });
-  await expect.poll(() => current(table.id), { timeout: 45_000 }).toMatchObject({
-    revision_id: table.revision_id,
-    attempt: 2,
-    status: "failed",
-    error_code: "source_table_invalid",
-    current_extraction_id: null,
-  });
+  await expect
+    .poll(() => current(table.id), { timeout: 45_000 })
+    .toMatchObject({
+      revision_id: table.revision_id,
+      attempt: 2,
+      status: "failed",
+      error_code: "source_table_invalid",
+      current_extraction_id: null,
+    });
   const repaired = await upload("festival.csv", corrected, table);
   expect(repaired).toMatchObject({ id: table.id, content_version: 2 });
   expect(repaired.revision_id).not.toBe(table.revision_id);
@@ -178,7 +187,12 @@ test("灯会日期表解析失败后只重试该文件，修复新版并保留�
   const failedVersion = await request.get(revision, { headers });
   expect(failedVersion.ok()).toBe(true);
   expect(await failedVersion.json()).toMatchObject({
-    source: { revision_number: 1, status: "failed", attempt: 2, error_code: "source_table_invalid" },
+    source: {
+      revision_number: 1,
+      status: "failed",
+      attempt: 2,
+      error_code: "source_table_invalid",
+    },
     extraction: null,
   });
   expect(await current(note.id)).toEqual(independent);

@@ -311,14 +311,20 @@ async function reviseCaption(
   const queued: Schema["FinalFilmJobRead"] = await submitted.json();
   const result = page.getByTestId("final-film-result");
   await expect(result).toContainText("当前版本", { timeout: 45_000 });
-  const history = await read<Schema["FinalFilmJobRead"][]>(request, `${session}/final-films`, headers);
+  const history = await read<Schema["FinalFilmJobRead"][]>(
+    request,
+    `${session}/final-films`,
+    headers,
+  );
   expect(history).toHaveLength(2);
-  expect(history).toContainEqual(expect.objectContaining({
-    node_run_id: original.node_run_id,
-    export_id: original.export_id,
-    timeline_version: original.timeline_version,
-    artifact_id: original.artifact_id,
-  }));
+  expect(history).toContainEqual(
+    expect.objectContaining({
+      node_run_id: original.node_run_id,
+      export_id: original.export_id,
+      timeline_version: original.timeline_version,
+      artifact_id: original.artifact_id,
+    }),
+  );
   const completed = history.find((job) => job.node_run_id === queued.node_run_id);
   expect(completed?.status).toBe("completed");
   const revised = completed!.result!;
@@ -335,7 +341,8 @@ async function reviseCaption(
   expect(revised.timeline_hash).not.toBe(original.timeline_hash);
   expect(revised.content_hash).not.toBe(original.content_hash);
   expect(revised.subtitle_content_hash).not.toBe(original.subtitle_content_hash);
-  const url = (id: string) => `${root}/artifacts/${id}/content?workspace_id=${headers["X-Workspace-Id"]}`;
+  const url = (id: string) =>
+    `${root}/artifacts/${id}/content?workspace_id=${headers["X-Workspace-Id"]}`;
   const player = result.getByTestId("final-film-player");
   await expect(player).toHaveAttribute("src", url(revised.artifact_id));
   await expectPlayback(player);
@@ -361,7 +368,10 @@ async function reviseCaption(
     .click();
   await expect(result).toContainText("历史版本");
   await expect(player).toHaveAttribute("src", url(original.artifact_id));
-  await expect(result.getByTestId("final-film-subtitle-download")).toHaveAttribute("href", url(original.subtitle_artifact_id!));
+  await expect(result.getByTestId("final-film-subtitle-download")).toHaveAttribute(
+    "href",
+    url(original.subtitle_artifact_id!),
+  );
   await expect(editor).toHaveValue(caption);
   if (first) {
     const delivered = await series();
@@ -512,7 +522,16 @@ for (const { projectName, workType, episodeCount, instruction, caption } of film
       [],
     );
     await test.step("只改最后一集字幕，保存后单独导出并回看旧版", async () => {
-      await reviseCaption(saved, root, headers, actual.complete_film!.episodes, originals, caption, writes, after);
+      await reviseCaption(
+        saved,
+        root,
+        headers,
+        actual.complete_film!.episodes,
+        originals,
+        caption,
+        writes,
+        after,
+      );
     });
     const events = await read<unknown[]>(request, `${upstream}/film-events`);
     expect(events.slice(upstreamBefore.length)).toEqual([
