@@ -83,7 +83,6 @@ export function DirectorMemoryScope({
           scopeId(scope, selection) && (
             <Button
               key={scope}
-              size="small"
               tone={scope === selected ? "primary" : "ghost"}
               disabled={disabled}
               aria-pressed={scope === selected}

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import type { components } from "../../src/shared/api/generated";
 import {
   EDIT_SESSION_ID,
   installProfessionalMock,
@@ -661,7 +662,7 @@ test("Agent controls and proposal comparison remain accessible in a narrow workb
 async function installProjectConversation(page: Page) {
   const bodyLog: Record<string, unknown>[] = [];
   const messages: Array<Record<string, unknown>> = [];
-  const accepted = new Map<string, Record<string, unknown>>();
+  const accepted = new Map<string, components["schemas"]["AgentRequestState"]>();
   const thread = { id: PROJECT_THREAD, scope_type: "project", scope_entity_id: PROJECT_ID };
   await page.route(
     (url) => url.pathname.startsWith(`${BASE}/threads`),
@@ -676,8 +677,10 @@ async function installProjectConversation(page: Page) {
       expect(url.pathname.split("/")[7]).toBe(PROJECT_THREAD);
       if (url.pathname.endsWith("/messages")) {
         const body = req.postDataJSON() as Record<string, unknown>;
+        const requestKey = String(body.request_key);
         bodyLog.push(body);
         const turnId = `echo-${bodyLog.length}`;
+        const assistantId = `${turnId}-assistant`;
         const userMessage = {
           id: `${turnId}-user`,
           turn_id: turnId,
@@ -687,30 +690,41 @@ async function installProjectConversation(page: Page) {
           created_at: DATE,
         };
         messages.push(userMessage, {
-          id: `${turnId}-assistant`,
+          id: assistantId,
           turn_id: turnId,
           role: "assistant",
           content: `已读取：${String(body.content)}`,
           created_at: DATE,
         });
-        const receipt = {
+        const acceptance: components["schemas"]["AgentAcceptance"] = {
           thread_id: PROJECT_THREAD,
           turn_id: turnId,
-          request_key: body.request_key,
+          request_key: requestKey,
           user_message_id: userMessage.id,
           status: "queued",
+          accepted_revision: 1,
+          read_url: `${BASE}/threads/${PROJECT_THREAD}/requests?request_key=${encodeURIComponent(requestKey)}`,
         };
-        accepted.set(String(body.request_key), receipt);
-        return route.fulfill({ status: 202, json: receipt });
+        accepted.set(requestKey, {
+          acceptance,
+          turn: {
+            thread_id: PROJECT_THREAD,
+            turn_id: turnId,
+            assistant_message_id: assistantId,
+            status: "completed",
+            transport_status: "succeeded",
+            retry_candidate: false,
+            model_calls: 1,
+            tool_calls: 0,
+            version: 2,
+          },
+        });
+        return route.fulfill({ status: 202, json: acceptance });
       }
       if (url.pathname.endsWith("/requests")) {
         const receipt = accepted.get(url.searchParams.get("request_key") ?? "");
-        return route.fulfill({
-          json: {
-            acceptance: receipt,
-            turn: { status: "completed", transport_status: "succeeded" },
-          },
-        });
+        if (!receipt) return route.fulfill({ status: 404, json: { detail: "Request not found" } });
+        return route.fulfill({ json: receipt });
       }
       return route.fulfill({ json: { ...thread, messages } });
     },
