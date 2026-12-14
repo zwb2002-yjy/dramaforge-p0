@@ -32,6 +32,10 @@ class ModelCapabilitiesInput(_Strict):
     mode_id: str | None = Field(default=None, min_length=1, max_length=120)
 
 
+class VoiceCapabilitiesInput(_Strict):
+    pass
+
+
 class ModelCompilePreviewInput(_Strict):
     shot_id: UUID
     expected_shot_version: int = Field(ge=1, strict=True)
@@ -64,6 +68,21 @@ class _Result(_Strict):
         if len(value.encode("utf-8")) > 20480:
             raise ValueError("model tool output exceeds 20 KiB; narrow the selected mode")
         return self
+
+
+class VoiceCapabilitiesRead(_Result):
+    status: Literal["configured", "unavailable", "missing"]
+    binding_id: UUID | None
+    model_id: str | None
+    provider_type: str | None
+    protocol_profile: str | None
+    manifest_hash: Digest | None
+    connection_revision_id: UUID | None
+    destination_revision_id: UUID | None
+    policy_revision_id: UUID | None
+    reason_code: str | None
+    default_voice: str | None
+    voices: list[str]
 
 
 class ModelCapabilitiesRead(_Result):
@@ -106,6 +125,8 @@ class ModelCompilePreviewRead(_Result):
 
 
 class ModelToolsPort(Protocol):
+    async def inspect_voice(self, *, scope: ModelToolScope) -> VoiceCapabilitiesRead: ...
+
     async def inspect(
         self,
         *,

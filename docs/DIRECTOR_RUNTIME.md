@@ -137,7 +137,9 @@ bind one fixed `audio_source` through its existing project or public-library ref
 The plan freezes that audio's identity and hash before Apply, checks current permissions
 again at Save and Export, and keeps its audio source fact distinct from the visual fact.
 An adopted character shot can also declare a speech generation slot with its exact dialogue,
-speaking AssetVersion, Binding, voice and rate. The plan previews its frozen voice identity
+speaking AssetVersion, Binding, voice and rate. `voice_capabilities` reads the project's
+selected Binding, available voice IDs, default voice, current status and revision hashes
+through the scoped read-only model port. The plan previews its frozen voice identity
 and counts the operation before confirmation. The existing shot voice worker produces the
 audio, and the original generation/adoption receipts bind it to the clip before Save.
 The sender rechecks plan control, shot version, speaker, source permissions and destination.

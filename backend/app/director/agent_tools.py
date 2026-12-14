@@ -29,6 +29,8 @@ from app.contracts.director_model_tools import (
     ModelCompilePreviewRead,
     ModelToolScope,
     ModelToolsPort,
+    VoiceCapabilitiesInput,
+    VoiceCapabilitiesRead,
 )
 from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
 from app.contracts.film_story_updates import (
@@ -612,6 +614,14 @@ _FILM_MATERIALS = _Definition(
 
 _MODEL_DEFINITIONS = (
     _Definition(
+        "voice_capabilities",
+        "Read the project's current voice Binding, available voice IDs and revision hashes. "
+        "Use its exact binding_id and voices for a speech generation slot in the film plan. "
+        "A missing or unavailable selection requires an explicit configuration decision.",
+        VoiceCapabilitiesInput,
+        VoiceCapabilitiesRead,
+    ),
+    _Definition(
         "model_capabilities",
         "Inspect the current media binding and exact capability/revision hashes. "
         "This checks contracts only, never calls a provider or tests an account.",
@@ -989,7 +999,9 @@ class ToolExecutor:
         observed: dict[str, int],
         fits: PageFits,
     ) -> BaseModel:
-        if isinstance(inputs, (ModelCapabilitiesInput, ModelCompilePreviewInput)):
+        if isinstance(
+            inputs, (ModelCapabilitiesInput, ModelCompilePreviewInput, VoiceCapabilitiesInput)
+        ):
             if self._model_tools is None:
                 raise _failure("ToolNotFound", "Model tools are not available.")
             scope = ModelToolScope.model_validate(
@@ -1005,6 +1017,10 @@ class ToolExecutor:
                     }
                 )
             )
+            if isinstance(inputs, VoiceCapabilitiesInput):
+                voice = await self._model_tools.inspect_voice(scope=scope)
+                observed.update(voice.observed_versions)
+                return voice
             if isinstance(inputs, ModelCapabilitiesInput):
                 inspected = await self._model_tools.inspect(scope=scope, request=inputs)
                 observed.update(inspected.observed_versions)

@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import User
+from app.access.models import Project, User
 from app.assets.agent_read_service import AgentReadService
 from app.contracts.director_model_tools import (
     ModelCapabilitiesInput,
@@ -14,6 +14,7 @@ from app.contracts.director_model_tools import (
     ModelCompilePreviewInput,
     ModelCompilePreviewRead,
     ModelToolScope,
+    VoiceCapabilitiesRead,
 )
 from app.production.model_inspection import ModelInspectionService, ModelQueryRead
 from app.production.scope_versions import (
@@ -25,6 +26,7 @@ from app.production.scope_versions import (
 from app.production.workbench_execution import WorkbenchExecutionInput
 from app.providers.catalog_loader import hash_manifest
 from app.providers.connection_service import ProviderConnectionService
+from app.providers.voice_binding import resolve_voice_binding
 from app.shared.errors import NotFoundError, ValidationAppError
 
 
@@ -149,6 +151,31 @@ class DirectorModelTools:
                     "observed_versions": observed,
                     "provenance": {"source": "ModelInspectionService", "kind": "media_contract"},
                 }
+            )
+
+    async def inspect_voice(self, *, scope: ModelToolScope) -> VoiceCapabilitiesRead:
+        async with self._factory() as session:
+            _, observed = await self._scope(session, scope)
+            with session.no_autoflush:
+                project = await session.get(Project, scope.project_id)
+                assert project is not None
+                status = await resolve_voice_binding(session, project=project)
+            default_voice = status.voice_options.get("voice_id")
+            return VoiceCapabilitiesRead(
+                status=status.status,
+                binding_id=status.binding_id,
+                model_id=status.model_id,
+                provider_type=status.provider_type,
+                protocol_profile=status.protocol_profile,
+                manifest_hash=status.manifest_hash,
+                connection_revision_id=status.connection_revision_id,
+                destination_revision_id=status.destination_revision_id,
+                policy_revision_id=status.policy_revision_id,
+                reason_code=status.reason_code,
+                default_voice=default_voice if isinstance(default_voice, str) else None,
+                voices=status.voices,
+                observed_versions=observed,
+                provenance={"source": "resolve_voice_binding", "kind": "voice_contract"},
             )
 
     async def preview(
